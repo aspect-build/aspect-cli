@@ -1,0 +1,21 @@
+load("@rk//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
+
+kt_jvm_library(
+    name = "app",
+    srcs = ["Helper.kt"],
+    deps = [
+        "//third_party:override",
+        "@maven//:org_foo_bar_tests",
+    ],
+)
+
+kt_jvm_binary(
+    name = "main_bin",
+    srcs = ["Main.kt"],
+    main_class = "demo.app.Main",
+    deps = [
+        "//lib",
+        "@maven//:com_google_guava_guava",
+        "@maven//:org_dup_parent",
+    ],
+)

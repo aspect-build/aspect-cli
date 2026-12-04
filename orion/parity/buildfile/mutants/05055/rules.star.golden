@@ -1,0 +1,41 @@
+def _runinfo_aspect_impl(target, ctx):
+    files_to_run = target[DefaultInfo].files_to_run
+    if files_to_run == None or files_to_run.executable == None:
+        return []
+
+    #
+    env = {}
+    inherited = []
+    if RunEnvironmentInfo in target:
+        rei = target[RunEnvironmentInfo]
+        env = rei.environment
+        inherited = rei.inherited_environment
+
+    # #
+
+    # Whether the target has runfiles support at all, and whether Bazel wrote
+    # the input manifest for it. A target with runfiles but no manifest means
+    # --nobuild_runfile_manifests is in effect, which nothing can run.
+    runfiles = target[DefaultInfo].default_runfiles
+    info = struct(
+        executable = files_to_run.executable.short_path,
+        args = _expand_and_tokenize_args(ctx, target),
+        environment = env,
+        inherited_environment = inherited,
+        tags = getattr(ctx.rule.attr, "tags", []),
+        runfiles = runfiles != None and len(runfiles.files.to_list()) > 0,
+        runfiles_manifest = files_to_run.runfiles_manifest != None,
+    )
+
+    out = ctx.actions.declare_file(target.label.name + ".aspect_runinfo.json")
+    ctx.actions.write(out, json.encode(info))
+
+    # The executable need not be in DefaultInfo.files (for example, a rule
+    # may expose only a rebuild marker there). Request it explicitly so Bazel
+    # downloads it even with --remote_download_outputs=toplevel.
+    return [OutputGroupInfo(aspect_runinfo = depset(select({
+        "//:debug": [files_to_run.executable, out],
+        "//conditions:default": [out, files_to_run.executable],
+    })))]
+
+runinfo = aspect(implementation = _runinfo_aspect_impl)

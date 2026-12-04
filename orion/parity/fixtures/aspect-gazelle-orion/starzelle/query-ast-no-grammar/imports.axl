@@ -1,0 +1,40 @@
+"""An `x_lib` per `.ts` file, with `deps` from its `import` statements read with the `typescript` grammar."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.ts:
+        stem = src.path[:src.path.rindex(".")]
+        ctx.targets.add(
+            "x_lib",
+            paths.base(stem) + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
+            },
+            provides = [orion.Symbol("x", stem)],
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+ast_no_grammar_test = orion.language(
+    name = "ast_no_grammar_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"ts": orion.match.extensions(".ts")},
+    extract = {
+        "imports": orion.extract.ast("typescript", "(import_statement (string (string_fragment) @imp))", filter = "*.ts"),
+    },
+    generate = _generate,
+    resolve = _resolve,
+)

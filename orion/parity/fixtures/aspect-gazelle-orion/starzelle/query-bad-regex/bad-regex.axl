@@ -1,0 +1,10 @@
+"""Extracts each `.r` file with a malformed regular expression, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_regex_test = orion.language(
+    name = "bad_regex_test",
+    api = 0,
+    sources = {"r": orion.match.extensions(".r")},
+    extract = {"x": orion.extract.regex("(")},
+)

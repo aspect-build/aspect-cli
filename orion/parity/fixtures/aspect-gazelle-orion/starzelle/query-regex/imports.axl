@@ -1,0 +1,41 @@
+"""An `x_lib` per `.x` file, with `deps` from its `import "..."` lines and `testonly` from its `testonly:` line."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.x:
+        is_test = src.extracted.is_test
+        ctx.targets.add(
+            "x_lib",
+            src.path.removesuffix(".x") + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "testonly": is_test[0].named["test_flag"] == "true" if is_test else None,
+                "deps": [orion.Import("x", m.named["import"], src = src.path) for m in src.extracted.imports],
+            },
+            provides = [orion.Symbol("x", "/".join([ctx.rel, src.path.removesuffix(".x")]) if ctx.rel else src.path.removesuffix(".x"))],
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+re_test = orion.language(
+    name = "re_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"x": orion.match.extensions(".x")},
+    extract = {
+        "imports": orion.extract.regex("import\\s+\"(?P<import>[^\"]+)\"", filter = "*.x"),
+        "is_test": orion.extract.regex("testonly:\\s*(?P<test_flag>true|false)", filter = "*.x"),
+    },
+    generate = _generate,
+    resolve = _resolve,
+)

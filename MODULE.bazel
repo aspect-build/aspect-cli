@@ -107,6 +107,13 @@ crate.annotation(
     # Optimized in every compilation mode; see starlark_map's above.
     rustc_flags = ["-Copt-level=3"],
 )
+
+# The parser generator the build script of //crates/tree-sitter-typescript-orion
+# runs, optimized in every compilation mode: it generates both grammars.
+crate.annotation(
+    crate = "tree-sitter-generate",
+    rustc_flags = ["-Copt-level=3"],
+)
 crate.annotation(
     crate = "witx",
     patch_args = ["-p1"],

@@ -1,0 +1,60 @@
+--- a/go/cmd/controllermgr/BUILD.bazel
++++ b/go/cmd/controllermgr/BUILD.bazel
+@@ -2,6 +2,19 @@
+ load("@rules_oci//oci:defs.bzl", "oci_image")
+ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+ 
++pkg_tar(
++    name = "tar",
++    srcs = [":controllermgr"],
++    files = {file: file for file in glob(["config/*.yaml"])},
++)
++
++oci_image(
++    name = "image",
++    base = "@distroless_base",
++    entrypoint = ["/controllermgr"],
++    tars = [":tar"],
++)
++
+ go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -51,37 +64,8 @@
+ 
+ go_binary(
+     name = "controllermgr",
+-    data = ["config"],
+     embed = [":go_default_library"],
+-    env = {
+-        "CONFIG_DIR": "$(location :config)",
+-    },
+-    # keep
+-    gc_linkopts = select({
+-        "@io_bazel_rules_go//go/platform:linux": [
+-            # The following GC options instruct Bazel to build a static binary for running the service in a static
+-            # Distroless container. https://github.com/GoogleContainerTools/distroless
+-            "-linkmode",
+-            "external",
+-            "-extldflags",
+-            "-static",
+-        ],
+-        "//conditions:default": [],
+-    }),
+     visibility = ["//visibility:public"],
+-)
+-
+-pkg_tar(
+-    name = "tar",
+-    srcs = [":controllermgr"],
+-    files = {file: file for file in glob(["config/*.yaml"])},
+-)
+-
+-oci_image(
+-    name = "image",
+-    base = "@distroless_base",
+-    entrypoint = ["/controllermgr"],
+-    tars = [":tar"],
+ )
+ 
+ go_test(

@@ -1,0 +1,41 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "orion-axl",
+    srcs = glob(["src/**/*.rs"]),
+    # The @orion// library is compiled in.
+    compile_data = glob(["axl/*.axl"]),
+    visibility = [
+        "//crates/axl-runtime:__pkg__",
+        "//crates/orion-core:__pkg__",
+        "//crates/orion-parity:__pkg__",
+    ],
+    deps = [
+        "//crates/orion-extract",
+        "//crates/starlark-cst",
+        "@crates//:allocative",
+        "@crates//:anyhow",
+        "@crates//:derive_more",
+        "@crates//:starlark",
+        "@crates//:thiserror",
+    ],
+)
+
+rust_test(
+    name = "orion-axl_test",
+    size = "small",
+    # The tests embed the example extension.
+    compile_data = ["//orion/extensions/example:files"],
+    crate = ":orion-axl",
+    deps = [
+        "@crates//:mimalloc",
+        "@crates//:tempfile",
+    ],
+)
+
+# Every .axl file of the crate, which starlark-cst's round-trip test parses.
+filegroup(
+    name = "axl_files",
+    srcs = glob(["**/*.axl"]),
+    visibility = ["//crates/starlark-cst:__pkg__"],
+)

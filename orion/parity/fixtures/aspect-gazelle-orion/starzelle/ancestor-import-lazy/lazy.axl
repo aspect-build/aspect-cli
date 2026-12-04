@@ -1,0 +1,44 @@
+"""A `cfg_provider` where `.cfg` files are and a `cfg_consumer` where `.consume` files are, importing the nearest `config` up the tree."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
+
+_PROVIDER = "lazy-cfg"
+
+def _provides(rel: str, files: list[str]) -> list[orion.Symbol]:
+    """What the `config` rule of directory `rel` provides, given the directory's regular files."""
+    if not [f for f in files if f.endswith(".cfg")]:
+        return []
+    return [orion.Symbol(_PROVIDER, paths.join(rel, "config"))]
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.sources.provider:
+        ctx.targets.add("cfg_provider", "config", attrs = {}, provides = _provides(ctx.rel, ctx.files.regular))
+    if ctx.sources.consumer:
+        ctx.targets.add("cfg_consumer", "consumer", attrs = {"cfg": orion.Import(_PROVIDER, "config", ancestor = True)})
+
+def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> orion.Indexed | None:
+    """Indexes an existing `config` rule as generating it would."""
+    if rule.kind != "cfg_provider" or rule.name != "config":
+        return None
+    return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in _provides(ctx.rel, ctx.files)])
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+ancestor_import_lazy = orion.language(
+    name = "ancestor_import_lazy",
+    api = 0,
+    kinds = [
+        orion.kind(name = "cfg_provider", loaded_from = "@ancestor-lazy-test//:rules.bzl"),
+        orion.kind(name = "cfg_consumer", loaded_from = "@ancestor-lazy-test//:rules.bzl", resolve = ["cfg"]),
+    ],
+    sources = {
+        "provider": orion.match.extensions(".cfg"),
+        "consumer": orion.match.extensions(".consume"),
+    },
+    generate = _generate,
+    imports = _imports,
+    resolve = _resolve,
+)

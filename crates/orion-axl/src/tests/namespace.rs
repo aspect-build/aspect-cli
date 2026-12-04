@@ -1,0 +1,380 @@
+//! The `orion` namespace's constructors and validation, the `api` check, and
+//! the loader's rules for what an extension may load.
+
+use super::{Fixture, diamond, language_file};
+use crate::language::Hook;
+use crate::values::{DirectiveSpec, DirectiveType, KindSpec, SelectMerge, SourceMatcher};
+
+#[test]
+fn a_full_language_round_trips_into_its_spec() {
+    let src = language_file(
+        "def _cb(ctx):\n    pass\n",
+        r#"api = 0,
+    kinds = [orion.kind(name = "go_library", loaded_from = "@rules_go//go:def.bzl",
+        match_attrs = ["importpath"], non_empty = ["srcs"], mergeable = ["srcs"],
+        resolve = ["deps"], substitute = ["embed"])],
+    directives = {
+        "go_prefix": orion.directive.string(gazelle_prefix = True),
+        "go_search": orion.directive.list(args = 2, repeated = True),
+        "go_naming_convention": orion.directive.enum(["import", "go_default_library"], default = "import"),
+        "go_generate_proto": orion.directive.bool(default = True),
+    },
+    sources = {"go": orion.match.extensions(".go"), "mod": orion.match.files("go.mod"), "s": orion.match.globs("**/*.s", exclude = ["gen/**"])},
+    extract = {"info": orion.extract.proto_file(filter = "*.proto"), "pkg": orion.extract.regex("^name: (.*)$", prefilter = "name")},
+    configure = _cb, generate = _cb, resolve = _cb, on_finish = _cb,"#,
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let ext = fx.load("lang.axl", &["lang"]).unwrap();
+    let spec = &ext.languages[0].spec;
+    assert_eq!(spec.name, "lang");
+    assert_eq!(spec.api, 0);
+    assert_eq!(
+        spec.kinds,
+        vec![KindSpec {
+            name: "go_library".into(),
+            loaded_from: Some("@rules_go//go:def.bzl".into()),
+            workspace_repo: None,
+            match_any: false,
+            match_attrs: vec!["importpath".into()],
+            non_empty: vec!["srcs".into()],
+            mergeable: vec!["srcs".into()],
+            resolve: vec!["deps".into()],
+            substitute: vec!["embed".into()],
+            select_merge: SelectMerge::Platforms,
+        }]
+    );
+    assert_eq!(
+        spec.directives,
+        vec![
+            (
+                "go_prefix".into(),
+                DirectiveSpec {
+                    ty: DirectiveType::String { default: None },
+                    gazelle_prefix: true
+                }
+            ),
+            (
+                "go_search".into(),
+                DirectiveSpec {
+                    ty: DirectiveType::List {
+                        args: Some(2),
+                        repeated: true
+                    },
+                    gazelle_prefix: false
+                }
+            ),
+            (
+                "go_naming_convention".into(),
+                DirectiveSpec {
+                    ty: DirectiveType::Enum {
+                        values: vec!["import".into(), "go_default_library".into()],
+                        default: Some("import".into()),
+                    },
+                    gazelle_prefix: false
+                }
+            ),
+            (
+                "go_generate_proto".into(),
+                DirectiveSpec {
+                    ty: DirectiveType::Bool { default: true },
+                    gazelle_prefix: false
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        spec.sources,
+        vec![
+            ("go".into(), SourceMatcher::Extensions(vec![".go".into()])),
+            ("mod".into(), SourceMatcher::Files(vec!["go.mod".into()])),
+            (
+                "s".into(),
+                SourceMatcher::Globs {
+                    patterns: vec!["**/*.s".into()],
+                    exclude: vec!["gen/**".into()],
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        spec.extract[0].1.spec,
+        orion_extract::Spec {
+            kind: "proto_file".into(),
+            args: vec![],
+            filter: Some("*.proto".into()),
+            prefilter: None,
+        }
+    );
+    assert_eq!(
+        spec.extract[1].1.spec,
+        orion_extract::Spec {
+            kind: "regex".into(),
+            args: vec!["^name: (.*)$".into()],
+            filter: None,
+            prefilter: Some("name".into()),
+        }
+    );
+    assert_eq!(
+        spec.hooks().collect::<Vec<_>>(),
+        vec![
+            Hook::Configure,
+            Hook::Generate,
+            Hook::Resolve,
+            Hook::OnFinish
+        ]
+    );
+    assert!(spec.callback(Hook::Fix).is_none());
+}
+
+#[test]
+fn a_newer_api_is_refused_with_a_clear_message() {
+    let fx = Fixture::new(&[("lang.axl", &language_file("", "api = 1"))]);
+    let err = fx.load_err("lang.axl", &["lang"]);
+    assert!(err.contains("needs Orion extension API 1"), "{err}");
+    assert!(err.contains("Upgrade the Aspect CLI"), "{err}");
+}
+
+#[test]
+fn constructors_refuse_invalid_arguments() {
+    for (preamble, kwargs, want) in [
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a"), orion.kind(name = "a")]"#,
+            "kind `a` is declared twice",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "defs.bzl")]"#,
+            "must be a label of a .bzl file",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", workspace_repo = "x")]"#,
+            "workspace_repo needs loaded_from",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "@m//:d.bzl", workspace_repo = "@x")]"#,
+            "is not a repository name",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", select_merge = "some")]"#,
+            "select_merge \"some\" is neither \"platforms\" nor \"any\"",
+        ),
+        (
+            "",
+            r#"api = 0, directives = {"x": orion.directive.enum(["a"], default = "b")}"#,
+            "is not one of",
+        ),
+        (
+            "",
+            r#"api = 0, directives = {"x": orion.directive.list(args = 0)}"#,
+            "args must be at least 1",
+        ),
+        (
+            "",
+            r#"api = 0, directives = {"Bad": orion.directive.string()}"#,
+            "directive \"Bad\"",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"go": orion.match.extensions("go")}"#,
+            "must start with `.`",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"go": orion.match.extensions()}"#,
+            "at least one argument",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"m": orion.match.files("a/go.mod")}"#,
+            "must be a base name",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.regex("")}"#,
+            "the query is empty",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.regex("(")}"#,
+            "orion.extract.regex: regex parse error",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.json(".a")}"#,
+            "orion.extract.json is not available in this Aspect CLI",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.ast("cobol", "(x)")}"#,
+            "no grammar \"cobol\" in this Aspect CLI",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.ast(grammar = "go", query = "(nope)")}"#,
+            "orion.extract.ast: query:",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.raw(filter = "[")}"#,
+            "is not a valid glob",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"s": orion.match.globs("**/[")}"#,
+            "orion.match.globs: \"**/[\" is not a valid glob",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"s": orion.match.globs("**", exclude = ["["])}"#,
+            "orion.match.globs: \"[\" is not a valid glob",
+        ),
+        (
+            r#"_Q = orion.go_quote("x", unicode = "16.0.0")"#,
+            "api = 0",
+            "unknown Unicode version \"16.0.0\": use \"15.0.0\" or \"17.0.0\"",
+        ),
+        ("", r#"api = 0, generate = "not a function""#, "generate"),
+        ("", r#"api = 0, kinds = ["go_library"]"#, "kinds"),
+    ] {
+        let fx = Fixture::new(&[("lang.axl", &language_file(preamble, kwargs))]);
+        let err = fx.load_err("lang.axl", &["lang"]);
+        assert!(err.contains(want), "{kwargs}: {err}");
+    }
+}
+
+#[test]
+fn a_language_name_must_be_a_lower_case_identifier() {
+    let src =
+        "load(\"@orion//orion.axl\", \"orion\")\nlang = orion.language(name = \"Go\", api = 0)\n";
+    let fx = Fixture::new(&[("lang.axl", src)]);
+    assert!(fx.load_err("lang.axl", &["lang"]).contains("lower-case"));
+}
+
+#[test]
+fn records_expose_their_fields_and_compare_by_value() {
+    let src = r#"load("@orion//orion.axl", "orion")
+i = orion.Import("go", "fmt", optional = True, src = "a.go")
+ok = [
+    i.lang == "go", i.imp == "fmt", i.optional, not i.multiple, i.src == "a.go",
+    i == orion.Import("go", "fmt", optional = True, src = "a.go"),
+    i != orion.Import("go", "os"),
+    orion.Symbol("go", "x").imp == "x",
+    orion.ImportSpec("go", "x") == orion.ImportSpec("go", "x"),
+    orion.FindResult("//a:b", embeds = ["//a:c"]).embeds == ["//a:c"],
+    type(orion.Indexed(imports = [orion.ImportSpec("go", "x")])) == "orion.Indexed",
+    not orion.has("no_such_feature"),
+]
+if not all(ok):
+    fail("unexpected: %s" % ok)
+lang = orion.language(name = "lang", api = 0)
+"#;
+    let fx = Fixture::new(&[("lang.axl", src)]);
+    fx.load("lang.axl", &["lang"]).unwrap();
+}
+
+#[test]
+fn extensions_load_files_of_their_own_module_only() {
+    let fx = Fixture::new(&[
+        (
+            "a/lang.axl",
+            &language_file(
+                "load(\"./helper.axl\", \"X\")\nload(\"b/other.axl\", \"Y\")\nload(\"../b/other.axl\", Z = \"Y\")",
+                "api = 0",
+            ),
+        ),
+        ("a/helper.axl", "X = 1\n"),
+        ("b/other.axl", "Y = 2\n"),
+        ("std.axl", "load(\"@std//time.axl\", \"time\")\n"),
+        ("escape.axl", "load(\"../outside.axl\", \"x\")\n"),
+        (
+            "noorion.axl",
+            "lang = orion.language(name = \"lang\", api = 0)\n",
+        ),
+    ]);
+    fx.load("a/lang.axl", &["lang"]).unwrap();
+    assert!(
+        fx.load_err("std.axl", &[])
+            .contains("may load only @orion//orion.axl")
+    );
+    assert!(
+        fx.load_err("escape.axl", &[])
+            .contains("leaves the module root")
+    );
+    assert!(fx.load_err("noorion.axl", &["lang"]).contains("orion"));
+}
+
+#[test]
+fn load_cycles_are_reported() {
+    let fx = Fixture::new(&[
+        ("a.axl", "load(\"./b.axl\", \"B\")\nA = 1\n"),
+        ("b.axl", "load(\"./a.axl\", \"A\")\nB = 1\n"),
+    ]);
+    assert!(fx.load_err("a.axl", &[]).contains("load cycle"));
+}
+
+#[test]
+fn exported_symbols_must_be_public_languages_with_distinct_names() {
+    let fx = Fixture::new(&[(
+        "lang.axl",
+        &language_file(
+            "_private = 1\nnot_a_language = 2\nother = orion.language(name = \"lang\", api = 0)",
+            "api = 0",
+        ),
+    )]);
+    assert!(
+        fx.load_err("lang.axl", &["missing"])
+            .contains("no public `missing`")
+    );
+    assert!(
+        fx.load_err("lang.axl", &["_private"])
+            .contains("no public `_private`")
+    );
+    assert!(
+        fx.load_err("lang.axl", &["not_a_language"])
+            .contains("expected an orion.language")
+    );
+    assert!(
+        fx.load_err("lang.axl", &["lang", "other"])
+            .contains("two Orion languages are named `lang`")
+    );
+}
+
+#[test]
+fn module_prints_are_collected() {
+    let fx = Fixture::new(&[("lang.axl", &language_file("print(\"hello\")", "api = 0"))]);
+    assert_eq!(
+        fx.load("lang.axl", &["lang"]).unwrap().prints,
+        vec!["hello"]
+    );
+}
+
+#[test]
+fn a_diamond_of_loads_evaluates_each_file_once() {
+    let fx = diamond(false);
+    let loaded = fx.load("lang.axl", &["lang"]).unwrap();
+    let names: Vec<&str> = loaded.languages[0]
+        .spec
+        .directives
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(names, ["d1", "d2", "d3"]);
+    let files: Vec<String> = loaded
+        .files
+        .iter()
+        .map(|f| f.strip_prefix(fx.root()).unwrap().display().to_string())
+        .collect();
+    assert_eq!(files, ["base.axl", "l.axl", "lang.axl", "r.axl"]);
+}
+
+#[test]
+fn module_prints_keep_load_order() {
+    assert_eq!(
+        diamond(true).load("lang.axl", &["lang"]).unwrap().prints,
+        vec!["base", "l", "r", "lang"]
+    );
+}

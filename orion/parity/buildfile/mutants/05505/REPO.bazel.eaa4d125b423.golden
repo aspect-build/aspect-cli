@@ -1,0 +1,28 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# TODO: x
+x = "\a\b\f\v\0\101\x7f\u00e9\U0001F600"
+
+def h(
+        a: list[int],  # a
+        b: tuple[int, ...]
+        # before the paren
+) -> dict[
+    str,
+    int
+]:  # after the colon
+    pass
+    # c1
+
+x += [
+    "c",
+    "b",
+]
+
+x |= Y
+#
+
+ts_project(
+    name = "tsc",
+    srcs = ["//language/js/tests/npm_package_deps/exports-ts/src:main.ts"],
+)

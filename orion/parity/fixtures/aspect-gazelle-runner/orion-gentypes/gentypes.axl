@@ -1,0 +1,54 @@
+"""A `css_module_types` per directory with CSS modules below a `tsconfig.json` root, and at each root a `write_source_files` of every one below it."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
+
+PROVIDER = "gentypes"
+ANCHOR = "ts_gentypes_root"
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    """A directory owning a `tsconfig.json` is a gentypes root, which its subdirectories inherit."""
+    if ctx.has_file(paths.join(ctx.rel, "tsconfig.json")):
+        ctx.data[ANCHOR] = ctx.rel
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    rootdir = ctx.data.get(ANCHOR)
+    if rootdir == None:
+        return
+    if ctx.sources.css:
+        ctx.targets.add(
+            "css_module_types",
+            "css-modules",
+            attrs = {"srcs": [s.path for s in ctx.sources.css]},
+            provides = [orion.Symbol(PROVIDER, paths.join(rootdir, "css-modules"))],
+        )
+    if rootdir == ctx.rel:
+        ctx.targets.add(
+            "write_source_files",
+            "gentypes",
+            attrs = {
+                "srcs": [orion.Import(PROVIDER, paths.join(ctx.rel, "css-modules"), multiple = True)],
+                "out": "gentypes",
+            },
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+gentypes = orion.language(
+    name = "gentypes",
+    api = 0,
+    kinds = [
+        orion.kind(name = "css_module_types", loaded_from = "//tools:css.bzl"),
+        orion.kind(
+            name = "write_source_files",
+            loaded_from = "@bazel_lib//lib:write_source_files.bzl",
+            resolve = ["srcs"],
+        ),
+    ],
+    sources = {"css": orion.match.extensions(".module.css")},
+    configure = _configure,
+    generate = _generate,
+    resolve = _resolve,
+)

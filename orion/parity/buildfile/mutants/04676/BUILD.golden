@@ -1,0 +1,19 @@
+load(
+    "@aspect_rules_ts//ts:defs.bzl",  # TODO: x
+    "ts_config",
+    "ts_project",
+)
+
+for (a, b) in c:
+    pass
+
+ts_config(
+    name = "tsconfig",
+    # note
+    src = "tsconfig.json",
+    visibility = [
+        ":__subpackages__",  # keep
+    ],
+    deps = [":package.json"] + glob(["*.py"]),
+)
+# TODO: x

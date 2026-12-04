@@ -1,0 +1,1758 @@
+# Orion: native BUILD file generation
+
+Status: design draft for Phase 0 and Phase 1. Owner: Greg.
+
+Orion generates and updates Bazel BUILD files from source code. It is built into the
+Aspect CLI as `aspect configure`:
+
+- A Rust core does the language-agnostic work: walk, configuration, extraction, cache,
+  index, resolve, merge, format.
+- Language extensions written in AXL do the language-specific work.
+
+Extensions live with the ruleset they describe and load as Aspect CLI modules, so the
+AXL extension API is a public, versioned contract.
+
+The extension model follows the decomposed interface of Gazelle v2: a required name
+and optional configure, generate, fix, index, resolve and find hooks. It adds:
+
+- the declarative source matchers and queries of aspect-gazelle's orion language;
+- import placeholders;
+- parallel evaluation;
+- a persistent cache.
+
+## Goals
+
+1. **Byte-identical BUILD output** to the reference generators on every case in the
+   parity corpus, for the launch languages:
+
+   | Language | Reference |
+   | --- | --- |
+   | Go | Gazelle |
+   | proto | Gazelle |
+   | visibility | Gazelle |
+   | Python | rules_python's plugin |
+   | `bzl_library` | bazel-skylib's plugin |
+   | C/C++ | gazelle_cc |
+   | JS/TS | aspect-gazelle |
+   | Kotlin | aspect-gazelle |
+
+   Stretch: buf, Java. buf is ported: `orion/extensions/buf` is rules_buf v0.6.1's
+   plugin (see Reference toolchain for its pin).
+
+   Orion matches the latest upstream release of each generator, not an older copy a
+   reference binary happens to build in. Where the pinned binary lags a release, the
+   ported release's own test suite is the source of truth until the binary is
+   re-pinned.
+
+2. **A stable AXL extension API** that ships independently of the CLI and tolerates
+   version skew between the CLI and the rulesets that carry extensions.
+
+3. **Faster than the references.** Extraction, generation, indexing and resolution run
+   in parallel, with a content-keyed cache that persists across runs and watch cycles.
+
+4. **Built by an autonomous agent loop** driven by a parity harness. Humans set the
+   architecture and the API; the loop drives every case to parity.
+
+## Non-goals for launch
+
+- Interop with an out-of-process extension protocol, in either direction.
+- Running Go-written Gazelle extensions.
+- `update-repos`, WORKSPACE and GOPATH.
+- Improving on reference behaviour. Parity first; deliberate divergence comes later, as
+  explicit, versioned changes.
+
+## Repository layout
+
+All work happens on the `orion` branch in one draft PR. Each extension is a
+self-contained AXL module from the start, so moving it to its ruleset later is a move
+plus a publish.
+
+```
+crates/starlark-cst/      lossless Starlark parser, concrete syntax tree, printer;
+                          no Bazel knowledge
+crates/bazel-starlark/    Bazel file types, rewrite pass, labels, formatting profiles,
+                          format(); byte-identical to buildtools' build.Format
+crates/bazel-starlark-profile/  evaluates AXL formatting profiles into
+                          bazel-starlark's Profile; generates its builtin copies
+crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/toml,
+                          native extractors (go, c preprocessor, js), content cache
+crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
+                          map_kind/alias_kind, load fixing, modes (fix/print/diff)
+crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callback
+                          invocation on worker threads, drivers; axl/ holds the
+                          @orion// library (paths, labels, naming, resolve,
+                          driver)
+orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
+orion/parity/             harness, corpus manifest, imported fixtures, baselines,
+                          reference toolchain, loop driver and agent briefs
+crates/aspect-cli/src/builtins/aspect/configure.axl   the `aspect configure` task
+crates/aspect-cli/src/builtins/aspect/starlark_format/   the formatting profiles
+```
+
+Why separate crates:
+
+- `axl-runtime` already dominates compile time, and tree-sitter grammars and oxc are
+  heavy.
+- `starlark-cst`, `bazel-starlark` and `orion-core` have no starlark-rust dependency, so they test fast and
+  in isolation. `bazel-starlark-profile` is the one formatter crate that evaluates
+  AXL.
+
+## The `aspect configure` task
+
+It mirrors `aspect gazelle`:
+
+- Same reporting surface: diff/patch handling, check-only and severity,
+  `--scope=changed`, CI status surfaces.
+- The reporting moves out of `gazelle.axl` into a shared lib, so both tasks use it.
+
+Flags:
+
+| Flag | Values / meaning |
+| --- | --- |
+| `--mode` | `fix`, `diff` or `print` |
+| `--index` | `all`, `lazy` (the default, as in v2) or `none` |
+| `--recursive` | `auto`, `true` or `false`. `auto` means recursive only when no directories are given, as in v2. |
+| `--lang` | restrict to these languages |
+| `--strict` | treat errors as failures |
+| `--fix` | allow destructive fixes |
+| `--watch` | watch mode: `true` (bare), `false`, `no-rescan`, or a rescan interval in seconds (see Watch mode) |
+| positional | directories |
+
+Rules:
+
+- No flag may only mean something together with another flag.
+- Configuration otherwise lives in directives, as in v2.
+- Directives use the canonical prefix `# aspect:`, which aspect-gazelle already
+  accepts. Every Orion directive works under it, including Orion-only ones and those
+  that extensions declare.
+- `# gazelle:` is read for compatibility, so a Gazelle repo runs unchanged and parity
+  holds. It accepts only directives some reference generator defines, with their
+  existing names and semantics. Orion-only directives are refused under it, because
+  Gazelle itself rejects directives it doesn't know and the two tools may run side by
+  side during a migration.
+- Orion never writes `# gazelle:`. When one file has the same directive under both
+  prefixes, they apply in file order, as in Gazelle. An opt-in fix later rewrites a
+  repo's `# gazelle:` directives to `# aspect:` once it no longer runs Gazelle.
+
+**Inputs a repository declares.** A run reads its configuration from the repository,
+so `aspect configure` on a checkout needs no input a Bazel build would supply:
+
+- Bzlmod (Gazelle's `-bzlmod`) is on when the root has a `MODULE.bazel`, Bazel 8's
+  default; languages read it as `ctx.bzlmod`.
+- The repository configuration (Gazelle's `-repo_config`, `ctx.repos`) is, under
+  Bzlmod, what bazel-gazelle's `go_deps` extension would write, rebuilt from the
+  `go_deps` calls of `MODULE.bazel` and its `include()`s and the `go.mod` and
+  `go.work` files they name (`orion_core::go_deps`); without a `MODULE.bazel`, the
+  WORKSPACE file. Its files join the watch session's setup inputs.
+- Languages run in module order: the root module's `use_orion_language` lines, then
+  each `axl_local_dep` or `axl_archive_dep` in declaration order.
+- `Options::bzlmod` and `Options::repo_config` override both; the parity harness sets
+  them to Gazelle's defaults (no Bzlmod without `-bzlmod`, the WORKSPACE file without
+  `-repo_config`), and writes the `-repo_config` its reference reads with the same
+  `orion_core::go_deps`.
+
+**Gazelle rule arguments.** Orion reads directives, never a `gazelle` rule's
+attributes. A repository moves them once with `aspect setup configure <target>`
+(`orion_core::gazelle`): it reads the target's rule as the harness does (a `gazelle`
+or `gazelle_test` rule, an `aspect_gazelle` macro, a local `alias`), builds its
+arguments as bazel-gazelle's runner does, and writes the root `# aspect:` directive
+each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
+`-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table
+`orion_core::gazelle::FLAGS` the harness also translates with), then prints the
+`aspect configure` flags that stay on the command line (`--fix` for a `fix`
+command, `--index`, `--recursive`, `--strict`, directories). It writes nothing when
+an argument has no equivalent (`-repo_root`, `-known_import`, environment other
+than `ENABLE_LANGUAGES`, ...) or when the languages the rule runs are not all
+declared in its order. A separate setup task, rather than a flag of `aspect
+configure`, keeps every flag of the run meaningful on its own. A flag directive is
+the root value of the same directive, except that it is not in `ctx.directives`;
+the Go language reads its naming-convention and compiler flags only where no
+directive sets them, which at the root makes the two the same.
+
+## Rust core
+
+### Where Rust ends and AXL begins
+
+Rust holds what runs per file, per byte or per import, what must match Gazelle byte for
+byte with no reason for users to change it, and all concurrency and caching: the walk,
+directive parsing and config inheritance, extraction and its cache, index storage and
+lookup, merge, `# keep`, `map_kind`, load fixing, and parsing, formatting and editing.
+
+AXL holds policy:
+
+- **Languages**, as extensions.
+- **The pipeline driver.** Rust exposes each stage below as a primitive of an
+  `orion.Run` (walk, configure, extract, generate, merge, index, lazy visits,
+  resolve, emit, and the lifecycle callbacks), each parallel inside. One AXL
+  function composes them: `fix_update` of `@orion//driver.axl`, so the whole flow
+  reads in one file. `orion_core::run` evaluates it with orion-axl's own evaluator,
+  so the parity harness and `aspect configure` run the same driver. A driver of one's
+  own (`ctx.aspect.orion.run(driver = "<file>.axl:<function>")`) can add stages,
+  such as post-processing or custom reports, without Rust.
+- **The default resolution chain**, as an AXL library, `@orion//resolve.axl`.
+  Languages call it and replace any step.
+- **Shared language helpers** (label construction, import-path mapping, naming
+  conventions), as an AXL standard library under `@orion//`, not Rust builtins:
+  `@orion//paths.axl`, `@orion//labels.axl` and `@orion//naming.axl`.
+- **Formatting policy**, as AXL formatting profiles (see
+  [`starlark-cst` and `bazel-starlark`](#starlark-cst-and-bazel-starlark)): Rust keeps
+  the formatter's mechanism, and the `aspect configure` task passes the profile it formats
+  with.
+
+### Pipeline
+
+Each step is a stage of `orion.Run`, the run the driver gets; the default driver
+calls them in this order.
+
+| Stage | Steps |
+| --- | --- |
+| `run.on_start()` | every language's `on_start` |
+| `run.walk()` | 1 to 4, the core's directives; returns the directories visited, in post-order, as `orion.Dir`s (`.rel`, `.update`) |
+| `run.configure(dirs)` | 4, the languages' directives and `configure` |
+| `run.extract(dirs)` | 5 |
+| `run.generate(dirs)` | 6 and `map_kind`; returns the directories languages asked to index |
+| `run.merge(dirs)` | the pre-resolve merge |
+| `run.index(dirs)` | indexing |
+| `run.visit(rels)` | the lazy visits of step 7; the driver configures and indexes them |
+| `run.on_resolve()` | every language's `on_resolve` |
+| `run.resolve(dirs)` | 8; the first call finishes the index |
+| `run.emit(dirs)` | 9; nothing once the run has failed |
+| `run.on_finish()` | every language's `on_finish` |
+
+`run.failed`, `run.report(...)` and `run.build_file(dir)` (the directory's file as
+the run has it now) serve stages of a driver's own. A stage that cannot go on, such
+as a walk that meets an unknown generation mode, fails the driver and the run.
+
+1. **Discover.**
+   - Repo root, `MODULE.bazel` (module name, `bazel_dep` apparent names), `REPO.bazel`
+     `ignore_directories`, `.bazelignore`.
+   - `.gitignore` only where the reference honours it. aspect-gazelle enables it by
+     default (its `-gitignore` flag); upstream Gazelle does not. The core honours
+     them under `Options::gitignore` as aspect-gazelle does (`orion_core::gitignore`:
+     each directory's `.gitignore` adds to its parent's patterns, matched as go-git
+     matches them, and an entry they exclude is not listed), and the harness sets
+     it for aspect-gazelle's cases. `aspect configure` does not expose it yet:
+     whether its default follows Gazelle or aspect-gazelle is open.
+2. **Walk.**
+   - A parallel directory listing that honours `exclude`, `ignore`, `follow`,
+     `build_file_name` and `generation_mode`.
+   - It computes which directories are *updated* and which are only *indexed*, from
+     `--recursive`, `--index` and the positional directories, with v2's four walk modes.
+3. **Parse** the existing BUILD files with `bazel-starlark`.
+4. **Configure,** top-down. Each directory's config is its parent's, plus its own
+   directives, interpreted by each language's directive schema and optional
+   `configure` hook. A config is immutable once built.
+5. **Extract,** lazily: the stage lists the files each language claims, and a source's
+   extractions run through the cache when a `generate` callback first reads it.
+6. **Fix, then generate**, run by a dependency scheduler. Each language's `fix`
+   runs on the directory's BUILD file first, in run order, and generation sees the
+   fixed file.
+   - A directory runs once all of its descendants have run, the same post-order
+     contract Gazelle has, but directories with no ordering constraint between them run
+     concurrently.
+   - Within a directory, languages run in their configured order, so proto runs before
+     Go, C++, JS and Python and they see its rules as `other_gen`.
+7. **Map, merge and index.**
+   - Apply `map_kind` and `alias_kind`.
+   - Run the pre-resolve merge into the existing file.
+   - Index every rule in updated and indexed directories.
+   - Visit the directories languages asked for with `ctx.index_dirs`, as v2 visits
+     `RelsToIndex`: each with its unvisited parents, configured from its parent and
+     only indexed; a directory its parent's walk excludes, or that does not exist,
+     ends its chain. The default driver visits once, since an indexed-only
+     directory generates nothing and so asks for nothing; a driver may loop.
+8. **Resolve,** in parallel, since the index is read-only by now. Then run the
+   post-resolve merge.
+9. **Emit.** Fix loads, format, and write, print or diff.
+
+### Determinism
+
+- Every collection that reaches output is sorted by a total order, defined in the core
+  rather than left to each extension.
+- Callbacks cannot observe scheduling order:
+  - module globals are frozen;
+  - `ctx.data` flows only top-down;
+  - contributions to ancestors are merged in sorted contributor order.
+- Callbacks run on per-thread workers, each one `Module` heap and `Evaluator`
+  serving a bounded batch of calls; no Starlark value crosses a call, and
+  `print()` output is captured per call. See `spikes/parallel-axl.md`.
+
+### Watch mode
+
+`aspect configure --watch` keeps one `orion_core::Watch` session for the process and
+runs a cycle per settled batch of file events from the CLI's existing watcher
+(`fswatch` through `private/lib/watch.axl`; Ctrl-C ends the session as the watch
+supervisor does). The invariant, which tests enforce: after every cycle the BUILD
+files, the exit code and the messages are what a fresh one-shot run on the same tree
+gives.
+
+- **Kept warm across cycles:** the loaded languages (frozen AXL modules), the
+  extraction cache, the directory cache (listings and parsed BUILD files) and each
+  directory's results of each stage.
+- **Invalidation:** each changed path drops the listing of its directory, its own
+  and those below it, and of directories whose `directive_file` it is; a directory
+  listed again whose walk configuration changed drops its subtree too. Its stat
+  entry goes from the extraction cache. A change to `MODULE.bazel`, `REPO.bazel`,
+  `.bazelignore`, the WORKSPACE files, the repository configuration or a directory
+  to update sets the session up again; a change to a `MODULE.aspect`, a loaded
+  extension file or a directory above one also loads the languages again. A
+  watcher rescan sets up again too.
+- **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
+  drivers keep working, but each stage reuses a directory's previous result when
+  what it was computed from is the same:
+  - configure: same listing (by identity) and same parent configuration; a
+    directory configured again to the same values keeps its previous configuration,
+    so its `ctx.data` layer, which compares by identity, stays the one below it saw;
+  - extract: same listings and enabled languages;
+  - generate: same listings, configuration, sources and contributions from below;
+  - merge: the same generation; index: the same merge, configuration and listings;
+  - resolve: the same merge, and each recorded index lookup (`ctx.find`) finding the
+    same rules in the new index, which is how a change of providers reaches the
+    directories that import them. An index of the same records is the previous
+    cycle's and is not asked again; otherwise only lookups of the imports the
+    changed records provide are, unless a changed record embeds, is embedded or
+    shares its label;
+  - emit: the same resolution, so only files whose bytes change are written.
+
+  Paths a callback reads through its host (`ctx.extract`, `ctx.has_file`,
+  `ctx.dir`, `ctx.list_dir`, `ctx.read_build_file`) are recorded, and a result
+  whose callbacks read a changed path, a directory above it or a listing it is an
+  entry of is computed again. Configuration changes propagate by value: a BUILD
+  edit that leaves the directives' meaning alone regenerates only its directory.
+- **Own writes:** a cycle's writes are read again by the next cycle. A batch whose
+  paths are all files the session wrote, still as written, gets a cycle of its own
+  that reads them back, which changes nothing unless a language is not idempotent,
+  and once read back, they start no cycle at all.
+- **Rescans:** a watcher can lose events without saying so (macOS FSEvents does
+  under heavy I/O). While idle (no cycle running and no change pending in the
+  watcher), the task calls `Watch::rescan` every 60 seconds (`--watch=<seconds>`,
+  `--watch=no-rescan` for none) and after the machine wakes from sleep, seen as the
+  wall clock moving more than two seconds further than the monotonic clock across a
+  tick. A rescan reads no file: `DirCache::changed_since` stats each listed directory
+  and file (and each `directive_file`), and reports those whose status change time
+  (`ctime`, which no tool sets back) is at or after the session's last look at the
+  whole tree, less 100 ms for file systems stamping with a coarse clock, plus the entries a changed directory gained or lost
+  against its listing; the rescan runs an ordinary cycle with those paths, or
+  nothing. Directories the walk leaves out are not looked at, so a file outside the
+  listings that a callback reads (`ctx.list_dir` of an excluded directory) is only
+  caught by an event. The task reports a rescan's cycle only when it writes files or
+  ends otherwise than the cycle before. A rescan is one parallel stat walk:
+  with the profiling build, a quiet one takes 0.3 ms on publish-to-bcr (96
+  directories) and 20 ms on cockroach (2,804), where a fresh run takes 11 ms and
+  468 ms (`orion-parity tier2 watch --bench`).
+- **Modes:** `fix`, `diff` and `print` all mean per cycle what they mean for one
+  run, so none is refused with `--watch`. The task prints a line per cycle
+  (directories regenerated out of those updated, files written, time) and the
+  messages and output that differ from the cycle before.
+- **Checks:** `crates/orion-core/tests/watch.rs` drives scripted edits through a
+  session and compares each cycle with a fresh run; `orion-parity watch` (in
+  `orion/ci.sh`) and `orion-parity tier2 watch` (in the nightly) do the same over
+  the tier-1 cases and tier-2 repositories with edits derived from each tree, and
+  `tier2 watch --bench N` times a one-file change against a fresh run.
+
+### Merge
+
+Gazelle's `KindInfo` semantics, reimplemented:
+
+- **Matching:** by name and kind, then `match_attrs`, then `match_any`.
+- **Attribute sets:** `substitute` attributes; `mergeable` attributes (pre-resolve) and
+  `resolve` attributes (post-resolve); `non_empty` for deletion.
+- **`# keep`:** on rules, attributes and list entries.
+- **Edge cases:** `select()` and `list + select` values; empty-rule deletion; squashing.
+- **Selects of resolved values:** a kind's `select_merge` says how the value of a
+  `resolve` attribute merges into the existing one after resolution. `"platforms"`
+  (the default) is Gazelle's platform-string merge: a list plus selects keyed by OS,
+  by architecture and by OS and architecture, a key of no known platform failing
+  the merge with a logged "could not merge expression". `"any"` is gazelle_cc's
+  `ccPlatformStringsExprs` merge: a list plus one select with keys of any kind, each
+  merged with its counterpart; an existing value of another shape stays as it is,
+  unlogged. Before resolution, and for an attribute only the existing rule has,
+  values merge as platform strings whatever the kind says, as in Gazelle, where only
+  a value `Resolve` sets carries its own merge.
+- **Loads:** fixed from each kind's `loaded_from` plus `map_kind` loads, mapped to
+  apparent repo names through `MODULE.bazel`.
+
+### Index and resolve
+
+**The index** maps `(lang, import)` to records carrying:
+
+- a label;
+- the transitive closure of embeds;
+- an importable flag;
+- the providing language.
+
+**Sources of records**, in precedence order:
+
+1. rules in this repo, from `provides` declared at generate time or a language's
+   `imports` hook for existing rules;
+2. offline index files, in an Orion format of our own;
+3. `find` hooks.
+
+**Default resolution chain** for an import placeholder: `resolution` of
+`@orion//resolve.axl`, AXL over Rust's index lookup. Each step is a function a
+language may call or replace; a step returns absolute labels, `[]` when the rule
+itself provides the import, or None when it does not know the import and the chain
+goes on:
+
+1. `resolution.skip`: the language's `skip` callback (e.g. Go's standard library);
+2. `resolution.override`: `resolve` and `resolve_regexp` overrides (`ctx.override`);
+3. `resolution.index`: the index (`ctx.find`), less self-imports;
+4. `resolution.offline`: offline indexes; none are read yet, so it knows nothing;
+5. `resolution.finders`: the `find` callbacks of the languages enabled in the
+   directory (`ctx.finders`), less self-imports;
+6. `resolution.fallback`: the language's `fallback` callback;
+7. `resolution.unresolved(ctx, imp, severity)`: reports what nothing resolved as
+   `"ignore"` (the default chain's choice), `"info"`, `"warning"`, `"error"` or
+   `"critical"`, which fails the run as a callback's `fail()` does; an optional
+   import is never reported.
+
+`resolution.resolve_import(ctx, imp, unresolved = "ignore", ambiguous = "first")`
+runs the chain for one placeholder and writes the labels as in the rule's package.
+A `multiple` placeholder takes every label of the step that knows it; a single one
+takes one, and when that step gives several, `ambiguous` decides: `"first"` (the
+default chain's choice) takes the first, a severity reports them and resolves to
+nothing. An `ancestor` placeholder tries `<package>/<imp>` for the rule's package
+and each of its ancestors, nearest first, then `<imp>` alone, and resolves as the
+first candidate a step resolves to a label; `orion.Import` refuses `ancestor`
+together with `multiple`. `resolve_value` replaces the placeholders of an attribute
+value (inside a list by every label, elsewhere by its one label, a `multiple`
+placeholder there resolving to several labels being ambiguous);
+`resolve_rule(ctx, rule, unresolved = "ignore", ambiguous = "first")` is the
+`resolve` of a language without one, and the core calls it only for rules holding
+placeholders. A language that fails its run on an import nothing or several rules
+provide, as aspect-gazelle's orion does, resolves with
+`resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical")`.
+A language that needs full control supplies `resolve`, and can still call the
+library's steps it wants to keep; placeholders left in what its `resolve` sets are
+replaced by `resolve_value`.
+
+### `starlark-cst` and `bazel-starlark`
+
+A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust, split in two
+crates so the Starlark part stays free of Bazel knowledge. Neither is Orion-specific:
+they also serve a buildifier-style formatter and any other tool that reads or rewrites
+Starlark without losing comments or layout.
+
+**`starlark-cst`: generic Starlark.**
+
+- Lossless parser: comments as before, suffix and after; line breaks preserved where
+  `build.Format` preserves them; source positions kept.
+- Concrete syntax tree and generic edits: statements, call arguments, list entries,
+  comments.
+- Printer with two layout styles, the two that buildtools' printer has: a declarative
+  style (one list element per line, as in BUILD files) and the default style (as in
+  `.bzl` files). The caller picks the style and may supply print rules for blank lines
+  between adjacent statements and for calls printed as written.
+- No file names, tables, labels or rewrites.
+- Later users outside Orion: a native AXL formatter (`.axl` files in the default style,
+  replacing buildifier for AXL) and in-process formatting in `axl-lsp`. buildtools'
+  parser already covers AXL's typed parameters and return types.
+
+**`bazel-starlark`: Bazel's dialect.**
+
+- File types (BUILD, WORKSPACE, `MODULE.bazel`, REPO, VENDOR, `.bzl`, other), the
+  rewrite pass, labels, and the `MODULE.bazel` statement groupings.
+- `format(file)`: rewrite, then print, byte-identical to `build.Format` at the
+  profile's buildtools commit.
+
+The references link buildtools' `build` and `tables` packages as a library and call
+`build.Format`; none of them runs the buildifier binary, so its lint fixes (`warn`) and
+`.buildifier.json` table overrides are out of scope. Gazelle's own attribute ordering
+(by `tables.NamePriority`) happens in its rule sync, before `build.Format`. That layer
+(rules, attributes, loads, `# keep`, attribute ordering on sync), the counterpart of
+Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
+
+**Mechanism and policy.** Rust holds the mechanism: the lexer, the parser, comment
+attachment, the printer's layout, and each rewrite and statement grouping as a tree
+algorithm. Everything `build.Format` keeps as data is policy, in a profile. Keeping up
+with buildifier should mostly mean generating a new profile.
+
+- **Mechanism features.** Every behaviour that some synced buildtools commit has and
+  another lacks is a named feature, selected independently: `starlark_cst::Feature`
+  for the lexer, parser, walk and printer (`type_annotations`, `ellipsis_values`,
+  `cast_isinstance`, `walk_type_annotations`, `def_header_comments`,
+  `block_trailing_comments`, `clamp_negative_padding`, `header_suffix_comments`,
+  `final_param_comments`, `flush_comments_before_dedent`) and
+  `bazel_starlark::profile::Feature` for the rewrite pass (`bzl_visibility_sort`).
+  Grammar features select generated parser tables: each synced commit whose
+  `build/parse.y` differs from the earlier ones' has its own `tables_<commit>.rs`, and
+  a combination of grammar features no commit has does not load. No features is
+  buildtools 2eb4fccefb52.
+- **Profiles.** A profile names its features and holds, as data: the file-name to
+  file-type rules (first match wins, on the lowercased base name), each file type's
+  layout, the rewrites in order with the file types each runs on, the statement
+  groupings each file type keeps together, the calls each file type prints on one line
+  exactly when the source did, and buildtools' `tables` values (`IsLabelArg`,
+  `LabelDenylist`, `IsSortableListArg`, `SortableDenylist`, `SortableAllowlist`,
+  `NamePriority`, `StripLabelLeadingSlashes`, `ShortenAbsoluteLabelsToRelative`,
+  `IsModuleOverride`). The schema is the AXL `Profile` and `Tables` records in
+  `@aspect//starlark_format/profile.axl`, documented there; `derive(base, name, ...)`
+  adapts a profile, for example declaring a macro's attributes sortable or label-typed,
+  or replacing a field.
+- **Where profiles live.** The formatter is not Orion's, so its profiles are a builtin
+  AXL module, `@aspect//starlark_format/`, in the CLI's builtins
+  (`crates/aspect-cli/src/builtins/aspect/starlark_format/`): one generated file per
+  synced commit, the hand-written `axl` profile, `default.axl` and the index
+  `profiles.axl`, which exports them as `profiles` with `DEFAULT`, `derive` and the
+  schema. They are the one source of truth.
+  `bazel-starlark-profile` evaluates them with starlark-rust and converts a profile
+  value into `bazel_starlark::Profile`, checked and frozen once, so formatting a file
+  costs no AXL. It also generates `bazel-starlark`'s compiled-in copies
+  (`profiles_generated.rs`) from the same files, and its tests fail when they drift;
+  that is how `bazel-starlark` stays free of starlark-rust and how the `Buildtools`
+  values keep naming their profiles.
+
+**Who gets which profile.**
+
+| User | Profile |
+| --- | --- |
+| `aspect configure` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
+| `aspect configure` on a repository whose root BUILD file says `# aspect:format_profile <name>` | that builtin profile, such as `buildtools_2eb4fccefb52` to keep Gazelle v2's formatting; the Orion-only directive is read from the root BUILD file before anything is parsed (`orion_core::config::pinned_profile`), is an error elsewhere, and an unknown name fails the run |
+| Orion parity cases | the reference's pinned commit: `buildtools_2eb4fccefb52` for Gazelle v2, `buildtools_eaa4d125b423` for aspect-gazelle |
+| The native AXL formatter | `axl`: `DEFAULT`'s generic Starlark formatting, every file the `default` type, no BUILD-file rewrites |
+| Rust callers that name no profile | `buildtools_2eb4fccefb52`, the functions without `_with` |
+
+**Syncing a buildtools commit.** `crates/starlark-cst/tools/sync.py <commit or tag>`
+(see `crates/starlark-cst/tools/README.md`):
+
+1. records the commit in the ledger `crates/starlark-cst/tools/buildtools.json`, which
+   also reviews every upstream commit that touches `build/` or `tables/`: the features
+   it added, the profile fields it changed, or why it changes nothing `build.Format`
+   does;
+2. lists the upstream commits since the last synced one that the ledger does not
+   review, with the files they touch;
+3. regenerates the parser tables when the grammar changed;
+4. builds the `build.Format` oracle at the commit and reads its facts: the `tables`
+   values from the linked package, and the policy `build` keeps in code (the rewrite
+   registrations, `getFileType`, `formattingMode`, `compactStmt` and the compact calls)
+   with `go/ast`, checking the file-type rules against `build.Parse`. A table or
+   grouping no profile field covers is listed as uncovered;
+5. writes the profile and regenerates the compiled-in copies;
+6. settles every formatter set at the commit, a new manifest column, and imports its
+   `build/testdata`;
+7. runs the corpus test with the new profile and writes its failures in the agent
+   loop's groups format (area: formatter).
+
+An upstream commit that adds mechanism needs a new feature, ported in Rust and named
+in the ledger, before the profile can enable it. buildifier v10.2.0 (82285db8e1af)
+changed mechanism only: `ellipsis_values`, `cast_isinstance`,
+`header_suffix_comments`, `final_param_comments` and
+`flush_comments_before_dedent`; its policy is eaa4d125's.
+
+**Oracle.**
+
+- Tier 1 is buildtools' own `build/testdata` pairs at each synced commit.
+- For every BUILD and `.bzl` file in the corpus, `format(parse(x))` must equal
+  `build.Format` of `x`, settled once with a small Go program linking each synced
+  buildtools commit. Buildifier with lint off is equivalent at the same commit.
+- The references vendor two buildtools commits: `2eb4fcc` (the Gazelle v2 build) and
+  `eaa4d125` (aspect-gazelle). They format differently in a few places: REPO, VENDOR
+  and `*.build.bazel` files get BUILD layout only at `eaa4d125`, which also adds newer
+  syntax (annotated assignments, `type` aliases, generic `def`), moves comments after
+  one-line blocks and in multi-line `def` headers, and sorts `visibility([...])` in
+  `.bzl` files. Each case uses its reference's profile, and the parity sets run every
+  case with every synced commit's profile.
+- Real files are mostly formatted already, so seeded mutants of them (layout changes
+  and changes the rewrite pass reverts) exercise the rewrite pass and the printer's
+  decisions. Both full sets regenerate from pinned sources
+  (`orion/parity/buildfile/full.sh`); CI runs the subsets that cover the same
+  features, lines, regions and branches of the two crates as the full sets
+  (`minimise.py`), plus minimised regressions.
+- This is the first target for the agent loop, because the oracle is cheap and exact.
+
+### `orion-extract`
+
+**Registry.** Every kind of extraction has an id and a result schema version, and
+`orion.extract.*` names it. A native extractor takes no arguments; a query kind takes
+its query (`ast` also its grammar). Adding one is a `Kind` implementation and a line in `Registry::builtin`; the
+engine, the cache and the AXL bindings need no change. An extension that declares a
+kind this CLI lacks fails to load, naming the kinds it has.
+
+**Query kinds:**
+
+- implemented: `regex` (every match, each with `text`, `groups` and `named`; `^` and
+  `$` match at line boundaries), `raw` (the content as a string), and
+  `ast(grammar, query)`, a tree-sitter query over the file parsed with a shared
+  grammar (below): every match, each with `pattern` (the query pattern's index) and
+  `captures` (capture name to the nodes captured, each with `kind`, `text`, `line`,
+  `column`, `end_line` and `end_column`, 1-based, columns in bytes), filtered by the
+  query's text predicates (`#eq?`, `#match?`, `#any-of?` and their negations);
+- planned behind the same interface: JSON (jq), YAML and TOML (yq) queries; until
+  then an extension reads the whole document with `jsonc`, `yaml_document` or
+  `toml_document` and walks it in AXL;
+- each extraction takes a `filter` glob (matching the base name, or with a `/` the
+  path relative to the package) and a query kind also a `prefilter`, text the content
+  must contain, checked first because it is cheap, as in orion.
+
+**Native extractors**, with schemas versioned as part of the API:
+
+| Extractor | Parses | Status |
+| --- | --- | --- |
+| `go_file` | package clause, imports, build constraints, cgo directives, `go:embed`, `main` | version 1, over the Go grammar, Gazelle's `goFileInfo` ported; checked against Gazelle's own code on 48,000 files |
+| `c_preprocess` | includes (quoted or `<...>`, with their lines), the `#include`/`#define`/`#undef`/`#if` tree with conditions as expression records, `main` detection and parse errors, as gazelle_cc's parser reads them; evaluating conditions for a platform's macros is the extension's | version 1, gazelle_cc's own lexer and parser ported byte for byte rather than the shared `cpp` grammar, because gazelle_cc's lexer has quirks a grammar does not reproduce (an unanchored integer pattern reads `#define X -128` as `-12`). Checked against gazelle_cc's own parser (`examples/dump.rs`) on 7,623 files (the gazelle_cc fixtures, the cc tier-2 repositories and the C/C++ files under 256 KB of Go modules): equal on every file, includes, `main`, the tree, macro bodies and error messages alike |
+| `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1, aspect-gazelle's oxc visitor, lifted (see Grammars) |
+| `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, `goexlib/jsonc`'s strip and a strict JSON parser (see Grammars) |
+| `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 2, reading YAML as `yaml_document` does (every document for version 9) |
+| `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
+| `toml_document` | a TOML file, untyped: tables as dicts (keys sorted), arrays as lists, strings, integers and booleans typed, floats and dates as their text | version 1 on the `toml` crate (TOML 1.1) |
+| `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
+| `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.1 pins) |
+| `kotlin_file` | package, imports (with `.*` and `as` aliases), top-level `main` detection, top-level declaration names and identifier and syntax errors, as aspect-gazelle's Kotlin parser reads them with its own tree-sitter query | version 2 over the shared `kotlin` grammar (fwcd `6b97885`, the commit aspect-gazelle pins) |
+| `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses with the features of the run's formatting profile, which join the cache key |
+
+A kind's result depends on the content alone unless the kind names the part of the
+path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`
+one); that part then joins the cache key.
+
+**Pipeline.** After configuration, the core lists the files each language's source
+groups claim in the directories it updates. `ctx.sources.<group>[i].extracted` is
+computed when a `generate` callback first reads it, on that callback's worker thread,
+through the cache: a struct of the language's results by extract key, each `None`
+where the filter or prefilter left the file out or the extraction failed. Listing
+`ctx.sources` reads nothing, so a file no callback reads is never read or parsed, as
+the references parse only the files they use; generation runs in parallel across
+directories, so extraction does too. A failure is an error reported with its
+directory when a callback first reads that result, once per file and extraction. In
+watch mode each read counts as a read of the file, as `ctx.extract`'s does, so a
+change to the file runs again exactly the directories that read it.
+
+**Cache.**
+
+- A result is keyed by blake3 of the file's content (blake3) and the extraction's
+  key, which covers the kind's id and version, its arguments and its prefilter. Errors
+  and prefilter misses are cached too. A result never goes stale.
+- A stat table maps each path to its content hash with its size, modification time
+  and inode, so a warm run reads no file whose stat is unchanged. A file modified
+  less than two seconds before it was read gets no stat entry (git's "racily clean"
+  rule).
+- In memory, the tables are split over 64 locks; a cache can serve any number of
+  runs, as a watch session does. The CLI keeps one per checkout per process.
+- On disk it is one bincode file per checkout:
+  `${ASPECT_CLI_CACHE}/orion/extract/<sha256 of the root>/extract.bin`, else under
+  `<cache dir>/aspect/orion/extract`, written atomically when a run changed it.
+  Saving drops results unused for 30 days and stat entries of deleted files.
+- A watch cycle drops the stat entries of the paths that changed, so a write inside
+  one timestamp tick cannot hide behind an unchanged stat; otherwise the stat table
+  and the content hash decide.
+
+**Grammars: one per language, shared by AST queries.**
+
+- The AXL API sees an extraction's result schema and nothing of how it parses. What
+  extensions parse with directly is `orion.extract.ast`, tree-sitter queries over a
+  registry of grammars in orion-extract (Go, Python, Kotlin, Java, TypeScript, TSX,
+  JavaScript, C, C++, Ruby, Rust, Starlark, JSON and HCL), the same grammars for
+  built-in extensions and users' extensions. A file is parsed at most once per
+  grammar per run, and the tree is shared by every extraction that reads it.
+- A native extractor (`go_file`, `js_module`, `python_module`, `c_preprocess`, ...)
+  uses the parser that matches its reference: the shared tree where it does (`go_file`,
+  `python_module`), else the reference's own parser or a port of it. `js_module` uses
+  oxc, aspect-gazelle's parser; `proto_file` ports Gazelle's regex scanner, quirks
+  included; `c_preprocess` ports gazelle_cc's lexer and parser, quirks included; Starlark `load` extraction uses `starlark-cst`, the formatter's own
+  lossless parser; `jsonc` keeps `goexlib/jsonc`'s strip in front of a strict JSON
+  parser, because the JSON grammar rejects what aspect-gazelle accepts (trailing
+  commas, common in `tsconfig.json`; whitespace inside a value that the strip deletes,
+  so `[1 2]` reads as `[12]`; a stray `/`, which the strip drops).
+- Patched grammars. `typescript` and `tsx` (`0.23.2+orion.1`) are tree-sitter-typescript
+  0.23.2, the latest release and unchanged upstream since, with a grammar patch, built
+  by `crates/tree-sitter-typescript-orion`. The release cannot parse two constructs
+  TypeScript accepts: an import type as a call's or an instantiation's type argument
+  (`x<typeof import("a")>()`, `x<import("a").T>()`; elsewhere, such as
+  `x<Array<typeof import("a")>>()` or a type annotation, it can), because a static
+  precedence picks the expression reading of `import(...)` before the type reading can
+  finish; and TypeScript 5's `export type * from "a"` and `export type * as A from
+  "a"`. For AST queries the release leaves an `ERROR` node there or, for some
+  multi-line type arguments, reads them as comparisons; `js_module` parses with oxc and
+  never depended on them.
+  - The repository holds the upstream inputs unchanged (each dialect's `grammar.json`
+    and `scanner.c`, `common/scanner.h`, the license) and the patch:
+    `patches/define-grammar.js.diff` (20 lines of `common/define-grammar.js`: the
+    precedences become parse-time conflicts, and `export type` takes `*` and
+    `* as`), the source of truth, and the `<dialect>-grammar.json.diff` it yields.
+  - The build script applies the `grammar.json` patches and generates both parsers
+    with the `tree-sitter-generate` crate matching the runtime (0.25.10, ABI 14), with
+    no Node and no committed `parser.c`, then compiles them with the scanners. Cargo
+    and Bazel cache the result, so the cost falls on clean builds: about 40 s of
+    generation for both dialects, with the generator optimized (a
+    `profile.dev.package` override and a `crate.annotation`) and its dependencies not.
+  - `check.sh` (development only; git, Node and tree-sitter CLI 0.24.4) checks that
+    the vendored files are v0.23.2's, that the JSON patches are what the grammar.js
+    diff generates, and that the generated parsers give the released parser's trees
+    (every node's kind, field, flags and byte range). Unpatched, they do on all 5,796
+    TypeScript and TSX files of the JS fixtures, the tier-2 repositories and a
+    `node_modules` of public packages. Patched, on all but 10, each containing one of
+    the two constructs where the release leaves an `ERROR` node; the patched parsers
+    add no error anywhere.
+- Grammars are pinned per API version. A grammar upgrade that changes node types needs
+  a new API version. An extraction's cache key covers the versions of the grammars it
+  parses with, so an upgrade invalidates its cached results.
+- The registry (`orion_extract::grammar`), with the pins, which follow aspect-gazelle's
+  tree-sitter module where it has the grammar: `c` 0.24.2, `cpp` 0.23.4, `go` 0.25.0,
+  `hcl` 1.2.0, `java` 0.23.5, `javascript` 0.25.0, `json` 0.24.8, `kotlin` (fwcd,
+  commit `6b97885`), `python` 0.25.0, `ruby` 0.23.1, `rust` 0.24.2, `starlark` 1.3.0, `tsx` and
+  `typescript` 0.23.2 patched (see above), on the tree-sitter 0.25 runtime.
+- A file's extractions run over one `Source`, which parses it with a grammar the first
+  time one asks for that grammar's tree; native extractors read the same tree
+  (`source.tree(grammar)`). Results are cached by content, so a warm run parses nothing.
+- Binary size: the grammars' compiled parse tables add about 17 MB to a release binary
+  (Kotlin 5.4 MB, C++ 3.5 MB, TypeScript and TSX 2.9 MB, Ruby about 2.1 MB, Rust
+  1.1 MB, the rest under 1 MB each, the runtime 0.2 MB).
+
+## AXL extension API, version 0
+
+API version 0 is unstable and may change in any commit on the branch. Version 1 is
+frozen by Greg before extensions move to their rulesets; that is the one human
+checkpoint in the plan.
+
+### Before freezing version 1
+
+Porting the aspect-gazelle orion fixtures surfaced friction in version 0 that should be
+fixed before the freeze, since version 1 is add-only:
+
+1. Language names must be identifiers, and `resolve` override directives match the
+   language name, so ids and providers containing `-` cannot carry over.
+2. Every extension repeats the same strict resolution policy (`resolve_rule` with
+   `unresolved`, `ambiguous` and `main_repo`); a language-level policy should replace it.
+3. Critical failures print a traceback through library internals, and the prefix runs
+   the language name into the message.
+4. Indexing existing rules in packages the run does not update needs a hand-written
+   `imports` hook; it should have a default.
+5. `ctx.directives` exists only in `configure`, so "set in this directory" needs a
+   `ctx.data` handoff.
+6. `ctx.has_file` takes a repository-relative path while `ctx.files` is
+   directory-relative.
+7. There is no number directive; `orion.directive.bool` is strict and
+   `orion.directive.list` splits on whitespace.
+8. Reading extraction results is awkward: a filtered-out extraction is `None`, AST
+   captures need `[0].text`, and `yaml_document` returns scalars as strings.
+9. `ctx.targets.add` takes the kind first, unlike the old API; easy to get wrong.
+10. `ctx.targets.provide` is documented for files but works for any name. Done: it is
+    documented for names of files and targets, labels and deferred imports (item 12).
+11. `orion.extract.json`, `yaml` and `toml` constructors exist without registered kinds.
+12. Symbols with a concrete label in another package, and deferred symbols resolved in
+    the declaring directory's scope, as aspect-gazelle's `add_symbol` with a label or
+    an `aspect.Import`. Done: `ctx.targets.provide(provider, symbols)` takes, besides a
+    file or target name of the directory, an absolute label or an `orion.Import`, and
+    `ctx.find` resolves the deferred providers it meets, so it keeps returning labels
+    (see `ctx.find` below; `crates/orion-core/src/lookup.rs`). Decided: a deferred
+    provider resolves through the core's fixed chain (a `resolve` directive in the
+    declaring directory, then the declaring language's index, deferred providers
+    again), as aspect-gazelle does, not the declaring language's own `resolve` chain;
+    a per-language chain can be added later without breaking the API. Where Orion
+    differs from aspect-gazelle:
+    - The index of the declaring language is the scope: aspect-gazelle's extensions
+      all share one Gazelle language, Orion's are languages of their own, so a
+      deferred provider of one never sees another's providers, and an import cycle
+      never spans two languages.
+    - Providers named by label are indexed with rules: a single import
+      takes them when there are any, in index order, and ranks only deferred
+      providers by nearness; aspect-gazelle ranks every `add_symbol` entry, concrete or
+      deferred, after the rule index. A language ranks concrete providers itself, as
+      `imports-symbol-nearest` does. The single-import fallback to another import
+      language is the language's `fallback` callback, as for concrete symbols.
+    - A deferred import of one rule that several rules provide passes them all up to
+      the importer, whose `ambiguous` decides; aspect-gazelle fails it as ambiguous.
+    - An import whose only providers are deferred ones that resolve to nothing is
+      unknown to the index step, so the default chain goes on and, unless optional,
+      reports the import itself after the deferred imports; aspect-gazelle reports
+      only the deferred imports. Under `unresolved = "critical"`, which the ports use,
+      `ctx.find` fails first, so the output is the same.
+
+### Stability rules from version 1
+
+- Add-only within a major API version:
+  - new keyword arguments get defaults;
+  - new ctx fields and result fields may appear;
+  - nothing is removed or changes meaning.
+- An extension declares `api = N`. The CLI runs the current and previous API versions,
+  and refuses newer ones with a clear message.
+- `orion.has(feature)` lets an extension probe for optional capabilities.
+- `orion.experimental.*` is outside the contract.
+
+### Registration
+
+A module declares its languages in its `MODULE.aspect`, and `aspect configure` runs
+those of the root module and of every module the CLI loads:
+
+```python
+use_orion_language("orion/go.axl", "go", "proto")
+```
+
+Extension files are evaluated by Orion, not the task runtime: they get the
+Starlark standard library and AXL's value types, but no `ctx.std`, tasks,
+traits or features, and their loads reach only `@orion//orion.axl`, the rest of
+the `@orion//` library and files of their own module.
+
+```python
+load("@orion//orion.axl", "orion")
+
+go = orion.language(
+    name = "go",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "go_library",
+            loaded_from = "@rules_go//go:def.bzl",
+            match_attrs = ["importpath"],
+            non_empty = ["srcs", "deps", "embed"],
+            mergeable = ["srcs", "importpath", "embedsrcs", "cgo", "clinkopts", "copts"],
+            resolve = ["deps"],
+            substitute = ["embed"],
+        ),
+    ],
+    directives = {
+        "go_prefix": orion.directive.string(gazelle_prefix = True),
+        "go_search": orion.directive.list(args = 2, repeated = True),
+        "go_naming_convention": orion.directive.enum(
+            ["import", "go_default_library", "import_alias"],
+            gazelle_prefix = True,
+        ),
+    },
+    sources = {"go": orion.match.extensions(".go"), "c": orion.match.extensions(".c", ".h", ".s")},
+    extract = {"info": orion.extract.go_file(filter = "*.go")},
+    configure = _configure,     # optional: derive values into ctx.data
+    fix = _fix,                 # optional
+    generate = _generate,       # optional
+    imports = _imports,         # optional: index existing (hand-written) rules
+    resolve = _resolve,         # optional: replaces resolution.resolve_rule
+    skip = _is_std,             # optional: imports that need no label
+    find = _find,               # optional: cross-language or out-of-index lookup
+    fallback = _fallback,       # optional: last resort before "unresolved"
+    on_start = None, on_resolve = None, on_finish = None,
+)
+```
+
+**Data files.** A table an extension ships, such as cc's index of the headers BCR
+modules provide, is a data file rather than a literal in AXL, so a run that never
+consults it does not pay to parse and hold it:
+
+```python
+_INDEX = orion.data_file("./bzldep_index.json")    # when the module loads
+
+def _resolve(ctx, rule):
+    label = _INDEX.json().get(header)            # read and decoded on first call
+```
+
+`orion.data_file(path)` is called when the module loads; the path resolves as a load
+path does (`./x` and `../x` from the loading file's directory, anything else from the
+module root, never outside it), and the file must exist then, though nothing reads it.
+The returned `orion.DataFile` is frozen with the module and shared by every worker:
+`json()` reads the file and decodes it as `json.decode` does on the first call, from
+whichever thread makes it, and every later call in the run returns that frozen value.
+The file is listed with the extension files, so watch mode loads the languages again
+when it changes.
+
+### Callbacks
+
+**General rules:**
+
+- Every callback is pure with respect to module state, which is frozen.
+- State flows only through:
+  - `ctx.data`, inherited top-down and writable only in `configure`;
+  - generated rules and `provides` declarations, to the index;
+  - ancestor contributions, read by ancestors.
+
+- Every callback takes a `ctx`; `imports` and `resolve` take the rule too, `skip`
+  and `fallback` the `orion.Import`, and `find` the language asking and an
+  `orion.ImportSpec`.
+- A callback that fails is a critical error: the run fails and writes nothing.
+
+**`configure(ctx)`**
+
+- Runs in every configured directory, a directory after its parent.
+- Reads: `ctx.rel`, `ctx.config` (typed directive values, inherited),
+  `ctx.directives` (this directory's directives the language declares, each with
+  `.key` and `.value`, in file order), `ctx.bzlmod` (whether the repository builds
+  with Bzlmod: Gazelle's `-bzlmod`, by default whether the root has a
+  `MODULE.bazel`), `ctx.build_file` (read-only, or `None`),
+  `ctx.should_fix` (whether destructive fixes are allowed), `ctx.repos` (the
+  repository rules of the repository configuration: Gazelle's `-repo_config` file,
+  under Bzlmod by default the `go_deps` configuration rebuilt from `MODULE.bazel`,
+  else the WORKSPACE file, with its `# gazelle:repository` directives and the repositories
+  of the macros its `# gazelle:repository_macro` directives name, as `orion.Rule`s),
+  `ctx.build_file_names` (the names
+  a BUILD file may have in the directory, the first naming new ones), `ctx.index`
+  (`all`, `lazy` or `none`) and `ctx.repo_root` (the root's absolute path).
+- Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
+  the callback returns is what the directory's other callbacks and its subdirectories
+  see. Every other callback gets it frozen, so a write there fails the callback.
+- Another language's configuration, as a Gazelle language reads and sets another's
+  (rules_buf's sets proto's `strip_import_prefix` at a buf module's root):
+  `ctx.other_config(lang)` is language `lang`'s typed directive values as a struct
+  (this directory's when `lang` runs earlier, else the values it starts from here),
+  or `None` when the run has no language `lang`; `ctx.set_other_config(lang, key,
+  value)` sets one of its directives for this directory and those below, as if the
+  BUILD file set it before its own lines of `lang`, so they still win. Unlike
+  Gazelle, where a language running before the one it sets writes into the parent
+  directory's configuration (and so reaches the parent and its later
+  subdirectories), a write never leaves the directory's subtree.
+- A directory's data is a frozen layer over its parent's: the core freezes it once
+  after `configure`, and every callback of the directory and every directory below it
+  shares the values it did not replace, so a large table set at the root exists once
+  per run. In `configure` the keys are writable, but an inherited value is frozen:
+  replace it (`ctx.data["k"] = ctx.data["k"] + [x]`) rather than change it in place
+  (`ctx.data["k"].append(x)` fails at that line).
+
+**Views of BUILD files**
+
+- `ctx.build_file` is an `orion.BuildFile`: `.path`, `.rules` (in file order),
+  `.stmt_count` and `.loads` (each `load` with `.name` and `.symbols`).
+- An `orion.Rule` has `.kind`, `.name` (empty for a rule without one), `.index` (its
+  statement index), `.keep` (whether the rule is marked `# keep`), `.args` (its
+  positional arguments, each a plain value or an `orion.Expr` as `rule.attr` gives
+  them, such as `go_prefix("example.com/m")`'s) and `.attrs` (attribute names).
+  - `rule.attr(key, default = None)` is the plain value of a literal attribute (a
+    string, int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
+    literals), and an `orion.Expr` otherwise.
+  - `rule.expr(key)` is the attribute's expression verbatim, an `orion.Expr`. Used as an
+    attribute value of a generated rule, an `orion.Expr` is copied into the BUILD file
+    unchanged, comments included.
+  - `rule.private(key, default = None)` is the rule's private data (see below).
+
+**Methods every ctx has.**
+
+- `ctx.apparent_name(module)` is the apparent name `MODULE.bazel` gives a module, or
+  `""` when it has no `bazel_dep` on it.
+- `ctx.extract(key, path)` (in `configure`, `generate` and the callbacks of a rule)
+  runs the language's extraction `key` on any repository file
+  through the extraction cache, whatever its filter: the result, or `None` when the
+  file does not exist. It is how a language reads files outside its source groups,
+  such as JS's `tsconfig.json` chain, `package.json` files and pnpm lockfile.
+- `ctx.has_file(path)` (in the same callbacks) is whether the walk lists the regular
+  file `path`, listing the directories on the way when the walk has not (as
+  aspect-gazelle's `WalkHasPath`), so a file the walk leaves out does not count,
+  nor one below a directory whose listing failed (a BUILD file that does not parse).
+- `ctx.report(severity, message, path = None)` reports a message (see Errors).
+  `path`, relative to the repository root (`""` for the root), names the file or
+  directory it is about; the message is printed after that path made absolute, as
+  Gazelle prints a file's path. What a callback prints and reports keeps its order.
+- In `configure` and `generate`, `ctx.list_dir(rel)` (a directory's `files` and
+  `dirs`, sorted, a symbolic link counting as a file, or `None`) and
+  `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
+  the file system as it is, without the walk's exclusions, for references that read
+  it that way. Unlike `ctx.dir`, they see what `exclude` leaves out: Gazelle's Go
+  language embeds an excluded directory's files that `//go:embed` patterns match,
+  and detects the naming convention from the BUILD files below the root, and
+  rules_python's `os.Stat` checks for `.pyi`, `__init__.py` and `conftest.py`
+  files see them however the walk fares.
+
+**Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
+doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
+value when it is a literal), `.glob` (`patterns` and `excludes` of a `glob(...)` call,
+as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `+`).
+`rule.attr_keep(key)` is whether an attribute's assignment is marked `# keep`, and
+`rule.kept_items(key)` the strings of its list marked `# keep`.
+
+**`generate(ctx)`**
+
+- Reads:
+  - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
+    `ctx.dir_name` (the directory's base name, and the repository root directory's
+    own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
+    `ctx.config`, `ctx.data`;
+  - `ctx.files` (`regular`, `subdirs`, `generated`);
+  - `ctx.sources.<group>`, each a source with `.path` and `.extracted`, computed
+    when first read (see `orion-extract`);
+  - `ctx.build_file` (read-only);
+  - `ctx.other_gen` and `ctx.other_empty`: the rules languages earlier in the run
+    generated and marked empty in this directory, as `orion.Rule`s with their private
+    data;
+  - `ctx.match(kind, name, attrs = {})`: the rule of `ctx.build_file` a generated rule
+    would merge into, as the merge matches (name and kind, then `match_attrs`, then
+    `match_any`), or `None`. A language that names its rule after the existing one,
+    as Gazelle's proto does, makes the name other languages see the final one;
+  - `ctx.map_kind(kind)`: the kind a `map_kind` directive in effect maps a kind to;
+  - `ctx.alias_kind(kind)`: the kind an `alias_kind` directive in effect declares
+    `kind` a wrapper of, or `None`, for a language that checks an existing rule's
+    kind itself, as rules_python's `kindMatches` does;
+  - `ctx.dir(rel, ignore_errors = False)`: another directory's files as the walk
+    lists them, listing the directories on the way when the walk has not (as
+    `ctx.has_file` does): a struct with `regular`, `subdirs` and `generated` like
+    `ctx.files`, or `None` for a directory the walk leaves out or that does not
+    exist, and, as Gazelle's `GetDirInfo` fails, for one whose listing or whose
+    ancestor's listing hit an error (a BUILD file that does not parse) unless
+    `ignore_errors`. Its files' extraction results come through `ctx.extract`. Go
+    reads whether `testdata` is empty with it; rules_python's `project` generation
+    mode walks the subdirectories of a package with `ignore_errors`, as its
+    `filepath.WalkDir` does;
+  - `ctx.contributions(key)`: what the language's `generate` contributed under `key`
+    in directories below, as structs with `rel` (the contributing directory) and
+    `value`, ordered by `rel`, then by call.
+- Emits:
+  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {})`.
+    - `name` may be empty, for a rule without one, such as `package`.
+    - `kind` is one of the language's kinds, a kind another language of the run
+      declares, merged and loaded as that language declares it (as a Gazelle
+      language may generate any kind of the binary), or a generic kind of the core
+      (`alias`, `filegroup`), which Gazelle's languages emit without declaring. The
+      emitting language resolves the rule. It is indexed by its `provides`, or
+      without them through the `imports` hook of the language that declares its
+      kind, as Gazelle indexes a rule by its kind.
+    - Attribute values are bools, ints, strings, lists, string-keyed dicts,
+      `orion.Expr` values, `orion.Import(...)` placeholders, `orion.Select(branches)`
+      (a `select`; `+` concatenates it with lists and other selects, written as
+      Gazelle writes its platform-specific values: keys sorted, `//conditions:default`
+      last, a leading list one entry per line) and `orion.Glob(patterns, exclude = [])`.
+      `None` leaves the attribute out.
+    - `insert_at` places a rule that matches no existing rule before that statement of
+      the BUILD file instead of at its end.
+    - `private` is the rule's private data.
+  - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
+    existing rule is emptied first, then the emitted one merges, as in Gazelle.
+  - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
+    `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
+    target of the directory, an absolute label (`//pkg:name`, `@repo//pkg:name`) of a
+    target in any package, or an `orion.Import`: a deferred provider, which provides
+    whatever that import resolves to, resolved once in the declaring directory's scope
+    and the same for every importer (see `ctx.find`). A provider named by label is
+    found once with a rule of its label, and neither replaces the other's imports. JS
+    indexes every file by the paths it can be imported as, under its own import
+    language, so a raw file reference resolves to the file's label.
+  - `ctx.targets.edit_existing(name, kind = None, remove = [])`: changes the kind of
+    the BUILD file's rule `name` and removes attributes (`# keep` notwithstanding)
+    before generated rules merge into it, as aspect-gazelle's JS language turns a
+    `ts_project` into a `js_library`.
+  - `ctx.index_dirs(rels)`: directories, relative to the repository root, whose
+    rules resolution needs indexed, as Gazelle's `RelsToIndex`. When the run indexes
+    (`--index=lazy` or `all`), each one not visited is visited with its parents and
+    indexed; its subdirectories are not. Proto's `proto_search` asks this way, and JS
+    for its imports, as aspect-gazelle's `RelsToIndex`.
+  - `ctx.contribute(ancestor_rel, key, value)`: a value for directory `ancestor_rel`,
+    above this one, whose `generate` reads it with `ctx.contributions(key)`; Go
+    records its packages this way, for `testdata` and `//go:embed` in the directories
+    above.
+
+**`fix(ctx)`**
+
+- Runs in each updated directory with a BUILD file, every language in run order,
+  before any language generates there; generation sees the fixed file. Only
+  destructive fixes need `ctx.should_fix`.
+- Reads `ctx.rel`, `ctx.config`, `ctx.data` and `ctx.should_fix`; `ctx.build_file`
+  is editable:
+  - its rules: `rule.delete()`, `rule.set_kind(kind)`, `rule.set_attr(key, value)`
+    and `rule.del_attr(key)`, and the expression-level fixes of Gazelle's `rule`
+    package: `rule.flatten_attr(key)` (`FlattenExpr`: a list plus platform
+    `select()`s of strings made one sorted list, comments merged) and
+    `rule.squash_into(dst)` (`SquashRules`: the rule merged into `dst`, another rule
+    of the file, and deleted; when a value cannot be squashed the run logs it and
+    neither rule changes);
+  - its loads, each an `orion.Load` (`.name`, `.symbols`, `.index`):
+    `load.delete()`, `load.add(symbol)` and `load.remove(symbol)`;
+  - `ctx.build_file.add_load(name, symbols, index = ...)` inserts a load before
+    statement `index`.
+- Edits apply as Gazelle's `rule.File` applies them: a deleted statement goes and
+  an inserted one goes before the statement at its index. Outside `fix`, a BUILD
+  file and its rules and loads are read-only.
+
+**`imports(ctx, rule)`**
+
+- Returns `orion.Indexed(imports = [orion.ImportSpec(lang, imp)], embeds = [...],
+  importable = ...)` for a rule of one of the language's kinds, or `None` when the rule
+  cannot be imported.
+- `ctx` has `.rel`, `.config`, `.data`, `.label` (the rule's label) and `.files` (the
+  regular files of its package, so a `glob()` in `srcs` can be expanded), and
+  `ctx.dir(rel)` as `generate` has it, which gazelle_cc's expansion of a `glob()` in
+  `hdrs` walks the package's subdirectories with. A generated rule that declares
+  `provides` is indexed by them, without a call.
+
+**`resolve(ctx, rule)`**
+
+- Sets resolve attributes on a generated rule with `rule.set_attr(key, value)`; `rule`
+  holds the attributes `generate` gave it, placeholders included, and its private
+  data. Without the callback, the default chain replaces the rule's placeholders.
+  Setting an attribute to `None` or `[]` removes it.
+- `ctx` is an `orion.RuleContext`: `.rel`, `.config`, `.data`, `.label`, `.files`,
+  `ctx.dir(rel)` and `.language` (the language's `.name` and its `.skip` and
+  `.fallback` callbacks, or None), with the primitives the chain's steps are built
+  on as methods, so a
+  language can put its own steps between them (Gazelle's proto checks its known
+  imports after the overrides and before the index):
+  - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
+    effect gives the import, or `None`;
+  - `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")`:
+    the indexed rules of this language, or of language `provider`, that provide it, as
+    `orion.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
+    resolved, or one embedding it). JS finds `proto_library` rules with
+    `provider = "proto"`. A deferred provider it meets is replaced by the rules its
+    import resolves to, resolved by the core's fixed chain in the declaring
+    directory: a `resolve` directive in effect there, then the declaring language's
+    index, where deferred providers are resolved again (an `ancestor` import walks
+    up from the declaring directory). With `multiple`, every provider counts, each
+    label once. Without, the providers that are not deferred win when there are any;
+    otherwise deferred providers declared in the rule's package or above come first,
+    deepest first, then the rest in index order, and the first that resolves to any
+    rule gives the result: one that resolves to nothing is passed over, and one that
+    resolves only to the rule being resolved gives it, so the import resolves to
+    nothing. A deferred provider's import that nothing provides, unless optional, is
+    reported with severity `unresolved` (for a lookup of one rule only when no
+    deferred provider resolves; `"critical"` fails the call), and an import cycle
+    through deferred providers fails the call, naming the chain. The default chain's
+    index step passes the import's `multiple` and the caller's `unresolved`, or
+    `"ignore"` for an optional import;
+  - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the
+    languages enabled in the directory report, in run order, with `.self_import` set
+    the same way, each told this language, or `provider`, is asking, as Gazelle's
+    `FindRulesByImportWithConfig` asks them for the language whose rules it looks
+    up (buf resolves its breaking test's protos as proto does);
+  - `ctx.is_self(label)`: whether a label names the rule being resolved;
+  - `ctx.relative(label)`: the label as written in the rule's package.
+
+  These are primitives (an override lookup, an index lookup, label arithmetic); the
+  policy that orders them, the default chain and proto's known imports and
+  conventional label alike, is AXL.
+
+**`skip(ctx, imp)`** and **`fallback(ctx, imp)`**
+
+- Steps 1 and 6 of the default chain, called by `resolution.skip` and
+  `resolution.fallback` with the `resolve` ctx and the `orion.Import`. `skip`
+  returns whether the import needs no label; `fallback` returns a label, a list of
+  labels, or None.
+
+**`on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)`**
+
+- Run once per run, every language's in run order: before the walk, before
+  resolution, and after the files are emitted (not when the run failed). `ctx` is an
+  `orion.LifecycleContext` with `.config`, the language's root directive values.
+
+**Private rule data.** Gazelle's languages hand each other data on generated rules as
+private attributes: proto puts its `Package` on each `proto_library`, and Go,
+Python and C++ read it to generate their `*_proto_library` rules. In Orion:
+
+- `ctx.targets.add(..., private = {...})` attaches data with the value types of
+  attributes. It never reaches the BUILD file and is not indexed.
+- Within a directory, languages run in run order, and each later language sees the
+  rules (with their private data) as `ctx.other_gen` and `ctx.other_empty`. Run order
+  is the extension order, so proto is listed before the languages that read it.
+- The generating language's own `resolve` reads it from `rule.private(key)`; that is
+  where Gazelle's `GenerateResult.Imports` goes, under `_gazelle_imports`.
+- The proto extension publishes `_package` (the package: `name`, `rule_name`,
+  `files` by name each with its `proto_file` fields, `imports` as a dict,
+  `options`, `has_services`), `_gazelle_imports` (the sorted imports to resolve),
+  and each file option under its own name, as Gazelle does.
+- Private data lives for one run and one directory; a language that needs another
+  directory's data reads that directory through the index or `ctx.dir`.
+
+**Loads.** A kind with `loaded_from` is loaded from that file, the module name mapped to
+its apparent name in `MODULE.bazel`. Where `MODULE.bazel` gives the module no apparent
+name, the kind's `workspace_repo` names the repository instead, as aspect-gazelle's
+Kotlin `ApparentLoads` falls back to `io_bazel_rules_kotlin`
+(`orion.kind(..., loaded_from = "@rules_kotlin//kotlin:jvm.bzl", workspace_repo =
+"io_bazel_rules_kotlin")`); without one, Gazelle's own WORKSPACE names for `gazelle`,
+`protobuf` and `rules_go` apply, and any other module keeps its name. The symbol loaded
+is the kind's name up to its first `.`, so `selects.config_setting_group` loads
+`selects`.
+
+**Selects.** `orion.kind(..., select_merge = "any")` merges the kind's resolved
+`select()` values as gazelle_cc does, on any constraint labels; the default,
+`"platforms"`, merges them as Gazelle's platform strings (see Merge).
+
+**Directives.** Every `orion.directive.*` constructor takes `gazelle_prefix` (default
+`False`). Set it to `True` only for a directive a reference generator defines, with that
+generator's name and meaning: the directive is then read under `# gazelle:` as well as
+`# aspect:`. Without it the directive is Orion-only, and `# gazelle:` spelling it is an
+error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
+
+**Not implemented yet** in API version 0: offline index files (`resolution.offline`
+knows nothing yet). Nor does a `resolve`
+ctx say whether indexing is on, so the bzl extension cannot take skylib's
+`-index=false` path, which guesses each loaded file's label instead of finding it in
+the index. Extensions have no
+command-line flags of their own; the parity harness turns a reference language's
+flags that set a directive's root value, such as Gazelle's `-proto`, into that root
+value (`Options::flag_directives`), which `ctx.config` sees but `ctx.directives` does
+not. Go's flags that no Gazelle directive matches (`-go_prefix`, `-external`,
+`-go_repository_mode` and `-go_repository_module_mode`) set Orion-only directives of
+the same name, and its repeatable `-go_proto_compiler` and `-go_grpc_compiler` join
+into `go_proto_compilers` and `go_grpc_compilers`; the table is
+`orion_core::gazelle::FLAGS`. The core's `-bzlmod` is `ctx.bzlmod`.
+
+**`find(ctx, lang, imp)`**
+
+- Gazelle's `Finder`: `lang` is the language resolving, `imp` an `orion.ImportSpec`.
+  Returns a list of `orion.FindResult(label, embeds = [...])`, labels absolute.
+- `ctx` is an `orion.RuleContext` of the rule being resolved, with the finding
+  language's own `.config` and `.data` in its directory; its `ctx.override` looks up
+  directives for the finding language's rules.
+- Called through `ctx.finders`, never by the core directly. Proto's finds the Go
+  packages of the well-known protos for Go; buf's maps a proto import nothing indexes
+  to the `buf_dependencies` repository of the nearest `buf.yaml`.
+
+### The `@orion//` library
+
+AXL, compiled into the CLI, and loaded by extensions and drivers alike:
+
+| File | Exports |
+| --- | --- |
+| `@orion//paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
+| `@orion//labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
+| `@orion//naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
+| `@orion//resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
+| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect configure` runs |
+
+### Drivers
+
+A driver is an AXL function of an `orion.Run`, evaluated with the globals and load
+rules of extension files. `fix_update` of `@orion//driver.axl` is the default; a task
+runs another with `ctx.aspect.orion.run(..., driver = "<file>.axl:<function>")`, the
+file relative to the repository root. The stages are in Pipeline.
+
+### Placeholders
+
+`orion.Import(lang, imp, optional = False, multiple = False, ancestor = False, src = None)`
+
+- Used in attribute values. The default chain replaces it with labels as written in
+  the rule's package.
+- Self-imports are dropped.
+- `optional` leaves an import nothing provides unreported, `multiple` takes every
+  rule that provides it, and `ancestor` the nearest of `imp` below the rule's
+  package and its ancestors (see Index and resolve); `multiple` and `ancestor`
+  exclude each other.
+
+`orion.Symbol(lang, imp)`
+
+- Used in `provides`.
+
+### Errors
+
+Severity follows v2:
+
+| Severity | How it's raised | Gazelle's counterpart | Effect |
+| --- | --- | --- | --- |
+| info | `ctx.report` | a line `log.Print` writes: `gazelle: <message>` | none |
+| warning | `ctx.report` | severity Warning: `gazelle: : warning: <lang><message>` | the run continues, even under `--strict` |
+| error | `ctx.report` | severity Error: `gazelle: : <lang><message>` | best-effort output; non-zero exit under `--strict` |
+| critical | `fail()` | severity Critical | the run fails, writes nothing and exits non-zero |
+
+The prefixes are the Gazelle error handler's, byte for byte; the log prefix is the
+run's (`gazelle: ` in the parity harness).
+
+### Relationship to aspect-gazelle's orion
+
+aspect-gazelle's Starlark orion API (`aspect.orion_extension`,
+`aspect.gazelle_rule_kind`, its query and placeholder types) is inspiration, not a
+contract. It has very few users, so the AXL API breaks from it wherever a better
+design exists, and there is no compatibility shim.
+
+The orion and runner fixtures (`aspect-gazelle-orion`, `aspect-gazelle-runner`) stay as
+behaviour tests: their extension `.axl` files are rewritten to the AXL API, and their
+expected BUILD output still comes from the reference. A case whose expected output
+depends only on a detail of the old API that the new design drops is retired with a
+recorded reason, rather than bending the API to match it.
+
+- Each rewritten case declares its extensions in a `MODULE.aspect` beside them, as a
+  repository's root module does; the harness runs them for the case's `orion`
+  language, after its other languages.
+- `orion/parity/import/rewrites.json` lists each case's hand-written files and the
+  upstream files they stand in for, with each upstream file's git blob id. The
+  importer keeps the hand-written files, leaves out the upstream ones, and fails
+  when an upstream file changed since its rewrite; `fixtures/NOTICE` lists them.
+- A retired case is listed with its reason under `retired` in `sources.json`; the
+  importer copies the reason into the case's corpus entry, and the harness leaves
+  the case out. Its fixture stays as imported.
+- Migrating extensions and repositories is described in
+  [`migrating-from-aspect-gazelle.md`](migrating-from-aspect-gazelle.md). Byte parity still holds for
+every Go-implemented reference language (Gazelle's, rules_python's, skylib's,
+gazelle_cc's, and aspect-gazelle's JS and Kotlin).
+
+## Parity harness
+
+### Fixture format
+
+Gazelle's `gazelle_generation_test` layout:
+
+- `BUILD.in` and `BUILD.out` per directory;
+- `arguments.txt`;
+- `expectedStdout.txt`, `expectedStderr.txt` and `expectedExitCode.txt`;
+- marker files for the repo root.
+
+How the runner works:
+
+- It translates Gazelle-style arguments into `aspect configure` options. Flags of reference
+  languages Orion has no extension for yet are dropped.
+- It runs each case with the Orion languages the case names that exist, plus
+  `visibility` for Gazelle v2 cases, as v2's `gazelle_binary` always includes it.
+  Gazelle's own test languages (`internal/language/`) are ported to AXL in
+  `orion/parity/languages/`. For a case's `orion` language, aspect-gazelle's host
+  for extensions in `ORION_EXTENSIONS_DIR`, it runs the languages the
+  `MODULE.aspect` in that directory declares.
+- It runs the engine in-process, with no subprocess and no Bazel, so tier-1 cases take
+  milliseconds each.
+- Gazelle's Go and proto testdata compare each directory's generated rules alone with
+  its `BUILD.want` (`TestGenerateRules`). Those `generated_rules` cases run
+  `orion_core::run::generate_rules`: the walk and configuration of a run, then each
+  language's `generate` alone in every directory holding a `BUILD.want`, rendered with
+  the `_gazelle_imports` private data as an attribute and loads fixed.
+- It writes one structured result per case.
+
+### Gates
+
+- **Gating:** BUILD file bytes and exit code.
+- **Tracked but not gating** until the BUILD output is at parity: stdout and stderr
+  messages.
+
+### Corpus
+
+`orion/parity/corpus.json` lists every case:
+
+- id and tier;
+- source: a fixture path, or a repo URL plus commit;
+- languages;
+- reference id;
+- arguments;
+- tags;
+- `holdout`;
+- `retired`: why a case no longer runs: it tests only a behaviour Orion deliberately does
+  not have, such as a detail of the old orion API (see Relationship to aspect-gazelle's
+  orion), a non-goal or a documented difference.
+
+**Tier 1: ported fixtures.**
+
+- Imported by an importer script into `orion/parity/fixtures/<suite>/<case>/`, keeping
+  license headers and recording provenance in `NOTICE`.
+
+| Suite | Size |
+| --- | --- |
+| Gazelle `tests/` | 81 cases |
+| Go testdata | 33 |
+| proto testdata | 7 |
+| Gazelle Go table tests | about 180 cases, converted to fixtures by the loop |
+| rules_python | 84 |
+| bazel-skylib bzl | 13 |
+| gazelle_cc | 130 `BUILD.out` files |
+| aspect-gazelle JS | 719 |
+| aspect-gazelle orion | 185 |
+| aspect-gazelle runner | 62 |
+| aspect-gazelle Kotlin | 42 |
+
+- Expected outputs are the references' own and are committed. Where an upstream suite
+  runs an older generator than the pinned reference, so the reference does not
+  reproduce a case's expected output, the case is either recorded as a reference skew
+  (it keeps the upstream output and runs with its own languages only) or listed as
+  `settled` in `sources.json`: `orion-parity settle` writes the pinned reference's
+  output into the fixture, the importer keeps it, and the reference self-test holds
+  it to the reference. rules_python's cases that its suite runs with Gazelle 0.47
+  are settled.
+- Unit tests of a reference's internal Go APIs are not ported; only behaviour visible in
+  the BUILD output is.
+- One more tier-1 suite is hand-authored, not imported: `orion-regressions`, the
+  minimised regression cases the loop's fixing agents add. The importer rewrites only
+  the suites it imports, so it never touches this one. Its expected output is never
+  written by hand: `orion-parity settle` runs the pinned reference on the inputs and
+  writes it, and the lander re-settles every case a change touches.
+
+**Tier 2: open-source repos, pinned by commit.**
+
+A repo whose CI enforces its generator is already at the generator's no-op state, so
+its checked-in BUILD files are the expected output. No reference build is needed.
+
+- **Selection.**
+  - The selection agent finds candidates by code search.
+  - It keeps repos whose CI runs the generator in check mode, and whose language set is
+    within ours.
+  - For each repo it pins a commit where that check passed, read from the GitHub checks
+    API rather than inferred from the files.
+  - It prefers repos whose `MODULE.bazel` already pins generator versions near the
+    reference versions.
+- **Housekeeping.**
+  - `orion-parity tier2 fetch` fetches each pinned commit once (`git init`,
+    `git fetch --depth 1 <sha>`, detached checkout, verified by `HEAD`) into
+    `${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-corpus/<id>/<commit>/`, read-only
+    after the fetch. Every case works in its own copy, cloned file by file
+    (`clonefile` on APFS, `copy_file_range` reflinks on Linux).
+  - A tagged slice is held out: fixing agents see only pass or fail for it.
+
+**Cases generated from each repo.** A no-op run alone is a weak test, since a generator
+that does nothing passes it. So the harness also deletes generated content and requires
+Orion to put it back.
+
+| Case | Mutation | Kept as input |
+| --- | --- | --- |
+| no-op | none | everything |
+| blank attributes (per file) | values of each generated rule's `mergeable` and `resolve` attributes | entries marked `# keep` |
+| remove generated rules (per file) | every rule of a generated kind | directives, comments, `# keep` rules, rules of other kinds |
+| remove BUILD file (per directory) | the whole file | nothing; only offered in directories with no directives and not under `generation_mode update_only`, where it would change package boundaries |
+| regenerate repo (per repo) | every generated rule in the repo | directives, comments, `# keep` rules, rules of other kinds |
+
+Directives and hand-written rules are inputs the generator reads, so they are never
+removed.
+
+How the cases are built (`orion-parity tier2 cases`, recipes in
+`orion/parity/tier2/cases.json`):
+
+- **Generated kinds.** `orion/parity/tier2/kinds.json` lists the kinds each reference
+  binary generates per language, with their `KindInfo` attribute sets, evaluated from
+  each language's `Kinds()` at the pinned commits by `orion/parity/tier2/kinds/gen.sh`.
+  Inherited `map_kind` and `alias_kind` directives map other kinds onto them.
+- **Hand-written rules** are found by a probe: one reference run on the repo with every
+  generated-kind rule removed. A rule that does not come back (by path, kind and name)
+  is one the reference does not generate, and no mutation touches it.
+- **Edits** go through `bazel-starlark` and print without rewriting, so the rest of the
+  file keeps its layout. Whole-line comments of a removed rule stay in its place; in a
+  blanked list, entries with a comment stay.
+- **Sampling.** Each per-file mutation samples at most the repo's budget of eligible
+  files: 20 for tiny repos, 8 small, 5 medium, 3 large. The sample is a seeded shuffle
+  of the sorted eligible files (seed, repo id, mutation), so `tier2 cases --full`
+  reproduces the whole per-file set from the same manifest.
+- **The generator invocation** is the repo's own: `orion/parity/tier2/invocations.json`
+  transcribes the target and the `--` arguments of its CI command; the rule's
+  attributes, its languages and Bzlmod come from the repo's BUILD and `MODULE.bazel`
+  files, and the arguments are assembled as bazel-gazelle's runner script does, with
+  every `-mode` dropped so the run fixes in place.
+- Each case records a digest of its mutated files, so a change in how a recipe
+  applies shows up as a stale case rather than a silently different input.
+
+**Settling expected output, once per case.** When the harness creates a case, it runs
+the pinned reference binary directly on the mutated tree, without building anything in
+the repo. Generator inputs come from the repo itself: `go.mod`, `gazelle_python.yaml`,
+the pnpm lockfile, and gazelle_cc's built-in index.
+
+| Reference result | Expected output | Recorded as |
+| --- | --- | --- |
+| Restores the checked-in files | the checked-in files | nothing extra |
+| Produces something else (rule placement, lost hand-set attributes, or repo drift and version skew) | the reference output | a patch against the pinned commit in `orion/parity/baselines/` |
+
+After that the case never runs the reference again. The loop's inner iterations only run
+Orion, so every tier-2 case is fast and runs locally.
+
+Settling is `orion-parity tier2 settle`, which records `"expected": "checked-in"` or the
+baseline's path (`orion/parity/baselines/<case id>.patch`) per case, and prints the
+restore rate per repo and mutation. The one input the repo cannot supply by itself is
+what Bazel computes from it: under Bzlmod, bazel-gazelle's runner passes `-bzlmod` and
+`-repo_config` naming the configuration the `go_deps` extension writes from `go.mod`.
+The harness writes the same `# gazelle:repository` directives beside each case's tree
+with `orion_core::go_deps`, the code `aspect configure` derives them with.
+
+**The `aspect configure` task itself.** The engine runs Orion with what the harness
+translates from the reference's invocation; `orion-parity tier2 configure`
+(`orion/configure.sh`) holds the CLI to the same expectations with only what a
+user supplies. In a copy of each repository's no-op tree it declares the languages
+in `MODULE.aspect` (module dependencies on `orion/extensions/<lang>`, in the
+generator's order), runs `aspect setup configure` on the CI target, then
+`aspect configure --mode=diff` with the flags setup printed. The diff must be empty;
+otherwise the root BUILD file pins the reference's buildtools profile and the run
+goes again. A repository whose no-op expectation is a baseline patch must instead
+leave each BUILD file as the baseline has it or as checked in: the reference binary
+has every language Orion ports and Gazelle v2, the repository's own may not (cockroach's
+binary has no `gazelle_cc`, whose load fixer adds the baseline's `cc_library`
+load). At the pinned commits every repository passes with the default profile:
+46 with no diff, and cockroach, gascity and cpp_formatting with their baselines.
+
+**Tier 3: differential fuzzing.**
+
+Tier 2 replays a fixed set of mutations; tier 3 generates new ones on the fly.
+`orion-parity fuzz` (`crates/orion-parity/src/tier3/`) runs a seeded session on the
+selected tier-2 repositories. Each step mutates one repository at random, runs the
+pinned reference and Orion on two copies of the same mutated tree, with the
+repository's own invocation and inputs as tier 2 settles a case, and compares the
+BUILD files byte for byte and the exit codes. A difference is a finding.
+
+- **Reproducible.** A step's random numbers depend only on the session seed, the
+  step number and the repository id, so `orion-parity fuzz --seed S --repo R --step N`
+  replays step N of any session with seed S that picked R for it. Every finding
+  prints that command. A session is bounded by `--budget N` steps or `--time T`.
+- **Mutations.** One to four ops per step (`--ops`), weighted toward what the
+  extensions read, each drawn among those that apply to the repository's enabled
+  languages and to the tree as the earlier ops left it:
+
+  | Op | What it does |
+  | --- | --- |
+  | add, remove, rename a source file | Go, proto, Python, JS/TS, C/C++ and `.bzl` files, with imports drawn from the repository's own, the standard library, its own packages and names that resolve nowhere; renames often to a test or platform name, or into another directory |
+  | edit imports | adds or removes one import line of an existing file |
+  | add a package, split one | a new directory of sources, nested or not, with or without an empty BUILD file; an empty BUILD file in a directory of sources |
+  | remove a BUILD file | any but the root's, directives and all |
+  | add or remove a directive | the core's and the enabled languages' directives, with plausible and invalid values; `# aspect:` only where aspect-gazelle is the reference |
+  | tier 2's edits | blank generated attributes, remove generated rules |
+  | hand edits | `# keep` on a rule, attribute or list entry; a hand-written `filegroup`, rule of a generated kind, `genrule` with a source-like output or macro call; an extra or removed list entry |
+  | ignore files | a `.bazelignore` or `.gitignore` entry |
+  | garbage | a source or BUILD file that does not parse |
+
+  New names are sometimes edge cases: non-ASCII, spaces and punctuation, names
+  generators treat specially (`testdata`, `vendor`, `internal`, `node_modules`,
+  `__tests__`), hidden and underscore names, never clashing on a case-insensitive
+  file system.
+- **Triage.** Steps are grouped by signature: the reference, then each mismatch's
+  shape, rule kind and attribute, without paths. A step is run again to confirm it,
+  then minimised, until `--per-signature` steps of its signature are; a step that
+  does not confirm leaves its place to a later one. The second run must give the
+  same reference output: a reference whose output varies between runs (Go map
+  iteration reaches the output in places) is reported, not minimised. An engine
+  whose output varies with the reference's unchanged is reported and fails the
+  session.
+  `--keep DIR` leaves each minimised finding's input tree and both engines' output
+  trees and messages under `DIR`.
+- **Minimisation.** Greedy delta reduction, held to the step's primary mismatch: drop
+  whole ops, then revert whole files, then drop single line insertions and deletions
+  of each written file's edit script against the checkout, within `--trials` runs of
+  both engines. An op applies only to a tree whose paths hold what they held when it
+  was generated, so dropping an op drops the ops built on its files. A minimised
+  finding's key is the signature of its minimised input and the labels of the ops it
+  kept, so two causes of one difference stay apart. A minimisation cut short by the
+  trial budget or the session's grace period is marked: it is known when its key
+  holds a recorded case's mismatches and ops, and it is never recorded.
+- **Recording.** With `--record`, each minimised finding whose key no recorded case
+  has becomes a tier-2 case of the mutation `fuzz`, `<repo>/fuzz/s<seed>-<step>`, in
+  `orion/parity/tier2/cases.json`: its input is a patch against the pinned checkout,
+  `orion/parity/tier3/<repo>/s<seed>-<step>.patch`, and `tier2 settle` records the
+  reference's output on it like any tier-2 case's. It then runs in `tier2 run`, and so
+  in the PR job, with no reference run, under the tier-2 scoreboard and ratchet.
+  Its `signature` is the finding's key, so later sessions count it as known, and
+  `origin` is its replay command, which replays the step with the mutation generator
+  of the commit that recorded the case, or of the commit it names. `--record-from <findings.json>` records the
+  findings of an earlier session the same way, for a finding Orion no longer shows
+  once it is fixed.
+- **Accepted differences.** A recorded case whose difference is deliberate (Orion is
+  right and the reference is buggy, or this plan documents the difference) carries
+  `accepted` with the reason; `tier2 run` skips it, as tier 1 leaves out a retired
+  case. An open finding stays a failing case, with a `note` on what is known of its
+  cause.
+- **Nightly.** `orion/fuzz.sh` runs a time-boxed session (`ORION_FUZZ_TIME`, 30
+  minutes by default) on the repositories that are not held out, seeded with the
+  UTC date so each night explores new steps, last in `orion/nightly.sh`. It exits 1
+  when it minimises a finding no recorded case has or the engine's output varies,
+  and 2 when more than half of its steps could not run, either failing the nightly;
+  the findings are kept as an artifact. Fuzzing never runs in the PR job, which needs no
+  reference binary.
+
+### Reference toolchain
+
+`orion/parity/reference/` is a standalone Bazel module, ignored by the root
+`.bazelignore`. It builds each reference once, into a cache:
+
+- a v2 `gazelle_binary` (Go, proto, visibility, bazel-skylib bzl, rules_python,
+  gazelle_cc);
+- the aspect-gazelle prebuilt (JS, Kotlin, orion);
+- a `build.Format` program at each synced buildtools commit (each reference's vendored
+  one among them), for the `bazel-starlark` oracle.
+
+These are the only reference builds. Repos in the corpus never build their own
+generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
+tier-2 and tier-3 case.
+
+buf is ported from rules_buf v0.6.1, its latest release, while the pinned
+aspect-gazelle prebuilt builds in v0.5.4. v0.6.1 lists the module's protos for a
+module breaking test from Gazelle's walk rather than the file system, and logs
+rather than crashes without the proto language. Until a prebuilt with v0.6.1 is
+pinned, `orion/parity/import/sources.json` pins rules_buf itself, and the
+`rules_buf` suite (v0.6.1's `gazelle/buf/testdata`) keeps upstream's expected output
+under the `gazelle-v1` reference, which no binary settles. The
+`orion-regressions/buf_*` cases are recorded the same way: from a Gazelle 0.54
+binary with proto and rules_buf v0.6.1, the binary rules_buf's own suite runs.
+`aspect-gazelle-runner/buf` gives the same output under either version.
+
+### Scoreboard and ratchet
+
+- `orion/parity/scoreboard.json` holds pass and fail per case.
+- A case that passes on the branch may never fail again; the lander enforces this.
+- Failures are grouped by signature (language, kind, attribute, directive, diff shape)
+  so agents fix causes.
+- Wall time against the reference on the large tier-2 repos is recorded beside the
+  scoreboard (see [Performance](#performance)).
+
+### Performance
+
+Goal 3 is measured by `orion-parity tier2 bench`, which `orion/parity/perf/bench.sh`
+runs over a fixed set of tier-2 repositories:
+
+- Per repository, the regenerate-repo case and the no-op case, each run on a fresh
+  copy by the pinned reference binary and by Orion, cold (empty extraction cache),
+  warm (a fresh copy with the cache filled) and, for the no-op case, rerun on the
+  same tree. Orion runs as `aspect configure` runs the pipeline: the default worker
+  count, a persistent cache, the CLI's allocator, with the case's arguments
+  translated as the harness translates them.
+- Wall time, user and system time, peak RSS and the load average per run, and
+  whether the run wrote the expected BUILD files; only identical runs count.
+- `ORION_TIMINGS=1` makes a run report each stage's wall time, each language's
+  callback time per hook and its `ctx.data` handling time, and the extraction
+  cache's counts (`tier2 bench --timings` records it per run).
+
+Every number is from cargo's `profiling` profile, the shipped release settings, with
+mimalloc in secure mode as the CLI ships it.
+
+`orion/parity/perf/results.md` records the measurements. The first found Orion slower
+than the references on all five repositories timed. After the changes it lists, one
+per measured hotspot, Orion is faster than the references in every cell but one:
+bazel-contrib-publish-to-bcr's no-op cold, about 5 ms behind, where extracting the JS
+sources on an empty cache and loading the extension (5 ms of AXL) make the gap.
+Cockroach runs in 0.74-0.87 s against 1.51 s. Peak memory is 1.3x to 2.2x the
+references'. Live data peaks below the references' whole RSS on the smaller
+repositories; the rest is mimalloc's secure mode, whose pages each thread touches
+more of than it uses.
+
+How the core uses threads follows from those measurements: a stage of n jobs runs on
+at most n / 16 threads (`pool::threads_for`), the directory listing adds threads as
+its queue grows, the default worker count is the performance cores, at most eight,
+and each directory gets a worker of its own, whose heap frees when it ends. Sources
+are extracted when a callback reads them, so a file no callback reads is never parsed.
+
+## The agent loop
+
+**Where it runs.** A dedicated Claude Code session runs a self-paced loop. Each tick:
+
+1. **Score.** Run tier 1 locally, and tiers 2 and 3 from the latest CI run.
+2. **Pick.** Choose the top failure groups by size that aren't parked, respecting the
+   language order below.
+3. **Fix**, as a workflow.
+   - One fixing agent per group, each in its own `aspect worktree` slot branched from the
+     `orion` tip.
+   - Each agent fixes the cause, adds a minimised fixture for the group, and runs the
+     affected suites in the foreground with time limits.
+4. **Review.** A separate reviewer agent checks each change:
+   - the repository's critical-review checklist;
+   - no special-casing of case names, paths or repos;
+   - the public API change is justified;
+   - docstrings are in sync.
+5. **Land.** A serial lander:
+   - rebases onto the tip;
+   - re-runs tier 1 and the ratchet;
+   - pushes with an explicit refspec.
+   - Conflicts and regressions go back to the fixing agent.
+6. **Park.** A group with no progress after three attempts gets a written analysis in
+   `orion/parity/parked/` and is skipped until something relevant changes.
+7. **Merge `origin/main`** into `orion` daily, and resolve conflicts.
+
+**Guardrails.**
+
+- Stall watchdogs on every agent.
+- Every test run is time-bounded.
+- No background processes outlive a tick.
+- Commits and the PR body never reference upstream issues.
+
+**Language order.**
+
+1. `starlark-cst` and `bazel-starlark` formatter parity
+2. core: Gazelle `tests/`, orion fixtures
+3. visibility
+4. proto
+5. Go
+6. `bzl_library`
+7. JS/TS
+8. Python
+9. C/C++
+10. Kotlin
+11. stretch languages
+
+Within each language: tier 1, then tier 2, then tier 3, then the held-out cases.
+
+**Stops when** every case passes or is parked with an analysis.
+
+**What reaches Greg:**
+
+- milestone summaries on the draft PR;
+- the parked list;
+- the API v1 freeze.
+
+## CI on the branch
+
+Orion runs on GitHub Actions only. `ci.yaml` and the Buildkite pipeline, which dogfoods
+Workflows runners, skip the `orion` head branch:
+
+- **On `orion`:** the existing jobs are skipped and an `orion` job runs:
+  - unit tests of the Orion crates;
+  - all of tier 1;
+  - the extension test suites.
+- **Nightly**, on GitHub Actions:
+  - tier 2, including the large repos, with the recorded tier-3 cases;
+  - a time-boxed tier-3 fuzzing session against the pinned reference, which the
+    nightly builds once per pin (see Tier 3);
+  - the full formatter sets, so the minimised committed sets can't drift unnoticed;
+  - the held-out cases;
+  - the performance comparison.
+
+  GitHub only runs `schedule` triggers from workflow files on the default branch, so
+  the GitHub nightly is one small workflow on `main` (drafted as
+  `orion/ci/nightly-main.yaml`) that checks out `orion` and runs `orion/nightly.sh`.
+- **Tier-2 repos** are never committed. A run fetches each pinned commit once
+  (`git fetch --depth 1`) into a cache outside the repo, clones it per case, applies the
+  case's recipe from the manifest, and compares with the checked-in files plus any
+  baseline patch. The `orion` PR job runs the tiny and small repos that are not held
+  out (`orion/tier2.sh --size tiny,small --no-holdout`), with the repo cache in the
+  GitHub Actions cache keyed on `repos.json`; results go to
+  `orion/parity/tier2/scoreboard.json` under the same ratchet as tier 1. It then runs
+  the `aspect configure` task itself on the same repositories
+  (`orion/configure.sh --size tiny,small --no-holdout`), which the nightly runs on
+  every repository.
+- **Before merging to `main`:**
+  - restore full CI: remove the `head_ref != 'orion'` conditions from `ci.yaml` and the
+    Buildkite pipeline;
+  - keep `orion.yaml`, triggered on every pull request to `main` that touches Orion's
+    paths (`crates/orion-*`, `crates/starlark-cst`, `crates/bazel-starlark*`,
+    `crates/tree-sitter-typescript-orion`, `orion/`, the `configure` task), because
+    `main`'s CI has no cargo step and the parity run, both ratchets, tier 2,
+    `check-tracked` and the loop's tests run nowhere else (the fixtures hold BUILD
+    files and are in `.bazelignore`, so they cannot move to Bazel);
+  - land the nightly workflow on `main`;
+  - run a final critical review;
+  - run every existing suite.
+
+## Phase 0: foundation
+
+Done by hand, not by the loop.
+
+1. Branch, draft PR and CI gate.
+2. Reference toolchain module building every reference and the `build.Format`
+   oracle program, with versions pinned.
+3. Fixture importer and the imported tier-1 suites, with `NOTICE`.
+4. Harness, corpus manifest and scoreboard. Running against a stub engine, it reports
+   0% with grouped failures, which proves the pipeline end to end.
+5. `starlark-cst` and `bazel-starlark` skeletons and the `build.Format` oracle, so the loop can start there.
+6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
+   and `Evaluator`. Done: it works, and the results are in `spikes/parallel-axl.md`.
+7. API version 0 bindings skeleton and the `aspect configure` task skeleton.
+8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, each
+   pinned at a commit where its generator check passed.
+
+**Exit:** the loop can run one tick end to end on the formatter.
+
+## Phase 1: core parity
+
+The loop's first long run:
+
+- formatter parity on the corpus;
+- the core pipeline at parity with Gazelle's `tests/` suite and the orion fixtures;
+- then visibility and proto.
+
+**Exit:** 100% of those suites pass, or are parked with an analysis.
+
+## A first-class `aspect buildifier` task
+
+Today `aspect buildifier` in this repo is a `format.alias` in `.aspect/config.axl` that
+builds and runs upstream buildifier (`@buildifier_prebuilt//buildifier`) through the
+format task. It becomes a builtin task that formats in-process with `bazel-starlark`:
+
+- **No Bazel build and no Go binary.** It needs no `formatter_target` and starts in
+  milliseconds; it walks the tree itself, so `--scope=all` covers every Starlark file
+  type, including `*.axl`, `*.MODULE.bazel`, `BUCK` and `Tiltfile`.
+- **Profiles.** By default it formats with the latest synced buildifier release's
+  profile, `.axl` files with the AXL profile, and a repo can pin or override a profile
+  in its config.
+- **The format task's surface.** `--scope=changed` by default and `--scope=all`,
+  check and fix modes, diffs and patches, CI status surfaces and repro/fix commands,
+  through the reporting the format task already has (shared as a lib, not copied).
+- **Lint is a separate step.** Buildifier's lint warnings and `--lint=fix` live in
+  buildtools' `warn` package, which the formatter port leaves out. Porting it, with
+  its warning categories as AXL policy like the formatting tables, follows the
+  formatting-only task; until then the task says lint is not available rather than
+  silently skipping it.
+- **Parity check.** The task's output on this repo and on the formatter corpus must
+  equal upstream buildifier at the release its default profile tracks.
+
+This depends on the formatter profiles work and is independent of Orion's languages.
+
+## Risks
+
+- **Buildifier parity breadth.** The rewrite pass has many special cases. The oracle
+  makes this mechanical, but it may take long.
+- **Parallel AXL evaluation** in starlark-rust 0.14 with the local patch: resolved by
+  spike 6. Workers must reuse an evaluator across a bounded batch of calls, since
+  creating one per call serialises threads and a worker's heap is not collected
+  until it ends.
+- **Reference skew.** JS parity targets aspect-gazelle on Gazelle v1 core semantics,
+  while Go and proto target v2. Core behaviour per case follows that case's arguments;
+  where the v1 and v2 cores differ, the case's reference wins.
+- **Tier-2 selection bias.**
+  - Only repos that enforce their generator in CI qualify, which favours well-kept repos.
+  - A repo's checked-in output reflects its own generator version. Settling each case
+    against the pinned reference absorbs that skew, at the cost of recorded baselines
+    that the reviewer spot-checks.
+- **Binary size** from tree-sitter grammars and oxc: measure in Phase 0.
+- **Overfitting to the oracle:** mitigated by the held-out cases, fuzzing and the
+  reviewer.

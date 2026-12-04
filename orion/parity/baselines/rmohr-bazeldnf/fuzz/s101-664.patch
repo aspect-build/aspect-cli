@@ -1,0 +1,26 @@
+--- /dev/null
++++ b/internal/v22/BUILD.bazel
+@@ -0,0 +1,23 @@
++load("@protobuf//bazel:proto_library.bzl", "proto_library")
++load("@rules_go//go:def.bzl", "go_library")
++load("@rules_go//proto:def.bzl", "go_proto_library")
++
++proto_library(
++    name = "store2_proto",
++    srcs = ["store2.proto"],
++    visibility = ["//:__subpackages__"],
++)
++
++go_proto_library(
++    name = "store2_go_proto",
++    importpath = "github.com/rmohr/bazeldnf/internal/v22",
++    proto = ":store2_proto",
++    visibility = ["//:__subpackages__"],
++)
++
++go_library(
++    name = "internal",
++    embed = [":store2_go_proto"],
++    importpath = "github.com/rmohr/bazeldnf/internal/v22",
++    visibility = ["//:__subpackages__"],
++)

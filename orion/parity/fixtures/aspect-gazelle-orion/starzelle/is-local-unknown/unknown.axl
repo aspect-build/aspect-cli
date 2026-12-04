@@ -1,0 +1,12 @@
+"""Nothing: reading the value of a directive the language does not declare fails the run."""
+
+load("@orion//orion.axl", "orion")
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    getattr(ctx.config, "no-such-property")
+
+is_local_unknown = orion.language(
+    name = "is_local_unknown",
+    api = 0,
+    configure = _configure,
+)

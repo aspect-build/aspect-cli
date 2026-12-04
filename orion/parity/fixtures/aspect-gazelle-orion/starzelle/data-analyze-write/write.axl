@@ -1,0 +1,14 @@
+"""A language whose `generate` writes `ctx.data` for each `.probe` file, which only `configure` may write, so the run fails."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for _ in ctx.sources.probe:
+        ctx.data["late"] = ctx.rel
+
+data_analyze_write = orion.language(
+    name = "data_analyze_write",
+    api = 0,
+    sources = {"probe": orion.match.extensions(".probe")},
+    generate = _generate,
+)

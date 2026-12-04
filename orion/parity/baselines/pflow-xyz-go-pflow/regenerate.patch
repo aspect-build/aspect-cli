@@ -1,0 +1,160 @@
+--- a/docs/BUILD.bazel
++++ b/docs/BUILD.bazel
+@@ -3,18 +3,4 @@
+ go_test(
+     name = "docs_test",
+     srcs = ["solver_matrix_test.go"],
+-    # The test resolves every reference in the matrix — file:line citations,
+-    # bare file and directory references, and the test functions it names as
+-    # pins — so the document and everything it points at must be in the
+-    # runfiles. engine-selection.md and this test's own source are referenced
+-    # by the matrix; without them here the bare-reference check would fail
+-    # under Bazel while passing under `go test`.
+-    data = [
+-        "engine-selection.md",
+-        "solver-matrix.md",
+-        "solver_matrix_test.go",
+-        "//metamodel:cited_sources",
+-        "//solver:cited_sources",
+-        "//stochastic:cited_sources",
+-    ],  # keep
+ )
+--- a/examples/cafe/BUILD.bazel
++++ b/examples/cafe/BUILD.bazel
+@@ -31,14 +31,7 @@
+ go_test(
+     name = "cafe_test",
+     srcs = ["cafe_test.go"],
+-    # The pipeline reads the showcase model copies and fixtures beside the
+-    # sources (cafe-*.json, cafe.jsonld, fixtures/*.json), not only testdata/.
+-    data = glob([
+-        "testdata/**",
+-        "*.json",
+-        "*.jsonld",
+-        "fixtures/*.json",
+-    ]),  # keep
++    data = glob(["testdata/**"]),
+     embed = [":cafe_lib"],
+     deps = [
+         "//metamodel",
+--- a/examples/tictactoe/metamodel/BUILD.bazel
++++ b/examples/tictactoe/metamodel/BUILD.bazel
+@@ -23,8 +23,6 @@
+         "ode_test.go",
+         "tictactoe_test.go",
+     ],
+-    # Test reads ../../<cid>.jsonld relative to its package dir; expose it as runfiles.
+-    data = ["//examples:z2xFpT8B936shqtNayWbC8hwxCe4bRxdKrY13QaHa5h2jaFg2wh.jsonld"],  # keep
+     embed = [":metamodel"],
+     deps = [
+         "//parser",
+--- a/metamodel/BUILD.bazel
++++ b/metamodel/BUILD.bazel
+@@ -1,5 +1,13 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# keep: docs/solver-matrix.md cites file:line into these sources and
++# //docs:docs_test resolves every citation, so they have to reach its runfiles.
++filegroup(
++    name = "cited_sources",
++    srcs = glob(["*.go"]),
++    visibility = ["//docs:__pkg__"],
++)
++
+ go_library(
+     name = "metamodel",
+     srcs = [
+@@ -77,12 +85,4 @@
+         "//reachability",
+         "//tokenmodel",
+     ],
+-)
+-
+-# keep: docs/solver-matrix.md cites file:line into these sources and
+-# //docs:docs_test resolves every citation, so they have to reach its runfiles.
+-filegroup(
+-    name = "cited_sources",
+-    srcs = glob(["*.go"]),
+-    visibility = ["//docs:__pkg__"],
+ )
+--- a/solver/BUILD.bazel
++++ b/solver/BUILD.bazel
+@@ -1,5 +1,13 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# keep: docs/solver-matrix.md cites file:line into these sources and
++# //docs:docs_test resolves every citation, so they have to reach its runfiles.
++filegroup(
++    name = "cited_sources",
++    srcs = glob(["*.go"]),
++    visibility = ["//docs:__pkg__"],
++)
++
+ go_library(
+     name = "solver",
+     srcs = [
+@@ -26,12 +34,4 @@
+     ],
+     embed = [":solver"],
+     deps = ["//petri"],
+-)
+-
+-# keep: docs/solver-matrix.md cites file:line into these sources and
+-# //docs:docs_test resolves every citation, so they have to reach its runfiles.
+-filegroup(
+-    name = "cited_sources",
+-    srcs = glob(["*.go"]),
+-    visibility = ["//docs:__pkg__"],
+ )
+--- a/stochastic/BUILD.bazel
++++ b/stochastic/BUILD.bazel
+@@ -1,5 +1,18 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# keep: docs/solver-matrix.md cites file:line into these sources, names the
++# _test.go files that pin the behaviour, and points at testdata/ for the
++# portable goldens; //docs:docs_test resolves every one of those references,
++# so they all have to reach its runfiles.
++filegroup(
++    name = "cited_sources",
++    srcs = glob([
++        "*.go",
++        "testdata/**",
++    ]),
++    visibility = ["//docs:__pkg__"],
++)
++
+ go_library(
+     name = "stochastic",
+     srcs = [
+@@ -55,17 +68,4 @@
+         "//metamodel",
+         "//solver",
+     ],
+-)
+-
+-# keep: docs/solver-matrix.md cites file:line into these sources, names the
+-# _test.go files that pin the behaviour, and points at testdata/ for the
+-# portable goldens; //docs:docs_test resolves every one of those references,
+-# so they all have to reach its runfiles.
+-filegroup(
+-    name = "cited_sources",
+-    srcs = glob([
+-        "*.go",
+-        "testdata/**",
+-    ]),
+-    visibility = ["//docs:__pkg__"],
+ )
+--- a/zkcompile/petrigen/BUILD.bazel
++++ b/zkcompile/petrigen/BUILD.bazel
+@@ -19,10 +19,6 @@
+         "generator_test.go",
+         "integration_test.go",
+     ],
+-    # The integration tests shell out to `go mod tidy`/`go build` on generated code,
+-    # which needs a Go dev env + network — not hermetic. They already guard on
+-    # testing.Short(), so run short here; the 7 generator unit tests still run.
+-    args = ["-test.short"],  # keep
+     embed = [":petrigen"],
+     deps = ["//metamodel"],
+ )

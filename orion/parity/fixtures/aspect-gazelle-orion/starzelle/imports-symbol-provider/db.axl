@@ -1,0 +1,27 @@
+"""Two `lib` rules at the root that provide one import under two import languages, and a `consumer` that imports it under the second."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.add("lib", "a")
+    ctx.targets.add("lib", "c")
+    ctx.targets.provide("a", [orion.Symbol("one", "shared")])
+    ctx.targets.provide("c", [orion.Symbol("two", "shared")])
+    ctx.targets.add("consumer", "consumer", attrs = {"dep": orion.Import("two", "shared")})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+symbol_provider = orion.language(
+    name = "symbol_provider",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", loaded_from = "@symbol-provider-test//:rules.bzl"),
+        orion.kind(name = "consumer", loaded_from = "@symbol-provider-test//:rules.bzl", resolve = ["dep"]),
+    ],
+    generate = _generate,
+    resolve = _resolve,
+)

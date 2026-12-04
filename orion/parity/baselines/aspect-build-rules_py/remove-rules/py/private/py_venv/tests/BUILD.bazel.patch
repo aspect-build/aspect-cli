@@ -1,0 +1,27 @@
+--- a/py/private/py_venv/tests/BUILD.bazel
++++ b/py/private/py_venv/tests/BUILD.bazel
+@@ -7,13 +7,6 @@
+ 
+ package(default_testonly = True)
+ 
+-bzl_library(
+-    name = "venv_tree",
+-    srcs = ["venv_tree.bzl"],
+-    visibility = ["//py/private/py_venv:__subpackages__"],
+-    deps = ["//py/private/py_venv:defs"],
+-)
+-
+ py_venv(
+     name = "venv",
+     srcs = ["main.py"],
+@@ -147,3 +140,10 @@
+ )
+ 
+ virtuals_resolvers_test_suite(name = "virtuals_resolvers_tests")
++
++bzl_library(
++    name = "venv_tree",
++    srcs = ["venv_tree.bzl"],
++    visibility = ["//py:__subpackages__"],
++    deps = ["//py/private/py_venv:defs"],
++)

@@ -1,0 +1,17 @@
+load("@io_bazel_rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
+
+kt_jvm_library(
+    name = "app",
+    srcs = ["Old.kt"],
+    deps = [
+        "//kept",  # keep
+        "//stale",
+    ],
+)
+
+kt_jvm_binary(
+    name = "main_bin",
+    srcs = ["Main.kt"],
+    main_class = "wrong",
+    deps = ["//stale"],
+)

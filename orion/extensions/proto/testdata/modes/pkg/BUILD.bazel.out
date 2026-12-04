@@ -1,0 +1,22 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+# gazelle:proto package
+# gazelle:proto_group go_package
+
+proto_library(
+    name = "foo_bar_proto",
+    srcs = ["a.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "q_proto",
+    srcs = ["c.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "y_proto",
+    srcs = ["b.proto"],
+    visibility = ["//visibility:public"],
+)

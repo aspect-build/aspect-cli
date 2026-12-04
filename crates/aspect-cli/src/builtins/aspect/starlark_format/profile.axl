@@ -1,0 +1,97 @@
+"""The schema of Starlark formatting profiles, and `derive` to adapt one.
+
+A profile is the policy of a buildifier-style formatter: everything buildtools'
+`build.Format` keeps as data, plus the mechanism features it enables. The Rust
+formatter (`bazel-starlark`) reads a profile once into a frozen struct.
+
+- `features`: mechanism features by name. Parser, walker and printer features
+  are `starlark_cst::Feature`s (`type_annotations`, `def_header_comments`, ...),
+  rewrite features `bazel_starlark::profile::Feature`s (`bzl_visibility_sort`).
+  Grammar features must match a synced buildtools commit's grammar.
+- `file_types`: `(match, value, file type)` rules, first match wins, on the base
+  name lowercased without a trailing `.oss`. `match` is `name`, `suffix`, `ext`
+  (the extension from the last `.`), `stem` (the name before the extension) or
+  `stem_prefix`. A name no rule matches, and the empty name, are `default`.
+- `layouts`: file type to `declarative` (one element per line, BUILD files) or
+  `default` (follows the source, `.bzl` files); unlisted types are `default`.
+- `rewrites`: `(rewrite, file types)` in the order they run, named as in
+  buildtools' `rewrites` table (`callsort`, `listsort`, `label`, ...).
+- `keep_together`: file type to the statement groupings printed without blank
+  lines between: `bazel_deps_of_same_type`, `bazel_dep_with_override`,
+  `same_extension_proxy`, `consecutive_includes`.
+- `compact_calls`: file type to the calls printed on one line exactly when the
+  source wrote them on one line.
+- `tables`: buildtools' `tables` values (see `Tables`).
+
+File types are `default`, `build`, `workspace`, `bzl`, `module`, `repo` and
+`vendor`.
+"""
+
+Tables = record(
+    # Keyword arguments whose value is a label or a list of labels.
+    label_args = field(list[str], default = []),
+    # `rule.argument` pairs whose labels are left alone.
+    label_denylist = field(list[str], default = []),
+    # Keyword arguments whose list of strings is sorted.
+    sortable_list_args = field(list[str], default = []),
+    # `rule.argument` pairs whose list is not sorted.
+    sortable_denylist = field(list[str], default = []),
+    # `rule.argument` pairs whose list is sorted although the argument is not sortable.
+    sortable_allowlist = field(list[str], default = []),
+    # Sort priority of keyword arguments, by `rule.argument` or argument name; unlisted is 0.
+    name_priority = field(dict[str, int], default = {}),
+    strip_label_leading_slashes = field(bool, default = False),
+    shorten_absolute_labels_to_relative = field(bool, default = False),
+    # The functions that override a `bazel_dep` in MODULE.bazel.
+    module_overrides = field(list[str], default = []),
+)
+
+Profile = record(
+    name = field(str),
+    # The buildtools commit the profile reproduces, or "".
+    buildtools = field(str, default = ""),
+    features = field(list[str], default = []),
+    file_types = field(list[(str, str, str)], default = []),
+    layouts = field(dict[str, str], default = {}),
+    rewrites = field(list[(str, list[str])], default = []),
+    keep_together = field(dict[str, list[str]], default = {}),
+    compact_calls = field(dict[str, list[str]], default = {}),
+    tables = field(Tables, default = Tables()),
+)
+
+def _merged(base, extra):
+    if type(base) == "dict":
+        out = dict(base)
+        out.update(extra)
+        return out
+    if type(base) == "list":
+        return base + [x for x in extra if x not in base]
+    return extra
+
+def derive(
+        base: Profile,
+        name: str,
+        enable: list[str] = [],
+        disable: list[str] = [],
+        add: dict[str, typing.Any] = {},
+        **replace) -> Profile:
+    """`base` renamed to `name`, with features enabled and disabled, table entries added and fields replaced.
+
+    `add` maps `Tables` fields to entries merged into the base's: list entries are
+    appended when missing, `name_priority` entries override, booleans replace.
+    `replace` takes any other `Profile` field, such as `rewrites` or `layouts`.
+    """
+    tables = {f: getattr(base.tables, f) for f in dir(base.tables)}
+    for f, extra in add.items():
+        if f not in tables:
+            fail("derive: Tables has no field `{}`".format(f))
+        tables[f] = _merged(tables[f], extra)
+    fields = {f: getattr(base, f) for f in dir(base)}
+    for f in replace:
+        if f not in fields or f in ("name", "tables"):
+            fail("derive: cannot replace `{}`".format(f))
+    fields.update(replace)
+    fields["name"] = name
+    fields["features"] = [f for f in fields["features"] if f not in disable] + [f for f in enable if f not in fields["features"]]
+    fields["tables"] = Tables(**tables)
+    return Profile(**fields)

@@ -1,0 +1,627 @@
+//! The ctx surfaces that come from the core: extraction results on sources,
+//! private data and `ctx.other_gen`, BUILD file loads, rule `# keep` markers
+//! and `orion.Expr` views, what `ctx.targets` collects besides rules, and the
+//! host-backed methods (`ctx.apparent_name`, `ctx.match`, `ctx.map_kind`,
+//! `ctx.override`, `ctx.find`, `ctx.relative`, `ctx.extract`,
+//! `ctx.has_file`), and other languages' configuration in `configure`
+//! (`ctx.other_config`, `ctx.set_other_config`).
+
+use std::sync::Arc;
+
+use super::{Fixture, language_file};
+use crate::generate::{AttrValue, GenerateRequest, Provider, generate, with_worker};
+use crate::hooks::{ConfigWrite, ConfigureRequest, OtherConfigs, RuleRequest};
+use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef};
+use crate::view::{BuildFileView, LoadView, RuleView};
+
+fn s(v: &str) -> AttrValue {
+    AttrValue::String(v.into())
+}
+
+struct TestHost;
+
+impl Host for TestHost {
+    fn apparent_name(&self, module: &str) -> String {
+        if module == "rules_go" {
+            "io_bazel_rules_go".into()
+        } else {
+            String::new()
+        }
+    }
+
+    fn match_rule(
+        &self,
+        kind: &str,
+        name: &str,
+        attrs: &[(String, AttrValue)],
+    ) -> Result<Option<usize>, String> {
+        let srcs = attrs
+            .iter()
+            .find(|(k, _)| k == "srcs")
+            .map(|(_, v)| v.clone());
+        Ok(
+            (kind == "lib" && (name == "old" || srcs == Some(AttrValue::List(vec![s("a.x")]))))
+                .then_some(0),
+        )
+    }
+
+    fn override_label(&self, lang: &str, imp: &str, _: &str) -> Result<Option<String>, String> {
+        Ok((lang == "x" && imp == "o").then(|| "//over:ride".to_owned()))
+    }
+
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        Ok(FindAnswer {
+            found: vec![Found {
+                label: format!("//found:{}", q.imp),
+                embeds: vec![],
+                self_import: q.imp == "me",
+            }],
+            unresolved: vec![],
+        })
+    }
+
+    fn relative(&self, label: &str) -> Result<String, String> {
+        Ok(label.replace("//found", ""))
+    }
+
+    fn extract_source(&self, path: &str) -> crate::generate::Extracted {
+        if path == "a.x" {
+            vec![("info".to_owned(), Some(info("p.q")))]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+const LANG: &str = r#"
+def _configure(ctx):
+    ctx.data["fix"] = ctx.should_fix
+    ctx.data["go"] = ctx.apparent_name("rules_go")
+    ctx.data["loads"] = [l.name + ":" + ",".join(l.symbols) for l in ctx.build_file.loads]
+
+def _generate(ctx):
+    infos = [s.extracted.info for s in ctx.sources.x]
+    matched = ctx.match("lib", "new", attrs = {"srcs": ["a.x"]})
+    ctx.targets.add(
+        "lib",
+        "new",
+        attrs = {
+            "pkgs": [i.package if i else "-" for i in infos],
+            "matched": matched.name if matched else "",
+            "others": [r.kind + ":" + r.name + ":" + r.private("tag", "none") for r in ctx.other_gen],
+        },
+        private = {"tag": "mine", "nested": {"a": [1, True]}},
+    )
+
+def _resolve(ctx, rule):
+    found = ctx.find("x", "dep")
+    rule.set_attr("deps", [
+        ctx.override("x", "o"),
+        ctx.relative(found[0].label),
+        str(ctx.find("x", "me")[0].self_import),
+        rule.private("tag"),
+        ctx.label,
+    ])
+"#;
+
+const KWARGS: &str = r#"api = 0,
+    kinds = [orion.kind(name = "lib", resolve = ["deps"])],
+    sources = {"x": orion.match.extensions(".x")},
+    extract = {"info": orion.extract.proto_file()},
+    configure = _configure, generate = _generate, resolve = _resolve"#;
+
+fn spec() -> crate::LanguageSpec {
+    let fx = Fixture::new(&[("lang.axl", &language_file(LANG, KWARGS))]);
+    fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone()
+}
+
+fn info(package: &str) -> Arc<orion_extract::Value> {
+    Arc::new(orion_extract::Value::record([(
+        "package",
+        orion_extract::Value::String(package.into()),
+    )]))
+}
+
+#[test]
+fn generate_reads_extraction_other_rules_and_the_host() {
+    let spec = spec();
+    let other = Arc::new(RuleView {
+        kind: "proto_library".into(),
+        name: "p_proto".into(),
+        private: vec![("tag".into(), s("theirs"))],
+        ..Default::default()
+    });
+    let old = Arc::new(RuleView {
+        kind: "lib".into(),
+        name: "old".into(),
+        ..Default::default()
+    });
+    let out = generate(
+        &spec,
+        &GenerateRequest {
+            sources: vec![("x".into(), vec!["a.x".into(), "b.x".into()])],
+            other_gen: vec![other],
+            build_file: Some(Arc::new(BuildFileView {
+                rules: vec![old],
+                ..Default::default()
+            })),
+            host: HostRef::new(TestHost),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let t = &out.targets[0];
+    assert_eq!(
+        t.attrs,
+        vec![
+            ("pkgs".into(), AttrValue::List(vec![s("p.q"), s("-")])),
+            ("matched".into(), s("old")),
+            (
+                "others".into(),
+                AttrValue::List(vec![s("proto_library:p_proto:theirs")])
+            ),
+        ]
+    );
+    assert_eq!(
+        t.private,
+        vec![
+            ("tag".into(), s("mine")),
+            (
+                "nested".into(),
+                AttrValue::Dict(vec![(
+                    "a".into(),
+                    AttrValue::List(vec![AttrValue::Int(1), AttrValue::Bool(true)])
+                )])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn configure_and_resolve_read_the_host() {
+    let spec = spec();
+    with_worker(|w| {
+        let out = w
+            .configure(
+                &spec,
+                &ConfigureRequest {
+                    should_fix: true,
+                    build_file: Some(Arc::new(BuildFileView {
+                        loads: vec![LoadView {
+                            name: "@x//:a.bzl".into(),
+                            symbols: vec!["a".into(), "b".into()],
+                            index: 0,
+                        }],
+                        ..Default::default()
+                    })),
+                    host: HostRef::new(TestHost),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            out.data.entries().unwrap(),
+            vec![
+                ("fix".into(), AttrValue::Bool(true)),
+                ("go".into(), s("io_bazel_rules_go")),
+                ("loads".into(), AttrValue::List(vec![s("@x//:a.bzl:a,b")])),
+            ]
+        );
+        let out = w
+            .resolve(
+                &spec,
+                &RuleRequest {
+                    rule: Arc::new(RuleView {
+                        kind: "lib".into(),
+                        name: "new".into(),
+                        private: vec![("tag".into(), s("mine"))],
+                        ..Default::default()
+                    }),
+                    label: "//pkg:new".into(),
+                    host: HostRef::new(TestHost),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            out.attrs,
+            vec![(
+                "deps".into(),
+                AttrValue::List(vec![
+                    s("//over:ride"),
+                    s(":dep"),
+                    s("True"),
+                    s("mine"),
+                    s("//pkg:new")
+                ])
+            )]
+        );
+    });
+}
+
+#[test]
+fn host_methods_outside_their_callbacks_fail() {
+    let spec = spec();
+    let err = with_worker(|w| {
+        w.resolve(
+            &spec,
+            &RuleRequest {
+                rule: Arc::new(RuleView::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+    });
+    assert!(
+        err.message
+            .contains("ctx.find is available only in resolve"),
+        "{}",
+        err.message
+    );
+}
+
+/// A host for the file, kind-map and provider surfaces.
+struct FilesHost;
+
+impl Host for FilesHost {
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        Ok((path == "a/tsconfig.json").then(|| {
+            Arc::new(orion_extract::Value::record([(
+                "key",
+                orion_extract::Value::String(key.into()),
+            )]))
+        }))
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(path == "a/package.json")
+    }
+
+    fn map_kind(&self, kind: &str) -> Result<String, String> {
+        Ok(if kind == "lib" {
+            "my_lib".into()
+        } else {
+            kind.into()
+        })
+    }
+
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        let provider = q.provider.ok_or("the test asks for a provider")?;
+        Ok(FindAnswer {
+            found: vec![Found {
+                label: format!("//{provider}:{}", q.imp),
+                embeds: vec![],
+                self_import: false,
+            }],
+            unresolved: vec![],
+        })
+    }
+}
+
+const FILES_LANG: &str = r#"
+def _generate(ctx):
+    r = ctx.build_file.rules[0]
+    srcs = r.attr("srcs")
+    g = srcs.concat[1].glob
+    ctx.targets.provide("a.x", [orion.Symbol("lang_files", "a")])
+    ctx.targets.provide("//other:t", [orion.Symbol("lang_files", "b")])
+    ctx.targets.provide(orion.Import("lang_files", "c", multiple = True), [orion.Symbol("lang_files", "d")])
+    ctx.targets.edit_existing("old", kind = "lib", remove = ["tsconfig"])
+    ctx.targets.add("lib", "new", attrs = {
+        "found": str(ctx.extract("cfg", "a/tsconfig.json").key),
+        "missing": str(ctx.extract("cfg", "a/none.json")),
+        "has": [str(ctx.has_file("a/package.json")), str(ctx.has_file("a/x.json"))],
+        "kind": ctx.map_kind("lib"),
+        "repo": ctx.repo_name,
+        "list": srcs.concat[0].literal,
+        "glob": g.patterns + g.excludes,
+        "kept": r.kept_items("deps") + [str(r.attr_keep("deps")), str(r.attr_keep("srcs"))],
+        "match": [str(orion.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(orion.glob.valid("["))],
+    })
+
+def _resolve(ctx, rule):
+    rule.set_attr("deps", [f.label for f in ctx.find("proto", "p.proto", provider = "proto")] + ctx.files)
+"#;
+
+#[test]
+fn files_kinds_and_rule_markers_reach_callbacks() {
+    let kwargs = r#"api = 0,
+    kinds = [orion.kind(name = "lib", resolve = ["deps"])],
+    extract = {"cfg": orion.extract.jsonc(filter = "*.json")},
+    generate = _generate, resolve = _resolve"#;
+    let fx = Fixture::new(&[("lang.axl", &language_file(FILES_LANG, kwargs))]);
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone();
+    let file = starlark_cst::parse(
+        "BUILD",
+        "lib(\n    name = \"old\",\n    srcs = [\"a.x\"] + glob([\"**/*.x\"], exclude = [\"b.x\"]),\n    # keep\n    deps = [\n        \"k\",  # keep\n        \"d\",\n    ],\n)\n",
+    )
+    .unwrap();
+    let starlark_cst::Expr::Call(call) = &file.stmts[0] else {
+        panic!()
+    };
+    let attr = |i: usize| {
+        let starlark_cst::Expr::Assign(a) = &call.list[i] else {
+            panic!()
+        };
+        AttrValue::Expr(crate::view::ExprValue::new(a.rhs.clone()))
+    };
+    let old = Arc::new(RuleView {
+        kind: "lib".into(),
+        name: "old".into(),
+        attrs: vec![("srcs".into(), attr(1)), ("deps".into(), attr(2))],
+        kept: vec!["deps".into()],
+        ..Default::default()
+    });
+    let out = generate(
+        &spec,
+        &GenerateRequest {
+            repo_name: "repo".into(),
+            build_file: Some(Arc::new(BuildFileView {
+                rules: vec![old],
+                ..Default::default()
+            })),
+            host: HostRef::new(FilesHost),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let l = |items: &[&str]| AttrValue::List(items.iter().map(|i| s(i)).collect());
+    assert_eq!(
+        out.targets[0].attrs,
+        vec![
+            ("found".into(), s("cfg")),
+            ("missing".into(), s("None")),
+            ("has".into(), l(&["True", "False"])),
+            ("kind".into(), s("my_lib")),
+            ("repo".into(), s("repo")),
+            ("list".into(), l(&["a.x"])),
+            ("glob".into(), l(&["**/*.x", "b.x"])),
+            ("kept".into(), l(&["k", "True", "False"])),
+            ("match".into(), l(&["True", "False"])),
+        ]
+    );
+    let sym = |imp: &str| {
+        vec![crate::values::Symbol {
+            lang: "lang_files".into(),
+            imp: imp.into(),
+        }]
+    };
+    assert_eq!(
+        out.provided,
+        vec![
+            (Provider::Label("a.x".into()), sym("a")),
+            (Provider::Label("//other:t".into()), sym("b")),
+            (
+                Provider::Import(crate::values::Import {
+                    lang: "lang_files".into(),
+                    imp: "c".into(),
+                    optional: false,
+                    multiple: true,
+                    ancestor: false,
+                    src: None,
+                }),
+                sym("d")
+            ),
+        ]
+    );
+    assert_eq!(
+        out.edits,
+        vec![crate::ExistingEdit {
+            name: "old".into(),
+            kind: Some("lib".into()),
+            remove: vec!["tsconfig".into()],
+        }]
+    );
+    let out = with_worker(|w| {
+        w.resolve(
+            &spec,
+            &RuleRequest {
+                rule: Arc::new(RuleView {
+                    kind: "lib".into(),
+                    name: "new".into(),
+                    ..Default::default()
+                }),
+                files: Arc::new(vec!["a.x".into()]),
+                host: HostRef::new(FilesHost),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        out.attrs,
+        vec![("deps".into(), l(&["//proto:p.proto", "a.x"]))]
+    );
+}
+
+#[test]
+fn only_configure_may_write_ctx_data() {
+    for (callback, kwargs) in [
+        ("_generate", "api = 0, generate = _generate"),
+        ("_resolve", "api = 0, resolve = _resolve"),
+    ] {
+        let src = language_file(
+            &format!(
+                "def {callback}(ctx, *rule):\n    if ctx.data.get(\"k\") != \"v\":\n        fail(\"inherited data is readable\")\n    ctx.data[\"k\"] = \"w\"\n"
+            ),
+            kwargs,
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        let data = crate::Data::from_entries(&[("k".to_owned(), s("v"))]);
+        let err = if callback == "_generate" {
+            generate(
+                &spec,
+                &GenerateRequest {
+                    data,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+        } else {
+            with_worker(|w| {
+                w.resolve(
+                    &spec,
+                    &RuleRequest {
+                        label: "//:x".into(),
+                        data,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap_err()
+        };
+        assert!(
+            !err.message.contains("inherited data is readable"),
+            "{callback}: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("ctx.data[\"k\"] = \"w\""),
+            "{callback}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn configure_reads_and_sets_other_languages_config() {
+    let src = language_file(
+        r#"
+def _configure(ctx):
+    proto = ctx.other_config("proto")
+    ctx.data["before"] = proto.strip
+    ctx.set_other_config("proto", "strip", "/" + ctx.rel)
+    ctx.data["after"] = ctx.other_config("proto").strip
+    ctx.data["missing"] = ctx.other_config("nope")
+"#,
+        "api = 0, configure = _configure",
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let spec = fx
+        .load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec;
+    let others = OtherConfigs {
+        names: Arc::new(vec!["proto".into(), "lang".into()]),
+        values: vec![
+            Arc::new(vec![
+                ("strip".into(), AttrValue::None),
+                ("on".into(), AttrValue::Bool(true)),
+            ]),
+            Arc::new(Vec::new()),
+        ],
+    };
+    let request = ConfigureRequest {
+        rel: "m".into(),
+        others: others.clone(),
+        ..Default::default()
+    };
+    let out = with_worker(|w| w.configure(&spec, &request)).unwrap();
+    assert_eq!(
+        out.data.entries().unwrap(),
+        vec![
+            ("before".into(), AttrValue::None),
+            ("after".into(), s("/m")),
+            ("missing".into(), AttrValue::None),
+        ]
+    );
+    assert_eq!(
+        out.writes,
+        vec![ConfigWrite {
+            lang: "proto".into(),
+            key: "strip".into(),
+            value: s("/m"),
+        }]
+    );
+    for (call, want) in [
+        ("ctx.other_config(\"lang\")", "names the calling language"),
+        (
+            "ctx.set_other_config(\"nope\", \"strip\", \"x\")",
+            "has no language",
+        ),
+        (
+            "ctx.set_other_config(\"proto\", \"nope\", \"x\")",
+            "declares no directive",
+        ),
+        (
+            "ctx.set_other_config(\"proto\", \"on\", \"x\")",
+            "does not take this value",
+        ),
+    ] {
+        let src = language_file(
+            &format!("def _configure(ctx):\n    {call}\n"),
+            "api = 0, configure = _configure",
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        let err = with_worker(|w| w.configure(&spec, &request)).unwrap_err();
+        assert!(err.message.contains(want), "{call}: {}", err.message);
+    }
+}
+
+/// Counts the extractions it is asked for.
+#[derive(Default)]
+struct CountingHost(std::sync::atomic::AtomicUsize);
+
+impl Host for CountingHost {
+    fn extract_source(&self, _path: &str) -> crate::generate::Extracted {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        vec![("info".to_owned(), Some(info("p")))]
+    }
+}
+
+#[test]
+fn a_source_is_extracted_when_first_read_and_only_then() {
+    for (body, want) in [
+        ("    [s.path for s in ctx.sources.x]\n", 0),
+        (
+            "    s = ctx.sources.x[0]\n    [s.extracted.info, s.extracted.info, s.extracted]\n",
+            1,
+        ),
+        ("    [s.extracted.info for s in ctx.sources.x]\n", 2),
+    ] {
+        let src = language_file(
+            &format!("def _generate(ctx):\n{body}"),
+            "api = 0, sources = {\"x\": orion.match.extensions(\".x\")}, extract = {\"info\": orion.extract.proto_file()}, generate = _generate",
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        let host = Arc::new(CountingHost::default());
+        generate(
+            &spec,
+            &GenerateRequest {
+                sources: vec![("x".into(), vec!["a.x".into(), "b.x".into()])],
+                host: HostRef(host.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            host.0.load(std::sync::atomic::Ordering::SeqCst),
+            want,
+            "{body}"
+        );
+    }
+}

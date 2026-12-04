@@ -1,0 +1,40 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# #
+#!/usr/bin/env python
+#no space comment
+# note
+#
+load(
+    "@npm//:defs.bzl",  # TODO: x
+    "npm_link_all_packages",
+)
+
+D = {
+    "b": 1,  # b
+    # TODO: x
+    # before a
+    "a": 2,
+}
+x = r'raw \d "q"' + """triple 'single' """
+
+npm_link_all_packages(
+    # #
+    name = "node_modules",
+)
+
+js_library(
+    deps = [
+        "//exports-js/bin:tsc",
+        "//exports-js/lib:tsc",
+        "//exports-js/lib2:tsc",
+    ],
+    srcs = [
+        "package.json",  #
+    ],
+    visibility =  # keep
+        [
+            "//:__pkg__",
+        ],
+    name = "pkg",
+)

@@ -1,0 +1,53 @@
+name: Orion nightly
+# The Orion nightly, which runs on the orion branch's own scripts. GitHub runs
+# `schedule` triggers only from workflow files on the default branch, so this
+# file lives on main and checks out orion: every tier-2 repository including
+# the large and held-out ones, the full formatter sets, and a time-boxed
+# tier-3 fuzzing session against the pinned reference binaries
+# (orion/nightly.sh), whose findings are kept as an artifact.
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: orion
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: orion
+          save-if: false
+      - uses: ./.github/actions/cargo-patch-crate
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.24.12"
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/aspect/orion-corpus
+          key: orion-corpus-all-${{ hashFiles('orion/parity/repos.json') }}
+          restore-keys: orion-corpus-all-
+      # The reference binaries tier 3 runs, built once per versions.json.
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/aspect/orion-reference
+          key: orion-reference-${{ runner.os }}-${{ hashFiles('orion/parity/reference/versions.json') }}
+      - name: Orion nightly
+        run: orion/nightly.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: orion-fuzz-findings
+          path: target/orion-parity/fuzz/findings.json
+          if-no-files-found: ignore

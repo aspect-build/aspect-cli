@@ -1,0 +1,45 @@
+--- a/proto/weir/engine/v1alpha/BUILD.bazel
++++ b/proto/weir/engine/v1alpha/BUILD.bazel
+@@ -5,6 +5,18 @@
+ 
+ # gazelle:go_grpc_compilers @io_bazel_rules_go//proto:go_proto,@io_bazel_rules_go//proto:go_grpc_v2
+ 
++buf_lint_test(
++    name = "enginev1alpha_proto_lint",
++    config = "//proto:buf.yaml",
++    targets = [":enginev1alpha_proto"],
++)
++
++# Read by the engine's Cargo build script.
++exports_files(
++    ["engine.proto"],
++    visibility = ["//engine:__subpackages__"],
++)
++
+ proto_library(
+     name = "enginev1alpha_proto",
+     srcs = ["engine.proto"],
+@@ -13,12 +25,6 @@
+     deps = ["@protobuf//:duration_proto"],
+ )
+ 
+-buf_lint_test(
+-    name = "enginev1alpha_proto_lint",
+-    config = "//proto:buf.yaml",
+-    targets = [":enginev1alpha_proto"],
+-)
+-
+ go_proto_library(
+     name = "enginev1alpha_go_proto",
+     compilers = [
+@@ -35,10 +41,4 @@
+     embed = [":enginev1alpha_go_proto"],
+     importpath = "github.com/weirhq/weir/proto/weir/engine/v1alpha",
+     visibility = ["//visibility:public"],
+-)
+-
+-# Read by the engine's Cargo build script.
+-exports_files(
+-    ["engine.proto"],
+-    visibility = ["//engine:__subpackages__"],
+ )

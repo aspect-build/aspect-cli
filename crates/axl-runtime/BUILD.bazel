@@ -22,7 +22,12 @@ rust_library(
         "//crates/axl-proto",
         "//crates/axl-types",
         "//crates/bazel",
+        "//crates/bazel-starlark",
+        "//crates/bazel-starlark-profile",
         "//crates/fswatch",
+        "//crates/orion-axl",
+        "//crates/orion-core",
+        "//crates/orion-extract",
         "@crates//:allocative",
         "@crates//:anyhow",
         "@crates//:arc-slice",
@@ -109,4 +114,11 @@ rust_test(
         "@crates//:rcgen",
         "@crates//:tempfile",
     ],
+)
+
+# Every .axl file of the crate, which starlark-cst's round-trip test parses.
+filegroup(
+    name = "axl_files",
+    srcs = glob(["**/*.axl"]),
+    visibility = ["//crates/starlark-cst:__pkg__"],
 )

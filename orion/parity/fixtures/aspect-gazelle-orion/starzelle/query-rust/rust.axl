@@ -1,0 +1,39 @@
+"""A `rust_library` per `.rs` file, whose `use` declarations parse with the `rust` grammar."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.rs:
+        ctx.targets.add(
+            "rust_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {"srcs": [src.path]},
+        )
+
+rust_test = orion.language(
+    name = "rust_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "rust_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"rs": orion.match.extensions(".rs")},
+    extract = {
+        "imports": orion.extract.ast(
+            "rust",
+            """
+                (use_declaration
+                    (scoped_identifier
+                    (identifier) @root_crate
+                    (identifier) @module)
+                )
+            """,
+            filter = "*.rs",
+        ),
+    },
+    generate = _generate,
+)

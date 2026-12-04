@@ -1,0 +1,6 @@
+"""The source groups: every file with an extension."""
+
+load("@orion//orion.axl", "orion")
+load("./identity.axl", "identity")
+
+sources = identity({"files": orion.match.globs("**/*.*")})

@@ -1,0 +1,39 @@
+"""An `hcl_library` per `.tf` file, with `blocks` listing the type of each of its blocks."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.tf:
+        ctx.targets.add(
+            "hcl_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "blocks": [m.captures["block_type"][0].text for m in src.extracted.blocks],
+            },
+        )
+
+hcl_test = orion.language(
+    name = "hcl_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "hcl_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"tf": orion.match.extensions(".tf")},
+    extract = {
+        "blocks": orion.extract.ast(
+            "hcl",
+            """
+                (block
+                    (identifier) @block_type
+                )
+            """,
+            filter = "*.tf",
+        ),
+    },
+    generate = _generate,
+)

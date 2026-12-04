@@ -1,0 +1,2 @@
+use_orion_language("groups.axl", "fg_groups")
+use_orion_language("list.axl", "fg_list")

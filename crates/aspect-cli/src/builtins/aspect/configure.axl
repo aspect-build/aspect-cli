@@ -1,0 +1,228 @@
+"""`aspect configure`: generate and update BUILD files with Orion's language extensions.
+
+`aspect setup configure` moves a repository's Gazelle target to it once: the
+arguments its rule passes become `# aspect:` directives in the root BUILD file
+(`ctx.aspect.orion.setup`).
+
+With `--watch` the task keeps an Orion watch session (`ctx.aspect.orion.watch`)
+and runs a cycle per settled batch of file changes from the workspace watcher
+(`private/lib/watch.axl`); each cycle redoes only what the changes reach and
+leaves the tree as a one-shot run would. A watcher can lose events without
+saying so, so while idle the session also rescans (`session.rescan()`, which
+reads no file) every 60 seconds by default and after the machine wakes from
+sleep, seen as the wall clock moving further than the monotonic clock, which
+stops while the machine sleeps. Ctrl-C ends the session with the last
+cycle's exit code.
+"""
+
+load("@aspect//starlark_format/profiles.axl", "profiles")
+load("@std//time.axl", "monotonic", "now_ms", "sleep_iter")
+load("./private/lib/watch.axl", "watch")
+
+_TICK_MS = 100
+
+_RESCAN_S = 60
+
+# How much further the wall clock must move than the monotonic clock across
+# a tick for the machine to count as having slept.
+_SLEPT_MS = 2000
+
+def _flags(ctx: TaskContext) -> dict:
+    return dict(
+        mode = ctx.args.mode,
+        index = ctx.args.index,
+        recursive = ctx.args.recursive,
+        lang = ctx.args.lang,
+        strict = ctx.args.strict,
+        fix = ctx.args.fix,
+        dirs = ctx.args.dirs,
+        format_profile = profiles.DEFAULT,
+    )
+
+def _rescan_ms(value: str) -> int | None:
+    """The rescan interval `--watch=<value>` asks for, in milliseconds, 0
+    for none; None when the value is not one `--watch` takes."""
+    if value == "true":
+        return _RESCAN_S * 1000
+    if value == "no-rescan":
+        return 0
+    if value.isdigit() and int(value) > 0:
+        return int(value) * 1000
+    return None
+
+def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch != "false":
+        rescan_ms = _rescan_ms(ctx.args.watch)
+        if rescan_ms == None:
+            return TaskConclusion(
+                exit_code = 1,
+                message = "--watch=%s: pass true, false, no-rescan or a number of seconds" % ctx.args.watch,
+            )
+        return _watch(ctx, rescan_ms)
+    err, result = catch(ctx.aspect.orion.run, **_flags(ctx))
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    if result.stderr:
+        ctx.std.io.stderr.write(result.stderr)
+    if result.stdout:
+        ctx.std.io.stdout.write(result.stdout)
+    return result.exit_code
+
+def _files(paths: list[str]) -> str:
+    if len(paths) == 1:
+        return paths[0]
+    if len(paths) <= 3:
+        return ", ".join(paths)
+    return "%s and %d more files" % (", ".join(paths[:2]), len(paths) - 2)
+
+def _summary(c) -> str:
+    """One line for cycle `c`: the directories generated again out of those
+    the run updates, the files written, and how long it took."""
+    text = "Regenerated %d of %d directories" % (len(c.regenerated), c.updated)
+    if c.written:
+        text += ", wrote " + _files(c.written)
+    elif c.exit_code == 0:
+        text += ", no changes"
+    if c.exit_code != 0:
+        text += ", failed (exit %d)" % c.exit_code
+    return text + " in %d ms" % c.millis
+
+def _report(ctx: TaskContext, c, last) -> None:
+    """Prints what cycle `c` printed that the cycle before, `last`, did not,
+    then its summary; a cycle that only read back the session's own writes
+    and changed nothing prints nothing more."""
+    if c.stderr and (last == None or c.stderr != last.stderr):
+        ctx.std.io.stderr.write(c.stderr)
+    if c.stdout and (last == None or c.stdout != last.stdout):
+        ctx.std.io.stdout.write(c.stdout)
+    if c.own and not c.written and c.exit_code == 0:
+        return
+    print(_summary(c))
+
+def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
+    """Runs a cycle per settled batch of changes until Ctrl-C, and, when
+    `rescan_ms` is not 0, a rescan whenever that long has passed since the
+    last one or the machine woke from sleep, once no change is pending. A
+    rescan reports only a cycle that wrote files or ended otherwise than the
+    cycle before. Returns the exit code of the last cycle that ran, so a
+    session whose last cycle failed ends failed."""
+
+    # Watch before the first cycle so edits made during it aren't missed.
+    ws = watch.new(ctx)
+    err, session = catch(ctx.aspect.orion.watch, **_flags(ctx))
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    last = session.cycle()
+    _report(ctx, last, None)
+    print("Watching for changes; stop with Ctrl-C.")
+    tick_mono, tick_wall = monotonic(), now_ms()
+    rescanned = tick_mono
+    woke = False
+    for _tick in sleep_iter(_TICK_MS):
+        if ws.cancellation.cancelled:
+            break
+        mono, wall = monotonic(), now_ms()
+        if (wall - tick_wall) - (mono - tick_mono) * 1000 > _SLEPT_MS:
+            woke = True
+        tick_mono, tick_wall = mono, wall
+        batch = watch.take_pending(ws)
+        if batch != None:
+            c = session.cycle(changed = [e.path for e in batch.events], rescan = batch.rescan)
+            if c.ran:
+                _report(ctx, c, last)
+                last = c
+            continue
+        if not rescan_ms or not (woke or (mono - rescanned) * 1000 >= rescan_ms) or not ws.idle():
+            continue
+        woke = False
+        c = session.rescan()
+        rescanned = monotonic()
+        if c != None and c.ran and (c.written or c.exit_code != last.exit_code):
+            _report(ctx, c, last)
+            last = c
+    return last.exit_code
+
+def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
+    err, r = catch(ctx.aspect.orion.setup, target = ctx.args.target[0])
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    for note in r.notes:
+        print("NOTE: " + note)
+    if r.problems:
+        for p in r.problems:
+            print("ERROR: " + p)
+        return TaskConclusion(exit_code = 1, message = "Nothing was written; fix the above and run it again.")
+    if r.written:
+        print("Wrote to %s:\n%s" % (r.written, "\n".join(["# aspect:" + d for d in r.directives])))
+    elif r.directives:
+        print("The root BUILD file has every directive already.")
+    command = " ".join(["aspect configure"] + r.flags)
+    print("Run `%s`, or `%s --mode=diff` to check." % (command, command))
+    return 0
+
+configure_setup = task(
+    group = ["setup"],
+    kind = "configure",
+    summary = "Move a Gazelle target's arguments to directives for aspect configure",
+    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect configure` reads directives, not rule arguments. It then prints the `aspect configure` command that replaces the rest, such as `--fix` for a `fix` command.
+
+It writes nothing and exits 1 when an argument has no equivalent, or when the languages the target runs (its `gazelle_binary`'s, or its `aspect_gazelle` languages) are not all declared with `use_orion_language`, in the same order. Running it again writes only what is missing.""",
+    implementation = _setup_impl,
+    args = {
+        "target": args.positional(
+            minimum = 1,
+            maximum = 1,
+            description = "The Gazelle target CI runs, as an absolute label, such as //:gazelle.",
+        ),
+    },
+)
+
+configure = task(
+    category = "code",
+    summary = "Generate and update BUILD files with Orion",
+    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`; they run in the order the modules are declared. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default.
+
+With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.
+
+With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before; Ctrl-C ends it with the last cycle's result. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` works with `--watch`.""",
+    implementation = _impl,
+    args = {
+        "mode": args.string(
+            default = "fix",
+            values = ["fix", "diff", "print"],
+            description = "What to do with the generated BUILD files: 'fix' writes them, 'diff' prints a diff against the files on disk, 'print' prints them.",
+        ),
+        "index": args.string(
+            default = "lazy",
+            values = ["all", "lazy", "none"],
+            description = "Which directories' rules are indexed to resolve imports: 'all' indexes every directory in the repository, 'lazy' only the directories updated and those that language directives ask for, 'none' none, so imports resolve only through overrides and finders.",
+        ),
+        "recursive": args.string(
+            default = "auto",
+            values = ["auto", "true", "false"],
+            bare = "true",
+            description = "Whether to descend into subdirectories of the directories given. 'auto' is recursive only when no directories are given.",
+        ),
+        "lang": args.string_list(
+            description = "Run only these languages. Repeat to name several; by default every configured language runs.",
+        ),
+        "strict": args.boolean(
+            default = False,
+            description = "Exit non-zero when a language reports an error. Warnings never fail the run.",
+        ),
+        "fix": args.boolean(
+            default = False,
+            description = "Allow destructive fixes, such as deleting rules whose sources are gone.",
+        ),
+        "watch": args.string(
+            default = "false",
+            bare = "true",
+            description = "Stay running and update after each settled batch of file changes, redoing only what the changes reach; stop with Ctrl-C. While idle it also rescans for changes the file watcher did not report, without reading files: every 60 seconds and after the machine wakes from sleep with 'true' (a bare --watch), every N seconds with a number N, never with 'no-rescan'. 'false' does not watch.",
+        ),
+        "dirs": args.positional(
+            minimum = 0,
+            maximum = 4096,
+            description = "Directories to update. By default the whole repository.",
+        ),
+    },
+)

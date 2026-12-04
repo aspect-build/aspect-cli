@@ -1,0 +1,19 @@
+load("//:custom_cc.bzl", "custom_cc_binary", "custom_cc_library", "custom_cc_test")
+
+custom_cc_binary(
+    name = "my_bin",
+    srcs = ["bin.c"],
+    deps = [":my_lib"],
+)
+
+custom_cc_library(
+    name = "my_lib",
+    hdrs = ["lib.h"],
+    visibility = ["//visibility:public"],
+)
+
+custom_cc_test(
+    name = "my_lib_test",
+    srcs = ["lib_test.c"],
+    deps = [":my_lib"],
+)

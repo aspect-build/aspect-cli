@@ -1,0 +1,41 @@
+--- a/broker/BUILD.bazel
++++ b/broker/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":broker",
++    load_tag = "localhost/cracha-broker:e2e",
++    path = "/cracha-broker",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("broker"),
++)
++
+ go_library(
+     name = "broker_lib",
+     srcs = [
+@@ -43,21 +53,8 @@
+ 
+ go_binary(
+     name = "broker",
+-    basename = "cracha-broker",
+     embed = [":broker_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":broker",
+-    load_tag = "localhost/cracha-broker:e2e",
+-    path = "/cracha-broker",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("broker"),
+ )
+ 
+ go_test(

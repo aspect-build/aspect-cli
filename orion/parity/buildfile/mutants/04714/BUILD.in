@@ -1,0 +1,11 @@
+Y = [x * 2 for x in range(10) if x % 2 == 0]  # comprehension
+﻿# gazelle:js_files mixed_group *.{ts,yml,css}
+
+ts_project(
+    name = "mixed_group", srcs = ["m.ts",], assets = [
+        "theme.css",
+        "l10n.yml",
+    ],
+) 
+type Long = \
+    dict[str, int]

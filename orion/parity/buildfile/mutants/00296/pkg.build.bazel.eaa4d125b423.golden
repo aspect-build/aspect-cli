@@ -1,0 +1,25 @@
+load(
+    "@aspect_rules_ts//ts:defs.bzl",
+    "ts_config",
+    "ts_project",
+)
+
+ts_project(
+    name = "removed",  # note
+    srcs = [
+        # #
+        ":main.ts",
+    ],
+    allow_js = True,
+    declaration = False,
+    declaration = True,
+    resolve_json_module = False,
+    source_map = False,  # keep
+    tsconfig = ":tsconfig",
+)
+
+ts_config(
+    name = "tsconfig",
+    src = "tsconfig.json",
+    deps = ["@//:tsconfig"],
+)

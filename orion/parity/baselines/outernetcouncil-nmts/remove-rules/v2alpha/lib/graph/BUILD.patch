@@ -1,0 +1,86 @@
+--- a/v2alpha/lib/graph/BUILD
++++ b/v2alpha/lib/graph/BUILD
+@@ -18,41 +18,6 @@
+     default_visibility = ["//visibility:public"],
+ )
+ 
+-go_library(
+-    name = "graph",
+-    srcs = [
+-        "graph.go",
+-        "traverse.go",
+-    ],
+-    importpath = "outernetcouncil.org/nmts/v2alpha/lib/graph",
+-    deps = [
+-        "//v2alpha/lib/entityrelationship",
+-        "//v2alpha/proto:nmts_go_proto",
+-        "@com_github_deckarep_golang_set_v3//:golang-set",
+-        "@com_github_samber_lo//:lo",
+-    ],
+-)
+-
+-go_test(
+-    name = "graph_test",
+-    srcs = [
+-        "graph_test.go",
+-        "traverse_test.go",
+-    ],
+-    embed = [":graph"],
+-    deps = [
+-        "//v2alpha/lib/entityrelationship",
+-        "//v2alpha/proto:nmts_go_proto",
+-        "//v2alpha/proto/ek/logical:logical_go_proto",
+-        "@com_github_deckarep_golang_set_v3//:golang-set",
+-        "@com_github_google_go_cmp//cmp",
+-        "@com_github_samber_lo//:lo",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-        "@org_golang_google_protobuf//testing/protocmp",
+-    ],
+-)
+-
+ # Benchmarks-only sibling of :graph_test, routed to the Pool=bench Buildbarn
+ # executors and published to Bencher. Written out longhand, not via
+ # //bazel/bench:defs.bzl because nmts is a separate Bazel module
+@@ -85,6 +50,41 @@
+         "no-cache",
+         "no_ci_pipeline",
+     ],
++    deps = [
++        "//v2alpha/lib/entityrelationship",
++        "//v2alpha/proto:nmts_go_proto",
++        "//v2alpha/proto/ek/logical:logical_go_proto",
++        "@com_github_deckarep_golang_set_v3//:golang-set",
++        "@com_github_google_go_cmp//cmp",
++        "@com_github_samber_lo//:lo",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
++        "@org_golang_google_protobuf//testing/protocmp",
++    ],
++)
++
++go_library(
++    name = "graph",
++    srcs = [
++        "graph.go",
++        "traverse.go",
++    ],
++    importpath = "outernetcouncil.org/nmts/v2alpha/lib/graph",
++    deps = [
++        "//v2alpha/lib/entityrelationship",
++        "//v2alpha/proto:nmts_go_proto",
++        "@com_github_deckarep_golang_set_v3//:golang-set",
++        "@com_github_samber_lo//:lo",
++    ],
++)
++
++go_test(
++    name = "graph_test",
++    srcs = [
++        "graph_test.go",
++        "traverse_test.go",
++    ],
++    embed = [":graph"],
+     deps = [
+         "//v2alpha/lib/entityrelationship",
+         "//v2alpha/proto:nmts_go_proto",

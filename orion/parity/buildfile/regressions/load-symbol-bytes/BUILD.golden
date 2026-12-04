@@ -1,0 +1,7 @@
+load(
+    "//:a.bzl",
+    "a\342\202",
+    "postcss",
+    "pos\366tcss",
+    b = "c\377",  # c
+)

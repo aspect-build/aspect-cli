@@ -150,6 +150,12 @@ buildifier = format.alias(
             "**/*.bzl",
             "**/*.star",
         ],
+        # Orion's parity fixtures and extension testdata are generator inputs and
+        # expected outputs, kept byte for byte; some deliberately do not parse.
+        "exclude_patterns": [
+            "orion/parity/fixtures/**",
+            "orion/extensions/*/testdata/**",
+        ],
     },
     summary = "Format Starlark files using buildifier.",
 )

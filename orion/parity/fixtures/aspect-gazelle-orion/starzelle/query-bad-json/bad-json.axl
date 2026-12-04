@@ -1,0 +1,10 @@
+"""Queries each `.json` file with a malformed jq query, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_json_test = orion.language(
+    name = "bad_json_test",
+    api = 0,
+    sources = {"json": orion.match.extensions(".json")},
+    extract = {"x": orion.extract.json("{")},
+)

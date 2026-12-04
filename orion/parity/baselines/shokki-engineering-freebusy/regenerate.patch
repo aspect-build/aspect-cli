@@ -1,0 +1,42 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -40,9 +40,4 @@
+     name = "freebusy",
+     embed = [":freebusy_lib"],
+     visibility = ["//visibility:public"],
+-    # Filled only when stamping (bazel build --config=release); see build.go.
+-    x_defs = {
+-        "buildVersion": "{STABLE_BUILD_VERSION}",
+-        "buildCommit": "{STABLE_BUILD_COMMIT}",
+-    },
+ )
+--- a/internal/config/BUILD.bazel
++++ b/internal/config/BUILD.bazel
+@@ -11,11 +11,11 @@
+         "options.go",
+     ],
+     embedsrcs = [
+-        "freebusy.release.toml",
+         "freebusy.dev.toml",
++        "freebusy.release.toml",
+     ],
+     importpath = "github.com/shokki-engineering/freebusy/internal/config",
+-    visibility = ["//visibility:public"],
++    visibility = ["//:__subpackages__"],
+     deps = [
+         "//internal/telemetry",
+         "@com_github_the_protobuf_project_runtime_go_grpc//options",
+--- a/tools/protobuf/layout/BUILD.bazel
++++ b/tools/protobuf/layout/BUILD.bazel
+@@ -13,11 +13,6 @@
+ go_test(
+     name = "layout_test",
+     srcs = ["layout_test.go"],
+-    data = [
+-        "//tools/protobuf/buf:config/cache.yaml",
+-        "//tools/protobuf/buf:config/service.yaml",
+-        "//tools/protobuf/buf:config/store.backend.yaml",
+-    ],
+     embed = [":layout"],
+     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+ )

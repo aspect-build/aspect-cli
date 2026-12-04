@@ -1,0 +1,40 @@
+"""An `x_lib` per `.js`, `.json`, `.yaml` and `.toml` file, failing the run when an extraction whose prefilter no file contains delivers a result."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+
+_NEVER = "never-matches-any-file"
+
+_GATED = ["ast", "regex", "raw"]
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.src:
+        if src.path.endswith(".js"):
+            for key in _GATED:
+                result = getattr(src.extracted, key)
+                if result != None:
+                    fail("prefilter gate failed: %s extraction ran on %s and returned %r" % (key, src.path, result))
+        ctx.targets.add(
+            "x_lib",
+            paths.base(src.path).replace(".", "_"),
+            attrs = {"srcs": [src.path]},
+        )
+
+content_filter_empty_results_test = orion.language(
+    name = "content_filter_empty_results_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"src": orion.match.extensions(".js", ".json", ".yaml", ".toml")},
+    extract = {
+        "ast": orion.extract.ast("typescript", "(identifier) @id", filter = "**/*.js", prefilter = _NEVER),
+        "regex": orion.extract.regex("(?P<id>.*)", filter = "**/*.js", prefilter = _NEVER),
+        "raw": orion.extract.raw(filter = "**/*.js", prefilter = _NEVER),
+    },
+    generate = _generate,
+)

@@ -55,6 +55,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
       try_pop() → None | fs.WatchBatch — non-blocking; a settled batch of
           workspace changes.
+      idle() → bool: whether no change is pending, settled or not.
       root — the watched workspace root.
       ignored_paths — absolute path prefixes excluded from the watch.
       ignored_patterns — absolute `REPO.bazel` globs excluded from the watch.
@@ -114,6 +115,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
     return struct(
         cancellation = cancellation or ctx.cancellation.root,
+        idle = w.idle,
         ignored_paths = ignored_paths,
         ignored_patterns = ignored_patterns,
         try_pop = try_pop,
@@ -121,6 +123,21 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     )
 
 _TICK_MS = 100
+
+def _take_pending(ws: struct) -> struct | None:
+    """Every settled batch already queued, merged into one: their events in
+    order, and `rescan` when any batch had it. None when no batch is ready."""
+    events = []
+    rescan = False
+    ready = False
+    for _ in range(1000):
+        batch = ws.try_pop()
+        if batch == None:
+            break
+        ready = True
+        events.extend(batch.events)
+        rescan = rescan or batch.rescan
+    return struct(events = events, rescan = rescan) if ready else None
 
 def _run(run_cycle) -> None:
     """Run one cycle. Ctrl-C can land while the cycle starts Bazel, which
@@ -152,11 +169,8 @@ def _run_pending(ws: struct, run_cycle) -> bool:
     """Run one cycle (see `_run`) when a settled batch is ready, coalescing
     batches that were already queued before the cycle starts. Returns whether
     it ran."""
-    if ws.try_pop() == None:
+    if _take_pending(ws) == None:
         return False
-    for _ in range(1000):
-        if ws.try_pop() == None:
-            break
     _run(run_cycle)
     return True
 
@@ -193,4 +207,5 @@ watch = namespace(
     refuse_in_ci = _refuse_in_ci,
     rerun = _rerun,
     run_pending = _run_pending,
+    take_pending = _take_pending,
 )

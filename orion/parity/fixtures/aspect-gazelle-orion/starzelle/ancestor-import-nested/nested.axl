@@ -1,0 +1,36 @@
+"""A `cfg_provider` where `.cfg` files are, providing `<dir>/nested/config`, and a `cfg_consumer` where `.consume` files are, importing the nearest `nested/config` up the tree."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
+
+_PROVIDER = "nested-test"
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.sources.provider:
+        ctx.targets.add(
+            "cfg_provider",
+            "config",
+            attrs = {},
+            provides = [orion.Symbol(_PROVIDER, paths.join(ctx.rel, "nested", "config"))],
+        )
+    if ctx.sources.consumer:
+        ctx.targets.add("cfg_consumer", "consumer", attrs = {"cfg": orion.Import(_PROVIDER, "nested/config", ancestor = True)})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+ancestor_import_nested = orion.language(
+    name = "ancestor_import_nested",
+    api = 0,
+    kinds = [
+        orion.kind(name = "cfg_provider", loaded_from = "@nested-test//:rules.bzl"),
+        orion.kind(name = "cfg_consumer", loaded_from = "@nested-test//:rules.bzl", resolve = ["cfg"]),
+    ],
+    sources = {
+        "provider": orion.match.extensions(".cfg"),
+        "consumer": orion.match.extensions(".consume"),
+    },
+    generate = _generate,
+    resolve = _resolve,
+)

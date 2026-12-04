@@ -1,0 +1,35 @@
+L = ["b", "a"] + [  # tail 
+    "d",
+    "c",
+]
+
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """   
+    if a:  
+        pass  
+    elif b:  # elif 
+        return 
+    else:
+        # else comment 
+        for x in args:   
+            if x:
+                continue
+            break  
+    return kwargs
+
+
+# Labels in the list portion of `list + glob` are dropped by ExpandSrcs so
+# they don't produce a bogus `assets` attribute.
+ts_project(
+    name = "list_plus_glob_targets",
+    srcs = [
+        "manual.ts",
+        ":gen",
+    ] + glob(select({
+        "@platforms//os:linux": ["auto*.ts"],
+        "//conditions:default": ["auto*.ts"]})),  # keep
+) 
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")  

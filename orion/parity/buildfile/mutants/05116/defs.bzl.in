@@ -1,0 +1,17 @@
+def g[T, U](a: T, *args: U, b
+  : (int) = 1, **kwargs: dict[str
+    , U]) -> T | None:
+    return a
+def _mock_module(m,  # note
+  # last
+):
+    return struct(  # keep
+
+        name = m.name,
+        is_root = m.is_root,
+        
+        version = m  # keep
+.version,
+        tags = _combine_tags(  # c160
+m.tags, m.tags_dev),
+    )

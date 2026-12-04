@@ -1,0 +1,10 @@
+--- a/prebuilt/extras/BUILD.bazel
++++ b/prebuilt/extras/BUILD.bazel
+@@ -27,6 +27,6 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "//prebuilt:mtree",
+-        "@tar.bzl//tar",
++        "@tar.bzl//tar:tar",
+     ],
+ )

@@ -1,0 +1,32 @@
+sh_test(
+    name = "flaky_sharded",
+    srcs = ["flaky.sh"],
+    args = ["1"],
+    # #
+    flaky = True,
+    shard_count = 2,
+    tags = _FLAKY_TAGS,
+)
+
+test_suite(
+    # note
+    name = "tests",
+    tags = ["manual"],
+    tests = [
+        # do not sort
+        ":flaky_sharded",
+        ":failing",
+        ":flaky",
+        ":flaky_fails",
+        # #
+    ],
+)
+#
+
+filegroup(
+    # note
+    name = "demo",
+    # note
+    srcs = [":broken"] + [":step%d" % i for i in range(12)],
+    tags = ["manual"],
+)

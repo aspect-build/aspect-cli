@@ -1,0 +1,19 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@types/node':
+        specifier: ^18.11.11
+        version: 18.11.11
+      '@types/the-import':
+        specifier: 1
+        version: 1.0.0
+      the-import:
+        specifier: 1
+        version: 1.0.0

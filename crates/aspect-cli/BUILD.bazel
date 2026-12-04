@@ -52,6 +52,20 @@ COMPILE_DATA = glob([
     "src/builtins/**/*.aspect",
 ])
 
+# The builtin Starlark formatting profiles, which bazel-starlark-profile embeds.
+filegroup(
+    name = "starlark_format_profiles",
+    srcs = glob(["src/builtins/aspect/starlark_format/*.axl"]),
+    visibility = ["//crates/bazel-starlark-profile:__pkg__"],
+)
+
+# Every .axl file of the crate, which starlark-cst's round-trip test parses.
+filegroup(
+    name = "axl_files",
+    srcs = glob(["**/*.axl"]),
+    visibility = ["//crates/starlark-cst:__pkg__"],
+)
+
 rust_binary(
     name = "aspect-cli",
     srcs = SRCS,
@@ -122,6 +136,26 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "configure_test",
+    srcs = ["tests/configure.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    # The test embeds the example extension.
+    compile_data = [
+        "//orion/extensions/example:files",
+        "//orion/extensions/visibility:files",
+    ],
+    crate_root = "tests/configure.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
         "@crates//:tempfile",
     ],
 )

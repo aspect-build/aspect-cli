@@ -1,0 +1,21 @@
+ts_config(
+    # keep
+    name = "tsconfig",
+    # #
+    src = "//language/js/tests/tsconfig_custom_file_name/default_file:tsconfig.json",
+    visibility = select(
+        {"//:debug": [":__subpackages__"], "//conditions:default": [":__subpackages__"]},  # keep
+        # #
+    ),  # #
+)
+
+def g():
+    x = 1
+
+    # comment at end of block
+
+# comment after block
+
+#
+
+# keep

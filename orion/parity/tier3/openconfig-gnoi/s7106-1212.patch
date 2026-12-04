@@ -1,0 +1,8 @@
+--- a/layer2/BUILD.bazel
++++ b/layer2/BUILD.bazel
+@@ -58,3 +58,5 @@
+     embed = [":layer2_go_proto"],
+     importpath = "github.com/openconfig/gnoi/layer2",
+ )
++go_binary(
++)

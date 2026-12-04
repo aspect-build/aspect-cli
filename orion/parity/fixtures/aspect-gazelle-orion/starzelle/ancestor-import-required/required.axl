@@ -1,0 +1,18 @@
+"""A `req_consumer` importing the nearest `no-provider` up the tree, which nothing provides."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("req_consumer", "consumer", attrs = {"cfg": orion.Import("req-test", "no-provider", ancestor = True)})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+required = orion.language(
+    name = "required",
+    api = 0,
+    kinds = [orion.kind(name = "req_consumer", loaded_from = "@required-test//:rules.bzl", resolve = ["cfg"])],
+    generate = _generate,
+    resolve = _resolve,
+)

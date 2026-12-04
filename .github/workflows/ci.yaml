@@ -36,6 +36,8 @@ jobs:
   # pre-build — runs on a stock ephemeral runner in seconds and guards the
   # wrapper's routing/flag-classification logic against regressions.
   wrapper-test:
+    # The orion branch runs only .github/workflows/orion.yaml.
+    if: github.head_ref != 'orion'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -43,6 +45,8 @@ jobs:
       - name: tools/bazel wrapper tests
         run: ./tools/wrapper-test.sh
   pre-build:
+    # The orion branch runs only .github/workflows/orion.yaml.
+    if: github.head_ref != 'orion'
     runs-on: ubuntu-latest
     # A cold Rust/LLVM build plus remote-cache downloads can exceed 30 minutes.
     timeout-minutes: 60
@@ -912,7 +916,7 @@ jobs:
   # The opt-in Workflows-runner jobs may also be skipped.
   ci-ok:
     runs-on: ubuntu-latest
-    if: always()
+    if: always() && github.head_ref != 'orion'
     timeout-minutes: 5
     needs:
       - wrapper-test

@@ -1,0 +1,13 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+y: int
+
+z: typing.Mapping[
+    str,
+    typing.Sequence[int]
+] = {}
+
+js_library(
+    name = "tsc",
+    srcs = ["index.js"],
+)

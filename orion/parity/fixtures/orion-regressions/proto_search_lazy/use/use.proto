@@ -1,0 +1,6 @@
+syntax = "proto3";
+
+package use;
+
+import "foo/foo.proto";
+import "bar/bar.proto";

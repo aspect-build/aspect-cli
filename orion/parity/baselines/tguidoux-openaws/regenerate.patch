@@ -1,0 +1,1062 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -99,13 +99,6 @@
+     deps = TOOLS_NOGO,
+ )
+ 
+-bzl_library(
+-    name = "deps",
+-    srcs = ["deps.bzl"],
+-    visibility = ["//visibility:public"],
+-    deps = ["@bazel_gazelle//:deps"],
+-)
+-
+ multi_run(
+     name = "clean",
+     targets = [
+@@ -161,4 +154,11 @@
+ alias(
+     name = "get_affected_targets",
+     actual = "//tools/ci/get_affected_targets:get_affected_targets",
++)
++
++bzl_library(
++    name = "deps",
++    srcs = ["deps.bzl"],
++    visibility = ["//visibility:public"],
++    deps = ["@bazel_gazelle//:deps"],
+ )
+--- a/apps/go/cli/BUILD.bazel
++++ b/apps/go/cli/BUILD.bazel
+@@ -1,17 +1,17 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "openaws",
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = ["main.go"],
+     importpath = "github.com/tguidoux/openaws/apps/go/cli",
+     visibility = ["//visibility:private"],
+     deps = ["//pkgs/v1/server/admin:go_default_library"],
+-)
+-
+-openaws_go_binary(
+-    name = "openaws",
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/cloudwatch/server/BUILD.bazel
++++ b/apps/go/cloudwatch/server/BUILD.bazel
+@@ -1,5 +1,32 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "cloudwatch-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "cloudwatch_server_image",
++    binary = ":cloudwatch-server",
++    image_tags = ["cloudwatch-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -43,33 +70,6 @@
+         "//pkgs/v1/server/tls:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "cloudwatch-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "cloudwatch_server_image",
+-    binary = ":cloudwatch-server",
+-    image_tags = ["cloudwatch-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/codedeploy/server/BUILD.bazel
++++ b/apps/go/codedeploy/server/BUILD.bazel
+@@ -1,5 +1,32 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "codedeploy-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "codedeploy_server_image",
++    binary = ":codedeploy-server",
++    image_tags = ["codedeploy-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -33,33 +60,6 @@
+         "//pkgs/v1/server/tls:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "codedeploy-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "codedeploy_server_image",
+-    binary = ":codedeploy-server",
+-    image_tags = ["codedeploy-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/codedeploy/server/ui/BUILD.bazel
++++ b/apps/go/codedeploy/server/ui/BUILD.bazel
+@@ -4,12 +4,12 @@
+     name = "go_default_library",
+     srcs = ["server.go"],
+     embedsrcs = [
+-        "templates/index.html",
+         "templates/app.html",
+         "templates/configs.html",
+         "templates/deployment.html",
+         "templates/error.html",
+         "templates/group.html",
++        "templates/index.html",
+         "templates/partials.html",
+     ],
+     importpath = "github.com/tguidoux/openaws/apps/go/codedeploy/server/ui",
+--- a/apps/go/console/server/BUILD.bazel
++++ b/apps/go/console/server/BUILD.bazel
+@@ -1,5 +1,20 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "console",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "console_image",
++    binary = ":console",
++    image_tags = ["console:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -17,8 +32,8 @@
+         "templates/login.html",
+         "templates/onboarded.html",
+         "templates/onboarding.html",
+-        "templates/settings.html",
+         "templates/set_password.html",
++        "templates/settings.html",
+     ],
+     importpath = "github.com/tguidoux/openaws/apps/go/console/server",
+     visibility = ["//visibility:private"],
+@@ -32,21 +47,6 @@
+         "//pkgs/v1/server/serverbase:go_default_library",
+         "//pkgs/v1/server/ui:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "console",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "console_image",
+-    binary = ":console",
+-    image_tags = ["console:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/ecr/server/BUILD.bazel
++++ b/apps/go/ecr/server/BUILD.bazel
+@@ -1,5 +1,32 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "ecr-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "ecr_server_image",
++    binary = ":ecr-server",
++    image_tags = ["ecr-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -35,33 +62,6 @@
+         "//pkgs/v1/server/tls:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "ecr-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "ecr_server_image",
+-    binary = ":ecr-server",
+-    image_tags = ["ecr-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/ecr/server/ui/BUILD.bazel
++++ b/apps/go/ecr/server/ui/BUILD.bazel
+@@ -8,9 +8,9 @@
+         "server.go",
+     ],
+     embedsrcs = [
+-        "templates/index.html",
+         "templates/error.html",
+         "templates/image.html",
++        "templates/index.html",
+         "templates/lifecycle.html",
+         "templates/partials.html",
+         "templates/policy.html",
+--- a/apps/go/flags/server/BUILD.bazel
++++ b/apps/go/flags/server/BUILD.bazel
+@@ -1,5 +1,32 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "flags-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "flags_server_image",
++    binary = ":flags-server",
++    image_tags = ["flags-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -35,33 +62,6 @@
+         "//pkgs/v1/server/tls:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "flags-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "flags_server_image",
+-    binary = ":flags-server",
+-    image_tags = ["flags-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/flags/server/ui/BUILD.bazel
++++ b/apps/go/flags/server/ui/BUILD.bazel
+@@ -8,12 +8,12 @@
+         "server.go",
+     ],
+     embedsrcs = [
+-        "templates/index.html",
+         "templates/app.html",
+         "templates/audit.html",
+         "templates/environment.html",
+         "templates/error.html",
+         "templates/flag.html",
++        "templates/index.html",
+         "templates/partials.html",
+         "templates/profile.html",
+         "templates/sdkkeys.html",
+--- a/apps/go/iam/server/BUILD.bazel
++++ b/apps/go/iam/server/BUILD.bazel
+@@ -1,5 +1,31 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library")
+ 
++openaws_go_binary(
++    name = "iam-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "iam_server_image",
++    binary = ":iam-server",
++    image_tags = ["iam-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -33,30 +59,4 @@
+         "//pkgs/v1/server/tls:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "iam-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "iam_server_image",
+-    binary = ":iam-server",
+-    image_tags = ["iam-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+--- a/apps/go/iam/server/ui/BUILD.bazel
++++ b/apps/go/iam/server/ui/BUILD.bazel
+@@ -7,10 +7,10 @@
+         "server.go",
+     ],
+     embedsrcs = [
+-        "templates/index.html",
+         "templates/error.html",
+         "templates/group.html",
+         "templates/groups.html",
++        "templates/index.html",
+         "templates/partials.html",
+         "templates/policies.html",
+         "templates/policy.html",
+--- a/apps/go/s3/server/BUILD.bazel
++++ b/apps/go/s3/server/BUILD.bazel
+@@ -1,5 +1,32 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "s3-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "s3_server_image",
++    binary = ":s3-server",
++    image_tags = ["s3-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -35,33 +62,6 @@
+         "//pkgs/v1/server/tls:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "s3-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "s3_server_image",
+-    binary = ":s3-server",
+-    image_tags = ["s3-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/s3/server/ui/BUILD.bazel
++++ b/apps/go/s3/server/ui/BUILD.bazel
+@@ -7,9 +7,9 @@
+         "server.go",
+     ],
+     embedsrcs = [
+-        "templates/index.html",
+         "templates/bucket.html",
+         "templates/error.html",
++        "templates/index.html",
+         "templates/object.html",
+         "templates/partials.html",
+     ],
+--- a/apps/go/sqs/server/BUILD.bazel
++++ b/apps/go/sqs/server/BUILD.bazel
+@@ -1,6 +1,33 @@
+ load("@tar.bzl", "tar")
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library")
+ 
++openaws_go_binary(
++    name = "sqs-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "sqs_server_image",
++    binary = ":sqs-server",
++    image_tags = ["sqs-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -37,31 +64,4 @@
+         "//pkgs/v1/sqs/queue/store/sqlite:go_default_library",
+         "//pkgs/v1/sqs/queue/types:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "sqs-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "sqs_server_image",
+-    binary = ":sqs-server",
+-    image_tags = ["sqs-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+--- a/apps/go/sqs/server/metrics/BUILD.bazel
++++ b/apps/go/sqs/server/metrics/BUILD.bazel
+@@ -5,7 +5,5 @@
+     srcs = ["metrics.go"],
+     importpath = "github.com/tguidoux/openaws/apps/go/sqs/server/metrics",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "@com_github_prometheus_client_golang//prometheus:go_default_library",
+-    ],
++    deps = ["@com_github_prometheus_client_golang//prometheus:go_default_library"],
+ )
+--- a/apps/go/ssm/agent/BUILD.bazel
++++ b/apps/go/ssm/agent/BUILD.bazel
+@@ -1,16 +1,5 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library")
+ 
+-openaws_go_library(
+-    name = "go_default_library",
+-    srcs = ["main.go"],
+-    importpath = "github.com/tguidoux/openaws/apps/go/ssm/agent",
+-    visibility = ["//visibility:private"],
+-    deps = [
+-        "//pkgs/v1/common/logger:go_default_library",
+-        "//pkgs/v1/ssm/agent:go_default_library",
+-    ],
+-)
+-
+ openaws_go_binary(
+     name = "ssm-agent",
+     embed = [":go_default_library"],
+@@ -24,4 +13,15 @@
+     binary = ":ssm-agent",
+     image_tags = ["ssm-agent:latest"],
+     registry = "ghcr.io/tguidoux/openaws",
++)
++
++openaws_go_library(
++    name = "go_default_library",
++    srcs = ["main.go"],
++    importpath = "github.com/tguidoux/openaws/apps/go/ssm/agent",
++    visibility = ["//visibility:private"],
++    deps = [
++        "//pkgs/v1/common/logger:go_default_library",
++        "//pkgs/v1/ssm/agent:go_default_library",
++    ],
+ )
+--- a/apps/go/ssm/server/BUILD.bazel
++++ b/apps/go/ssm/server/BUILD.bazel
+@@ -1,6 +1,33 @@
+ load("@tar.bzl", "tar")
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "ssm-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "ssm_server_image",
++    binary = ":ssm-server",
++    image_tags = ["ssm-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -47,33 +74,6 @@
+         "//pkgs/v1/ssm/types:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "ssm-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "ssm_server_image",
+-    binary = ":ssm-server",
+-    image_tags = ["ssm-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/ssm/server/metrics/BUILD.bazel
++++ b/apps/go/ssm/server/metrics/BUILD.bazel
+@@ -5,7 +5,5 @@
+     srcs = ["metrics.go"],
+     importpath = "github.com/tguidoux/openaws/apps/go/ssm/server/metrics",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "@com_github_prometheus_client_golang//prometheus:go_default_library",
+-    ],
++    deps = ["@com_github_prometheus_client_golang//prometheus:go_default_library"],
+ )
+--- a/apps/go/tickets/server/BUILD.bazel
++++ b/apps/go/tickets/server/BUILD.bazel
+@@ -1,5 +1,32 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_image", "openaws_go_library", "openaws_go_test")
+ 
++openaws_go_binary(
++    name = "tickets-server",
++    auto_load_config = True,
++    data = ["config.yaml"],
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
++)
++
++openaws_go_image(
++    name = "tickets_server_image",
++    binary = ":tickets-server",
++    image_tags = ["tickets-server:latest"],
++    registry = "ghcr.io/tguidoux/openaws",
++)
++
++# Read by the service conformance check (//tools/services).
++filegroup(
++    name = "service_files",
++    srcs = [
++        "BUILD.bazel",
++        "config.yaml",
++        "iam_authorizer.go",
++        "main.go",
++    ],
++    visibility = ["//:__pkg__"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -36,33 +63,6 @@
+         "//pkgs/v1/tickets/types:go_default_library",
+         "@org_modernc_sqlite//:go_default_library",
+     ],
+-)
+-
+-openaws_go_binary(
+-    name = "tickets-server",
+-    auto_load_config = True,
+-    data = ["config.yaml"],
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-openaws_go_image(
+-    name = "tickets_server_image",
+-    binary = ":tickets-server",
+-    image_tags = ["tickets-server:latest"],
+-    registry = "ghcr.io/tguidoux/openaws",
+-)
+-
+-# Read by the service conformance check (//tools/services).
+-filegroup(
+-    name = "service_files",
+-    srcs = [
+-        "BUILD.bazel",
+-        "config.yaml",
+-        "iam_authorizer.go",
+-        "main.go",
+-    ],
+-    visibility = ["//:__pkg__"],
+ )
+ 
+ openaws_go_test(
+--- a/apps/go/tickets/server/ui/BUILD.bazel
++++ b/apps/go/tickets/server/ui/BUILD.bazel
+@@ -12,11 +12,11 @@
+         "server.go",
+     ],
+     embedsrcs = [
+-        "templates/index.html",
+         "assets/tickets.css",
+         "assets/tickets.js",
+         "templates/cycle.html",
+         "templates/cycles.html",
++        "templates/index.html",
+         "templates/issue.html",
+         "templates/issues.html",
+         "templates/partials.html",
+--- a/pkgs/v1/common/credentials/BUILD.bazel
++++ b/pkgs/v1/common/credentials/BUILD.bazel
+@@ -11,7 +11,5 @@
+     ],
+     importpath = "github.com/tguidoux/openaws/pkgs/v1/common/credentials",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "@com_github_dgraph_io_badger_v4//:go_default_library",
+-    ],
++    deps = ["@com_github_dgraph_io_badger_v4//:go_default_library"],
+ )
+--- a/pkgs/v1/server/health/BUILD.bazel
++++ b/pkgs/v1/server/health/BUILD.bazel
+@@ -5,7 +5,5 @@
+     srcs = ["server.go"],
+     importpath = "github.com/tguidoux/openaws/pkgs/v1/server/health",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "//pkgs/v1/server/serverbase:go_default_library",
+-    ],
++    deps = ["//pkgs/v1/server/serverbase:go_default_library"],
+ )
+--- a/tools/ci/get_affected_targets/BUILD.bazel
++++ b/tools/ci/get_affected_targets/BUILD.bazel
+@@ -1,11 +1,5 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_library")
+ 
+-openaws_go_binary(
+-    name = "get_affected_targets",
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = ["main.go"],
+@@ -15,4 +9,10 @@
+         "//pkgs/v1/common/logger:go_default_library",
+         "@com_github_goccy_go_yaml//:go_default_library",
+     ],
++)
++
++openaws_go_binary(
++    name = "get_affected_targets",
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
+ )
+--- a/tools/release/BUILD.bazel
++++ b/tools/release/BUILD.bazel
+@@ -1,11 +1,5 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_binary", "openaws_go_library", "openaws_go_test")
+ 
+-openaws_go_binary(
+-    name = "release",
+-    embed = [":go_default_library"],
+-    visibility = ["//visibility:public"],
+-)
+-
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -15,6 +9,12 @@
+     importpath = "github.com/tguidoux/openaws/tools/release",
+     visibility = ["//visibility:private"],
+     deps = ["//tools/services:go_default_library"],
++)
++
++openaws_go_binary(
++    name = "release",
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ openaws_go_test(
+--- a/tools/rules/docker_compose/BUILD.bazel
++++ b/tools/rules/docker_compose/BUILD.bazel
+@@ -8,6 +8,12 @@
+ )
+ 
+ bzl_library(
++    name = "defs",
++    srcs = ["defs.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "extensions",
+     srcs = ["extensions.bzl"],
+     visibility = ["//visibility:public"],
+@@ -26,12 +32,6 @@
+         "//tools/rules/docker_compose/toolchains:docker_compose_toolchain",
+         "//tools/rules/docker_compose/toolchains/docker_compose:toolchain",
+     ],
+-)
+-
+-bzl_library(
+-    name = "defs",
+-    srcs = ["defs.bzl"],
+-    visibility = ["//visibility:public"],
+ )
+ 
+ bzl_library(
+--- a/tools/rules/golang/BUILD.bazel
++++ b/tools/rules/golang/BUILD.bazel
+@@ -11,6 +11,6 @@
+         "@bazel_lib//lib:transitions",
+         "@rules_go//go:def",
+         "@rules_oci//oci:defs",
+-        "@tar.bzl//:tar",
++        "@tar",
+     ],
+ )
+--- a/tools/scaffold/BUILD.bazel
++++ b/tools/scaffold/BUILD.bazel
+@@ -18,7 +18,41 @@
+         "registry_edits.go",
+         "scaffold.go",
+     ],
+-    embedsrcs = glob(["templates/**"]),
++    embedsrcs = [
++        "templates/apps/go/svc_/server/BUILD.bazel.tmpl",
++        "templates/apps/go/svc_/server/auth_middleware.go.tmpl",
++        "templates/apps/go/svc_/server/config.go.tmpl",
++        "templates/apps/go/svc_/server/config.yaml.tmpl",
++        "templates/apps/go/svc_/server/handlers/BUILD.bazel.tmpl",
++        "templates/apps/go/svc_/server/handlers/handlers.go.tmpl",
++        "templates/apps/go/svc_/server/handlers/metrics.go.tmpl",
++        "templates/apps/go/svc_/server/handlers/tests/BUILD.bazel.tmpl",
++        "templates/apps/go/svc_/server/handlers/tests/handlers_test.go.tmpl",
++        "templates/apps/go/svc_/server/iam_authorizer.go.tmpl",
++        "templates/apps/go/svc_/server/main.go.tmpl",
++        "templates/apps/go/svc_/server/storage.go.tmpl",
++        "templates/apps/go/svc_/server/ui/BUILD.bazel.tmpl",
++        "templates/apps/go/svc_/server/ui/server.go.tmpl",
++        "templates/apps/go/svc_/server/ui/templates/index.html.tmpl",
++        "templates/apps/go/svc_/server/ui/tests/BUILD.bazel.tmpl",
++        "templates/apps/go/svc_/server/ui/tests/ui_test.go.tmpl",
++        "templates/deploy/helm/svc_/Chart.yaml.tmpl",
++        "templates/deploy/helm/svc_/templates/NOTES.txt.tmpl",
++        "templates/deploy/helm/svc_/templates/all.yaml.tmpl",
++        "templates/deploy/helm/svc_/values.prod.yaml.tmpl",
++        "templates/deploy/helm/svc_/values.yaml.tmpl",
++        "templates/docs/svc_/AGENTS.md.tmpl",
++        "templates/docs/svc_/README.md.tmpl",
++        "templates/docs/svc_/configuration.md.tmpl",
++        "templates/examples/svc_/README.md.tmpl",
++        "templates/examples/svc_/commands/quick-start.sh.tmpl",
++        "templates/examples/svc_/docker-compose/docker-compose.yml.tmpl",
++        "templates/examples/svc_/kubernetes/k8s.yaml.tmpl",
++        "templates/pkgs/v1/svc_/BUILD.bazel.tmpl",
++        "templates/pkgs/v1/svc_/engine.go.tmpl",
++        "templates/pkgs/v1/svc_/tests/BUILD.bazel.tmpl",
++        "templates/pkgs/v1/svc_/tests/engine_test.go.tmpl",
++    ],
+     importpath = "github.com/tguidoux/openaws/tools/scaffold",
+     visibility = ["//visibility:public"],
+     deps = ["//tools/services:go_default_library"],
+--- a/tools/services/BUILD.bazel
++++ b/tools/services/BUILD.bazel
+@@ -1,5 +1,11 @@
+ load("//tools/rules/golang:defs.bzl", "openaws_go_library")
+ 
++alias(
++    name = "check",
++    actual = "//tools/services/check",
++    visibility = ["//visibility:public"],
++)
++
+ openaws_go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -9,10 +15,4 @@
+     importpath = "github.com/tguidoux/openaws/tools/services",
+     visibility = ["//visibility:public"],
+     deps = ["@com_github_goccy_go_yaml//:go_default_library"],
+-)
+-
+-alias(
+-    name = "check",
+-    actual = "//tools/services/check",
+-    visibility = ["//visibility:public"],
+ )
+--- a/tools/services/tests/BUILD.bazel
++++ b/tools/services/tests/BUILD.bazel
+@@ -3,7 +3,6 @@
+ openaws_go_test(
+     name = "go_default_test",
+     srcs = ["services_test.go"],
+-    data = ["//:service_files"],
+     deps = [
+         "//tools/services:go_default_library",
+         "@com_github_stretchr_testify//assert:go_default_library",

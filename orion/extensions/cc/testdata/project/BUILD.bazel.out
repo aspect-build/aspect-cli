@@ -1,0 +1,13 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# gazelle:cc_indexfile third_party.ccindex
+
+cc_library(
+    name = "headers",
+    srcs = ["headers.cc"],
+    hdrs = glob(
+        ["include/**/*.inc"],
+        ["include/private/*.inc"],
+    ),  # keep
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,35 @@
+"""An `x_lib` named `a` in every directory, mixing fixed labels with imports that nothing provides, and an `x_lib` named `b` providing `<dir>.c`."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    src = "%s:x_lib" % ctx.rel
+    ctx.targets.add(
+        "x_lib",
+        "a",
+        attrs = {
+            "deps": [
+                "@predefined//:value1",
+                orion.Import("x", "b", src = src),
+                "@predefined//:value2",
+                orion.Import("x", "o", optional = True),
+                "@predefined//:value3",
+                orion.Import("x", ".c", src = src),
+                "@predefined//:value4",
+                orion.Import("x", "d"),
+            ],
+        },
+    )
+    ctx.targets.add("x_lib", "b", attrs = {}, provides = [orion.Symbol("x", ctx.rel + ".c")])
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+imports_missing = orion.language(
+    name = "imports_missing",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    generate = _generate,
+    resolve = _resolve,
+)

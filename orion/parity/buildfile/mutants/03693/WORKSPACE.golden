@@ -1,0 +1,22 @@
+# keep
+# This is a Bazel workspace for the Gazelle test data.
+#
+workspace(
+    # #
+    # c3
+    # keep
+    name =  # TODO: x
+        # note
+        # c80
+        # c82
+        "tsconfig_nomore_configs",  # note
+)
+
+"""Module docstring."""
+
+P = (1,)
+
+# keep
+Q = ()
+
+R = 1, 2

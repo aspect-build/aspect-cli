@@ -1,0 +1,25 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_buf//buf:defs.bzl", "buf_breaking_test", "buf_lint_test")
+
+# gazelle:buf_breaking_mode sideways
+# gazelle:buf_breaking_exclude_imports maybe
+
+proto_library(
+    name = "b_proto",
+    srcs = ["b.proto"],
+    visibility = ["//visibility:public"],
+)
+
+buf_lint_test(
+    name = "b_proto_lint",
+    config = "//:buf.yaml",
+    targets = [":b_proto"],
+)
+
+buf_breaking_test(
+    name = "b_proto_breaking",
+    against = "//:image.bin",
+    config = "//:buf.yaml",
+    exclude_imports = False,
+    targets = [":b_proto"],
+)

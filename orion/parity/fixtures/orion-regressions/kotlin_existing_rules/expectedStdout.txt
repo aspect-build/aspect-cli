@@ -1,0 +1,4 @@
+Broken.kt parse error(s):
+NewSimpleIdentifier only supports identifiers that match ^[/p{L}_][/p{L}_/d]*$; "`a b`" doesn't match
+     5: fun broken( {
+        ^

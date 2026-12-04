@@ -1,0 +1,18 @@
+--- a/examples/py/BUILD.bazel
++++ b/examples/py/BUILD.bazel
+@@ -4,7 +4,6 @@
+ 
+ py_library(
+     name = "foo",
+-    srcs = ["foo.py"],
+     imports = ["."],
+     visibility = ["//examples/py:__subpackages__"],
+ )
+--- a/examples/py/tests/BUILD.bazel
++++ b/examples/py/tests/BUILD.bazel
+@@ -4,5 +4,4 @@
+     name = "test_foo",
+     srcs = ["test_foo.py"],
+     imports = [".."],
+-    deps = ["//examples/py:foo"],
+ )

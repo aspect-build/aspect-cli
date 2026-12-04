@@ -1,0 +1,16 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -5,7 +5,6 @@
+ 
+ # TODO: remove once https://github.com/aspect-build/aspect-cli/issues/560 done
+ # gazelle:js_npm_package_target_name pkg
+-npm_link_all_packages(name = "node_modules")
+ 
+ js_library(
+     name = "eslintrc",
+@@ -36,3 +35,5 @@
+ 
+ # The gazelle binary + `gazelle` runner target live in //tools/gazelle (the
+ # default target for `aspect gazelle`). Run `aspect gazelle` to generate BUILDs.
++
++npm_link_all_packages(name = "node_modules")

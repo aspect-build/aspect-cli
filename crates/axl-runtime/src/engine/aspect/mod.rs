@@ -16,6 +16,7 @@ use starlark::{environment::GlobalsBuilder, values::starlark_value_as_type::Star
 pub mod auth;
 mod credential_store;
 pub mod mcp;
+pub mod orion;
 pub mod tips;
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -44,6 +45,12 @@ pub(crate) fn aspect_methods(registry: &mut MethodsBuilder) {
         Ok(mcp::Mcp {})
     }
 
+    /// The Rust entry point of the `aspect configure` task.
+    #[starlark(attribute)]
+    fn orion<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<orion::Orion> {
+        Ok(orion::Orion {})
+    }
+
     /// Tips silenced in the `config.json` files, and the writer that
     /// silences one for this user.
     #[starlark(attribute)]
@@ -61,5 +68,6 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     register_types(globals);
     auth::register_globals(globals);
     mcp::register_globals(globals);
+    orion::register_globals(globals);
     tips::register_globals(globals);
 }

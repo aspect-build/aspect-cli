@@ -1,0 +1,64 @@
+"""Sets `default_visibility` and `features` on each BUILD file's `package()` from the `default_visibility` and `default_features` directives, as Gazelle v2's defaults language does."""
+
+load("@orion//orion.axl", "orion")
+
+def _split(ctx: orion.ConfigureContext, key: str) -> list[str]:
+    """The comma-separated values of every `key` directive of the directory, in order."""
+    values = []
+    for d in ctx.directives:
+        if d.key == key:
+            values.extend(d.value.split(","))
+    return values
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    visibility = _split(ctx, "default_visibility")
+    if visibility:
+        ctx.data["visibility"] = visibility
+    features = _split(ctx, "default_features")
+    if features:
+        ctx.data["features"] = features
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    visibility = ctx.data.get("visibility", [])
+    features = ctx.data.get("features", [])
+    if not visibility and not features:
+        return
+    build_file = ctx.build_file
+    if build_file == None:
+        return
+    attrs = {}
+    for rule in build_file.rules:
+        if rule.kind == "package":
+            for key in ["default_visibility", "features"]:
+                existing = rule.expr(key)
+                if existing != None:
+                    attrs[key] = existing
+            break
+    if visibility:
+        attrs["default_visibility"] = visibility
+    if features:
+        attrs["features"] = features
+    insert_at = build_file.stmt_count
+    for rule in build_file.rules:
+        if rule.kind != "package":
+            insert_at = rule.index
+            break
+    ctx.targets.add("package", "", attrs = attrs, insert_at = insert_at)
+
+visibility = orion.language(
+    name = "visibility",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "package",
+            match_any = True,
+            mergeable = ["default_visibility", "features"],
+        ),
+    ],
+    directives = {
+        "default_visibility": orion.directive.string(gazelle_prefix = True),
+        "default_features": orion.directive.string(gazelle_prefix = True),
+    },
+    configure = _configure,
+    generate = _generate,
+)

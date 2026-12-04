@@ -1,0 +1,39 @@
+"""A `py_library` per `.py` file, with a `@pypi` dependency for each module it imports."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.py:
+        ctx.targets.add(
+            "py_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": ["@pypi//:{}".format(m.captures["module"][0].text) for m in src.extracted.imports],
+            },
+        )
+
+python_test = orion.language(
+    name = "python_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "py_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"py": orion.match.extensions(".py")},
+    extract = {
+        "imports": orion.extract.ast(
+            "python",
+            """
+                (import_statement
+                    name: (dotted_name (identifier) @module))
+            """,
+            filter = "*.py",
+        ),
+    },
+    generate = _generate,
+)

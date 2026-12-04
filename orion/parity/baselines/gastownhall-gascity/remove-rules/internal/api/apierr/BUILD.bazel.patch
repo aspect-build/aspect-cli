@@ -1,0 +1,159 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -370,6 +370,10 @@
+ filegroup(
+     name = "repo_source_tree",
+     srcs = [
++        ":Makefile",
++        ":TESTING.md",
++        ":go.mod",
++        ":root_extras",
+         "//cmd:bazel_repo_srcs",
+         "//cmd/gc:bazel_repo_srcs",
+         "//cmd/gc-osc7501:bazel_repo_srcs",
+@@ -652,10 +656,6 @@
+         "//tools/nogo/analyzers/v2purity:bazel_repo_srcs",
+         "//tools/nogo/analyzers/worklegs:bazel_repo_srcs",
+         "//tools/nogo/nolinttest:bazel_repo_srcs",
+-        ":go.mod",
+-        ":Makefile",
+-        ":TESTING.md",
+-        ":root_extras",
+     ],
+     visibility = ["//visibility:public"],
+ )
+@@ -664,6 +664,7 @@
+ filegroup(
+     name = "repo_go_srcs",
+     srcs = [
++        ":schemas_embed.go",
+         "//cmd:bazel_go_srcs",
+         "//cmd/gc:bazel_go_srcs",
+         "//cmd/gc-osc7501:bazel_go_srcs",
+@@ -946,7 +947,6 @@
+         "//tools/nogo/analyzers/v2purity:bazel_go_srcs",
+         "//tools/nogo/analyzers/worklegs:bazel_go_srcs",
+         "//tools/nogo/nolinttest:bazel_go_srcs",
+-        ":schemas_embed.go",
+     ],
+     visibility = ["//visibility:public"],
+ )
+--- a/examples/bd/BUILD.bazel
++++ b/examples/bd/BUILD.bazel
+@@ -11,7 +11,6 @@
+         "doctor/check-bd/run.sh",
+         "pack.toml",
+         "template-fragments/bead-worktree.template.md",
+-        "//examples/bd/dolt:embed_files",
+     ],
+     importpath = "github.com/gastownhall/gascity/examples/bd",
+     visibility = ["//visibility:public"],
+--- a/internal/api/apierr/BUILD.bazel
++++ b/internal/api/apierr/BUILD.bazel
+@@ -1,32 +1,5 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
+-go_library(
+-    name = "apierr",
+-    srcs = [
+-        "apierr.go",
+-        "catalog.go",
+-        "model.go",
+-    ],
+-    importpath = "github.com/gastownhall/gascity/internal/api/apierr",
+-    visibility = ["//:__subpackages__"],
+-    deps = ["@com_github_danielgtaylor_huma_v2//:huma"],
+-)
+-
+-go_test(
+-    name = "apierr_test",
+-    srcs = [
+-        "apierr_test.go",
+-        "emitted_codes_guard_test.go",
+-        "testenv_import_test.go",
+-    ],
+-    embed = [":apierr"],
+-    deps = [
+-        "//internal/bazeltest",
+-        "//internal/testenv",
+-        "@com_github_danielgtaylor_huma_v2//:huma",
+-    ],
+-)
+-
+ # --- bazel_repo_srcs (managed by tools/bazel/repo_tree.py) ---
+ 
+ filegroup(
+@@ -56,4 +29,31 @@
+         allow_empty = True,
+     ),
+     visibility = ["//visibility:public"],
++)
++
++go_library(
++    name = "apierr",
++    srcs = [
++        "apierr.go",
++        "catalog.go",
++        "model.go",
++    ],
++    importpath = "github.com/gastownhall/gascity/internal/api/apierr",
++    visibility = ["//:__subpackages__"],
++    deps = ["@com_github_danielgtaylor_huma_v2//:huma"],
++)
++
++go_test(
++    name = "apierr_test",
++    srcs = [
++        "apierr_test.go",
++        "emitted_codes_guard_test.go",
++        "testenv_import_test.go",
++    ],
++    embed = [":apierr"],
++    deps = [
++        "//internal/bazeltest",
++        "//internal/testenv",
++        "@com_github_danielgtaylor_huma_v2//:huma",
++    ],
+ )
+--- a/internal/bootstrap/BUILD.bazel
++++ b/internal/bootstrap/BUILD.bazel
+@@ -8,7 +8,6 @@
+     ),
+     importpath = "github.com/gastownhall/gascity/internal/bootstrap",
+     visibility = ["//:__subpackages__"],
+-    embedsrcs = ["//internal/bootstrap/packs/core:pack_files"],
+     deps = [
+         "//internal/config",
+         "@com_github_burntsushi_toml//:toml",
+--- a/test/BUILD.bazel
++++ b/test/BUILD.bazel
+@@ -24,16 +24,16 @@
+     name = "integration_packages",
+     tags = ["manual"],
+     tests = [
+-        "//cmd/gc-osc7501:gc-osc7501_test",
+-        "//cmd/gc-write-mint:gc-write-mint_test",
+         "//cmd/gc:gc_integration_solo_tests",
+         "//cmd/gc:gc_test",
++        "//cmd/gc-osc7501:gc-osc7501_test",
++        "//cmd/gc-write-mint:gc-write-mint_test",
+         "//examples/bd/dolt:dolt_test",
+         "//examples/gastown:gastown_test",
+         "//internal/api:api_test",
+         "//internal/bdflags:bdflags_test",
+-        "//internal/beads/exec:exec_test",
+         "//internal/beads:beads_test",
++        "//internal/beads/exec:exec_test",
+         "//internal/credentialprovider:credentialprovider_test",
+         "//internal/orders:orders_test",
+         "//internal/processgroup:processgroup_test",
+@@ -44,8 +44,8 @@
+         "//internal/runtime/subprocess:subprocess_test",
+         "//internal/runtime/tmux:tmux_test",
+         "//internal/session:session_test",
+-        "//internal/storebinding/beadsworkspace:beadsworkspace_test",
+         "//internal/storebinding:storebinding_test",
++        "//internal/storebinding/beadsworkspace:beadsworkspace_test",
+         "//test/containerhost:containerhost_test",
+         "//test/conversationlane:conversationlane_integration_solo_tests",
+         "//test/conversationlane:conversationlane_test",

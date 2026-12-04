@@ -1,0 +1,111 @@
+"""Generates go_library, go_binary, go_test and go_proto_library rules and resolves Go imports: a port of Gazelle v2's Go language (Apache 2.0).
+
+`config.axl` holds the configuration, `fix.axl` the fixes of existing files, `generate.axl` rule generation, `resolve.axl` indexing and resolution, `fileinfo.axl` and `platforms.axl` what files and platforms decide, and `std_packages.axl` the standard library.
+
+Gazelle's Go flags are directives here: `-build_tags`, `-go_naming_convention`, `-go_naming_convention_external` and `-go_proto_compiler`/`-go_grpc_compiler` (as `go_proto_compilers`/`go_grpc_compilers`) set the root value of the Gazelle directive of that name; `-go_prefix`, `-external`, `-go_repository_mode` and `-go_repository_module_mode`, which no Gazelle directive matches, are Orion directives of their own name, read at the repository root. Gazelle's `-bzlmod` is the core's `ctx.bzlmod`.
+"""
+
+load("@orion//orion.axl", "orion")
+load("./config.axl", "config")
+load("./fix.axl", "fix_lib")
+load("./generate.axl", "generate_lib")
+load("./resolve.axl", "resolve_lib")
+
+_RULES_GO_DEF = "@rules_go//go:def.bzl"
+_RULES_GO_PROTO = "@rules_go//proto:def.bzl"
+
+_GO_RULE_MERGEABLE = ["cgo", "clinkopts", "cppopts", "copts", "cxxopts", "embed", "embedsrcs", "gc_goopts", "srcs"]
+
+def _string(gazelle: bool = True) -> typing.Any:
+    return orion.directive.string(gazelle_prefix = gazelle)
+
+go = orion.language(
+    name = "go",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "go_binary",
+            loaded_from = _RULES_GO_DEF,
+            match_any = True,
+            non_empty = ["deps", "embed", "srcs"],
+            substitute = ["embed"],
+            mergeable = _GO_RULE_MERGEABLE + ["gc_linkopts", "pgoprofile"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "go_library",
+            loaded_from = _RULES_GO_DEF,
+            match_attrs = ["importpath"],
+            non_empty = ["deps", "embed", "srcs"],
+            substitute = ["embed"],
+            mergeable = _GO_RULE_MERGEABLE + ["importmap", "importpath"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "go_proto_library",
+            loaded_from = _RULES_GO_PROTO,
+            match_attrs = ["importpath"],
+            non_empty = ["deps", "embed", "proto", "protos", "srcs"],
+            substitute = ["proto", "protos"],
+            mergeable = ["srcs", "importpath", "importmap", "cgo", "clinkopts", "cppopts", "copts", "cxxopts", "embed", "proto", "protos", "compilers"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "go_repository",
+            loaded_from = "@gazelle//:deps.bzl",
+            match_attrs = ["importpath"],
+            non_empty = ["importpath"],
+            mergeable = ["commit", "build_tags", "importpath", "remote", "replace", "sha256", "strip_prefix", "sum", "tag", "type", "urls", "vcs", "version"],
+        ),
+        orion.kind(
+            name = "go_test",
+            loaded_from = _RULES_GO_DEF,
+            non_empty = ["deps", "embed", "srcs"],
+            mergeable = _GO_RULE_MERGEABLE + ["gc_linkopts"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "go_tool_library",
+            loaded_from = _RULES_GO_DEF,
+            match_attrs = ["importpath"],
+            non_empty = ["deps", "embed", "srcs"],
+            substitute = ["embed"],
+            mergeable = ["cgo", "clinkopts", "cppopts", "copts", "cxxopts", "embed", "importmap", "importpath", "srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    directives = {
+        "build_tags": orion.directive.list(repeated = True, gazelle_prefix = True),
+        "go_clinkopts": _string(),
+        "go_copts": _string(),
+        "go_cppopts": _string(),
+        "go_cxxopts": _string(),
+        "go_gc_goopts": _string(),
+        "go_gc_linkopts": _string(),
+        "go_generate_proto": _string(),
+        "go_grpc_compilers": _string(),
+        "go_naming_convention": _string(),
+        "go_naming_convention_external": _string(),
+        "go_proto_compilers": _string(),
+        "go_search": _string(),
+        "go_test": _string(),
+        "go_visibility": _string(),
+        "importmap_prefix": _string(),
+        "prefix": _string(),
+        "proto": orion.directive.enum(config.PROTO_MODES, gazelle_prefix = True),
+        "go_prefix": _string(False),
+        "external": orion.directive.enum(["external", "static", "vendored"]),
+        "go_repository_mode": orion.directive.bool(),
+        "go_repository_module_mode": orion.directive.bool(),
+    },
+    sources = {"go": orion.match.extensions(".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx", ".s", ".S", ".proto", ".pgo")},
+    extract = {
+        "info": orion.extract.go_file(),
+        "go_mod": orion.extract.raw(filter = "go.mod"),
+    },
+    configure = config.configure,
+    fix = fix_lib.fix,
+    generate = generate_lib.generate,
+    imports = resolve_lib.imports,
+    resolve = resolve_lib.resolve,
+)

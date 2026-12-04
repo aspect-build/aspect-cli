@@ -1,0 +1,32 @@
+--- a/runtimes/wasi/BUILD.bazel
++++ b/runtimes/wasi/BUILD.bazel
+@@ -39,19 +39,20 @@
+ )
+ 
+ bzl_library(
++    name = "sources",
++    srcs = ["sources.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "wasi",
+     srcs = ["wasi.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "//toolchain/runtimes:cc_runtime_library",
+-        "//toolchain/runtimes:cc_runtime_static_library",
+         "@bazel_lib//lib:copy_file",
+-        "@rules_cc//cc/common",
++        "@llvm//toolchain/runtimes:cc_runtime_library",
++        "@llvm//toolchain/runtimes:cc_runtime_static_library",
++        "@rules_cc//cc/common:cc_common",
++        "@rules_cc//cc/common:cc_info",
+     ],
+-)
+-
+-bzl_library(
+-    name = "sources",
+-    srcs = ["sources.bzl"],
+-    visibility = ["//visibility:public"],
+ )

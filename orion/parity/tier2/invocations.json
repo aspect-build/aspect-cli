@@ -1,0 +1,252 @@
+{
+  "version": 1,
+  "repos": {
+    "apple-rules_pkl": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "aspect-build-rules_py": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [],
+      "note": "`aspect gazelle` runs the task's default --gazelle-target, //tools/gazelle:gazelle"
+    },
+    "aspect-build-rules_terser": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [],
+      "note": "`aspect gazelle` runs the task's default --gazelle-target, //tools/gazelle:gazelle"
+    },
+    "aspect-build-rules_webpack": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [],
+      "note": "`aspect gazelle` runs the task's default --gazelle-target, //tools/gazelle:gazelle"
+    },
+    "aspect-starters-js": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [],
+      "note": "`aspect gazelle` runs the task's default --gazelle-target, //tools/gazelle:gazelle"
+    },
+    "atoms-co-splitter": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "bazel-contrib-publish-to-bcr": {
+      "target": "//:gazelle.check",
+      "args": []
+    },
+    "bpalermo-cracha": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "bpalermo-redoma": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "bpalermo-sortie": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "bpalermo-stevedore": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "buildbuddy-io-fastcdc2020": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "candacelabs-csf-v1": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "cockroachdb-cockroach": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "cognitedata-bazel-snapshots": {
+      "target": "//:gazelle_check",
+      "args": []
+    },
+    "cornelmarck-durable-execution": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "deepinthebuild-bushel": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "eat-pray-ai-yutu": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "elide-dev-vscode": {
+      "target": "//:gazelle.check",
+      "args": []
+    },
+    "gastownhall-gascity": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "geligeli-cpp_formatting": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [
+        "-mode=diff"
+      ],
+      "rule": {
+        "kind": "gazelle",
+        "languages": [
+          "cc"
+        ],
+        "attrs": {}
+      },
+      "note": "//tools/gazelle:gazelle is an alias of @gazelle_runner//:gazelle, whose BUILD file tools/gazelle/extension.bzl writes: gazelle(name = \"gazelle\", gazelle = \":gazelle_cc\") over gazelle_binary(name = \"gazelle_cc\", languages = [\"@gazelle_cc//language/cc\"])"
+    },
+    "google-google-tlog-witness": {
+      "target": "//:gazelle",
+      "args": [
+        "update",
+        "-mode",
+        "diff"
+      ]
+    },
+    "hermeticbuild-hermetic-llvm": {
+      "target": "//gazelle:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "hofbi-bazel-ide": {
+      "target": "//:gazelle.check",
+      "args": []
+    },
+    "k-sparrow-docling-serve-ray": {
+      "target": "//:gazelle_test",
+      "args": [],
+      "note": "`bazel test //...` runs the gazelle_test"
+    },
+    "loeffel-io-ls-lint": {
+      "target": "//:gazelle_fix_diff",
+      "args": []
+    },
+    "lwm-luminx-garage-rag": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [],
+      "note": "`aspect gazelle` runs the task's default --gazelle-target, //tools/gazelle:gazelle"
+    },
+    "michelangelo-ai-michelangelo": {
+      "target": "//:gazelle",
+      "args": [],
+      "note": "the tools/gazelle script runs `bazel run //:gazelle`"
+    },
+    "mxpv-rules_vulkan": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "openconfig-gnoi": {
+      "target": "//:gazelle_test",
+      "args": [],
+      "note": "`bazel test //...` runs the gazelle_test"
+    },
+    "openconfig-gnsi": {
+      "target": "//:gazelle_test",
+      "args": [],
+      "note": "`bazel test //...` runs the gazelle_test"
+    },
+    "outernetcouncil-nmts": {
+      "target": "//:gazelle_test",
+      "args": [],
+      "note": "`bazelisk test //...:all` runs the gazelle_test"
+    },
+    "pflow-xyz-go-pflow": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "pjtatlow-scurry": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "project-oak-git-ratchet": {
+      "target": "//:gazelle",
+      "args": [
+        "update",
+        "-mode",
+        "diff"
+      ]
+    },
+    "regalium-os-osdp-go": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "rmohr-bazeldnf": {
+      "target": "//:gazelle.check",
+      "args": []
+    },
+    "shokki-engineering-freebusy": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "silence-operator-silence-operator": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "stackdump-bitwrap-io": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "syndic-unnatural_designs": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "temporal-community-temporal-agent-kit": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "tguidoux-openaws": {
+      "target": "//:gazelle",
+      "args": [
+        "update",
+        "-mode=diff"
+      ]
+    },
+    "vitruviansoftware-cpp": {
+      "target": "//tools/gazelle:gazelle",
+      "args": [],
+      "note": "`aspect gazelle` runs the task's default --gazelle-target, //tools/gazelle:gazelle"
+    },
+    "vitruviansoftware-vitruvian-core": {
+      "target": "//:gazelle",
+      "args": [],
+      "note": "//:tidy is a multirun whose commands include :gazelle"
+    },
+    "weirhq-weir": {
+      "target": "//:gazelle",
+      "args": [
+        "-mode=diff"
+      ]
+    },
+    "woven-by-toyota-go-zserio": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "yugui-go-beancount": {
+      "target": "//:gazelle",
+      "args": []
+    },
+    "zipline-cargo_env.bzl": {
+      "target": "//tools:gazelle.check",
+      "args": []
+    }
+  }
+}

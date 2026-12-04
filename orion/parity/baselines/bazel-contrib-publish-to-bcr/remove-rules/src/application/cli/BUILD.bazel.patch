@@ -1,0 +1,95 @@
+--- a/src/application/cli/BUILD.bazel
++++ b/src/application/cli/BUILD.bazel
+@@ -3,35 +3,6 @@
+ load("//bazel/jest:defs.bzl", "jest_test")
+ load("//bazel/ts:defs.bzl", "ts_project")
+ 
+-ts_project(
+-    name = "cli",
+-    srcs = [
+-        "app.module.ts",
+-        "create-entry-command.ts",
+-        "main.ts",
+-        "providers.ts",
+-        "yargs.ts",
+-    ],
+-    allow_js = True,
+-    source_map = True,
+-    tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//e2e/cli:__pkg__",
+-        "//src/application/action:__pkg__",
+-    ],
+-    deps = [
+-        "//:node_modules/@nestjs/common",
+-        "//:node_modules/@nestjs/core",
+-        "//:node_modules/@types/node",  # keep
+-        "//:node_modules/@types/yargs",
+-        "//:node_modules/chalk",
+-        "//:node_modules/tree-node-cli",
+-        "//:node_modules/yargs",
+-        "//src/domain",
+-        "//src/infrastructure",
+-    ],
+-)
+-
+ js_binary(
+     name = "bin",
+     data = [":cli"],
+@@ -72,7 +43,39 @@
+     ],
+ )
+ 
++jest_test(
++    name = "test",
++    data = [
++        ":cli_tests",
++    ],
++)
++
+ ts_project(
++    name = "cli",
++    srcs = [
++        "app.module.ts",
++        "create-entry-command.ts",
++        "main.ts",
++        "providers.ts",
++        "yargs.ts",
++    ],
++    allow_js = True,
++    source_map = True,
++    tsconfig = "//:tsconfig",
++    deps = [
++        "//:node_modules/@nestjs/common",
++        "//:node_modules/@nestjs/core",
++        "//:node_modules/@types/node",
++        "//:node_modules/@types/yargs",
++        "//:node_modules/chalk",
++        "//:node_modules/tree-node-cli",
++        "//:node_modules/yargs",
++        "//src/domain",
++        "//src/infrastructure",
++    ],
++)
++
++ts_project(
+     name = "cli_tests",
+     testonly = True,
+     srcs = ["yargs.spec.ts"],
+@@ -81,16 +84,8 @@
+     tsconfig = "//:tsconfig",
+     deps = [
+         ":cli",
+-        "//:node_modules/@types/jest",  # keep
+         "//:node_modules/@types/yargs",
+         "//:node_modules/yargs",
+         "//src/domain",
+-    ],
+-)
+-
+-jest_test(
+-    name = "test",
+-    data = [
+-        ":cli_tests",
+     ],
+ )

@@ -1,0 +1,164 @@
+"""The Go language's fixes of existing BUILD files, a port of Gazelle's `language/go/fix.go`.
+
+The fixes run in Gazelle's order, but a fix sees the file as it was before the fix callback, not as the earlier fixes left it: edits apply when the callback returns.
+"""
+
+load("@orion//orion.axl", "orion")
+load("./config.axl", "config")
+load("./generate.axl", "generate_lib")
+
+_GO_RULES = ["go_library", "go_binary", "go_test", "go_proto_library"]
+
+_DEFAULT_TEST_NAME = "go_default_test"
+
+def _string_list(rule: orion.Rule, key: str) -> list[str]:
+    value = rule.attr(key)
+    if type(value) != "list":
+        return []
+    return [v for v in value if type(v) == "string"]
+
+def _migrate_library_embed(f: orion.BuildFile) -> None:
+    """Gazelle's `migrateLibraryEmbed`: a Go rule's `library` becomes `embed`, unless kept or `embed` is set."""
+    for r in f.rules:
+        if r.kind not in _GO_RULES:
+            continue
+        if "library" not in r.attrs or r.attr_keep("library") or "embed" in r.attrs:
+            continue
+        library = r.expr("library")
+        r.del_attr("library")
+        r.set_attr("embed", [library])
+
+def _flatten_srcs(f: orion.BuildFile) -> None:
+    """Gazelle's `flattenSrcs`: a Go rule's `srcs` of lists and platform selects becomes one sorted list, comments merged."""
+    for r in f.rules:
+        if r.kind in _GO_RULES and "srcs" in r.attrs:
+            r.flatten_attr("srcs")
+
+def _squash_xtest(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+    """Gazelle's `squashXtest`: under `fix`, `go_default_xtest` merges into `go_default_test`, or is renamed to it."""
+    itest = None
+    xtest = None
+    for r in f.rules:
+        if r.kind != "go_test":
+            continue
+        if r.name == _DEFAULT_TEST_NAME:
+            itest = r
+        elif r.name == "go_default_xtest":
+            xtest = r
+    if xtest == None or xtest.keep or (itest != None and itest.keep):
+        return
+    if not ctx.should_fix:
+        if itest == None:
+            ctx.report("info", "go_default_xtest is no longer necessary. Run 'gazelle fix' to rename to go_default_test.", path = f.path)
+        else:
+            ctx.report("info", "go_default_xtest is no longer necessary. Run 'gazelle fix' to squash with go_default_test.", path = f.path)
+        return
+    if itest == None:
+        xtest.set_attr("name", _DEFAULT_TEST_NAME)
+        return
+    xtest.squash_into(itest)
+
+def _remove_legacy_proto(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+    """Gazelle's `removeLegacyProto`: loads of `go_proto_library.bzl`, the legacy proto filegroup and, with such a load, the old `go_proto_library` rules go."""
+    gc = ctx.data
+    if not gc["generate_proto"] or gc["proto_mode"] != "default":
+        return
+    loads = [l for l in f.loads if l.name == "@io_bazel_rules_go//proto:go_proto_library.bzl"]
+    filegroups = [r for r in f.rules if r.kind == "filegroup" and r.name == "go_default_library_protos"]
+    protos = [r for r in f.rules if r.kind == "go_proto_library"]
+    if not loads and not filegroups:
+        return
+    if not ctx.should_fix:
+        ctx.report("info", "go_proto_library.bzl is deprecated. Run 'gazelle fix' to replace old rules.", path = f.path)
+        return
+    for l in loads:
+        l.delete()
+    for r in filegroups:
+        r.delete()
+    if loads:
+        for r in protos:
+            r.delete()
+
+def _remove_legacy_gazelle(f: orion.BuildFile) -> None:
+    """Gazelle's `removeLegacyGazelle`: `gazelle` is no longer loaded from rules_go's `def.bzl`."""
+    for l in f.loads:
+        if l.name == "@io_bazel_rules_go//go:def.bzl" and "gazelle" in l.symbols:
+            l.remove("gazelle")
+            if len(l.symbols) == 1:
+                l.delete()
+
+def _migrate_naming_convention(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+    """Gazelle's `migrateNamingConvention`: the library and test take the names the naming convention in effect gives them, and embeds follow."""
+    gc = ctx.data
+    nc = gc["nc"]
+    import_path = config.infer_import_path(gc, ctx.rel)
+    if import_path == "":
+        return
+    pkg_name = ""
+    for r in f.rules:
+        if r.kind == "go_binary":
+            pkg_name = "main"
+            break
+    lib_name = generate_lib.lib_name_by_convention(nc, import_path, pkg_name)
+    test_name = generate_lib.test_name_by_convention(nc, import_path)
+    if nc == "go_default_library":
+        migrate_lib = generate_lib.lib_name_by_convention("import", import_path, pkg_name)
+        migrate_test = generate_lib.test_name_by_convention("import", import_path)
+    elif nc in ["import", "import_alias"]:
+        migrate_lib = "go_default_library"
+        migrate_test = "go_default_test"
+    else:
+        return
+    have_lib = False
+    have_migrate_lib = False
+    have_test = False
+    have_migrate_test = False
+    for r in f.rules:
+        if r.name == lib_name:
+            have_lib = True
+        elif r.kind == "go_library" and r.name == migrate_lib and config.attr_string(r, "importpath") == import_path:
+            have_migrate_lib = True
+        elif r.name == test_name:
+            have_test = True
+        elif r.kind == "go_test" and r.name == migrate_test and ":" + migrate_lib in _string_list(r, "embed"):
+            have_migrate_test = True
+    if have_lib and have_migrate_lib:
+        ctx.report("info", "Tried to rename %s to %s, but %s already exists." % (migrate_lib, lib_name, lib_name), path = f.path)
+    if have_test and have_migrate_test:
+        ctx.report("info", "Tried to rename %s to %s, but %s already exists." % (migrate_test, test_name, test_name), path = f.path)
+    migrate_lib_ok = have_migrate_lib and not have_lib
+    migrate_test_ok = have_migrate_test and not have_test
+
+    def replace_embed(r):
+        items = _string_list(r, "embed")
+        if ":" + migrate_lib in items:
+            r.set_attr("embed", [":" + lib_name if i == ":" + migrate_lib else i for i in items])
+
+    for r in f.rules:
+        if r.kind == "go_binary":
+            if migrate_lib_ok:
+                replace_embed(r)
+        elif r.kind == "go_library":
+            if r.name == migrate_lib and migrate_lib_ok:
+                r.set_attr("name", lib_name)
+        elif r.kind == "go_test":
+            if r.name == migrate_test and migrate_test_ok:
+                r.set_attr("name", test_name)
+            if migrate_lib_ok:
+                replace_embed(r)
+
+def fix(ctx: orion.FixContext) -> None:
+    """Gazelle's Go `Fix`."""
+    if "prefix" not in ctx.data:
+        return
+    f = ctx.build_file
+    _migrate_library_embed(f)
+    _flatten_srcs(f)
+    _squash_xtest(ctx, f)
+    _remove_legacy_proto(ctx, f)
+    _remove_legacy_gazelle(f)
+    _migrate_naming_convention(ctx, f)
+
+fix_lib = namespace(
+    fix = fix,
+)

@@ -1,0 +1,7 @@
+"""Target naming for the example language."""
+
+def library_name(rel: str) -> str:
+    """The library's name: its directory's base name, or the repository's for the root."""
+    if not rel:
+        return "root"
+    return rel.split("/")[-1]

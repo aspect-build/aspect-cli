@@ -1,0 +1,25 @@
+"""A `ctb` `copy_to_bin` of each directory's `.txt` files, removing an existing one where there are none."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = [s.path for s in ctx.sources.txt]
+    if not srcs:
+        ctx.targets.empty("copy_to_bin", "ctb")
+        return
+    ctx.targets.add("copy_to_bin", "ctb", attrs = {"srcs": srcs})
+
+copy_txt = orion.language(
+    name = "copy_txt",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "copy_to_bin",
+            loaded_from = "@bazel_lib//lib:copy_to_bin.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"txt": orion.match.globs("**/*.txt")},
+    generate = _generate,
+)

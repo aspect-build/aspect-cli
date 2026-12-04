@@ -1,0 +1,4 @@
+"""The identity function."""
+
+def identity(x):
+    return x

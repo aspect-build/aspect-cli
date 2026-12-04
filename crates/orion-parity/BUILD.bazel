@@ -1,0 +1,44 @@
+load("//bazel/rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "orion_parity",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_root = "src/lib.rs",
+    deps = [
+        "//crates/bazel-starlark",
+        "//crates/orion-axl",
+        "//crates/orion-core",
+        "//crates/orion-extract",
+        "//crates/starlark-cst",
+        "@crates//:anyhow",
+        "@crates//:clap",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "orion_parity_test",
+    size = "small",
+    crate = ":orion_parity",
+)
+
+# The parity harness. `bazel run` reads and writes the workspace it runs in;
+# orion/ci.sh and the agent loop run it with `cargo run -p orion-parity`.
+rust_binary(
+    name = "orion-parity",
+    srcs = ["src/main.rs"],
+    version_key = None,
+    deps = [
+        ":orion_parity",
+        "@crates//:anyhow",
+        "@crates//:clap",
+        "@crates//:libmimalloc-sys",
+        "@crates//:mimalloc",
+        "@crates//:serde_json",
+    ],
+)

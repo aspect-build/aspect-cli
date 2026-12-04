@@ -1,0 +1,40 @@
+"""An `x_lib` per `.js` file, with `deps` from a malformed tree-sitter query, so the extension fails to load and the BUILD file stays as it is."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.js:
+        stem = src.path[:src.path.rindex(".")]
+        ctx.targets.add(
+            "x_lib",
+            paths.base(stem) + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
+            },
+            provides = [orion.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+jsq_test = orion.language(
+    name = "jsq_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"js": orion.match.extensions(".js")},
+    extract = {
+        "imports": orion.extract.ast("typescript", "(import_ statement ( @foo", filter = "**/*.js"),
+    },
+    generate = _generate,
+    resolve = _resolve,
+)

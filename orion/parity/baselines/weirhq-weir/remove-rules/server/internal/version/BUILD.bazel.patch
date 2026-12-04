@@ -1,0 +1,23 @@
+--- a/server/internal/version/BUILD.bazel
++++ b/server/internal/version/BUILD.bazel
+@@ -1,5 +1,7 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+ 
++exports_files(["version.bzl"])
++
+ go_library(
+     name = "version",
+     srcs = ["version.go"],
+@@ -10,12 +12,5 @@
+ go_test(
+     name = "version_test",
+     srcs = ["version_test.go"],
+-    data = [
+-        "version.bzl",
+-        "//engine:Cargo.toml",
+-        "//engine:version.bzl",
+-    ],
+     embed = [":version"],
+ )
+-
+-exports_files(["version.bzl"])

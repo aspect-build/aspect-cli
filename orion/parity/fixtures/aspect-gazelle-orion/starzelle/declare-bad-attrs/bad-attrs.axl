@@ -1,0 +1,16 @@
+"""An `x_lib` per `.txt` file whose attributes are the file's extraction results, a struct rather than a dict, which fails the run."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.txt:
+        ctx.targets.add("x_lib", "bad", attrs = src.extracted)
+
+bad_attrs_test = orion.language(
+    name = "bad_attrs_test",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
+    sources = {"txt": orion.match.extensions(".txt")},
+    extract = {"q": orion.extract.raw()},
+    generate = _generate,
+)

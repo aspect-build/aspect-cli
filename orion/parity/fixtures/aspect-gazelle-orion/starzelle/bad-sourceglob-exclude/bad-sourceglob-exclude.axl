@@ -1,0 +1,9 @@
+"""Claims sources with a malformed exclude glob, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_sourceglob_exclude_test = orion.language(
+    name = "bad_sourceglob_exclude_test",
+    api = 0,
+    sources = {"srcs": orion.match.globs("**/*.js", exclude = ["**/["])},
+)

@@ -1,0 +1,24 @@
+--- a/pkg/service/frontend/BUILD.bazel
++++ b/pkg/service/frontend/BUILD.bazel
+@@ -2,10 +2,17 @@
+ 
+ go_library(
+     name = "frontend",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "cluster.go",
++        "consumer.go",
++        "coordinator.go",
++        "errors.go",
++        "leader.go",
++        "management.go",
++        "observer.go",
++        "operation.go",
++        "placement.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/frontend",
+     visibility = ["//visibility:public"],
+     deps = [

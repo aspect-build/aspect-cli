@@ -1,0 +1,22 @@
+"""An `x_lib` providing the directory's `generated` module to js imports, and a `js_library` of a file the js language should index."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("x_lib", "a", provides = [orion.Symbol("js", paths.join(ctx.rel, "generated"))])
+    ctx.targets.add("js_library", "b", attrs = {"srcs": ["file-served-by-js_library.js"]})
+
+def _find(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
+    """The `x_lib` rules providing a `js` import, for languages that resolve through other languages' finders."""
+    if imp.lang != "js":
+        return []
+    return [orion.FindResult(f.label) for f in ctx.find("js", imp.imp, provider = "js_imports_test")]
+
+js_imports_test = orion.language(
+    name = "js_imports_test",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
+    generate = _generate,
+    find = _find,
+)

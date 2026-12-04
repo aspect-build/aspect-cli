@@ -1,0 +1,26 @@
+[package]
+name = "orion-core"
+description = "Orion's language-agnostic pipeline: walk, configuration, directives, scheduling, merge, index, resolve, loads and output modes."
+version.workspace = true
+categories.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow = "1.0.98"
+bazel-starlark = { path = "../bazel-starlark" }
+libc = "0.2"
+orion-axl = { path = "../orion-axl" }
+orion-extract = { path = "../orion-extract" }
+regex = "1.11.3"
+starlark-cst = { path = "../starlark-cst" }
+
+[dev-dependencies]
+tempfile = "3"

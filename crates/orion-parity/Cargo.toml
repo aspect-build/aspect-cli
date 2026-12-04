@@ -1,0 +1,31 @@
+[package]
+name = "orion-parity"
+description = "Parity harness for Orion: runs BUILD generation cases against the reference generators' expected output."
+version.workspace = true
+categories.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Set by every Bazel-built target (bazel/rust/defs.bzl): the binary finds the
+# repository through `bazel run` rather than its build path.
+bazel = []
+
+[dependencies]
+anyhow = "1"
+bazel-starlark = { path = "../bazel-starlark" }
+clap = { version = "4.5.40", features = ["derive"] }
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+mimalloc = { version = "0.1", default-features = false, features = ["secure"] }
+orion-axl = { path = "../orion-axl" }
+orion-core = { path = "../orion-core" }
+orion-extract = { path = "../orion-extract" }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0"
+starlark-cst = { path = "../starlark-cst" }
+tempfile = "3"

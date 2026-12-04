@@ -1,0 +1,38 @@
+"""An `outdirs_consumer` at the root depending on a `ts_project`'s compiled outputs and declarations by their paths."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.add(
+        "outdirs_consumer",
+        "consumer",
+        attrs = {
+            "deps": [
+                orion.Import("js", "lib/dist/lib"),
+                orion.Import("js", "lib/dist/lib.js"),
+                orion.Import("js", "lib/types/lib"),
+                orion.Import("js", "lib/types/lib.d.ts"),
+            ],
+        },
+    )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+outdirs_consumer = orion.language(
+    name = "outdirs_consumer",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "outdirs_consumer",
+            loaded_from = "//bazel:defs.bzl",
+            non_empty = ["deps"],
+            resolve = ["deps"],
+        ),
+    ],
+    generate = _generate,
+    resolve = _resolve,
+)

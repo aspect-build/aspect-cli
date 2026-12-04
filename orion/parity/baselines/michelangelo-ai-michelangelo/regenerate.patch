@@ -1,0 +1,448 @@
+--- a/go/api/crd/BUILD.bazel
++++ b/go/api/crd/BUILD.bazel
+@@ -40,9 +40,6 @@
+         "sync_test.go",
+         "versions_test.go",
+     ],
+-    data = [
+-        "//go/api/crd/test_manifest",
+-    ],
+     embed = [":go_default_library"],
+     deps = [
+         "//go/api/crd/crdmocks:go_default_library",
+--- a/go/cmd/apiserver/BUILD.bazel
++++ b/go/cmd/apiserver/BUILD.bazel
+@@ -2,6 +2,19 @@
+ load("@rules_oci//oci:defs.bzl", "oci_image")
+ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+ 
++pkg_tar(
++    name = "tar",
++    srcs = [":apiserver"],
++    files = {file: file for file in glob(["config/*.yaml"])},
++)
++
++oci_image(
++    name = "image",
++    base = "@distroless_base",
++    entrypoint = ["/apiserver"],
++    tars = [":tar"],
++)
++
+ go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -46,23 +59,7 @@
+ 
+ go_binary(
+     name = "apiserver",
+-    data = ["config"],
+     embed = [":go_default_library"],
+-    env = {
+-        "CONFIG_DIR": "$(location :config)",
+-    },
+-    # keep
+-    gc_linkopts = select({
+-        "@io_bazel_rules_go//go/platform:linux": [
+-            # The following GC options instruct Bazel to build a static binary for running the service in a static
+-            # Distroless container. https://github.com/GoogleContainerTools/distroless
+-            "-linkmode",
+-            "external",
+-            "-extldflags",
+-            "-static",
+-        ],
+-        "//conditions:default": [],
+-    }),
+     visibility = ["//visibility:public"],
+ )
+ 
+@@ -87,17 +84,4 @@
+         "@org_uber_go_zap//:go_default_library",
+         "@org_uber_go_zap//zaptest/observer:go_default_library",
+     ],
+-)
+-
+-pkg_tar(
+-    name = "tar",
+-    srcs = [":apiserver"],
+-    files = {file: file for file in glob(["config/*.yaml"])},
+-)
+-
+-oci_image(
+-    name = "image",
+-    base = "@distroless_base",
+-    entrypoint = ["/apiserver"],
+-    tars = [":tar"],
+ )
+--- a/go/cmd/controllermgr/BUILD.bazel
++++ b/go/cmd/controllermgr/BUILD.bazel
+@@ -2,6 +2,19 @@
+ load("@rules_oci//oci:defs.bzl", "oci_image")
+ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+ 
++pkg_tar(
++    name = "tar",
++    srcs = [":controllermgr"],
++    files = {file: file for file in glob(["config/*.yaml"])},
++)
++
++oci_image(
++    name = "image",
++    base = "@distroless_base",
++    entrypoint = ["/controllermgr"],
++    tars = [":tar"],
++)
++
+ go_library(
+     name = "go_default_library",
+     srcs = [
+@@ -51,37 +64,8 @@
+ 
+ go_binary(
+     name = "controllermgr",
+-    data = ["config"],
+     embed = [":go_default_library"],
+-    env = {
+-        "CONFIG_DIR": "$(location :config)",
+-    },
+-    # keep
+-    gc_linkopts = select({
+-        "@io_bazel_rules_go//go/platform:linux": [
+-            # The following GC options instruct Bazel to build a static binary for running the service in a static
+-            # Distroless container. https://github.com/GoogleContainerTools/distroless
+-            "-linkmode",
+-            "external",
+-            "-extldflags",
+-            "-static",
+-        ],
+-        "//conditions:default": [],
+-    }),
+     visibility = ["//visibility:public"],
+-)
+-
+-pkg_tar(
+-    name = "tar",
+-    srcs = [":controllermgr"],
+-    files = {file: file for file in glob(["config/*.yaml"])},
+-)
+-
+-oci_image(
+-    name = "image",
+-    base = "@distroless_base",
+-    entrypoint = ["/controllermgr"],
+-    tars = [":tar"],
+ )
+ 
+ go_test(
+--- a/go/cmd/kubeproto/protoc-gen-kubeconversion/BUILD.bazel
++++ b/go/cmd/kubeproto/protoc-gen-kubeconversion/BUILD.bazel
+@@ -1,12 +1,5 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+ 
+-go_binary(
+-    name = "protoc-gen-kubeconversion",
+-    embed = [":go_default_library"],
+-    importpath = "github.com/michelangelo-ai/michelangelo/go/cmd/kubeproto/protoc-gen-kubeconversion",
+-    visibility = ["//visibility:public"],
+-)
+-
+ go_library(
+     name = "go_default_library",
+     srcs = ["main.go"],
+@@ -16,4 +9,10 @@
+         "//go/kubeproto/conversion:go_default_library",
+         "//go/kubeproto/util:go_default_library",
+     ],
++)
++
++go_binary(
++    name = "protoc-gen-kubeconversion",
++    embed = [":go_default_library"],
++    visibility = ["//visibility:public"],
+ )
+--- a/go/cmd/worker/BUILD.bazel
++++ b/go/cmd/worker/BUILD.bazel
+@@ -2,6 +2,19 @@
+ load("@rules_oci//oci:defs.bzl", "oci_image")
+ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+ 
++pkg_tar(
++    name = "tar",
++    srcs = [":worker"],
++    files = {file: file for file in glob(["config/*.yaml"])},
++)
++
++oci_image(
++    name = "image",
++    base = "@distroless_base",
++    entrypoint = ["/worker"],
++    tars = [":tar"],
++)
++
+ go_library(
+     name = "go_default_library",
+     srcs = ["main.go"],
+@@ -27,35 +40,6 @@
+ 
+ go_binary(
+     name = "worker",
+-    data = ["config"],
+     embed = [":go_default_library"],
+-    env = {
+-        "CONFIG_DIR": "$(location :config)",
+-    },
+-    # keep
+-    gc_linkopts = select({
+-        "@io_bazel_rules_go//go/platform:linux": [
+-            # The following GC options instruct Bazel to build a static binary for running the service in a static
+-            # Distroless container. https://github.com/GoogleContainerTools/distroless
+-            "-linkmode",
+-            "external",
+-            "-extldflags",
+-            "-static",
+-        ],
+-        "//conditions:default": [],
+-    }),
+     visibility = ["//visibility:public"],
+-)
+-
+-pkg_tar(
+-    name = "tar",
+-    srcs = [":worker"],
+-    files = {file: file for file in glob(["config/*.yaml"])},
+-)
+-
+-oci_image(
+-    name = "image",
+-    base = "@distroless_base",
+-    entrypoint = ["/worker"],
+-    tars = [":tar"],
+ )
+--- a/go/components/deployment/plugins/noop/BUILD.bazel
++++ b/go/components/deployment/plugins/noop/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "go_default_library",
+     srcs = ["plugin.go"],
+     importpath = "github.com/michelangelo-ai/michelangelo/go/components/deployment/plugins/noop",
+-    visibility = ["//go/components/deployment:__subpackages__"],
++    visibility = ["//visibility:public"],
+     deps = [
+         "//go/base/conditions/interfaces:go_default_library",
+         "//go/base/pluginmanager:go_default_library",
+--- a/go/components/inferenceserver/clientfactory/BUILD.bazel
++++ b/go/components/inferenceserver/clientfactory/BUILD.bazel
+@@ -28,7 +28,6 @@
+     name = "go_default_test",
+     srcs = ["factory_test.go"],
+     embed = [":go_default_library"],
+-    race = "on",
+     deps = [
+         "//go/components/inferenceserver/clientfactory/secrets:go_default_library",
+         "//proto/api/v2:go_default_library",
+--- a/go/components/utils/BUILD.bazel
++++ b/go/components/utils/BUILD.bazel
+@@ -5,9 +5,7 @@
+     srcs = ["proto.go"],
+     importpath = "github.com/michelangelo-ai/michelangelo/go/components/utils",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "@com_github_gogo_protobuf//types:go_default_library",
+-    ],
++    deps = ["@com_github_gogo_protobuf//types:go_default_library"],
+ )
+ 
+ go_test(
+--- a/go/kubeproto/templates/BUILD.bazel
++++ b/go/kubeproto/templates/BUILD.bazel
+@@ -6,14 +6,14 @@
+     embedsrcs = [
+         "crd.tmpl",
+         "crd_list.tmpl",
+-        "group_version.tmpl",
+         "crd_svc.tmpl",
++        "group_version.tmpl",
+         "mysql_label_annotation_tables.tmpl",
+         "mysql_main_table_columns.tmpl",
+         "mysql_main_table_indices.tmpl",
++        "mysql_unmarshaled_table.tmpl",
+         "unmarshal_enum.tmpl",
+         "validation.tmpl",
+-        "mysql_unmarshaled_table.tmpl",
+     ],
+     importpath = "github.com/michelangelo-ai/michelangelo/go/kubeproto/templates",
+     visibility = ["//visibility:public"],
+--- a/go/worker/activities/notification/BUILD.bazel
++++ b/go/worker/activities/notification/BUILD.bazel
+@@ -15,7 +15,5 @@
+     name = "go_default_test",
+     srcs = ["activities_test.go"],
+     embed = [":go_default_library"],
+-    deps = [
+-        "@com_github_stretchr_testify//assert:go_default_library",
+-    ],
++    deps = ["@com_github_stretchr_testify//assert:go_default_library"],
+ )
+--- a/proto/api/v2/BUILD.bazel
++++ b/proto/api/v2/BUILD.bazel
+@@ -9,6 +9,48 @@
+ load("//bazel/rules/proto:kube_proto_sql.bzl", "kube_proto_sql")
+ load("//bazel/rules/proto:kube_proto_yaml.bzl", "kube_proto_yaml")
+ 
++kube_proto_yaml(
++    name = "v2_kube_proto_yaml",
++    visibility = ["//visibility:public"],
++    deps = [":v2_proto"],
++)
++
++kube_proto_sql(
++    name = "v2_kube_proto_sql",
++    visibility = ["//visibility:public"],
++    deps = [":v2_proto"],
++)
++
++gomock(
++    name = "michelangelo_v2_gomock",
++    out = "michelangelo_v2mock.go",
++    interfaces = [
++        "RayClusterServiceYARPCClient",
++        "RayJobServiceYARPCClient",
++        "SparkJobServiceYARPCClient",
++        "CachedOutputServiceYARPCClient",
++        "PipelineRunServiceYARPCClient",
++        "ModelServiceYARPCClient",
++        "DeploymentServiceYARPCClient",
++        "RevisionServiceYARPCClient",
++    ],
++    library = ":go_default_library",
++    package = "v2mock",
++    self_package = "mock/github.com/michelangelo-ai/michelangelo/proto-go/api/v2/v2mock",
++)
++
++go_library(
++    name = "go_michelangelo_v2_gomock_library",
++    srcs = ["michelangelo_v2mock.go"],
++    importpath = "mock/github.com/michelangelo-ai/michelangelo/proto-go/api/v2/v2mock",
++    visibility = ["//visibility:public"],
++    deps = [
++        ":go_default_library",
++        "@com_github_golang_mock//gomock:go_default_library",
++        "@org_uber_go_yarpc//:go_default_library",
++    ],
++)
++
+ proto_library(
+     name = "v2_proto",
+     srcs = [
+@@ -76,7 +118,7 @@
+         "//bazel/rules/proto:go_yarpc",
+         "//bazel/rules/proto:go_kubeyarpc",
+         "//bazel/rules/proto:go_validation",
+-        "//bazel/rules/proto:go_kubeconversion",  # Required for Hub() method
++        "//bazel/rules/proto:go_kubeconversion",
+     ],
+     importpath = "github.com/michelangelo-ai/michelangelo/proto-go/api/v2",
+     proto = ":v2_proto",
+@@ -93,46 +135,4 @@
+     embed = [":v2_go_proto"],
+     importpath = "github.com/michelangelo-ai/michelangelo/proto-go/api/v2",
+     visibility = ["//visibility:public"],
+-)
+-
+-kube_proto_yaml(
+-    name = "v2_kube_proto_yaml",
+-    visibility = ["//visibility:public"],
+-    deps = [":v2_proto"],
+-)
+-
+-kube_proto_sql(
+-    name = "v2_kube_proto_sql",
+-    visibility = ["//visibility:public"],
+-    deps = [":v2_proto"],
+-)
+-
+-gomock(
+-    name = "michelangelo_v2_gomock",
+-    out = "michelangelo_v2mock.go",
+-    interfaces = [
+-        "RayClusterServiceYARPCClient",
+-        "RayJobServiceYARPCClient",
+-        "SparkJobServiceYARPCClient",
+-        "CachedOutputServiceYARPCClient",
+-        "PipelineRunServiceYARPCClient",
+-        "ModelServiceYARPCClient",
+-        "DeploymentServiceYARPCClient",
+-        "RevisionServiceYARPCClient",
+-    ],
+-    library = ":go_default_library",
+-    package = "v2mock",
+-    self_package = "mock/github.com/michelangelo-ai/michelangelo/proto-go/api/v2/v2mock",
+-)
+-
+-go_library(
+-    name = "go_michelangelo_v2_gomock_library",
+-    srcs = ["michelangelo_v2mock.go"],
+-    importpath = "mock/github.com/michelangelo-ai/michelangelo/proto-go/api/v2/v2mock",
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        ":go_default_library",
+-        "@com_github_golang_mock//gomock:go_default_library",
+-        "@org_uber_go_yarpc//:go_default_library",
+-    ],
+ )
+--- a/proto/test/api/v2alpha1/BUILD.bazel
++++ b/proto/test/api/v2alpha1/BUILD.bazel
+@@ -25,16 +25,16 @@
+ go_proto_library(
+     name = "v2alpha1_go_proto",
+     compilers = [
++        "//bazel/rules/proto:go_kubeconversion",
+         "//bazel/rules/proto:go_kubeproto",
+         "//bazel/rules/proto:go_validation",
+-        "//bazel/rules/proto:go_kubeconversion",
+     ],
+     importpath = "github.com/michelangelo-ai/michelangelo/proto-go/test/api/v2alpha1",
+     proto = ":v2alpha1_proto",
+     visibility = ["//visibility:public"],
+     deps = [
+         "//proto/api:go_default_library",
+-        "//proto/api/v2:go_default_library",  # Depend on hub version
++        "//proto/api/v2:go_default_library",
+         "@io_k8s_apimachinery//pkg/apis/meta/v1:go_default_library",
+     ],
+ )
+--- a/proto/test/kubeproto/conversion/BUILD.bazel
++++ b/proto/test/kubeproto/conversion/BUILD.bazel
+@@ -4,7 +4,6 @@
+ 
+ go_test(
+     name = "go_default_test",
+-    size = "small",
+     srcs = ["project_conversion_test.go"],
+     deps = [
+         "//proto/api/v2:go_default_library",
+--- a/proto/test/kubeproto/conversion/v1/BUILD.bazel
++++ b/proto/test/kubeproto/conversion/v1/BUILD.bazel
+@@ -22,9 +22,9 @@
+ go_proto_library(
+     name = "v1_go_proto",
+     compilers = [
++        "//bazel/rules/proto:go_kubeconversion",
+         "//bazel/rules/proto:go_kubeproto",
+         "//bazel/rules/proto:go_kubeproto_unittest",
+-        "//bazel/rules/proto:go_kubeconversion",
+     ],
+     importpath = "github.com/michelangelo-ai/michelangelo/proto-go/test/kubeproto/conversion/v1",
+     proto = ":v1_proto",
+--- a/proto/test/kubeproto/conversion/v2/BUILD.bazel
++++ b/proto/test/kubeproto/conversion/v2/BUILD.bazel
+@@ -21,9 +21,9 @@
+ go_proto_library(
+     name = "v2_go_proto",
+     compilers = [
++        "//bazel/rules/proto:go_kubeconversion",
+         "//bazel/rules/proto:go_kubeproto",
+         "//bazel/rules/proto:go_kubeproto_unittest",
+-        "//bazel/rules/proto:go_kubeconversion",
+     ],
+     importpath = "github.com/michelangelo-ai/michelangelo/proto-go/test/kubeproto/conversion/v2",
+     proto = ":v2_proto",

@@ -1,0 +1,34 @@
+"""Gazelle's test_filegroup language: a `filegroup` of each directory's files and its subdirectories' `all_files`."""
+
+load("@orion//orion.axl", "orion")
+
+def _has_default_visibility(build_file: orion.BuildFile | None) -> bool:
+    if build_file == None:
+        return False
+    for rule in build_file.rules:
+        if rule.kind == "package" and "default_visibility" in rule.attrs:
+            return True
+    return False
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = list(ctx.files.regular)
+    for subdir in ctx.files.subdirs:
+        pkg = ctx.rel + "/" + subdir if ctx.rel else subdir
+        srcs.append("//" + pkg + ":all_files")
+    attrs = {"srcs": srcs, "testonly": True}
+    if not _has_default_visibility(ctx.build_file):
+        attrs["visibility"] = ["//visibility:public"]
+    ctx.targets.add("filegroup", "all_files", attrs = attrs)
+
+test_filegroup = orion.language(
+    name = "test_filegroup",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "filegroup",
+            non_empty = ["srcs", "deps"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    generate = _generate,
+)

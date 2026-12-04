@@ -1,0 +1,13 @@
+Z = {k: v for k, v in {"b": 1, "a": 2}.items()}
+
+type T = Callable[[
+            int  # note
+,
+   str,  # note
+
+], int]
+call(a = 1, # c1
+     b = 2 # c2
+     )
+def noop():
+    pass

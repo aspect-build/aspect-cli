@@ -1,0 +1,11 @@
+# The formatter parity corpus that bazel-starlark's corpus test runs.
+filegroup(
+    name = "corpus",
+    srcs = ["passing.txt"] + glob([
+        "buildtools/**",
+        "corpus/**",
+        "mutants/**",
+        "regressions/**",
+    ]),
+    visibility = ["//crates/bazel-starlark:__pkg__"],
+)

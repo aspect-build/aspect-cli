@@ -1,0 +1,11 @@
+"""The `generate` callback: an `all-files` filegroup of the directory's files, or its removal where there are none."""
+
+load("@orion//orion.axl", "orion")
+load("./identity.axl", "identity")
+
+def generate(ctx: orion.GenerateContext) -> None:
+    srcs = identity([s.path for s in ctx.sources.files])
+    if not srcs:
+        ctx.targets.empty("filegroup", "all-files")
+        return
+    ctx.targets.add("filegroup", "all-files", attrs = {"srcs": srcs})

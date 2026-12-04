@@ -1,0 +1,50 @@
+"""Reproducer for https://github.com/aspect-build/aspect-cli/issues/919
+
+This BUILD file generates 1000+ targets to trigger the BES pipe buffer overflow
+that causes `aspect build //...` to hang on large builds.
+
+To reproduce:
+  cd examples/large_bes
+  aspect build //...
+
+Expected: Build completes and aspect exits cleanly
+Actual: aspect hangs after "Build completed successfully" due to BEP pipe deadlock
+"""
+
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary", "sh_binary", "sh_binary")
+
+genrule(
+    local = 1,
+    outs = ["outgtt_{}.txt".format(1)],
+    name = "test",
+    cmd = "echo 'Generated output {}' > $@".format(1),
+)
+
+[ sh_binary(
+        name = "bin_" + str(i),
+        srcs = ["bin.sh"] + select({ ":other": [  # #
+  # note
+# TODO: x
+        "bin.sh"], "//conditions:default": ["bin.sh"]}),
+        data = [":test"],
+    )
+    for i in range(100)
+]
+
+# Generate 1000 genrule targets to produce enough BEP events to overflow the pipe buffer
+[
+    genrule(
+        cmd = "echo 'Generated output {}' > $@".format(i),
+        name = "target_{}".format(i),
+        outs = ["out_{}.txt".format(i)],
+    )
+    for i in range(10000)
+]
+
+# Create a target that depends on all generated targets
+filegroup(
+    name = "all_targets",
+    srcs = [":target_{}".format(i) for i in range(1000)],
+)
+def g[T, U](a: T, *args: U, b: (int) = 1, **kwargs: dict[str, U]) -> T | None:
+    return a 

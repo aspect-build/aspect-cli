@@ -1,0 +1,39 @@
+name: Orion
+# The Orion jobs for the orion branch, which runs nothing else from ci.yaml or
+# the Buildkite pipeline while it is in development.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  orion:
+    if: github.head_ref == 'orion' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust toolchain
+        run: rustup show
+      # Before patching: a restored target/ would replace target/patch.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: orion
+      - uses: ./.github/actions/cargo-patch-crate
+      - name: Orion tests
+        run: orion/ci.sh
+      # Tier-2 repositories are fetched at their pinned commits, never committed;
+      # the cache holds the checkouts for the current repos.json.
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/aspect/orion-corpus
+          key: orion-corpus-${{ hashFiles('orion/parity/repos.json') }}
+          restore-keys: orion-corpus-
+      - name: Orion tier 2 (tiny and small repositories)
+        run: orion/tier2.sh --size tiny,small --no-holdout
+      - name: aspect configure on tier 2 (tiny and small repositories)
+        run: orion/configure.sh --size tiny,small --no-holdout

@@ -1,0 +1,21 @@
+js_library(
+    #
+    name = "\x6eow_dts_only",
+    srcs = select({
+        "//conditions:default": [
+            "lib.d.ts",
+            "lib.js\"",
+        ],
+        ":oth\x65r": [
+            "lib.d.ts",
+            """lib.js""",
+        ],
+    }),
+)
+
+P = (1,)
+
+Q = (
+)
+
+R = 1, 2

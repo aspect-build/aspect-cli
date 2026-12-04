@@ -1,0 +1,30 @@
+"""An `esbuild_bundle` per `*.app` marker, depending on the `src` entrypoint that the js language owns."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.app:
+        ctx.targets.add(
+            "esbuild_bundle",
+            src.path.removesuffix(".app"),
+            attrs = {"deps": [orion.Import("js", "src/index")]},
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+esbuild_bundle = orion.language(
+    name = "esbuild_bundle",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "esbuild_bundle",
+            loaded_from = "@aspect_rules_esbuild//esbuild:defs.bzl",
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"app": orion.match.extensions(".app")},
+    generate = _generate,
+    resolve = _resolve,
+)

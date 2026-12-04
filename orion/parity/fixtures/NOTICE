@@ -1,0 +1,308 @@
+Orion parity fixtures: third-party notices
+
+The directories below are imported from the test suites of the reference
+generators by orion/parity/import/import.py, as listed in
+orion/parity/import/sources.json. File contents, including license headers
+and expected outputs, are the upstream files unchanged, but for the settled
+cases below. The importer only renames files and adds files:
+
+- generation_test sources: Gazelle's X.in/X.out become X.bazel.in/X.bazel.out,
+  the file names Gazelle's test runner gives them.
+- suffix_strip and generate_rules sources: arguments.txt holds the fixed
+  arguments of the upstream test runner, and expectedStdout.txt,
+  expectedStderr.txt and expectedExitCode.txt are taken from each case's
+  test.yaml where one exists.
+- generate_rules sources: each case directory is nested under its own name.
+- suffix_strip sources with add_workspace: a case without a WORKSPACE file
+  gets an empty one, as the upstream runner adds it.
+
+Some cases of aspect-gazelle's orion and runner suites carry extensions
+written against aspect-gazelle's Starlark orion API. Orion's AXL extension
+API replaces that API, so those extensions are rewritten to it by hand,
+keeping their behaviour, with a MODULE.aspect that declares them. The
+rewritten files are listed under each source as `rewritten`, with the
+upstream files they stand in for; orion/parity/import/rewrites.json records
+them, and the importer keeps them. Expected outputs stay the upstream ones.
+A case that tests only a behaviour Orion deliberately does not have (a
+detail of the old API that the AXL API drops, a non-goal, a documented
+difference) is listed as `retired`, with the reason; its fixture stays as
+imported and the harness leaves it out.
+
+A case listed as `settled` has the pinned reference's expected output in
+place of the upstream one, written by `orion-parity settle`, because the
+upstream suite runs an older generator than the reference; the reason says
+how they differ. Its inputs are the upstream ones.
+
+The license text of each repository is in licenses/LICENSE.<repo>.
+
+gazelle-tests/
+  repository: https://github.com/bazel-contrib/bazel-gazelle
+  version:    2.0.0-beta.2
+  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
+  path:       tests
+  license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
+  converter:  generation_test
+  cases:      76
+  notes:      Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl.
+  retired:    go_fix_workspace_without_gazelle: Tests that `fix` refuses to edit a WORKSPACE file that does not declare bazel_gazelle; Orion never edits WORKSPACE files (WORKSPACE and update-repos are non-goals).
+  retired:    loads_from_flag: Tests a Gazelle test language whose rule kind and its load come from a command-line flag; an Orion language declares its kinds and loads in `orion.language`, and its flags only set directives, so no flag can change a kind.
+
+gazelle-go/
+  repository: https://github.com/bazel-contrib/bazel-gazelle
+  version:    2.0.0-beta.2
+  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
+  path:       language/go/testdata
+  license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
+  converter:  generate_rules
+  cases:      33
+  notes:      TestGenerateRules in language/go/generate_test.go: the rules each directory generates, rendered alone and compared with its BUILD.want.
+
+gazelle-proto/
+  repository: https://github.com/bazel-contrib/bazel-gazelle
+  version:    2.0.0-beta.2
+  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
+  path:       language/proto/testdata
+  license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
+  converter:  generate_rules
+  cases:      7
+  notes:      TestGenerateRules in language/proto/generate_test.go.
+
+rules_python/
+  repository: https://github.com/bazel-contrib/rules_python
+  version:    2.5.1
+  commit:     4dc287f010f39efa223d93cbd2262753d1e00343
+  path:       gazelle/python/testdata
+  license:    Apache-2.0 (licenses/LICENSE.rules_python)
+  converter:  suffix_strip
+  cases:      80
+  notes:      testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml.
+  settled:    directive_python_generate_proto: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf_renamed: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    naming_convention: rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.
+  settled:    remove_invalid_per_file: The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them.
+
+skylib-bzl/
+  repository: https://github.com/bazelbuild/bazel-skylib
+  version:    1.9.2
+  commit:     3de43ed45e1c7923d53c4db56ca3de3e46601580
+  path:       gazelle/bzl/testdata
+  license:    Apache-2.0 (licenses/LICENSE.bazel-skylib)
+  converter:  suffix_strip
+  cases:      12
+  notes:      testPath in gazelle/bzl/gazelle_test.go: requires exit code 0 and does not check stdout or stderr.
+
+gazelle_cc/
+  repository: https://github.com/EngFlow/gazelle_cc
+  version:    0.6.0
+  commit:     50dbcbcfd9199c19a50522695c568b9380caabe5
+  path:       language/cc/testdata
+  license:    Apache-2.0 (licenses/LICENSE.gazelle_cc)
+  converter:  generation_test
+  cases:      49
+
+aspect-gazelle-js/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       language/js/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      170
+
+aspect-gazelle-orion/starzelle/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       language/orion/tests/starzelle
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      87
+  notes:      Each case carries its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/starzelle/<case>); run from the case root, that is ".".
+  retired:    bad_axl: Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.
+  retired:    context-attrs: The expected output lists the attributes of the old API's callback contexts (`dir(ctx)`), which the AXL API's contexts do not reproduce.
+  retired:    deprecated_names: Tests the old API's deprecated aliases `register_rule_kind` and `register_configure_extension`, which the AXL API has no counterpart of.
+  retired:    kind-from-load: Tests that the old API refused `gazelle_rule_kind` in a file another plugin loads; AXL extensions declare kinds as values of the exported `orion.language`, wherever they are built.
+  retired:    load-error: Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.
+  retired:    query-bad-content-filter: Tests the old API's regex `content_filter`; the AXL API's `prefilter` is plain text, so there is no malformed one to refuse.
+  retired:    register-from-load: Tests that the old API refused `orion_extension` in a file another plugin loads; AXL extensions are the `orion.language` values `MODULE.aspect` names, wherever they are built.
+  rewritten:  ancestor-import: MODULE.aspect, ancestor.axl in place of ancestor.axl
+  rewritten:  ancestor-import-ambiguous: MODULE.aspect, ambiguous.axl in place of ambiguous.axl
+  rewritten:  ancestor-import-lazy: MODULE.aspect, lazy.axl in place of lazy.axl
+  rewritten:  ancestor-import-nested: MODULE.aspect, nested.axl in place of nested.axl
+  rewritten:  ancestor-import-required: MODULE.aspect, required.axl in place of required.axl
+  rewritten:  attr-types: MODULE.aspect, attr-types.axl in place of attr-types.axl
+  rewritten:  bad-sourceglob: MODULE.aspect, bad-sourceglob.axl in place of bad-sourceglob.axl
+  rewritten:  bad-sourceglob-exclude: MODULE.aspect, bad-sourceglob-exclude.axl in place of bad-sourceglob-exclude.axl
+  rewritten:  bad-sourceglob-kwarg: MODULE.aspect, bad-sourceglob-kwarg.axl in place of bad-sourceglob-kwarg.axl
+  rewritten:  bad-sourceglob-no-include: MODULE.aspect, bad-sourceglob-no-include.axl in place of bad-sourceglob-no-include.axl
+  rewritten:  bad_prepareresult: MODULE.aspect, bad-prep.axl in place of bad-prep.axl
+  rewritten:  builtins: MODULE.aspect, copy-txt.axl, filegroup.axl in place of copy-txt.axl, filegroup.axl
+  rewritten:  content-filter: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  content-filter-empty-results: MODULE.aspect, shapes.axl in place of shapes.axl
+  rewritten:  data-analyze-read: MODULE.aspect, read.axl in place of read.axl
+  rewritten:  data-analyze-write: MODULE.aspect, write.axl in place of write.axl
+  rewritten:  data-inherit: MODULE.aspect, inherit.axl in place of inherit.axl
+  rewritten:  data-key-get: MODULE.aspect, key.axl in place of key.axl
+  rewritten:  data-key-set: MODULE.aspect, key.axl in place of key.axl
+  rewritten:  data-readonly: MODULE.aspect, readonly.axl in place of readonly.axl
+  rewritten:  declare-bad-attrs: MODULE.aspect, bad-attrs.axl in place of bad-attrs.axl
+  rewritten:  fail: MODULE.aspect, fail.axl in place of fail.axl
+  rewritten:  has-file: MODULE.aspect, file.axl in place of file.axl
+  rewritten:  imports-ancestor-multiple: MODULE.aspect, conflict.axl in place of conflict.axl
+  rewritten:  imports-missing: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  imports-mixed: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  imports-multiple: MODULE.aspect, multiple.axl in place of multiple.axl
+  rewritten:  imports-multiple-index: MODULE.aspect, resolve.axl in place of resolve.axl
+  rewritten:  imports-multiple-missing: MODULE.aspect, missing.axl in place of missing.axl
+  rewritten:  imports-multiple-resolve: MODULE.aspect, resolve.axl in place of resolve.axl
+  rewritten:  imports-multiple-self: MODULE.aspect, self.axl in place of self.axl
+  rewritten:  imports-multiple-singleton: MODULE.aspect, widget.axl in place of widget.axl
+  rewritten:  imports-multiple-union: MODULE.aspect, db.axl in place of db.axl
+  rewritten:  imports-optional: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  imports-resolve-override: MODULE.aspect, resoverride.axl in place of resoverride.axl
+  rewritten:  imports-symbol-db: MODULE.aspect, db.axl in place of db.axl
+  rewritten:  imports-symbol-import: MODULE.aspect, import.axl in place of import.axl
+  rewritten:  imports-symbol-import-cycle: MODULE.aspect, cycle.axl in place of cycle.axl
+  rewritten:  imports-symbol-import-unresolved: MODULE.aspect, unresolved.axl in place of unresolved.axl
+  rewritten:  imports-symbol-nearest: MODULE.aspect, nearest.axl in place of nearest.axl
+  rewritten:  imports-symbol-provider: MODULE.aspect, db.axl in place of db.axl
+  rewritten:  incremental-0: MODULE.aspect, js.axl in place of js.axl
+  rewritten:  incremental-1: MODULE.aspect, js.axl in place of js.axl
+  rewritten:  incremental_lazy-0: MODULE.aspect, js.axl in place of js.axl
+  rewritten:  is-local: MODULE.aspect, local.axl in place of local.axl
+  rewritten:  is-local-unknown: MODULE.aspect, unknown.axl in place of unknown.axl
+  rewritten:  noop: MODULE.aspect, noop.axl in place of noop.axl
+  rewritten:  property-types: MODULE.aspect, t.axl in place of t.axl
+  rewritten:  query-ast-no-grammar: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-bad-def: MODULE.aspect, bad.axl in place of bad.axl
+  rewritten:  query-bad-glob: MODULE.aspect, bad-glob.axl in place of bad-glob.axl
+  rewritten:  query-bad-json: MODULE.aspect, bad-json.axl in place of bad-json.axl
+  rewritten:  query-bad-regex: MODULE.aspect, bad-regex.axl in place of bad-regex.axl
+  rewritten:  query-bad-syntax: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-bad-yaml: MODULE.aspect, bad-yaml.axl in place of bad-yaml.axl
+  rewritten:  query-hcl: MODULE.aspect, hcl.axl in place of hcl.axl
+  rewritten:  query-java: MODULE.aspect, java.axl in place of java.axl
+  rewritten:  query-js: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-json: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-json-jsonc: MODULE.aspect, jsonc.axl in place of jsonc.axl
+  rewritten:  query-positional-args: MODULE.aspect, positional.axl in place of positional.axl
+  rewritten:  query-python: MODULE.aspect, python.axl in place of python.axl
+  rewritten:  query-raw: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-regex: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-ruby: MODULE.aspect, ruby.axl in place of ruby.axl
+  rewritten:  query-rust: MODULE.aspect, rust.axl in place of rust.axl
+  rewritten:  query-rust-never: MODULE.aspect, rust-never.axl in place of rust-never.axl
+  rewritten:  query-templ: MODULE.aspect, templ.axl in place of templ.axl
+  rewritten:  query-toml: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-yaml: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  query-yaml-nonstring-key: MODULE.aspect, nonstring.axl in place of nonstring.axl
+  rewritten:  rule-kinds: MODULE.aspect, kinds.axl in place of kinds.axl
+  rewritten:  rule-kinds-builtin-filegroup: MODULE.aspect, filegroup.axl in place of filegroup.axl
+  rewritten:  rule-kinds-duplicate-builtin: MODULE.aspect, override.axl in place of override.axl
+  rewritten:  rule-removal: MODULE.aspect, remover.axl in place of remover.axl
+  rewritten:  rules-cc: MODULE.aspect, rules_cc.axl in place of rules_cc.axl
+  rewritten:  source-collecting: MODULE.aspect, groups.axl, list.axl in place of groups.axl, list.axl
+  rewritten:  source-collecting-excludes: MODULE.aspect, excludes.axl in place of excludes.axl
+  rewritten:  starlark_load: MODULE.aspect, fg.axl, utils/declare.axl, utils/identity.axl, utils/prepare.axl in place of fg.axl, utils/declare.axl, utils/identity.axl, utils/prepare.axl
+
+aspect-gazelle-orion/kotlin/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       language/orion/tests/kotlin
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      13
+  notes:      The reference test loads the kotlin.axl and maven.axl extensions from language/orion/plugins in its runfiles; ORION_EXTENSIONS_DIR keeps that runfiles path, which names nothing below the case root.
+  skipped:    deep_import: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    gcsutil: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    simple_file2: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    simple_module: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    simple_module_repo_name: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+
+aspect-gazelle-runner/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       runner/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      28
+  notes:      Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is ".".
+  retired:    cli-fix-cgo_library: Tests Gazelle v1's Go language, which the runner builds in from bazel-gazelle 0.54: its fix that squashes a `cgo_library` into the `go_library`, and its load list naming `cgo_library`, which rules_go no longer has. Orion's Go extension ports Gazelle v2's Go language, which has neither, as the plan's Go reference.
+  retired:    rule-kinds-duplicate: Tests that the runner refuses an orion extension declaring a kind a built-in language declares, as its resolver maps each kind to one language; Orion follows Gazelle v2, where languages may share a kind and each rule is merged, indexed and resolved by the language that generated it (gazelle-tests/same_kind).
+  rewritten:  crossresolve-js: MODULE.aspect, js-imported.axl, js-importing.axl in place of js-imported.axl, js-importing.axl
+  rewritten:  crossresolve-js-imports-orion: MODULE.aspect, codegen.axl in place of codegen.axl
+  rewritten:  crossresolve-js-symbol-import: MODULE.aspect, ts-tree.axl in place of ts-tree.axl
+  rewritten:  crossresolve-orion-imports-js: MODULE.aspect, bundle.axl in place of bundle.axl
+  rewritten:  crossresolve-outdirs: MODULE.aspect, consumer.axl in place of consumer.axl
+  rewritten:  crossresolve-pnpm: MODULE.aspect, npm-importing.axl in place of npm-importing.axl
+  rewritten:  crossresolve-pnpm-names: MODULE.aspect, npm-importing.axl in place of npm-importing.axl
+  rewritten:  crossresolve-pnpm-names-lazy: MODULE.aspect, npm-importing.axl in place of npm-importing.axl
+  rewritten:  imports-missing: MODULE.aspect, imports.axl in place of imports.axl
+  rewritten:  jest-targets: MODULE.aspect, jest.axl in place of jest.axl
+  rewritten:  js_binary-main: MODULE.aspect, main.axl in place of main.axl
+  rewritten:  npm_bin_wrapper: MODULE.aspect, pcss.axl in place of pcss.axl
+  rewritten:  orion-gen-npm-package: MODULE.aspect, npm-package.axl in place of npm-package.axl
+  rewritten:  orion-gentypes: MODULE.aspect, gentypes.axl in place of gentypes.axl
+  rewritten:  rule-kinds-duplicate: MODULE.aspect, override.axl in place of override.axl
+
+aspect-gazelle-runner/vendored-bzl/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       runner/vendored/bzl/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      12
+  notes:      language/orion/tests/bzl is a symlink to this directory; its orion-plugin runs of the same trees are not imported twice.
+
+aspect-gazelle-runner/git/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       runner/pkg/git/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      3
+
+aspect-gazelle-kotlin/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  path:       language/kotlin/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      21
+
+rules_buf/
+  repository: https://github.com/bufbuild/rules_buf
+  version:    0.6.1
+  commit:     6837348be0acaad594ce841960dc58c102caa3a9
+  path:       gazelle/buf/testdata
+  license:    Apache-2.0 (licenses/LICENSE.rules_buf)
+  converter:  suffix_strip
+  cases:      11
+  notes:      testRunGazelle in gazelle/buf/buf_test.go: a Gazelle 0.54 binary with the proto and buf languages, run in each case with -build_file_name=BUILD, an empty WORKSPACE added where the case has none. No reference binary builds in rules_buf 0.6.1 (the pinned aspect_gazelle prebuilt has 0.5.4), so the expected output is upstream's.
+  skipped:    imports: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+  skipped:    imports_toolchain_name: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+  skipped:    v2: Not a case: it holds the buf.yaml v2 cases, imported by the gazelle/buf/testdata/v2 source.
+
+rules_buf/v2/
+  repository: https://github.com/bufbuild/rules_buf
+  version:    0.6.1
+  commit:     6837348be0acaad594ce841960dc58c102caa3a9
+  path:       gazelle/buf/testdata/v2
+  license:    Apache-2.0 (licenses/LICENSE.rules_buf)
+  converter:  suffix_strip
+  cases:      10
+  notes:      The buf.yaml v2 cases of gazelle/buf/buf_test.go, run as the other rules_buf cases are.
+  skipped:    imports: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+  skipped:    imports_toolchain_name: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+
+Not imported:
+
+- https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ 160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5: Go table-driven unit tests; the agent loop converts them to fixtures.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ c554c647597c5a31f20a934de4a1344a2954bde8: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ c554c647597c5a31f20a934de4a1344a2954bde8: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.

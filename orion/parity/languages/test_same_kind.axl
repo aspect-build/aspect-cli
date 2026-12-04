@@ -1,0 +1,45 @@
+"""Gazelle's test_same_kind_1 and test_same_kind_2 languages: two languages generating rules of one kind, each with its own matching, mergeable and resolve attributes, each failing when asked to index or resolve a rule that is not its own."""
+
+load("@orion//orion.axl", "orion")
+
+def _language(n: str):
+    name = "test_same_kind_" + n
+    match_attr = "match_attr_" + n
+
+    def _generate(ctx: orion.GenerateContext) -> None:
+        ctx.targets.add(
+            "same_kind",
+            "r" + n,
+            attrs = {match_attr: "match_r" + n, "merge_attr_" + n: "merge_r" + n},
+        )
+
+    def _imports(ctx: orion.RuleContext, rule: orion.Rule):
+        match = rule.attr(match_attr, "")
+        if not match:
+            fail("Imports called unexpectedly on rule %s without %s" % (rule.name, match_attr))
+        return orion.Indexed(imports = [orion.ImportSpec(name, match)])
+
+    def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+        if not rule.attr(match_attr, ""):
+            fail("Resolve called unexpectedly on rule %s without %s" % (rule.name, match_attr))
+        rule.set_attr("resolve_attr_" + n, "resolve_r" + n)
+
+    return orion.language(
+        name = name,
+        api = 0,
+        kinds = [
+            orion.kind(
+                name = "same_kind",
+                loaded_from = "//:same_kind_%s.bzl" % n,
+                match_attrs = [match_attr],
+                mergeable = ["merge_attr_" + n],
+                resolve = ["resolve_attr_" + n],
+            ),
+        ],
+        generate = _generate,
+        imports = _imports,
+        resolve = _resolve,
+    )
+
+test_same_kind_1 = _language("1")
+test_same_kind_2 = _language("2")

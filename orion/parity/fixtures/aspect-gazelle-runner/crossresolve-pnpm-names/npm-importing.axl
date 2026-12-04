@@ -1,0 +1,45 @@
+"""An `x_lib` per `package.json`, importable by the package's name, depending on its `workspace:*` dependencies by name and on the `typescript` npm package."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
+
+LANG = "pkg-aligning-deps"
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if not ctx.sources.package_json:
+        return
+    doc = ctx.sources.package_json[0].extracted.package_json.value or {}
+    name = doc.get("name")
+    dependencies = doc.get("dependencies") or {}
+    workspace = [dep for dep, version in dependencies.items() if version.startswith("workspace:*")]
+    ctx.targets.add(
+        "x_lib",
+        "i",
+        attrs = {
+            "deps": [orion.Import(LANG, dep, src = "%s:a" % ctx.rel) for dep in workspace] + [orion.Import("js", "typescript")],
+        },
+        provides = [orion.Symbol(LANG, name)] if name != None else [],
+    )
+
+def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> orion.Indexed | None:
+    """An existing `x_lib` of a directory that is only indexed, importable by its `package.json` name."""
+    if rule.kind != "x_lib":
+        return None
+    result = ctx.extract("package_json", paths.join(ctx.rel, "package.json"))
+    name = (result.value or {}).get("name") if result != None else None
+    return orion.Indexed(imports = [orion.ImportSpec(LANG, name)] if name != None else [])
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+pkg_aligning_deps = orion.language(
+    name = "pkg_aligning_deps",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    sources = {"package_json": orion.match.files("package.json")},
+    extract = {"package_json": orion.extract.jsonc(filter = "package.json")},
+    generate = _generate,
+    imports = _imports,
+    resolve = _resolve,
+)

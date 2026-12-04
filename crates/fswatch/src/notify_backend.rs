@@ -273,6 +273,10 @@ impl Subscription for NotifySubscription {
         Ok(batch.map(reconcile).and_then(non_empty))
     }
 
+    fn idle(&self) -> bool {
+        self.pending.lock().unwrap().is_empty()
+    }
+
     fn drain(&mut self) {
         if self.fsevents {
             // Restarting the stream would open a window in which changes are

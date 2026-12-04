@@ -1,0 +1,11 @@
+def postcss(name
+        # #
+,  # note
+         config
+        , srcs):
+    # NOTE: should actually invoke the postcss package binary
+    filegroup(name = name, # 
+         srcs =
+# keep
+         [
+  config] + srcs)

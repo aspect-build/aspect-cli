@@ -1,0 +1,52 @@
+V = not A and (B or C) and D in E and F not in G
+
+x = (
+    # leading
+    
+
+    1 +
+
+    
+    
+    2  # two
+)
+TEST: (Callable[  # #
+[  # #
+struct[{"a": None}, ...]], str  # #
+]  # TODO: x
+) = r"""
+{
+  "name": "go_version_low",
+  "modules": [    # #
+
+
+    {
+      "name": "go_version_low",
+      "is_root": true,
+      "tags": {
+        "from_file": [
+          {
+            "go_mod": "@@go_version_low//:go.mod"
+          }
+        ]
+      }
+    }
+  ],
+  "files": {
+    "./go_version_low/go.mod": "module example.com/go_version_low\n\ngo 1.9999rc3\n"
+  },
+  "executions": {
+    "main": {
+      "go mod edit -json -- ./go_version_low/go.mod": "{\n\t\"Module\": {\n\t\t\"Path\": \"example.com/go_version_low\"\n\t},\n\t\"Go\": \"1.9999rc3\",\n\t\"Require\": null,\n\t\"Exclude\": null,\n\t\"Replace\": null,\n\t\"Retract\": null,\n\t\"Tool\": null,\n\t\"Ignore\": null\n}\n"
+    }
+  },
+  "want": {
+    "main": {
+      "fail": [
+        "but Bazel is using"    # c27
+      ]
+    }
+  }
+}  # keep
+"""
+x = -1 + +2 - ~3

@@ -1,0 +1,10 @@
+--- a/internal/threshold/BUILD.bazel
++++ b/internal/threshold/BUILD.bazel
+@@ -13,7 +13,6 @@
+ 
+ go_test(
+     name = "threshold_test",
+-    size = "small",
+     srcs = ["threshold_test.go"],
+     embed = [":threshold"],
+     deps = [

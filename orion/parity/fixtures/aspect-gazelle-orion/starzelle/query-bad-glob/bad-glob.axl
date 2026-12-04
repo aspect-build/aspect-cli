@@ -1,0 +1,10 @@
+"""Extracts the content of each `.r` file with a malformed filter glob, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_glob_test = orion.language(
+    name = "bad_glob_test",
+    api = 0,
+    sources = {"r": orion.match.extensions(".r")},
+    extract = {"x": orion.extract.raw(filter = "[")},
+)

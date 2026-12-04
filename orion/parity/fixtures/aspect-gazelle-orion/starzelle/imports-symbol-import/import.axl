@@ -1,0 +1,67 @@
+"""A `sym_lib` in `a` and `b` providing `<dir>/lib`, re-exported through deferred providers (`ctx.targets.provide` with an `orion.Import`), and a `sym_consumer` and a `sym_lib` at the root importing what they provide.
+
+Each deferred provider is resolved in its own directory's scope, so `//c`'s `resolve` directive applies to every importer of `scoped`. A single import whose nearest deferred provider resolves to nothing falls through to the next; one that resolves only to the importer resolves to nothing."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel in ["a", "b"]:
+        lib = ctx.rel + "/lib"
+        ctx.targets.add("sym_lib", "lib_" + ctx.rel, provides = [orion.Symbol("x", lib)])
+        ctx.targets.provide(orion.Import("x", lib), [orion.Symbol("agg", "all")])
+    if ctx.rel == "a":
+        ctx.targets.provide(orion.Import("x", "a/lib"), [orion.Symbol("single", "one")])
+
+        # The second re-exports the first: a chain, not a cycle.
+        ctx.targets.provide(orion.Import("x", "b/lib"), [orion.Symbol("d", "dup")])
+        ctx.targets.provide(orion.Import("d", "dup"), [orion.Symbol("d", "dup")])
+
+        # `a/lib` is provided by //a:lib_a both as a rule and by name: found once.
+        ctx.targets.provide("lib_a", [orion.Symbol("x", "a/lib")])
+        ctx.targets.provide(orion.Import("x", "a/lib", multiple = True), [orion.Symbol("single", "unique")])
+    if ctx.rel == "b":
+        ctx.targets.provide("lib_b", [orion.Symbol("single", "fallback")])
+    if ctx.rel == "c":
+        ctx.targets.provide(orion.Import("x", "c/override"), [orion.Symbol("single", "scoped")])
+    if ctx.rel == "":
+        ctx.targets.provide(orion.Import("x", "does/not/exist"), [orion.Symbol("agg", "maybe")])
+        ctx.targets.provide(orion.Import("x", "does/not/exist", optional = True), [orion.Symbol("single", "fallback")])
+        ctx.targets.provide(orion.Import("x", "root/lib"), [orion.Symbol("agg", "self")])
+        ctx.targets.add(
+            "sym_consumer",
+            "consumer",
+            attrs = {
+                "all_deps": [orion.Import("agg", "all", multiple = True)],
+                "one_dep": orion.Import("single", "one"),
+                "maybe_deps": [orion.Import("agg", "maybe", multiple = True, optional = True)],
+                "fallback_dep": orion.Import("single", "fallback"),
+                "dup_deps": [orion.Import("d", "dup", multiple = True)],
+                "unique_dep": orion.Import("single", "unique"),
+                "scoped_dep": orion.Import("single", "scoped"),
+            },
+        )
+        ctx.targets.add(
+            "sym_lib",
+            "root_lib",
+            attrs = {"self_deps": [orion.Import("agg", "self", multiple = True)]},
+            provides = [orion.Symbol("x", "root/lib")],
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+x = orion.language(
+    name = "x",
+    api = 0,
+    kinds = [
+        orion.kind(name = "sym_lib", loaded_from = "@symbol-import-test//:rules.bzl", resolve = ["self_deps"]),
+        orion.kind(
+            name = "sym_consumer",
+            loaded_from = "@symbol-import-test//:rules.bzl",
+            resolve = ["all_deps", "one_dep", "maybe_deps", "fallback_dep", "dup_deps", "unique_dep", "scoped_dep"],
+        ),
+    ],
+    generate = _generate,
+    resolve = _resolve,
+)

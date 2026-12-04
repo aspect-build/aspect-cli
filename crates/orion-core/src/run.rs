@@ -1,0 +1,3620 @@
+//! One run of the pipeline: the core's stages, which an AXL driver composes.
+//!
+//! [`run`] sets a run up (the repository root, its name and `MODULE.bazel`'s
+//! apparent names, the directories to update and the walk mode) and calls
+//! the driver the options name, by default `fix_update` of
+//! `@orion//driver.axl`, Gazelle v2's fix-update. The driver gets the run as
+//! an `orion.Run` ([`orion_axl::Pipeline`]), whose stages are:
+//!
+//! 1. **Walk** the repository ([`crate::walk`]), configuring each visited
+//!    directory with the core's directives.
+//! 2. **Configure** each language's typed directives and `configure`
+//!    callback, top-down, a directory after its parent, on worker threads.
+//! 3. **Extract**: list the files each language's source groups claim in
+//!    the directories to update. A source's extractions run, through the
+//!    extraction cache ([`orion_extract`]), when a `generate` callback first
+//!    reads its `.extracted`, on that callback's worker thread, so a file
+//!    nobody reads is never parsed; a failure is reported then, once per
+//!    file and extraction.
+//! 4. **Generate**, a directory after every directory below it, directories
+//!    with no such ordering concurrently: each language's `fix`, then each
+//!    language in run order generates rules, seeing the rules earlier
+//!    languages generated as `ctx.other_gen` and what its own `generate`
+//!    contributed below as `ctx.contributions`, and `map_kind` applies. The
+//!    directories languages ask to index with `ctx.index_dirs` come back.
+//! 5. **Merge** the generated rules into the BUILD files before resolution.
+//! 6. **Index** the rules of the directories, updated or only indexed.
+//! 7. **Visit** the directories lazy indexing asked for, which the driver
+//!    then configures and indexes.
+//! 8. **Resolve**: the index is finished, each generated rule's language
+//!    resolves it (its `resolve` callback, or the AXL library's default chain
+//!    for `orion.Import` placeholders), and the resolve attributes merge.
+//! 9. **Emit**: loads are fixed and each file is written, printed or diffed.
+//!
+//! The lifecycle callbacks `on_start`, `on_resolve` and `on_finish` are
+//! stages too.
+//!
+//! [`generate_rules`] runs steps 1 to 3 and then only each language's
+//! `generate`, in the order of step 4, rendering what the directories
+//! holding a `BUILD.want` generated alone, as Gazelle's `TestGenerateRules`
+//! does.
+//!
+//! Callbacks ask the core questions through an [`orion_axl::Host`]: the
+//! apparent names of modules, which existing rule a generated rule would
+//! merge into, and, when resolving, `resolve` directive overrides and the
+//! index.
+//!
+//! A cycle of a watch session ([`crate::watch`]) runs the driver the same
+//! way, each stage reusing a directory's result of the previous cycle when
+//! what it was computed from is the same (the `memo` module).
+//!
+//! What directories say is collected per directory and reported in the
+//! order Gazelle reports it, whatever order directories ran in: each
+//! directory's messages in visit order, then the walk's, then configuration's
+//! and the walk errors, when resolution starts (or emission, or the run's
+//! end). Errors follow Gazelle's severities: an error fails the run under
+//! `strict` (a walk error also under `aspect_gazelle`), a critical
+//! error (a callback that fails) always does, and a failed run writes
+//! nothing.
+//!
+//! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
+//! end, and the extraction stage notes the cache's counts
+//! ([`orion_axl::timing`]); the caller prints the report.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
+use orion_axl::{
+    AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue,
+    Extracted, FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
+    Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, OtherConfigs, Pipeline,
+    Provider, RuleRequest, RuleView, Worker, with_worker,
+};
+use orion_extract::{Cache, FileJob, Outcome};
+
+use crate::config::{
+    self, Config, Index, LangConfig, MappedKind, Mode, Options, Recursive, ResolveConfig,
+    configure_core, typed_values,
+};
+use crate::diff;
+use crate::directive::{Directive, Prefix};
+use crate::glob;
+use crate::index::{Deferred, Origin, Record, RuleIndex};
+use crate::label::Label;
+use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
+use crate::lookup;
+use crate::merge::MergeOptions;
+use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file};
+use crate::pool;
+use crate::rule::{File, KindInfo, Load, Rule, expr_from_value, generic_kind};
+use crate::walk::{self, DirCache, Visit, WalkConfig, WalkMode, Walker};
+
+mod memo;
+
+pub(crate) use memo::{Changed, Memo, Tables};
+use memo::{Read, Rec};
+
+/// What a run printed and how it ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// How serious an error is, as Gazelle's severities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Output may be wrong; the run fails under `strict`.
+    Error,
+    /// Output is right; the run never fails for it.
+    Warning,
+    /// The run fails.
+    Critical,
+}
+
+/// Something a run reports, in order.
+#[derive(Debug, Clone)]
+enum Event {
+    /// A log line.
+    Log(String),
+    /// A line for stdout that is also logged.
+    StdoutAndLog(String),
+    /// A line a callback printed.
+    Print(String),
+    /// An error, from a language when `lang` is set.
+    Error {
+        severity: Severity,
+        lang: Option<String>,
+        text: String,
+    },
+    /// The run fails without a message.
+    Fail,
+}
+
+impl From<walk::Logged> for Event {
+    fn from(l: walk::Logged) -> Event {
+        match l {
+            walk::Logged::Log(t) => Event::Log(t),
+            walk::Logged::StdoutAndLog(t) => Event::StdoutAndLog(t),
+        }
+    }
+}
+
+impl Event {
+    fn error(text: impl Into<String>) -> Event {
+        Event::Error {
+            severity: Severity::Error,
+            lang: None,
+            text: text.into(),
+        }
+    }
+
+    fn is_critical(&self) -> bool {
+        matches!(
+            self,
+            Event::Error {
+                severity: Severity::Critical,
+                ..
+            }
+        )
+    }
+
+    fn critical(lang: &str, text: impl Into<String>) -> Event {
+        Event::Error {
+            severity: Severity::Critical,
+            lang: Some(lang.to_owned()),
+            text: text.into(),
+        }
+    }
+}
+
+/// The events of what a callback of language `lang` (None for the driver)
+/// said: prints as they are, `info` reports as log lines and warnings and
+/// errors with their severity, each after the absolute path of the file or
+/// directory it is about (`""` is the repository root).
+fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
+    messages
+        .into_iter()
+        .map(|m| match m {
+            Message::Print(t) => Event::Print(t),
+            Message::Report {
+                severity,
+                message,
+                path,
+            } => {
+                let text = match path {
+                    Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
+                    Some(p) => format!("{}: {message}", root.join(p).display()),
+                    None => message,
+                };
+                match severity {
+                    orion_axl::Severity::Info => Event::Log(text),
+                    orion_axl::Severity::Warning => Event::Error {
+                        severity: Severity::Warning,
+                        lang: lang.map(str::to_owned),
+                        text,
+                    },
+                    orion_axl::Severity::Error => Event::Error {
+                        severity: Severity::Error,
+                        lang: lang.map(str::to_owned),
+                        text,
+                    },
+                }
+            }
+        })
+        .collect()
+}
+
+/// The events of a callback that failed: what it said, then the failure.
+fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
+    let mut events = said(root, Some(&e.language), e.messages.clone());
+    events.push(Event::critical(&e.language, e.to_string()));
+    events
+}
+
+/// The directive aspect-gazelle's runner refuses, pointing at its
+/// `--gitignore` flag.
+const REMOVED_GITIGNORE: &str = "gitignore";
+
+/// Writes events as Gazelle's error handler logs them and tracks failure.
+struct Reporter {
+    prefix: String,
+    strict: bool,
+    fail_on_walk_errors: bool,
+    failed: bool,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+impl Reporter {
+    fn new(options: &Options) -> Reporter {
+        Reporter {
+            prefix: options.log_prefix.clone(),
+            strict: options.strict,
+            fail_on_walk_errors: options.aspect_gazelle,
+            failed: false,
+            stdout: Vec::new(),
+            stderr: String::new(),
+        }
+    }
+
+    fn report(&mut self, e: Event) {
+        match e {
+            Event::Log(t) => self.line(&t),
+            Event::StdoutAndLog(t) => {
+                self.stdout.extend_from_slice(t.as_bytes());
+                self.stdout.push(b'\n');
+                self.line(&t);
+            }
+            Event::Print(t) => {
+                self.stderr.push_str(&t);
+                self.stderr.push('\n');
+            }
+            Event::Fail => self.failed = true,
+            Event::Error {
+                severity,
+                lang,
+                text,
+            } => {
+                if severity == Severity::Critical || (severity == Severity::Error && self.strict) {
+                    self.failed = true;
+                }
+                let sev = match severity {
+                    Severity::Error => "",
+                    Severity::Warning => ": warning",
+                    Severity::Critical => ": critical",
+                };
+                let lang = lang.map(|l| format!(": {l}")).unwrap_or_default();
+                self.line(&format!("{sev}{lang}{text}"));
+            }
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        self.stderr.push_str(&self.prefix);
+        self.stderr.push_str(text);
+        if !text.ends_with('\n') {
+            self.stderr.push('\n');
+        }
+    }
+
+    fn output(self) -> Output {
+        Output {
+            exit_code: i32::from(self.failed),
+            stdout: self.stdout,
+            stderr: self.stderr,
+        }
+    }
+}
+
+/// The private datum `generate_rules` renders as an attribute: Gazelle's
+/// `config.GazelleImportsKey`, the imports a language resolves a rule from.
+pub const GAZELLE_IMPORTS_KEY: &str = "_gazelle_imports";
+
+/// Runs the pipeline with `specs`, the languages in run order, by calling
+/// the driver `options.driver` names.
+pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
+    let setup = orion_axl::timing::stage("setup");
+    let session = Session::new(specs, options, false);
+    drop(setup);
+    let session = match session {
+        Ok(s) => Arc::new(s),
+        Err((mut rep, message)) => {
+            rep.line(&message);
+            rep.failed = true;
+            return rep.output();
+        }
+    };
+    let result = orion_axl::driver::run(session.clone(), &options.driver);
+    let _timed = orion_axl::timing::stage("finish");
+    session.finish(result)
+}
+
+/// A run's directory listing started ahead of the run, on other threads,
+/// while the caller loads the run's languages: [`Prefetch::start`] with the
+/// run's options, then pass it as [`Options::prefetch`]. The listing needs
+/// only the options, so the walk finds every directory listed and its BUILD
+/// file parsed. Only a run of the whole repository (no directories given)
+/// prefetches; a run whose repository root comes out differently, or that
+/// never takes the listing, lists as it would without it.
+pub struct Prefetch {
+    /// The listing's root, the formatting profile it parses with, and the
+    /// listing.
+    #[allow(clippy::type_complexity)]
+    listing: Mutex<Option<std::thread::JoinHandle<Option<(PathBuf, String, DirCache)>>>>,
+}
+
+impl std::fmt::Debug for Prefetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prefetch")
+    }
+}
+
+impl Prefetch {
+    /// Starts listing the repository `options` run over.
+    pub fn start(options: &Options) -> Arc<Prefetch> {
+        let listing = options.dirs.is_empty().then(|| {
+            let options = options.clone();
+            std::thread::spawn(move || {
+                let work_dir = options.work_dir.canonicalize().ok()?;
+                let root = match &options.repo_root {
+                    Some(r) => work_dir.join(r),
+                    None => config::find_repo_root(&work_dir)?,
+                }
+                .canonicalize()
+                .ok()?;
+                let profile =
+                    config::pinned_profile(&root, &options.build_file_names, &options.profile)
+                        .ok()?;
+                let root_walk = Arc::new(WalkConfig::root(
+                    &root,
+                    &options.excludes,
+                    &options.build_file_names,
+                    options.gitignore,
+                    &mut Vec::new(),
+                ));
+                let cache =
+                    DirCache::new(&root, root_walk, &profile).with_threads(threads(&options));
+                cache.prefetch(&[String::new()]);
+                Some((root, profile.name.clone(), cache))
+            })
+        });
+        Arc::new(Prefetch {
+            listing: Mutex::new(listing),
+        })
+    }
+
+    /// The listing, once finished, when it is of the repository at `root`,
+    /// parsed with the profile named `profile`.
+    fn take(&self, root: &Path, profile: &str) -> Option<DirCache> {
+        let handle = self.listing.lock().unwrap().take()?;
+        let (listed_root, listed_profile, cache) = handle.join().ok()??;
+        (listed_root == root && listed_profile == profile).then_some(cache)
+    }
+}
+
+/// The worker threads `options` ask for: `jobs`, or with 0 the machine's
+/// performance cores ([`performance_cores`]), at most [`DEFAULT_THREADS`].
+fn threads(options: &Options) -> usize {
+    if options.jobs == 0 {
+        performance_cores().min(DEFAULT_THREADS)
+    } else {
+        options.jobs
+    }
+}
+
+/// The most worker threads a run starts by default. Past eight, a thread
+/// adds its worker heap and allocator pages to the peak memory but no speed:
+/// on an M3 Max cockroach ran in 0.61 s on 8 threads and 0.65 s on 12, with
+/// a peak RSS of 384 MB against 426 MB; on 4 it took 0.77 s.
+pub const DEFAULT_THREADS: usize = 8;
+
+/// The cores a run's threads use by default: the available parallelism,
+/// less, on a Mac with efficiency cores, those cores. A thread on an
+/// efficiency core finishes its directories several times later than one on
+/// a performance core, which holds up the stage, and every thread costs
+/// memory; on an M3 Max (12 performance and 4 efficiency cores) cockroach
+/// ran as fast on 12 threads as on 16, with less peak memory.
+pub fn performance_cores() -> usize {
+    let available = std::thread::available_parallelism().map_or(4, |n| n.get());
+    #[cfg(target_os = "macos")]
+    {
+        let mut n: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        // SAFETY: the name is NUL-terminated and `n` is a c_int of `len` bytes.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"hw.perflevel0.logicalcpu".as_ptr(),
+                (&mut n as *mut libc::c_int).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && n > 0 {
+            return available.min(n as usize);
+        }
+    }
+    available
+}
+
+/// Gazelle's `TestGenerateRules` for `specs`: walks and configures every
+/// directory as a run does, then in every updated directory calls each
+/// language's `generate` alone (no fix, `map_kind`, merge or resolution), a
+/// directory after those below it, and for each directory holding a
+/// `BUILD.want` renders the rules generated there, rules marked empty left
+/// out, into an empty BUILD file: each rule's private
+/// [`GAZELLE_IMPORTS_KEY`] as an attribute, loads fixed, formatted. Returns
+/// the renderings by directory (`""` for the root) and the run's output.
+pub fn generate_rules(
+    specs: &[LanguageSpec],
+    options: &Options,
+) -> (BTreeMap<String, Vec<u8>>, Output) {
+    let session = match Session::new(specs, options, true) {
+        Ok(s) => s,
+        Err((mut rep, message)) => {
+            rep.line(&message);
+            rep.failed = true;
+            return (BTreeMap::new(), rep.output());
+        }
+    };
+    let mut rendered = BTreeMap::new();
+    let walked = session.walk().and_then(|dirs| {
+        let ids: Vec<usize> = dirs.iter().map(|d| d.id).collect();
+        session.configure(&ids)?;
+        session.extract(&ids)?;
+        Ok(ids)
+    });
+    let Session { base, state, .. } = session;
+    let mut state = state.into_inner().unwrap();
+    match walked {
+        Err(_) if state.stopped => {}
+        Err(message) => {
+            state.rep.line(&message);
+            state.rep.failed = true;
+        }
+        Ok(ids) => {
+            for (events, errs) in std::mem::take(&mut state.config_events) {
+                for e in events {
+                    state.rep.report(e);
+                }
+                for e in errs {
+                    state.rep.report(Event::error(e));
+                }
+            }
+            render_generated(
+                &base.run,
+                &base.root_config,
+                base.threads,
+                &mut state,
+                &ids,
+                &mut rendered,
+            );
+        }
+    }
+    (rendered, state.rep.output())
+}
+
+/// Sets up the runs of a watch session, or returns the output of a run
+/// that cannot run.
+pub(crate) fn setup(specs: &[LanguageSpec], options: &Options) -> Result<Arc<Base>, Output> {
+    match Base::new(specs, options, false) {
+        Ok(base) => Ok(Arc::new(base)),
+        Err((mut rep, message)) => {
+            rep.line(&message);
+            rep.failed = true;
+            Err(rep.output())
+        }
+    }
+}
+
+/// What one cycle of a watch session did.
+pub(crate) struct CycleRun {
+    pub output: Output,
+    /// The cycle's results, for the next cycle.
+    pub tables: Tables,
+    /// How many directories the cycle updates.
+    pub updated: usize,
+    /// The updated directories generated anew.
+    pub regenerated: Vec<String>,
+    /// The files written, relative to the root, with their content.
+    pub written: Vec<(String, Vec<u8>)>,
+}
+
+/// Runs the driver once over setup `base`, reusing the previous cycle's
+/// results that `memo` holds.
+pub(crate) fn cycle(base: &Arc<Base>, memo: Memo) -> CycleRun {
+    let session = Arc::new(Session::with(base.clone(), Some(memo)));
+    let result = orion_axl::driver::run(session.clone(), &base.options.driver);
+    let output = session.finish(result);
+    let tables = session.memo.as_ref().map(Memo::take).unwrap_or_default();
+    let mut st = session.state();
+    CycleRun {
+        output,
+        tables,
+        updated: st.dirs.iter().filter(|d| d.visit.update).count(),
+        regenerated: std::mem::take(&mut st.regenerated),
+        written: std::mem::take(&mut st.written),
+    }
+}
+
+fn canonical(p: &Path, arg: &str) -> Result<PathBuf, String> {
+    p.canonicalize()
+        .map_err(|e| format!("{arg}: failed to resolve symlinks: {e}"))
+}
+
+/// The state of a directory's rules that indexing and resolution read:
+/// Gazelle's meta-resolver for one package.
+struct KindState<'a> {
+    alias_map: &'a BTreeMap<String, String>,
+    mapped: Vec<MappedKind>,
+}
+
+impl KindState<'_> {
+    /// The language that indexes and resolves `r` and, when `map_kind` or
+    /// `alias_kind` changed its kind, the kind its language knows it by.
+    fn resolver(&self, langs: &Languages, r: &Rule) -> Option<(usize, Option<String>)> {
+        let mut kind = r.kind().to_owned();
+        if let Some(w) = self.alias_map.get(&kind) {
+            kind = w.clone();
+        }
+        if let Some(m) = self.mapped.iter().find(|m| m.kind_name == kind) {
+            kind = m.from_kind.clone();
+        }
+        let lang = r
+            .private
+            .lang
+            .or_else(|| langs.builtins.get(&kind).copied())?;
+        Some((lang, (kind != r.kind()).then_some(kind)))
+    }
+}
+
+/// `r` as a callback sees it, with kind `kind`.
+fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
+    let mut attrs: Vec<(String, AttrValue)> = r
+        .attr_keys()
+        .into_iter()
+        .map(|k| {
+            let e = r.attr(&k).cloned().expect("a listed key is an attribute");
+            (k, AttrValue::Expr(ExprValue::new(e)))
+        })
+        .collect();
+    attrs.extend(r.private.pending.iter().cloned());
+    Arc::new(RuleView {
+        kind: kind.to_owned(),
+        name: r.name(),
+        index: r.index(),
+        attrs,
+        args: r
+            .args()
+            .iter()
+            .map(|e| AttrValue::Expr(ExprValue::new(e.clone())))
+            .collect(),
+        private: r.private.data.clone(),
+        kept: r
+            .attr_keys()
+            .into_iter()
+            .filter(|k| {
+                r.attr_assign(k)
+                    .is_some_and(|a| crate::rule::should_keep(&a.comments))
+            })
+            .collect(),
+        keep: r.should_keep(),
+    })
+}
+
+fn build_file_view(f: &File, root: &Path) -> Arc<BuildFileView> {
+    Arc::new(BuildFileView {
+        path: f
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&f.path)
+            .to_string_lossy()
+            .into_owned(),
+        rules: f.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
+        stmt_count: f.stmt_count(),
+        loads: f
+            .loads
+            .iter()
+            .map(|l| LoadView {
+                name: l.name().to_owned(),
+                symbols: l.symbols(),
+                index: l.index(),
+            })
+            .collect(),
+    })
+}
+
+/// Applies the edits of a `fix` callback to `f`, then syncs it so the next
+/// language sees them. Edits name rules and loads by their position in the
+/// view `fix` got, which is their position in `f`. A squash that fails
+/// leaves both rules as they are and adds its message to `log`.
+fn apply_fix(f: &mut File, edits: Vec<FileEdit>, log: &mut Vec<String>) -> Result<(), String> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let path = f.path.to_string_lossy().into_owned();
+    let missing =
+        |what: &str, pos: usize| format!("fix edited {what} {pos}, which the file does not have");
+    for edit in edits {
+        match edit {
+            FileEdit::DeleteRule(i) => f
+                .rules
+                .get_mut(i)
+                .ok_or_else(|| missing("rule", i))?
+                .delete(),
+            FileEdit::SetKind(i, kind) => f
+                .rules
+                .get_mut(i)
+                .ok_or_else(|| missing("rule", i))?
+                .set_kind(&kind),
+            FileEdit::SetAttr(i, key, value) => {
+                let r = f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?;
+                match expr_from_value(&value) {
+                    Some(e) => r.set_attr(&key, e),
+                    None => r.del_attr(&key),
+                }
+            }
+            FileEdit::DelAttr(i, key) => f
+                .rules
+                .get_mut(i)
+                .ok_or_else(|| missing("rule", i))?
+                .del_attr(&key),
+            FileEdit::FlattenAttr(i, key) => {
+                let r = f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?;
+                if let Some(flat) = r.attr(&key).and_then(crate::merge::flatten_expr) {
+                    r.set_attr(&key, starlark_cst::Expr::List(Box::new(flat)));
+                }
+            }
+            FileEdit::Squash { src, dst } => {
+                let from = f
+                    .rules
+                    .get(src)
+                    .ok_or_else(|| missing("rule", src))?
+                    .clone();
+                let to = f.rules.get_mut(dst).ok_or_else(|| missing("rule", dst))?;
+                match crate::merge::squash_rules(&from, to, &path) {
+                    Ok(()) => f.rules[src].delete(),
+                    Err(e) => log.push(e),
+                }
+            }
+            FileEdit::DeleteLoad(i) => f
+                .loads
+                .get_mut(i)
+                .ok_or_else(|| missing("load", i))?
+                .delete(),
+            FileEdit::AddSymbol(i, s) => f
+                .loads
+                .get_mut(i)
+                .ok_or_else(|| missing("load", i))?
+                .add(&s),
+            FileEdit::RemoveSymbol(i, s) => f
+                .loads
+                .get_mut(i)
+                .ok_or_else(|| missing("load", i))?
+                .remove(&s),
+            FileEdit::InsertLoad {
+                name,
+                symbols,
+                index,
+            } => {
+                let mut l = Load::new(&name);
+                for s in &symbols {
+                    l.add(s);
+                }
+                f.insert_load(l, index);
+            }
+        }
+    }
+    f.sync();
+    Ok(())
+}
+
+/// The files of a directory each of `spec`'s source groups claims, in the
+/// directory's file order. The directory's BUILD file, any of
+/// `build_file_names`, is no source of any group. A glob group claims a file
+/// that matches one of its patterns and none of its excludes.
+fn sources(
+    spec: &LanguageSpec,
+    files: &[String],
+    build_file_names: &[String],
+) -> Vec<(String, Vec<String>)> {
+    spec.sources
+        .iter()
+        .map(|(group, m)| {
+            let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_owned();
+            let claimed = files
+                .iter()
+                .filter(|f| !build_file_names.contains(f))
+                .filter(|f| match m {
+                    SourceMatcher::Extensions(exts) => {
+                        exts.iter().any(|e| base(f).ends_with(e.as_str()))
+                    }
+                    SourceMatcher::Files(names) => names.contains(&base(f)),
+                    SourceMatcher::Globs { patterns, exclude } => {
+                        glob::matches_any(patterns, f) && !glob::matches_any(exclude, f)
+                    }
+                })
+                .cloned()
+                .collect();
+            (group.clone(), claimed)
+        })
+        .collect()
+}
+
+/// What generation left of an updated directory: its rules and its file
+/// after `fix` and `map_kind`.
+#[derive(Clone)]
+struct Generated {
+    rules_gen: Vec<Rule>,
+    empty: Vec<Rule>,
+    file: Option<File>,
+    /// `map_kind` replacements applied here.
+    mapped_kinds: Vec<MappedKind>,
+    /// Kind info of the kinds replacements map to.
+    mapped_kind_info: BTreeMap<String, Arc<KindInfo>>,
+    /// `alias_kind` with replacements applied.
+    aliased: BTreeMap<String, String>,
+    /// Every replacement in effect here, for indexing and resolution.
+    state_mapped: Vec<MappedKind>,
+}
+
+/// An updated directory's merged state.
+#[derive(Clone)]
+struct Visited {
+    rel: String,
+    config: Arc<Config>,
+    rules_gen: Vec<GenRule>,
+    empty: Vec<Rule>,
+    file: File,
+    mapped_kinds: Vec<MappedKind>,
+    mapped_kind_info: BTreeMap<String, Arc<KindInfo>>,
+    aliased: BTreeMap<String, String>,
+    state_mapped: Vec<MappedKind>,
+    /// The package's regular files, `ctx.files` of `resolve`.
+    files: Arc<Vec<String>>,
+}
+
+/// A directory the run visited.
+struct Dir {
+    visit: Visit<Config>,
+    /// What generation reads of its sources, per language.
+    srcs: Arc<Vec<LangSources>>,
+    generated: Option<Generated>,
+    visited: Option<Visited>,
+    /// Messages to report when the walk's are.
+    events: Vec<Event>,
+    /// `map_kind` lookup errors, reported with the walk's.
+    walk_errors: Vec<String>,
+    /// The index records of what languages provided here, indexed before
+    /// the directory's rules.
+    provided: Vec<Record>,
+    /// Its results in a cycle of a watch session.
+    entries: memo::Entries,
+}
+
+/// The run's shared, read-only state.
+struct Run {
+    langs: Languages,
+    files: Arc<RepoFiles>,
+    profile: Arc<bazel_starlark::Profile>,
+    root: PathBuf,
+    merge: MergeOptions,
+    should_fix: bool,
+    /// Module name to apparent repository name, from `MODULE.bazel`.
+    apparent: Arc<BTreeMap<String, String>>,
+    /// The repositories of the repository configuration, `ctx.repos`.
+    repos: Arc<Vec<Arc<RuleView>>>,
+    /// Whether the repository builds with Bzlmod, `ctx.bzlmod`.
+    bzlmod: bool,
+    /// `ctx.index`: `all`, `lazy` or `none`.
+    index: &'static str,
+}
+
+/// The base name of directory `rel` of the repository at `root`, as Go's
+/// `filepath.Base` of the directory's absolute path.
+fn dir_name(root: &Path, rel: &str) -> String {
+    match rel.rsplit('/').next() {
+        Some(base) if !rel.is_empty() => base.to_owned(),
+        _ => root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".to_owned()),
+    }
+}
+
+/// What callbacks may read of the repository's files: the walk's listing,
+/// extended on demand, each language's extractions, run through the
+/// extraction cache, and the file system as it is, for `ctx.list_dir` and
+/// `ctx.read_build_file`.
+struct RepoFiles {
+    root: PathBuf,
+    cache: Arc<Cache>,
+    /// The walk's directory listings, shared with the walk.
+    dirs: DirCache,
+    /// Each language's extractions by key, in run order.
+    extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
+    /// How `ctx.read_build_file` parses.
+    profile: Arc<bazel_starlark::Profile>,
+}
+
+impl RepoFiles {
+    /// `ctx.extract(key, path)` for language `li`: the extraction runs on any
+    /// file, whatever its filter.
+    fn extract(
+        &self,
+        li: usize,
+        key: &str,
+        path: &str,
+    ) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        let Some((_, compiled)) = self.extract[li].iter().find(|(k, _)| k == key) else {
+            let keys: Vec<&str> = self.extract[li].iter().map(|(k, _)| k.as_str()).collect();
+            return Err(format!(
+                "ctx.extract: no extraction {key:?} is declared (declared: {})",
+                keys.join(", ")
+            ));
+        };
+        let clean = walk::clean(path);
+        if clean == ".." || clean.starts_with("../") || clean.starts_with('/') {
+            return Ok(None);
+        }
+        let abs = self.root.join(&clean);
+        if !abs.is_file() {
+            return Ok(None);
+        }
+        let mut unfiltered = (**compiled).clone();
+        unfiltered.spec.filter = None;
+        let job = FileJob {
+            path: abs,
+            rel: clean,
+            extractions: vec![Arc::new(unfiltered)],
+        };
+        match orion_extract::extract(&self.cache, std::slice::from_ref(&job), 1)
+            .pop()
+            .and_then(|mut r| r.pop())
+            .flatten()
+        {
+            Some(Outcome::Value(v)) => Ok(Some(v)),
+            Some(Outcome::Error(e)) => Err(format!("extract {key:?} of {path}: {e}")),
+            Some(Outcome::Skipped) | None => Ok(None),
+        }
+    }
+
+    /// `ctx.has_file(path)`.
+    fn has_file(&self, path: &str) -> bool {
+        self.dirs.has_file(path)
+    }
+
+    /// `ctx.dir(rel, ignore_errors)`.
+    fn dir(&self, rel: &str, ignore_errors: bool) -> Option<Files> {
+        self.dirs.listing(rel, ignore_errors).map(|info| Files {
+            regular: info.regular_files.clone(),
+            subdirs: info.subdirs.clone(),
+            generated: info.gen_files.clone(),
+        })
+    }
+
+    /// `rel` under the root, refusing absolute paths and `..`.
+    fn path(&self, rel: &str) -> Result<PathBuf, String> {
+        let p = Path::new(rel);
+        if p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("{rel:?} is not a path inside the repository"));
+        }
+        Ok(self.root.join(p))
+    }
+
+    /// `ctx.list_dir(rel)`: the directory as the file system has it.
+    fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        let path = self.path(rel)?;
+        let entries = match std::fs::read_dir(&path) {
+            Ok(e) => e,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let mut listing = orion_axl::DirListing::default();
+        for e in entries {
+            let e = e.map_err(|e| format!("{}: {e}", path.display()))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                listing.dirs.push(name);
+            } else {
+                listing.files.push(name);
+            }
+        }
+        listing.files.sort();
+        listing.dirs.sort();
+        Ok(Some(listing))
+    }
+
+    /// `ctx.read_build_file(path)`: the file parsed, or None.
+    fn read_build_file(&self, rel: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        let path = self.path(rel)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let pkg = walk::parent(rel);
+        Ok(File::load(&path, pkg, &self.profile)
+            .ok()
+            .map(|f| build_file_view(&f, &self.root)))
+    }
+}
+
+/// A host answering `ctx.apparent_name` only.
+struct NamesHost(Arc<BTreeMap<String, String>>);
+
+impl Host for NamesHost {
+    fn apparent_name(&self, module: &str) -> String {
+        self.0.get(module).cloned().unwrap_or_default()
+    }
+}
+
+/// The host of a `configure` call of language `lang`.
+struct ConfigureHost {
+    names: Arc<BTreeMap<String, String>>,
+    files: Arc<RepoFiles>,
+    lang: usize,
+    rec: Rec,
+}
+
+impl Host for ConfigureHost {
+    fn apparent_name(&self, module: &str) -> String {
+        self.names.get(module).cloned().unwrap_or_default()
+    }
+
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        self.files.extract(self.lang, key, path)
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        Ok(self.files.has_file(path))
+    }
+
+    fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
+        self.files.list_dir(rel)
+    }
+
+    fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        self.files.read_build_file(path)
+    }
+}
+
+/// The host of a `generate` call: `ctx.match` matches against the
+/// directory's BUILD file as the merge will.
+struct GenerateHost {
+    names: Arc<BTreeMap<String, String>>,
+    files: Arc<RepoFiles>,
+    lang: usize,
+    /// The language's name and the directory generated, for reporting.
+    lang_name: String,
+    rel: String,
+    /// Extraction failures of the directory's sources, reported once per
+    /// file and extraction whichever language reads them first.
+    extract_errors: Arc<Mutex<ExtractErrors>>,
+    rules: Arc<Vec<Rule>>,
+    kinds: Vec<Arc<KindInfo>>,
+    alias_map: BTreeMap<String, String>,
+    kind_map: BTreeMap<String, MappedKind>,
+    rec: Rec,
+}
+
+impl Host for GenerateHost {
+    fn apparent_name(&self, module: &str) -> String {
+        self.names.get(module).cloned().unwrap_or_default()
+    }
+
+    fn match_rule(
+        &self,
+        kind: &str,
+        name: &str,
+        attrs: &[(String, AttrValue)],
+    ) -> Result<Option<usize>, String> {
+        let info = self
+            .kinds
+            .iter()
+            .find(|k| k.name == kind)
+            .map(|k| (**k).clone())
+            .or_else(|| generic_kind(kind))
+            .unwrap_or_default();
+        let mut r = Rule::new(kind, name);
+        for (k, v) in attrs {
+            if let Some(e) = expr_from_value(v) {
+                r.set_attr(k, e);
+            }
+        }
+        Ok(find_match(&self.rules, &r, &info, true, &self.alias_map).unwrap_or(None))
+    }
+
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        self.files.extract(self.lang, key, path)
+    }
+
+    fn extract_source(&self, path: &str) -> Extracted {
+        let rel_path = walk::join(&self.rel, path);
+        memo::note(&self.rec, || Read::File(rel_path.clone()));
+        let compiled = &self.files.extract[self.lang];
+        if compiled.is_empty() {
+            return Vec::new();
+        }
+        let job = FileJob {
+            path: self.files.root.join(&self.rel).join(path),
+            rel: path.to_owned(),
+            extractions: compiled.iter().map(|(_, c)| c.clone()).collect(),
+        };
+        let results = orion_extract::extract(&self.files.cache, std::slice::from_ref(&job), 1)
+            .pop()
+            .unwrap_or_default();
+        compiled
+            .iter()
+            .zip(results)
+            .map(|((key, c), outcome)| {
+                let value = match outcome {
+                    Some(Outcome::Value(v)) => Some(v),
+                    Some(Outcome::Error(e)) => {
+                        let mut errs = self.extract_errors.lock().unwrap();
+                        if errs.reported.insert((rel_path.clone(), *c.key())) {
+                            errs.events.push(Event::error(format!(
+                                "{rel_path}: extract {key:?} of language {}: {e}",
+                                self.lang_name
+                            )));
+                        }
+                        None
+                    }
+                    Some(Outcome::Skipped) | None => None,
+                };
+                (key.clone(), value)
+            })
+            .collect()
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        Ok(self.files.has_file(path))
+    }
+
+    fn map_kind(&self, kind: &str) -> Result<String, String> {
+        Ok(self
+            .kind_map
+            .get(kind)
+            .map_or_else(|| kind.to_owned(), |m| m.kind_name.clone()))
+    }
+
+    fn alias_kind(&self, kind: &str) -> Result<Option<String>, String> {
+        Ok(self.alias_map.get(kind).cloned())
+    }
+
+    fn dir(&self, rel: &str, ignore_errors: bool) -> Result<Option<Files>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
+        Ok(self.files.dir(rel, ignore_errors))
+    }
+
+    fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
+        self.files.list_dir(rel)
+    }
+
+    fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        self.files.read_build_file(path)
+    }
+}
+
+/// The host of an `imports` or `resolve` call for the rule `from` of
+/// language `lang`; `ctx.find` needs the finished index.
+struct RuleHost {
+    names: Arc<BTreeMap<String, String>>,
+    files: Arc<RepoFiles>,
+    lang_index: usize,
+    resolve: Arc<ResolveConfig>,
+    index: Option<Arc<RuleIndex>>,
+    from: Label,
+    lang: String,
+    rec: Rec,
+}
+
+impl Host for RuleHost {
+    fn apparent_name(&self, module: &str) -> String {
+        self.names.get(module).cloned().unwrap_or_default()
+    }
+
+    fn override_label(
+        &self,
+        lang: &str,
+        imp: &str,
+        from_lang: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(self
+            .resolve
+            .find(lang, imp, from_lang)
+            .map(|l| l.to_string()))
+    }
+
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        let Some(index) = &self.index else {
+            return Err("ctx.find is available only in resolve".to_owned());
+        };
+        let provider = q.provider.unwrap_or(&self.lang);
+        let answer = find_in(index, q.lang, q.imp, provider, &self.from, q.multiple);
+        memo::note_lookup(&self.rec, || memo::Lookup {
+            lang: q.lang.to_owned(),
+            imp: q.imp.to_owned(),
+            provider: provider.to_owned(),
+            from: self.from.clone(),
+            multiple: q.multiple,
+            answer: answer.clone(),
+        });
+        answer.map(|(a, _)| a)
+    }
+
+    fn relative(&self, label: &str) -> Result<String, String> {
+        let l =
+            Label::parse_unchecked(label).map_err(|e| format!("ctx.relative({label:?}): {e}"))?;
+        Ok(l.rel(&self.from.repo, &self.from.pkg).to_string())
+    }
+
+    fn is_self(&self, label: &str) -> Result<bool, String> {
+        let l =
+            Label::parse_unchecked(label).map_err(|e| format!("ctx.is_self({label:?}): {e}"))?;
+        Ok(self.from.same(&l))
+    }
+
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        self.files.extract(self.lang_index, key, path)
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
+        Ok(self.files.has_file(path))
+    }
+
+    fn dir(&self, rel: &str, ignore_errors: bool) -> Result<Option<Files>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
+        Ok(self.files.dir(rel, ignore_errors))
+    }
+}
+
+/// What `ctx.find` answers a callback resolving `from` for the rules of
+/// `index` language `provider` indexed that provide `imp` of language
+/// `lang` (see [`lookup::find`]), with the imports the deferred providers
+/// it met looked up.
+fn find_in(
+    index: &RuleIndex,
+    lang: &str,
+    imp: &str,
+    provider: &str,
+    from: &Label,
+    multiple: bool,
+) -> Result<(FindAnswer, Vec<ImportSpec>), String> {
+    let a = lookup::find(index, lang, imp, provider, from, multiple)?;
+    let found = a
+        .found
+        .into_iter()
+        .map(|r| Found {
+            self_import: r.is_self_import(from),
+            label: r.label.to_string(),
+            embeds: r.embeds.iter().map(Label::to_string).collect(),
+        })
+        .collect();
+    Ok((
+        FindAnswer {
+            found,
+            unresolved: a.unresolved,
+        },
+        a.specs,
+    ))
+}
+
+/// Saves the extraction cache, which generation's reads of sources filled,
+/// and notes its counts in the timings.
+fn save_extract_cache(cache: &Cache, st: &mut State) {
+    orion_axl::timing::note(|| {
+        let c = cache.take_counts();
+        format!(
+            "extraction cache: {} hits, {} misses, {} stat hits",
+            c.hits, c.misses, c.stat_hits
+        )
+    });
+    let _timed = orion_axl::timing::stage("generate.save");
+    if let Err(e) = cache.save() {
+        st.rep
+            .report(Event::Log(format!("saving the extraction cache: {e}")));
+    }
+}
+
+/// What generation reads of a directory's sources for one language: the
+/// files each source group claims. Their extractions run when a callback
+/// first reads them ([`GenerateHost`]'s `extract_source`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LangSources {
+    groups: Vec<(String, Vec<String>)>,
+}
+
+/// The extraction failures a directory's generation reported, and which
+/// (file, extraction) they were, so each is reported once.
+#[derive(Default)]
+struct ExtractErrors {
+    reported: BTreeSet<(String, [u8; 32])>,
+    events: Vec<Event>,
+}
+
+/// Each visit's sources per language: for a directory to update and a
+/// language enabled there, the files its source groups claim. Nothing is
+/// read or extracted here: a source's extractions run when a callback
+/// first reads them, so a file nobody reads is never parsed.
+fn extract_sources(run: &Run, visits: &[&Visit<Config>]) -> Vec<Vec<LangSources>> {
+    let n = run.langs.langs.len();
+    let mut out = vec![vec![LangSources::default(); n]; visits.len()];
+    for (vi, v) in visits.iter().enumerate() {
+        if !v.update {
+            continue;
+        }
+        for (li, lang) in run.langs.langs.iter().enumerate() {
+            if !v.config.lang_enabled(&lang.spec.name) {
+                continue;
+            }
+            out[vi][li].groups = sources(
+                &lang.spec,
+                &v.regular_files,
+                &v.config.valid_build_file_names,
+            );
+        }
+    }
+    out
+}
+
+/// What a session changes as its stages run.
+struct State {
+    rep: Reporter,
+    walker: Walker<Config>,
+    /// Every directory visited, by id, in visit order.
+    dirs: Vec<Dir>,
+    /// Every directory configured, parents first.
+    configured: Vec<String>,
+    /// Each language's configuration of each configured directory.
+    lang_of: BTreeMap<String, Vec<Arc<LangConfig>>>,
+    /// What configuring languages said, and its directive errors, in
+    /// configuration order, until reported.
+    config_events: Vec<(Vec<Event>, Vec<String>)>,
+    /// Errors listing and configuring directories.
+    walk_errors: Vec<String>,
+    /// What the walks logged after their last visits.
+    walk_log: Vec<walk::Logged>,
+    /// How many directories' messages were reported.
+    reported_dirs: usize,
+    index: RuleIndex,
+    finished: Option<Arc<RuleIndex>>,
+    patch: String,
+    /// Why the run could not go on.
+    fatal: Option<String>,
+    /// Whether the run stopped on a failure it has reported, as a language
+    /// whose `configure` failed stops it.
+    stopped: bool,
+    /// The updated directories generated anew rather than carried over from
+    /// the previous cycle.
+    regenerated: Vec<String>,
+    /// The files written, relative to the root, with what was written.
+    written: Vec<(String, Vec<u8>)>,
+}
+
+/// A run's read-only setup, which the cycles of a watch session share.
+pub(crate) struct Base {
+    run: Run,
+    options: Options,
+    work_dir: PathBuf,
+    mode: WalkMode,
+    threads: usize,
+    root_config: Config,
+    /// Each language's root configuration, before the root's directives.
+    root_lang: Vec<Arc<LangConfig>>,
+    /// Every directive a reader knows; see [`Languages::known_directives`].
+    known: BTreeMap<String, bool>,
+    extract_cache: Arc<Cache>,
+    /// The directories to update, relative to the root.
+    rels: Vec<String>,
+    /// The directory listings, shared with `run.files`.
+    dir_cache: DirCache,
+    /// What setting up logged, which every run reports first.
+    setup_log: Vec<String>,
+    /// The files the repository configuration was read from, absolute.
+    setup_files: Vec<PathBuf>,
+    /// The profile the run was asked to format with, which a root
+    /// `format_profile` directive replaces in `options`.
+    requested_profile: Arc<bazel_starlark::Profile>,
+}
+
+impl Base {
+    /// The repository root.
+    pub(crate) fn root(&self) -> &Path {
+        &self.run.root
+    }
+
+    /// The directory listings.
+    pub(crate) fn dir_cache(&self) -> &DirCache {
+        &self.dir_cache
+    }
+
+    /// The extraction cache.
+    pub(crate) fn extract_cache(&self) -> &Cache {
+        &self.extract_cache
+    }
+
+    /// Whether a change of `rel`, relative to the root, changes the setup
+    /// itself: `rel` is `MODULE.bazel`, `REPO.bazel`, `.bazelignore`, a
+    /// WORKSPACE file or a file the repository configuration was read from,
+    /// a root BUILD file that now pins another formatting profile, or one
+    /// of the directories to update or a directory above one.
+    pub(crate) fn changes_setup(&self, rel: &str) -> bool {
+        const FILES: &[&str] = &[
+            "MODULE.bazel",
+            "REPO.bazel",
+            ".bazelignore",
+            "WORKSPACE",
+            "WORKSPACE.bazel",
+        ];
+        let repins = || {
+            self.options.build_file_names.iter().any(|n| n == rel)
+                && config::pinned_profile(
+                    &self.run.root,
+                    &self.options.build_file_names,
+                    &self.requested_profile,
+                )
+                .map_or(true, |p| p.name != self.options.profile.name)
+        };
+        FILES.contains(&rel)
+            || repins()
+            || self.setup_files.iter().any(|f| {
+                f.strip_prefix(&self.run.root)
+                    .is_ok_and(|p| p == Path::new(rel))
+            })
+            || self
+                .rels
+                .iter()
+                .any(|d| d == rel || d.strip_prefix(rel).is_some_and(|r| r.starts_with('/')))
+    }
+}
+
+/// One run: its setup, the previous cycle's results when it is a cycle of a
+/// watch session, and its state.
+struct Session {
+    base: Arc<Base>,
+    memo: Option<memo::Memo>,
+    state: Mutex<State>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Base;
+
+    fn deref(&self) -> &Base {
+        &self.base
+    }
+}
+
+impl Session {
+    /// Sets a run up, or returns why it cannot run with what was reported
+    /// so far.
+    fn new(
+        specs: &[LanguageSpec],
+        options: &Options,
+        render: bool,
+    ) -> Result<Session, (Reporter, String)> {
+        let base = Base::new(specs, options, render)?;
+        Ok(Session::with(Arc::new(base), None))
+    }
+
+    /// A run with setup `base`, reusing what `memo` holds of the previous
+    /// cycle's results.
+    fn with(base: Arc<Base>, memo: Option<memo::Memo>) -> Session {
+        let mut rep = Reporter::new(&base.options);
+        for l in &base.setup_log {
+            rep.report(Event::Log(l.clone()));
+        }
+        let walker = Walker::new(base.dir_cache.clone(), &base.rels);
+        Session {
+            base,
+            memo,
+            state: Mutex::new(State {
+                rep,
+                walker,
+                dirs: Vec::new(),
+                configured: Vec::new(),
+                lang_of: BTreeMap::new(),
+                config_events: Vec::new(),
+                walk_errors: Vec::new(),
+                walk_log: Vec::new(),
+                reported_dirs: 0,
+                index: RuleIndex::default(),
+                finished: None,
+                patch: String::new(),
+                fatal: None,
+                stopped: false,
+                regenerated: Vec::new(),
+                written: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl Base {
+    /// Sets a run up, or returns why it cannot run with what was reported
+    /// so far.
+    fn new(
+        specs: &[LanguageSpec],
+        options: &Options,
+        render: bool,
+    ) -> Result<Base, (Reporter, String)> {
+        let mut rep = Reporter::new(options);
+        macro_rules! check {
+            ($e:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(e) => return Err((rep, e.into())),
+                }
+            };
+        }
+        let work_dir = check!(canonical(
+            &options.work_dir,
+            &options.work_dir.to_string_lossy()
+        ));
+        let root_arg = match &options.repo_root {
+            Some(r) => work_dir.join(r),
+            None => check!(config::find_repo_root(&work_dir).ok_or(
+                "-repo_root not specified, and WORKSPACE cannot be found: file does not exist"
+            )),
+        };
+        let root = check!(canonical(&root_arg, &root_arg.to_string_lossy()));
+        let profile = check!(config::pinned_profile(
+            &root,
+            &options.build_file_names,
+            &options.profile
+        ));
+        let requested_profile = options.profile.clone();
+        let pinned;
+        let options = if Arc::ptr_eq(&profile, &options.profile) {
+            options
+        } else {
+            pinned = Options {
+                profile,
+                ..options.clone()
+            };
+            &pinned
+        };
+        let repo_name = check!(
+            config::repo_name(&root).map_err(|e| format!("failed to extract repository name: {e}"))
+        );
+        let apparent = check!(
+            config::apparent_names(&root).map_err(|e| format!("failed to parse MODULE.bazel: {e}"))
+        );
+
+        if options.patch.is_some() && options.mode != Mode::Diff {
+            let mode = match options.mode {
+                Mode::Fix => "fix",
+                Mode::Print => "print",
+                Mode::Diff => "diff",
+            };
+            return Err((rep, format!("-patch set but -mode is {mode}, not diff")));
+        }
+        let dirs: Vec<String> = if options.dirs.is_empty() {
+            vec![".".to_owned()]
+        } else {
+            options.dirs.clone()
+        };
+        let mut rels = Vec::new();
+        for arg in &dirs {
+            let dir = check!(canonical(&work_dir.join(arg), arg));
+            let Ok(rel) = dir.strip_prefix(&root) else {
+                return Err((
+                    rep,
+                    format!("{arg}: not a subdirectory of repo root {}", root.display()),
+                ));
+            };
+            rels.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+        let index_all = options.index == Index::All;
+        let recurse = match options.recursive {
+            Recursive::True => true,
+            Recursive::False => false,
+            Recursive::Auto => options.dirs.is_empty(),
+        };
+        let mode = match (recurse, index_all) {
+            _ if render => WalkMode::VisitAllUpdateSubdirs,
+            (true, true) => WalkMode::VisitAllUpdateSubdirs,
+            (false, true) => WalkMode::VisitAllUpdateDirs,
+            (true, false) => WalkMode::UpdateSubdirs,
+            (false, false) => WalkMode::UpdateDirs,
+        };
+
+        let langs = check!(
+            Languages::new(
+                specs,
+                &orion_extract::Context {
+                    starlark: options.profile.features
+                }
+            )
+            .map_err(|e| e.to_string())
+        );
+        let mut setup_log = Vec::new();
+        let root_walk = Arc::new(WalkConfig::root(
+            &root,
+            &options.excludes,
+            &options.build_file_names,
+            options.gitignore,
+            &mut setup_log,
+        ));
+        for l in &setup_log {
+            rep.report(Event::Log(l.clone()));
+        }
+        let flags: Vec<Directive> = options
+            .flag_directives
+            .iter()
+            .map(|(key, value)| Directive {
+                key: key.clone(),
+                value: value.clone(),
+                prefix: Prefix::Aspect,
+            })
+            .collect();
+        let mut root_lang: Vec<Arc<LangConfig>> = Vec::with_capacity(langs.langs.len());
+        for l in &langs.langs {
+            let (values, errs) = typed_values(&l.spec.directives, &[], &flags);
+            if let Some(e) = errs.into_iter().next() {
+                return Err((rep, e));
+            }
+            root_lang.push(Arc::new(LangConfig {
+                values: Arc::new(values),
+                data: orion_axl::Data::default(),
+            }));
+        }
+        let apparent = Arc::new(apparent);
+        let root_config = Config {
+            repo_root: root.clone(),
+            repo_name,
+            valid_build_file_names: options.build_file_names.clone(),
+            should_fix: options.fix,
+            strict: options.strict,
+            index_libraries: options.index != Index::None,
+            index_lazy: options.index == Index::Lazy,
+            kind_map: BTreeMap::new(),
+            alias_map: BTreeMap::new(),
+            langs: options.langs.clone(),
+            apparent_names: apparent.clone(),
+            walk: root_walk.clone(),
+            resolve: Arc::default(),
+            lang: root_lang.clone(),
+        };
+        let threads = threads(options);
+        let mut known = langs.known_directives();
+        if options.aspect_gazelle {
+            known.insert(REMOVED_GITIGNORE.to_owned(), true);
+        }
+        let cache = match options
+            .prefetch
+            .as_ref()
+            .and_then(|p| p.take(&root, &options.profile.name))
+        {
+            Some(cache) => cache,
+            None => DirCache::new(&root, root_walk, &options.profile).with_threads(threads),
+        };
+        let extract_cache = options
+            .extract_cache
+            .clone()
+            .unwrap_or_else(|| Arc::new(Cache::in_memory()));
+        let files = Arc::new(RepoFiles {
+            root: root.clone(),
+            cache: extract_cache.clone(),
+            dirs: cache.clone(),
+            extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
+            profile: options.profile.clone(),
+        });
+        let bzlmod = options
+            .bzlmod
+            .unwrap_or_else(|| root.join("MODULE.bazel").is_file());
+        let (repos, setup_files) = match &options.repo_config {
+            Some(p) => {
+                let path = work_dir.join(p);
+                (
+                    check!(crate::repos::load(&path, &options.profile)),
+                    vec![path],
+                )
+            }
+            None if bzlmod => {
+                let derived = check!(crate::go_deps::config(&root).map_err(|e| format!(
+                    "reading the Go repositories MODULE.bazel declares: {e:#}"
+                )));
+                let repos = check!(crate::repos::load_data(
+                    &root.join("MODULE.bazel"),
+                    derived.config.into_bytes(),
+                    &options.profile
+                ));
+                (repos, derived.files)
+            }
+            None => {
+                let path = config::workspace_file(&root);
+                (
+                    check!(crate::repos::load(&path, &options.profile)),
+                    vec![path],
+                )
+            }
+        };
+        Ok(Base {
+            run: Run {
+                langs,
+                files,
+                profile: options.profile.clone(),
+                root: root.clone(),
+                merge: MergeOptions {
+                    remove_noop_keep_comments: options.remove_noop_keep_comments || options.fix,
+                },
+                should_fix: options.fix,
+                apparent,
+                repos: Arc::new(repos),
+                bzlmod,
+                index: match options.index {
+                    Index::All => "all",
+                    Index::Lazy => "lazy",
+                    Index::None => "none",
+                },
+            },
+            options: options.clone(),
+            work_dir,
+            mode,
+            threads,
+            root_config,
+            root_lang,
+            known,
+            extract_cache,
+            rels,
+            dir_cache: cache,
+            setup_log,
+            setup_files,
+            requested_profile,
+        })
+    }
+}
+
+impl Session {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    /// Records why the run cannot go on, and returns it for the driver.
+    fn fatal(&self, message: String) -> String {
+        self.state().fatal = Some(message.clone());
+        message
+    }
+
+    /// The core's configuration of directory `rel`: its parent's, plus its
+    /// own core directives, with its errors and what to log. A directive no
+    /// reader knows is an error, except under `aspect_gazelle` without
+    /// `strict`: aspect-gazelle's Gazelle v1 core logs it and goes on, failing
+    /// only under `-strict`. A malformed core directive is an error too,
+    /// except under `aspect_gazelle`, where v1 logs it ([`configure_core`]).
+    /// Under `aspect_gazelle`, the directive [`REMOVED_GITIGNORE`] stops the
+    /// run, as aspect-gazelle's runner does.
+    fn configure_core(
+        &self,
+        parent: &Config,
+        rel: &str,
+        f: Option<&File>,
+        wc: &Arc<WalkConfig>,
+    ) -> Result<(Config, Vec<String>, Vec<String>), String> {
+        let mut c = parent.clone();
+        c.walk = wc.clone();
+        c.valid_build_file_names = wc.valid_build_file_names.clone();
+        let mut errs = Vec::new();
+        let mut log = Vec::new();
+        if let Some(f) = f {
+            if self.options.aspect_gazelle
+                && f.directives.iter().any(|d| d.key == REMOVED_GITIGNORE)
+            {
+                return Err(format!(
+                    "the # gazelle:{REMOVED_GITIGNORE} directive has been removed (found in //{rel}). Use the --gitignore[=true|false] command-line flag instead (default: true)."
+                ));
+            }
+            let unknown = crate::language::directive_errors(f, &self.known);
+            if self.options.aspect_gazelle && !self.options.strict {
+                log.extend(unknown);
+            } else {
+                errs.extend(unknown);
+            }
+            let (core, logged) =
+                configure_core(&mut c, rel, &f.directives, self.options.aspect_gazelle);
+            errs.extend(core);
+            log.extend(logged);
+        }
+        Ok((c, errs, log))
+    }
+
+    /// Fills `d`'s own fields from the entries it carries over from the
+    /// previous cycle, for a stage that computes anew.
+    fn materialize(d: &mut Dir) {
+        let e = &mut d.entries;
+        if !e.carried {
+            return;
+        }
+        e.carried = false;
+        if let Some(r) = &e.resolved {
+            d.visited = Some(r.visited.clone());
+        } else if let Some(m) = &e.merged {
+            d.visited = Some(m.visited.clone());
+        } else if let Some(g) = &e.generated {
+            d.generated = g.generated.clone();
+        }
+    }
+
+    /// Adds what a walk found to the state, returning the new directories.
+    fn add_walked(&self, st: &mut State, walked: walk::WalkResult<Config>) -> Vec<DirInfo> {
+        st.walk_errors.extend(walked.errors);
+        st.walk_log.extend(walked.log);
+        st.configured.extend(walked.configured);
+        let mut out = Vec::with_capacity(walked.visits.len());
+        for visit in walked.visits {
+            out.push(DirInfo {
+                id: st.dirs.len(),
+                rel: visit.rel.clone(),
+                update: visit.update,
+            });
+            st.dirs.push(Dir {
+                visit,
+                srcs: Arc::default(),
+                generated: None,
+                visited: None,
+                events: Vec::new(),
+                walk_errors: Vec::new(),
+                provided: Vec::new(),
+                entries: memo::Entries::default(),
+            });
+        }
+        out
+    }
+
+    /// Reports the messages of the directories visited so far, then the
+    /// walk's, configuration's and the walk errors, as Gazelle orders them.
+    fn flush(st: &mut State) {
+        let st = &mut *st;
+        let mut walk_errors = std::mem::take(&mut st.walk_errors);
+        for d in &mut st.dirs[st.reported_dirs..] {
+            for l in std::mem::take(&mut d.visit.log) {
+                st.rep.report(l.into());
+            }
+            for e in std::mem::take(&mut d.events) {
+                st.rep.report(e);
+            }
+            walk_errors.append(&mut d.walk_errors);
+        }
+        st.reported_dirs = st.dirs.len();
+        for l in std::mem::take(&mut st.walk_log) {
+            st.rep.report(l.into());
+        }
+        for (events, errs) in std::mem::take(&mut st.config_events) {
+            for e in events {
+                st.rep.report(e);
+            }
+            walk_errors.extend(errs);
+        }
+        for e in walk_errors {
+            st.rep.report(Event::error(e));
+            if st.rep.fail_on_walk_errors {
+                st.rep.failed = true;
+            }
+        }
+    }
+
+    /// Calls every language's lifecycle callback `hook`, in run order, and
+    /// reports what they say.
+    fn lifecycle(&self, hook: Hook) -> Result<(), String> {
+        let mut events = Vec::new();
+        with_worker(|worker| {
+            for (li, lang) in self.run.langs.langs.iter().enumerate() {
+                if lang.spec.callback(hook).is_none() {
+                    continue;
+                }
+                let request = LifecycleRequest {
+                    config: self.root_lang[li].values.to_vec(),
+                    host: HostRef::new(NamesHost(self.run.apparent.clone())),
+                };
+                match worker.lifecycle(&lang.spec, hook, &request) {
+                    Ok(o) => events.extend(said(&self.run.root, Some(&lang.spec.name), o.messages)),
+                    Err(e) => events.extend(failed_call(&self.run.root, e)),
+                }
+            }
+        });
+        let mut st = self.state();
+        for e in events {
+            st.rep.report(e);
+        }
+        Ok(())
+    }
+
+    /// Ends the run the driver ended with `result`: reports what is left,
+    /// and why the run could not go on or the driver failed.
+    fn finish(&self, result: Result<(), String>) -> Output {
+        let mut st = self.state();
+        if let Some(message) = st.fatal.take() {
+            st.rep.line(&message);
+            st.rep.failed = true;
+        } else {
+            Session::flush(&mut st);
+            if let Err(e) = result
+                && !st.stopped
+            {
+                st.rep.line(&format!("the driver failed: {e}"));
+                st.rep.failed = true;
+            }
+        }
+        std::mem::replace(&mut st.rep, Reporter::new(&self.options)).output()
+    }
+}
+
+impl Pipeline for Session {
+    fn on_start(&self) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("on_start");
+        self.lifecycle(Hook::OnStart)
+    }
+
+    fn walk(&self) -> Result<Vec<DirInfo>, String> {
+        let _timed = orion_axl::timing::stage("walk");
+        let mut st = self.state();
+        let mut configure = |parent: &Config, rel: &str, f: Option<&File>, wc: &Arc<WalkConfig>| {
+            self.configure_core(parent, rel, f, wc)
+        };
+        let walked = match st.walker.walk(&self.root_config, self.mode, &mut configure) {
+            Ok(w) => w,
+            Err(e) => {
+                drop(st);
+                return Err(self.fatal(e));
+            }
+        };
+        Ok(self.add_walked(&mut st, walked))
+    }
+
+    fn configure(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("configure");
+        let mut st = self.state();
+        let wanted: BTreeSet<&str> = dirs
+            .iter()
+            .map(|&i| st.dirs[i].visit.rel.as_str())
+            .collect();
+        let batch: Vec<String> = st
+            .configured
+            .iter()
+            .filter(|r| wanted.contains(r.as_str()) && !st.lang_of.contains_key(*r))
+            .cloned()
+            .collect();
+        let configured: BTreeSet<&str> = st.configured.iter().map(String::as_str).collect();
+        let in_batch: BTreeMap<&str, usize> = batch
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.as_str(), i))
+            .collect();
+        fn nearest<'s>(configured: &BTreeSet<&'s str>, rel: &str) -> Option<&'s str> {
+            let mut r = rel;
+            while !r.is_empty() {
+                r = walk::parent(r);
+                if let Some(p) = configured.get(r) {
+                    return Some(p);
+                }
+            }
+            None
+        }
+        enum Parent {
+            Root,
+            Done(Vec<Arc<LangConfig>>),
+            Batch(usize),
+        }
+        let parents: Vec<Parent> = batch
+            .iter()
+            .map(|rel| match nearest(&configured, rel) {
+                None => Parent::Root,
+                Some(p) => match in_batch.get(p) {
+                    Some(&i) => Parent::Batch(i),
+                    None => Parent::Done(
+                        st.lang_of
+                            .get(p)
+                            .cloned()
+                            .unwrap_or_else(|| self.root_lang.clone()),
+                    ),
+                },
+            })
+            .collect();
+        let deps: Vec<Vec<usize>> = parents
+            .iter()
+            .map(|p| match p {
+                Parent::Batch(i) => vec![*i],
+                _ => Vec::new(),
+            })
+            .collect();
+        let mut files = Vec::with_capacity(batch.len());
+        for rel in &batch {
+            let (info, _) = st.walker.cache().get(rel, &mut Vec::new())?;
+            files.push(info);
+        }
+        drop(st);
+        type LangOut = (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>);
+        let outs: Vec<LangOut> = pool::run(
+            batch.len(),
+            &deps,
+            self.threads,
+            &|i, done: &[OnceLock<LangOut>], worker: &mut Worker| {
+                let parent: &[Arc<LangConfig>] = match &parents[i] {
+                    Parent::Root => &self.root_lang,
+                    Parent::Done(p) => p,
+                    Parent::Batch(p) => &done[*p].get().expect("a parent is configured first").0,
+                };
+                let Some(memo) = &self.memo else {
+                    return configure_languages(
+                        &self.run,
+                        &batch[i],
+                        files[i].file.as_ref(),
+                        &files[i].walk.valid_build_file_names,
+                        parent,
+                        worker,
+                        &None,
+                    );
+                };
+                let entry = match memo.configured(&batch[i], &files[i], parent) {
+                    Some(e) => e,
+                    None => {
+                        let rec: Rec = Some(Arc::default());
+                        let out = configure_languages(
+                            &self.run,
+                            &batch[i],
+                            files[i].file.as_ref(),
+                            &files[i].walk.valid_build_file_names,
+                            parent,
+                            worker,
+                            &rec,
+                        );
+                        memo.configure_entry(&batch[i], &files[i], parent, &rec, out)
+                    }
+                };
+                memo.keep_configure(&batch[i], entry.clone());
+                entry.out.clone()
+            },
+        );
+        let mut st = self.state();
+        for (rel, (configs, events, errs)) in batch.iter().zip(outs) {
+            let failed = events.iter().any(Event::is_critical);
+            st.lang_of.insert(rel.clone(), configs);
+            st.config_events.push((events, errs));
+            if failed {
+                Session::flush(&mut st);
+                st.stopped = true;
+                return Err(format!("a language could not configure {rel:?}"));
+            }
+        }
+        for &i in dirs {
+            let mut r = st.dirs[i].visit.rel.clone();
+            let configs = loop {
+                if let Some(c) = st.lang_of.get(&r) {
+                    break Some(c.clone());
+                }
+                if r.is_empty() {
+                    break None;
+                }
+                r = walk::parent(&r).to_owned();
+            };
+            if let Some(c) = configs {
+                st.dirs[i].visit.config.lang = c;
+            }
+        }
+        Ok(())
+    }
+
+    fn extract(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("extract");
+        let mut st = self.state();
+        let enabled = |c: &Config| -> Vec<bool> {
+            self.run
+                .langs
+                .langs
+                .iter()
+                .map(|l| c.lang_enabled(&l.spec.name))
+                .collect()
+        };
+        let mut todo = Vec::with_capacity(dirs.len());
+        for &i in dirs {
+            let d = &st.dirs[i];
+            let carried = self.memo.as_ref().and_then(|m| {
+                m.extracted(&d.visit.rel, &d.visit.infos, &enabled(&d.visit.config))
+                    .filter(|_| d.visit.update)
+            });
+            match carried {
+                Some(e) => {
+                    self.memo
+                        .as_ref()
+                        .unwrap()
+                        .keep_extract_entry(&d.visit.rel, e.clone());
+                    let d = &mut st.dirs[i];
+                    d.srcs = e.srcs.clone();
+                }
+                None => todo.push(i),
+            }
+        }
+        let visits: Vec<&Visit<Config>> = todo.iter().map(|&i| &st.dirs[i].visit).collect();
+        let srcs = extract_sources(&self.run, &visits);
+        for (&i, s) in todo.iter().zip(srcs) {
+            let s = Arc::new(s);
+            if let Some(m) = &self.memo
+                && st.dirs[i].visit.update
+            {
+                let d = &st.dirs[i];
+                m.keep_extract(
+                    &d.visit.rel,
+                    &d.visit.infos,
+                    enabled(&d.visit.config),
+                    s.clone(),
+                );
+            }
+            st.dirs[i].srcs = s;
+        }
+        Ok(())
+    }
+
+    fn generate(&self, dirs: &[usize]) -> Result<Vec<String>, String> {
+        let _timed = orion_axl::timing::stage("generate");
+        let mut st = self.state();
+        let ids: Vec<usize> = dirs
+            .iter()
+            .copied()
+            .filter(|&i| st.dirs[i].visit.update)
+            .collect();
+        // A one-shot run reads an updated directory's BUILD file only in
+        // the copy generation makes, so generation takes it rather than
+        // copying it; a watch session's listings outlive the cycle.
+        let taken: Vec<Mutex<Option<File>>> = ids
+            .iter()
+            .map(|&i| {
+                let st = &mut *st;
+                let d = &mut st.dirs[i];
+                let file = match (&self.memo, d.visit.infos.first_mut()) {
+                    (None, Some(info)) => st.walker.take_file(&d.visit.rel, info),
+                    _ => None,
+                };
+                Mutex::new(file)
+            })
+            .collect();
+        let all = std::mem::take(&mut st.dirs);
+        drop(st);
+        let pos: BTreeMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| (all[i].visit.rel.as_str(), k))
+            .collect();
+        let mut deps = vec![Vec::new(); ids.len()];
+        for (k, &i) in ids.iter().enumerate() {
+            let mut r = all[i].visit.rel.as_str();
+            while !r.is_empty() {
+                r = walk::parent(r);
+                if let Some(&p) = pos.get(r) {
+                    deps[p].push(k);
+                    break;
+                }
+            }
+        }
+        let n_langs = self.run.langs.langs.len();
+        type Out = (GenOut, Option<Arc<memo::GenerateEntry>>, bool);
+        let outs: Vec<Out> = pool::run(
+            ids.len(),
+            &deps,
+            self.threads,
+            &|k, done: &[OnceLock<Out>], worker: &mut Worker| {
+                let d = &all[ids[k]];
+                let children = deps[k].iter().map(|&j| {
+                    done[j]
+                        .get()
+                        .expect("a child generates first")
+                        .0
+                        .pending
+                        .as_slice()
+                });
+                let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
+                let v = &d.visit;
+                let Some(memo) = &self.memo else {
+                    let file = taken[k].lock().unwrap().take();
+                    let mut out =
+                        generate_dir(&self.run, v, file, &d.srcs, &contributions, worker, &None);
+                    out.pending.extend(up);
+                    return (out, None, false);
+                };
+                let carried = memo.generated(
+                    &v.rel,
+                    &v.infos,
+                    &v.config,
+                    v.update,
+                    &d.srcs,
+                    &contributions,
+                );
+                let (mut out, entry, hit) = match carried {
+                    Some(e) => {
+                        let out = GenOut {
+                            events: e.events.clone(),
+                            walk_errors: e.walk_errors.clone(),
+                            generated: None,
+                            index_dirs: e.index_dirs.clone(),
+                            provided: e.provided.clone(),
+                            pending: e.pending.clone(),
+                        };
+                        (out, e, true)
+                    }
+                    None => {
+                        let rec: Rec = Some(Arc::default());
+                        let out =
+                            generate_dir(&self.run, v, None, &d.srcs, &contributions, worker, &rec);
+                        let e = memo.generate_entry(
+                            &v.infos,
+                            &v.config,
+                            v.update,
+                            &d.srcs,
+                            &contributions,
+                            &rec,
+                            &out,
+                        );
+                        (out, e, false)
+                    }
+                };
+                memo.keep_generate(&v.rel, entry.clone());
+                out.pending.extend(up);
+                (out, Some(entry), hit)
+            },
+        );
+        let mut st = self.state();
+        st.dirs = all;
+        let mut requested = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (&i, (out, entry, hit)) in ids.iter().zip(outs) {
+            if !hit {
+                let rel = st.dirs[i].visit.rel.clone();
+                st.regenerated.push(rel);
+            }
+            let d = &mut st.dirs[i];
+            d.events.extend(out.events);
+            d.walk_errors.extend(out.walk_errors);
+            d.generated = out.generated;
+            d.provided = out.provided;
+            d.entries = memo::Entries {
+                generated: entry,
+                merged: None,
+                resolved: None,
+                carried: hit,
+            };
+            if d.visit.config.index_libraries {
+                for rel in out.index_dirs {
+                    if seen.insert(rel.clone()) {
+                        requested.push(rel);
+                    }
+                }
+            }
+        }
+        save_extract_cache(&self.extract_cache, &mut st);
+        Ok(requested)
+    }
+
+    fn merge(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("merge");
+        let mut st = self.state();
+        let mut ids: Vec<usize> = Vec::with_capacity(dirs.len());
+        for &i in dirs {
+            let d = &mut st.dirs[i];
+            if d.entries.carried && d.entries.merged.is_none() {
+                let g = d
+                    .entries
+                    .generated
+                    .clone()
+                    .expect("a carried directory has its generation");
+                if g.generated.is_none() {
+                    continue;
+                }
+                let memo = self.memo.as_ref().expect("carried in a watch cycle");
+                match memo.merged(&d.visit.rel, &g) {
+                    Some(m) => {
+                        memo.keep_merge_entry(&d.visit.rel, m.clone());
+                        d.events.extend(m.events.iter().cloned());
+                        d.entries.merged = Some(m);
+                        continue;
+                    }
+                    None => Session::materialize(d),
+                }
+            }
+            if d.generated.is_some() {
+                ids.push(i);
+            }
+        }
+        let slots: Vec<Mutex<Option<Generated>>> = ids
+            .iter()
+            .map(|&i| Mutex::new(st.dirs[i].generated.take()))
+            .collect();
+        let all = std::mem::take(&mut st.dirs);
+        drop(st);
+        let no_deps = vec![Vec::new(); ids.len()];
+        let outs: Vec<(Visited, Vec<Event>)> = pool::run(
+            ids.len(),
+            &no_deps,
+            self.threads,
+            &|k, _: &[OnceLock<(Visited, Vec<Event>)>], _: &mut Worker| {
+                let g = slots[k]
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("each directory merges once");
+                merge_dir(&self.run, &all[ids[k]].visit, g)
+            },
+        );
+        let mut st = self.state();
+        st.dirs = all;
+        for (&i, (visited, events)) in ids.iter().zip(outs) {
+            let d = &mut st.dirs[i];
+            if let Some(memo) = &self.memo
+                && let Some(g) = d.entries.generated.clone()
+            {
+                d.entries.merged = Some(memo.keep_merge(&d.visit.rel, g, &visited, events.clone()));
+            }
+            d.events.extend(events);
+            d.visited = Some(visited);
+        }
+        Ok(())
+    }
+
+    fn index(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("index");
+        let mut st = self.state();
+        if st.finished.is_some() {
+            return Err("run.index: the index is finished once resolution starts".to_owned());
+        }
+        let mut carried: Vec<Option<Arc<memo::IndexEntry>>> = vec![None; dirs.len()];
+        if let Some(memo) = &self.memo {
+            for (k, &i) in dirs.iter().enumerate() {
+                let d = &mut st.dirs[i];
+                let v = &d.visit;
+                carried[k] = memo.indexed(
+                    &v.rel,
+                    &v.infos,
+                    &v.config,
+                    v.update,
+                    &d.entries.generated,
+                    &d.entries.merged,
+                );
+                if carried[k].is_none() {
+                    Session::materialize(d);
+                }
+            }
+        }
+        let all = std::mem::take(&mut st.dirs);
+        drop(st);
+        let no_deps = vec![Vec::new(); dirs.len()];
+        let outs: Vec<(Vec<Record>, Vec<Event>)> = pool::run(
+            dirs.len(),
+            &no_deps,
+            self.threads,
+            &|k, _: &[OnceLock<(Vec<Record>, Vec<Event>)>], worker: &mut Worker| {
+                let d = &all[dirs[k]];
+                let Some(memo) = &self.memo else {
+                    return index_dir(&self.run, d, worker, &None);
+                };
+                let v = &d.visit;
+                let entry = match &carried[k] {
+                    Some(e) => e.clone(),
+                    None => {
+                        let rec: Rec = Some(Arc::default());
+                        let (records, events) = index_dir(&self.run, d, worker, &rec);
+                        memo.index_entry(
+                            &v.infos,
+                            &v.config,
+                            v.update,
+                            &d.entries.generated,
+                            &d.entries.merged,
+                            &rec,
+                            &records,
+                            &events,
+                        )
+                    }
+                };
+                memo.keep_index(&v.rel, entry.clone());
+                (entry.records.clone(), entry.events.clone())
+            },
+        );
+        let mut st = self.state();
+        st.dirs = all;
+        for (&i, (records, events)) in dirs.iter().zip(outs) {
+            st.dirs[i].events.extend(events);
+            for r in records {
+                st.index.add(r);
+            }
+        }
+        Ok(())
+    }
+
+    fn visit(&self, rels: &[String]) -> Result<Vec<DirInfo>, String> {
+        let _timed = orion_axl::timing::stage("visit");
+        if rels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self.state();
+        let mut configure = |parent: &Config, rel: &str, f: Option<&File>, wc: &Arc<WalkConfig>| {
+            self.configure_core(parent, rel, f, wc)
+        };
+        let walked = match st.walker.visit_rels(rels, &mut configure) {
+            Ok(w) => w,
+            Err(e) => {
+                drop(st);
+                return Err(self.fatal(e));
+            }
+        };
+        Ok(self.add_walked(&mut st, walked))
+    }
+
+    fn on_resolve(&self) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("on_resolve");
+        Session::flush(&mut self.state());
+        self.lifecycle(Hook::OnResolve)
+    }
+
+    fn resolve(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("resolve");
+        let mut st = self.state();
+        Session::flush(&mut st);
+        let index = match &st.finished {
+            Some(ix) => ix.clone(),
+            None => {
+                let index = std::mem::take(&mut st.index);
+                let (ix, log) = match &self.memo {
+                    Some(memo) => {
+                        let f = memo.finish(index);
+                        (f.index.clone(), f.log.clone())
+                    }
+                    None => {
+                        let mut index = index;
+                        let mut log = Vec::new();
+                        index.finish(&mut log);
+                        (Arc::new(index), log)
+                    }
+                };
+                for l in log {
+                    st.rep.report(Event::Log(l));
+                }
+                st.finished = Some(ix.clone());
+                ix
+            }
+        };
+        let mut ids: Vec<usize> = Vec::with_capacity(dirs.len());
+        let mut carried: Vec<Option<Arc<memo::ResolveEntry>>> = Vec::with_capacity(dirs.len());
+        for &i in dirs {
+            let d = &mut st.dirs[i];
+            if d.entries.carried
+                && d.entries.resolved.is_none()
+                && let Some(m) = &d.entries.merged
+            {
+                let memo = self.memo.as_ref().expect("carried in a watch cycle");
+                match memo.resolved(&d.visit.rel, m, &index) {
+                    Some(r) => {
+                        ids.push(i);
+                        carried.push(Some(r));
+                        continue;
+                    }
+                    None => Session::materialize(d),
+                }
+            }
+            if d.visited.is_some() {
+                ids.push(i);
+                carried.push(None);
+            }
+        }
+        let slots: Vec<Mutex<Option<Visited>>> = ids
+            .iter()
+            .map(|&i| Mutex::new(st.dirs[i].visited.take()))
+            .collect();
+        let merged: Vec<Option<Arc<memo::MergeEntry>>> = ids
+            .iter()
+            .map(|&i| st.dirs[i].entries.merged.clone())
+            .collect();
+        drop(st);
+        type Out = (Option<Visited>, Vec<Event>, Option<Arc<memo::ResolveEntry>>);
+        let no_deps = vec![Vec::new(); ids.len()];
+        let outs: Vec<Out> = pool::run(
+            ids.len(),
+            &no_deps,
+            self.threads,
+            &|k, _: &[OnceLock<Out>], worker: &mut Worker| {
+                if let Some(r) = &carried[k] {
+                    return (None, r.events.clone(), Some(r.clone()));
+                }
+                let v = slots[k]
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("each directory resolves once");
+                let (Some(memo), Some(m)) = (&self.memo, &merged[k]) else {
+                    let (v, events) = resolve_dir(&self.run, &index, v, worker, &None);
+                    return (Some(v), events, None);
+                };
+                let rec: Rec = Some(Arc::default());
+                let (v, events) = resolve_dir(&self.run, &index, v, worker, &rec);
+                let r = memo.keep_resolve(&v.rel, m.clone(), &rec, &v, &events);
+                (Some(v), events, Some(r))
+            },
+        );
+        let mut st = self.state();
+        for (&i, (v, events, entry)) in ids.iter().zip(outs) {
+            for e in events {
+                st.rep.report(e);
+            }
+            let d = &mut st.dirs[i];
+            if let Some(r) = entry {
+                if v.is_none() {
+                    self.memo
+                        .as_ref()
+                        .unwrap()
+                        .keep_resolve_entry(&d.visit.rel, r.clone());
+                }
+                d.entries.resolved = Some(r);
+            }
+            if v.is_some() {
+                d.visited = v;
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("emit");
+        let mut st = self.state();
+        Session::flush(&mut st);
+        if st.rep.failed {
+            return Ok(());
+        }
+        let loads = self.run.langs.loads(&self.root_config);
+        let fixer = LoadFixer::new(&loads);
+        let st = &mut *st;
+        for &i in dirs {
+            let d = &mut st.dirs[i];
+            if d.entries.carried {
+                let memo = self.memo.as_ref().expect("carried in a watch cycle");
+                let emitted = d
+                    .entries
+                    .resolved
+                    .as_ref()
+                    .and_then(|r| memo.emitted(&d.visit.rel, r));
+                match emitted {
+                    Some(e) => {
+                        memo.keep_emit_entry(&d.visit.rel, e.clone());
+                        st.apply(e.emitted.clone());
+                        continue;
+                    }
+                    None => Session::materialize(d),
+                }
+            }
+            let Some(v) = d.visited.as_mut() else {
+                continue;
+            };
+            if v.mapped_kinds.is_empty() {
+                fixer.fix(&mut v.file);
+            } else {
+                LoadFixer::new(&apply_kind_mappings(&v.mapped_kinds, &loads)).fix(&mut v.file);
+            }
+            let emitted = emit(&self.options, &self.run.root, &mut v.file);
+            if let Some(memo) = &self.memo
+                && let Some(r) = &d.entries.resolved
+                && emitted.as_ref().is_ok_and(|e| e.wrote.is_none())
+            {
+                memo.keep_emit(&d.visit.rel, r.clone(), emitted.clone());
+            }
+            if let Ok(Emission {
+                wrote: Some(content),
+                ..
+            }) = &emitted
+            {
+                let rel = v
+                    .file
+                    .path
+                    .strip_prefix(&self.run.root)
+                    .unwrap_or(&v.file.path);
+                st.written
+                    .push((rel.to_string_lossy().replace('\\', "/"), content.clone()));
+            }
+            st.apply(emitted);
+        }
+        if let Some(p) = &self.options.patch
+            && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())
+        {
+            st.rep
+                .report(Event::error(format!("open {}: {e}", p.display())));
+        }
+        Ok(())
+    }
+
+    fn on_finish(&self) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("on_finish");
+        Session::flush(&mut self.state());
+        self.lifecycle(Hook::OnFinish)
+    }
+
+    fn failed(&self) -> bool {
+        self.state().rep.failed
+    }
+
+    fn build_file(&self, dir: usize) -> Result<Option<Arc<BuildFileView>>, String> {
+        let st = self.state();
+        let d = st
+            .dirs
+            .get(dir)
+            .ok_or_else(|| format!("no directory {dir}"))?;
+        let e = &d.entries;
+        let file = match (&d.visited, &d.generated) {
+            (Some(v), _) => Some(&v.file),
+            (None, Some(g)) => g.file.as_ref(),
+            (None, None) if e.carried => match (&e.resolved, &e.merged, &e.generated) {
+                (Some(r), _, _) => Some(&r.visited.file),
+                (None, Some(m), _) => Some(&m.visited.file),
+                (None, None, Some(g)) => g
+                    .generated
+                    .as_ref()
+                    .and_then(|g| g.file.as_ref())
+                    .or(d.visit.file()),
+                (None, None, None) => d.visit.file(),
+            },
+            (None, None) => d.visit.file(),
+        };
+        Ok(file.map(|f| build_file_view(f, &self.run.root)))
+    }
+
+    fn say(&self, messages: Vec<Message>) {
+        let mut st = self.state();
+        for e in said(&self.run.root, None, messages) {
+            st.rep.report(e);
+        }
+    }
+}
+
+/// The renderings of [`generate_rules`]: every updated directory of `ids`
+/// generates, after the updated directories below it as in a run, and for
+/// each one holding a `BUILD.want`, its languages' generated rules alone in
+/// an empty BUILD file, with their [`GAZELLE_IMPORTS_KEY`] private data as
+/// an attribute and loads fixed for every language's kinds. Messages go to
+/// the reporter, the extraction errors first, then each directory's, in
+/// visit order.
+fn render_generated(
+    run: &Run,
+    root: &Config,
+    threads: usize,
+    st: &mut State,
+    ids: &[usize],
+    rendered: &mut BTreeMap<String, Vec<u8>>,
+) {
+    let updated: Vec<usize> = ids
+        .iter()
+        .copied()
+        .filter(|&i| st.dirs[i].visit.update)
+        .collect();
+    let pos: BTreeMap<&str, usize> = updated
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| (st.dirs[i].visit.rel.as_str(), k))
+        .collect();
+    let mut deps = vec![Vec::new(); updated.len()];
+    for (k, &i) in updated.iter().enumerate() {
+        let mut r = st.dirs[i].visit.rel.as_str();
+        while !r.is_empty() {
+            r = walk::parent(r);
+            if let Some(&p) = pos.get(r) {
+                deps[p].push(k);
+                break;
+            }
+        }
+    }
+    let fixer = LoadFixer::new(&run.langs.loads(root));
+    let n_langs = run.langs.langs.len();
+    let dirs = &st.dirs;
+    type Out = (Vec<Event>, Option<Vec<u8>>, Vec<Pending>);
+    let outs: Vec<Out> = pool::run(
+        updated.len(),
+        &deps,
+        threads,
+        &|k, done: &[OnceLock<Out>], worker: &mut Worker| {
+            let d = &dirs[updated[k]];
+            let children = deps[k]
+                .iter()
+                .map(|&j| done[j].get().expect("a child generates first").2.as_slice());
+            let (contributions, mut up) = gather_contributions(&d.visit.rel, n_langs, children);
+            let mut events = Vec::new();
+            let out = generate_langs(
+                run,
+                &d.visit,
+                d.visit.file(),
+                &d.srcs,
+                &contributions,
+                worker,
+                &mut events,
+                &None,
+            );
+            up.extend(out.pending);
+            if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
+                return (events, None, up);
+            }
+            let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
+            f.profile = run.profile.clone();
+            for mut r in out.rules {
+                let imports = r
+                    .private
+                    .data
+                    .iter()
+                    .find(|(key, _)| key == GAZELLE_IMPORTS_KEY);
+                if let Some(e) = imports.and_then(|(_, value)| expr_from_value(value)) {
+                    r.set_attr(GAZELLE_IMPORTS_KEY, e);
+                }
+                f.insert_rule(r);
+            }
+            fixer.fix(&mut f);
+            (events, Some(f.format()), up)
+        },
+    );
+    for &i in ids {
+        for e in std::mem::take(&mut st.dirs[i].events) {
+            st.rep.report(e);
+        }
+    }
+    for (k, (events, content, _)) in outs.into_iter().enumerate() {
+        for e in events {
+            st.rep.report(e);
+        }
+        if let Some(content) = content {
+            rendered.insert(st.dirs[updated[k]].visit.rel.clone(), content);
+        }
+    }
+}
+
+/// Each language's configuration of directory `rel`, from its parent's:
+/// typed directive values, then the `configure` callback. What the callbacks
+/// read through their hosts goes to `rec`.
+///
+/// A callback sees the other languages' values as Gazelle's languages see
+/// each other's configuration (see [`orion_axl::OtherConfigs`]), and a value
+/// it sets with `ctx.set_other_config` is this directory's: it replaces the
+/// value of a language configured earlier in run order, and is the value a
+/// later language starts from, before its own directives here. Unlike
+/// Gazelle, where a language that runs first writes into the parent
+/// directory's configuration, a write never reaches the parent directory or
+/// its other subdirectories.
+fn configure_languages(
+    run: &Run,
+    rel: &str,
+    file: Option<&File>,
+    build_file_names: &[String],
+    parent: &[Arc<LangConfig>],
+    worker: &mut Worker,
+    rec: &Rec,
+) -> (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>) {
+    let mut events = Vec::new();
+    let mut errs = Vec::new();
+    let directives = file.map(|f| f.directives.as_slice()).unwrap_or(&[]);
+    let view = file.map(|f| build_file_view(f, &run.root));
+    let n = run.langs.langs.len();
+    let mut out: Vec<Arc<LangConfig>> = Vec::with_capacity(n);
+    // The values each language not yet configured starts from: its parent's,
+    // with what earlier callbacks set for it.
+    let mut bases: Vec<Arc<Vec<(String, AttrValue)>>> =
+        parent.iter().map(|p| p.values.clone()).collect();
+    for (li, lang) in run.langs.langs.iter().enumerate() {
+        let own: Vec<Directive> = directives
+            .iter()
+            .filter(|d| run.langs.reads(li, d))
+            .cloned()
+            .collect();
+        let values = if own.is_empty() {
+            bases[li].clone()
+        } else {
+            let (values, e) = typed_values(&lang.spec.directives, &bases[li], &own);
+            errs.extend(e);
+            Arc::new(values)
+        };
+        let others = OtherConfigs {
+            names: run.langs.names.clone(),
+            values: out
+                .iter()
+                .map(|c| c.values.clone())
+                .chain(std::iter::once(values.clone()))
+                .chain(bases[li + 1..].iter().cloned())
+                .collect(),
+        };
+        let request = ConfigureRequest {
+            rel: rel.to_owned(),
+            config: values.to_vec(),
+            directives: own.into_iter().map(|d| (d.key, d.value)).collect(),
+            data: parent[li].data.clone(),
+            build_file: view.clone(),
+            should_fix: run.should_fix,
+            repos: run.repos.clone(),
+            bzlmod: run.bzlmod,
+            build_file_names: build_file_names.to_vec(),
+            index: run.index.to_owned(),
+            repo_root: run.root.to_string_lossy().into_owned(),
+            others,
+            host: HostRef::new(ConfigureHost {
+                names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang: li,
+                rec: rec.clone(),
+            }),
+        };
+        let data = match worker.configure(&lang.spec, &request) {
+            Ok(o) => {
+                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                for w in o.writes {
+                    let Some(target) = run.langs.names.iter().position(|n| *n == w.lang) else {
+                        continue;
+                    };
+                    if target < li {
+                        let c = &mut out[target];
+                        if let Some(values) = with_value(&c.values, &w.key, w.value) {
+                            *c = Arc::new(LangConfig {
+                                values,
+                                data: c.data.clone(),
+                            });
+                        }
+                    } else if let Some(values) = with_value(&bases[target], &w.key, w.value) {
+                        bases[target] = values;
+                    }
+                }
+                o.data
+            }
+            Err(e) => {
+                events.extend(failed_call(&run.root, e));
+                parent[li].data.clone()
+            }
+        };
+        let cfg = LangConfig { values, data };
+        out.push(if cfg == *parent[li] {
+            parent[li].clone()
+        } else {
+            Arc::new(cfg)
+        });
+    }
+    (out, events, errs)
+}
+
+/// `values` with `key` set to `value`, or None when it has no `key`.
+fn with_value(
+    values: &[(String, AttrValue)],
+    key: &str,
+    value: AttrValue,
+) -> Option<Arc<Vec<(String, AttrValue)>>> {
+    let mut values = values.to_vec();
+    values.iter_mut().find(|(k, _)| k == key)?.1 = value;
+    Some(Arc::new(values))
+}
+
+/// Runs each enabled language's `fix` on `file`, in run order, each seeing
+/// the edits of the languages before it. Failures and what the callbacks
+/// said go to `events`.
+fn fix_langs(
+    run: &Run,
+    v: &Visit<Config>,
+    file: &mut File,
+    worker: &mut Worker,
+    events: &mut Vec<Event>,
+) {
+    let c = &v.config;
+    for (li, lang) in run.langs.langs.iter().enumerate() {
+        if !c.lang_enabled(&lang.spec.name) || lang.spec.callback(Hook::Fix).is_none() {
+            continue;
+        }
+        let request = FixRequest {
+            rel: v.rel.clone(),
+            config: c.lang[li].values.to_vec(),
+            data: c.lang[li].data.clone(),
+            build_file: build_file_view(file, &run.root),
+            should_fix: run.should_fix,
+            host: HostRef::new(NamesHost(run.apparent.clone())),
+        };
+        match worker.fix(&lang.spec, &request) {
+            Err(e) => events.extend(failed_call(&run.root, e)),
+            Ok(o) => {
+                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                let mut log = Vec::new();
+                let applied = apply_fix(file, o.edits, &mut log);
+                events.extend(log.into_iter().map(Event::Log));
+                if let Err(e) = applied {
+                    events.push(Event::critical(&lang.spec.name, e));
+                }
+            }
+        }
+    }
+}
+
+/// A contribution on its way up to the directory it is for.
+#[derive(Debug, Clone)]
+struct Pending {
+    lang: usize,
+    target: String,
+    contribution: Contribution,
+}
+
+/// The contributions of `children` for directory `rel`, by language, each
+/// ordered by contributing directory, and the rest, passed further up.
+fn gather_contributions<'a>(
+    rel: &str,
+    n_langs: usize,
+    children: impl Iterator<Item = &'a [Pending]>,
+) -> (Vec<Arc<Vec<Contribution>>>, Vec<Pending>) {
+    let mut mine: Vec<Vec<Contribution>> = vec![Vec::new(); n_langs];
+    let mut up = Vec::new();
+    for p in children.flatten() {
+        if p.target == rel {
+            mine[p.lang].push(p.contribution.clone());
+        } else {
+            up.push(p.clone());
+        }
+    }
+    let mine = mine
+        .into_iter()
+        .map(|mut cs| {
+            cs.sort_by(|a, b| a.rel.cmp(&b.rel));
+            Arc::new(cs)
+        })
+        .collect();
+    (mine, up)
+}
+
+/// What the languages generating one directory emitted.
+#[derive(Default)]
+struct LangsOut {
+    rules: Vec<Rule>,
+    empty: Vec<Rule>,
+    /// The directories languages asked to index, in order.
+    index_dirs: Vec<String>,
+    /// What `ctx.targets.provide` indexed: the language, the provider and
+    /// what it provides.
+    provided: Vec<(usize, Provider, Vec<Symbol>)>,
+    /// Edits `ctx.targets.edit_existing` asked for.
+    edits: Vec<ExistingEdit>,
+    /// Contributions for directories above.
+    pending: Vec<Pending>,
+}
+
+/// Runs each enabled language's `generate` in directory `v`, whose BUILD
+/// file is `file`, in run order, each seeing the rules the languages before
+/// it generated and marked empty, and its own `contributions` from
+/// directories below. Failures and what the callbacks said go to `events`;
+/// what they read through their hosts to `rec`.
+#[allow(clippy::too_many_arguments)]
+fn generate_langs(
+    run: &Run,
+    v: &Visit<Config>,
+    file: Option<&File>,
+    srcs: &[LangSources],
+    contributions: &[Arc<Vec<Contribution>>],
+    worker: &mut Worker,
+    events: &mut Vec<Event>,
+    rec: &Rec,
+) -> LangsOut {
+    let c = &v.config;
+    let langs = &run.langs;
+    let view = file.map(|f| build_file_view(f, &run.root));
+    let existing = Arc::new(file.map(|f| f.rules.clone()).unwrap_or_default());
+    let files = Files {
+        regular: v.regular_files.clone(),
+        subdirs: v.subdirs.clone(),
+        generated: v.gen_files.clone(),
+    };
+    let mut out = LangsOut::default();
+    let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();
+    for (li, lang) in langs.langs.iter().enumerate() {
+        if !c.lang_enabled(&lang.spec.name) {
+            continue;
+        }
+        let LangSources { groups } = srcs.get(li).cloned().unwrap_or_default();
+        let request = GenerateRequest {
+            rel: v.rel.clone(),
+            repo_name: c.repo_name.clone(),
+            dir_name: dir_name(&run.root, &v.rel),
+            config: c.lang[li].values.to_vec(),
+            data: c.lang[li].data.clone(),
+            files: files.clone(),
+            build_file: view.clone(),
+            sources: groups,
+            other_gen: out.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
+            other_empty: out.empty.iter().map(|r| rule_view(r, r.kind())).collect(),
+            contributions: contributions.get(li).cloned().unwrap_or_default(),
+            run_kinds: langs.declared.clone(),
+            host: HostRef::new(GenerateHost {
+                names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang: li,
+                rules: existing.clone(),
+                kinds: lang.kinds.clone(),
+                alias_map: c.alias_map.clone(),
+                kind_map: c.kind_map.clone(),
+                rec: rec.clone(),
+                lang_name: lang.spec.name.clone(),
+                rel: v.rel.clone(),
+                extract_errors: extract_errors.clone(),
+            }),
+        };
+        let result = worker.generate(&lang.spec, &request);
+        events.append(&mut extract_errors.lock().unwrap().events);
+        match result {
+            Err(e) => events.extend(failed_call(&run.root, e)),
+            Ok(o) => {
+                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                out.index_dirs.extend(o.index_dirs);
+                for t in o.targets {
+                    let mut r = Rule::new(&t.kind, &t.name);
+                    for (k, val) in t.attrs {
+                        if val.has_import() {
+                            r.private.pending.push((k, val));
+                        } else if let Some(e) = expr_from_value(&val) {
+                            r.set_attr(&k, e);
+                        }
+                    }
+                    r.private.lang = Some(li);
+                    r.private.kind = langs.kind_of(li, &t.kind);
+                    r.private.insert_at = t.insert_at;
+                    r.private.provides = t.provides;
+                    r.private.data = t.private;
+                    out.rules.push(r);
+                }
+                for (kind, name) in o.empty {
+                    let mut r = Rule::new(&kind, &name);
+                    r.private.lang = Some(li);
+                    r.private.kind = langs.kind_of(li, &kind);
+                    out.empty.push(r);
+                }
+                out.provided.extend(
+                    o.provided
+                        .into_iter()
+                        .map(|(provider, symbols)| (li, provider, symbols)),
+                );
+                out.edits.extend(o.edits);
+                for (target, key, value) in o.contributed {
+                    out.pending.push(Pending {
+                        lang: li,
+                        target,
+                        contribution: Contribution {
+                            rel: v.rel.clone(),
+                            key,
+                            value,
+                        },
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What generating one updated directory produced.
+struct GenOut {
+    events: Vec<Event>,
+    /// Errors reported with the walk's.
+    walk_errors: Vec<String>,
+    /// None when the directory has no BUILD file and nothing was generated.
+    generated: Option<Generated>,
+    index_dirs: Vec<String>,
+    /// The index records of what languages provided.
+    provided: Vec<Record>,
+    /// Contributions for directories above, this one's and those it passes
+    /// on.
+    pending: Vec<Pending>,
+}
+
+/// Fixes and generates updated directory `v` and applies `map_kind`;
+/// `contributions` are each language's from directories below. `taken` is
+/// the directory's BUILD file when the run took it from the listing (see
+/// [`Walker::take_file`]); otherwise generation works on a copy of the
+/// listing's. What the callbacks read through their hosts goes to `rec`.
+fn generate_dir(
+    run: &Run,
+    v: &Visit<Config>,
+    taken: Option<File>,
+    srcs: &[LangSources],
+    contributions: &[Arc<Vec<Contribution>>],
+    worker: &mut Worker,
+    rec: &Rec,
+) -> GenOut {
+    let c = &v.config;
+    let langs = &run.langs;
+    let mut out = GenOut {
+        events: Vec::new(),
+        walk_errors: Vec::new(),
+        generated: None,
+        index_dirs: Vec::new(),
+        provided: Vec::new(),
+        pending: Vec::new(),
+    };
+    let mut file = taken.or_else(|| v.file().cloned());
+    if let Some(f) = &mut file {
+        fix_langs(run, v, f, worker, &mut out.events);
+    }
+    let LangsOut {
+        rules: mut rules_gen,
+        mut empty,
+        index_dirs,
+        provided,
+        edits,
+        pending,
+    } = generate_langs(
+        run,
+        v,
+        file.as_ref(),
+        srcs,
+        contributions,
+        worker,
+        &mut out.events,
+        rec,
+    );
+    out.index_dirs = index_dirs;
+    out.pending = pending;
+    if c.index_libraries {
+        for (li, provider, symbols) in provided {
+            let lang = langs.langs[li].spec.name.clone();
+            let (label, origin) = match provider {
+                Provider::Label(name) if name.starts_with("//") || name.starts_with('@') => {
+                    match Label::parse(&name) {
+                        Ok(mut l) => {
+                            if l.repo.is_empty() || l.repo == "@" {
+                                l.repo = c.repo_name.clone();
+                            }
+                            (l, Origin::Provided)
+                        }
+                        Err(e) => {
+                            out.events.push(Event::critical(
+                                &lang,
+                                format!("language `{lang}`: ctx.targets.provide: {e}"),
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                Provider::Label(name) => {
+                    (Label::new(&c.repo_name, &v.rel, &name), Origin::Provided)
+                }
+                Provider::Import(import) => (
+                    Label::new(&c.repo_name, &v.rel, ""),
+                    Origin::Deferred(Arc::new(Deferred {
+                        import,
+                        resolve: c.resolve.clone(),
+                    })),
+                ),
+            };
+            out.provided.push(Record {
+                label,
+                kind: String::new(),
+                imported_as: symbols
+                    .into_iter()
+                    .map(|s| ImportSpec {
+                        lang: s.lang,
+                        imp: s.imp,
+                    })
+                    .collect(),
+                embeds: Vec::new(),
+                lang,
+                origin,
+            });
+        }
+    }
+    if file.is_none() && rules_gen.is_empty() {
+        return out;
+    }
+    if let Some(f) = &mut file {
+        for e in &edits {
+            for r in f.rules.iter_mut().filter(|r| r.name() == e.name) {
+                if let Some(k) = &e.kind {
+                    r.set_kind(k);
+                }
+                for a in &e.remove {
+                    r.del_attr(a);
+                }
+            }
+        }
+    }
+
+    // map_kind applies to generated and existing rules alike.
+    let mut mapped_kinds = Vec::new();
+    let mut mapped_kind_info: BTreeMap<String, Arc<KindInfo>> = BTreeMap::new();
+    {
+        let mut record =
+            |kind: &str, mapped_kinds: &mut Vec<MappedKind>| -> Result<Option<String>, String> {
+                let Some(repl) = lookup_map_kind(&c.kind_map, kind)? else {
+                    return Ok(None);
+                };
+                mapped_kind_info.insert(
+                    repl.kind_name.clone(),
+                    langs.kinds.get(kind).cloned().unwrap_or_default(),
+                );
+                mapped_kinds.push(repl.clone());
+                Ok(Some(repl.kind_name))
+            };
+        let existing = file.iter_mut().flat_map(|f| f.rules.iter_mut());
+        for r in rules_gen.iter_mut().chain(existing) {
+            match record(r.kind(), &mut mapped_kinds) {
+                Err(e) => out.walk_errors.push(format!("looking up mapped kind: {e}")),
+                Ok(Some(name)) => r.set_kind(&name),
+                Ok(None) => {}
+            }
+            let first = r
+                .args()
+                .first()
+                .and_then(|a| a.as_ident())
+                .map(str::to_owned);
+            if let Some(ident) = first
+                && langs.kinds.contains_key(&ident)
+            {
+                match record(&ident, &mut mapped_kinds) {
+                    Err(e) => out.walk_errors.push(format!("looking up mapped kind: {e}")),
+                    Ok(Some(name)) => r.update_arg(0, starlark_cst::Expr::ident(name)),
+                    Ok(None) => {}
+                }
+            }
+        }
+        for r in &mut empty {
+            if let Some(repl) = c.kind_map.get(r.kind()).cloned() {
+                mapped_kind_info.insert(
+                    repl.kind_name.clone(),
+                    langs.kinds.get(r.kind()).cloned().unwrap_or_default(),
+                );
+                mapped_kinds.push(repl.clone());
+                r.set_kind(&repl.kind_name);
+            }
+        }
+    }
+    let mut state_mapped: Vec<MappedKind> = c.kind_map.values().cloned().collect();
+    state_mapped.extend(mapped_kinds.iter().cloned());
+    let (aliased, errs) = resolve_alias_map(&c.alias_map, &c.kind_map);
+    out.walk_errors.extend(
+        errs.into_iter()
+            .map(|e| format!("looking up mapped kind: {e}")),
+    );
+    out.generated = Some(Generated {
+        rules_gen,
+        empty,
+        file,
+        mapped_kinds,
+        mapped_kind_info,
+        aliased,
+        state_mapped,
+    });
+    out
+}
+
+/// Merges a directory's generated rules into its BUILD file, or a new one,
+/// before resolution.
+fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>) {
+    let c = &v.config;
+    let mut events = Vec::new();
+    let mut rules_gen: Vec<GenRule> = g
+        .rules_gen
+        .into_iter()
+        .map(|rule| GenRule {
+            rule,
+            inserted: None,
+        })
+        .collect();
+    let file = match g.file {
+        None => {
+            let path = run.root.join(&v.rel).join(c.default_build_file_name());
+            let mut f = File::empty(path, &v.rel);
+            f.profile = run.profile.clone();
+            for r in &mut rules_gen {
+                r.inserted = Some(f.insert_rule(r.rule.clone()));
+            }
+            f
+        }
+        Some(mut f) => {
+            let mut log = Vec::new();
+            let kind_info = kind_info_fn(&run.langs, &g.mapped_kind_info);
+            merge_file(
+                &mut f,
+                MergeArgs {
+                    phase: Phase::PreResolve,
+                    empty: &g.empty,
+                    generated: &mut rules_gen,
+                    kind_info: &kind_info,
+                    aliased: &g.aliased,
+                    opts: run.merge,
+                },
+                &mut log,
+            );
+            events.extend(log.into_iter().map(Event::Log));
+            f
+        }
+    };
+    (
+        Visited {
+            rel: v.rel.clone(),
+            config: Arc::new(c.clone()),
+            rules_gen,
+            empty: g.empty,
+            file,
+            mapped_kinds: g.mapped_kinds,
+            mapped_kind_info: g.mapped_kind_info,
+            aliased: g.aliased,
+            state_mapped: g.state_mapped,
+            files: Arc::new(v.regular_files.clone()),
+        },
+        events,
+    )
+}
+
+/// The kind info merging uses for a rule: its language's, when generated,
+/// else by kind, mapped kinds included.
+fn kind_info_fn<'a>(
+    langs: &'a Languages,
+    mapped: &'a BTreeMap<String, Arc<KindInfo>>,
+) -> impl Fn(&Rule) -> KindInfo + 'a {
+    move |r: &Rule| {
+        if let Some(k) = &r.private.kind {
+            return (**k).clone();
+        }
+        mapped
+            .get(r.kind())
+            .or_else(|| langs.kinds.get(r.kind()))
+            .map(|k| (**k).clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The records of a directory's rules for the index: the merged rules of an
+/// updated directory, the rules as read of one only indexed, when its
+/// configuration indexes libraries. What the `imports` callbacks read
+/// through their hosts goes to `rec`.
+fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>, Vec<Event>) {
+    let v = &d.visit;
+    let c = &v.config;
+    let mut records = d.provided.clone();
+    let mut events = Vec::new();
+    if !c.index_libraries {
+        return (records, events);
+    }
+    let files = Arc::new(v.regular_files.clone());
+    let (file, state) = if v.update {
+        let Some(visited) = &d.visited else {
+            return (records, events);
+        };
+        (
+            &visited.file,
+            KindState {
+                alias_map: &c.alias_map,
+                mapped: visited.state_mapped.clone(),
+            },
+        )
+    } else {
+        let Some(f) = v.file() else {
+            return (records, events);
+        };
+        (
+            f,
+            KindState {
+                alias_map: &c.alias_map,
+                mapped: c.kind_map.values().cloned().collect(),
+            },
+        )
+    };
+    for r in &file.rules {
+        index_rule(
+            run,
+            c,
+            &v.rel,
+            &files,
+            r,
+            &state,
+            worker,
+            &mut records,
+            &mut events,
+            rec,
+        );
+    }
+    (records, events)
+}
+
+/// Adds `r`, a rule of directory `rel`, to the index when its language says
+/// how it is imported: a generated rule by its `provides`, else through the
+/// `imports` hook of the language that generated it or, for a rule of a kind
+/// another language declares, of that language, as Gazelle indexes a rule
+/// by its kind.
+#[allow(clippy::too_many_arguments)]
+fn index_rule(
+    run: &Run,
+    c: &Config,
+    rel: &str,
+    files: &Arc<Vec<String>>,
+    r: &Rule,
+    state: &KindState,
+    worker: &mut Worker,
+    records: &mut Vec<Record>,
+    events: &mut Vec<Event>,
+    rec: &Rec,
+) {
+    let Some((li, inverse)) = state.resolver(&run.langs, r) else {
+        return;
+    };
+    let kind = inverse.as_deref().unwrap_or(r.kind());
+    let li = match run.langs.builtins.get(kind) {
+        Some(&owner) if r.private.provides.is_empty() && run.langs.kind_of(li, kind).is_none() => {
+            owner
+        }
+        _ => li,
+    };
+    let lang = &run.langs.langs[li];
+    if !c.lang_enabled(&lang.spec.name) {
+        return;
+    }
+    let label = Label::new(&c.repo_name, rel, &r.name());
+    let (imported_as, embeds) = if r.private.lang == Some(li) && !r.private.provides.is_empty() {
+        let imps = r
+            .private
+            .provides
+            .iter()
+            .map(|s| ImportSpec {
+                lang: s.lang.clone(),
+                imp: s.imp.clone(),
+            })
+            .collect();
+        (imps, Vec::new())
+    } else {
+        let request = RuleRequest {
+            rel: rel.to_owned(),
+            config: c.lang[li].values.to_vec(),
+            data: c.lang[li].data.clone(),
+            rule: rule_view(r, inverse.as_deref().unwrap_or(r.kind())),
+            label: label.to_string(),
+            files: files.clone(),
+            finders: Arc::default(),
+            host: HostRef::new(RuleHost {
+                names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang_index: li,
+                resolve: c.resolve.clone(),
+                index: None,
+                from: label.clone(),
+                lang: lang.spec.name.clone(),
+                rec: rec.clone(),
+            }),
+        };
+        match worker.imports(&lang.spec, &request) {
+            Err(e) => {
+                events.extend(failed_call(&run.root, e));
+                return;
+            }
+            Ok(o) => {
+                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                let Some(ix) = o.indexed.filter(|ix| ix.importable) else {
+                    return;
+                };
+                let mut embeds = Vec::new();
+                for e in &ix.embeds {
+                    match Label::parse(e) {
+                        Ok(l) => embeds.push(l.abs(&label.repo, &label.pkg)),
+                        Err(err) => {
+                            events.push(Event::error(format!("language {}: {err}", lang.spec.name)))
+                        }
+                    }
+                }
+                (ix.imports, embeds)
+            }
+        }
+    };
+    records.push(Record {
+        label,
+        kind: r.kind().to_owned(),
+        imported_as,
+        embeds,
+        lang: lang.spec.name.clone(),
+        origin: Origin::Rule,
+    });
+}
+
+/// The languages enabled in configuration `c` with a `find` callback, with
+/// their configuration there, for `ctx.finders`.
+fn finders(langs: &Languages, c: &Config) -> Arc<Vec<Finder>> {
+    Arc::new(
+        langs
+            .langs
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| c.lang_enabled(&l.spec.name) && l.spec.callback(Hook::Find).is_some())
+            .map(|(li, l)| Finder {
+                language: l.spec.clone(),
+                config: c.lang[li].values.to_vec(),
+                data: c.lang[li].data.clone(),
+            })
+            .collect(),
+    )
+}
+
+/// Resolves directory `v`'s generated rules and merges their resolve
+/// attributes into its file. A rule is resolved by its language's `resolve`
+/// callback, or, when it holds placeholders and its language has none, by
+/// the AXL library's default chain. What the callbacks read through their
+/// hosts, index lookups included, goes to `rec`.
+fn resolve_dir(
+    run: &Run,
+    index: &Arc<RuleIndex>,
+    mut v: Visited,
+    worker: &mut Worker,
+    rec: &Rec,
+) -> (Visited, Vec<Event>) {
+    let mut events = Vec::new();
+    let c = v.config.clone();
+    let state = KindState {
+        alias_map: &c.alias_map,
+        mapped: v.state_mapped.clone(),
+    };
+    let finders = finders(&run.langs, &c);
+    for g in &mut v.rules_gen {
+        let target: &mut Rule = match g.inserted {
+            Some(id) => v
+                .file
+                .rule_mut(id)
+                .expect("an inserted rule is in its file"),
+            None => &mut g.rule,
+        };
+        let Some((li, inverse)) = state.resolver(&run.langs, target) else {
+            continue;
+        };
+        let lang = &run.langs.langs[li];
+        if lang.spec.callback(Hook::Resolve).is_none() && target.private.pending.is_empty() {
+            continue;
+        }
+        let from = Label::new(&c.repo_name, &v.rel, &target.name());
+        let request = RuleRequest {
+            rel: v.rel.clone(),
+            config: c.lang[li].values.to_vec(),
+            data: c.lang[li].data.clone(),
+            rule: rule_view(target, inverse.as_deref().unwrap_or(target.kind())),
+            label: from.to_string(),
+            files: v.files.clone(),
+            finders: finders.clone(),
+            host: HostRef::new(RuleHost {
+                names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang_index: li,
+                resolve: c.resolve.clone(),
+                index: Some(index.clone()),
+                from: from.clone(),
+                lang: lang.spec.name.clone(),
+                rec: rec.clone(),
+            }),
+        };
+        match worker.resolve(&lang.spec, &request) {
+            Err(e) => events.extend(failed_call(&run.root, e)),
+            Ok(o) => {
+                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                for (k, val) in o.attrs {
+                    set_resolved(target, &k, val);
+                }
+            }
+        }
+    }
+    let mut log = Vec::new();
+    let mapped_kind_info = std::mem::take(&mut v.mapped_kind_info);
+    let kind_info = kind_info_fn(&run.langs, &mapped_kind_info);
+    let empty = std::mem::take(&mut v.empty);
+    merge_file(
+        &mut v.file,
+        MergeArgs {
+            phase: Phase::PostResolve,
+            empty: &empty,
+            generated: &mut v.rules_gen,
+            kind_info: &kind_info,
+            aliased: &v.aliased,
+            opts: run.merge,
+        },
+        &mut log,
+    );
+    drop(kind_info);
+    v.empty = empty;
+    v.mapped_kind_info = mapped_kind_info;
+    events.extend(log.into_iter().map(Event::Log));
+    (v, events)
+}
+
+/// Sets attribute `key` of `r` to `value`, removing it when the value is
+/// None or an empty list.
+fn set_resolved(r: &mut Rule, key: &str, value: AttrValue) {
+    match &value {
+        AttrValue::None => r.del_attr(key),
+        AttrValue::List(items) if items.is_empty() => r.del_attr(key),
+        _ => match expr_from_value(&value) {
+            Some(e) => r.set_attr(key, e),
+            None => r.del_attr(key),
+        },
+    }
+}
+
+/// What emitting a file printed, and what it wrote.
+#[derive(Debug, Clone, Default)]
+struct Emission {
+    stdout: Vec<u8>,
+    /// The diff, in diff mode with a patch file.
+    patch: String,
+    /// Whether the run fails for it: a diff that is not empty.
+    fail: bool,
+    /// The content written, in fix mode.
+    wrote: Option<Vec<u8>>,
+}
+
+impl State {
+    /// Reports what emitting a file printed, or why it failed.
+    fn apply(&mut self, emitted: Result<Emission, String>) {
+        match emitted {
+            Err(e) => self.rep.report(Event::error(e)),
+            Ok(e) => {
+                self.rep.stdout.extend_from_slice(&e.stdout);
+                self.patch.push_str(&e.patch);
+                if e.fail {
+                    self.rep.report(Event::Fail);
+                }
+            }
+        }
+    }
+}
+
+/// Writes, prints or diffs `f` as `options.mode` says.
+fn emit(options: &Options, root: &Path, f: &mut File) -> Result<Emission, String> {
+    let mut out = Emission::default();
+    let content = f.format();
+    let old = f.content.clone().unwrap_or_default();
+    match options.mode {
+        Mode::Print => {
+            out.stdout
+                .extend_from_slice(format!(">>> {}\n", f.path.display()).as_bytes());
+            out.stdout.extend_from_slice(&content);
+        }
+        Mode::Fix => {
+            if old == content {
+                return Ok(out);
+            }
+            if let Some(parent) = f.path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            std::fs::write(&f.path, &content)
+                .map_err(|e| format!("open {}: {e}", f.path.display()))?;
+            if options.print0 {
+                out.stdout
+                    .extend_from_slice(f.path.to_string_lossy().as_bytes());
+                out.stdout.push(0);
+            }
+            out.wrote = Some(content.clone());
+            f.content = Some(content);
+        }
+        Mode::Diff => {
+            if old == content {
+                return Ok(out);
+            }
+            let rel = f
+                .path
+                .strip_prefix(root)
+                .unwrap_or(&f.path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let from = if f.path.exists() {
+                rel.as_str()
+            } else {
+                "/dev/null"
+            };
+            let a = if old.is_empty() {
+                Vec::new()
+            } else {
+                diff::split_lines(&String::from_utf8_lossy(&old))
+            };
+            let b = diff::split_lines(&String::from_utf8_lossy(&content));
+            let trim = |mut lines: Vec<String>| {
+                if lines.last().is_some_and(|l| l == "\n") {
+                    lines.pop();
+                }
+                lines
+            };
+            let text = diff::unified_diff(
+                &trim(a.clone()),
+                &trim(b.clone()),
+                from,
+                &rel,
+                "1970-01-01 00:00:00.000000001 +0000",
+                3,
+            );
+            if options.patch.is_some() {
+                out.patch.push_str(&text);
+            } else {
+                out.stdout.extend_from_slice(text.as_bytes());
+            }
+            out.fail = !diff::unified_diff(&a, &b, from, &rel, "", 3).is_empty();
+        }
+    }
+    Ok(out)
+}

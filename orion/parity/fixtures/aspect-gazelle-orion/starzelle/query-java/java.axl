@@ -1,0 +1,32 @@
+"""A `java_library` per `.java` file, tagged with each class it imports."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.java:
+        ctx.targets.add(
+            "java_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "tags": ["imports-{}".format(m.captures["imp"][0].text) for m in src.extracted.imports],
+            },
+        )
+
+java_test = orion.language(
+    name = "java_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "java_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"java": orion.match.extensions(".java")},
+    extract = {
+        "imports": orion.extract.ast("java", "(import_declaration (scoped_identifier) @imp)", filter = "*.java"),
+    },
+    generate = _generate,
+)

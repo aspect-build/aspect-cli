@@ -1,0 +1,50 @@
+"""A `js_binary` named `lib` per directory with a `main.js`, and a `js_run_binary` named `bin` per directory with `input*.txt` files, running the tool their name numbers; both kinds the js language declares."""
+
+load("@orion//orion.axl", "orion")
+
+def _empty_existing(ctx: orion.GenerateContext, name: str) -> None:
+    """Marks the BUILD file's rule `name` empty, whatever its kind."""
+    if ctx.build_file == None:
+        return
+    for rule in ctx.build_file.rules:
+        if rule.name == name:
+            ctx.targets.empty(rule.kind, name)
+
+def _declare_main_js(ctx: orion.GenerateContext) -> None:
+    if not ctx.sources.main:
+        _empty_existing(ctx, "main")
+        return
+    ctx.targets.add(
+        "js_binary",
+        "lib",
+        attrs = {"entry_point": ctx.sources.main[0].path},
+        provides = [orion.Symbol("tool", ctx.rel)],
+    )
+
+def _run_main_js(ctx: orion.GenerateContext) -> None:
+    inputs = ctx.sources.inputs
+    if not inputs:
+        _empty_existing(ctx, "bin")
+        return
+    ctx.targets.add(
+        "js_run_binary",
+        "bin",
+        attrs = {
+            "srcs": [s.path for s in inputs],
+            "tool": "//tool%s:bin" % inputs[0].path.removesuffix(".txt").removeprefix("input"),
+        },
+    )
+
+main_bin = orion.language(
+    name = "main_bin",
+    api = 0,
+    sources = {"main": orion.match.globs("main.js")},
+    generate = _declare_main_js,
+)
+
+main_js = orion.language(
+    name = "main_js",
+    api = 0,
+    sources = {"inputs": orion.match.globs("input*.txt")},
+    generate = _run_main_js,
+)

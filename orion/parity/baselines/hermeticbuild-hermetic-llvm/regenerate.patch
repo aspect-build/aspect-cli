@@ -1,0 +1,952 @@
+--- a/3rd_party/gcc/extension/BUILD.bazel
++++ b/3rd_party/gcc/extension/BUILD.bazel
+@@ -1,5 +1,7 @@
+ load("@bazel_lib//:bzl_library.bzl", "bzl_library")
+ 
++exports_files(["trampoline.BUILD.bazel"])
++
+ bzl_library(
+     name = "gcc",
+     srcs = ["gcc.bzl"],
+@@ -18,5 +20,3 @@
+     visibility = ["//visibility:public"],
+     deps = ["//3rd_party/gcc:version"],
+ )
+-
+-exports_files(["trampoline.BUILD.bazel"])
+--- a/3rd_party/gcc/libstdcxx/BUILD.bazel
++++ b/3rd_party/gcc/libstdcxx/BUILD.bazel
+@@ -48,36 +48,11 @@
+ )
+ 
+ bzl_library(
+-    name = "gcc_config_checks",
+-    srcs = ["gcc_config_checks.bzl"],
+-    deps = ["//3rd_party/gcc/libstdcxx/autoconf:checks"],
+-)
+-
+-bzl_library(
+     name = "linkage_checks",
+     deps = ["//3rd_party/gcc/libstdcxx/autoconf:checks"],
+ )
+ 
+ bzl_library(
+-    name = "libstdcxx_config_h",
+-    srcs = ["libstdcxx_config_h.bzl"],
+-    deps = [
+-        ":configure.ac",
+-        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_config",
+-        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_hdr",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "target_config",
+-    srcs = ["target_config.bzl"],
+-    deps = [
+-        "//3rd_party/gcc:version",
+-        "//3rd_party/gcc/libstdcxx/autoconf:checks",
+-    ],
+-)
+-
+-bzl_library(
+     name = "acinclude.m4",
+     srcs = ["acinclude.m4.bzl"],
+     deps = [
+@@ -111,21 +86,18 @@
+ )
+ 
+ bzl_library(
+-    name = "linkage.m4",
+-    srcs = ["linkage.m4.bzl"],
+-    deps = [
+-        "//3rd_party/gcc:version",
+-        "//3rd_party/gcc/libstdcxx/autoconf:checks",
+-    ],
++    name = "gcc_config_checks",
++    srcs = ["gcc_config_checks.bzl"],
++    deps = ["//3rd_party/gcc/libstdcxx/autoconf:checks"],
+ )
+ 
+ bzl_library(
+-    name = "libstdcxx_symbols_version_script",
+-    srcs = ["libstdcxx_symbols_version_script.bzl"],
++    name = "libstdcxx_config_h",
++    srcs = ["libstdcxx_config_h.bzl"],
+     deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
++        ":configure.ac",
++        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_config",
++        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_hdr",
+     ],
+ )
+ 
+@@ -142,4 +114,32 @@
+ bzl_library(
+     name = "libstdcxx_largefile_config_header",
+     srcs = ["libstdcxx_largefile_config_header.bzl"],
++)
++
++bzl_library(
++    name = "libstdcxx_symbols_version_script",
++    srcs = ["libstdcxx_symbols_version_script.bzl"],
++    deps = [
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
++    ],
++)
++
++bzl_library(
++    name = "linkage.m4",
++    srcs = ["linkage.m4.bzl"],
++    deps = [
++        "//3rd_party/gcc:version",
++        "//3rd_party/gcc/libstdcxx/autoconf:checks",
++    ],
++)
++
++bzl_library(
++    name = "target_config",
++    srcs = ["target_config.bzl"],
++    deps = [
++        "//3rd_party/gcc:version",
++        "//3rd_party/gcc/libstdcxx/autoconf:checks",
++    ],
+ )
+--- a/3rd_party/gcc/libstdcxx/autoconf/BUILD.bazel
++++ b/3rd_party/gcc/libstdcxx/autoconf/BUILD.bazel
+@@ -26,7 +26,7 @@
+         ":cc_configure_probe",
+         ":providers",
+         "@llvm//toolchain/runtimes:with_cfg_runtimes_common",
+-        "@with_cfg.bzl//:with_cfg",
++        "@with_cfg",
+     ],
+ )
+ 
+@@ -40,9 +40,9 @@
+     name = "cc_configure_probe",
+     srcs = ["cc_configure_probe.bzl"],
+     deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
+     ],
+ )
+ 
+--- a/3rd_party/gcc/libstdcxx/tests/BUILD.bazel
++++ b/3rd_party/gcc/libstdcxx/tests/BUILD.bazel
+@@ -10,6 +10,7 @@
+     srcs = ["autoconf_inventory_targets.bzl"],
+     deps = [
+         "//3rd_party/gcc:version",
+-        "@rules_shell//shell:rules_bzl",
++        "@rules_shell//shell:sh_binary",
++        "@rules_shell//shell:sh_test",
+     ],
+ )
+--- a/3rd_party/llvm-project/x.x/compiler-rt/BUILD.bazel
++++ b/3rd_party/llvm-project/x.x/compiler-rt/BUILD.bazel
+@@ -6,12 +6,18 @@
+ ])
+ 
+ bzl_library(
++    name = "filter_builtin_sources",
++    srcs = ["filter_builtin_sources.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "targets",
+     srcs = ["targets.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_lib//lib:copy_file",
+-        "@rules_cc//cc:core_rules",
++        "@rules_cc//cc:cc_library",
+     ],
+ )
+ 
+@@ -22,11 +28,6 @@
+     deps = [
+         "@bazel_skylib//rules:diff_test",
+         "@bazel_skylib//rules:write_file",
++        "@llvm-project//:vars",
+     ],
+-)
+-
+-bzl_library(
+-    name = "filter_builtin_sources",
+-    srcs = ["filter_builtin_sources.bzl"],
+-    visibility = ["//visibility:public"],
+ )
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -40,29 +40,25 @@
+ )
+ 
+ bzl_library(
+-    name = "directory",
+-    srcs = ["directory.bzl"],
++    name = "case_insensitive_vfs",
++    srcs = ["case_insensitive_vfs.bzl"],
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "@bazel_skylib//lib:paths",
+-        "@bazel_skylib//rules/directory:providers",
+-    ],
++    deps = ["@bazel_skylib//rules/directory:providers"],
+ )
+ 
+ bzl_library(
+-    name = "case_insensitive_vfs",
+-    srcs = ["case_insensitive_vfs.bzl"],
++    name = "defs",
++    srcs = ["defs.bzl"],
+     visibility = ["//visibility:public"],
+-    deps = ["@bazel_skylib//rules/directory:providers"],
+ )
+ 
+ bzl_library(
+-    name = "http_pkg_archive",
+-    srcs = ["http_pkg_archive.bzl"],
++    name = "directory",
++    srcs = ["directory.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "@bazel_lib//lib:repo_utils",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
++        "@bazel_skylib//lib:paths",
++        "@bazel_skylib//rules/directory:providers",
+     ],
+ )
+ 
+@@ -78,20 +74,24 @@
+ )
+ 
+ bzl_library(
+-    name = "sh_script",
+-    srcs = ["sh_script.bzl"],
++    name = "http_pkg_archive",
++    srcs = ["http_pkg_archive.bzl"],
+     visibility = ["//visibility:public"],
+-    deps = ["@bazel_lib//lib:run_binary"],
++    deps = [
++        "@bazel_lib//lib:repo_utils",
++        "@bazel_tools//tools/build_defs/repo:utils.bzl",
++    ],
+ )
+ 
+ bzl_library(
+-    name = "defs",
+-    srcs = ["defs.bzl"],
++    name = "rbe",
++    srcs = ["rbe.bzl"],
+     visibility = ["//visibility:public"],
+ )
+ 
+ bzl_library(
+-    name = "rbe",
+-    srcs = ["rbe.bzl"],
++    name = "sh_script",
++    srcs = ["sh_script.bzl"],
+     visibility = ["//visibility:public"],
++    deps = ["@bazel_lib//lib:run_binary"],
+ )
+--- a/config/BUILD.bazel
++++ b/config/BUILD.bazel
+@@ -8,7 +8,5 @@
+ bzl_library(
+     name = "defs",
+     srcs = ["defs.bzl"],
+-    deps = [
+-        "@bazel_skylib//rules:common_settings",
+-    ],
++    deps = ["@bazel_skylib//rules:common_settings"],
+ )
+--- a/extensions/BUILD.bazel
++++ b/extensions/BUILD.bazel
+@@ -1,6 +1,17 @@
+ load("@bazel_lib//:bzl_library.bzl", "bzl_library")
+ 
+ bzl_library(
++    name = "flang_toolchain_minimal",
++    srcs = ["flang_toolchain_minimal.bzl"],
++    visibility = ["//visibility:public"],
++    deps = [
++        "@bazel_features//:features",
++        "@bazel_tools//tools/build_defs/repo:http.bzl",
++        "@llvm_version//:version",
++    ],
++)
++
++bzl_library(
+     name = "gcc",
+     srcs = ["gcc.bzl"],
+     visibility = ["//visibility:public"],
+@@ -17,7 +28,6 @@
+         "//private:llvm_project_from_git",
+         "//private:llvm_project_from_path",
+         "@bazel_skylib//lib:structs",
+-        "@bazel_tools//tools/build_defs/repo:http.bzl",
+     ],
+ )
+ 
+@@ -27,22 +37,7 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+-        "@llvm_version//:version",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "flang_toolchain_minimal",
+-    srcs = ["flang_toolchain_minimal.bzl"],
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+-        "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+         "@llvm_version//:version",
+     ],
+ )
+--- a/kernel/extension/BUILD.bazel
++++ b/kernel/extension/BUILD.bazel
+@@ -11,13 +11,23 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+     ],
+ )
+ 
+ bzl_library(
++    name = "kernel_helpers",
++    srcs = ["kernel_helpers.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
++    name = "libc_kernel_versions",
++    srcs = ["libc_kernel_versions.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "make_select_kernel_headers_repository_target",
+     srcs = ["make_select_kernel_headers_repository_target.bzl"],
+     visibility = ["//visibility:public"],
+@@ -29,16 +39,4 @@
+         "//platforms:common",
+         "@kernel_headers//:linux_kernel_version_map",
+     ],
+-)
+-
+-bzl_library(
+-    name = "kernel_helpers",
+-    srcs = ["kernel_helpers.bzl"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-bzl_library(
+-    name = "libc_kernel_versions",
+-    srcs = ["libc_kernel_versions.bzl"],
+-    visibility = ["//visibility:public"],
+ )
+--- a/platforms/BUILD.bazel
++++ b/platforms/BUILD.bazel
+@@ -4,6 +4,12 @@
+ declare_platforms()
+ 
+ bzl_library(
++    name = "common",
++    srcs = ["common.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "declare_platforms",
+     srcs = ["declare_platforms.bzl"],
+     visibility = ["//visibility:public"],
+@@ -14,10 +20,4 @@
+         "//constraints/wasi:variants",
+         "//constraints/windows/abi:abis",
+     ],
+-)
+-
+-bzl_library(
+-    name = "common",
+-    srcs = ["common.bzl"],
+-    visibility = ["//visibility:public"],
+ )
+--- a/prebuilt/extras/BUILD.bazel
++++ b/prebuilt/extras/BUILD.bazel
+@@ -27,6 +27,6 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "//prebuilt:mtree",
+-        "@tar.bzl//tar",
++        "@tar.bzl//tar:tar",
+     ],
+ )
+--- a/private/BUILD.bazel
++++ b/private/BUILD.bazel
+@@ -1,15 +1,9 @@
+ load("@bazel_lib//:bzl_library.bzl", "bzl_library")
+ 
+ bzl_library(
+-    name = "llvm_project_common",
+-    srcs = ["llvm_project_common.bzl"],
+-    visibility = ["//:__subpackages__"],
+-)
+-
+-bzl_library(
+     name = "llvm_project_archive",
+     srcs = ["llvm_project_archive.bzl"],
+-    visibility = ["//extensions:__pkg__"],
++    visibility = ["//:__subpackages__"],
+     deps = [
+         ":llvm_project_common",
+         "//:http_bsdtar_archive",
+@@ -21,9 +15,15 @@
+ )
+ 
+ bzl_library(
++    name = "llvm_project_common",
++    srcs = ["llvm_project_common.bzl"],
++    visibility = ["//:__subpackages__"],
++)
++
++bzl_library(
+     name = "llvm_project_from_git",
+     srcs = ["llvm_project_from_git.bzl"],
+-    visibility = ["//extensions:__pkg__"],
++    visibility = ["//:__subpackages__"],
+     deps = [
+         ":llvm_project_common",
+         "@bazel_tools//tools/build_defs/repo:cache.bzl",
+@@ -35,6 +35,6 @@
+ bzl_library(
+     name = "llvm_project_from_path",
+     srcs = ["llvm_project_from_path.bzl"],
+-    visibility = ["//extensions:__pkg__"],
++    visibility = ["//:__subpackages__"],
+     deps = [":llvm_project_common"],
+ )
+--- a/runtimes/glibc/BUILD.bazel
++++ b/runtimes/glibc/BUILD.bazel
+@@ -139,6 +139,12 @@
+ )
+ 
+ bzl_library(
++    name = "glibc_dynamic_linker",
++    srcs = ["glibc_dynamic_linker.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "glibc_linker_script",
+     srcs = ["glibc_linker_script.bzl"],
+     visibility = ["//visibility:public"],
+@@ -151,17 +157,7 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "//toolchain/runtimes:cc_runtime_shared_library",
+-        "@rules_cc//cc:core_rules",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "libc_aware_target_triple",
+-    srcs = ["libc_aware_target_triple.bzl"],
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        "//constraints/libc:libc_versions",
+-        "//platforms:common",
++        "@rules_cc//cc:cc_library",
+     ],
+ )
+ 
+@@ -173,7 +169,11 @@
+ )
+ 
+ bzl_library(
+-    name = "glibc_dynamic_linker",
+-    srcs = ["glibc_dynamic_linker.bzl"],
++    name = "libc_aware_target_triple",
++    srcs = ["libc_aware_target_triple.bzl"],
+     visibility = ["//visibility:public"],
++    deps = [
++        "//constraints/libc:libc_versions",
++        "//platforms:common",
++    ],
+ )
+--- a/runtimes/glibc/extension/BUILD.bazel
++++ b/runtimes/glibc/extension/BUILD.bazel
+@@ -13,9 +13,7 @@
+         "//constraints/libc:libc_versions",
+         "//platforms:common",
+         "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+     ],
+ )
+ 
+@@ -24,6 +22,7 @@
+     srcs = ["make_select_glibc_repository_target.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
++        ":glibc",
+         "//constraints/libc:libc_versions",
+         "//platforms:common",
+     ],
+--- a/runtimes/mingw/BUILD.bazel
++++ b/runtimes/mingw/BUILD.bazel
+@@ -467,20 +467,20 @@
+     srcs = ["crt_object.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "@bazel_lib//lib:copy_file",
++        "@bazel_skylib//rules:copy_file",
+         "@llvm//toolchain/runtimes:cc_runtime_library",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "import_libs",
+-    srcs = ["import_libs.bzl"],
++    name = "crt_sources",
++    srcs = ["crt_sources.bzl"],
+     visibility = ["//visibility:public"],
+-    deps = ["@bazel_lib//lib:run_binary"],
+ )
+ 
+ bzl_library(
+-    name = "crt_sources",
+-    srcs = ["crt_sources.bzl"],
++    name = "import_libs",
++    srcs = ["import_libs.bzl"],
+     visibility = ["//visibility:public"],
++    deps = ["@bazel_lib//lib:run_binary"],
+ )
+--- a/runtimes/mingw/extension/BUILD.bazel
++++ b/runtimes/mingw/extension/BUILD.bazel
+@@ -6,8 +6,6 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+     ],
+ )
+--- a/runtimes/musl/extension/BUILD.bazel
++++ b/runtimes/musl/extension/BUILD.bazel
+@@ -6,8 +6,6 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+     ],
+ )
+--- a/runtimes/wasi/BUILD.bazel
++++ b/runtimes/wasi/BUILD.bazel
+@@ -39,19 +39,20 @@
+ )
+ 
+ bzl_library(
++    name = "sources",
++    srcs = ["sources.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "wasi",
+     srcs = ["wasi.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "//toolchain/runtimes:cc_runtime_library",
+-        "//toolchain/runtimes:cc_runtime_static_library",
+         "@bazel_lib//lib:copy_file",
+-        "@rules_cc//cc/common",
++        "@llvm//toolchain/runtimes:cc_runtime_library",
++        "@llvm//toolchain/runtimes:cc_runtime_static_library",
++        "@rules_cc//cc/common:cc_common",
++        "@rules_cc//cc/common:cc_info",
+     ],
+-)
+-
+-bzl_library(
+-    name = "sources",
+-    srcs = ["sources.bzl"],
+-    visibility = ["//visibility:public"],
+ )
+--- a/runtimes/wasi/tools/BUILD.bazel
++++ b/runtimes/wasi/tools/BUILD.bazel
+@@ -4,12 +4,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-bzl_library(
+-    name = "extensions",
+-    srcs = ["extensions.bzl"],
+-    deps = ["@bazel_tools//tools/build_defs/repo:http.bzl"],
+-)
+-
+ # run_binary.tool transitions this target to the metadata action's execution
+ # platform before selecting the executable. Tests also consume it in exec config.
+ native_binary(
+@@ -26,4 +20,10 @@
+         "@platforms//os:windows": "wasm_tools.exe",
+         "//conditions:default": "wasm_tools",
+     }),
++)
++
++bzl_library(
++    name = "extensions",
++    srcs = ["extensions.bzl"],
++    deps = ["@bazel_tools//tools/build_defs/repo:http.bzl"],
+ )
+--- a/toolchain/BUILD.bazel
++++ b/toolchain/BUILD.bazel
+@@ -655,21 +655,23 @@
+ 
+ declare_toolchains()
+ 
++# keep
+ bzl_library(
++    name = "bootstrap_stages",
++    srcs = ["bootstrap_stages.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "cc_toolchain",
+     srcs = ["cc_toolchain.bzl"],
+     deps = [
+-        "@rules_cc//cc/toolchains:toolchain_rules",
++        "@rules_cc//cc/toolchains:feature_set",
++        "@rules_cc//cc/toolchains:toolchain",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "merged_resource_directory",
+-    srcs = ["merged_resource_directory.bzl"],
+-    deps = ["@bazel_lib//lib:copy_to_directory"],
+-)
+-
+-bzl_library(
+     name = "declare_toolchains",
+     srcs = ["declare_toolchains.bzl"],
+     deps = [
+@@ -683,14 +685,13 @@
+ )
+ 
+ bzl_library(
+-    name = "selects",
+-    srcs = ["selects.bzl"],
+-    deps = ["//platforms:common"],
++    name = "merged_resource_directory",
++    srcs = ["merged_resource_directory.bzl"],
++    deps = ["@bazel_lib//lib:copy_to_directory"],
+ )
+ 
+-# keep
+ bzl_library(
+-    name = "bootstrap_stages",
+-    srcs = ["bootstrap_stages.bzl"],
+-    visibility = ["//visibility:public"],
++    name = "selects",
++    srcs = ["selects.bzl"],
++    deps = ["//platforms:common"],
+ )
+--- a/toolchain/args/BUILD.bazel
++++ b/toolchain/args/BUILD.bazel
+@@ -1302,19 +1302,19 @@
+ )
+ 
+ bzl_library(
+-    name = "resource_directory_args",
+-    srcs = ["resource_directory_args.bzl"],
++    name = "llvm_target_triple",
++    srcs = ["llvm_target_triple.bzl"],
+     deps = [
+-        "@rules_cc//cc/toolchains:toolchain_rules",
+-        "@rules_cc//cc/toolchains/impl:documented_api",
++        "//constraints/wasi:variants",
++        "//constraints/windows/abi:abis",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "llvm_target_triple",
+-    srcs = ["llvm_target_triple.bzl"],
++    name = "resource_directory_args",
++    srcs = ["resource_directory_args.bzl"],
+     deps = [
+-        "//constraints/wasi:variants",
+-        "//constraints/windows/abi:abis",
++        "@rules_cc//cc/toolchains:args",
++        "@rules_cc//cc/toolchains/impl:documented_api",
+     ],
+ )
+--- a/toolchain/bootstrap/BUILD.bazel
++++ b/toolchain/bootstrap/BUILD.bazel
+@@ -24,26 +24,6 @@
+ )
+ 
+ bzl_library(
+-    name = "fdo_profile",
+-    srcs = ["fdo_profile.bzl"],
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        ":transition_settings",
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
+-        "@rules_cc//cc/private/rules_impl/fdo:srcs",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "transition_settings",
+-    srcs = ["transition_settings.bzl"],
+-    visibility = ["//visibility:public"],
+-    deps = ["@llvm_version//:version"],
+-)
+-
+-bzl_library(
+     name = "declare_toolchains",
+     srcs = ["declare_toolchains.bzl"],
+     visibility = ["//visibility:public"],
+@@ -54,8 +34,30 @@
+         "//toolchain:merged_resource_directory",
+         "//toolchain/args:resource_directory_args",
+         "//toolchain/llvm:component_tools",
++        "@bazel_features//:features",
+         "@bazel_skylib//rules/directory:subdirectory",
+         "@llvm_version//:version",
+-        "@rules_cc//cc/toolchains:toolchain_rules",
++        "@rules_cc//cc/toolchains:tool",
++        "@rules_cc//cc/toolchains:tool_map",
+     ],
++)
++
++bzl_library(
++    name = "fdo_profile",
++    srcs = ["fdo_profile.bzl"],
++    visibility = ["//visibility:public"],
++    deps = [
++        ":transition_settings",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
++        "@rules_cc//cc/private/rules_impl/fdo:fdo_profile",
++    ],
++)
++
++bzl_library(
++    name = "transition_settings",
++    srcs = ["transition_settings.bzl"],
++    visibility = ["//visibility:public"],
++    deps = ["@llvm_version//:version"],
+ )
+--- a/toolchain/cc_runtimes/BUILD.bazel
++++ b/toolchain/cc_runtimes/BUILD.bazel
+@@ -37,7 +37,8 @@
+     name = "cc_runtimes",
+     srcs = ["cc_runtimes.bzl"],
+     deps = [
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
++        "@rules_cc//cc/common:cc_info",
+     ],
+ )
+--- a/toolchain/llvm/BUILD.bazel
++++ b/toolchain/llvm/BUILD.bazel
+@@ -6,29 +6,27 @@
+ ])
+ 
+ bzl_library(
+-    name = "llvm",
+-    srcs = ["llvm.bzl"],
++    name = "component_tools",
++    srcs = ["component_tools.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        ":component_tools",
+-        "//:directory",
+-        "//runtimes:module_map",
+-        "//toolchain:selects",
+-        "@bazel_lib//lib:copy_file",
+-        "@bazel_skylib//rules:native_binary",
+-        "@bazel_skylib//rules/directory",
+-        "@bazel_skylib//rules/directory:subdirectory",
+-        "@rules_cc//cc/toolchains:toolchain_rules",
++        "//platforms:common",
++        "@bazel_skylib//rules/directory:providers",
++        "@rules_cc//cc/toolchains:tool",
++        "@rules_cc//cc/toolchains:tool_map",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "component_tools",
+-    srcs = ["component_tools.bzl"],
+-    visibility = ["//toolchain:__subpackages__"],
++    name = "llvm",
++    srcs = ["llvm.bzl"],
++    visibility = ["//visibility:public"],
+     deps = [
+-        "//platforms:common",
+-        "@bazel_skylib//rules/directory:providers",
+-        "@rules_cc//cc/toolchains:toolchain_rules",
++        ":component_tools",
++        "//:directory",
++        "@bazel_features//:features",
++        "@llvm//runtimes:module_map",
++        "@rules_cc//cc/toolchains:tool",
++        "@rules_cc//cc/toolchains:tool_map",
+     ],
+ )
+--- a/toolchain/runtimes/BUILD.bazel
++++ b/toolchain/runtimes/BUILD.bazel
+@@ -284,14 +284,26 @@
+     args = ["generic_default_libs"],
+ )
+ 
++# TODO: Depends on private API that isn't visible
++# bzl_library(
++#     name = "cc_unsanitized_library",
++#     srcs = ["cc_unsanitized_library.bzl"],
++#     visibility = ["//visibility:public"],
++#     deps = [
++#         "@rules_cc//cc/common",
++#         "@rules_cc//cc/private/rules_impl:core_rules",
++#     ],
++# )
++
+ bzl_library(
+-    name = "cc_runtime_library",
+-    srcs = ["cc_runtime_library.bzl"],
++    name = "cc_internal_symbolizer_object",
++    srcs = ["cc_internal_symbolizer_object.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "@llvm//toolchain/runtimes:with_cfg_runtimes_common",
+-        "@rules_cc//cc:core_rules",
+-        "@with_cfg.bzl//:with_cfg",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
++        "@rules_cc//cc/common:cc_info",
+     ],
+ )
+ 
+@@ -301,66 +313,55 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "@llvm//toolchain/runtimes:with_cfg_runtimes_common",
+-        "@rules_cc//cc:core_rules",
+-        "@with_cfg.bzl//:with_cfg",
++        "@rules_cc//cc:cc_binary",
++        "@with_cfg",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "cc_runtime_shared_library",
+-    srcs = ["cc_runtime_shared_library.bzl"],
++    name = "cc_runtime_library",
++    srcs = ["cc_runtime_library.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+         "@llvm//toolchain/runtimes:with_cfg_runtimes_common",
+-        "@rules_cc//cc:core_rules",
+-        "@rules_cc//cc/common",
+-        "@with_cfg.bzl//:with_cfg",
++        "@rules_cc//cc:cc_library",
++        "@with_cfg",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "cc_runtime_static_library",
+-    srcs = ["cc_runtime_static_library.bzl"],
++    name = "cc_runtime_shared_library",
++    srcs = ["cc_runtime_shared_library.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+         "@llvm//toolchain/runtimes:with_cfg_runtimes_common",
+-        "@rules_cc//cc:core_rules",
+-        "@with_cfg.bzl//:with_cfg",
++        "@rules_cc//cc:cc_shared_library",
++        "@rules_cc//cc/common:cc_shared_library_info",
++        "@with_cfg",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "cc_stage0_object",
+-    srcs = ["cc_stage0_object.bzl"],
++    name = "cc_runtime_static_library",
++    srcs = ["cc_runtime_static_library.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
++        "@llvm//toolchain/runtimes:with_cfg_runtimes_common",
++        "@rules_cc//cc:cc_static_library",
++        "@with_cfg",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "cc_internal_symbolizer_object",
+-    srcs = ["cc_internal_symbolizer_object.bzl"],
++    name = "cc_stage0_object",
++    srcs = ["cc_stage0_object.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
+     ],
+ )
+-
+-# TODO: Depends on private API that isn't visible
+-# bzl_library(
+-#     name = "cc_unsanitized_library",
+-#     srcs = ["cc_unsanitized_library.bzl"],
+-#     visibility = ["//visibility:public"],
+-#     deps = [
+-#         "@rules_cc//cc/common",
+-#         "@rules_cc//cc/private/rules_impl:core_rules",
+-#     ],
+-# )
+ 
+ bzl_library(
+     name = "with_cfg_runtimes_common",

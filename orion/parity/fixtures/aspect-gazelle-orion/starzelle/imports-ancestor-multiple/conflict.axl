@@ -1,0 +1,17 @@
+"""A `widget_library` whose import asks for both the nearest provider and every provider, which `orion.Import` refuses."""
+
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add(
+        "widget_library",
+        "widget",
+        attrs = {"srcs": [orion.Import("demo", "widget", ancestor = True, multiple = True)]},
+    )
+
+ancestor_multiple = orion.language(
+    name = "ancestor_multiple",
+    api = 0,
+    kinds = [orion.kind(name = "widget_library", loaded_from = "@ancestor-multiple-test//:rules.bzl", resolve = ["srcs"])],
+    generate = _generate,
+)

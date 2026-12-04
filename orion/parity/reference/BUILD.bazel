@@ -1,0 +1,64 @@
+"""Reference generator binaries for the Orion parity harness.
+
+`:gazelle` is the Gazelle v2 binary with every Gazelle-family reference language.
+`:aspect_gazelle` is the aspect-gazelle prebuilt release binary for the host.
+"""
+
+load("@bazel_gazelle//:def.bzl", "gazelle_binary")
+
+gazelle_binary(
+    name = "gazelle",
+    # Order is resolution precedence. In v2, gazelle_binary swaps
+    # language/bazel/visibility for language/defaults, which owns default_visibility.
+    languages = [
+        "@bazel_gazelle//language/bazel/visibility",
+        "@bazel_gazelle//language/proto",
+        "@bazel_gazelle//language/go",
+        "@bazel_skylib_gazelle_plugin//bzl",
+        "@rules_python_gazelle_plugin//python",
+        "@gazelle_cc//language/cc",
+    ],
+    version = 2,
+)
+
+alias(
+    name = "aspect_gazelle",
+    actual = select({
+        ":darwin_amd64": "@aspect_gazelle_darwin_amd64//file",
+        ":darwin_arm64": "@aspect_gazelle_darwin_arm64//file",
+        ":linux_amd64": "@aspect_gazelle_linux_amd64//file",
+        ":linux_arm64": "@aspect_gazelle_linux_arm64//file",
+    }),
+)
+
+config_setting(
+    name = "darwin_amd64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "darwin_arm64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "linux_amd64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)

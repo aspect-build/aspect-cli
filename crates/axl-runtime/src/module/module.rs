@@ -1,7 +1,6 @@
 use anyhow::Result;
 use ssri::Integrity;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::hash::Hash;
 use std::path::PathBuf;
 
@@ -21,9 +20,15 @@ pub struct Mod {
     pub root_dir: PathBuf,
     pub name: String,
     pub root: PathBuf,
-    pub deps: HashSet<Dep>,
+    /// The `axl_archive_dep` and `axl_local_dep` declarations, in
+    /// declaration order, which is the order their tasks and Orion languages
+    /// load in.
+    pub deps: Vec<Dep>,
     pub tasks: HashMap<PathBuf, (String, Vec<String>)>,
     pub features: Vec<(PathBuf, String)>,
+    /// `use_orion_language` declarations: a file relative to `root` and the
+    /// Orion languages it exports, in declaration order.
+    pub orion_languages: Vec<(PathBuf, Vec<String>)>,
 }
 
 impl Mod {
@@ -32,10 +37,21 @@ impl Mod {
             root_dir,
             name,
             root,
-            deps: HashSet::new(),
+            deps: Vec::new(),
             tasks: HashMap::new(),
             features: Vec::new(),
+            orion_languages: Vec::new(),
         }
+    }
+
+    /// Adds `dep` after the deps declared so far; false, adding nothing,
+    /// when a dep of its name is declared already.
+    pub fn add_dep(&mut self, dep: Dep) -> bool {
+        if self.deps.contains(&dep) {
+            return false;
+        }
+        self.deps.push(dep);
+        true
     }
 
     pub fn is_root(&self) -> bool {
@@ -48,6 +64,25 @@ impl Mod {
     /// of any project module.
     pub fn user_config_scope(dir: PathBuf) -> Self {
         Self::new(dir.clone(), AXL_USER_MODULE_NAME.to_string(), dir)
+    }
+
+    /// The Orion extension files `mods` declare, in module order and then
+    /// declaration order.
+    pub fn orion_extensions<'m>(
+        mods: impl IntoIterator<Item = &'m Mod>,
+    ) -> Vec<orion_axl::ExtensionRef> {
+        mods.into_iter()
+            .flat_map(|m| {
+                m.orion_languages
+                    .iter()
+                    .map(|(file, symbols)| orion_axl::ExtensionRef {
+                        module: m.name.clone(),
+                        root: m.root.clone(),
+                        file: file.clone(),
+                        symbols: symbols.clone(),
+                    })
+            })
+            .collect()
     }
 
     pub fn from_eval<'v, 'a, 'e>(eval: &'e mut Evaluator<'v, 'a, '_>) -> Result<&'e mut Mod> {

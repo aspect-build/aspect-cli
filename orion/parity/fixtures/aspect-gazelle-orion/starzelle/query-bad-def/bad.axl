@@ -1,0 +1,10 @@
+"""Extracts the content of each `.r` file with an argument `orion.extract.raw` does not take, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_test = orion.language(
+    name = "bad_test",
+    api = 0,
+    sources = {"r": orion.match.extensions(".r")},
+    extract = {"x": orion.extract.raw(f = "*.r")},
+)

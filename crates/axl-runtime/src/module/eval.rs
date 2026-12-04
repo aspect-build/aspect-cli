@@ -93,7 +93,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             Some(integrity.parse()?)
         };
 
-        let success = store.deps.insert(Dep::Remote(AxlArchiveDep {
+        let success = store.add_dep(Dep::Remote(AxlArchiveDep {
             name: name.to_owned(),
             strip_prefix,
             integrity,
@@ -133,7 +133,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             anyhow::bail!("path `{:?}` is not a directory", abs_path);
         }
 
-        let success = store.deps.insert(Dep::Local(AxlLocalDep {
+        let success = store.add_dep(Dep::Local(AxlLocalDep {
             name: name.to_owned(),
             path: abs_path,
             auto_use_tasks,
@@ -177,6 +177,33 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         let r#mod = Mod::from_eval(eval)?;
         let absolute_path = join_confined(&r#mod.root, Path::new(&label))?;
         r#mod.features.push((absolute_path, symbol));
+        Ok(values::none::NoneType)
+    }
+
+    /// Declares Orion languages for `aspect configure`: `label` is a `.axl` file
+    /// of this module, relative to its root, and each symbol names an
+    /// `orion.language(...)` value it exports.
+    ///
+    /// Example:
+    /// ```
+    /// use_orion_language("orion/go.axl", "go", "proto")
+    /// ```
+    fn use_orion_language<'v>(
+        #[starlark(require = pos)] label: String,
+        #[starlark(args)] symbols: UnpackListOrTuple<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::none::NoneType> {
+        if symbols.items.is_empty() {
+            anyhow::bail!("use_orion_language({label:?}) names no language to use");
+        }
+        if !label.ends_with(".axl") {
+            anyhow::bail!("use_orion_language: {label:?} must name a .axl file");
+        }
+        let r#mod = Mod::from_eval(eval)?;
+        join_confined(&r#mod.root, Path::new(&label))?;
+        r#mod
+            .orion_languages
+            .push((PathBuf::from(label), symbols.items));
         Ok(values::none::NoneType)
     }
 }

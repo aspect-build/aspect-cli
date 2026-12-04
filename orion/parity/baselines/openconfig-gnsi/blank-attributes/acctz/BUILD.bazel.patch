@@ -1,0 +1,52 @@
+--- a/acctz/BUILD.bazel
++++ b/acctz/BUILD.bazel
+@@ -6,16 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-proto_library(
+-    name = "acctz_proto",
+-    srcs = ["acctz.proto"],
+-    import_prefix = "github.com/openconfig/gnsi",
+-    deps = [
+-        "@com_google_protobuf//:any_proto",
+-        "@com_google_protobuf//:timestamp_proto",
+-    ],
+-)
+-
+ ##############################################################################
+ # C++
+ ##############################################################################
+@@ -31,9 +21,18 @@
+     deps = [":acctz_cc_proto"],
+ )
+ 
+-##############################################################################
+-# Go
+-##############################################################################
++go_library(
++    name = "acctz",
++    embed = [":acctz_go_proto"],
++    importpath = "github.com/openconfig/gnsi/acctz",
++)
++
++proto_library(
++    name = "acctz_proto",
++    srcs = ["acctz.proto"],
++    import_prefix = "github.com/openconfig/gnsi",
++)
++
+ go_proto_library(
+     name = "acctz_go_proto",
+     compilers = [
+@@ -42,10 +41,4 @@
+     ],
+     importpath = "github.com/openconfig/gnsi/acctz",
+     proto = ":acctz_proto",
+-)
+-
+-go_library(
+-    name = "acctz",
+-    embed = [":acctz_go_proto"],
+-    importpath = "github.com/openconfig/gnsi/acctz",
+ )

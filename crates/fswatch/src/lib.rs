@@ -81,6 +81,11 @@ pub trait Subscription: Send {
     /// later, as a spurious change. Either way no change made after the call
     /// returns is lost to it.
     fn drain(&mut self);
+
+    /// Whether no change is pending: nothing reported since the last batch
+    /// [`Subscription::try_recv`] released or the last drain, settled or
+    /// not.
+    fn idle(&self) -> bool;
 }
 
 /// Watch backend selector.

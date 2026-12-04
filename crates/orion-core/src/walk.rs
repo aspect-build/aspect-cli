@@ -1,0 +1,1781 @@
+//! The directory walk: which directories a run visits and updates, what each
+//! holds, and the walk's own directives, as Gazelle v2's `walk` package.
+//!
+//! A [`DirCache`] lists each directory once: its subdirectories and regular
+//! files, minus what `.bazelignore`, `REPO.bazel`'s `ignore_directories`,
+//! `exclude` and `.git` leave out, and when the run honours them, what
+//! `.gitignore` files match ([`crate::gitignore`]); its BUILD file, parsed, with
+//! `directive_file` directives expanded; and its [`WalkConfig`], its parent's
+//! plus its own `build_file_name`, `generation_mode`, `exclude`, `follow` and
+//! `ignore` directives. A symbolic link is followed only where `follow`
+//! says; otherwise it counts as a file. A watch session keeps the cache
+//! across cycles and drops what changed paths reach
+//! ([`DirCache::invalidate`]); a listing listed again is a new [`DirInfo`],
+//! so its identity tells a cycle whether the directory changed.
+//!
+//! [`walk`] visits directories in Gazelle's order, configuring each before
+//! its subdirectories (pre-order) and recording a [`Visit`] for it after them
+//! (post-order). Which directories are visited and updated follows the walk
+//! mode, from `--recursive`, `--index` and the directories given:
+//!
+//! | mode | visits | updates |
+//! | --- | --- | --- |
+//! | visit all, update subdirectories | every directory | the given ones and below |
+//! | visit all, update directories | every directory | the given ones |
+//! | update subdirectories | the given ones and below, and their parents | the given ones and below |
+//! | update directories | the given ones and their parents | the given ones |
+//!
+//! Under `generation_mode update_only`, a directory without a BUILD file
+//! belongs to its parent's package: it gets no visit, and its files and
+//! subdirectories are listed in the parent's, with their paths.
+//!
+//! A [`Walker`] keeps what it visited, so after the walk it can visit the
+//! directories lazy indexing asks for ([`Walker::visit_rels`]), as Gazelle
+//! v2's walk visits `RelsToVisit`: each with the unvisited directories above
+//! it, configured from its parent and only indexed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::directive;
+use crate::gitignore::GitIgnore;
+use crate::glob;
+use crate::rule::{File, match_build_file};
+
+/// What `.bazelignore` and `REPO.bazel` leave out of the walk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IgnoreFilter {
+    /// Paths from `.bazelignore`.
+    paths: BTreeSet<String>,
+    /// Globs from `ignore_directories`.
+    dir_globs: Vec<String>,
+}
+
+impl IgnoreFilter {
+    /// Reads `.bazelignore` and `REPO.bazel` under `root`; problems go to
+    /// `log`.
+    pub fn load(root: &Path, log: &mut Vec<String>) -> IgnoreFilter {
+        let mut f = IgnoreFilter::default();
+        match std::fs::read_to_string(root.join(".bazelignore")) {
+            Ok(text) => {
+                for line in text.lines() {
+                    let ignore = line.trim();
+                    if ignore.is_empty() || ignore.starts_with('#') {
+                        continue;
+                    }
+                    if ignore.contains(['*', '?', '[']) {
+                        log.push(format!(
+                            "the .bazelignore exclusion pattern must not be a glob {ignore}"
+                        ));
+                        continue;
+                    }
+                    f.paths.insert(clean(ignore));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log.push(format!(
+                "error loading .bazelignore: .bazelignore exists but couldn't be read: {e}"
+            )),
+        }
+        match repo_ignore_directories(root, log) {
+            Ok(globs) => f.dir_globs = globs,
+            Err(e) => log.push(format!(
+                "error loading REPO.bazel ignore_directories(): {e}"
+            )),
+        }
+        f
+    }
+
+    fn is_dir_ignored(&self, p: &str) -> bool {
+        self.paths.contains(p) || glob::matches_any(&self.dir_globs, p)
+    }
+
+    fn is_file_ignored(&self, p: &str) -> bool {
+        self.paths.contains(p)
+    }
+}
+
+/// The patterns of the first `ignore_directories([...])` in `REPO.bazel`.
+fn repo_ignore_directories(root: &Path, log: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let path = root.join("REPO.bazel");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("REPO.bazel exists but couldn't be read: {e}")),
+    };
+    let f = starlark_cst::parse(&root.to_string_lossy(), &text)
+        .map_err(|e| format!("failed to parse REPO.bazel: {e}"))?;
+    let mut out = Vec::new();
+    for stmt in &f.stmts {
+        let Some(call) = stmt.as_call() else { continue };
+        if call.x.as_ident() != Some("ignore_directories") {
+            continue;
+        }
+        if call.list.len() != 1 {
+            return Err("REPO.bazel ignore_directories() expects one argument".to_owned());
+        }
+        let starlark_cst::Expr::List(list) = &call.list[0] else {
+            return Err(format!(
+                "REPO.bazel ignore_directories() unexpected argument type: *build.{}Expr",
+                call.list[0].kind_name()
+            ));
+        };
+        for item in &list.list {
+            if let Some(s) = crate::rule::string_value(item) {
+                if glob::validate(&s).is_err() {
+                    log.push(format!(
+                        "the ignore_directories() pattern {s:?} is not valid: syntax error in pattern"
+                    ));
+                    continue;
+                }
+                out.push(s);
+            }
+        }
+        break;
+    }
+    Ok(out)
+}
+
+/// `path.Clean` for a relative slash-separated path; `"."` becomes empty.
+pub fn clean(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in p.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|l| *l != "..") {
+                    parts.pop();
+                } else if !p.starts_with('/') {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if p.starts_with('/') {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_owned()
+    } else {
+        joined
+    }
+}
+
+/// `path.Join(a, b)` for slash-separated paths, empty for the root.
+pub fn join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        let c = clean(b);
+        return if c == "." { String::new() } else { c };
+    }
+    let c = clean(&format!("{a}/{b}"));
+    if c == "." { String::new() } else { c }
+}
+
+/// The parent of `rel`, empty for a top-level directory.
+pub fn parent(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+/// The walk's configuration of a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkConfig {
+    /// `generation_mode update_only`: directories without a BUILD file belong
+    /// to their parent's package.
+    pub update_only: bool,
+    ignore_filter: Arc<IgnoreFilter>,
+    /// `exclude` globs, relative to the repository root.
+    pub excludes: Vec<String>,
+    /// `ignore`: the directory is not updated.
+    pub ignore: bool,
+    /// `follow` globs.
+    pub follow: Vec<String>,
+    pub valid_build_file_names: Vec<String>,
+    /// The `.gitignore` patterns in effect, when the walk honours them.
+    pub gitignore: Option<GitIgnore>,
+}
+
+impl WalkConfig {
+    /// The repository root's starting configuration; with `gitignore`, the
+    /// walk honours `.gitignore` files.
+    pub fn root(
+        root: &Path,
+        excludes: &[String],
+        build_file_names: &[String],
+        gitignore: bool,
+        log: &mut Vec<String>,
+    ) -> WalkConfig {
+        WalkConfig {
+            update_only: false,
+            ignore_filter: Arc::new(IgnoreFilter::load(root, log)),
+            excludes: excludes.to_vec(),
+            ignore: false,
+            follow: Vec::new(),
+            valid_build_file_names: build_file_names.to_vec(),
+            gitignore: gitignore.then(GitIgnore::default),
+        }
+    }
+
+    /// Whether a `.gitignore` pattern in effect leaves out `p`, a directory
+    /// when `is_dir`.
+    fn is_gitignored(&self, p: &str, is_dir: bool) -> bool {
+        self.gitignore
+            .as_ref()
+            .is_some_and(|g| g.excludes(p, is_dir))
+    }
+
+    /// Whether the walk leaves out directory `p`.
+    pub fn is_excluded_dir(&self, p: &str) -> bool {
+        p.rsplit('/').next() == Some(".git")
+            || self.ignore_filter.is_dir_ignored(p)
+            || glob::matches_any(&self.excludes, p)
+    }
+
+    /// Whether the walk leaves out file `p`.
+    pub fn is_excluded_file(&self, p: &str) -> bool {
+        self.ignore_filter.is_file_ignored(p) || glob::matches_any(&self.excludes, p)
+    }
+
+    fn should_follow(&self, p: &str) -> bool {
+        glob::matches_any(&self.follow, p)
+    }
+
+    /// This configuration updated by the walk directives of `f`, the BUILD
+    /// file of `rel`. Messages go to `log`; an unknown generation mode is
+    /// fatal.
+    fn child(
+        &self,
+        rel: &str,
+        f: Option<&File>,
+        log: &mut Vec<String>,
+    ) -> Result<WalkConfig, String> {
+        let mut wc = self.clone();
+        wc.ignore = false;
+        let Some(f) = f else { return Ok(wc) };
+        for d in &f.directives {
+            match d.key.as_str() {
+                "build_file_name" => {
+                    wc.valid_build_file_names = d.value.split(',').map(str::to_owned).collect();
+                }
+                "generation_mode" => match d.value.trim() {
+                    "update_only" => wc.update_only = true,
+                    "create_and_update" => wc.update_only = false,
+                    _ => {
+                        return Err(format!(
+                            "unknown generation_mode {:?} in //{}",
+                            d.value, f.pkg
+                        ));
+                    }
+                },
+                "exclude" => {
+                    let p = join(rel, &d.value);
+                    if glob::validate(&p).is_err() {
+                        log.push(format!(
+                            "the exclusion pattern is not valid {p:?}: syntax error in pattern"
+                        ));
+                        continue;
+                    }
+                    wc.excludes.push(p);
+                }
+                "follow" => {
+                    let p = join(rel, &d.value);
+                    if glob::validate(&p).is_err() {
+                        log.push(format!(
+                            "the follow pattern is not valid {p:?}: syntax error in pattern"
+                        ));
+                        continue;
+                    }
+                    wc.follow.push(p);
+                }
+                "ignore" => {
+                    if !d.value.is_empty() {
+                        log.push(format!(
+                            "the ignore directive does not take any arguments. Did you mean to use gazelle:exclude instead? in //{} '# gazelle:ignore {}'",
+                            f.pkg, d.value
+                        ));
+                    }
+                    wc.ignore = true;
+                }
+                _ => {}
+            }
+        }
+        Ok(wc)
+    }
+}
+
+/// The directives the walk reads.
+pub const WALK_DIRECTIVES: &[&str] = &[
+    "build_file_name",
+    "directive_file",
+    "generation_mode",
+    "exclude",
+    "follow",
+    "ignore",
+];
+
+/// What a directory holds.
+#[derive(Debug, Clone)]
+pub struct DirInfo {
+    /// Subdirectories the walk does not leave out.
+    pub subdirs: Vec<String>,
+    /// Regular files the walk does not leave out, symbolic links not followed
+    /// included.
+    pub regular_files: Vec<String>,
+    /// Files rules of the BUILD file generate (`out`, `outs`).
+    pub gen_files: Vec<String>,
+    /// The BUILD file, or `None` when there is none or it does not load.
+    pub file: Option<File>,
+    pub walk: Arc<WalkConfig>,
+    /// The files outside the listing the entry read, relative to the
+    /// repository root: the `directive_file`s its BUILD file names, and its
+    /// `.gitignore` when the walk honours them.
+    pub deps: Vec<String>,
+    /// What listing it logged.
+    pub log: Vec<Logged>,
+    /// Whether the directory could be read when it was listed: callbacks
+    /// look up directories that do not exist, which list as empty.
+    pub exists: bool,
+}
+
+/// A message the walk reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Logged {
+    /// A line logged, as Gazelle's `log.Printf` writes one to stderr.
+    Log(String),
+    /// A line printed to stdout and also logged, as aspect-gazelle's runner
+    /// reports a `.gitignore` it cannot read.
+    StdoutAndLog(String),
+}
+
+/// Each listed directory's information and the errors listing it gave, by
+/// repository-relative path.
+type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<String>)>;
+
+/// Each directory's [`DirInfo`], listed once. Clones share their listings,
+/// so callbacks on worker threads can list directories the walk has not
+/// ([`DirCache::has_file`]).
+///
+/// [`DirCache::prefetch`] lists whole subtrees on several threads ahead of
+/// the walk, which then finds each directory listed. What listing a
+/// directory logs is kept with it ([`DirInfo::log`]) and goes to everyone
+/// who gets it; the walk logs it the first time, so its messages come out as
+/// they would without the prefetch.
+#[derive(Clone)]
+pub struct DirCache {
+    root: PathBuf,
+    profile: Arc<bazel_starlark::Profile>,
+    root_walk: Arc<WalkConfig>,
+    entries: Arc<Mutex<Entries>>,
+    threads: usize,
+}
+
+impl DirCache {
+    /// A cache for the repository at `root`, parsing BUILD files with
+    /// `profile`.
+    pub fn new(
+        root: &Path,
+        root_walk: Arc<WalkConfig>,
+        profile: impl bazel_starlark::IntoProfile,
+    ) -> DirCache {
+        DirCache {
+            root: root.to_path_buf(),
+            profile: profile.into_profile(),
+            root_walk,
+            entries: Arc::default(),
+            threads: 1,
+        }
+    }
+
+    /// This cache, prefetching with `threads` threads; with one, the default,
+    /// [`DirCache::prefetch`] does nothing.
+    pub fn with_threads(mut self, threads: usize) -> DirCache {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Lists every directory under each of `roots` that the walk would reach
+    /// from it (subdirectories it does not leave out), on up to the cache's
+    /// threads, as many as the tree keeps busy ([`prefetch_worker`]), so the
+    /// walk finds them listed. Each root's parents are listed first.
+    /// A directory whose listing is fatal is left for the walk to list, and
+    /// fail on, again.
+    pub fn prefetch(&self, roots: &[String]) {
+        if self.threads <= 1 {
+            return;
+        }
+        let mut queue = Vec::new();
+        for root in roots {
+            let mut at = String::new();
+            let mut reachable = self.prefetch_one("").is_some();
+            for part in root.split('/').filter(|p| !p.is_empty()) {
+                at = join(&at, part);
+                reachable = reachable && self.prefetch_one(&at).is_some();
+            }
+            if reachable {
+                queue.push(at);
+            }
+        }
+        let state = Mutex::new(Prefetching {
+            queue,
+            busy: 0,
+            started: 1,
+        });
+        let cond = std::sync::Condvar::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| prefetch_worker(self, &state, &cond, scope));
+        });
+    }
+
+    /// Lists `rel`, whose parent is listed, unless it is: its subdirectories,
+    /// or None when its listing is fatal.
+    fn prefetch_one(&self, rel: &str) -> Option<Vec<String>> {
+        let parent_walk = {
+            let entries = self.entries.lock().unwrap();
+            if let Some((info, _)) = entries.get(rel) {
+                return Some(info.subdirs.clone());
+            }
+            if rel.is_empty() {
+                self.root_walk.clone()
+            } else {
+                entries.get(parent(rel))?.0.walk.clone()
+            }
+        };
+        let mut log = Vec::new();
+        let (mut info, errs) = self.load(rel, &parent_walk, &mut log).ok()?;
+        info.log = log;
+        let subdirs = info.subdirs.clone();
+        self.entries
+            .lock()
+            .unwrap()
+            .entry(rel.to_owned())
+            .or_insert_with(|| (Arc::new(info), errs));
+        Some(subdirs)
+    }
+
+    /// Whether the walk lists the regular file `path`, relative to the
+    /// repository root, as aspect-gazelle's `WalkHasPath` asks: each
+    /// directory on the way, listed now if need be, has the next as a
+    /// subdirectory the walk does not leave out, and the last lists the file.
+    pub fn has_file(&self, path: &str) -> bool {
+        let path = clean(path);
+        if path == "." || path == ".." || path.starts_with("../") || path.starts_with('/') {
+            return false;
+        }
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((d, n)) => (d, n),
+            None => ("", path.as_str()),
+        };
+        self.listing(dir, false)
+            .is_some_and(|info| info.regular_files.iter().any(|f| f == name))
+    }
+
+    /// Directory `rel`, relative to the repository root, as the walk lists
+    /// it, when each directory on the way, listed now if need be, has the
+    /// next as a subdirectory the walk does not leave out; `None` otherwise.
+    /// Unless `ignore_errors`, also `None` when listing it or a directory
+    /// above it hit an error (a BUILD file that cannot be read or parsed),
+    /// as Gazelle's `GetDirInfo` fails.
+    pub fn listing(&self, rel: &str, ignore_errors: bool) -> Option<Arc<DirInfo>> {
+        let rel = clean(rel);
+        if rel == ".." || rel.starts_with("../") || rel.starts_with('/') {
+            return None;
+        }
+        let listed = |at: &str| match self.get(at, &mut Vec::new()) {
+            Ok((info, errs)) if ignore_errors || errs.is_empty() => Some(info),
+            _ => None,
+        };
+        let mut info = listed("")?;
+        if rel == "." {
+            return Some(info);
+        }
+        let mut at = String::new();
+        for part in rel.split('/') {
+            if !info.subdirs.iter().any(|d| d == part) {
+                return None;
+            }
+            at = join(&at, part);
+            info = listed(&at)?;
+        }
+        Some(info)
+    }
+
+    /// The directory `rel` and the errors listing it hit; its parent must have
+    /// been listed. `log` gets what listing it logged, whether it is listed
+    /// now or was before; an unknown generation mode is fatal.
+    pub fn get(
+        &self,
+        rel: &str,
+        log: &mut Vec<Logged>,
+    ) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+        let parent_walk = {
+            let entries = self.entries.lock().unwrap();
+            if let Some((info, errs)) = entries.get(rel) {
+                log.extend(info.log.iter().cloned());
+                return Ok((info.clone(), errs.clone()));
+            }
+            if rel.is_empty() {
+                self.root_walk.clone()
+            } else {
+                entries
+                    .get(parent(rel))
+                    .map(|(i, _)| i.walk.clone())
+                    .unwrap_or_else(|| self.root_walk.clone())
+            }
+        };
+        let mut logged = Vec::new();
+        let (mut info, errs) = self.load(rel, &parent_walk, &mut logged)?;
+        info.log = logged;
+        let entry = self
+            .entries
+            .lock()
+            .unwrap()
+            .entry(rel.to_owned())
+            .or_insert_with(|| (Arc::new(info), errs))
+            .clone();
+        log.extend(entry.0.log.iter().cloned());
+        Ok(entry)
+    }
+
+    /// Drops what the cache knows of the paths `changed`, relative to the
+    /// repository root, files or directories, existing or not: the listing
+    /// of each path's directory, the path's own and those below it, and the
+    /// listings of the directories whose BUILD files read it as a
+    /// `directive_file`. A dropped directory its parent still lists is listed
+    /// again at once; when its walk configuration changed, which the
+    /// directories below it inherit, their listings are dropped too. Returns
+    /// the directories whose walk configuration changed, parents first.
+    pub fn invalidate(&self, changed: &[String]) -> Vec<String> {
+        let mut dirs: BTreeSet<String> = BTreeSet::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            for c in changed {
+                let c = join("", c);
+                if c.is_empty() {
+                    entries.clear();
+                    return Vec::new();
+                }
+                dirs.insert(parent(&c).to_owned());
+                remove_tree(&mut entries, &c);
+                for (rel, (info, _)) in entries.iter() {
+                    if info.deps.contains(&c) {
+                        dirs.insert(rel.clone());
+                    }
+                }
+            }
+        }
+        let mut order: Vec<String> = dirs.into_iter().collect();
+        order.sort_by_key(|d| (d.split('/').filter(|p| !p.is_empty()).count(), d.clone()));
+        let mut walk_changed = Vec::new();
+        for d in order {
+            let old = {
+                let mut entries = self.entries.lock().unwrap();
+                let old = entries.remove(&d);
+                let listed = d.is_empty()
+                    || entries
+                        .get(parent(&d))
+                        .is_some_and(|(p, _)| p.subdirs.iter().any(|s| join(parent(&d), s) == d));
+                if !listed {
+                    remove_tree(&mut entries, &d);
+                    continue;
+                }
+                old
+            };
+            let Some((old, _)) = old else { continue };
+            let same = self
+                .get(&d, &mut Vec::new())
+                .is_ok_and(|(new, _)| new.walk == old.walk);
+            if !same {
+                let mut entries = self.entries.lock().unwrap();
+                let kept = entries.remove(&d);
+                remove_tree(&mut entries, &d);
+                if let Some(kept) = kept {
+                    entries.insert(d.clone(), kept);
+                }
+                walk_changed.push(d);
+            }
+        }
+        walk_changed
+    }
+
+    /// The paths, relative to the repository root, that changed at or after
+    /// `since` among what the listed directories hold, judged by status
+    /// change time (`ctime`, which no tool sets back) alone: each listed
+    /// directory that is gone, or that did not exist when listed and does
+    /// now; in each listed directory changed since, the
+    /// entries the walk would list now that it does not, those it lists
+    /// that are gone, and, when the walk honours `.gitignore` files, a
+    /// `.gitignore` it has not read, which it reads even when a `.gitignore`
+    /// above leaves it out; and each listed file, and each `directive_file`
+    /// a listed BUILD file reads or `.gitignore` the walk read, changed
+    /// since. Reads no file; directories
+    /// not listed (excluded, or not visited yet) are not looked at. Lists on
+    /// the cache's threads.
+    pub fn changed_since(&self, since: std::time::SystemTime) -> Vec<String> {
+        let listed: Vec<(String, Arc<DirInfo>)> = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(rel, (info, _))| (rel.clone(), info.clone()))
+            .collect();
+        let threads = self.threads.max(1).min(listed.len().max(1));
+        let chunk = listed.len().div_ceil(threads).max(1);
+        let mut out: Vec<String> = std::thread::scope(|s| {
+            let handles: Vec<_> = listed
+                .chunks(chunk)
+                .map(|part| {
+                    s.spawn(move || {
+                        let mut found = Vec::new();
+                        for (rel, info) in part {
+                            self.dir_changed_since(rel, info, since, &mut found);
+                        }
+                        found
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("a rescan thread panicked"))
+                .collect()
+        });
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// [`DirCache::changed_since`] for the listed directory `rel`.
+    fn dir_changed_since(
+        &self,
+        rel: &str,
+        info: &DirInfo,
+        since: std::time::SystemTime,
+        found: &mut Vec<String>,
+    ) {
+        let dir = self.root.join(rel);
+        let changed = match (info.exists, changed_at(&dir)) {
+            (false, None) => return,
+            (true, Some(t)) => t,
+            (_, _) => {
+                if !rel.is_empty() {
+                    found.push(rel.to_owned());
+                }
+                return;
+            }
+        };
+        if changed >= since && !info.walk.is_excluded_dir(rel) {
+            let mut now = BTreeSet::new();
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let (Ok(name), Ok(ty)) = (e.file_name().into_string(), e.file_type()) else {
+                        continue;
+                    };
+                    let entry_rel = join(rel, &name);
+                    if name == ".gitignore"
+                        && info.walk.gitignore.is_some()
+                        && !info.deps.contains(&entry_rel)
+                    {
+                        found.push(entry_rel.clone());
+                    }
+                    let is_dir = if ty.is_symlink() && info.walk.should_follow(&entry_rel) {
+                        std::fs::metadata(dir.join(&name)).is_ok_and(|m| m.is_dir())
+                    } else {
+                        ty.is_dir()
+                    };
+                    let listed = if info.walk.is_gitignored(&entry_rel, is_dir) {
+                        false
+                    } else if is_dir {
+                        !info.walk.is_excluded_dir(&entry_rel)
+                    } else {
+                        !info.walk.is_excluded_file(&entry_rel)
+                    };
+                    if listed {
+                        now.insert(name);
+                    }
+                }
+            }
+            let before: BTreeSet<&String> =
+                info.subdirs.iter().chain(&info.regular_files).collect();
+            for name in &now {
+                if !before.contains(name) {
+                    found.push(join(rel, name));
+                }
+            }
+            for name in before {
+                if !now.contains(name) {
+                    found.push(join(rel, name));
+                }
+            }
+        }
+        for name in &info.regular_files {
+            if changed_at(&dir.join(name)).is_some_and(|t| t >= since) {
+                found.push(join(rel, name));
+            }
+        }
+        for dep in &info.deps {
+            if changed_at(&self.root.join(dep)).is_none_or(|t| t >= since) {
+                found.push(dep.clone());
+            }
+        }
+    }
+
+    fn load(
+        &self,
+        rel: &str,
+        parent_walk: &WalkConfig,
+        log: &mut Vec<Logged>,
+    ) -> Result<(DirInfo, Vec<String>), String> {
+        let mut errs = Vec::new();
+        let dir = self.root.join(rel);
+        let mut entries: Vec<(String, std::fs::FileType)> = Vec::new();
+        let mut exists = false;
+        match std::fs::read_dir(&dir) {
+            Ok(rd) => {
+                exists = true;
+                for e in rd.flatten() {
+                    if let (Ok(name), Ok(ty)) = (e.file_name().into_string(), e.file_type()) {
+                        entries.push((name, ty));
+                    }
+                }
+            }
+            Err(e) => errs.push(format!("open {}: {}", dir.display(), go_io_error(&e))),
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let listing: Vec<(String, bool)> = entries
+            .iter()
+            .map(|(n, t)| (n.clone(), t.is_dir()))
+            .collect();
+        let mut file = None;
+        if let Some(path) = match_build_file(&dir, &parent_walk.valid_build_file_names, &listing) {
+            match File::load(&path, rel, &self.profile) {
+                Ok(f) => file = Some(f),
+                Err(e) => errs.push(e.to_string()),
+            }
+        }
+        let mut deps = Vec::new();
+        if let Some(f) = &mut file
+            && let Err(e) = expand_directive_files(f, &self.root, &mut deps)
+        {
+            errs.push(e);
+        }
+        let mut child_log = Vec::new();
+        let child = parent_walk.child(rel, file.as_ref(), &mut child_log);
+        log.extend(child_log.into_iter().map(Logged::Log));
+        let mut walk = child?;
+        if let Some(g) = &walk.gitignore
+            && listing.iter().any(|(n, _)| n == ".gitignore")
+        {
+            let path = join(rel, ".gitignore");
+            match read_gitignore(&dir.join(".gitignore"), &path) {
+                Ok(text) => {
+                    walk.gitignore = Some(g.with_file(rel, &String::from_utf8_lossy(&text)));
+                }
+                Err(line) => log.push(Logged::StdoutAndLog(line)),
+            }
+            deps.push(path);
+        }
+        if walk.is_excluded_dir(rel) {
+            entries.clear();
+        }
+        let mut subdirs = Vec::new();
+        let mut regular_files = Vec::new();
+        for (name, ty) in entries {
+            let entry_rel = join(rel, &name);
+            let is_dir = if ty.is_symlink() && walk.should_follow(&entry_rel) {
+                std::fs::metadata(dir.join(&name)).is_ok_and(|m| m.is_dir())
+            } else {
+                ty.is_dir()
+            };
+            if walk.is_gitignored(&entry_rel, is_dir) {
+                continue;
+            }
+            if is_dir && !walk.is_excluded_dir(&entry_rel) {
+                subdirs.push(name);
+            } else if !is_dir && !walk.is_excluded_file(&entry_rel) {
+                regular_files.push(name);
+            }
+        }
+        let gen_files = gen_files(&walk, file.as_ref());
+        Ok((
+            DirInfo {
+                subdirs,
+                regular_files,
+                gen_files,
+                file,
+                walk: Arc::new(walk),
+                deps,
+                log: Vec::new(),
+                exists,
+            },
+            errs,
+        ))
+    }
+}
+
+/// Removes the entry of `rel` and those below it.
+fn remove_tree(entries: &mut Entries, rel: &str) {
+    entries.remove(rel);
+    let below: Vec<String> = if rel.is_empty() {
+        entries.keys().cloned().collect()
+    } else {
+        entries
+            .range(format!("{rel}/")..format!("{rel}0"))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    for k in below {
+        entries.remove(&k);
+    }
+}
+
+/// The directories [`DirCache::prefetch`] has yet to list, how many are being
+/// listed, and how many threads list them.
+struct Prefetching {
+    queue: Vec<String>,
+    busy: usize,
+    started: usize,
+}
+
+/// Lists directories of the queue until none is left and none is being
+/// listed, queueing their subdirectories. A thread starts another while the
+/// queue holds more than [`crate::pool::JOBS_PER_THREAD`] directories for
+/// each thread started, up to the cache's threads, so a small tree is
+/// listed on few threads.
+fn prefetch_worker<'scope, 'env: 'scope>(
+    cache: &'env DirCache,
+    state: &'env Mutex<Prefetching>,
+    cond: &'env std::sync::Condvar,
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+) {
+    loop {
+        let rel = {
+            let mut st = state.lock().unwrap();
+            loop {
+                if let Some(rel) = st.queue.pop() {
+                    st.busy += 1;
+                    break rel;
+                }
+                if st.busy == 0 {
+                    return;
+                }
+                st = cond.wait(st).unwrap();
+            }
+        };
+        let subdirs = cache.prefetch_one(&rel).unwrap_or_default();
+        let mut st = state.lock().unwrap();
+        st.queue.extend(subdirs.into_iter().map(|d| join(&rel, &d)));
+        st.busy -= 1;
+        let grow = st.started < cache.threads
+            && st.queue.len() > st.started * crate::pool::JOBS_PER_THREAD;
+        if grow {
+            st.started += 1;
+        }
+        drop(st);
+        cond.notify_all();
+        if grow {
+            scope.spawn(move || prefetch_worker(cache, state, cond, scope));
+        }
+    }
+}
+
+/// Go's text for an I/O error.
+fn go_io_error(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "no such file or directory".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        std::io::ErrorKind::IsADirectory => "is a directory".to_owned(),
+        _ => e.to_string(),
+    }
+}
+
+/// Reads the `.gitignore` file `abs`, `rel` relative to the repository root,
+/// opening and then reading it as aspect-gazelle's runner does; when either
+/// fails, the line the runner prints and logs, such as `Failed to read
+/// sub/.gitignore: read /repo/sub/.gitignore: is a directory`.
+fn read_gitignore(abs: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(abs).map_err(|e| {
+        format!(
+            "Failed to open {rel}: open {}: {}",
+            abs.display(),
+            go_io_error(&e)
+        )
+    })?;
+    let mut text = Vec::new();
+    f.read_to_end(&mut text).map_err(|e| {
+        format!(
+            "Failed to read {rel}: read {}: {}",
+            abs.display(),
+            go_io_error(&e)
+        )
+    })?;
+    Ok(text)
+}
+
+fn gen_files(wc: &WalkConfig, f: Option<&File>) -> Vec<String> {
+    let Some(f) = f else { return Vec::new() };
+    let mut out = Vec::new();
+    for r in &f.rules {
+        for key in ["out", "outs"] {
+            if let Some(s) = r.attr_string(key).filter(|s| !s.is_empty()) {
+                out.push(s);
+            } else if let Some(ss) = r.attr_strings(key) {
+                out.extend(ss);
+            }
+        }
+    }
+    out.retain(|s| !wc.is_excluded_file(&join(&f.pkg, s)));
+    out
+}
+
+/// Replaces each `directive_file` directive of `f` with the directives of the
+/// file it names, relative to the package, adding the files named to `deps`,
+/// relative to the repository root.
+fn expand_directive_files(f: &mut File, root: &Path, deps: &mut Vec<String>) -> Result<(), String> {
+    if !f.directives.iter().any(|d| d.key == "directive_file") {
+        return Ok(());
+    }
+    let pkg_dir = root.join(&f.pkg);
+    let mut expanded = Vec::new();
+    let mut errs = Vec::new();
+    for d in std::mem::take(&mut f.directives) {
+        if d.key != "directive_file" {
+            expanded.push(d);
+            continue;
+        }
+        let path = pkg_dir.join(&d.value);
+        deps.push(join(&f.pkg, &d.value));
+        let loaded = std::fs::read_to_string(&path)
+            .map_err(|e| {
+                format!(
+                    "reading directive file: open {}: {}",
+                    path.display(),
+                    go_io_error(&e)
+                )
+            })
+            .and_then(|t| directive::parse_file_lines(&t));
+        match loaded {
+            Err(e) => errs.push(format!("{}: {e}", f.path.display())),
+            Ok(ds) => {
+                for ld in ds {
+                    if ld.key == "directive_file" {
+                        errs.push(format!(
+                            "{}: directive_file in {}: recursive directive_file is not supported",
+                            f.path.display(),
+                            d.value
+                        ));
+                        continue;
+                    }
+                    expanded.push(ld);
+                }
+            }
+        }
+    }
+    f.directives = expanded;
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("\n"))
+    }
+}
+
+/// Which directories a walk visits and updates; see the module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkMode {
+    VisitAllUpdateSubdirs,
+    VisitAllUpdateDirs,
+    UpdateSubdirs,
+    UpdateDirs,
+}
+
+/// A directory the walk calls back for, in post-order.
+pub struct Visit<C> {
+    pub rel: String,
+    /// The directory's configuration.
+    pub config: C,
+    /// Whether its BUILD file is updated; otherwise it is only indexed.
+    pub update: bool,
+    pub subdirs: Vec<String>,
+    pub regular_files: Vec<String>,
+    pub gen_files: Vec<String>,
+    /// Messages logged since the previous visit.
+    pub log: Vec<Logged>,
+    /// The listings the visit is made of: the directory's, then those of the
+    /// directories below it that belong to its package.
+    pub infos: Vec<Arc<DirInfo>>,
+}
+
+impl<C> Visit<C> {
+    /// The directory's BUILD file, or `None` when there is none or it does
+    /// not load.
+    pub fn file(&self) -> Option<&File> {
+        self.infos[0].file.as_ref()
+    }
+}
+
+/// What [`walk`] found.
+pub struct WalkResult<C> {
+    pub visits: Vec<Visit<C>>,
+    /// Errors in listing and configuring directories, reported after
+    /// generation, as Gazelle reports them: one entry for each directory's
+    /// listing and one for its configuration, each joined with newlines.
+    pub errors: Vec<String>,
+    /// Messages logged after the last visit.
+    pub log: Vec<Logged>,
+    /// The directories configured, in the order they were (parents first).
+    pub configured: Vec<String>,
+}
+
+/// Configures a directory: given its parent's configuration (the root's for
+/// the root), its path, its BUILD file and walk configuration, returns its
+/// configuration, its errors and the messages to log as it is configured, or
+/// a fatal error.
+pub type Configure<'a, C> = dyn FnMut(
+        &C,
+        &str,
+        Option<&File>,
+        &Arc<WalkConfig>,
+    ) -> Result<(C, Vec<String>, Vec<String>), String>
+    + 'a;
+
+/// The walk of one run: the directory cache and what was visited, which
+/// [`Walker::walk`] fills and [`Walker::visit_rels`] extends.
+pub struct Walker<C> {
+    cache: DirCache,
+    should_update_rel: BTreeMap<String, bool>,
+    /// Each visited directory: its configuration, whether it belongs to its
+    /// parent's package, and its listing.
+    visits: BTreeMap<String, (C, bool, Arc<DirInfo>)>,
+    /// The directories lazy indexing asked for so far.
+    rels_seen: BTreeSet<String>,
+    /// The directories whose listing messages were logged.
+    logged: BTreeSet<String>,
+    configured: Vec<String>,
+    out: Vec<Visit<C>>,
+    errors: Vec<String>,
+    log: Vec<Logged>,
+}
+
+/// Walks the repository from its root in `mode`, updating `rels` (relative
+/// paths, empty for the root). Fails only on a fatal error.
+pub fn walk<C: Clone>(
+    cache: DirCache,
+    root_config: &C,
+    rels: &[String],
+    mode: WalkMode,
+    configure: &mut Configure<'_, C>,
+) -> Result<WalkResult<C>, String> {
+    Walker::new(cache, rels).walk(root_config, mode, configure)
+}
+
+impl<C: Clone> Walker<C> {
+    /// A walker over `cache` that updates `rels` (relative paths, empty for
+    /// the root).
+    pub fn new(cache: DirCache, rels: &[String]) -> Walker<C> {
+        let mut should_update_rel = BTreeMap::new();
+        for rel in rels {
+            let mut prefix = String::new();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                should_update_rel.entry(prefix.clone()).or_insert(false);
+                prefix = join(&prefix, part);
+            }
+            should_update_rel.insert(prefix, true);
+        }
+        Walker {
+            cache,
+            should_update_rel,
+            visits: BTreeMap::new(),
+            rels_seen: BTreeSet::new(),
+            logged: BTreeSet::new(),
+            configured: Vec::new(),
+            out: Vec::new(),
+            errors: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// The directory cache.
+    pub fn cache(&mut self) -> &mut DirCache {
+        &mut self.cache
+    }
+
+    /// Moves the BUILD file out of directory `rel`'s listing, `info`, which
+    /// the cache and the walker hold too, for a run that reads it no more
+    /// once it takes it: the listing stays, without its file. Returns `None`,
+    /// changing nothing, when the listing has no file or anything else holds
+    /// it.
+    pub fn take_file(&mut self, rel: &str, info: &mut Arc<DirInfo>) -> Option<File> {
+        info.file.as_ref()?;
+        let mut entries = self.cache.entries.lock().unwrap();
+        let (cached, errs) = entries.remove(rel)?;
+        let visit = self.visits.remove(rel);
+        let held = Arc::ptr_eq(&cached, info)
+            && visit.as_ref().is_none_or(|v| Arc::ptr_eq(&v.2, info))
+            && Arc::strong_count(info) == 2 + usize::from(visit.is_some());
+        if !held {
+            entries.insert(rel.to_owned(), (cached, errs));
+            if let Some(v) = visit {
+                self.visits.insert(rel.to_owned(), v);
+            }
+            return None;
+        }
+        drop(cached);
+        let visit = visit.map(|(config, contained, _)| (config, contained));
+        let file = Arc::get_mut(info).and_then(|i| i.file.take());
+        entries.insert(rel.to_owned(), (info.clone(), errs));
+        if let Some((config, contained)) = visit {
+            self.visits
+                .insert(rel.to_owned(), (config, contained, info.clone()));
+        }
+        file
+    }
+
+    /// Walks the repository from its root in `mode`. Fails only on a fatal
+    /// error.
+    pub fn walk(
+        &mut self,
+        root_config: &C,
+        mode: WalkMode,
+        configure: &mut Configure<'_, C>,
+    ) -> Result<WalkResult<C>, String> {
+        let roots: Vec<String> = match mode {
+            WalkMode::VisitAllUpdateSubdirs | WalkMode::VisitAllUpdateDirs => vec![String::new()],
+            WalkMode::UpdateSubdirs => self
+                .should_update_rel
+                .iter()
+                .filter(|(_, update)| **update)
+                .map(|(rel, _)| rel.clone())
+                .collect(),
+            WalkMode::UpdateDirs => Vec::new(),
+        };
+        self.cache.prefetch(&roots);
+        self.visit(mode, root_config, "", false, configure)?;
+        Ok(self.result())
+    }
+
+    /// Visits each of `rels` (relative paths, cleaned here; `""` and `.` are
+    /// the root) not visited yet, each after the unvisited directories above
+    /// it, configured from its parent and only indexed, as Gazelle v2's lazy
+    /// indexing does. A directory its parent's walk configuration excludes,
+    /// or whose listing fails, ends its chain. A rel asked for before, or one
+    /// outside the repository, is skipped. Fails only on a fatal error.
+    pub fn visit_rels(
+        &mut self,
+        rels: &[String],
+        configure: &mut Configure<'_, C>,
+    ) -> Result<WalkResult<C>, String> {
+        for rel in rels {
+            let rel = clean(rel);
+            let rel = if rel == "." { String::new() } else { rel };
+            if rel == ".."
+                || rel.starts_with("../")
+                || rel.starts_with('/')
+                || !self.rels_seen.insert(rel.clone())
+            {
+                continue;
+            }
+            let mut prefixes = vec![String::new()];
+            let mut prefix = String::new();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                prefix = join(&prefix, part);
+                prefixes.push(prefix.clone());
+            }
+            for r in prefixes {
+                if self.visits.contains_key(&r) {
+                    continue;
+                }
+                let parent_rel = parent(&r);
+                let Some(parent_config) = self.visits.get(parent_rel).map(|v| v.0.clone()) else {
+                    break;
+                };
+                let parent_walk = self.get(parent_rel)?.0.walk.clone();
+                if parent_walk.is_excluded_dir(&r) {
+                    break;
+                }
+                let (_, errs) = self.get(&r)?;
+                if !errs.is_empty() {
+                    break;
+                }
+                self.visit(WalkMode::UpdateDirs, &parent_config, &r, false, configure)?;
+            }
+        }
+        Ok(self.result())
+    }
+
+    /// What was visited since the last result.
+    fn result(&mut self) -> WalkResult<C> {
+        WalkResult {
+            visits: std::mem::take(&mut self.out),
+            errors: std::mem::take(&mut self.errors),
+            log: std::mem::take(&mut self.log),
+            configured: std::mem::take(&mut self.configured),
+        }
+    }
+
+    /// Directory `rel` from the cache, logging what listing it logged the
+    /// first time the walker gets it.
+    fn get(&mut self, rel: &str) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+        let mut log = Vec::new();
+        let got = self.cache.get(rel, &mut log)?;
+        if self.logged.insert(rel.to_owned()) {
+            self.log.extend(log);
+        }
+        Ok(got)
+    }
+
+    fn should_visit(&self, mode: WalkMode, rel: &str, update_parent: bool) -> bool {
+        match mode {
+            WalkMode::VisitAllUpdateSubdirs | WalkMode::VisitAllUpdateDirs => true,
+            WalkMode::UpdateSubdirs => self.should_update_rel.contains_key(rel) || update_parent,
+            WalkMode::UpdateDirs => self.should_update_rel.contains_key(rel),
+        }
+    }
+
+    fn should_update(&self, mode: WalkMode, rel: &str, update_parent: bool) -> bool {
+        if matches!(
+            mode,
+            WalkMode::VisitAllUpdateSubdirs | WalkMode::UpdateSubdirs
+        ) && update_parent
+        {
+            return true;
+        }
+        self.should_update_rel.get(rel).copied().unwrap_or(false)
+    }
+
+    /// Visits `rel`, which inherits configuration `parent`.
+    fn visit(
+        &mut self,
+        mode: WalkMode,
+        parent: &C,
+        rel: &str,
+        update_parent: bool,
+        configure: &mut Configure<'_, C>,
+    ) -> Result<(), String> {
+        let (info, errs) = self.get(rel)?;
+        let has_build_file_error = !errs.is_empty();
+        if has_build_file_error {
+            self.errors.push(errs.join("\n"));
+        }
+        let wc = info.walk.clone();
+        if wc.is_excluded_dir(rel) {
+            return Ok(());
+        }
+        let contained_by_parent = info.file.is_none() && wc.update_only;
+        let config = if !contained_by_parent && !self.visits.contains_key(rel) {
+            let (c, errs, log) = configure(parent, rel, info.file.as_ref(), &wc)?;
+            if !errs.is_empty() {
+                self.errors.push(errs.join("\n"));
+            }
+            self.log.extend(log.into_iter().map(Logged::Log));
+            self.configured.push(rel.to_owned());
+            c
+        } else {
+            parent.clone()
+        };
+        let should_update = self.should_update(mode, rel, update_parent);
+        self.visits.insert(
+            rel.to_owned(),
+            (config.clone(), contained_by_parent, info.clone()),
+        );
+        for sub in &info.subdirs {
+            let sub_rel = join(rel, sub);
+            if self.should_visit(mode, &sub_rel, should_update) {
+                self.visit(mode, &config, &sub_rel, should_update, configure)?;
+            }
+        }
+        if contained_by_parent {
+            return Ok(());
+        }
+        let mut regular_files = info.regular_files.clone();
+        let mut subdirs = info.subdirs.clone();
+        let mut infos = vec![info.clone()];
+        for sub in &info.subdirs {
+            self.collect(
+                &join(rel, sub),
+                sub,
+                &mut regular_files,
+                &mut subdirs,
+                &mut infos,
+            );
+        }
+        self.out.push(Visit {
+            rel: rel.to_owned(),
+            config,
+            update: !wc.ignore && should_update && !has_build_file_error,
+            subdirs,
+            regular_files,
+            gen_files: info.gen_files.clone(),
+            log: std::mem::take(&mut self.log),
+            infos,
+        });
+        Ok(())
+    }
+
+    /// Adds the files, subdirectories and listing of `rel`, a directory that
+    /// belongs to its parent's package, and of its own such subdirectories,
+    /// with paths from `prefix`.
+    fn collect(
+        &self,
+        rel: &str,
+        prefix: &str,
+        files: &mut Vec<String>,
+        subdirs: &mut Vec<String>,
+        infos: &mut Vec<Arc<DirInfo>>,
+    ) {
+        let Some((_, contained, info)) = self.visits.get(rel) else {
+            return;
+        };
+        if !*contained {
+            return;
+        }
+        files.extend(info.regular_files.iter().map(|f| join(prefix, f)));
+        subdirs.extend(info.subdirs.iter().map(|d| join(prefix, d)));
+        infos.push(info.clone());
+        for d in &info.subdirs {
+            self.collect(&join(rel, d), &join(prefix, d), files, subdirs, infos);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (p, c) in files {
+            let p = dir.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        }
+        dir
+    }
+
+    fn run(dir: &Path, rels: &[&str], mode: WalkMode) -> WalkResult<String> {
+        run_with(dir, rels, mode, 1)
+    }
+
+    fn run_with(dir: &Path, rels: &[&str], mode: WalkMode, threads: usize) -> WalkResult<String> {
+        let mut log = Vec::new();
+        let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
+        let cache = DirCache::new(
+            dir,
+            Arc::new(WalkConfig::root(dir, &[], &names, false, &mut log)),
+            bazel_starlark::Buildtools::default(),
+        )
+        .with_threads(threads);
+        let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
+            Ok((rel.to_owned(), Vec::new(), Vec::new()))
+        };
+        walk(cache, &String::new(), &rels, mode, &mut configure).unwrap()
+    }
+
+    fn visited(r: &WalkResult<String>) -> Vec<(String, bool)> {
+        r.visits.iter().map(|v| (v.rel.clone(), v.update)).collect()
+    }
+
+    #[test]
+    fn post_order_and_modes() {
+        let dir = tree(&[("WORKSPACE", ""), ("a/b/f", ""), ("a/c/f", ""), ("d/f", "")]);
+        let all = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
+        let v = |s: &[(&str, bool)]| {
+            s.iter()
+                .map(|(a, b)| (a.to_string(), *b))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visited(&all),
+            v(&[
+                ("a/b", true),
+                ("a/c", true),
+                ("a", true),
+                ("d", true),
+                ("", true)
+            ])
+        );
+        let dirs = run(dir.path(), &["a"], WalkMode::UpdateDirs);
+        assert_eq!(visited(&dirs), v(&[("a", true), ("", false)]));
+        let sub = run(dir.path(), &["a"], WalkMode::UpdateSubdirs);
+        assert_eq!(
+            visited(&sub),
+            v(&[("a/b", true), ("a/c", true), ("a", true), ("", false)])
+        );
+        let visit_all = run(dir.path(), &["a"], WalkMode::VisitAllUpdateDirs);
+        assert_eq!(
+            visited(&visit_all),
+            v(&[
+                ("a/b", false),
+                ("a/c", false),
+                ("a", true),
+                ("d", false),
+                ("", false)
+            ])
+        );
+    }
+
+    #[test]
+    fn ignores_excludes_and_update_only() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            (".bazelignore", "skip\n"),
+            ("REPO.bazel", "ignore_directories([\"**/gen\"])\n"),
+            (
+                "BUILD.bazel",
+                "# gazelle:exclude x.txt\n# gazelle:generation_mode update_only\n",
+            ),
+            ("x.txt", ""),
+            ("y.txt", ""),
+            ("skip/f", ""),
+            ("a/gen/f", ""),
+            ("a/f", ""),
+            ("a/b/g", ""),
+            ("c/BUILD.bazel", ""),
+            ("c/h", ""),
+            (".git/config", ""),
+        ]);
+        let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
+        let root = r.visits.iter().find(|v| v.rel.is_empty()).unwrap();
+        assert_eq!(
+            root.regular_files,
+            vec![
+                ".bazelignore",
+                "BUILD.bazel",
+                "REPO.bazel",
+                "WORKSPACE",
+                "y.txt",
+                "a/f",
+                "a/b/g"
+            ]
+        );
+        assert_eq!(root.subdirs, vec!["a", "c", "a/b"]);
+        assert_eq!(
+            visited(&r),
+            vec![("c".to_owned(), true), (String::new(), true)]
+        );
+    }
+
+    #[test]
+    fn prefetching_changes_nothing_the_walk_reports() {
+        let mut files = vec![
+            ("WORKSPACE", ""),
+            (
+                "BUILD.bazel",
+                "# gazelle:exclude x/skip\n# gazelle:exclude [bad\n",
+            ),
+            ("i/BUILD.bazel", "# gazelle:ignore *.go\n"),
+            ("u/BUILD.bazel", "# gazelle:generation_mode update_only\n"),
+            ("u/in/f", ""),
+            ("x/skip/f", ""),
+            ("x/keep/BUILD", "# gazelle:follow [bad\n"),
+        ];
+        let deep: Vec<String> = (0..40).map(|i| format!("d{}/e{}/f", i % 7, i)).collect();
+        files.extend(deep.iter().map(|p| (p.as_str(), "")));
+        let dir = tree(&files);
+        let summary = |r: &WalkResult<String>| {
+            let visits: Vec<_> = r
+                .visits
+                .iter()
+                .map(|v| {
+                    (
+                        v.rel.clone(),
+                        v.update,
+                        v.subdirs.clone(),
+                        v.regular_files.clone(),
+                        v.log.clone(),
+                    )
+                })
+                .collect();
+            (
+                visits,
+                r.errors.clone(),
+                r.log.clone(),
+                r.configured.clone(),
+            )
+        };
+        for (rels, mode) in [
+            (vec![""], WalkMode::UpdateSubdirs),
+            (vec![""], WalkMode::VisitAllUpdateSubdirs),
+            (vec!["x", "d3"], WalkMode::UpdateSubdirs),
+            (vec!["d3"], WalkMode::VisitAllUpdateDirs),
+            (vec!["d3/e3"], WalkMode::UpdateDirs),
+        ] {
+            let serial = summary(&run_with(dir.path(), &rels, mode, 1));
+            assert!(!serial.0.is_empty());
+            for threads in [2, 8] {
+                assert_eq!(
+                    summary(&run_with(dir.path(), &rels, mode, threads)),
+                    serial,
+                    "{rels:?} {mode:?} with {threads} threads"
+                );
+            }
+        }
+        let logs: Vec<String> = summary(&run_with(dir.path(), &[""], WalkMode::UpdateSubdirs, 8))
+            .0
+            .into_iter()
+            .flat_map(|v| v.4)
+            .map(|l| match l {
+                Logged::Log(t) | Logged::StdoutAndLog(t) => t,
+            })
+            .collect();
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("exclusion pattern is not valid")),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("follow pattern is not valid")),
+            "{logs:?}"
+        );
+    }
+
+    #[test]
+    fn ignore_directive_logs_arguments_and_stops_updates() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("i/BUILD.bazel", "# gazelle:ignore *.go\n"),
+        ]);
+        let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
+        assert_eq!(visited(&r)[0], ("i".to_owned(), false));
+        assert!(matches!(&r.visits[0].log[0], Logged::Log(t) if t.contains(
+            "Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"
+        )));
+    }
+
+    #[test]
+    fn lazy_visits_follow_parents_and_stop_at_excluded_or_missing_dirs() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:exclude skip\n"),
+            ("a/f", ""),
+            ("b/c/d/f", ""),
+            ("skip/e/f", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
+            bazel_starlark::Buildtools::default(),
+        );
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
+            Ok((rel.to_owned(), Vec::new(), Vec::new()))
+        };
+        let mut w = Walker::new(cache, &["a".to_owned()]);
+        let main = w
+            .walk(&String::new(), WalkMode::UpdateDirs, &mut configure)
+            .unwrap();
+        assert_eq!(
+            visited(&main),
+            vec![("a".to_owned(), true), (String::new(), false)]
+        );
+        let rels = ["b/c/d/", "skip/e", "nope/x", "a", "./b/c/d"].map(str::to_owned);
+        let lazy = w.visit_rels(&rels, &mut configure).unwrap();
+        assert_eq!(
+            visited(&lazy),
+            vec![
+                ("b".to_owned(), false),
+                ("b/c".to_owned(), false),
+                ("b/c/d".to_owned(), false)
+            ]
+        );
+        assert_eq!(lazy.configured, vec!["b", "b/c", "b/c/d"]);
+        assert!(
+            w.visit_rels(&["b/c".to_owned()], &mut configure)
+                .unwrap()
+                .visits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn gitignore_files_leave_out_what_they_match_below_them_when_honoured() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            (".gitignore", "*.log\nout/\n"),
+            ("a.log", ""),
+            ("a.ts", ""),
+            ("out/x.ts", ""),
+            ("sub/.gitignore", "gen.ts\n!keep.log\n"),
+            ("sub/gen.ts", ""),
+            ("sub/keep.log", ""),
+            ("sub/b.log", ""),
+            ("gen.ts", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let list = |honour: bool| {
+            let cache = DirCache::new(
+                dir.path(),
+                Arc::new(WalkConfig::root(
+                    dir.path(),
+                    &[],
+                    &names,
+                    honour,
+                    &mut Vec::new(),
+                )),
+                bazel_starlark::Buildtools::default(),
+            );
+            let root = cache.listing("", false).unwrap();
+            let sub = cache.listing("sub", false).unwrap();
+            (
+                root.regular_files.clone(),
+                root.subdirs.clone(),
+                sub.regular_files.clone(),
+                sub.deps.clone(),
+            )
+        };
+        let (files, subdirs, sub_files, sub_deps) = list(true);
+        assert_eq!(files, vec![".gitignore", "WORKSPACE", "a.ts", "gen.ts"]);
+        assert_eq!(subdirs, vec!["sub"]);
+        assert_eq!(sub_files, vec![".gitignore", "keep.log"]);
+        assert_eq!(sub_deps, vec!["sub/.gitignore"]);
+        let (files, subdirs, sub_files, sub_deps) = list(false);
+        assert_eq!(files.len(), 5);
+        assert_eq!(subdirs, vec!["out", "sub"]);
+        assert_eq!(sub_files.len(), 4);
+        assert!(sub_deps.is_empty());
+    }
+
+    #[test]
+    fn a_listing_gives_up_its_file_only_when_nothing_else_holds_it() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("a/BUILD.bazel", "x(name = \"a\")\n"),
+            ("b/BUILD.bazel", "x(name = \"b\")\n"),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
+            bazel_starlark::Buildtools::default(),
+        );
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
+            Ok((rel.to_owned(), Vec::new(), Vec::new()))
+        };
+        let mut w = Walker::new(cache, &[String::new()]);
+        let mut visits = w
+            .walk(&String::new(), WalkMode::UpdateSubdirs, &mut configure)
+            .unwrap()
+            .visits;
+        let mut info = |rel: &str| {
+            let i = visits.iter().position(|v| v.rel == rel).unwrap();
+            std::mem::take(&mut visits[i].infos)
+        };
+
+        let mut a = info("a");
+        let file = w.take_file("a", &mut a[0]).unwrap();
+        assert_eq!(file.rules.len(), 1);
+        assert!(a[0].file.is_none());
+        let (cached, _) = w.cache().get("a", &mut Vec::new()).unwrap();
+        assert!(Arc::ptr_eq(&cached, &a[0]), "the cache keeps the listing");
+        drop(cached);
+        assert!(w.take_file("a", &mut a[0]).is_none(), "nothing is left");
+
+        let mut b = info("b");
+        let other = b[0].clone();
+        assert!(w.take_file("b", &mut b[0]).is_none());
+        assert!(b[0].file.is_some() && Arc::ptr_eq(&b[0], &other));
+        let (cached, _) = w.cache().get("b", &mut Vec::new()).unwrap();
+        assert!(
+            Arc::ptr_eq(&cached, &b[0]),
+            "a refused take changes nothing"
+        );
+    }
+
+    #[test]
+    fn has_file_lists_directories_the_walk_did_not() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:exclude skip\n"),
+            ("a/b/f.yaml", ""),
+            ("skip/g", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
+            bazel_starlark::Buildtools::default(),
+        );
+        let shared = cache.clone();
+        assert!(shared.has_file("a/b/f.yaml"));
+        assert!(shared.has_file("./a//b/f.yaml"));
+        assert!(!shared.has_file("a/b"));
+        assert!(
+            !shared.has_file("skip/g"),
+            "an excluded directory hides its files"
+        );
+        assert!(!shared.has_file("../x"));
+        assert!(
+            cache.get("a/b", &mut Vec::new()).is_ok(),
+            "the clones share listings"
+        );
+    }
+
+    #[test]
+    fn a_listing_below_a_build_file_that_does_not_parse() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("a/BUILD.bazel", "filegroup(\n"),
+            ("a/b/f.py", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
+            bazel_starlark::Buildtools::default(),
+        );
+        assert!(cache.listing("a", false).is_none());
+        assert!(cache.listing("a/b", false).is_none());
+        assert!(!cache.has_file("a/b/f.py"), "as Gazelle's GetDirInfo fails");
+        assert_eq!(
+            cache.listing("a/b", true).map(|i| i.regular_files.clone()),
+            Some(vec!["f.py".to_owned()])
+        );
+        assert!(cache.listing("a", true).is_some());
+    }
+
+    #[test]
+    fn paths() {
+        assert_eq!(join("", "a"), "a");
+        assert_eq!(join("a", "./b"), "a/b");
+        assert_eq!(join("a", ".."), "");
+        assert_eq!(clean("a//b/./c/.."), "a/b");
+        assert_eq!(parent("a/b"), "a");
+        assert_eq!(parent("a"), "");
+    }
+}
+
+/// When `path` last changed status (`ctime`), not following a symbolic
+/// link; None when it does not exist.
+fn changed_at(path: &Path) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    let secs = u64::try_from(m.ctime()).ok()?;
+    let nanos = u32::try_from(m.ctime_nsec()).ok()?;
+    Some(std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos))
+}

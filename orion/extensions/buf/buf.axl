@@ -1,0 +1,358 @@
+"""Generates `buf_lint_test` and `buf_breaking_test` rules for the `proto_library` rules of buf modules: a port of rules_buf v0.6.1's Gazelle plugin (`gazelle/buf`, Apache 2.0).
+
+Configuration. Each directory reads its `buf.yaml` (else `buf.mod`), as buf reads
+it: JSON or YAML, with `version`, v1's `build.excludes` and v2's `modules` (each a
+`path` and its `excludes`). The nearest one applies below it. A directory is a buf
+module's root when its own config declares no `modules` (any v1 config), or when a
+`modules` entry of the nearest v2 config names it. At a module root other than the
+repository root, the proto language's `proto_strip_import_prefix` becomes the
+directory (`/<rel>`) unless it already has a value, which is logged when it differs,
+so the module's protos import as buf compiles them. The value reaches the module root
+and the directories below it only: when buf runs before proto (aspect-gazelle's
+runner order), rules_buf under Gazelle also writes it into the parent directory's
+configuration, so the parent and its later subdirectories get it too, which Orion
+does not reproduce (see `ctx.set_other_config`).
+
+Generation. For each `proto_library` a language before this one generated in the
+directory, a `<name>_lint` `buf_lint_test`; in `package` breaking mode with a
+`buf_breaking_against` image, also a `<name>_breaking` `buf_breaking_test` with
+`limit_to_input_files`. In the default `module` mode, a module root with an image
+gets one `buf_breaking` test whose `targets` resolve to the `proto_library` rules
+providing every `.proto` file the walk lists below the root. Existing buf rules that
+no longer match a `proto_library` are removed, and in `module` mode every existing
+`buf_breaking_test` is replaced. Directories a config excludes generate nothing.
+
+Resolution. A proto import that the index does not have resolves, through this
+language's `find`, to the conventional rule of the `buf_dependencies` repository of
+the nearest config (`@buf_deps_<path>//<dir>:<dir>_proto`), unless a
+`# gazelle:resolve buf <import> <label>` directive names its rule.
+
+`update-repos` (generating `buf_dependencies` from `buf.lock`) is not ported, as
+Orion does not edit WORKSPACE files; the `buf_dependencies` kind is declared for its
+merge and load."""
+
+load("@orion//labels.axl", "labels")
+load("@orion//naming.axl", "naming")
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+
+LINT = "buf_lint_test"
+BREAKING = "buf_breaking_test"
+DEPENDENCIES = "buf_dependencies"
+
+# The config files a directory may hold, in the order they are tried.
+_CONFIG_FILES = ["buf.yaml", "buf.mod"]
+
+# The private data key of a module `buf_breaking_test`: the import paths of its protos.
+_IMPORTS_KEY = "_buf_imports"
+
+_BREAKING_MODES = ["module", "package"]
+
+def _parse_bool(s: str) -> bool | None:
+    """Go's `strconv.ParseBool`."""
+    if s in ["1", "t", "T", "TRUE", "true", "True"]:
+        return True
+    if s in ["0", "f", "F", "FALSE", "false", "False"]:
+        return False
+    return None
+
+def _unmarshal_error(value: typing.Any, go_type: str) -> str:
+    """yaml.v3's error for a value that does not decode into `go_type`, without its line number."""
+    tag = {"dict": "!!map", "list": "!!seq"}.get(type(value), "!!str")
+    shown = " `%s`" % value if type(value) == "string" else ""
+    return "yaml: unmarshal errors:\n  cannot unmarshal %s%s into %s" % (tag, shown, go_type)
+
+def _scalar(value: typing.Any) -> tuple:
+    """A YAML value decoded into a Go string field, as `(text, error)`: its text, `""` for null, or an error for a list or mapping."""
+    if value == None:
+        return ("", None)
+    if type(value) == "string":
+        return (value, None)
+    return (None, _unmarshal_error(value, "string"))
+
+def _strings(value: typing.Any) -> tuple:
+    """A YAML value decoded into a Go `[]string` field, as `(strings, error)`."""
+    if value == None:
+        return ([], None)
+    if type(value) != "list":
+        return (None, _unmarshal_error(value, "[]string"))
+    out = []
+    for v in value:
+        s, err = _scalar(v)
+        if err != None:
+            return (None, err)
+        out.append(s)
+    return (out, None)
+
+def _module_config(doc: typing.Any) -> tuple:
+    """rules_buf's `BufModule` decoded from a config document, as `(module, error)`: `version`, v1's `build.excludes` as `excludes`, and v2's `modules`, each with `path` and `excludes`."""
+    if doc == None:
+        return ({"version": "", "excludes": [], "modules": []}, None)
+    if type(doc) != "dict":
+        return (None, _unmarshal_error(doc, "buf.BufModule"))
+    version, err = _scalar(doc.get("version"))
+    if err != None:
+        return (None, err)
+    _, err = _scalar(doc.get("name"))
+    if err != None:
+        return (None, err)
+    build = doc.get("build")
+    excludes = []
+    if build != None:
+        if type(build) != "dict":
+            return (None, _unmarshal_error(build, "buf.BuildConfig"))
+        excludes, err = _strings(build.get("excludes"))
+        if err != None:
+            return (None, err)
+    modules = []
+    raw = doc.get("modules")
+    if raw != None:
+        if type(raw) != "list":
+            return (None, _unmarshal_error(raw, "[]buf.ModuleConfig"))
+        for m in raw:
+            if m == None:
+                modules.append({"path": "", "excludes": []})
+                continue
+            if type(m) != "dict":
+                return (None, _unmarshal_error(m, "buf.ModuleConfig"))
+            path, err = _scalar(m.get("path"))
+            if err != None:
+                return (None, err)
+            module_excludes, err = _strings(m.get("excludes"))
+            if err != None:
+                return (None, err)
+            modules.append({"path": path, "excludes": module_excludes})
+    return ({"version": version, "excludes": excludes, "modules": modules}, None)
+
+def _load_module(ctx: orion.ConfigureContext) -> tuple:
+    """rules_buf's `loadDefaultBufModule`: the directory's first config file that exists, as `(module, file name, error)`."""
+    for name in _CONFIG_FILES:
+        result = ctx.extract("config", paths.join(ctx.rel, name))
+        if result == None:
+            continue
+        if result.error:
+            return (None, "", "buf: unable to parse buf config file at %s, err: %s" % (name, result.error))
+        module, err = _module_config(result.value)
+        if err != None:
+            return (None, "", "buf: unable to parse buf config file at %s, err: %s" % (name, err))
+        return (module, name, None)
+    return (None, "", None)
+
+def _set_strip_import_prefix(ctx: orion.ConfigureContext) -> None:
+    """At a module root, makes the directory the proto language's `proto_strip_import_prefix` unless it has one, as rules_buf's `loadConfig` sets it."""
+    proto = ctx.other_config("proto")
+    if proto == None:
+        ctx.report("info", "buf: proto language is not enabled; skipping strip_import_prefix configuration")
+        return
+    want = "/" + ctx.rel
+    have = proto.proto_strip_import_prefix or ""
+    if have == "":
+        ctx.set_other_config("proto", "proto_strip_import_prefix", want)
+        have = want
+    if have != want:
+        ctx.report("info", "strip_import_prefix at %s should be %s but is %s" % (ctx.rel, want, have))
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    """rules_buf's `loadConfig`: the nearest config, whether the directory is a module root, and the breaking directives."""
+    module_root = False
+    module, name, err = _load_module(ctx)
+    if err != None:
+        ctx.report("info", "error trying to load default config" + err)
+    if module != None:
+        ctx.data["module"] = module
+        ctx.data["config_pkg"] = ctx.rel
+        ctx.data["config_file"] = labels.new("", ctx.rel, name)
+        module_root = len(module["modules"]) == 0
+    module = ctx.data.get("module")
+    if module != None and module["version"] == "v2":
+        for m in module["modules"]:
+            path = "" if m["path"] == "." else m["path"]
+            if paths.join(ctx.data["config_pkg"], path) == ctx.rel:
+                module_root = True
+                ctx.data["module_config"] = {"path": path, "excludes": m["excludes"]}
+                break
+    ctx.data["module_root"] = module_root
+    if module_root and ctx.rel != "":
+        _set_strip_import_prefix(ctx)
+    for d in ctx.directives:
+        if d.key == "buf_breaking_against":
+            ctx.data["against"] = d.value
+        elif d.key == "buf_breaking_exclude_imports":
+            value = _parse_bool(d.value.strip())
+            if value == None:
+                ctx.report("info", "buf_breaking_exclude_imports directive should be a boolean got: %s" % d.value)
+                value = False
+            ctx.data["exclude_imports"] = value
+        elif d.key == "buf_breaking_mode":
+            mode = d.value.strip().lower() or "module"
+            if mode not in _BREAKING_MODES:
+                ctx.report("info", "error parsing buf_breaking_mode: unknown breaking mode: %s" % orion.go_quote(mode))
+                mode = ""
+            ctx.data["mode"] = mode
+
+def _within_excludes(data: typing.Any, path: str) -> bool:
+    """rules_buf's `isWithinExcludes`: whether a v1 `build.excludes` entry is in `path`, or `path` starts with a v2 module's `excludes` entry."""
+    module = data.get("module")
+    if module == None:
+        return False
+    for exclude in module["excludes"]:
+        if exclude in path:
+            return True
+    for m in module["modules"]:
+        for exclude in m["excludes"]:
+            if path.startswith(exclude):
+                return True
+    return False
+
+def _common_attrs(data: typing.Any, attrs: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    """`attrs` with the `config` and `module` attributes of both kinds."""
+    if data.get("module") != None:
+        attrs["config"] = data["config_file"]
+    module_config = data.get("module_config")
+    if module_config != None and module_config["path"] != "":
+        attrs["module"] = module_config["path"]
+    return attrs
+
+def _breaking_attrs(data: typing.Any, target: str) -> dict[str, typing.Any]:
+    """rules_buf's `generateBreakingRule`."""
+    attrs = {"targets": [":" + target], "against": data.get("against", "")}
+    if not data.get("exclude_imports", True):
+        attrs["exclude_imports"] = False
+    if data.get("mode", "module") == "package":
+        attrs["limit_to_input_files"] = True
+    return _common_attrs(data, attrs)
+
+def _proto_import_paths(ctx: orion.GenerateContext, data: typing.Any) -> list[str]:
+    """rules_buf's `getProtoImportPaths`: the `.proto` files the walk lists at and below the module root, relative to it, depth first in name order, less those a config excludes."""
+    out = []
+    stack = [""]
+    for _ in range(1 << 30):
+        if not stack:
+            break
+        sub = stack.pop()
+        d = ctx.dir(paths.join(ctx.rel, sub))
+        if d == None:
+            continue
+        for f in d.regular:
+            if not f.endswith(".proto"):
+                continue
+            imp = paths.join(sub, f)
+            if not _within_excludes(data, imp):
+                out.append(imp)
+        stack.extend(reversed([paths.join(sub, s) for s in d.subdirs]))
+    return out
+
+def _should_remove(protos: dict[str, bool], rule: orion.Rule) -> bool:
+    """rules_buf's `shouldRemoveSingleTargetBufRule`: whether an existing buf rule of at most one target names no generated `proto_library`."""
+    value = rule.attr("targets")
+    targets = [t for t in value if type(t) == "string"] if type(value) == "list" else []
+    if len(targets) > 1:
+        return False
+    return not (len(targets) == 1 and targets[0].removeprefix(":") in protos)
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    """rules_buf's `GenerateRules`: lint and breaking tests for the `proto_library` rules of earlier languages, a module root's breaking test, and stale buf rules emptied."""
+    data = ctx.data
+    if _within_excludes(data, ctx.rel):
+        return
+    mode = data.get("mode", "module")
+    against = data.get("against", "")
+    protos = {}
+    for rule in ctx.other_gen:
+        if rule.kind != "proto_library":
+            continue
+        protos[rule.name] = True
+        ctx.targets.add(LINT, rule.name + "_lint", attrs = _common_attrs(data, {"targets": [":" + rule.name]}))
+        if against == "" or mode == "module":
+            continue
+        ctx.targets.add(BREAKING, rule.name + "_breaking", attrs = _breaking_attrs(data, rule.name))
+    if data.get("module_root", False) and against != "" and mode == "module":
+        ctx.targets.add(
+            BREAKING,
+            "buf_breaking",
+            attrs = _breaking_attrs(data, "buf"),
+            private = {_IMPORTS_KEY: _proto_import_paths(ctx, data)},
+        )
+    if ctx.build_file == None:
+        return
+    for rule in ctx.build_file.rules:
+        if rule.kind == BREAKING and mode == "module":
+            ctx.targets.empty(rule.kind, rule.name)
+        elif rule.kind in [LINT, BREAKING] and _should_remove(protos, rule):
+            ctx.targets.empty(rule.kind, rule.name)
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    """rules_buf's `Resolve`: a module `buf_breaking_test`'s `targets` are the rules that provide its protos, found as the proto language finds them."""
+    if rule.kind != BREAKING or ctx.data.get("mode", "module") != "module":
+        return
+    imports = rule.private(_IMPORTS_KEY)
+    if imports == None:
+        return
+    targets = {}
+    for imp in imports:
+        found = ctx.find("proto", imp, provider = "proto")
+        if not found:
+            found = ctx.finders("proto", imp, provider = "proto")
+        if not found:
+            ctx.report("info", "unable to resolve proto dependency: %s" % imp)
+        for f in found:
+            targets[ctx.relative(f.label)] = True
+    rule.set_attr("targets", sorted(targets.keys()))
+
+def _dependencies_repo(pkg: str) -> str:
+    """rules_buf's `getRepoNameForPath`: the `buf_dependencies` repository of the config in `pkg`."""
+    if pkg == ".":
+        pkg = ""
+    return ("buf_deps_" + pkg.replace("/", "_")).removesuffix("_")
+
+def _find(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
+    """rules_buf's `CrossResolve`: for a proto import of a proto rule, the label a `resolve` directive of language `buf` gives it, else the conventional rule of the nearest config's `buf_dependencies` repository."""
+    if lang != "proto" or imp.lang != "proto":
+        return []
+    override = ctx.override("buf", imp.imp)
+    if override != None:
+        return [orion.FindResult(override)]
+    d = paths.dir(imp.imp)
+    repo = _dependencies_repo(ctx.data.get("config_pkg", ""))
+    return [orion.FindResult(labels.new(repo, d, naming.rule_name([d], "_proto")))]
+
+_LOAD = "@rules_buf//buf:defs.bzl"
+
+buf = orion.language(
+    name = "buf",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = LINT,
+            loaded_from = _LOAD,
+            match_attrs = ["targets"],
+            non_empty = ["targets"],
+            mergeable = ["config"],
+        ),
+        orion.kind(
+            name = BREAKING,
+            loaded_from = _LOAD,
+            match_attrs = ["targets"],
+            non_empty = ["targets"],
+            mergeable = ["against", "exclude_imports", "limit_to_input_files"],
+            resolve = ["targets"],
+        ),
+        orion.kind(
+            name = DEPENDENCIES,
+            loaded_from = _LOAD,
+            match_attrs = ["name"],
+            non_empty = ["modules"],
+            mergeable = ["modules"],
+        ),
+    ],
+    directives = {
+        "buf_breaking_mode": orion.directive.string(gazelle_prefix = True),
+        "buf_breaking_against": orion.directive.string(gazelle_prefix = True),
+        "buf_breaking_exclude_imports": orion.directive.string(gazelle_prefix = True),
+    },
+    extract = {"config": orion.extract.yaml_document()},
+    configure = _configure,
+    generate = _generate,
+    resolve = _resolve,
+    find = _find,
+)

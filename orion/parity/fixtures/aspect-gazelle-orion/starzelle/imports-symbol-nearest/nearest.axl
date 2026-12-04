@@ -1,0 +1,49 @@
+"""A `loc_provider` in each directory with a `.prov` file, providing `loc`, and a `loc_consumer` in each directory with a `.cons` file, importing it.
+
+Several directories provide `loc`, so an import of it resolves to the provider in the nearest enclosing package of the importer, else to the first provider."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//labels.axl", "labels")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.files:
+        if src.path.endswith(".prov"):
+            ctx.targets.add("loc_provider", "provider", provides = [orion.Symbol("p", "loc")])
+        elif src.path.endswith(".cons"):
+            ctx.targets.add("loc_consumer", "consumer", attrs = {"dep": orion.Import("p", "loc")})
+
+def _depth(rel: str, label: str) -> int:
+    """How deep the package of `label` is when it encloses directory `rel`, else -1."""
+    pkg = labels.parse(label).pkg
+    if pkg == "" or pkg == rel or rel.startswith(pkg + "/"):
+        return len(pkg)
+    return -1
+
+def _nearest(ctx: orion.RuleContext, imp: orion.Import) -> str | None:
+    """The provider of `imp` in the nearest package enclosing the rule, else the first provider."""
+    found = [f.label for f in ctx.find(imp.lang, imp.imp) if not f.self_import]
+    if not found:
+        return None
+    return sorted(found, key = lambda l: -_depth(ctx.rel, l))[0]
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    for key in rule.attrs:
+        value = rule.attr(key)
+        if type(value) == "orion.Import":
+            label = _nearest(ctx, value)
+            if label == None:
+                resolution.unresolved(ctx, value, "critical")
+            rule.set_attr(key, ctx.relative(label))
+
+nearest = orion.language(
+    name = "nearest",
+    api = 0,
+    kinds = [
+        orion.kind(name = "loc_provider", loaded_from = "@nearest-test//:rules.bzl"),
+        orion.kind(name = "loc_consumer", loaded_from = "@nearest-test//:rules.bzl", resolve = ["dep"]),
+    ],
+    sources = {"files": orion.match.extensions(".prov", ".cons")},
+    generate = _generate,
+    resolve = _resolve,
+)

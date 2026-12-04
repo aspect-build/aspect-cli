@@ -1,0 +1,27 @@
+"""A `widget_library` providing `widget` where `.widget` files are, and at the root a `collect_all` of every widget."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+_PROVIDER = "demo"
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.sources.widget:
+        ctx.targets.add("widget_library", "widget", attrs = {}, provides = [orion.Symbol(_PROVIDER, "widget")])
+    if ctx.rel == "":
+        ctx.targets.add("collect_all", "all-widgets", attrs = {"srcs": [orion.Import(_PROVIDER, "widget", multiple = True)]})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+orion_language = orion.language(
+    name = "orion",
+    api = 0,
+    kinds = [
+        orion.kind(name = "widget_library", loaded_from = "@multiple-resolve-test//:rules.bzl"),
+        orion.kind(name = "collect_all", loaded_from = "@multiple-resolve-test//:rules.bzl", resolve = ["srcs"]),
+    ],
+    sources = {"widget": orion.match.extensions(".widget")},
+    generate = _generate,
+    resolve = _resolve,
+)

@@ -1,0 +1,20 @@
+load("@com_github_aspect_build_aspect_gazelle_common//:gazelle.bzl", "gazelle_generation_test")
+# General starzelle unit tests. Each test has its own *.star plugins and only the host language.
+
+[
+    gazelle_generation_test(
+        name = "%s_test" %  # TODO: x
+               t,
+        dir = t,
+        env = {
+            "ORION_EXTENSIONS_DIR": "%s/%s" % (
+                package_name(),
+                t,
+            ),
+        },  #
+        gazelle_binary = "//tests:gazelle_orion_binary",
+    )
+    for t in [t  # #
+        # keep
+        .replace("/WORKSPACE", "") for t in glob(["*/WORKSPACE"])]  # note
+]  # c17

@@ -1,0 +1,679 @@
+//! `aspect configure` loads the Orion languages its modules declare with
+//! `use_orion_language` and generates BUILD files with them: it writes them,
+//! prints a diff and exits 1 when one would change, or prints them. With
+//! `--watch` it stays running and updates them after each change until
+//! Ctrl-C, which ends it with the last cycle's result. An API version the CLI cannot run and an unknown `--lang` fail
+//! with a message instead. A task of the repository's own can run the
+//! pipeline with a driver of its own through
+//! `ctx.aspect.orion.run(driver = ...)`.
+//!
+//! While watching, a rescan finds changes the file watcher did not report and
+//! prints nothing when it finds none. A root `# aspect:format_profile`
+//! directive pins the formatting profile;
+//! `aspect setup configure` moves a Gazelle target's arguments to root
+//! directives once; languages run in the order their modules are declared,
+//! and two modules defining a task of one name are an error naming both.
+//!
+//! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
+//! the toy extension of `orion/extensions/example`, and `ext/visibility` the
+//! visibility extension.
+
+mod common;
+
+use common::{aspect_cli, base_env};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const EXAMPLE: &[(&str, &str)] = &[
+    (
+        "ext/example/MODULE.aspect",
+        include_str!("../../../orion/extensions/example/MODULE.aspect"),
+    ),
+    (
+        "ext/example/example.axl",
+        include_str!("../../../orion/extensions/example/example.axl"),
+    ),
+    (
+        "ext/example/naming.axl",
+        include_str!("../../../orion/extensions/example/naming.axl"),
+    ),
+];
+
+const VISIBILITY: &[(&str, &str)] = &[
+    (
+        "ext/visibility/MODULE.aspect",
+        include_str!("../../../orion/extensions/visibility/MODULE.aspect"),
+    ),
+    (
+        "ext/visibility/visibility.axl",
+        include_str!("../../../orion/extensions/visibility/visibility.axl"),
+    ),
+];
+
+const USE_EXAMPLE: &str =
+    "axl_local_dep(name = \"orion_example\", path = \"ext/example\", auto_use_tasks = True)\n";
+
+/// Run `aspect <args>` in a scratch workspace holding `files`, under an empty
+/// `$HOME` so no user-level configuration applies.
+fn run(files: &[(&str, &str)], args: &[&str]) -> Output {
+    run_reading(files, args, &[]).0
+}
+
+/// [`run`], returning too the content of each of `read` after the run, or
+/// `None` for a file that does not exist.
+fn run_reading(
+    files: &[(&str, &str)],
+    args: &[&str],
+    read: &[&str],
+) -> (Output, Vec<Option<String>>) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for (path, content) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("parent dir");
+        std::fs::write(path, content).expect("write file");
+    }
+    let output = Command::new(aspect_cli())
+        .args(args)
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("HOME", dir.path().join("home"))
+        .output()
+        .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
+    let contents = read
+        .iter()
+        .map(|p| std::fs::read_to_string(dir.path().join(p)).ok())
+        .collect();
+    dir.close().expect("removing temp dir");
+    (output, contents)
+}
+
+fn with_example(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    let mut files = vec![("MODULE.aspect", USE_EXAMPLE)];
+    files.extend_from_slice(EXAMPLE);
+    files.extend_from_slice(extra);
+    files
+}
+
+/// The run exited 1 and its stderr contains every one of `want`.
+fn assert_exit_1_with(output: &Output, want: &[&str]) {
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    for w in want {
+        assert!(err.contains(w), "want {w:?} in:\n{err}");
+    }
+}
+
+const LIBRARY_BUILD: &str =
+    "load(\"@example_rules//:defs.bzl\", \"example_library\", \"example_test\")
+
+example_library(
+    name = \"strings\",
+    srcs = [
+        \"a.ex\",
+        \"b.ex\",
+    ],
+    visibility = [\"//visibility:public\"],
+)
+
+example_test(
+    name = \"strings_test\",
+    srcs = [\"a_test.ex\"],
+    deps = [\":strings\"],
+)
+";
+
+const SOURCES: &[(&str, &str)] = &[
+    ("MODULE.bazel", ""),
+    ("lib/strings/a.ex", ""),
+    ("lib/strings/b.ex", ""),
+    ("lib/strings/a_test.ex", ""),
+];
+
+#[test]
+fn generates_build_files_with_the_configured_languages() {
+    let (output, files) = run_reading(
+        &with_example(SOURCES),
+        &["configure"],
+        &["lib/strings/BUILD.bazel", "lib/BUILD.bazel"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert_eq!(files[0].as_deref(), Some(LIBRARY_BUILD));
+    assert_eq!(
+        files[1], None,
+        "a directory with no sources gets no BUILD file"
+    );
+}
+
+#[test]
+fn diff_mode_prints_the_change_and_exits_1() {
+    let (output, files) = run_reading(
+        &with_example(SOURCES),
+        &["configure", "--mode=diff", "lib/strings"],
+        &["lib/strings/BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        out.contains(
+            "--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ lib/strings/BUILD.bazel"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("+    name = \"strings_test\","), "{out}");
+    assert_eq!(files[0], None, "diff mode writes nothing");
+}
+
+#[test]
+fn a_tree_already_generated_has_no_diff() {
+    let mut files = with_example(SOURCES);
+    files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
+    let output = run(&files, &["configure", "--mode=diff"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+}
+
+/// How long a wait may take before it fails: a minute, stretched by how far
+/// the machine's one-minute load average exceeds its cores (at most tenfold),
+/// so a loaded CI host or a busy workstation does not fail a session that is
+/// only slow. A wait whose condition holds returns as soon as it does.
+fn patience() -> Duration {
+    let mut load = [0f64; 1];
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    let factor = if unsafe { libc::getloadavg(load.as_mut_ptr(), 1) } == 1 {
+        (load[0] / cores).clamp(1.0, 10.0)
+    } else {
+        1.0
+    };
+    Duration::from_secs_f64(60.0 * factor)
+}
+
+/// Polls `done` every 50 ms until it holds, failing with `what` and the
+/// session's stderr once the wait outlasts [`patience`], which is read again
+/// at each poll so a load that rises mid-wait extends it.
+fn wait_for(what: &str, stderr: &std::path::Path, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > patience() {
+            panic!(
+                "timed out after {:?} waiting for {what}; stderr:\n{}",
+                start.elapsed(),
+                std::fs::read_to_string(stderr).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A spawned `aspect` session that leads its own process group. Dropping it,
+/// on every way out of a test, a failed assertion included, kills the group
+/// and reaps the child, so nothing it started outlives the test.
+struct Session(std::process::Child);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        unsafe { libc::killpg(self.0.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = self.0.wait();
+    }
+}
+
+/// Writes `files` under `root` and starts `aspect <args>` there, its stderr
+/// going to `stderr_path` (outside `root`, so the session does not see its
+/// own output change).
+fn start_session(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+    args: &[&str],
+    stderr_path: &std::path::Path,
+) -> Session {
+    for (path, content) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("parent dir");
+        std::fs::write(path, content).expect("write file");
+    }
+    Session(
+        Command::new(aspect_cli())
+            .args(args)
+            .current_dir(root)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_CLI_CACHE", root.join("cache"))
+            .env("HOME", root.join("home"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(stderr_path).expect("stderr file"))
+            .process_group(0)
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawning `aspect {}`: {e}", args.join(" "))),
+    )
+}
+
+#[test]
+fn watch_updates_build_files_after_each_change_until_ctrl_c() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    let stderr_path = root.join("stderr.txt");
+    let mut session = start_session(
+        &root,
+        &with_example(SOURCES),
+        &["configure", "--watch"],
+        &stderr_path,
+    );
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    let build = root.join("lib/strings/BUILD.bazel");
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert_eq!(
+        std::fs::read_to_string(&build).ok().as_deref(),
+        Some(LIBRARY_BUILD)
+    );
+    assert!(
+        stderr().contains("wrote lib/strings/BUILD.bazel"),
+        "{}",
+        stderr()
+    );
+
+    std::fs::write(root.join("lib/strings/c.ex"), "").expect("add a source");
+    wait_for("a cycle after adding a source", &stderr_path, || {
+        std::fs::read_to_string(&build).is_ok_and(|b| b.contains("\"c.ex\""))
+    });
+    wait_for("its summary", &stderr_path, || {
+        stderr().matches("wrote lib/strings/BUILD.bazel").count() == 2
+    });
+
+    unsafe { libc::kill(session.0.id() as libc::pid_t, libc::SIGINT) };
+    let mut status = None;
+    wait_for("Ctrl-C to end the session", &stderr_path, || {
+        status = session.0.try_wait().expect("try_wait");
+        status.is_some()
+    });
+    assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", stderr());
+}
+
+#[test]
+fn watch_ends_with_the_last_cycles_result() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    let stderr_path = root.join("stderr.txt");
+    let mut files = with_example(SOURCES);
+    files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
+    let mut session = start_session(
+        &root,
+        &files,
+        &["configure", "--mode=diff", "--watch=no-rescan"],
+        &stderr_path,
+    );
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert!(stderr().contains("no changes"), "{}", stderr());
+
+    std::fs::write(root.join("lib/strings/c.ex"), "").expect("add a source");
+    wait_for(
+        "a cycle that finds the BUILD file stale",
+        &stderr_path,
+        || stderr().contains("failed (exit 1)"),
+    );
+
+    unsafe { libc::kill(session.0.id() as libc::pid_t, libc::SIGINT) };
+    let mut status = None;
+    wait_for("Ctrl-C to end the session", &stderr_path, || {
+        status = session.0.try_wait().expect("try_wait");
+        status.is_some()
+    });
+    assert_eq!(status.and_then(|s| s.code()), Some(1), "{}", stderr());
+}
+
+#[test]
+fn the_root_module_declares_languages_too() {
+    let lang = "load(\"@orion//orion.axl\", \"orion\")\ndef _generate(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"all\", attrs = {\"srcs\": ctx.files.regular})\nlocal = orion.language(name = \"local\", api = 0, kinds = [orion.kind(name = \"filegroup\", mergeable = [\"srcs\"])], generate = _generate)\n";
+    let files = [
+        (
+            "MODULE.aspect",
+            "use_orion_language(\"tools/local.axl\", \"local\")\n",
+        ),
+        ("MODULE.bazel", ""),
+        ("tools/local.axl", lang),
+        ("pkg/x.txt", ""),
+    ];
+    let (output, files) = run_reading(&files, &["configure"], &["pkg/BUILD.bazel"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        files[0].as_deref(),
+        Some("filegroup(\n    name = \"all\",\n    srcs = [\"x.txt\"],\n)\n")
+    );
+}
+
+#[test]
+fn with_no_languages_it_only_formats_build_files() {
+    let (output, files) = run_reading(
+        &[
+            ("MODULE.aspect", ""),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", "filegroup(name='x',srcs=['b','a'])"),
+        ],
+        &["configure"],
+        &["BUILD.bazel"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        files[0].as_deref(),
+        Some(
+            "filegroup(\n    name = \"x\",\n    srcs = [\n        \"a\",\n        \"b\",\n    ],\n)\n"
+        )
+    );
+}
+
+#[test]
+fn an_unknown_lang_is_refused_naming_the_configured_ones() {
+    assert_exit_1_with(
+        &run(&with_example(&[]), &["configure", "--lang=go"]),
+        &["no configured Orion language is named `go` (configured: example)"],
+    );
+}
+
+#[test]
+fn a_newer_extension_api_is_refused() {
+    let lang =
+        "load(\"@orion//orion.axl\", \"orion\")\nnext = orion.language(name = \"next\", api = 1)\n";
+    let files = [
+        (
+            "MODULE.aspect",
+            "use_orion_language(\"next.axl\", \"next\")\n",
+        ),
+        ("next.axl", lang),
+    ];
+    assert_exit_1_with(
+        &run(&files, &["configure"]),
+        &["needs Orion extension API 1", "Upgrade the Aspect CLI"],
+    );
+}
+
+#[test]
+fn a_mode_outside_its_values_is_a_usage_error() {
+    let output = run(&with_example(&[]), &["configure", "--mode=update"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{err}");
+    assert!(err.contains("update"), "{err}");
+}
+
+const DRIVER_TASK: &str = r#"def _impl(ctx: TaskContext) -> int:
+    result = ctx.aspect.orion.run(mode = "fix", index = "lazy", recursive = "auto", driver = "tools/driver.axl:run")
+    ctx.std.io.stderr.write(result.stderr)
+    return result.exit_code
+
+regen = task(implementation = _impl, summary = "Orion with a report stage.")
+"#;
+
+const DRIVER: &str = r#"load("@orion//orion.axl", "orion")
+load("@orion//driver.axl", "fix_update")
+
+def run(r: orion.Run) -> None:
+    fix_update(r)
+    r.report("info", "the report stage ran")
+"#;
+
+#[test]
+fn a_task_can_run_a_driver_of_its_own() {
+    let mut files = with_example(SOURCES);
+    files.push((".aspect/report.axl", DRIVER_TASK));
+    files.push(("tools/driver.axl", DRIVER));
+    let (output, built) = run_reading(&files, &["regen"], &["lib/strings/BUILD.bazel"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(err.contains("orion: the report stage ran\n"), "{err}");
+    assert_eq!(built[0].as_deref(), Some(LIBRARY_BUILD));
+}
+
+/// The run exited 0; its stderr is shown otherwise.
+fn assert_ok(output: &Output) {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_root_format_profile_directive_pins_the_formatting_profile() {
+    // `X = ...` parses with the default profile, buildifier 10.2.0's, and not
+    // with buildtools 2eb4fccefb52's, the one Gazelle v2 vendors, under
+    // which the run reports the file and leaves it alone.
+    let tree = |root: &'static str| {
+        vec![
+            ("MODULE.aspect", ""),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", root),
+            ("pkg/BUILD.bazel", "X = ...\n"),
+        ]
+    };
+    let syntax_error = "pkg/BUILD.bazel:1:7: syntax error near .";
+    let output = run(&tree(""), &["configure", "--mode=diff"]);
+    assert_ok(&output);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(syntax_error));
+    let output = run(
+        &tree("# aspect:format_profile buildtools_2eb4fccefb52\n"),
+        &["configure", "--mode=diff"],
+    );
+    assert_ok(&output);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains(syntax_error), "{err}");
+    assert_exit_1_with(
+        &run(
+            &tree("# aspect:format_profile nope\n"),
+            &["configure", "--mode=diff"],
+        ),
+        &["format_profile \"nope\" is not a builtin formatting profile"],
+    );
+}
+
+const GAZELLE_BUILD: &str = r#"gazelle_binary(
+    name = "bin",
+    languages = ["@gazelle//language/bazel/visibility"],
+)
+
+gazelle(
+    name = "gazelle",
+    args = ["-exclude=gen"],
+    command = "fix",
+    gazelle = ":bin",
+)
+"#;
+
+#[test]
+fn setup_configure_moves_gazelle_arguments_to_root_directives() {
+    let mut files = vec![
+        (
+            "MODULE.aspect",
+            "axl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+        ),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", GAZELLE_BUILD),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "configure", "//:gazelle"],
+        &["BUILD.bazel"],
+    );
+    assert_ok(&output);
+    assert_eq!(
+        read[0].as_deref(),
+        Some(format!("# aspect:exclude gen\n\n{GAZELLE_BUILD}").as_str())
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(out.contains("Run `aspect configure --fix`"), "{out}");
+}
+
+#[test]
+fn setup_configure_writes_nothing_for_languages_no_module_declares() {
+    let (output, read) = run_reading(
+        &[
+            ("MODULE.aspect", ""),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", GAZELLE_BUILD),
+        ],
+        &["setup", "configure", "//:gazelle"],
+        &["BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("//:gazelle runs visibility, which no module declares"),
+        "{out}"
+    );
+    assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
+}
+
+#[test]
+fn languages_run_in_the_order_their_modules_are_declared() {
+    let mut files = vec![(
+        "MODULE.aspect",
+        "axl_local_dep(name = \"z_example\", path = \"ext/example\", auto_use_tasks = True)\naxl_local_dep(name = \"a_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+    )];
+    files.extend_from_slice(EXAMPLE);
+    files.extend_from_slice(VISIBILITY);
+    assert_exit_1_with(
+        &run(&files, &["configure", "--lang=nope"]),
+        &["(configured: example, visibility)"],
+    );
+}
+
+#[test]
+fn two_modules_with_a_task_of_one_name_are_an_error_naming_both() {
+    let files = [
+        (
+            "MODULE.aspect",
+            "axl_local_dep(name = \"z_one\", path = \"z_one\", auto_use_tasks = True)\naxl_local_dep(name = \"a_two\", path = \"a_two\", auto_use_tasks = True)\n",
+        ),
+        (
+            "z_one/MODULE.aspect",
+            "use_task(\"tasks.axl\", \"hello\")\n",
+        ),
+        (
+            "a_two/MODULE.aspect",
+            "use_task(\"tasks.axl\", \"hello\")\n",
+        ),
+        (
+            "z_one/tasks.axl",
+            "hello = task(implementation = lambda ctx: 0, args = {})\n",
+        ),
+        (
+            "a_two/tasks.axl",
+            "hello = task(implementation = lambda ctx: 0, args = {})\n",
+        ),
+    ];
+    let output = run(&files, &["hello"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(
+            "task \"hello\" in group [] (defined in \"@a_two//tasks.axl\") conflicts with the task of that name defined in \"@z_one//tasks.axl\"; rename one of them"
+        ),
+        "{err}"
+    );
+}
+
+/// The watcher never reports a change under `bazel-out/` (it leaves out
+/// Bazel's output symlinks by name), while the walk lists a real directory
+/// of that name: a change there stands for one the watcher lost.
+#[test]
+fn a_watch_rescan_finds_a_change_the_watcher_did_not_report() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
+    let mut files = with_example(&[("MODULE.bazel", ""), ("bazel-out/lib/a.ex", "")]);
+    files.push(("bazel-out/lib/BUILD.bazel", ""));
+    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    let build = root.join("bazel-out/lib/BUILD.bazel");
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert!(
+        std::fs::read_to_string(&build).is_ok_and(|b| b.contains("\"a.ex\"")),
+        "{}",
+        stderr()
+    );
+    std::fs::write(root.join("bazel-out/lib/b.ex"), "").expect("add a source");
+    wait_for("a rescan to find the new source", &stderr_path, || {
+        std::fs::read_to_string(&build).is_ok_and(|b| b.contains("\"b.ex\""))
+    });
+    wait_for("its summary", &stderr_path, || {
+        stderr().matches("wrote bazel-out/lib/BUILD.bazel").count() == 2
+    });
+}
+
+#[test]
+fn a_quiet_watch_rescan_writes_and_prints_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
+    let mut files = with_example(SOURCES);
+    files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
+    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    let printed = stderr();
+    let build = root.join("lib/strings/BUILD.bazel");
+    let modified = std::fs::metadata(&build).and_then(|m| m.modified()).ok();
+    // Three rescans at least, one a second.
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(stderr(), printed, "a quiet rescan printed");
+    assert_eq!(
+        std::fs::read_to_string(&build).ok().as_deref(),
+        Some(LIBRARY_BUILD)
+    );
+    assert_eq!(
+        std::fs::metadata(&build).and_then(|m| m.modified()).ok(),
+        modified,
+        "a quiet rescan wrote"
+    );
+}
+
+#[test]
+fn watch_takes_true_false_no_rescan_or_seconds() {
+    assert_exit_1_with(
+        &run(&with_example(SOURCES), &["configure", "--watch=sometimes"]),
+        &["--watch=sometimes: pass true, false, no-rescan or a number of seconds"],
+    );
+    let (output, files) = run_reading(
+        &with_example(SOURCES),
+        &["configure", "--watch=false"],
+        &["lib/strings/BUILD.bazel"],
+    );
+    assert_ok(&output);
+    assert_eq!(files[0].as_deref(), Some(LIBRARY_BUILD));
+}

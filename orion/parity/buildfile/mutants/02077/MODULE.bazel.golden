@@ -1,0 +1,3 @@
+﻿  # Go modules
+
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps\303\251")

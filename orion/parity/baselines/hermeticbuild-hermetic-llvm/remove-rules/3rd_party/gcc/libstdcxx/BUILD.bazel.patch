@@ -1,0 +1,102 @@
+--- a/3rd_party/gcc/libstdcxx/BUILD.bazel
++++ b/3rd_party/gcc/libstdcxx/BUILD.bazel
+@@ -48,36 +48,11 @@
+ )
+ 
+ bzl_library(
+-    name = "gcc_config_checks",
+-    srcs = ["gcc_config_checks.bzl"],
+-    deps = ["//3rd_party/gcc/libstdcxx/autoconf:checks"],
+-)
+-
+-bzl_library(
+     name = "linkage_checks",
+     deps = ["//3rd_party/gcc/libstdcxx/autoconf:checks"],
+ )
+ 
+ bzl_library(
+-    name = "libstdcxx_config_h",
+-    srcs = ["libstdcxx_config_h.bzl"],
+-    deps = [
+-        ":configure.ac",
+-        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_config",
+-        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_hdr",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "target_config",
+-    srcs = ["target_config.bzl"],
+-    deps = [
+-        "//3rd_party/gcc:version",
+-        "//3rd_party/gcc/libstdcxx/autoconf:checks",
+-    ],
+-)
+-
+-bzl_library(
+     name = "acinclude.m4",
+     srcs = ["acinclude.m4.bzl"],
+     deps = [
+@@ -111,21 +86,18 @@
+ )
+ 
+ bzl_library(
+-    name = "linkage.m4",
+-    srcs = ["linkage.m4.bzl"],
+-    deps = [
+-        "//3rd_party/gcc:version",
+-        "//3rd_party/gcc/libstdcxx/autoconf:checks",
+-    ],
++    name = "gcc_config_checks",
++    srcs = ["gcc_config_checks.bzl"],
++    deps = ["//3rd_party/gcc/libstdcxx/autoconf:checks"],
+ )
+ 
+ bzl_library(
+-    name = "libstdcxx_symbols_version_script",
+-    srcs = ["libstdcxx_symbols_version_script.bzl"],
++    name = "libstdcxx_config_h",
++    srcs = ["libstdcxx_config_h.bzl"],
+     deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc:find_cc_toolchain_bzl",
+-        "@rules_cc//cc/common",
++        ":configure.ac",
++        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_config",
++        "//3rd_party/gcc/libstdcxx/autoconf:autoconf_hdr",
+     ],
+ )
+ 
+@@ -142,4 +114,32 @@
+ bzl_library(
+     name = "libstdcxx_largefile_config_header",
+     srcs = ["libstdcxx_largefile_config_header.bzl"],
++)
++
++bzl_library(
++    name = "libstdcxx_symbols_version_script",
++    srcs = ["libstdcxx_symbols_version_script.bzl"],
++    deps = [
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc:find_cc_toolchain",
++        "@rules_cc//cc/common:cc_common",
++    ],
++)
++
++bzl_library(
++    name = "linkage.m4",
++    srcs = ["linkage.m4.bzl"],
++    deps = [
++        "//3rd_party/gcc:version",
++        "//3rd_party/gcc/libstdcxx/autoconf:checks",
++    ],
++)
++
++bzl_library(
++    name = "target_config",
++    srcs = ["target_config.bzl"],
++    deps = [
++        "//3rd_party/gcc:version",
++        "//3rd_party/gcc/libstdcxx/autoconf:checks",
++    ],
+ )

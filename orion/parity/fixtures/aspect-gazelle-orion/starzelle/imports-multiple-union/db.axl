@@ -1,0 +1,28 @@
+"""At the root, two `lib`s providing `shared`, one through its rule and one indexed by name, and a `consumer` of every provider of `shared`."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+_PROVIDER = "demo"
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.add("lib", "idx", attrs = {}, provides = [orion.Symbol(_PROVIDER, "shared")])
+    ctx.targets.add("lib", "dbonly", attrs = {})
+    ctx.targets.provide("dbonly", [orion.Symbol(_PROVIDER, "shared")])
+    ctx.targets.add("consumer", "consumer", attrs = {"srcs": [orion.Import(_PROVIDER, "shared", multiple = True)]})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_union = orion.language(
+    name = "multiple_union",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", loaded_from = "@multiple-union-test//:rules.bzl"),
+        orion.kind(name = "consumer", loaded_from = "@multiple-union-test//:rules.bzl", resolve = ["srcs"]),
+    ],
+    generate = _generate,
+    resolve = _resolve,
+)

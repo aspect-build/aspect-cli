@@ -1,0 +1,24 @@
+--- a/authz/BUILD.bazel
++++ b/authz/BUILD.bazel
+@@ -8,8 +8,12 @@
+ 
+ proto_library(
+     name = "authz_proto",
+-    srcs = ["authz.proto"],
++    srcs = [
++        "authz.proto",
++        "fuzz1.proto",
++    ],
+     import_prefix = "github.com/openconfig/gnsi",
++    deps = ["//authz:authz_proto"],
+ )
+ 
+ ##############################################################################
+@@ -38,6 +42,7 @@
+     ],
+     importpath = "github.com/openconfig/gnsi/authz",
+     proto = ":authz_proto",
++    deps = [":authz_proto"],
+ )
+ 
+ go_library(

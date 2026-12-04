@@ -1,0 +1,696 @@
+//! The `orion` namespace an extension loads with
+//! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
+//! directive schemas, source matchers, extractor records, `orion.glob`, the
+//! placeholder and index record types, the expression values `orion.Select`
+//! and `orion.Glob`, `orion.has`, and the callback ctx, view
+//! and driver types for annotations (`orion.ConfigureContext`,
+//! `orion.GenerateContext`, `orion.FixContext`, `orion.RuleContext`,
+//! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
+//! `orion.BuildFile`, `orion.Rule`, `orion.Load`, `orion.Expr`, `orion.Run`,
+//! `orion.Dir`), `orion.data_file` with its type `orion.DataFile`, and
+//! `orion.go_quote`. The record constructors (`orion.Import`, `orion.ImportSpec`,
+//! `orion.FindResult`, ...) are types too.
+//!
+//! Every constructor validates its arguments, so a mistake fails at the
+//! extension's own line when its module loads rather than later in a run.
+
+use starlark::environment::GlobalsBuilder;
+use starlark::eval::Evaluator;
+use starlark::starlark_module;
+use starlark::values::Value;
+use starlark::values::dict::UnpackDictEntries;
+use starlark::values::list::UnpackList;
+use starlark::values::list_or_tuple::UnpackListOrTuple;
+use starlark::values::none::NoneOr;
+use starlark::values::starlark_value_as_type::StarlarkValueAsType;
+use starlark::values::typing::StarlarkCallable;
+
+use crate::data_file::DataFile;
+use crate::driver::{Dir, Run};
+use crate::generate::{AttrValue, GenerateContext, Source, Targets, attr_value};
+use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
+use crate::language::{Hook, Language, LanguageData, new_language};
+use crate::select::{GlobValue, SelectValue};
+use crate::values::{
+    DirectiveSpec, DirectiveType, ExtractSpec, FindResult, Import, ImportSpec, Indexed, KindSpec,
+    SelectMerge, SourceMatcher, Symbol,
+};
+use crate::view::{BuildFile, ExprValue, Load, Rule};
+
+/// Add the `orion` namespace to `globals`.
+pub fn register(globals: &mut GlobalsBuilder) {
+    globals.namespace("orion", |g| {
+        orion_members(g);
+        g.namespace("directive", directive_members);
+        g.namespace("match", match_members);
+        g.namespace("extract", extract_members);
+        g.namespace("glob", glob_members);
+    });
+}
+
+fn strings(list: UnpackList<String>) -> Vec<String> {
+    list.items
+}
+
+fn non_empty_args(what: &str, args: UnpackListOrTuple<String>) -> anyhow::Result<Vec<String>> {
+    if args.items.is_empty() {
+        anyhow::bail!("{what} takes at least one argument");
+    }
+    if let Some(empty) = args.items.iter().find(|a| a.is_empty()) {
+        anyhow::bail!("{what}: {empty:?} is empty");
+    }
+    Ok(args.items)
+}
+
+#[starlark_module]
+fn orion_members(builder: &mut GlobalsBuilder) {
+    const GenerateContext: StarlarkValueAsType<GenerateContext> = StarlarkValueAsType::new();
+    const Source: StarlarkValueAsType<Source> = StarlarkValueAsType::new();
+    const Targets: StarlarkValueAsType<Targets> = StarlarkValueAsType::new();
+    const ConfigureContext: StarlarkValueAsType<ConfigureContext> = StarlarkValueAsType::new();
+    const RuleContext: StarlarkValueAsType<RuleContext> = StarlarkValueAsType::new();
+    const FixContext: StarlarkValueAsType<FixContext> = StarlarkValueAsType::new();
+    const LifecycleContext: StarlarkValueAsType<LifecycleContext> = StarlarkValueAsType::new();
+    const BuildFile: StarlarkValueAsType<BuildFile> = StarlarkValueAsType::new();
+    const Rule: StarlarkValueAsType<Rule> = StarlarkValueAsType::new();
+    const Load: StarlarkValueAsType<Load> = StarlarkValueAsType::new();
+    const Expr: StarlarkValueAsType<ExprValue> = StarlarkValueAsType::new();
+    const Run: StarlarkValueAsType<Run> = StarlarkValueAsType::new();
+    const Dir: StarlarkValueAsType<Dir> = StarlarkValueAsType::new();
+    const DataFile: StarlarkValueAsType<DataFile> = StarlarkValueAsType::new();
+
+    /// Declare a language extension. `api` is the extension API version the
+    /// extension is written against; every callback is optional:
+    /// `configure(ctx)`, `fix(ctx)`, `generate(ctx)`, `imports(ctx, rule)`,
+    /// `resolve(ctx, rule)`, `skip(ctx, imp)`, `find(ctx, lang, imp)`,
+    /// `fallback(ctx, imp)`, `on_start(ctx)`, `on_resolve(ctx)` and
+    /// `on_finish(ctx)`.
+    #[allow(clippy::too_many_arguments)]
+    fn language<'v>(
+        #[starlark(require = named)] name: String,
+        #[starlark(require = named)] api: i32,
+        #[starlark(require = named, default = UnpackList::default())] kinds: UnpackList<
+            &'v KindSpec,
+        >,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        directives: UnpackDictEntries<String, &'v DirectiveSpec>,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        sources: UnpackDictEntries<String, &'v SourceMatcher>,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        extract: UnpackDictEntries<String, &'v ExtractSpec>,
+        #[starlark(require = named, default = NoneOr::None)] configure: NoneOr<
+            StarlarkCallable<'v>,
+        >,
+        #[starlark(require = named, default = NoneOr::None)] fix: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] generate: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] imports: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] resolve: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] skip: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] find: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] fallback: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] on_start: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] on_resolve: NoneOr<
+            StarlarkCallable<'v>,
+        >,
+        #[starlark(require = named, default = NoneOr::None)] on_finish: NoneOr<
+            StarlarkCallable<'v>,
+        >,
+    ) -> anyhow::Result<Language<'v>> {
+        let data = LanguageData {
+            name,
+            api,
+            kinds: kinds.items.into_iter().cloned().collect(),
+            directives: directives
+                .entries
+                .into_iter()
+                .map(|(k, v)| (k, v.clone()))
+                .collect(),
+            sources: sources
+                .entries
+                .into_iter()
+                .map(|(k, v)| (k, v.clone()))
+                .collect(),
+            extract: extract
+                .entries
+                .into_iter()
+                .map(|(k, v)| (k, v.clone()))
+                .collect(),
+        };
+        let hooks = [
+            configure, fix, generate, imports, resolve, skip, find, fallback, on_start, on_resolve,
+            on_finish,
+        ]
+        .into_iter()
+        .zip(Hook::ALL)
+        .filter_map(|(callback, hook)| callback.into_option().map(|c| (hook, c.0)))
+        .collect();
+        new_language(data, hooks)
+    }
+
+    /// Declare how merging treats a generated rule kind, as Gazelle's
+    /// `KindInfo` does. `workspace_repo` names the repository the module of
+    /// `loaded_from` is loaded from when `MODULE.bazel` gives it no apparent
+    /// name, as a language's `ApparentLoads` falls back to a WORKSPACE name.
+    /// `select_merge` says how the resolved value of a `resolve` attribute
+    /// merges into the existing one: `"platforms"` (the default) as Gazelle
+    /// merges platform strings, selects keyed by OS and architecture;
+    /// `"any"` as gazelle_cc merges a list plus one select with keys of any
+    /// kind.
+    #[allow(clippy::too_many_arguments)]
+    fn kind(
+        #[starlark(require = named)] name: String,
+        #[starlark(require = named, default = NoneOr::None)] loaded_from: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] workspace_repo: NoneOr<String>,
+        #[starlark(require = named, default = false)] match_any: bool,
+        #[starlark(require = named, default = UnpackList::default())] match_attrs: UnpackList<
+            String,
+        >,
+        #[starlark(require = named, default = UnpackList::default())] non_empty: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] mergeable: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] resolve: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] substitute: UnpackList<
+            String,
+        >,
+        #[starlark(require = named, default = "platforms")] select_merge: &str,
+    ) -> anyhow::Result<KindSpec> {
+        if name.is_empty() {
+            anyhow::bail!("orion.kind: name is empty");
+        }
+        let loaded_from = loaded_from.into_option();
+        if let Some(label) = &loaded_from
+            && (!(label.starts_with('@') || label.starts_with("//")) || !label.ends_with(".bzl"))
+        {
+            anyhow::bail!(
+                "orion.kind `{name}`: loaded_from {label:?} must be a label of a .bzl file, \
+                 such as \"@rules_go//go:def.bzl\""
+            );
+        }
+        let workspace_repo = workspace_repo.into_option();
+        if let Some(repo) = &workspace_repo {
+            if loaded_from.is_none() {
+                anyhow::bail!("orion.kind `{name}`: workspace_repo needs loaded_from");
+            }
+            let repo_char = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+            if repo.is_empty() || !repo.chars().all(repo_char) {
+                anyhow::bail!(
+                    "orion.kind `{name}`: workspace_repo {repo:?} is not a repository name"
+                );
+            }
+        }
+        let select_merge = SelectMerge::parse(select_merge).ok_or_else(|| {
+            anyhow::anyhow!("orion.kind `{name}`: select_merge {select_merge:?} is neither \"platforms\" nor \"any\"")
+        })?;
+        Ok(KindSpec {
+            name,
+            loaded_from,
+            workspace_repo,
+            match_any,
+            match_attrs: strings(match_attrs),
+            non_empty: strings(non_empty),
+            mergeable: strings(mergeable),
+            resolve: strings(resolve),
+            substitute: strings(substitute),
+            select_merge,
+        })
+    }
+
+    /// A placeholder for the labels that provide `imp` in language `lang`.
+    /// `multiple` takes every rule that provides it; `ancestor` the nearest of
+    /// `imp` below the rule's package and each of its ancestors, then `imp`
+    /// alone, so the two exclude each other.
+    #[allow(non_snake_case)]
+    #[starlark(as_type = Import)]
+    fn Import(
+        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] imp: String,
+        #[starlark(require = named, default = false)] optional: bool,
+        #[starlark(require = named, default = false)] multiple: bool,
+        #[starlark(require = named, default = false)] ancestor: bool,
+        #[starlark(require = named, default = NoneOr::None)] src: NoneOr<String>,
+    ) -> anyhow::Result<Import> {
+        if multiple && ancestor {
+            anyhow::bail!(
+                "orion.Import({lang:?}, {imp:?}): multiple and ancestor exclude each other"
+            );
+        }
+        Ok(Import {
+            lang,
+            imp,
+            optional,
+            multiple,
+            ancestor,
+            src: src.into_option(),
+        })
+    }
+
+    /// Something a generated rule provides to the index.
+    #[allow(non_snake_case)]
+    #[starlark(as_type = Symbol)]
+    fn Symbol(
+        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] imp: String,
+    ) -> anyhow::Result<Symbol> {
+        Ok(Symbol { lang, imp })
+    }
+
+    /// An import of `imp` in language `lang`, as an index key.
+    #[allow(non_snake_case)]
+    #[starlark(as_type = ImportSpec)]
+    fn ImportSpec(
+        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] imp: String,
+    ) -> anyhow::Result<ImportSpec> {
+        Ok(ImportSpec { lang, imp })
+    }
+
+    /// What an `imports` callback reports for an existing rule.
+    #[allow(non_snake_case)]
+    #[starlark(as_type = Indexed)]
+    fn Indexed<'v>(
+        #[starlark(require = named, default = UnpackList::default())] imports: UnpackList<
+            &'v ImportSpec,
+        >,
+        #[starlark(require = named, default = UnpackList::default())] embeds: UnpackList<String>,
+        #[starlark(require = named, default = true)] importable: bool,
+    ) -> anyhow::Result<Indexed> {
+        Ok(Indexed {
+            imports: imports.items.into_iter().cloned().collect(),
+            embeds: strings(embeds),
+            importable,
+        })
+    }
+
+    /// One provider a `find` callback reports: the rule's `label`, absolute,
+    /// and the labels of the rules it embeds.
+    #[allow(non_snake_case)]
+    #[starlark(as_type = FindResult)]
+    fn FindResult(
+        #[starlark(require = pos)] label: String,
+        #[starlark(require = named, default = UnpackList::default())] embeds: UnpackList<String>,
+    ) -> anyhow::Result<FindResult> {
+        Ok(FindResult {
+            label,
+            embeds: strings(embeds),
+            self_import: false,
+        })
+    }
+
+    /// `select(branches)` as an attribute value, an `orion.Select`: each key
+    /// a condition label, each value what the attribute takes under it.
+    /// Concatenate it with lists and other selects with `+`.
+    #[allow(non_snake_case)]
+    fn Select<'v>(
+        #[starlark(require = pos)] branches: UnpackDictEntries<String, Value<'v>>,
+    ) -> anyhow::Result<SelectValue> {
+        let entries = branches
+            .entries
+            .into_iter()
+            .map(|(k, v)| {
+                Ok((
+                    k.clone(),
+                    attr_value(v).map_err(|e| anyhow::anyhow!("orion.Select: key {k:?}: {e}"))?,
+                ))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(SelectValue(AttrValue::Select(entries)))
+    }
+
+    /// `glob(patterns, exclude = exclude)` as an attribute value, an
+    /// `orion.Glob`.
+    #[allow(non_snake_case)]
+    fn Glob(
+        #[starlark(require = pos)] patterns: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+    ) -> anyhow::Result<GlobValue> {
+        Ok(GlobValue(AttrValue::Glob {
+            patterns: patterns.items,
+            exclude: exclude.items,
+        }))
+    }
+
+    /// Whether this CLI provides the optional capability `feature`.
+    fn has(#[starlark(require = pos)] feature: &str) -> anyhow::Result<bool> {
+        Ok(crate::api::has(feature))
+    }
+
+    /// Go's `strconv.Quote(s)`, as a reference generator's `%q` prints `s`:
+    /// Starlark's `%r` escapes every character outside ASCII, where Go keeps
+    /// the printable ones. Which characters are printable follows the
+    /// Unicode version of the Go release the reference is built with:
+    /// `"15.0.0"`, the default, for Gazelle v2 and its plugins, `"17.0.0"`
+    /// for aspect-gazelle.
+    fn go_quote(
+        #[starlark(require = pos)] s: &str,
+        #[starlark(require = named, default = "15.0.0")] unicode: &str,
+    ) -> anyhow::Result<String> {
+        let unicode = crate::go_quote::Unicode::parse(unicode).map_err(anyhow::Error::msg)?;
+        Ok(crate::go_quote::quote(s, unicode))
+    }
+
+    /// A data file of the extension's module, called when the module loads:
+    /// `./x` and `../x` from the loading file's directory, other paths from
+    /// the module root. The file must exist; it is read only when a callback
+    /// first calls the value's `json()`, which decodes it as `json.decode`
+    /// does and shares the frozen result with every later call.
+    fn data_file<'v>(
+        #[starlark(require = pos)] path: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<DataFile> {
+        crate::data_file::declare(path, eval)
+    }
+}
+
+/// Path globs with doublestar semantics (bmatcuk/doublestar v4): `*`, `?`,
+/// `**` as a whole segment, classes, `{a,b}` alternatives and `\` escapes.
+#[starlark_module]
+fn glob_members(builder: &mut GlobalsBuilder) {
+    /// Whether `path` matches `pattern`; a malformed pattern matches nothing.
+    fn matches(
+        #[starlark(require = pos)] pattern: &str,
+        #[starlark(require = pos)] path: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(orion_extract::glob::validate(pattern).is_ok()
+            && orion_extract::glob::matches(pattern, path))
+    }
+
+    /// Whether `pattern` is well formed.
+    fn valid(#[starlark(require = pos)] pattern: &str) -> anyhow::Result<bool> {
+        Ok(orion_extract::glob::validate(pattern).is_ok())
+    }
+}
+
+fn spec(ty: DirectiveType, gazelle_prefix: bool) -> DirectiveSpec {
+    DirectiveSpec { ty, gazelle_prefix }
+}
+
+/// Each constructor takes `gazelle_prefix`: `True` for a directive a
+/// reference generator defines (Gazelle and its languages, rules_python,
+/// bazel-skylib, gazelle_cc, aspect-gazelle), with its name and meaning, so a
+/// repository's `# gazelle:` directives keep working. Every directive is read
+/// under `# aspect:`; one without `gazelle_prefix` under `# aspect:` alone.
+#[starlark_module]
+fn directive_members(builder: &mut GlobalsBuilder) {
+    /// A directive taking the rest of its line as one value.
+    fn string(
+        #[starlark(require = named, default = NoneOr::None)] default: NoneOr<String>,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        Ok(spec(
+            DirectiveType::String {
+                default: default.into_option(),
+            },
+            gazelle_prefix,
+        ))
+    }
+
+    /// A directive taking whitespace-separated values: exactly `args` of them,
+    /// or any number when `args` is None. A `repeated` directive accumulates
+    /// across lines; otherwise the last line wins.
+    fn list(
+        #[starlark(require = named, default = NoneOr::None)] args: NoneOr<i32>,
+        #[starlark(require = named, default = false)] repeated: bool,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        let args = match args.into_option() {
+            None => None,
+            Some(n) if n >= 1 => Some(n as u32),
+            Some(n) => anyhow::bail!("orion.directive.list: args must be at least 1, got {n}"),
+        };
+        Ok(spec(DirectiveType::List { args, repeated }, gazelle_prefix))
+    }
+
+    /// A directive taking one of `values`.
+    fn r#enum(
+        #[starlark(require = pos)] values: UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] default: NoneOr<String>,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        let values = values.items;
+        if values.is_empty() {
+            anyhow::bail!("orion.directive.enum: values is empty");
+        }
+        let default = default.into_option();
+        if let Some(d) = &default
+            && !values.contains(d)
+        {
+            anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
+        }
+        Ok(spec(
+            DirectiveType::Enum { values, default },
+            gazelle_prefix,
+        ))
+    }
+
+    /// A directive taking `true` or `false`.
+    fn bool(
+        #[starlark(require = named, default = false)] default: bool,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        Ok(spec(DirectiveType::Bool { default }, gazelle_prefix))
+    }
+}
+
+#[starlark_module]
+fn match_members(builder: &mut GlobalsBuilder) {
+    /// Files whose name ends with one of `extensions`, each written with its
+    /// dot, such as `".go"`.
+    fn extensions(
+        #[starlark(args)] extensions: UnpackListOrTuple<String>,
+    ) -> anyhow::Result<SourceMatcher> {
+        let extensions = non_empty_args("orion.match.extensions", extensions)?;
+        if let Some(bad) = extensions.iter().find(|e| !e.starts_with('.')) {
+            anyhow::bail!("orion.match.extensions: {bad:?} must start with `.`");
+        }
+        Ok(SourceMatcher::Extensions(extensions))
+    }
+
+    /// Files with exactly one of these base names.
+    fn files(#[starlark(args)] names: UnpackListOrTuple<String>) -> anyhow::Result<SourceMatcher> {
+        let names = non_empty_args("orion.match.files", names)?;
+        if let Some(bad) = names.iter().find(|n| n.contains('/')) {
+            anyhow::bail!("orion.match.files: {bad:?} must be a base name, without `/`");
+        }
+        Ok(SourceMatcher::Files(names))
+    }
+
+    /// Files whose path relative to the directory matches one of `patterns`
+    /// and none of `exclude`, doublestar globs as `orion.glob` matches them.
+    /// A malformed pattern fails where the extension declares it.
+    fn globs(
+        #[starlark(args)] patterns: UnpackListOrTuple<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+    ) -> anyhow::Result<SourceMatcher> {
+        let patterns = non_empty_args("orion.match.globs", patterns)?;
+        for p in patterns.iter().chain(&exclude.items) {
+            orion_extract::glob::validate(p).map_err(|e| {
+                anyhow::anyhow!("orion.match.globs: {p:?} is not a valid glob: {e}")
+            })?;
+        }
+        Ok(SourceMatcher::Globs {
+            patterns,
+            exclude: exclude.items,
+        })
+    }
+}
+
+/// An extraction of `kind` with `args`, checked against the registry so an
+/// unknown kind, a bad query or a bad filter fails where the extension
+/// declares it.
+fn extraction(
+    kind: &str,
+    args: Vec<String>,
+    filter: NoneOr<String>,
+    prefilter: NoneOr<String>,
+) -> anyhow::Result<ExtractSpec> {
+    if args.iter().any(String::is_empty) {
+        anyhow::bail!("orion.extract.{kind}: the query is empty");
+    }
+    let spec = orion_extract::Spec {
+        kind: kind.to_owned(),
+        args,
+        filter: filter.into_option(),
+        prefilter: prefilter.into_option(),
+    };
+    orion_extract::Registry::builtin()
+        .compile(&spec)
+        .map_err(anyhow::Error::msg)?;
+    Ok(ExtractSpec { spec })
+}
+
+/// Each constructor takes `filter`, a glob a file must match (its base name
+/// for a pattern without `/`, else its path relative to its package), and
+/// the query kinds take `prefilter`, text a file must contain. A kind this
+/// CLI's extraction registry does not have fails when the extension loads.
+#[starlark_module]
+fn extract_members(builder: &mut GlobalsBuilder) {
+    /// Go's package clause, imports, build constraints, cgo directives and
+    /// `go:embed` patterns.
+    fn go_file(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("go_file", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// What gazelle_cc reads from a C or C++ file: a struct with
+    /// `includes` (each with `path`, `system` and `line`), `directives` (the
+    /// `#include`, `#define`, `#undef` and `#if` tree, conditions as
+    /// expression structs), `has_main` and `errors`.
+    fn c_preprocess(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("c_preprocess", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A JavaScript or TypeScript module's imports, as aspect-gazelle's oxc
+    /// extractor reads them, parsed as the type its path names: a struct
+    /// with `imports`, `jsx_imports`, `url_imports`, `modules` (`declare
+    /// module` names) and `errors` (syntax errors).
+    fn js_module(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("js_module", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A JSON document that may hold comments and trailing commas, as
+    /// aspect-gazelle reads `tsconfig.json`: a struct with `value` (the
+    /// document, or None) and `error` (why it does not parse, or `""`).
+    fn jsonc(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("jsonc", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A YAML file's first document, untyped, as Go's `yaml.v2` decodes it
+    /// into string fields: a struct with `value` (dicts, lists, scalars as
+    /// their text, and None for a null or for a file that does not parse)
+    /// and `error` (why it does not parse, or `""`).
+    fn yaml_document(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("yaml_document", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A TOML file, untyped: a struct with `value` (tables as dicts with
+    /// their keys sorted, arrays as lists, strings, ints and bools as they
+    /// are, floats and dates as their text, and None for a file that does
+    /// not parse) and `error` (why it does not parse, or `""`).
+    fn toml_document(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("toml_document", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A pnpm lockfile's projects: a struct with `projects` (a dict of
+    /// project directory to a dict of package name to version) and `error`
+    /// (why the lockfile cannot be read, or `""`).
+    fn pnpm_lock(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("pnpm_lock", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A proto file's package, imports, string options, and the services,
+    /// messages and enums it declares, as Gazelle reads them: a struct with
+    /// `package`, `imports` (sorted), `options` (each with `key` and
+    /// `value`), `has_services`, `services`, `messages` and `enums`.
+    fn proto_file(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("proto_file", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A Python module's imports, main detection and comments, as
+    /// rules_python's Gazelle plugin reads them over the shared `python`
+    /// grammar: a struct with `modules` (each with `name`, `lineno`,
+    /// `from_module` and `type_checking_only`), `comments`, `has_main` and
+    /// `has_error`.
+    fn python_module(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("python_module", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A Kotlin file's package, imports and main detection, as
+    /// aspect-gazelle's Kotlin language reads them over the shared `kotlin`
+    /// grammar: a struct with `package` (or `""`), `imports` (each with
+    /// `name`, `star` and `alias`), `has_main`, `top_level` (the names of
+    /// its top-level declarations) and `errors`.
+    fn kotlin_file(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("kotlin_file", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A Starlark file's top-level `load` statements, as buildtools parses
+    /// them with the run's formatting profile: a struct with `loads` (in file order, each with `module`,
+    /// `symbols`, the names loaded from it, and `names`, the names bound)
+    /// and `error` (the parse error, with no loads, or `""`).
+    fn starlark_loads(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("starlark_loads", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// Every match of a tree-sitter `query` over the file parsed with
+    /// `grammar`, one of the CLI's shared grammars (`go`, `python`, `tsx`,
+    /// ...), whose parse every extraction of the file shares. Each match is a
+    /// struct with `pattern` (the index of the query pattern) and `captures`,
+    /// a dict from capture name to the nodes captured, each a struct with
+    /// `kind`, `text`, `line`, `column`, `end_line` and `end_column` (1-based,
+    /// columns in bytes). Text predicates (`#eq?`, `#match?`, `#any-of?`)
+    /// filter matches.
+    fn ast(
+        grammar: String,
+        query: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("ast", vec![grammar, query], filter, prefilter)
+    }
+
+    /// Every match of a regular expression (Rust `regex` syntax, `^` and `$`
+    /// at line boundaries), each a struct with `text`, `groups` (None for a
+    /// group that did not take part) and `named` (a dict of named groups).
+    fn regex(
+        #[starlark(require = pos)] pattern: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("regex", vec![pattern], filter, prefilter)
+    }
+
+    /// The results of a jq query over a JSON file.
+    fn json(
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("json", vec![query_text], filter, prefilter)
+    }
+
+    /// The results of a yq query over a YAML file.
+    fn yaml(
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("yaml", vec![query_text], filter, prefilter)
+    }
+
+    /// The results of a yq query over a TOML file.
+    fn toml(
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("toml", vec![query_text], filter, prefilter)
+    }
+
+    /// A file's whole content, as a string.
+    fn raw(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("raw", Vec::new(), filter, prefilter)
+    }
+}

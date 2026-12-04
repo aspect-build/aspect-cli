@@ -6,3 +6,9 @@ examples/slow_build
 examples/cache-diff
 examples/py_runnable
 .claude/
+# Orion parity: the standalone reference module and imported fixture trees, each with
+# their own MODULE, WORKSPACE and BUILD files
+orion/parity/reference
+orion/parity/fixtures
+# The kinds-table generator, a standalone Go module
+orion/parity/tier2/kinds

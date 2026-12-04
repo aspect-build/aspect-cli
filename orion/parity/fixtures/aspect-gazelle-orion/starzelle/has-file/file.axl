@@ -1,0 +1,19 @@
+"""A `collected` filegroup of the `.widget` files of each directory that holds an `anchor.marker` file."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if not ctx.has_file(paths.join(ctx.rel, "anchor.marker")):
+        return
+    srcs = [s.path for s in ctx.sources.widget]
+    if srcs:
+        ctx.targets.add("collected", "collected", attrs = {"srcs": srcs})
+
+has_file = orion.language(
+    name = "has_file",
+    api = 0,
+    kinds = [orion.kind(name = "collected", loaded_from = "@has-file-test//:rules.bzl")],
+    sources = {"widget": orion.match.extensions(".widget")},
+    generate = _generate,
+)

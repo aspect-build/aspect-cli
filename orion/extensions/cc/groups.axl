@@ -1,0 +1,145 @@
+"""gazelle_cc's source groups for `cc_group unit`: a port of `language/cc/source_groups.go` (Apache 2.0).
+
+A source and the header of the same base name form a node; a node depends
+on the nodes whose files its files include with quotes. Nodes that depend on
+each other, a strongly connected component, form one group, named after its
+first header (or first file when it has none). A group is a dict with
+`sources` (file infos, sorted by name), `depends_on` (the ids of the nodes
+it includes, itself excepted) and `sub_groups` (the ids of its nodes when
+there is more than one).
+"""
+
+load("@orion//paths.axl", "paths")
+load("./fileinfo.axl", "fileinfo")
+
+def transform_include_path(lib_rel: str, strip_include_prefix: str, include_prefix: str, hdr_rel: str) -> str:
+    """`transformIncludePath`: the path a header at `hdr_rel` is included by from a library in `lib_rel` with these prefix attributes."""
+    if strip_include_prefix.startswith("/"):
+        effective = strip_include_prefix[1:]
+    elif strip_include_prefix != "":
+        effective = paths.join(lib_rel, strip_include_prefix)
+    elif include_prefix != "":
+        effective = lib_rel
+    else:
+        effective = ""
+    return paths.join(include_prefix, paths.trim_prefix(hdr_rel, effective))
+
+def _graph(rel: str, strip: str, prefix: str, infos: list[dict[str, typing.Any]]) -> dict[str, typing.Any]:
+    """`buildDependencyGraph`."""
+    graph = {}
+    by_include = {}
+    for fi in infos:
+        id = fileinfo.group_id(fi["name"])
+        graph[id] = {"sources": [], "adjacency": {}}
+        full = paths.join(rel, fi["name"])
+        by_include[full] = id
+        by_include[transform_include_path(rel, strip, prefix, full)] = id
+        by_include[fi["name"]] = id
+    for fi in infos:
+        node = graph[fileinfo.group_id(fi["name"])]
+        node["sources"].append(fi["name"])
+        for inc in fi["includes"]:
+            if inc["system"]:
+                continue
+            target = by_include.get(inc["path"])
+            if target == None:
+                target = by_include.get(paths.join(paths.dir(fi["name"]), inc["path"]))
+            if target != None:
+                node["adjacency"][target] = True
+    return graph
+
+def _components(graph: dict[str, typing.Any]) -> list[list[str]]:
+    """Tarjan's strongly connected components of the graph."""
+    state = {"index": 0}
+    indices = {}
+    low = {}
+    on_stack = {}
+    stack = []
+    out = []
+
+    def connect(node):
+        indices[node] = state["index"]
+        low[node] = state["index"]
+        state["index"] += 1
+        stack.append(node)
+        on_stack[node] = True
+        for dep in sorted(graph[node]["adjacency"].keys()):
+            if dep not in indices:
+                connect(dep)
+                low[node] = min(low[node], low[dep])
+            elif on_stack.get(dep):
+                low[node] = min(low[node], indices[dep])
+        if low[node] == indices[node]:
+            scc = []
+            for _ in range(len(stack)):
+                w = stack.pop()
+                on_stack[w] = False
+                scc.append(w)
+                if w == node:
+                    break
+            out.append(scc)
+
+    for node in sorted(graph.keys()):
+        if node not in indices:
+            connect(node)
+    return out
+
+def _group_name(files: list[str]) -> str:
+    """`selectGroupName`: the id of the first header, or of the first file when there is no header."""
+    hdrs = sorted([f for f in files if fileinfo.is_header(f)])
+    if hdrs:
+        return fileinfo.group_id(hdrs[0])
+    return fileinfo.group_id(sorted(files)[0])
+
+def by_units(rel: str, strip: str, prefix: str, infos: list[dict[str, typing.Any]]) -> dict[str, dict[str, typing.Any]]:
+    """`groupSourcesByUnits`: the directory's files split into groups that do not include each other in cycles."""
+    graph = _graph(rel, strip, prefix, infos)
+    by_name = {fi["name"]: fi for fi in infos}
+    groups = {}
+    for scc in _components(graph):
+        names = []
+        for id in scc:
+            names.extend(graph[id]["sources"])
+        groups[_group_name(names)] = {
+            "sources": sorted([by_name[n] for n in names], key = lambda fi: fi["name"]),
+            "depends_on": [],
+            "sub_groups": sorted(scc) if len(scc) > 1 else [],
+        }
+    for group in groups.values():
+        deps = {}
+        for fi in group["sources"]:
+            own = fileinfo.group_id(fi["name"])
+            for dep in graph[own]["adjacency"]:
+                if dep != own:
+                    deps[dep] = True
+        group["depends_on"] = sorted(deps.keys())
+    return groups
+
+def identity(infos: list[dict[str, typing.Any]]) -> dict[str, dict[str, typing.Any]]:
+    """`identitySourceGroups`: a group per file, named after it."""
+    return {fileinfo.group_id(fi["name"]): {"sources": [fi], "depends_on": [], "sub_groups": []} for fi in infos}
+
+def rename_or_merge(groups: dict[str, dict[str, typing.Any]], current: str, replacement: str) -> None:
+    """`renameOrMergeWith`: group `current` renamed `replacement`, merged into it when it exists."""
+    if current == replacement or current not in groups:
+        return
+    group = groups.pop(current)
+    target = groups.get(replacement)
+    if target != None:
+        deps = list(target["depends_on"])
+        for d in group["depends_on"]:
+            if d not in deps:
+                deps.append(d)
+        group = {
+            "sources": target["sources"] + group["sources"],
+            "depends_on": deps,
+            "sub_groups": target["sub_groups"] + group["sub_groups"],
+        }
+    groups[replacement] = group
+
+groups = namespace(
+    transform_include_path = transform_include_path,
+    by_units = by_units,
+    identity = identity,
+    rename_or_merge = rename_or_merge,
+)

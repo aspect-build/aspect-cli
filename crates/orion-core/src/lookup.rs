@@ -1,0 +1,803 @@
+//! The index lookups `ctx.find` makes: the providers of an import, each
+//! deferred provider replaced by what it resolves to.
+//!
+//! A deferred provider is what `ctx.targets.provide` declares with an
+//! `orion.Import`: it provides whatever that import resolves to, resolved
+//! in the scope of the directory that declared it, so the same for every
+//! importer. The core resolves it with its own fixed chain, not the
+//! declaring language's `resolve`: for each of the import's candidates (the
+//! import itself, after, for an `ancestor` import, the import below the
+//! declaring package and each package above it, as the AXL chain tries
+//! them), a `resolve` directive in effect in the declaring directory, then
+//! the providers the declaring language indexed, deferred ones resolved
+//! again. A lookup that meets a deferred provider resolves it
+//! and keeps the result in the index ([`Cache`]) for every later lookup.
+//!
+//! What a lookup gives ([`find`]):
+//!
+//! - of several rules (`multiple`): every provider in index order, each
+//!   deferred one replaced by the rules it resolves to, each label once;
+//! - of one rule: the providers that are not deferred, when there are any;
+//!   otherwise the deferred providers declared in the importer's package or
+//!   above it, deepest first, then the rest in index order, the first that
+//!   resolves to any rule giving them all. One that resolves only to the
+//!   importer gives it, so the import resolves to nothing; one that resolves
+//!   to nothing is passed over;
+//! - the import of each deferred provider nothing provides, as a message,
+//!   unless that import is optional; for a lookup of one rule only when no
+//!   deferred provider resolves;
+//! - an error when deferred providers form an import cycle, naming it.
+//!
+//! A deferred provider's resolution depends on the index alone, so threads
+//! that race to resolve one compute the same result, and whichever is kept
+//! is the one every lookup sees. A thread resolves what a deferred provider
+//! leads to on its own stack, never waiting on another thread, so no two
+//! threads wait on each other and the thread that follows a cycle finds it
+//! on its own stack. A cycle is never kept: each lookup that meets one
+//! reports it from where it entered it.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use orion_axl::values::{Import, ImportSpec};
+
+use crate::config::ResolveConfig;
+use crate::index::{Deferred, FindResult, Provider, Record, RuleIndex};
+use crate::label::Label;
+
+/// What a lookup found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// The rules, in order.
+    pub found: Vec<FindResult>,
+    /// A message for each deferred provider's import that nothing provides.
+    pub unresolved: Vec<String>,
+    /// The imports resolving the deferred providers it met looked up, the
+    /// lookup's own left out: a change to their providers may change the
+    /// answer.
+    pub specs: Vec<ImportSpec>,
+}
+
+/// The rules of the index language `provider` indexed that provide `imp` of
+/// language `lang`, as a lookup of several rules (`multiple`) or of one
+/// made for the rule `from` gives them; see the module docs. The error is
+/// an import cycle through deferred providers.
+pub fn find(
+    index: &RuleIndex,
+    lang: &str,
+    imp: &str,
+    provider: &str,
+    from: &Label,
+    multiple: bool,
+) -> Result<Answer, String> {
+    let spec = ImportSpec {
+        lang: lang.to_owned(),
+        imp: imp.to_owned(),
+    };
+    let mut answer = expand(index, &spec, provider, from, multiple, &mut Vec::new())
+        .map_err(|cycle| format!("{from}: {cycle}"))?
+        .answer;
+    for m in &mut answer.unresolved {
+        *m = format!("{from}: {m}");
+    }
+    Ok(answer)
+}
+
+/// The deferred providers resolved, by [`Key`].
+#[derive(Debug, Default)]
+pub(crate) struct Cache(Mutex<HashMap<Key, Arc<Resolved>>>);
+
+/// What identifies a deferred provider's resolution: the package that
+/// declared it, its language, and its import, but for `src`, which only
+/// names a file in messages.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    pkg: Label,
+    lang: String,
+    imp: (String, String, bool, bool, bool),
+}
+
+impl Key {
+    fn of(r: &Record, d: &Deferred) -> Key {
+        let i = &d.import;
+        Key {
+            pkg: r.label.clone(),
+            lang: r.lang.clone(),
+            imp: (
+                i.lang.clone(),
+                i.imp.clone(),
+                i.optional,
+                i.multiple,
+                i.ancestor,
+            ),
+        }
+    }
+}
+
+/// What a deferred provider resolves to: the rules, the messages of the
+/// imports met that nothing provides, and the imports looked up.
+#[derive(Debug, Default)]
+struct Resolved {
+    found: Vec<FindResult>,
+    unresolved: Vec<String>,
+    specs: Vec<ImportSpec>,
+}
+
+/// The deferred providers being resolved on this thread, outermost first,
+/// each with how a cycle names it.
+type Chain = Vec<(Key, String)>;
+
+/// An [`Answer`], and whether its lookup met a deferred provider.
+struct Expanded {
+    answer: Answer,
+    deferred: bool,
+}
+
+/// The providers of `spec` language `provider` indexed, each deferred one
+/// replaced by what it resolves to, for a lookup of several rules or of one
+/// made for `from`. The error is a cycle.
+fn expand(
+    index: &RuleIndex,
+    spec: &ImportSpec,
+    provider: &str,
+    from: &Label,
+    multiple: bool,
+    chain: &mut Chain,
+) -> Result<Expanded, String> {
+    let providers: Vec<Provider<'_>> = index.providers(spec, provider).collect();
+    let mut answer = Answer::default();
+    if !providers
+        .iter()
+        .any(|p| matches!(p, Provider::Deferred(..)))
+    {
+        answer.found = providers
+            .into_iter()
+            .filter_map(|p| match p {
+                Provider::Found(f) => Some(f),
+                Provider::Deferred(..) => None,
+            })
+            .collect();
+        return Ok(Expanded {
+            answer,
+            deferred: false,
+        });
+    }
+    let concrete: Vec<&FindResult> = providers
+        .iter()
+        .filter_map(|p| match p {
+            Provider::Found(f) => Some(f),
+            Provider::Deferred(..) => None,
+        })
+        .collect();
+    if multiple {
+        for p in &providers {
+            match p {
+                Provider::Found(f) => answer.found.push(f.clone()),
+                Provider::Deferred(r, d) => {
+                    let resolved = resolve(index, r, d, spec, chain)?;
+                    answer.found.extend(resolved.found.iter().cloned());
+                    answer
+                        .unresolved
+                        .extend(resolved.unresolved.iter().cloned());
+                    answer.specs.extend(resolved.specs.iter().cloned());
+                }
+            }
+        }
+        answer.found = unique(answer.found);
+    } else if !concrete.is_empty() {
+        answer.found = concrete.into_iter().cloned().collect();
+    } else {
+        let mut deferred: Vec<(&Record, &Arc<Deferred>)> = providers
+            .iter()
+            .filter_map(|p| match p {
+                Provider::Deferred(r, d) => Some((*r, *d)),
+                Provider::Found(_) => None,
+            })
+            .collect();
+        deferred.sort_by_key(|(r, _)| std::cmp::Reverse(nearness(&r.label, from)));
+        let mut passed_over = Vec::new();
+        for (r, d) in deferred {
+            let resolved = resolve(index, r, d, spec, chain)?;
+            answer.specs.extend(resolved.specs.iter().cloned());
+            if resolved.found.is_empty() {
+                passed_over.extend(resolved.unresolved.iter().cloned());
+                continue;
+            }
+            answer.found = unique(resolved.found.clone());
+            break;
+        }
+        if answer.found.is_empty() {
+            answer.unresolved = passed_over;
+        }
+    }
+    Ok(Expanded {
+        answer,
+        deferred: true,
+    })
+}
+
+/// `found` with each label after its first left out.
+fn unique(found: Vec<FindResult>) -> Vec<FindResult> {
+    let mut out: Vec<FindResult> = Vec::with_capacity(found.len());
+    for f in found {
+        if !out.iter().any(|o| o.label.same(&f.label)) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// How near a provider declared in the package of `declared` is to the
+/// importer `from`: the length of its package when it is the importer's or
+/// one above it in the same repository, else -1.
+fn nearness(declared: &Label, from: &Label) -> i64 {
+    let (anc, pkg) = (declared.pkg.as_str(), from.pkg.as_str());
+    let above = anc.is_empty()
+        || anc == pkg
+        || pkg
+            .strip_prefix(anc)
+            .is_some_and(|rest| rest.starts_with('/'));
+    if declared.repo == from.repo && above {
+        anc.len() as i64
+    } else {
+        -1
+    }
+}
+
+/// What the deferred provider `d` of record `r`, met looking up `met`,
+/// resolves to: kept in the index's cache, or resolved on `chain`. The
+/// error is a cycle.
+fn resolve(
+    index: &RuleIndex,
+    r: &Record,
+    d: &Deferred,
+    met: &ImportSpec,
+    chain: &mut Chain,
+) -> Result<Arc<Resolved>, String> {
+    let key = Key::of(r, d);
+    if let Some(done) = index.resolved.0.lock().unwrap().get(&key) {
+        return Ok(done.clone());
+    }
+    let step = format!(
+        "import {:?} of language {} in //{}",
+        met.imp, met.lang, r.label.pkg
+    );
+    if let Some(i) = chain.iter().position(|(k, _)| *k == key) {
+        let steps: Vec<&str> = chain[i..]
+            .iter()
+            .map(|(_, s)| s.as_str())
+            .chain([step.as_str()])
+            .collect();
+        return Err(format!(
+            "deferred providers form an import cycle: {}",
+            steps.join(" -> ")
+        ));
+    }
+    chain.push((key.clone(), step));
+    let chained = chain_resolve(index, &d.import, &r.label, &r.lang, &d.resolve, chain);
+    let (_, step) = chain.pop().expect("pushed above");
+    let (mut resolved, found) = chained?;
+    if d.import.optional {
+        resolved.unresolved.clear();
+    } else if !found {
+        resolved.unresolved.push(format!(
+            "{step} is provided by import {:?} of language {}, which nothing provides",
+            d.import.imp, d.import.lang
+        ));
+    }
+    let resolved = Arc::new(resolved);
+    Ok(index
+        .resolved
+        .0
+        .lock()
+        .unwrap()
+        .entry(key)
+        .or_insert(resolved)
+        .clone())
+}
+
+/// The core's fixed chain: what import `imp` resolves to from the package
+/// of `from`, for language `lang` with the `resolve` directives `resolve`,
+/// and whether a step knew it: a directive, providers, or deferred
+/// providers that resolve to nothing. An `ancestor` candidate whose
+/// providers are all `from` itself, or deferred ones that resolve to
+/// nothing, gives way to the next. The error is a cycle.
+fn chain_resolve(
+    index: &RuleIndex,
+    imp: &Import,
+    from: &Label,
+    lang: &str,
+    resolve: &ResolveConfig,
+    chain: &mut Chain,
+) -> Result<(Resolved, bool), String> {
+    let mut out = Resolved::default();
+    for spec in candidates(imp, &from.pkg) {
+        if let Some(l) = resolve.find(&spec.lang, &spec.imp, lang) {
+            if !from.same(&l) {
+                out.found.push(FindResult {
+                    label: l,
+                    embeds: Vec::new(),
+                });
+            }
+            out.specs.push(spec);
+            return Ok((out, true));
+        }
+        let e = expand(index, &spec, lang, from, imp.multiple, chain)?;
+        out.specs.push(spec);
+        out.specs.extend(e.answer.specs);
+        out.unresolved.extend(e.answer.unresolved);
+        if e.answer.found.is_empty() && !e.deferred {
+            continue;
+        }
+        out.found = e
+            .answer
+            .found
+            .into_iter()
+            .filter(|f| !f.is_self_import(from))
+            .collect();
+        if !out.found.is_empty() || !imp.ancestor {
+            return Ok((out, true));
+        }
+    }
+    Ok((out, false))
+}
+
+/// The imports the chain tries for `imp` from package `pkg`: itself, or for
+/// an `ancestor` import, `imp.imp` below `pkg` and each package above it,
+/// nearest first, then `imp.imp` alone.
+fn candidates(imp: &Import, pkg: &str) -> Vec<ImportSpec> {
+    let spec = |i: String| ImportSpec {
+        lang: imp.lang.clone(),
+        imp: i,
+    };
+    let mut out = Vec::new();
+    if imp.ancestor {
+        let mut rel = pkg;
+        while !rel.is_empty() {
+            out.push(spec(format!("{rel}/{}", imp.imp)));
+            rel = rel.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+    }
+    out.push(spec(imp.imp.clone()));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::Origin;
+
+    fn spec(lang: &str, imp: &str) -> ImportSpec {
+        ImportSpec {
+            lang: lang.into(),
+            imp: imp.into(),
+        }
+    }
+
+    fn imp(lang: &str, imp: &str) -> Import {
+        Import {
+            lang: lang.into(),
+            imp: imp.into(),
+            optional: false,
+            multiple: false,
+            ancestor: false,
+            src: None,
+        }
+    }
+
+    fn label(s: &str) -> Label {
+        Label::parse(s).unwrap()
+    }
+
+    fn record(label: Label, provides: &[(&str, &str)], lang: &str, origin: Origin) -> Record {
+        Record {
+            label,
+            kind: String::new(),
+            imported_as: provides.iter().map(|(l, i)| spec(l, i)).collect(),
+            embeds: Vec::new(),
+            lang: lang.into(),
+            origin,
+        }
+    }
+
+    /// A rule of language `x`.
+    fn rule(l: &str, provides: &[(&str, &str)]) -> Record {
+        record(label(l), provides, "x", Origin::Rule)
+    }
+
+    /// A deferred provider of language `x` declared in `pkg`.
+    fn deferred(pkg: &str, i: Import, provides: &[(&str, &str)]) -> Record {
+        deferred_with(pkg, i, provides, "x", ResolveConfig::default())
+    }
+
+    fn deferred_with(
+        pkg: &str,
+        i: Import,
+        provides: &[(&str, &str)],
+        lang: &str,
+        resolve: ResolveConfig,
+    ) -> Record {
+        let d = Deferred {
+            import: i,
+            resolve: Arc::new(resolve),
+        };
+        record(
+            Label::new("", pkg, ""),
+            provides,
+            lang,
+            Origin::Deferred(Arc::new(d)),
+        )
+    }
+
+    fn index(records: Vec<Record>) -> RuleIndex {
+        let mut ix = RuleIndex::default();
+        for r in records {
+            ix.add(r);
+        }
+        let mut log = Vec::new();
+        ix.finish(&mut log);
+        assert!(log.is_empty(), "{log:?}");
+        ix
+    }
+
+    fn find_from(ix: &RuleIndex, lang: &str, i: &str, from: &str, multiple: bool) -> Answer {
+        find(ix, lang, i, "x", &label(from), multiple).unwrap()
+    }
+
+    fn labels(a: &Answer) -> Vec<String> {
+        a.found.iter().map(|f| f.label.to_string()).collect()
+    }
+
+    #[test]
+    fn a_lookup_of_several_takes_every_provider_each_deferred_one_resolved_once() {
+        let ix = index(vec![
+            deferred("a", imp("x", "a/lib"), &[("agg", "all")]),
+            rule("//c:lib", &[("agg", "all")]),
+            deferred("b", imp("x", "b/lib"), &[("agg", "all")]),
+            deferred("c", imp("x", "a/lib"), &[("agg", "all")]),
+            rule("//a:lib", &[("x", "a/lib")]),
+            rule("//b:lib", &[("x", "b/lib")]),
+        ]);
+        let a = find_from(&ix, "agg", "all", "//:consumer", true);
+        assert_eq!(labels(&a), ["//a:lib", "//c:lib", "//b:lib"]);
+        assert!(a.unresolved.is_empty());
+        assert_eq!(
+            a.specs,
+            [spec("x", "a/lib"), spec("x", "b/lib"), spec("x", "a/lib")]
+        );
+    }
+
+    #[test]
+    fn a_single_lookup_ranks_deferred_providers_nearest_first_and_falls_through() {
+        let ix = index(vec![
+            deferred("", imp("x", "root"), &[("s", "s")]),
+            deferred("z", imp("x", "z"), &[("s", "s")]),
+            deferred("p", imp("x", "p"), &[("s", "s")]),
+            deferred("p/q", imp("x", "missing"), &[("s", "s")]),
+            rule("//root:lib", &[("x", "root")]),
+            rule("//p:lib", &[("x", "p")]),
+            rule("//z:lib", &[("x", "z")]),
+        ]);
+        let one = |from: &str| find_from(&ix, "s", "s", from, false);
+        assert_eq!(labels(&one("//p:me")), ["//p:lib"]);
+        let fell = one("//p/q/r:me");
+        assert_eq!(labels(&fell), ["//p:lib"], "p/q's resolves to nothing");
+        assert!(fell.unresolved.is_empty(), "{:?}", fell.unresolved);
+        assert_eq!(labels(&one("//elsewhere:me")), ["//root:lib"]);
+        assert_eq!(labels(&one("//z:me")), ["//z:lib"], "deeper than the root");
+    }
+
+    #[test]
+    fn a_single_lookup_with_no_deferred_provider_resolving_reports_each() {
+        let ix = index(vec![
+            deferred("", imp("x", "one"), &[("s", "s")]),
+            deferred("", imp("x", "two"), &[("s", "s")]),
+            deferred(
+                "",
+                Import {
+                    optional: true,
+                    ..imp("x", "three")
+                },
+                &[("s", "s")],
+            ),
+        ]);
+        let a = find_from(&ix, "s", "s", "//:me", false);
+        assert!(a.found.is_empty());
+        assert_eq!(
+            a.unresolved,
+            [
+                "//:me: import \"s\" of language s in // is provided by import \"one\" of language x, which nothing provides",
+                "//:me: import \"s\" of language s in // is provided by import \"two\" of language x, which nothing provides",
+            ]
+        );
+    }
+
+    #[test]
+    fn providers_that_are_not_deferred_win_a_single_lookup() {
+        let ix = index(vec![
+            deferred(
+                "",
+                Import {
+                    multiple: true,
+                    ..imp("s", "s")
+                },
+                &[("s", "s")],
+            ),
+            rule("//r:lib", &[("s", "s")]),
+        ]);
+        assert_eq!(
+            labels(&find_from(&ix, "s", "s", "//:me", false)),
+            ["//r:lib"]
+        );
+        let err = find(&ix, "s", "s", "x", &label("//:me"), true).unwrap_err();
+        assert!(
+            err.contains("cycle"),
+            "a lookup of several resolves it: {err}"
+        );
+    }
+
+    #[test]
+    fn a_deferred_provider_resolving_only_to_the_importer_gives_it() {
+        let ix = index(vec![
+            deferred("", imp("x", "root/lib"), &[("agg", "self")]),
+            deferred("b", imp("x", "b/lib"), &[("agg", "self")]),
+            rule("//:root_lib", &[("x", "root/lib")]),
+            rule("//b:lib", &[("x", "b/lib")]),
+        ]);
+        let me = label("//:root_lib");
+        let a = find_from(&ix, "agg", "self", "//:root_lib", false);
+        assert_eq!(labels(&a), ["//:root_lib"]);
+        assert!(
+            a.found[0].is_self_import(&me),
+            "the import resolves to nothing"
+        );
+        let several = find_from(&ix, "agg", "self", "//:root_lib", true);
+        assert_eq!(labels(&several), ["//:root_lib", "//b:lib"]);
+    }
+
+    #[test]
+    fn a_deferred_import_resolves_in_its_directory_with_its_resolve_directives() {
+        let resolve = ResolveConfig {
+            overrides: vec![(
+                ("x".into(), "x".into(), "c/override".into()),
+                label("//c:custom"),
+            )],
+            regexp_overrides: Vec::new(),
+        };
+        let ix = index(vec![
+            deferred_with(
+                "c",
+                imp("x", "c/override"),
+                &[("s", "scoped")],
+                "x",
+                resolve,
+            ),
+            rule("//c:other", &[("x", "c/override")]),
+        ]);
+        let a = find_from(&ix, "s", "scoped", "//:consumer", false);
+        assert_eq!(labels(&a), ["//c:custom"]);
+        assert_eq!(a.specs, [spec("x", "c/override")]);
+        assert_eq!(
+            labels(&find_from(&ix, "x", "c/override", "//:consumer", false)),
+            ["//c:other"],
+            "the directive applies only in //c"
+        );
+    }
+
+    #[test]
+    fn an_ancestor_deferred_import_walks_up_from_its_directory() {
+        let ix = index(vec![
+            deferred(
+                "a/b",
+                Import {
+                    ancestor: true,
+                    ..imp("x", "cfg")
+                },
+                &[("s", "cfg")],
+            ),
+            rule("//a:cfg", &[("x", "a/cfg")]),
+            rule("//:cfg", &[("x", "cfg")]),
+        ]);
+        let a = find_from(&ix, "s", "cfg", "//elsewhere:me", false);
+        assert_eq!(labels(&a), ["//a:cfg"]);
+        assert_eq!(a.specs, [spec("x", "a/b/cfg"), spec("x", "a/cfg")]);
+    }
+
+    #[test]
+    fn import_cycles_are_errors_naming_the_chain_from_where_the_lookup_entered() {
+        let ix = index(vec![
+            deferred("", imp("p", "pong"), &[("p", "ping")]),
+            deferred("", imp("p", "ping"), &[("p", "pong")]),
+            deferred("a", imp("q", "b"), &[("q", "a")]),
+            deferred("b", imp("q", "c"), &[("q", "b")]),
+            deferred("c", imp("q", "a"), &[("q", "c")]),
+            deferred("s", imp("r", "s"), &[("r", "s")]),
+        ]);
+        let err =
+            |lang: &str, i: &str| find(&ix, lang, i, "x", &label("//:me"), false).unwrap_err();
+        let step =
+            |i: &str, l: &str, pkg: &str| format!("import \"{i}\" of language {l} in //{pkg}");
+        assert_eq!(
+            err("p", "ping"),
+            format!(
+                "//:me: deferred providers form an import cycle: {} -> {} -> {}",
+                step("ping", "p", ""),
+                step("pong", "p", ""),
+                step("ping", "p", "")
+            )
+        );
+        assert_eq!(
+            err("p", "pong"),
+            format!(
+                "//:me: deferred providers form an import cycle: {} -> {} -> {}",
+                step("pong", "p", ""),
+                step("ping", "p", ""),
+                step("pong", "p", "")
+            )
+        );
+        assert_eq!(
+            err("q", "b"),
+            format!(
+                "//:me: deferred providers form an import cycle: {} -> {} -> {} -> {}",
+                step("b", "q", "b"),
+                step("c", "q", "c"),
+                step("a", "q", "a"),
+                step("b", "q", "b")
+            )
+        );
+        assert!(err("r", "s").ends_with(&format!(
+            "{} -> {}",
+            step("s", "r", "s"),
+            step("s", "r", "s")
+        )));
+        assert!(ix.resolved.0.lock().unwrap().is_empty(), "no cycle is kept");
+    }
+
+    #[test]
+    fn a_provider_that_re_exports_another_of_its_import_is_a_chain_not_a_cycle() {
+        let ix = index(vec![
+            deferred("a", imp("x", "b/lib"), &[("d", "dup")]),
+            deferred("a", imp("d", "dup"), &[("d", "dup")]),
+            rule("//b:lib", &[("x", "b/lib")]),
+        ]);
+        let a = find_from(&ix, "d", "dup", "//:consumer", true);
+        assert_eq!(labels(&a), ["//b:lib"]);
+    }
+
+    #[test]
+    fn a_deferred_provider_resolves_through_its_own_language_only() {
+        let ix = index(vec![
+            deferred_with(
+                "",
+                imp("p", "ping"),
+                &[("p", "pong")],
+                "one",
+                ResolveConfig::default(),
+            ),
+            deferred_with(
+                "",
+                imp("p", "pong"),
+                &[("p", "ping")],
+                "two",
+                ResolveConfig::default(),
+            ),
+            record(label("//one:ping"), &[("p", "ping")], "one", Origin::Rule),
+        ]);
+        let me = label("//:me");
+        let one = find(&ix, "p", "pong", "one", &me, false).unwrap();
+        assert_eq!(
+            labels(&one),
+            ["//one:ping"],
+            "two's provider of ping is not one's"
+        );
+        let two = find(&ix, "p", "ping", "two", &me, false).unwrap();
+        assert!(two.found.is_empty());
+        assert_eq!(two.unresolved.len(), 1, "{:?}", two.unresolved);
+    }
+
+    #[test]
+    fn an_optional_deferred_import_is_never_reported_nor_what_it_leads_to() {
+        let optional = |i: Import| Import {
+            optional: true,
+            ..i
+        };
+        let ix = index(vec![
+            deferred("", optional(imp("x", "missing")), &[("s", "quiet")]),
+            deferred("", optional(imp("y", "inner")), &[("s", "nested")]),
+            deferred("", imp("x", "missing"), &[("y", "inner")]),
+            deferred("", imp("y", "inner"), &[("s", "loud")]),
+        ]);
+        let ask = |i: &str| find_from(&ix, "s", i, "//:me", true);
+        assert!(ask("quiet").unresolved.is_empty());
+        assert!(ask("nested").unresolved.is_empty());
+        assert_eq!(
+            ask("loud").unresolved.len(),
+            1,
+            "{:?}",
+            ask("loud").unresolved
+        );
+        assert!(ask("loud").found.is_empty());
+    }
+
+    /// Deferred providers several levels deep, some unresolved, some
+    /// leading into a cycle.
+    fn tangled() -> Vec<Record> {
+        let mut records = Vec::new();
+        for i in 0..40 {
+            let pkg = format!("p{}", i % 7);
+            let (lang, target) = match i % 5 {
+                0 => ("x", format!("leaf{}", i % 3)),
+                1 => ("d", format!("d{}", (i + 1) % 40)),
+                2 => ("d", format!("d{}", (i + 13) % 40)),
+                3 if i % 2 == 1 => ("x", "missing".to_owned()),
+                3 => ("d", "cyc0".to_owned()),
+                _ => ("d", format!("d{}", i / 2)),
+            };
+            let provides = format!("d{i}");
+            records.push(deferred(&pkg, imp(lang, &target), &[("d", &provides)]));
+            let several = Import {
+                multiple: true,
+                ..imp(lang, &target)
+            };
+            records.push(deferred(&pkg, several, &[("all", "all")]));
+        }
+        records.push(deferred("cyc", imp("d", "cyc1"), &[("d", "cyc0")]));
+        records.push(deferred("cyc", imp("d", "cyc0"), &[("d", "cyc1")]));
+        for i in 0..3 {
+            records.push(rule(&format!("//leaf:l{i}"), &[("x", &format!("leaf{i}"))]));
+        }
+        records
+    }
+
+    fn ask_all(ix: &RuleIndex, order: &[usize]) -> Vec<(usize, Result<Answer, String>)> {
+        order
+            .iter()
+            .map(|&i| {
+                let from = label(&format!("//p{}/q:me", i % 7));
+                let a = if i == 40 {
+                    find(ix, "all", "all", "x", &from, true)
+                } else {
+                    find(ix, "d", &format!("d{i}"), "x", &from, i % 2 == 0)
+                };
+                (i, a)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lookups_answer_the_same_on_every_thread_in_any_order() {
+        let order: Vec<usize> = (0..=40).collect();
+        let mut want = ask_all(&index(tangled()), &order);
+        want.sort_by_key(|(i, _)| *i);
+        assert!(
+            want.iter().any(|(_, a)| a.is_err()),
+            "some lookups meet a cycle"
+        );
+        assert!(
+            want.iter()
+                .any(|(_, a)| a.as_ref().is_ok_and(|a| !a.found.is_empty()))
+        );
+        for round in 0..8 {
+            let ix = index(tangled());
+            let got: Vec<Vec<(usize, Result<Answer, String>)>> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..8)
+                    .map(|t| {
+                        let ix = &ix;
+                        let mut order = order.clone();
+                        let n = order.len();
+                        order.rotate_left((t * 5 + round) % n);
+                        if t % 2 == 1 {
+                            order.reverse();
+                        }
+                        s.spawn(move || ask_all(ix, &order))
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            for mut answers in got {
+                answers.sort_by_key(|(i, _)| *i);
+                assert_eq!(answers, want, "round {round}");
+            }
+        }
+    }
+}

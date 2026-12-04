@@ -1,0 +1,59 @@
+"""Two `x_lib` rules per directory: `a`, with attributes of every value type, labels and imports among them, and `b`, which `a` imports."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//labels.axl", "labels")
+load("@orion//resolve.axl", "resolution")
+
+def _label(ctx: orion.GenerateContext, pkg: str, name: str, repo: str = "") -> str:
+    """The label of `name` in package `pkg` of repository `repo`, written as from this directory."""
+    return labels.relative(labels.new(repo, pkg, name), "", ctx.rel)
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add(
+        "x_lib",
+        "a",
+        attrs = {
+            "str": "bar",
+            "strs": ["bar", "baz"],
+            "i": 42,
+            "is": [42],
+            "n": None,
+            "l": _label(ctx, "p", "l", repo = "r"),
+            "l2": _label(ctx, ctx.rel, "local"),
+            "deps": [
+                orion.Import("x", "b"),
+                _label(ctx, "p", "l", repo = "r"),
+                _label(ctx, ctx.rel, "rel"),
+                _label(ctx, "default", "default"),
+                ":value",
+                "//%s:value" % ctx.rel,
+            ],
+            "single_dep": orion.Import("x", "b"),
+            "single_optional_dep": orion.Import("x", "not-found", optional = True),
+            "types2": [
+                _label(ctx, "p2", "l2"),
+                _label(ctx, ctx.rel, "rel"),
+                _label(ctx, "default", "default"),
+                _label(ctx, "repo-default", "repo-default", repo = "foo"),
+                ":value",
+                "//%s:value" % ctx.rel,
+            ],
+        },
+    )
+    ctx.targets.add(
+        "x_lib",
+        "b",
+        attrs = {"foo": "baz"},
+        provides = [orion.Symbol("x", ctx.rel + "b")],
+    )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+attribute_types_test = orion.language(
+    name = "attribute_types_test",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    generate = _generate,
+    resolve = _resolve,
+)

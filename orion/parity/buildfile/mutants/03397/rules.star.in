@@ -1,0 +1,22 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+        # c1
+ # gazelle:cc_include_prefix new_prefix
+# gazelle:cc_strip_include_prefix /update_old_values
+
+cc_library(
+    name = "mylib", 
+
+
+
+    hdrs = select({ ":opt"
+      # note
+: [# #
+"mylib.h"], "//conditions:default": ["mylib.h"  # note
+]}), include_prefix = "old_prefix",
+
+  # #
+    strip_include_prefix = "/old_stripped_prefix"  # 
+,
+        # keep
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,41 @@
+"""An `x_lib` per `.json` file, with `deps` from its `imports` list and `testonly` from its `testonly` field."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.json:
+        doc = src.extracted.doc.value
+        doc = doc if type(doc) == "dict" else {}
+        imports = doc.get("imports")
+        stem = src.path.removesuffix(".json")
+        ctx.targets.add(
+            "x_lib",
+            stem + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "testonly": doc.get("testonly"),
+                "deps": [orion.Import("x", i, src = src.path) for i in (imports if type(imports) == "list" else []) if i],
+            },
+            provides = [orion.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+        )
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+jsonq_test = orion.language(
+    name = "jsonq_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"json": orion.match.extensions(".json")},
+    extract = {"doc": orion.extract.jsonc(filter = "*.json")},
+    generate = _generate,
+    resolve = _resolve,
+)

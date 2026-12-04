@@ -1,0 +1,21 @@
+--- a/test/e2e/BUILD.bazel
++++ b/test/e2e/BUILD.bazel
+@@ -2,18 +2,9 @@
+ 
+ go_test(
+     name = "e2e_test",
+-    size = "large",
+     srcs = [
+         "cap_test.go",
+         "e2e_test.go",
+-    ],
+-    # The binaries under test, reached through runfiles rather than Go imports,
+-    # so Gazelle cannot infer them.
+-    # keep
+-    data = [
+-        "//:sortie",
+-        "//engine:nighthawk_service",
+-        "//engine:nighthawk_test_server",
+     ],
+     deps = [
+         "@org_golang_google_grpc//:grpc",

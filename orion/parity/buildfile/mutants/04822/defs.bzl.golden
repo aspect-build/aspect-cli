@@ -1,0 +1,11 @@
+for (a, b) in c:
+    pass  # inline
+"""
+Doc string
+"""
+for x in y:
+    pass
+# after a one-line for
+
+def func():
+    pass

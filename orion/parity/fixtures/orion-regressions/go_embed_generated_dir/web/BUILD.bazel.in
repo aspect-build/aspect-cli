@@ -1,0 +1,5 @@
+genrule(
+    name = "build_dist",
+    outs = ["dist"],
+    cmd = "mkdir $@",
+)

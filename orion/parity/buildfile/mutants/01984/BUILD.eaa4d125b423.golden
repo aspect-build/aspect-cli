@@ -1,0 +1,18 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+
+type R = struct[
+    {
+        "name": str,
+        "data": Sequence[int] | None,
+    },
+    ...
+]
+
+go_proto_library(
+    name = "other_go_proto",
+    importpath = "github.com/bazelbuild/bazel-gazelle/fix_package_proto_name_match/example/other",
+    proto = ":other_proto",
+    visibility = ["//visibility:public"],
+    deps = ["//google/type:date_proto"],
+)
