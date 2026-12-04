@@ -320,8 +320,6 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 });
             }
 
-            let typed_internal = typed_internal_command(args());
-            let opening = args().len() == 1 && opens_tui_bare(unloadable.is_empty());
             // Build the CLI surface from current eval state.
             let cmd = Cmd {
                 tasks: mpe.tasks(),
@@ -336,6 +334,8 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // report what did not load on its way out.
             let cli_step = StepTimer::start("cli");
             let argv: Vec<std::ffi::OsString> = args().to_vec();
+            let typed_internal = typed_internal_command(&argv);
+            let opening = argv.len() == 1 && opens_tui_bare(unloadable.is_empty());
             for warning in cmd.group_warnings() {
                 axl_runtime::diag::warn(&warning);
             }
@@ -378,7 +378,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 argv.push(TUI_COMMAND.into());
                 argv.push(tui_command_words_arg(&cmd, &cli_version));
             }
-            if let Some(name) = &typed_internal {
+            if let Some(name) = typed_internal {
                 // The internal tasks are the CLI's to run, not a user's to
                 // name.
                 errln!(
