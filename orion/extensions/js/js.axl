@@ -383,10 +383,9 @@ def _expand_srcs(files: list[str], value: typing.Any) -> tuple:
 
 def _srcs_pinned(r: orion.Rule) -> bool:
     """`srcsArePinned`: `srcs` is not a list, or its assignment is marked `# keep`."""
-    srcs = r.attr("srcs")
-    if srcs == None:
+    if "srcs" not in r.attrs:
         return False
-    if type(srcs) != "list":
+    if type(r.attr("srcs")) != "list":
         return True
     return r.attr_keep("srcs")
 
@@ -578,7 +577,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         _reflect_tsconfig(ctx, cfg, gname, tsconfig_rel, tsc, attrs)
     elif kind == "ts_project" and existing != None:
         for a in REFLECTED_ATTRS:
-            if not tsconfig_ignored(cfg, gname, a) and existing.attr(a) != None:
+            if not tsconfig_ignored(cfg, gname, a) and a in existing.attrs:
                 attrs[a] = existing.expr(a)
     out_dir = attrs.get("out_dir") if type(attrs.get("out_dir")) == "string" else "."
     decl_dir = attrs.get("declaration_dir") if type(attrs.get("declaration_dir")) == "string" else out_dir

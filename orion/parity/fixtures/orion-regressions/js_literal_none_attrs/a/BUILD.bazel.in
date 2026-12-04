@@ -1,0 +1,10 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:js_tsconfig disabled
+
+ts_project(
+    name = "a",
+    srcs = ["a.ts"],
+    declaration = None,
+    composite = True,
+)

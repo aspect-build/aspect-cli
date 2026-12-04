@@ -497,6 +497,7 @@
     "orion-regressions/go_proto_empty_file": "pass",
     "orion-regressions/go_repository_macro": "pass",
     "orion-regressions/go_testdata_below_build_error": "pass",
+    "orion-regressions/js_literal_none_attrs": "pass",
     "orion-regressions/js_non_ascii_package": "pass",
     "orion-regressions/js_resolve_invalid_label_and_glob": "pass",
     "orion-regressions/js_visibility_invalid_label": "pass",
