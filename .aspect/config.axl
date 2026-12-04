@@ -97,6 +97,7 @@ load("@aspect//private/lib/text_test.axl", "text_tests")
 load("@aspect//private/lib/timestamp_test.axl", "timestamp_tests")
 load("@aspect//private/lib/tips_test.axl", "tips_tests")
 load("@aspect//private/lib/warming_results_test.axl", "warming_default_preset_snapshot_tests", "warming_template_snapshot_tests")
+load("@aspect//private/lib/watch_candidates_test.axl", "watch_candidates_tests")
 load("@aspect//private/lib/watch_supervisor_test.axl", "watch_supervisor_tests")
 load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
@@ -465,6 +466,10 @@ def config(ctx: ConfigContext):
     # ibazel-compatible build notifications over the watched child's stdin.
     # Run with: aspect dev test-ibazel-strategy
     ctx.tasks.add(ibazel_strategy_tests)
+
+    # Which update strategies `run --watch` offers a target.
+    # Run with: aspect dev test-watch-candidates
+    ctx.tasks.add(watch_candidates_tests)
 
     # Watched-child update selection and permanent restart fallback.
     # Run with: aspect dev test-watch-supervisor

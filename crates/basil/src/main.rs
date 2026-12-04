@@ -43,6 +43,9 @@
 //!     `json_bep_tests` writes the loading-only test selection that
 //!     `aspect cache diff` establishes its scope from — see [`write_json_bep`].
 //!
+//!     `--scenario=runnable` builds the targets on the command line for
+//!     running, the way `aspect run` asks Bazel to - see [`run_runnable`].
+//!
 //! Flags are read with `bazel::rc::last_flag_value` for the invocation's verb — the
 //! same resolver the CLI decides with, so the fake sees argv the way Bazel does:
 //! the `--flag=value` and `--flag value` forms alike, last occurrence winning, and
@@ -79,6 +82,9 @@ use axl_proto::build_event_stream::{
 use axl_proto::tools::protos::{ExecLogEntry, exec_log_entry};
 use axl_proto::workspace_log::WorkspaceEvent;
 use prost::Message;
+
+mod runnable;
+use runnable::run_runnable;
 
 /// What basil writes at `--profile <path>`, standing in for a trace profile.
 const BASIL_PROFILE: &[u8] = b"basil profile\n";
@@ -179,10 +185,7 @@ fn run_info(args: &[String]) {
     // invocation. Required for the `bazel` crate's streams, which ask the
     // server pid whether it still holds the path open, to have a live process
     // to ask across the lifetime of the test.
-    let pid: u32 = bazel::rc::last_flag_value(args, "--basil-server-pid", "info")
-        .and_then(|s| s.parse().ok())
-        .or_else(|| env::var("BASIL_SERVER_PID").ok()?.parse().ok())
-        .unwrap_or_else(process::id);
+    let pid = server_pid(args, "info");
     let release = release();
 
     for key in args.iter().filter(|a| !a.starts_with('-') && *a != "info") {
@@ -190,11 +193,10 @@ fn run_info(args: &[String]) {
             "server_pid" => println!("server_pid: {pid}"),
             "release" => println!("release: {release}"),
             "output_base" => {
-                let base =
-                    env::var("BASIL_OUTPUT_BASE").unwrap_or_else(|_| format!("/tmp/basil-{pid}"));
-                let _ = fs::create_dir_all(format!("{base}/server"));
-                let _ = fs::write(format!("{base}/server/server.pid.txt"), pid.to_string());
-                println!("{base}");
+                let base = output_base(pid);
+                let _ = fs::create_dir_all(base.join("server"));
+                let _ = fs::write(base.join("server").join("server.pid.txt"), pid.to_string());
+                println!("{}", base.display());
             }
             // Outside the workspace, as Bazel's is: a task that materializes
             // files under it (`run`, `gazelle`) must not touch the workspace
@@ -212,6 +214,23 @@ fn run_info(args: &[String]) {
             _ => {}
         }
     }
+}
+
+/// The pid basil reports as the server's: `--basil-server-pid`, else
+/// `BASIL_SERVER_PID`, else basil's own.
+fn server_pid(args: &[String], verb: &str) -> u32 {
+    bazel::rc::last_flag_value(args, "--basil-server-pid", verb)
+        .and_then(|s| s.parse().ok())
+        .or_else(|| env::var("BASIL_SERVER_PID").ok()?.parse().ok())
+        .unwrap_or_else(process::id)
+}
+
+/// The output base of the server `pid`: `BASIL_OUTPUT_BASE`, else one in
+/// `/tmp` named after the pid.
+fn output_base(pid: u32) -> PathBuf {
+    env::var_os("BASIL_OUTPUT_BASE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/basil-{pid}")))
 }
 
 fn run_build(args: &[String], verb: &str) {
@@ -256,6 +275,9 @@ fn run_build(args: &[String], verb: &str) {
         // The arguments it ran with, for the test to read.
         let _ = fs::write(Path::new(&dir).join("args"), args.join("\n"));
         let _ = SCRATCH.set(PathBuf::from(dir));
+    }
+    if scenario_name == "runnable" {
+        run_runnable(args, verb, bes_path.as_deref(), execlog_path.as_deref());
     }
     let s = scenario(&scenario_name);
     // The last `--color` wins, as it does for bazel.
@@ -730,18 +752,23 @@ fn await_pump_handshake(file: &str) {
 /// Built under a sibling `.partial` name and renamed into place, so a reader
 /// sees either no file yet or the whole thing, never a log cut off mid-write.
 fn write_execlog(path: &str, count: u32) {
+    let entries = (1..=count).map(|id| ExecLogEntry {
+        id,
+        r#type: Some(exec_log_entry::Type::File(exec_log_entry::File {
+            path: format!("basil/f{id}.txt"),
+            digest: None,
+        })),
+    });
+    write_execlog_entries(path, entries);
+}
+
+/// Write `entries` to `path` as [`write_execlog`] describes.
+fn write_execlog_entries(path: &str, entries: impl IntoIterator<Item = ExecLogEntry>) {
     let partial = format!("{path}.partial");
     let file = fs::File::create(&partial)
         .unwrap_or_else(|e| panic!("basil: creating execlog path {partial:?}: {e}"));
     let mut encoder = zstd::Encoder::new(file, 0).expect("basil: zstd encoder");
-    for id in 1..=count {
-        let entry = ExecLogEntry {
-            id,
-            r#type: Some(exec_log_entry::Type::File(exec_log_entry::File {
-                path: format!("basil/f{id}.txt"),
-                digest: None,
-            })),
-        };
+    for entry in entries {
         encoder
             .write_all(&entry.encode_length_delimited_to_vec())
             .unwrap_or_else(|e| panic!("basil: writing execlog: {e}"));

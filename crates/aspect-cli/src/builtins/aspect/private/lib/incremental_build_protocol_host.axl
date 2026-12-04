@@ -1,5 +1,7 @@
 """Host implementation of the Incremental Build Protocol (IBP)."""
 
+load("@std//time.axl", "sleep")
+load("./environment.axl", "warn")
 load("./incremental_build_protocol.axl", protocol = "incremental_build_protocol")
 load("./watch_result.axl", "watch_result")
 
@@ -8,19 +10,54 @@ SUPPORT_TAG = "supports_incremental_build_protocol"
 CONNECTION_TIMEOUT_ENV = "ASPECT_WATCH_CONNECTION_TIMEOUT_MS"
 DEFAULT_CONNECTION_TIMEOUT_MS = 10000
 _NEGOTIATION_TIMEOUT_MS = 1000
+
+# rules_js clients before v3.3.0 parse each socket read as one message and
+# drop data that arrives while no read is pending. Pausing before the first
+# CYCLE keeps it out of the read that carries the handshake's last message;
+# it narrows that race rather than closing it.
+_INITIAL_CYCLE_DELAY_MS = 100
 _CYCLE_TIMEOUT_MS = 5 * 60 * 1000
+
+# How long the first cycle may take. It is the client's initial sync of the
+# whole sandbox (js_run_devserver copies first-party files and links the rest:
+# tens of entries in milliseconds, thousands in seconds), so 30 seconds is
+# ample, while a client that dropped the CYCLE (see `_INITIAL_CYCLE_DELAY_MS`)
+# fails within it instead of blocking the watch for `_CYCLE_TIMEOUT_MS`. A
+# longer required-connection timeout raises it.
+_INITIAL_CYCLE_TIMEOUT_MS = 30 * 1000
 _READ_SIZE = 64 * 1024
+
+# How `run --watch` updates a target, from `_mode`.
+MODE_IBAZEL = "ibazel"
+MODE_OPTIONAL = "optional"
+MODE_REQUIRED = "required"
+MODE_REQUIRED_OR_IBAZEL = "required-or-ibazel"
 
 def _is_expected(tags: list[str]) -> bool:
     return SUPPORT_TAG in tags
 
+def _mode(tags: list[str], supported: bool, ibazel: bool) -> str:
+    """How `run --watch` updates a target with `tags`, given whether this
+    platform supports IBP and whether the target takes ibazel notifications.
+    A target tagged for IBP must connect where IBP is supported; one that also
+    takes ibazel notifications falls back to them if IBP fails. Elsewhere an
+    ibazel target gets notifications and any other target may connect."""
+    if _is_expected(tags) and supported:
+        return MODE_REQUIRED_OR_IBAZEL if ibazel else MODE_REQUIRED
+    if ibazel:
+        return MODE_IBAZEL
+    return MODE_OPTIONAL
+
 def _connection_timeout_ms(std) -> int:
+    """The required-connection deadline from `CONNECTION_TIMEOUT_ENV`, or the
+    default, with a warning, when that is not a positive integer."""
     raw = std.env.var(CONNECTION_TIMEOUT_ENV)
     if not raw:
         return DEFAULT_CONNECTION_TIMEOUT_MS
     timeout_ms = json.try_decode(raw, None)
     if type(timeout_ms) != "int" or timeout_ms <= 0:
-        fail("%s must be a positive integer" % CONNECTION_TIMEOUT_ENV)
+        warn(std, "%s must be a positive integer, not %r; using %d" % (CONNECTION_TIMEOUT_ENV, raw, DEFAULT_CONNECTION_TIMEOUT_MS))
+        return DEFAULT_CONNECTION_TIMEOUT_MS
     return timeout_ms
 
 def _build_finished(scope: str, result: struct, run_cycle) -> struct:
@@ -47,6 +84,19 @@ def _build_finished(scope: str, result: struct, run_cycle) -> struct:
     if err != None:
         return watch_result.outcome(watch_result.RESTART, error = err)
     return watch_result.outcome(watch_result.KEEP, status = "updated")
+
+def _initialize(scope: str, runfiles_baseline, sources, run_cycle, pause, set_read_timeout, initial_timeout_ms: int) -> error | None:
+    """Send the negotiated scope's baseline as the first cycle, after `pause`
+    (see `_INITIAL_CYCLE_DELAY_MS`), waiting at most `initial_timeout_ms`
+    for its response (see `_INITIAL_CYCLE_TIMEOUT_MS`)."""
+    baseline = _baseline_for_scope(scope, runfiles_baseline, sources)
+    if baseline == None:
+        return protocol.Error("no baseline for the negotiated scope")
+    pause()
+    set_read_timeout(initial_timeout_ms)
+    err = run_cycle(baseline)
+    set_read_timeout(_CYCLE_TIMEOUT_MS)
+    return err
 
 def _baseline_for_scope(scope: str, runfiles_baseline, sources):
     if scope == "sources":
@@ -135,9 +185,19 @@ def _await_cycle(state: dict, cycle_id: int) -> error | None:
 def _is_supported(std) -> bool:
     return std.env.os() != "windows"
 
-def _new(ctx: TaskContext, runfiles_baseline = None, sources = None, connection_timeout_ms = None):
+def _new(ctx: TaskContext, runfiles_baseline = None, sources = None, connection_timeout_ms = None, fallback = None):
+    """An IBP host candidate, or None where IBP is unsupported or its socket
+    cannot be created (see `_try_new`)."""
+    _err, candidate = _try_new(ctx, runfiles_baseline, sources, connection_timeout_ms, fallback)
+    return candidate
+
+def _try_new(ctx: TaskContext, runfiles_baseline = None, sources = None, connection_timeout_ms = None, fallback = None) -> tuple:
+    """`(error, candidate)`: an IBP host candidate, or the reason there is
+    none: IBP is unsupported on this platform or its socket cannot be
+    created. `fallback`, for a required connection, makes the candidate that
+    replaces it when the connection fails."""
     if not _is_supported(ctx.std):
-        return None
+        return protocol.Error("the incremental build protocol is unsupported on %s" % ctx.std.env.os()), None
 
     # Keep the Unix socket under its platform limit (104 bytes on macOS) while
     # using a securely-created directory to avoid stale-path collisions.
@@ -146,7 +206,7 @@ def _new(ctx: TaskContext, runfiles_baseline = None, sources = None, connection_
     err, listener = ctx.std.net.unix.try_listen(socket_path)
     if err != None:
         ctx.std.fs.remove_dir_all(socket_dir)
-        return None
+        return protocol.Error("failed to listen on %s: %s" % (socket_path, err), cause = err), None
 
     state = {
         "buffer": "",
@@ -228,10 +288,17 @@ def _new(ctx: TaskContext, runfiles_baseline = None, sources = None, connection_
         return err if err != None else _await_cycle(state, cycle_id)
 
     def initialize() -> error | None:
-        baseline = _baseline_for_scope(state["scope"], runfiles_baseline, sources)
-        return run_cycle(baseline) if baseline != None else protocol.Error("no baseline for the negotiated scope")
+        return _initialize(
+            state["scope"],
+            runfiles_baseline,
+            sources,
+            run_cycle,
+            lambda: sleep(_INITIAL_CYCLE_DELAY_MS),
+            lambda timeout_ms: state["stream"].set_read_timeout(timeout_ms),
+            max(_INITIAL_CYCLE_TIMEOUT_MS, connection_timeout_ms or 0),
+        )
 
-    return struct(
+    candidate = struct(
         attach = lambda _child: None,
         build_finished = lambda result: _build_finished(state["scope"], result, run_cycle),
         build_started = lambda: None,
@@ -242,23 +309,32 @@ def _new(ctx: TaskContext, runfiles_baseline = None, sources = None, connection_
             protocol.LEGACY_PROTOCOL_SOCKET_ENV: socket_path,
             protocol.PROTOCOL_SOCKET_ENV: socket_path,
         },
+        fallback = fallback,
         initialize = initialize,
         name = "incremental-build-protocol",
         stdin = None,
         try_connect = try_connect,
     )
+    return None, candidate
 
 incremental_build_protocol_host = namespace(
     CONNECTION_TIMEOUT_ENV = CONNECTION_TIMEOUT_ENV,
     DEFAULT_CONNECTION_TIMEOUT_MS = DEFAULT_CONNECTION_TIMEOUT_MS,
+    MODE_IBAZEL = MODE_IBAZEL,
+    MODE_OPTIONAL = MODE_OPTIONAL,
+    MODE_REQUIRED = MODE_REQUIRED,
+    MODE_REQUIRED_OR_IBAZEL = MODE_REQUIRED_OR_IBAZEL,
     SUPPORT_TAG = SUPPORT_TAG,
     baseline_for_scope = _baseline_for_scope,
     build_finished = _build_finished,
     connection_timeout_ms = _connection_timeout_ms,
     handle_cycle_response = _handle_cycle_response,
+    initialize = _initialize,
     is_expected = _is_expected,
     is_supported = _is_supported,
+    mode = _mode,
     new_cycle_message = _new_cycle_message,
     negotiate_caps = _negotiate_caps,
     new = _new,
+    try_new = _try_new,
 )

@@ -1,0 +1,61 @@
+"""The update strategies `run --watch` offers a watched target."""
+
+load("./environment.axl", "warn")
+load("./ibazel_strategy.axl", "ibazel_strategy")
+load("./incremental_build_protocol_host.axl", "incremental_build_protocol_host")
+
+def _new(ctx: TaskContext, tags, runfiles_baseline, sources, supported = None, try_new_host = None):
+    """A `candidate_factory` for the watch supervisor.
+
+    `tags` returns the target's tags as the last successful build left them.
+    The strategy follows `incremental_build_protocol_host.mode`. A target
+    tagged for both IBP and ibazel whose IBP socket cannot be created gets
+    ibazel notifications for the rest of the watch. `supported` (default:
+    this platform's IBP support) and `try_new_host` (default:
+    `incremental_build_protocol_host.try_new`) are test seams.
+    """
+    host = incremental_build_protocol_host
+    supported = host.is_supported(ctx.std) if supported == None else supported
+    try_new_host = try_new_host or host.try_new
+    state = {
+        "ibazel_only": False,
+        "timeout_ms": None,
+        "warned": False,
+    }
+
+    def warn_once(message: str) -> None:
+        if not state["warned"]:
+            state["warned"] = True
+            warn(ctx.std, message)
+
+    def candidates() -> list:
+        current_tags = tags()
+        mode = host.mode(current_tags, supported, ibazel_strategy.enabled(current_tags))
+        if mode == host.MODE_IBAZEL or state["ibazel_only"]:
+            return [ibazel_strategy.new()]
+        required = mode in [host.MODE_REQUIRED, host.MODE_REQUIRED_OR_IBAZEL]
+        if required and state["timeout_ms"] == None:
+            state["timeout_ms"] = host.connection_timeout_ms(ctx.std)
+        fallback = ibazel_strategy.new if mode == host.MODE_REQUIRED_OR_IBAZEL else None
+        err, candidate = try_new_host(
+            ctx,
+            runfiles_baseline,
+            sources,
+            connection_timeout_ms = state["timeout_ms"] if required else None,
+            fallback = fallback,
+        )
+        if candidate != None:
+            return [candidate]
+        if fallback != None:
+            state["ibazel_only"] = True
+            warn_once("the incremental build protocol host is unavailable; using ibazel notifications for the rest of the watch: %s" % err)
+            return [fallback()]
+        if required:
+            fail("target is tagged `%s`, but the incremental build protocol host is unavailable: %s" % (host.SUPPORT_TAG, err))
+        if host.is_expected(current_tags) and not supported:
+            warn_once("target is tagged `%s`, but the incremental build protocol is unavailable on Windows; using process restarts" % host.SUPPORT_TAG)
+        return []
+
+    return candidates
+
+watch_candidates = namespace(new = _new)

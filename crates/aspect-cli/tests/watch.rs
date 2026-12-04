@@ -20,24 +20,20 @@
 #![cfg(unix)]
 
 mod common;
+mod session;
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitStatus, Stdio};
 
-use common::{aspect_cli, base_env, basil_bin, describe};
+use common::{aspect_cli, base_env, basil_bin};
+use session::Cli;
 
-/// How long one run, or the session's end after Ctrl-C, may take.
-const WITHIN: Duration = Duration::from_secs(120);
-
-/// A watch session: the CLI, its stderr so far, and the dirs it runs in.
+/// A watch session: the CLI and the dirs it runs in.
 struct Session {
+    /// First, so it is dropped first: a failed test kills the CLI and basil
+    /// before their folder is removed.
+    cli: Cli,
     dir: tempfile::TempDir,
-    child: Child,
-    lines: Receiver<String>,
-    stderr: String,
 }
 
 impl Session {
@@ -89,50 +85,34 @@ def config(ctx: ConfigContext):
         if held {
             std::fs::write(state.join("hold"), "").expect("hold");
         }
-        let mut child = Command::new(aspect_cli())
-            .args(
-                match verb {
-                    "gazelle" => vec![verb],
-                    "run" => vec![verb, "//:t"],
-                    _ => vec![verb, "//..."],
-                }
-                .into_iter()
-                .chain(watch.then_some("--watch")),
-            )
-            .current_dir(&ws)
-            .env_clear()
-            .envs(base_env())
-            .env("BAZEL_REAL", basil_bin())
-            .env("BASIL_ARGV_LOG", state.join("argv.log"))
-            .env("BASIL_FAILED_ONCE", state.join("failed"))
-            .env("BASIL_HOLD_INFO", state.join("hold"))
-            .env("ASPECT_HISTORY_DIR", state.join("history"))
-            .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
-            .env("HOME", state.join("home"))
-            .env("TMPDIR", state.join("tmp"))
-            .env("DO_NOT_TRACK", "1")
-            .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn aspect-cli");
-        let mut pipe = BufReader::new(child.stderr.take().expect("piped stderr"));
-        let (send, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while matches!(pipe.read_line(&mut line), Ok(n) if n > 0) {
-                if send.send(std::mem::take(&mut line)).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            dir,
-            child,
-            lines,
-            stderr: String::new(),
-        }
+        let cli = Cli::spawn(
+            Command::new(aspect_cli())
+                .args(
+                    match verb {
+                        "gazelle" => vec![verb],
+                        "run" => vec![verb, "//:t"],
+                        _ => vec![verb, "//..."],
+                    }
+                    .into_iter()
+                    .chain(watch.then_some("--watch")),
+                )
+                .current_dir(&ws)
+                .env_clear()
+                .envs(base_env())
+                .env("BAZEL_REAL", basil_bin())
+                .env("BASIL_ARGV_LOG", state.join("argv.log"))
+                .env("BASIL_FAILED_ONCE", state.join("failed"))
+                .env("BASIL_HOLD_INFO", state.join("hold"))
+                .env("ASPECT_HISTORY_DIR", state.join("history"))
+                .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
+                .env("HOME", state.join("home"))
+                .env("TMPDIR", state.join("tmp"))
+                .env("DO_NOT_TRACK", "1")
+                .envs(env.iter().copied())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null()),
+        );
+        Self { cli, dir }
     }
 
     fn state(&self) -> PathBuf {
@@ -146,23 +126,9 @@ def config(ctx: ConfigContext):
     /// Read stderr until `n` runs have concluded, returning what this call
     /// read.
     fn wait_for_runs(&mut self, n: usize) -> String {
-        let from = self.stderr.len();
-        let started = Instant::now();
-        while self.stderr.matches("concluded ").count() < n {
-            match self
-                .lines
-                .recv_timeout(WITHIN.saturating_sub(started.elapsed()))
-            {
-                Ok(line) => self.stderr.push_str(&line),
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.give_up(&format!("the session ended before run {n}"))
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.give_up(&format!("run {n} did not end within {WITHIN:?}"))
-                }
-            }
-        }
-        self.stderr[from..].to_owned()
+        self.cli.wait_until(&format!("run {n}"), |stderr| {
+            stderr.matches("concluded ").count() >= n
+        })
     }
 
     /// Change a workspace source, as an editor save does.
@@ -183,99 +149,38 @@ def config(ctx: ConfigContext):
 
     /// Wait until basil has logged `n` build or test invocations.
     fn wait_for_bazel(&mut self, n: usize) {
-        let started = Instant::now();
-        while invocations(&self.state()).len() < n {
-            if started.elapsed() > WITHIN {
-                self.give_up(&format!("no Bazel build {n} within {WITHIN:?}"));
-            }
-            while let Ok(line) = self.lines.try_recv() {
-                self.stderr.push_str(&line);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let state = self.state();
+        self.cli.wait_until(&format!("Bazel build {n}"), |_| {
+            invocations(&state).len() >= n
+        });
     }
 
     /// Wait until a run is held in `bazel info` (see `hold_bazel_start`).
     fn wait_until_held(&mut self) {
         let held = self.state().join("hold.held");
-        let started = Instant::now();
-        while !held.exists() {
-            if started.elapsed() > WITHIN {
-                self.give_up(&format!("no run reached `bazel info` within {WITHIN:?}"));
-            }
-            while let Ok(line) = self.lines.try_recv() {
-                self.stderr.push_str(&line);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        self.cli
+            .wait_until("a run held in `bazel info`", |_| held.exists());
     }
 
     /// Ctrl-C, then the rest of stderr and the exit status.
-    fn interrupt(mut self) -> (ExitStatus, String, Vec<String>) {
-        self.signal_interrupt();
-        self.ended()
+    fn interrupt(self) -> (ExitStatus, String, Vec<String>) {
+        let (status, stderr, runs, _dir) = self.interrupt_keeping_state();
+        (status, stderr, runs)
     }
 
     /// `interrupt`, handing back the session's folder, which dropping the
     /// session removes, for a test that reads what it left (its history).
     fn interrupt_keeping_state(mut self) -> (ExitStatus, String, Vec<String>, tempfile::TempDir) {
-        self.signal_interrupt();
-        let (status, stderr, runs) = self.ended();
-        let dir = std::mem::replace(&mut self.dir, tempfile::tempdir().expect("tempdir"));
-        (status, stderr, runs, dir)
-    }
-
-    fn signal_interrupt(&self) {
-        let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) };
-        assert_eq!(rc, 0, "signalling aspect-cli");
+        self.cli.signal(libc::SIGINT);
+        let (status, stderr) = self.cli.finish();
+        let runs = invocations(&self.state());
+        (status, stderr, runs, self.dir)
     }
 
     /// The rest of stderr and the exit status, once the session ends.
     fn finish(mut self) -> (ExitStatus, String, Vec<String>) {
-        self.ended()
-    }
-
-    fn ended(&mut self) -> (ExitStatus, String, Vec<String>) {
-        let started = Instant::now();
-        loop {
-            match self
-                .lines
-                .recv_timeout(WITHIN.saturating_sub(started.elapsed()))
-            {
-                Ok(line) => self.stderr.push_str(&line),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.give_up(&format!("the session did not end within {WITHIN:?}"))
-                }
-            }
-        }
-        let status = self.child.wait().expect("reaping aspect-cli");
-        let runs = invocations(&self.state());
-        (status, std::mem::take(&mut self.stderr), runs)
-    }
-
-    /// Say what the CLI and its children were doing, kill them, and fail.
-    fn give_up(&mut self, why: &str) -> ! {
-        let doing = describe(self.child.id());
-        for p in common::descendants(self.child.id()).into_iter().rev() {
-            unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        panic!("{why}:\n{}\n{doing}", self.stderr);
-    }
-}
-
-impl Drop for Session {
-    /// Kill a session a failed assertion left running, and its children.
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            for p in common::descendants(self.child.id()).into_iter().rev() {
-                unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
-            }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        let (status, stderr) = self.cli.finish();
+        (status, stderr, invocations(&self.state()))
     }
 }
 

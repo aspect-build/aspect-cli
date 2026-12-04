@@ -38,17 +38,25 @@ def _execution_outputs(ctx: TaskContext, path: str) -> list[str]:
             outputs[path] = True
     return outputs.keys()
 
-def _take_execution_outputs(ctx: TaskContext, path: str, successful: bool) -> list[str] | None:
-    """Read and remove one build's execution log when Bazel created it.
+def _take_execution_outputs(ctx: TaskContext, path: str) -> list[str] | None:
+    """Read and remove one build's execution log.
 
-    A failed build may exit before its file sink exists. A successful build
-    without a log returns None so restart filtering remains conservative.
+    The log's sink creates the file when the build starts, so a build that
+    ran no actions, such as one that failed in analysis, reads as []. None,
+    for unknown changes, comes only from a missing file (the sink failed) or
+    one that cannot be opened. A corrupt or truncated log reads as the
+    entries before the damage: the delimited reader stops at the first entry
+    it cannot read.
+
+    A failed build's log lists the actions it did run, including those that
+    succeeded before the failure, whose outputs the next build will not
+    rebuild.
     """
     if not ctx.std.fs.exists(path):
-        return None if successful else []
-    outputs = _execution_outputs(ctx, path) if successful else []
+        return None
+    err, outputs = catch(_execution_outputs, ctx, path)
     ctx.std.fs.remove_file(path)
-    return outputs
+    return list(outputs) if err == None else None
 
 def _manifest_unescape(value: str) -> str:
     """Decode Bazel's escaped runfiles-manifest field representation."""
@@ -246,6 +254,29 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
             origins[key] = True
     return _paths_changed(output_paths, origins)
 
+# Files whose edits change loading or analysis. Such an edit can change outputs
+# Bazel writes without a spawn (`ctx.actions.write`, `expand_template`, such as
+# launchers and generated configs), which execution logs do not list. Bazel rc
+# files are absent: a watch build ignores them and keeps the flags it started
+# with. Repository-rule inputs, such as lockfiles, are absent too: what they
+# change reaches the build through repositories, not through this target's
+# analysis-time writes.
+_ANALYSIS_FILE_NAMES = ["BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelignore"]
+_ANALYSIS_FILE_SUFFIXES = [".bzl", ".scl", ".MODULE.bazel"]
+
+# Bazel's exit code for a build that failed normally. Others (a crash, an
+# interrupted or killed server) can leave an execution log cut short.
+_BUILD_FAILED_EXIT_CODE = 1
+
+def _affects_analysis(path: str) -> bool:
+    name = path_utils.normalize_separators(path).rpartition("/")[2]
+    if name in _ANALYSIS_FILE_NAMES:
+        return True
+    for suffix in _ANALYSIS_FILE_SUFFIXES:
+        if name.endswith(suffix):
+            return True
+    return False
+
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
     writes args and environment with ctx.actions.write). `r` is the target's
@@ -264,9 +295,10 @@ def _entrypoint_state(r) -> tuple | None:
 def _new(ctx: TaskContext, target: str, root: str) -> struct:
     """A detector for `target`. Each build hands it the target's
     `bazel.run.Runnable` (None when the build failed): `capture_baseline`
-    after the first successful build, `changes` after every rebuild. The
-    runnable carries the runfiles manifest and default outputs the detector
-    diffs, so no aspect of its own rides the build."""
+    after the first successful build, `record_build_failure` after a failed
+    one, and `changes` after every successful rebuild. The runnable carries
+    the runfiles manifest and default outputs the detector diffs, so no
+    aspect of its own rides the build."""
     execution_log_dir = ctx.std.fs.mkdtemp(prefix = "aspect-run-watch-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(execution_log_dir) if ctx.std.fs.exists(execution_log_dir) else None)
 
@@ -274,7 +306,14 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "entrypoint_before_build": None,
         "runnable": None,
         "manifest": None,
+        # Set when a build since the last successful one left its changes
+        # unknown (see `record_build_failure`).
         "restart_pending": False,
+        # What the failed builds since the last successful one changed, keyed
+        # by path, for the next successful build's delta.
+        "pending_sources": {},
+        "pending_removed": {},
+        "pending_outputs": {},
     }
 
     def read_manifest(r):
@@ -291,39 +330,86 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     def capture_baseline(r):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
-        state["restart_pending"] = False
+        reset_pending()
 
     def current_runfiles():
         return _runfiles(state["manifest"], root)
 
-    def record_build_failure():
-        state["restart_pending"] = True
+    def reset_pending():
+        state["restart_pending"] = False
+        state["pending_sources"] = {}
+        state["pending_removed"] = {}
+        state["pending_outputs"] = {}
+
+    def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, exit_code: int | None = None, rescan: bool = False):
+        """Keep what a failed build changed for the next successful build's
+        delta: its file events and the outputs of the actions it ran.
+
+        Those changes are unknown without its execution log, when Bazel did
+        not exit as a normal build failure (`exit_code` other than 1: a
+        crash or a killed server can cut the log short), after a rescan, or
+        when an event touched a file that affects analysis (see
+        `_ANALYSIS_FILE_NAMES`): the failed build may have rewritten outputs
+        its execution log does not list. A successful build's delta has the
+        same blind spot for such outputs; only failed builds are covered
+        here."""
+        if execution_outputs == None or exit_code != _BUILD_FAILED_EXIT_CODE or rescan:
+            state["restart_pending"] = True
+        for path in source_paths + removed_paths:
+            if _affects_analysis(path):
+                state["restart_pending"] = True
+        for path in source_paths:
+            state["pending_sources"][path] = True
+        for path in execution_outputs or []:
+            state["pending_outputs"][path] = True
+
+        # Only removals of runfile origins matter for the delta.
+        origins = state["manifest"].origins if state["manifest"] != None else None
+        for path in removed_paths:
+            if origins == None or _runfiles_for_paths([path], origins):
+                state["pending_removed"][path] = True
 
     def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False) -> struct:
-        """Return changes relevant to each watch-update strategy."""
+        """Return changes relevant to each watch-update strategy.
+
+        The delta covers the failed builds since the last successful one too
+        (see `record_build_failure`). It is unknown (`changes_unknown`, and
+        None runfiles) when one of those failed builds left its changes
+        unknown; runfiles are also None after a rescan, without this build's
+        execution log, or without a runfiles manifest (the first build
+        failed, or `--nobuild_runfile_manifests`)."""
         state["runnable"] = r
         after = _entrypoint_state(r)
         previous_manifest = state["manifest"]
         next_manifest = read_manifest(r)
         changes_unknown = state["restart_pending"]
+        all_sources = list(state["pending_sources"].keys()) + source_paths
+
+        # A path removed and then restored is not a removal.
+        all_removed = [
+            path
+            for path in {path: True for path in list(state["pending_removed"].keys()) + removed_paths}.keys()
+            if not ctx.std.fs.exists(path if path_utils.is_absolute(path) else root + "/" + path)
+        ]
+        all_outputs = None if execution_outputs == None else list(state["pending_outputs"].keys()) + execution_outputs
         changed_runfiles = None
         if not changes_unknown:
             changed_runfiles = _runfile_changes(
                 previous_manifest,
                 next_manifest,
-                source_paths,
-                removed_paths,
-                execution_outputs,
+                all_sources + all_removed,
+                all_removed,
+                all_outputs,
                 root,
                 rescan = rescan,
             )
         default_outputs_changed = _outputs_changed(
-            execution_outputs,
+            all_outputs,
             list(r.default_outputs) if r != None else [],
             root,
         )
         state["manifest"] = next_manifest
-        state["restart_pending"] = False
+        reset_pending()
         return struct(
             changes_unknown = changes_unknown,
             outputs_changed = default_outputs_changed,
