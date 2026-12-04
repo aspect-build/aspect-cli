@@ -52,11 +52,13 @@ def config(ctx):
 ```
 
 Before any file runs, the targets of the modules that have files to work on
-are built in one Bazel build, the way `bazel run` builds them, under the
-task's bazelrc. Each batch then starts the target in the git root, as a
-binary tool starts, with the environment `bazel run` gives it, the target's
-`args` first and the module's after, and absolute file paths, since a
-launcher may change directory. `BUILD_WORKING_DIRECTORY` is the git root
+are built in one Bazel build, the way `bazel run` builds them. That build is
+one of the task's builds: it takes the task's bazelrc and what features add
+to every build (a deployment's credentials, BES streams, the execution log,
+`build_start` and `build_end` hooks). Each batch then starts the target in
+the git root, as a binary tool starts, with the environment `bazel run`
+gives it, the target's `args` first and the module's after, and absolute
+file paths, since a launcher may change directory. `BUILD_WORKING_DIRECTORY` is the git root
 too, wherever the task was invoked from, and `BAZEL_BINDIR` is `.` unless
 the target's `env` sets it, which a rules_js `js_binary` needs to run outside
 `bazel-out`.

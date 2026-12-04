@@ -261,6 +261,67 @@ fn a_target_tool_runs_in_the_git_root_wherever_the_task_was_invoked() {
     assert_eq!(dirs, [root.clone(), root]);
 }
 
+/// The tools build as any build of the task does: the features' `rc_flags`
+/// (where a deployment adds the remote cache's credentials) reach Bazel,
+/// `build_start` and `build_end` fire around it, its events reach the BES
+/// sinks and the `build_event` hooks, and the execution log goes to the
+/// trait's sinks.
+#[test]
+fn a_target_tool_builds_with_the_tasks_build_hooks() {
+    let repo = repo();
+    let scratch = repo.dir().join("scratch");
+    let bep = repo.dir().join("bep.binpb");
+    let exec_log = repo.dir().join("exec.log");
+    std::fs::write(
+        repo.root.join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+load("./fakelint.axl", "fakelint")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [fakelint]
+    t = ctx.traits[BazelTrait]
+    t.rc_flags.append(lambda _ctx, _rc, _command: ["--basil-scratch={}"])
+    t.build_start.append(lambda _ctx: print("build_start hook"))
+    t.build_end.append(lambda _ctx, code: print("build_end hook: %d" % code))
+    t.build_event.append(lambda _ctx, e: print("build_event hook: " + e.kind) if e.kind == "target_completed" else None)
+    t.build_event_sinks.append(bazel.build_events.file(path = "{}"))
+    t.execution_log_sinks.append(bazel.execution_log.compact_file(path = "{}"))
+"#,
+            scratch.display(),
+            bep.display(),
+            exec_log.display()
+        ),
+    )
+    .unwrap();
+    let output = repo.lint(&fixture("v1", false));
+    assert_exit(&output, 1);
+    let out = text(&output);
+    let start = out
+        .find("build_start hook")
+        .unwrap_or_else(|| panic!("{out}"));
+    let end = out
+        .find("build_end hook: 0")
+        .unwrap_or_else(|| panic!("{out}"));
+    let event = out
+        .find("build_event hook: target_completed")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(start < event && event < end, "{out}");
+    let args = std::fs::read_to_string(scratch.join("args"))
+        .unwrap_or_else(|e| panic!("the rc_flags hook's flag never reached Bazel ({e}): {out}"));
+    assert!(
+        args.lines()
+            .any(|a| a.starts_with("--execution_log_compact_file")),
+        "{args}"
+    );
+    assert!(
+        std::fs::metadata(&bep).map(|m| m.len()).unwrap_or(0) > 0,
+        "no build events in {}",
+        bep.display()
+    );
+    assert_eq!(repo.calls().len(), 1, "{:?}", repo.calls());
+}
+
 #[test]
 fn a_target_tool_gets_bazel_bindir_unless_it_sets_its_own() {
     let repo = repo();
