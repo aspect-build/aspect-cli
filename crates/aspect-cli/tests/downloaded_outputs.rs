@@ -5,7 +5,8 @@
 //! Bazel reports such an output by a `bytestream://` URI and its path in the
 //! output tree (`path_prefix`, `bazel-out/...`), which is relative to the exec
 //! root, not to the directory the CLI was started in. Each case runs the real
-//! CLI under Buildkite, without bb_clientd, against basil, whose
+//! CLI under Buildkite, without a bb_clientd mount (declared absent, or
+//! declared at a path nothing is mounted at), against basil, whose
 //! `downloaded_test_log` scenario fails `//pkg:fails` with its `test.log` in
 //! the workspace's `bazel-out`, and whose `downloaded_test_log_exec_root`
 //! writes it under the exec root its `workspace_config` names, with no
@@ -37,11 +38,21 @@ fi
 exit 0
 "#;
 
+/// How a case's runner declares bb_clientd.
+#[derive(Clone, Copy)]
+enum BbClientd {
+    /// `ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD=1`.
+    Absent,
+    /// `ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT` names a directory nothing
+    /// is mounted at, so `bytestream://` URIs must not resolve through it.
+    Unmounted,
+}
+
 /// Runs `aspect test //...` with basil's `scenario`, from `sub` under a fresh
-/// workspace with `pkg/`, and asserts both surfaces read the log at
-/// `LOG_PATH` under the exec root basil names when `exec_root`, else under
-/// the workspace.
-fn finds_the_log(scenario: &str, sub: &str, exec_root: bool) {
+/// workspace with `pkg/`, on a runner whose bb_clientd is `bb_clientd`, and
+/// asserts both surfaces read the log at `LOG_PATH` under the exec root basil
+/// names when `exec_root`, else under the workspace.
+fn finds_the_log(scenario: &str, sub: &str, exec_root: bool, bb_clientd: BbClientd) {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path().canonicalize().expect("canonical temp dir");
     let ws = root.join("ws");
@@ -76,6 +87,13 @@ def config(ctx: ConfigContext):
         root.join("bin").display(),
         env.get("PATH").cloned().unwrap_or_default()
     );
+    let (bb_var, bb_value) = match bb_clientd {
+        BbClientd::Absent => ("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD", "1".into()),
+        BbClientd::Unmounted => (
+            "ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT",
+            root.join("bb_clientd").into_os_string(),
+        ),
+    };
     let out = Command::new(aspect_cli())
         .args(["test", "//..."])
         .current_dir(ws.join(sub))
@@ -84,7 +102,7 @@ def config(ctx: ConfigContext):
         .env("PATH", path)
         .env("BUILDKITE", "true")
         .env("BUILDKITE_AGENT_ACCESS_TOKEN", "fake")
-        .env("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD", "1")
+        .env(bb_var, bb_value)
         .env("ASPECT_DEBUG", "1")
         .env("AGENT_LOG", &agent_log)
         .env("BAZEL_REAL", basil_bin())
@@ -127,20 +145,35 @@ def config(ctx: ConfigContext):
 
 #[test]
 fn a_downloaded_log_is_found_from_the_workspace_root() {
-    finds_the_log("downloaded_test_log", "", false);
+    finds_the_log("downloaded_test_log", "", false, BbClientd::Absent);
 }
 
 #[test]
 fn a_downloaded_log_is_found_from_a_subdirectory() {
-    finds_the_log("downloaded_test_log", "pkg", false);
+    finds_the_log("downloaded_test_log", "pkg", false, BbClientd::Absent);
 }
 
 #[test]
 fn a_downloaded_log_is_found_under_the_exec_root() {
-    finds_the_log("downloaded_test_log_exec_root", "", true);
+    finds_the_log("downloaded_test_log_exec_root", "", true, BbClientd::Absent);
 }
 
 #[test]
 fn a_downloaded_log_is_found_under_the_exec_root_from_a_subdirectory() {
-    finds_the_log("downloaded_test_log_exec_root", "pkg", true);
+    finds_the_log(
+        "downloaded_test_log_exec_root",
+        "pkg",
+        true,
+        BbClientd::Absent,
+    );
+}
+
+#[test]
+fn a_downloaded_log_is_found_with_bb_clientd_declared_but_not_mounted() {
+    finds_the_log(
+        "downloaded_test_log_exec_root",
+        "pkg",
+        true,
+        BbClientd::Unmounted,
+    );
 }
