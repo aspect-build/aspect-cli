@@ -8,14 +8,22 @@
 //!    whose base a dropped op made goes with it, see [`mutations::apply`]);
 //! 2. files: revert whole changed files to the checkout's content;
 //! 3. lines: in each written file, drop single line insertions and deletions
-//!    of its edit script against the checkout's content (all of a new file's
+//!    of its traced edit script against the checkout's content (all of a new file's
 //!    lines are insertions).
+//!
+//! The ops a minimised input keeps are the ops whose edits survive all three
+//! levels: an op that made a line insertion or deletion still in the input,
+//! or created or deleted a file the input still creates or deletes. Level 1
+//! keeps an op whose file a later op built on, since the later op applies
+//! only on that file as it left it; levels 2 and 3 may still strip its
+//! lines, and then it is not one of them. Each line edit's op is traced
+//! through the ops' edit scripts ([`Owned`]).
 //!
 //! Every trial runs both engines, so the whole minimisation is held to a
 //! budget of trials; on running out it returns the smallest input so far,
 //! marked cut short.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::mutations::{self, Op};
 use super::view::Source;
@@ -28,7 +36,8 @@ pub type Changes = BTreeMap<String, Option<String>>;
 /// What minimisation kept.
 pub struct Minimised {
     pub changes: Changes,
-    /// The labels of the ops level 1 kept that applied.
+    /// The labels of the ops whose edits the minimised input keeps, in
+    /// order.
     pub ops: Vec<String>,
     pub trials: usize,
     /// Whether the budget ran out, so a smaller input may still show the
@@ -65,12 +74,14 @@ pub fn minimise(
         .map(|(o, _)| o)
         .collect();
     let (mut changes, applied) = mutations::apply(src, &kept);
-    let labels = kept
-        .iter()
+    let kept: Vec<&Op> = kept
+        .into_iter()
         .zip(applied)
         .filter(|(_, a)| *a)
-        .map(|(o, _)| o.label.clone())
+        .map(|(o, _)| o)
         .collect();
+    let owned = Owned::trace(src, &kept);
+    let mut survivors = BTreeSet::new();
 
     let paths: Vec<String> = changes.keys().cloned().collect();
     let keep = reduce(
@@ -94,7 +105,7 @@ pub fn minimise(
         };
         let old = src.read(&path).unwrap_or_default();
         let (a, b) = (patch::lines(old.as_bytes()), patch::lines(new.as_bytes()));
-        let script = patch::script(&a, &b);
+        let (script, owners) = owned.script(&path, a.len());
         let units: Vec<usize> = (0..script.len())
             .filter(|i| script[*i] != Edit::Keep)
             .collect();
@@ -146,6 +157,13 @@ pub fn minimise(
             },
             &mut left,
         );
+        survivors.extend(
+            units
+                .iter()
+                .zip(&keep)
+                .filter(|(_, k)| **k)
+                .filter_map(|(u, _)| owners[*u]),
+        );
         let text = rebuild(&keep);
         if src.files.contains(&path) && text == old {
             changes.remove(&path);
@@ -153,12 +171,148 @@ pub fn minimise(
             changes.insert(path, Some(text));
         }
     }
+    for (path, content) in &changes {
+        if content.is_some() != src.files.contains(path) {
+            survivors.extend(owned.existence.get(path));
+        }
+    }
     Minimised {
         changes,
-        ops: labels,
+        ops: kept
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| survivors.contains(i))
+            .map(|(_, o)| o.label.clone())
+            .collect(),
         trials: budget - left,
         cut_short: left == 0,
     }
+}
+
+/// Where a line of a traced file came from.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// The checkout's line of that index.
+    Checkout(usize),
+    /// Inserted by the op of that index.
+    Op(usize),
+}
+
+/// Which op made each change of an input that ops built in order: each line
+/// inserted or deleted, and each file created or deleted.
+struct Owned {
+    /// Each traced file's lines, or `None` once deleted.
+    lines: BTreeMap<String, Option<Vec<(String, Origin)>>>,
+    /// The op that deleted each of a file's checkout lines, by index.
+    deleted: BTreeMap<String, BTreeMap<usize, usize>>,
+    /// The op that last created or deleted each file.
+    existence: BTreeMap<String, usize>,
+}
+
+impl Owned {
+    /// Traces `ops`, every one of which applies, in order on the checkout:
+    /// each op's edit to a file is its line edit script against the file as
+    /// the ops before it left it.
+    fn trace(src: &Source, ops: &[&Op]) -> Owned {
+        let mut o = Owned {
+            lines: BTreeMap::new(),
+            deleted: BTreeMap::new(),
+            existence: BTreeMap::new(),
+        };
+        for (k, op) in ops.iter().enumerate() {
+            for (path, new) in &op.edits {
+                let cur = o.lines.entry(path.clone()).or_insert_with(|| {
+                    src.read(path).map(|t| {
+                        patch::lines(t.as_bytes())
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, l)| (text(l), Origin::Checkout(i)))
+                            .collect()
+                    })
+                });
+                let deleted = o.deleted.entry(path.clone()).or_default();
+                let old = match cur.take() {
+                    Some(old) => old,
+                    None => {
+                        if new.is_some() {
+                            o.existence.insert(path.clone(), k);
+                        }
+                        Vec::new()
+                    }
+                };
+                let Some(new) = new else {
+                    for (_, origin) in &old {
+                        if let Origin::Checkout(i) = origin {
+                            deleted.insert(*i, k);
+                        }
+                    }
+                    o.existence.insert(path.clone(), k);
+                    continue;
+                };
+                let a: Vec<&[u8]> = old.iter().map(|(l, _)| l.as_bytes()).collect();
+                let b = patch::lines(new.as_bytes());
+                let mut lines = Vec::with_capacity(b.len());
+                let (mut i, mut j) = (0, 0);
+                for e in patch::script(&a, &b) {
+                    match e {
+                        Edit::Keep => {
+                            lines.push(old[i].clone());
+                            i += 1;
+                            j += 1;
+                        }
+                        Edit::Del => {
+                            if let Origin::Checkout(c) = old[i].1 {
+                                deleted.insert(c, k);
+                            }
+                            i += 1;
+                        }
+                        Edit::Add => {
+                            lines.push((text(b[j]), Origin::Op(k)));
+                            j += 1;
+                        }
+                    }
+                }
+                *cur = Some(lines);
+            }
+        }
+        o
+    }
+
+    /// The edit script from the checkout's `checkout` lines of `path` to its
+    /// traced lines, with the op that made each insertion and deletion.
+    fn script(&self, path: &str, checkout: usize) -> (Vec<Edit>, Vec<Option<usize>>) {
+        let deleted = self.deleted.get(path);
+        let owner = |i: usize| deleted.and_then(|d| d.get(&i).copied());
+        let mut script = Vec::new();
+        let mut owners = Vec::new();
+        let mut next = 0;
+        for (_, origin) in self.lines.get(path).into_iter().flatten().flatten() {
+            match *origin {
+                Origin::Checkout(i) => {
+                    for d in next..i {
+                        script.push(Edit::Del);
+                        owners.push(owner(d));
+                    }
+                    script.push(Edit::Keep);
+                    owners.push(None);
+                    next = i + 1;
+                }
+                Origin::Op(k) => {
+                    script.push(Edit::Add);
+                    owners.push(Some(k));
+                }
+            }
+        }
+        for d in next..checkout {
+            script.push(Edit::Del);
+            owners.push(owner(d));
+        }
+        (script, owners)
+    }
+}
+
+fn text(line: &[u8]) -> String {
+    String::from_utf8(line.to_vec()).expect("lines of UTF-8 text")
 }
 
 /// Greedy reduction of `n` units: tries dropping chunks of the kept units,
@@ -261,6 +415,43 @@ mod tests {
             )])
         );
         assert!(m.trials > 0);
+    }
+
+    #[test]
+    fn an_op_whose_lines_are_stripped_loses_its_label() {
+        let tmp = tempfile::tempdir().unwrap();
+        let build = "go_library(\n    name = \"a\",\n)\n";
+        std::fs::write(tmp.path().join("BUILD.bazel"), build).unwrap();
+        let src =
+            Source::load(tmp.path().to_path_buf(), &["go".into()], "gazelle-v2", &[]).unwrap();
+        let directive = format!("# gazelle:noise\n{build}");
+        let edited = directive.replace("\"a\"", "\"bad\"");
+        let ops = vec![
+            Op {
+                label: "add-directive".into(),
+                edits: vec![("BUILD.bazel".into(), Some(directive.clone()))],
+                bases: vec![("BUILD.bazel".into(), Some(build.into()))],
+            },
+            Op {
+                label: "edit-attr".into(),
+                edits: vec![("BUILD.bazel".into(), Some(edited))],
+                bases: vec![("BUILD.bazel".into(), Some(directive))],
+            },
+        ];
+        let mut still = |c: &Changes| {
+            c.get("BUILD.bazel")
+                .and_then(|x| x.as_deref())
+                .is_some_and(|t| t.contains("\"bad\"") && !t.contains("\"a\""))
+        };
+        let m = minimise(&src, &ops, 500, &mut still);
+        assert_eq!(
+            m.changes,
+            Changes::from([(
+                "BUILD.bazel".to_string(),
+                Some(build.replace("\"a\"", "\"bad\""))
+            )])
+        );
+        assert_eq!(m.ops, ["edit-attr"]);
     }
 
     #[test]

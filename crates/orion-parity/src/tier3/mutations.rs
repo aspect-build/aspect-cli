@@ -32,7 +32,7 @@
 //! minimiser needs): an op applies only where every path it edits holds what
 //! it held when the op was generated, so an op that builds on a dropped op's
 //! file (an import added to a file another op created) is dropped with it,
-//! and the ops a minimised input keeps are the ops that made it.
+//! and an op is never credited with content another op made.
 
 use std::collections::BTreeSet;
 
