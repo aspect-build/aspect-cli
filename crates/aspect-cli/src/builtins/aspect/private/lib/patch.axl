@@ -208,20 +208,28 @@ def hunk_edit_blocks(hunk: dict) -> list:
     each block is in those lines:
 
         {
-            "start_line":  int,  # 1-based work-tree line, the first replaced
-            "end_line":    int,  # 1-based work-tree line, the last replaced
-            "replacement": str,  # the lines that take their place, joined
-            "removes":     int,  # `-` lines in the block
-            "adds":        int,  # `+` lines in the block
+            "start_line":        int,  # 1-based work-tree line, the first replaced
+            "end_line":          int,  # 1-based work-tree line, the last replaced
+            "edited_start_line": int,  # the first `-` line, else start_line
+            "edited_end_line":   int,  # the last `-` line, else end_line
+            "replacement":       str,  # the lines that take their place, joined
+            "removes":           int,  # `-` lines in the block
+            "adds":              int,  # `+` lines in the block
         }
 
-    A run that only deletes or only inserts takes in the context line beside
+    A run that only deletes or only inserts takes in a context line beside
     it (the one above, else the one below) and keeps it in `replacement`, so
-    no suggestion is empty and an insertion has a line to sit on. Two runs
-    that take in the same context line make one block. A run is left out when
-    it changes no text (only a file's final newline, which no suggestion can
-    change) or has no context line beside it to take in (a `-U0` insertion or
-    deletion, or one that empties or fills the whole file).
+    an insertion has a line to sit on. So does a run whose replacement would
+    be only whitespace, and no block's replacement is: GitLab applies such a
+    suggestion as a deletion (`Gitlab::Diff::Suggestion#to_content`), so a
+    blank line beside a run is passed over for the one on its other side.
+    Two runs that take in the same context line make one block.
+
+    A run is left out when it changes no text (only a file's final newline,
+    which no suggestion can change), when it has no context line it can take
+    in (a `-U0` insertion or deletion, or one that empties or fills the
+    whole file), or when a line of its block holds a carriage return:
+    Markdown reads one as a line break, so a suggestion body can't carry it.
     """
     ops = hunk["ops"]
 
@@ -250,7 +258,11 @@ def hunk_edit_blocks(hunk: dict) -> list:
             spans[-1] = (spans[-1][0], span[1])
         else:
             spans.append(span)
-    return [_block(ops[start:end], lines[start]) for start, end in spans]
+    return [
+        _block(ops[start:end], lines[start:end])
+        for start, end in spans
+        if not [op for op in ops[start:end] if "\r" in op["text"]]
+    ]
 
 def _block_span(ops: list, first: int, end: int) -> tuple | None:
     """The ops `[start, end)` of the suggestion for the run of `+`/`-` ops
@@ -259,20 +271,27 @@ def _block_span(ops: list, first: int, end: int) -> tuple | None:
     added = [op["text"] for op in ops[first:end] if op["kind"] == "add"]
     if removed == added:
         return None
-    if removed and added:
+    if removed and added and not _blank(added):
         return (first, end)
-    if first > 0:
-        return (first - 1, end)
-    if end < len(ops):
-        return (first, end + 1)
+    for start, stop in ((first - 1, end), (first, end + 1)):
+        if start >= 0 and stop <= len(ops) and not _blank([op["text"] for op in ops[start:stop] if op["kind"] != "remove"]):
+            return (start, stop)
     return None
 
-def _block(ops: list, start_line: int) -> dict:
-    """The `hunk_edit_blocks` block for `ops`, whose first work-tree line is `start_line`."""
+def _blank(texts: list) -> bool:
+    """Whether the lines `texts` hold nothing but whitespace."""
+    return not "".join(texts).strip()
+
+def _block(ops: list, lines: list) -> dict:
+    """The `hunk_edit_blocks` block for `ops`, on work-tree `lines`."""
+    replaced = [lines[i] for i, op in enumerate(ops) if op["kind"] != "add"]
+    removed = [lines[i] for i, op in enumerate(ops) if op["kind"] == "remove"]
     return {
-        "start_line": start_line,
-        "end_line": start_line + len([op for op in ops if op["kind"] != "add"]) - 1,
+        "start_line": replaced[0],
+        "end_line": replaced[-1],
+        "edited_start_line": removed[0] if removed else replaced[0],
+        "edited_end_line": removed[-1] if removed else replaced[-1],
         "replacement": "\n".join([op["text"] for op in ops if op["kind"] != "remove"]),
-        "removes": len([op for op in ops if op["kind"] == "remove"]),
+        "removes": len(removed),
         "adds": len([op for op in ops if op["kind"] == "add"]),
     }
