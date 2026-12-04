@@ -1,7 +1,7 @@
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("./remote_config.axl", "remote_config")
 
-def _idea_impl(ctx):
+def _impl(ctx):
     cfg = remote_config(ctx)
 
     remote_flags = []
@@ -65,9 +65,9 @@ Outputs:
                 output_files,
             ))
 
-ac_key = task(
-    name = "key",
+key = task(
+    summary = "Show the remote cache lookup of each action in //:target_9999",
     group = ["remote"],
-    implementation = _idea_impl,
+    implementation = _impl,
     args = {},
 )
