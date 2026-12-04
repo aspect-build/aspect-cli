@@ -1,0 +1,1 @@
+gazelle: strip_import_prefix at e/m should be /e/m but is /e

@@ -491,6 +491,7 @@
     "orion-regressions/aspect_gazelle_bad_common_directive": "pass",
     "orion-regressions/aspect_gazelle_bad_resolve_directive": "pass",
     "orion-regressions/aspect_gazelle_unknown_directive": "pass",
+    "orion-regressions/buf_config_decoding": "pass",
     "orion-regressions/buf_directives": "pass",
     "orion-regressions/buf_module_at_root": "pass",
     "orion-regressions/buf_multiple_packages": "pass",

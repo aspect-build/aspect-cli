@@ -1,9 +1,13 @@
 """Generates `buf_lint_test` and `buf_breaking_test` rules for the `proto_library` rules of buf modules: a port of rules_buf v0.6.1's Gazelle plugin (`gazelle/buf`, Apache 2.0).
 
-Configuration. Each directory reads its `buf.yaml` (else `buf.mod`), as buf reads
-it: JSON or YAML, with `version`, v1's `build.excludes` and v2's `modules` (each a
-`path` and its `excludes`). The nearest one applies below it. A directory is a buf
-module's root when its own config declares no `modules` (any v1 config), or when a
+Configuration. Each directory reads its `buf.yaml` (else `buf.mod`), as rules_buf
+decodes it: as JSON when it is a JSON document, matching keys to fields as Go's
+`encoding/json` does (`"Version"` is `version`), else as YAML, whose keys match exactly;
+a JSON value of the wrong type for its field sends the file through the YAML decoding
+too, over what JSON set (a number that is not a 64-bit integer reads as its text, so
+it is not of the wrong type for a string here). It reads `version`, v1's `build.excludes` and v2's `modules`
+(each a `path` and its `excludes`). The nearest one applies below it. A directory is a
+buf module's root when its own config declares no `modules` (any v1 config), or when a
 `modules` entry of the nearest v2 config names it. At a module root other than the
 repository root, the proto language's `proto_strip_import_prefix` becomes the
 directory (`/<rel>`) unless it already has a value, which is logged when it differs,
@@ -59,86 +63,139 @@ def _parse_bool(s: str) -> bool | None:
         return False
     return None
 
+# The non-ASCII runes Go's `encoding/json` folds onto an ASCII letter when it matches a key to a field name.
+_JSON_FOLD = {0x17f: "S", 0x212a: "K"}
+
+_EMPTY_MODULE_CONFIG = {"path": "", "excludes": []}
+
+_EMPTY_BUF_MODULE = {"version": "", "name": "", "build": {"excludes": []}, "modules": []}
+
 def _unmarshal_error(value: typing.Any, go_type: str) -> str:
     """yaml.v3's error for a value that does not decode into `go_type`, without its line number."""
     tag = {"dict": "!!map", "list": "!!seq"}.get(type(value), "!!str")
     shown = " `%s`" % value if type(value) == "string" else ""
     return "yaml: unmarshal errors:\n  cannot unmarshal %s%s into %s" % (tag, shown, go_type)
 
-def _scalar(value: typing.Any) -> tuple:
-    """A YAML value decoded into a Go string field, as `(text, error)`: its text, `""` for null, or an error for a list or mapping."""
+def _json_fold(key: str) -> str:
+    """Go's `encoding/json` key folding, for comparison with an ASCII field name."""
+    return "".join([chr(c).upper() if c < 128 else _JSON_FOLD.get(c, chr(c)) for c in key.codepoints()])
+
+def _field(dec: dict[str, typing.Any], key: str, names: list[str]) -> str | None:
+    """The field of `names` a mapping key decodes into: the exact name, else for JSON the one it equals with case folded."""
+    if key in names:
+        return key
+    if dec["json"]:
+        folded = _json_fold(key)
+        for name in names:
+            if _json_fold(name) == folded:
+                return name
+    return None
+
+def _mismatch(dec: dict[str, typing.Any], value: typing.Any, go_type: str, have: typing.Any) -> tuple:
+    """A value of the wrong type for `go_type`: JSON notes the error and keeps `have`, YAML fails."""
+    if dec["json"]:
+        dec["type_error"] = True
+        return (have, None)
+    return (None, _unmarshal_error(value, go_type))
+
+def _string(dec: dict[str, typing.Any], value: typing.Any, have: str) -> tuple:
+    """A value decoded into a Go string field holding `have`, as `(text, error)`; a null keeps it."""
     if value == None:
-        return ("", None)
+        return (have, None)
     if type(value) == "string":
         return (value, None)
-    return (None, _unmarshal_error(value, "string"))
+    return _mismatch(dec, value, "string", have)
 
-def _strings(value: typing.Any) -> tuple:
-    """A YAML value decoded into a Go `[]string` field, as `(strings, error)`."""
+def _list(dec: dict[str, typing.Any], value: typing.Any, have: list, go_type: str, item: typing.Callable, empty: typing.Any) -> tuple:
+    """A value decoded into a Go slice field holding `have`, as `(items, error)`: JSON decodes each element into the one `have` has at its index and keeps a null one, YAML decodes into new elements and drops null ones."""
     if value == None:
         return ([], None)
     if type(value) != "list":
-        return (None, _unmarshal_error(value, "[]string"))
+        return _mismatch(dec, value, go_type, have)
     out = []
-    for v in value:
-        s, err = _scalar(v)
+    for i, v in enumerate(value):
+        if v == None and not dec["json"]:
+            continue
+        decoded, err = item(dec, v, have[i] if dec["json"] and i < len(have) else empty)
         if err != None:
             return (None, err)
-        out.append(s)
+        out.append(decoded)
     return (out, None)
 
-def _module_config(doc: typing.Any) -> tuple:
-    """rules_buf's `BufModule` decoded from a config document, as `(module, error)`: `version`, v1's `build.excludes` as `excludes`, and v2's `modules`, each with `path` and `excludes`."""
-    if doc == None:
-        return ({"version": "", "excludes": [], "modules": []}, None)
-    if type(doc) != "dict":
-        return (None, _unmarshal_error(doc, "buf.BufModule"))
-    version, err = _scalar(doc.get("version"))
-    if err != None:
-        return (None, err)
-    _, err = _scalar(doc.get("name"))
-    if err != None:
-        return (None, err)
-    build = doc.get("build")
-    excludes = []
-    if build != None:
-        if type(build) != "dict":
-            return (None, _unmarshal_error(build, "buf.BuildConfig"))
-        excludes, err = _strings(build.get("excludes"))
+def _struct(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any], go_type: str, fields: dict[str, typing.Callable]) -> tuple:
+    """A mapping decoded into a Go struct holding `have`, as `(fields, error)`: each key that names a field decodes into it, in file order; a null keeps `have`."""
+    if value == None:
+        return (have, None)
+    if type(value) != "dict":
+        return _mismatch(dec, value, go_type, have)
+    out = dict(have)
+    for key, v in value.items():
+        name = _field(dec, key, list(fields.keys()))
+        if name == None:
+            continue
+        decoded, err = fields[name](dec, v, out[name])
         if err != None:
             return (None, err)
-    modules = []
-    raw = doc.get("modules")
-    if raw != None:
-        if type(raw) != "list":
-            return (None, _unmarshal_error(raw, "[]buf.ModuleConfig"))
-        for m in raw:
-            if m == None:
-                modules.append({"path": "", "excludes": []})
-                continue
-            if type(m) != "dict":
-                return (None, _unmarshal_error(m, "buf.ModuleConfig"))
-            path, err = _scalar(m.get("path"))
-            if err != None:
-                return (None, err)
-            module_excludes, err = _strings(m.get("excludes"))
-            if err != None:
-                return (None, err)
-            modules.append({"path": path, "excludes": module_excludes})
-    return ({"version": version, "excludes": excludes, "modules": modules}, None)
+        out[name] = decoded
+    return (out, None)
+
+def _strings(dec: dict[str, typing.Any], value: typing.Any, have: list[str]) -> tuple:
+    """A value decoded into a Go `[]string` field."""
+    return _list(dec, value, have, "[]string", _string, "")
+
+def _build_config(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """A value decoded into rules_buf's `BuildConfig`."""
+    return _struct(dec, value, have, "buf.BuildConfig", {"excludes": _strings})
+
+def _module_config(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """A value decoded into rules_buf's `ModuleConfig`."""
+    return _struct(dec, value, have, "buf.ModuleConfig", {"path": _string, "excludes": _strings})
+
+def _module_configs(dec: dict[str, typing.Any], value: typing.Any, have: list) -> tuple:
+    """A value decoded into a `[]ModuleConfig` field."""
+    return _list(dec, value, have, "[]buf.ModuleConfig", _module_config, _EMPTY_MODULE_CONFIG)
+
+def _buf_module(is_json: bool, doc: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """rules_buf's `BufModule` decoded from a config document over `have`, as `(module, error, type_error)`: by encoding/json's rules for JSON (keys matched case-insensitively, a value of the wrong type noted in `type_error` and skipped), else yaml.v3's (keys matched exactly, a value of the wrong type an error)."""
+    dec = {"json": is_json, "type_error": False}
+    module, err = _struct(dec, doc, have, "buf.BufModule", {
+        "version": _string,
+        "name": _string,
+        "build": _build_config,
+        "modules": _module_configs,
+    })
+    return (module, err, dec["type_error"])
+
+def _parse_config(ctx: orion.ConfigureContext, path: str) -> tuple | None:
+    """rules_buf's `parseJsonOrYaml` of the config file `path`, as `(module, error)`, or None when it does not exist.
+
+    The file decodes as JSON when it is a JSON document. When it is not, or when a JSON
+    value has the wrong type for its field, the YAML decoding of the file goes over
+    whatever JSON decoded, as Go decodes both into one struct."""
+    as_json = ctx.extract("json", path)
+    if as_json == None:
+        return None
+    module = _EMPTY_BUF_MODULE
+    if not as_json.error:
+        module, _, type_error = _buf_module(True, as_json.value, module)
+        if not type_error:
+            return (module, None)
+    as_yaml = ctx.extract("yaml", path)
+    if as_yaml.error:
+        return (None, as_yaml.error)
+    module, err, _ = _buf_module(False, as_yaml.value, module)
+    return (module, err)
 
 def _load_module(ctx: orion.ConfigureContext) -> tuple:
-    """rules_buf's `loadDefaultBufModule`: the directory's first config file that exists, as `(module, file name, error)`."""
+    """rules_buf's `loadDefaultBufModule`: the directory's first config file that exists, as `(module, file name, error)`, the module with `version`, v1's `build.excludes` as `excludes`, and v2's `modules`."""
     for name in _CONFIG_FILES:
-        result = ctx.extract("config", paths.join(ctx.rel, name))
-        if result == None:
+        parsed = _parse_config(ctx, paths.join(ctx.rel, name))
+        if parsed == None:
             continue
-        if result.error:
-            return (None, "", "buf: unable to parse buf config file at %s, err: %s" % (name, result.error))
-        module, err = _module_config(result.value)
+        module, err = parsed
         if err != None:
             return (None, "", "buf: unable to parse buf config file at %s, err: %s" % (name, err))
-        return (module, name, None)
+        return ({"version": module["version"], "excludes": module["build"]["excludes"], "modules": module["modules"]}, name, None)
     return (None, "", None)
 
 def _set_strip_import_prefix(ctx: orion.ConfigureContext) -> None:
@@ -353,7 +410,7 @@ buf = orion.language(
         "buf_breaking_against": orion.directive.string(gazelle_prefix = True),
         "buf_breaking_exclude_imports": orion.directive.string(gazelle_prefix = True),
     },
-    extract = {"config": orion.extract.yaml_document()},
+    extract = {"json": orion.extract.json_document(), "yaml": orion.extract.yaml_document()},
     configure = _configure,
     generate = _generate,
     resolve = _resolve,
