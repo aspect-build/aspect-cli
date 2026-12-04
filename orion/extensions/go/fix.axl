@@ -18,11 +18,11 @@ def _string_list(rule: orion.Rule, key: str) -> list[str]:
     return [v for v in value if type(v) == "string"]
 
 def _migrate_library_embed(f: orion.BuildFile) -> None:
-    """Gazelle's `migrateLibraryEmbed`: a Go rule's `library` becomes `embed`, unless kept or `embed` is set."""
+    """Gazelle's `migrateLibraryEmbed`: a Go rule's `library` becomes `embed`, unless `embed` is set or the value itself is marked `# keep` (a mark on the assignment does not count)."""
     for r in f.rules:
         if r.kind not in _GO_RULES:
             continue
-        if "library" not in r.attrs or r.ownership("library").kept_by == "attr" or "embed" in r.attrs:
+        if "library" not in r.attrs or r.expr("library").keep or "embed" in r.attrs:
             continue
         library = r.expr("library")
         r.del_attr("library")

@@ -958,7 +958,9 @@ marks:
 | `srcs =`, then `# keep` on a line of its own, then the value | the value itself, which the merge does not honour: before resolution it drops the attribute, and after resolution the generated value comes back without the mark |
 
 `# keeper` or `# keep it` is no mark. An `orion.Expr`'s `.keep` is whether the
-expression itself is marked, Gazelle's `rule.ShouldKeep` on it.
+expression itself is marked, Gazelle's `rule.ShouldKeep` on it: Gazelle's Go fix
+`migrateLibraryEmbed` reads `rule.expr("library").keep`, the mark on the value, and
+moves `library = ":x",  # keep` to `embed` all the same.
 
 **Methods every ctx has.**
 

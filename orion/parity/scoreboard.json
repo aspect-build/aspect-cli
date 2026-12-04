@@ -501,6 +501,7 @@
     "orion-regressions/bzl_non_ascii_name": "pass",
     "orion-regressions/cc_select_merge_any": "pass",
     "orion-regressions/go_embed_generated_dir": "pass",
+    "orion-regressions/go_keep_positions": "pass",
     "orion-regressions/go_proto_empty_file": "pass",
     "orion-regressions/go_repository_macro": "pass",
     "orion-regressions/go_testdata_below_build_error": "pass",

@@ -1,0 +1,9 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+SRCS = ["c.go"]
+
+go_library(
+    name = "list_plus_name",
+    srcs = ["a.go"] + SRCS,
+    importpath = "example.com/m/list_plus_name",
+)

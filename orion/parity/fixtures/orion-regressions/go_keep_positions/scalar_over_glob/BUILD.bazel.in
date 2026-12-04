@@ -1,0 +1,7 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "scalar_over_glob",
+    srcs = ["a.go", "b.go"],
+    importpath = glob(["x"]),
+)
