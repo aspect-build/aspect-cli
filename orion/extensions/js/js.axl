@@ -383,12 +383,16 @@ def _expand_srcs(files: list[str], value: typing.Any) -> list[str] | None:
     return out
 
 def _srcs_pinned(r: orion.Rule) -> bool:
-    """`srcsArePinned`: `srcs` is not a list, or its assignment is marked `# keep`."""
-    if "srcs" not in r.attrs:
+    """`srcsArePinned`: `srcs` is not a list, or its assignment is marked `# keep`. Stricter than the merge, which replaces a name such as `SRCS` and merges platform `select()`s."""
+    o = r.ownership("srcs")
+    if o == None:
         return False
-    if type(r.attr("srcs")) != "list":
-        return True
-    return r.attr_keep("srcs")
+    return o.kept_by == "attr" or type(r.attr("srcs")) != "list"
+
+def _kept_srcs(r: orion.Rule) -> list[str]:
+    """`keptSrcs`: the strings marked `# keep` of `srcs`, a list unless pinned."""
+    o = r.ownership("srcs")
+    return [e for e in o.kept if type(e) == "string"] if o != None else []
 
 def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
     """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind, or one a `map_kind` maps a source kind to."""
@@ -450,7 +454,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
             src_set = dict(source_groups.get(g["name"], {}))
             gen_set = generated_groups.get(g["name"], {})
             if managed:
-                for kept in existing.kept_items("srcs"):
+                for kept in _kept_srcs(existing):
                     if kept not in src_set and kept not in gen_set and kept in walkable:
                         src_set[kept] = True
             srcs = sorted(src_set.keys())

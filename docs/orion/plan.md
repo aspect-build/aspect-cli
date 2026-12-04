@@ -357,7 +357,10 @@ Gazelle's `KindInfo` semantics, reimplemented:
 - **Matching:** by name and kind, then `match_attrs`, then `match_any`.
 - **Attribute sets:** `substitute` attributes; `mergeable` attributes (pre-resolve) and
   `resolve` attributes (post-resolve); `non_empty` for deletion.
-- **`# keep`:** on rules, attributes and list entries.
+- **`# keep`:** on rules, attributes and list entries. One verdict per existing
+  attribute decides what the merge does with it, and the same verdict answers the
+  ownership query languages ask (`rule.ownership(key)`; see
+  [Views of BUILD files](#callbacks)), so the merge and the languages cannot disagree.
 - **Edge cases:** `select()` and `list + select` values; empty-rule deletion; squashing.
 - **Selects of resolved values:** a kind's `select_merge` says how the value of a
   `resolve` attribute merges into the existing one after resolution. `"platforms"`
@@ -914,6 +917,48 @@ when it changes.
     attribute value of a generated rule, an `orion.Expr` is copied into the BUILD file
     unchanged, comments included.
   - `rule.private(key, default = None)` is the rule's private data (see below).
+  - `rule.ownership(key)` is the ownership query (see below), or `None` when the rule
+    has no attribute `key`.
+
+**The ownership query.** `rule.ownership(key)` says who manages an attribute of an
+existing rule, as the merge before resolution treats it. The core computes it from
+the same verdict its merge acts on (`orion_core::merge::ownership`), so no language
+reads `# keep` comments or works out from a value's shape what the merge will do. It
+is a struct of:
+
+- `state`: `"owned"` when the generator manages the value (a generated value replaces
+  it, and without one it goes), `"partial"` when it manages the value except its
+  entries marked `# keep`, which survive, and `"kept"` when the merge leaves the value
+  as it is.
+- `kept_by`, for a kept value: `"attr"` when the assignment is marked `# keep` (even
+  when the rule is too), `"rule"` when the rule is, and `"value"` when neither is but
+  the merge cannot merge the value with a generated list, such as a `glob()` or
+  another call, a `select()` keyed by anything but platforms, a list plus either, or
+  two lists. `None` otherwise.
+- `kept`: the entries marked `# keep` of the value's list and of its `select()`
+  branches, in file order, each a plain value or an `orion.Expr` (a label, a name or
+  an index expression counts as an entry), whatever the state.
+
+Scalars and names such as `SRCS` are owned: the merge replaces them, and drops a name
+from `[...] + SRCS`. A generated scalar replaces any value no `# keep` keeps, so a
+value kept for its shape is kept from generated lists and selects only. A language
+may pin more than the merge keeps: JS pins `srcs` that is not a list expression, as
+aspect-gazelle's `srcsArePinned` does, though the merge would replace a name.
+
+Where a `# keep` comment lands follows buildtools, so its position decides what it
+marks:
+
+| Written | Marks |
+| --- | --- |
+| `# keep` on the line above a rule, or `)  # keep` | the rule |
+| `x(  # keep` | the first argument (buildtools moves the comment onto it), not the rule |
+| `# keep` on the line above `srcs = ...`, `srcs = [...],  # keep`, `srcs = glob([...]),  # keep` | the attribute |
+| `srcs = [  # keep` | the list's first entry, not the attribute |
+| `"a",  # keep`, `"a",  # keep: <reason>`, `# keep` on the line above an entry | that entry |
+| `srcs =`, then `# keep` on a line of its own, then the value | the value itself, which the merge does not honour: before resolution it drops the attribute, and after resolution the generated value comes back without the mark |
+
+`# keeper` or `# keep it` is no mark. An `orion.Expr`'s `.keep` is whether the
+expression itself is marked, Gazelle's `rule.ShouldKeep` on it.
 
 **Methods every ctx has.**
 
@@ -944,10 +989,11 @@ when it changes.
 
 **Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
 doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
-value when it is a literal), `.glob` (`patterns` and `excludes` of a `glob(...)` call,
-as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `+`).
-`rule.attr_keep(key)` is whether an attribute's assignment is marked `# keep`, and
-`rule.kept_items(key)` the strings of its list marked `# keep`.
+value when it is a literal), `.list` (the entries of a list expression, each a plain
+value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entries),
+`.glob` (`patterns` and `excludes` of a `glob(...)` call, as Gazelle's
+`rule.ParseGlobExpr` reads them), `.concat` (the operands of a `+`) and `.keep`
+(whether the expression itself is marked `# keep`; see the ownership query).
 
 **`generate(ctx)`**
 

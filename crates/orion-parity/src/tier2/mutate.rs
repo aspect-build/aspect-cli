@@ -38,6 +38,7 @@ use bazel_starlark::starlark_cst::{CallExpr, CommentBlock, Comments, Expr, File,
 use serde::{Deserialize, Serialize};
 
 use super::kinds::KindInfo;
+use orion_axl::ownership::is_kept;
 
 /// What a case does to the checked-in tree.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -240,15 +241,6 @@ pub fn directives(file: &File) -> Vec<(String, String)> {
     out
 }
 
-/// Gazelle's `ShouldKeep`: a `# keep` or `# keep: <reason>` comment before the
-/// node or at the end of its line.
-pub fn should_keep(comments: &Comments) -> bool {
-    comments.before.iter().chain(&comments.suffix).any(|c| {
-        let t = c.token.trim();
-        t == "# keep" || t.starts_with("# keep: ")
-    })
-}
-
 /// A top-level rule call's kind and literal name.
 fn rule_of(stmt: &Expr) -> Option<(&CallExpr, String, String)> {
     let call = stmt.as_call()?;
@@ -266,7 +258,7 @@ fn touchable<'c>(
     cx: &Context<'c>,
 ) -> Option<&'c KindInfo> {
     let (call, kind, name) = rule_of(stmt)?;
-    if should_keep(&call.comments) {
+    if is_kept(&call.comments) {
         return None;
     }
     let generated = kind_map.get(&kind).unwrap_or(&kind);
@@ -295,8 +287,7 @@ pub fn generated_rules(
         .iter()
         .filter_map(rule_of)
         .filter(|(call, kind, _)| {
-            !should_keep(&call.comments)
-                && kinds.contains_key(file.kind_map.get(kind).unwrap_or(kind))
+            !is_kept(&call.comments) && kinds.contains_key(file.kind_map.get(kind).unwrap_or(kind))
         })
         .map(|(_, kind, name)| RuleRef {
             path: file.path.clone(),
@@ -357,7 +348,7 @@ pub fn blank_attributes(text: &str, file: &BuildFile, cx: &Context<'_>) -> Resul
                 continue;
             }
             let Expr::Assign(assign) = arg else { continue };
-            if should_keep(&assign.comments) || should_keep(assign.rhs.comments()) {
+            if is_kept(&assign.comments) || is_kept(assign.rhs.comments()) {
                 continue;
             }
             match &mut assign.rhs {

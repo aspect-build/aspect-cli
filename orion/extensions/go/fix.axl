@@ -22,7 +22,7 @@ def _migrate_library_embed(f: orion.BuildFile) -> None:
     for r in f.rules:
         if r.kind not in _GO_RULES:
             continue
-        if "library" not in r.attrs or r.attr_keep("library") or "embed" in r.attrs:
+        if "library" not in r.attrs or r.ownership("library").kept_by == "attr" or "embed" in r.attrs:
             continue
         library = r.expr("library")
         r.del_attr("library")

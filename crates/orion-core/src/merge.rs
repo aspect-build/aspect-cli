@@ -13,6 +13,12 @@
 //! keys of any kind; an existing value of another shape then stays as it is,
 //! and nothing is logged.
 //!
+//! What the merge does with an existing attribute is decided once, by its
+//! [`Verdict`], which [`merge_attr_values`] acts on and [`ownership`] reports
+//! to languages as the ownership query (`rule.ownership(key)`), so the two
+//! cannot disagree. Where a `# keep` comment lands, and so what it marks, is
+//! described in [`orion_axl::ownership`].
+//!
 //! The fixes languages run on existing files use the same shapes:
 //! [`flatten_expr`] (Gazelle's `FlattenExpr`) makes such a value one sorted
 //! list, and [`squash_rules`] (Gazelle's `SquashRules`) combines one rule
@@ -24,10 +30,13 @@ use starlark_cst::{
     BinaryExpr, CallExpr, Comments, DictExpr, Expr, KeyValueExpr, ListExpr, StringExpr,
 };
 
+use orion_axl::ownership::{KeptBy, Ownership, State, is_kept, remove_keep};
 use orion_axl::values::SelectMerge;
+use orion_axl::view::ExprValue;
+use starlark_cst::AssignExpr;
 
 use crate::label::Label;
-use crate::rule::{Rule, remove_keep, should_keep, string_value};
+use crate::rule::{Rule, string_value};
 
 /// Options of a merge.
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,7 +70,7 @@ pub fn merge_rules(
         let assign = dst
             .attr_assign_mut(&key)
             .expect("a listed key is an attribute");
-        if should_keep(&assign.comments) {
+        if verdict(assign, SelectMerge::Platforms) == Verdict::KeptAttr {
             continue;
         }
         match merge_attr_values(None, assign, SelectMerge::Platforms, opts) {
@@ -109,46 +118,166 @@ fn are_scalars_and_equal(x: &Expr, y: &Expr) -> bool {
     }
 }
 
+/// What the merge does with an existing attribute, whatever the generated
+/// value: Gazelle's `mergeAttrValues` decides it from the assignment's
+/// comments, then the value's comments, then the value's shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// The assignment is marked `# keep`: the value stays.
+    KeptAttr,
+    /// The value itself is marked `# keep` (a whole-line comment between
+    /// `=` and the value), which Gazelle's merge reads as a value to drop:
+    /// the attribute goes, and comes back with the generated value after
+    /// resolution, the mark gone.
+    MarkedValue,
+    /// A value of a shape the merge cannot merge with a generated list or
+    /// select, which stays.
+    Unmergeable,
+    /// A scalar or name, which the merge replaces or drops, or a list, a
+    /// select or a list plus selects of the shape it merges.
+    Mergeable,
+}
+
+/// The [`Verdict`] on the existing assignment `dst` of a merge whose
+/// generated values merge as `selects` says.
+fn verdict(dst: &AssignExpr, selects: SelectMerge) -> Verdict {
+    if is_kept(&dst.comments) {
+        Verdict::KeptAttr
+    } else if is_kept(dst.rhs.comments()) {
+        Verdict::MarkedValue
+    } else if mergeable(&dst.rhs, selects) {
+        Verdict::Mergeable
+    } else {
+        Verdict::Unmergeable
+    }
+}
+
+/// Whether an existing value has a shape the merge merges: for
+/// [`SelectMerge::Platforms`] a list plus selects keyed by platform, each
+/// part optional and other parts ignored; for [`SelectMerge::Any`] a list
+/// plus one select of any keys. Each select maps distinct strings to lists.
+fn mergeable(e: &Expr, selects: SelectMerge) -> bool {
+    match selects {
+        SelectMerge::Platforms => platform_parts(e).is_ok_and(|p| {
+            [p.os, p.arch, p.platform]
+                .into_iter()
+                .flatten()
+                .all(|d| dict_entries(d).is_ok())
+        }),
+        SelectMerge::Any => {
+            any_select(e).is_some_and(|a| a.select.as_ref().is_none_or(|d| dict_entries(d).is_ok()))
+        }
+    }
+}
+
+/// The entries marked `# keep` of a value's [`entry_lists`], in file order.
+fn kept_entries(e: &Expr) -> Vec<ExprValue> {
+    let mut out = Vec::new();
+    entry_lists(e, &mut out);
+    out.iter()
+        .flat_map(|l| &l.list)
+        .filter(|x| is_kept(x.comments()))
+        .map(|x| ExprValue::new(x.clone()))
+        .collect()
+}
+
+/// The lists of a value whose entries can be marked `# keep`: the list parts
+/// of a `+` chain and the list branches of its `select()`s.
+fn entry_lists<'a>(e: &'a Expr, out: &mut Vec<&'a ListExpr>) {
+    match e {
+        Expr::Binary(b) => {
+            entry_lists(&b.x, out);
+            entry_lists(&b.y, out);
+        }
+        Expr::List(l) => out.push(l),
+        Expr::Call(c) if c.x.as_ident() == Some("select") => {
+            for arg in &c.list {
+                let Expr::Dict(d) = arg else { continue };
+                for kv in &d.list {
+                    if let Expr::KeyValue(kv) = kv
+                        && let Expr::List(l) = &kv.value
+                    {
+                        out.push(l);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The ownership query: who manages attribute `key` of `rule`, an existing
+/// rule, as the merge before resolution treats it; `None` when the rule has
+/// no such attribute. The state comes from the attribute's [`Verdict`] and
+/// the rule's own mark, and `kept` lists the entries marked `# keep`
+/// whatever the state. A generated scalar replaces any value no `# keep`
+/// keeps, so a value kept for its shape is kept from generated lists and
+/// selects only.
+pub fn ownership(rule: &Rule, key: &str) -> Option<Ownership> {
+    let assign = rule.attr_assign(key)?;
+    let kept = kept_entries(&assign.rhs);
+    let state = match verdict(assign, SelectMerge::Platforms) {
+        Verdict::KeptAttr => State::Kept(KeptBy::Attr),
+        _ if rule.should_keep() => State::Kept(KeptBy::Rule),
+        Verdict::Unmergeable => State::Kept(KeptBy::Value),
+        Verdict::Mergeable if !kept.is_empty() => State::Partial,
+        Verdict::Mergeable | Verdict::MarkedValue => State::Owned,
+    };
+    Some(Ownership { state, kept })
+}
+
 /// The merged value of an attribute: `Ok(None)` to delete it, `Err(())` when
 /// the values cannot be merged. May drop no-op `# keep` comments from `dst`.
 /// A generated value merges as `selects` says, as Gazelle hands it to a
-/// `Merger` value.
+/// `Merger` value; without one, the existing value merges as platform
+/// strings. What happens follows `dst`'s [`Verdict`], except that a missing
+/// generated value drops a scalar and a generated scalar replaces any value
+/// that is neither kept nor marked.
 fn merge_attr_values(
-    src: Option<&starlark_cst::AssignExpr>,
-    dst: &mut starlark_cst::AssignExpr,
+    src: Option<&AssignExpr>,
+    dst: &mut AssignExpr,
     selects: SelectMerge,
     opts: MergeOptions,
 ) -> Result<Option<Expr>, ()> {
-    let merged_scalar_dst = should_keep(&dst.comments).then(|| dst.rhs.clone());
-    if should_keep(dst.rhs.comments()) {
-        return Ok(merged_scalar_dst);
-    }
-    if src.is_none() && is_scalar(&dst.rhs) {
-        return Ok(merged_scalar_dst);
-    }
-    if let Some(src) = src
-        && is_scalar(&src.rhs)
-    {
-        if are_scalars_and_equal(&src.rhs, &dst.rhs) && opts.remove_noop_keep_comments {
-            dst.comments = remove_keep(&dst.comments);
-        } else if merged_scalar_dst.is_some() {
-            return Ok(merged_scalar_dst);
-        }
-        return Ok(Some(src.rhs.clone()));
-    }
-    if should_keep(&dst.comments) {
-        return Ok(merged_scalar_dst);
-    }
-    if let (Some(src), SelectMerge::Any) = (src, selects) {
-        return Ok(merge_any_select(&src.rhs, &dst.rhs, opts));
-    }
-    let src_exprs = match src {
-        Some(s) => extract_platform_strings(&s.rhs)?,
-        None => PlatformStrings::default(),
+    let src = src.map(|s| &s.rhs);
+    let selects = if src.is_some() {
+        selects
+    } else {
+        SelectMerge::Platforms
     };
-    let dst_exprs = extract_platform_strings(&dst.rhs)?;
-    let merged = merge_platform_strings(&src_exprs, &dst_exprs, opts)?;
-    Ok(make_platform_strings_expr(merged))
+    match verdict(dst, selects) {
+        Verdict::KeptAttr => {
+            if let Some(src) = src
+                && is_scalar(src)
+                && !is_kept(dst.rhs.comments())
+                && are_scalars_and_equal(src, &dst.rhs)
+                && opts.remove_noop_keep_comments
+            {
+                dst.comments = remove_keep(&dst.comments);
+                return Ok(Some(src.clone()));
+            }
+            Ok(Some(dst.rhs.clone()))
+        }
+        Verdict::MarkedValue => Ok(None),
+        _ if src.is_none() && is_scalar(&dst.rhs) => Ok(None),
+        _ if src.is_some_and(is_scalar) => Ok(src.cloned()),
+        Verdict::Unmergeable => match selects {
+            SelectMerge::Platforms => Err(()),
+            SelectMerge::Any => Ok(Some(dst.rhs.clone())),
+        },
+        Verdict::Mergeable => match (src, selects) {
+            (Some(src), SelectMerge::Any) => Ok(merge_any_select(src, &dst.rhs, opts)),
+            _ => {
+                let src_exprs = match src {
+                    Some(s) => extract_platform_strings(s)?,
+                    None => PlatformStrings::default(),
+                };
+                let dst_exprs = extract_platform_strings(&dst.rhs)?;
+                let merged = merge_platform_strings(&src_exprs, &dst_exprs, opts)?;
+                Ok(make_platform_strings_expr(merged))
+            }
+        },
+    }
 }
 
 /// The parts of a value shaped like Gazelle's `PlatformStrings`: a list plus
@@ -160,6 +289,15 @@ struct PlatformStrings {
     os: Option<DictExpr>,
     arch: Option<DictExpr>,
     platform: Option<DictExpr>,
+}
+
+/// The parts of a [`PlatformStrings`], borrowed from the value.
+#[derive(Debug, Clone, Copy, Default)]
+struct PlatformParts<'a> {
+    generic: Option<&'a ListExpr>,
+    os: Option<&'a DictExpr>,
+    arch: Option<&'a DictExpr>,
+    platform: Option<&'a DictExpr>,
 }
 
 /// GOOS/GOARCH pairs rules_go knows, which select keys are matched against.
@@ -235,8 +373,25 @@ enum Which {
     Platform,
 }
 
+/// `expr` as a [`PlatformStrings`], as Gazelle's `extractPlatformStringsExprs`.
 fn extract_platform_strings(expr: &Expr) -> Result<PlatformStrings, ()> {
-    let mut ps = PlatformStrings::default();
+    let p = platform_parts(expr)?;
+    Ok(PlatformStrings {
+        generic: p.generic.cloned(),
+        os: p.os.cloned(),
+        arch: p.arch.cloned(),
+        platform: p.platform.cloned(),
+    })
+}
+
+/// The parts of `expr`, split at each binary operator: one list, and
+/// selects told apart by the platform their first key other than
+/// `//conditions:default` names; a part of another kind is ignored. `Err`
+/// for a second list, a call other than a one-argument `select` of a dict,
+/// a key that is not a string naming a known platform, or a second select
+/// of one kind.
+fn platform_parts(expr: &Expr) -> Result<PlatformParts<'_>, ()> {
+    let mut ps = PlatformParts::default();
     let mut parts = Vec::new();
     let mut e = expr;
     loop {
@@ -257,7 +412,7 @@ fn extract_platform_strings(expr: &Expr) -> Result<PlatformStrings, ()> {
                 if ps.generic.is_some() {
                     return Err(());
                 }
-                ps.generic = Some((**l).clone());
+                ps.generic = Some(&**l);
             }
             Expr::Call(c) => {
                 if c.x.as_ident() != Some("select") || c.list.len() != 1 {
@@ -299,7 +454,7 @@ fn extract_platform_strings(expr: &Expr) -> Result<PlatformStrings, ()> {
                 if slot.is_some() {
                     return Err(());
                 }
-                *slot = Some((**arg).clone());
+                *slot = Some(&**arg);
             }
             _ => {}
         }
@@ -403,7 +558,7 @@ pub fn merge_list(
     let mut keep_comment = false;
     for v in &dst.list {
         let s = string_value(v).unwrap_or_default();
-        let keep = should_keep(v.comments());
+        let keep = is_kept(v.comments());
         let in_src = !s.is_empty() && src_set.contains(&s);
         if keep || in_src {
             let mut v = v.clone();
@@ -455,21 +610,18 @@ fn merge_dict(
         src: Option<ListExpr>,
         merged: Option<ListExpr>,
     }
-    let mut entries: Vec<Entry> = Vec::new();
-    for kv in &dst.list {
-        let (k, v) = dict_entry(kv)?;
-        if entries.iter().any(|e| e.key == k) {
-            return Err(());
-        }
-        entries.push(Entry {
-            key: k,
-            dst: Some(v),
+    let mut entries: Vec<Entry> = dict_entries(dst)?
+        .into_iter()
+        .map(|(key, v)| Entry {
+            key,
+            dst: Some(v.clone()),
             src: None,
             merged: None,
-        });
-    }
+        })
+        .collect();
     for kv in &src.list {
         let (k, v) = dict_entry(kv)?;
+        let v = v.clone();
         match entries.iter_mut().find(|e| e.key == k) {
             Some(e) => e.src = Some(v),
             None => entries.push(Entry {
@@ -527,7 +679,8 @@ fn merge_dict(
     }))
 }
 
-fn dict_entry(e: &Expr) -> Result<(String, ListExpr), ()> {
+/// A dict entry's string key and list value.
+fn dict_entry(e: &Expr) -> Result<(String, &ListExpr), ()> {
     let Expr::KeyValue(kv) = e else {
         return Err(());
     };
@@ -535,7 +688,21 @@ fn dict_entry(e: &Expr) -> Result<(String, ListExpr), ()> {
     let Expr::List(v) = &kv.value else {
         return Err(());
     };
-    Ok((k, (**v).clone()))
+    Ok((k, v))
+}
+
+/// The entries of an existing select's dict, each a string key and a list,
+/// the keys distinct; `Err` when they are not.
+fn dict_entries(d: &DictExpr) -> Result<Vec<(String, &ListExpr)>, ()> {
+    let mut out: Vec<(String, &ListExpr)> = Vec::with_capacity(d.list.len());
+    for kv in &d.list {
+        let (k, v) = dict_entry(kv)?;
+        if out.iter().any(|(seen, _)| *seen == k) {
+            return Err(());
+        }
+        out.push((k, v));
+    }
+    Ok(out)
 }
 
 fn select(dict: DictExpr) -> Expr {
@@ -680,7 +847,7 @@ pub fn squash_rules(src: &Rule, dst: &mut Rule, filename: &str) -> Result<(), St
         let src_value = src.attr(&key).expect("a listed key is an attribute");
         match dst.attr_assign(&key) {
             None => updates.push((key, Some(src_value.clone()))),
-            Some(a) if !should_keep(&a.comments) => {
+            Some(a) if !is_kept(&a.comments) => {
                 let squashed = squash_exprs(src_value, &a.rhs).map_err(|()| {
                     let (start, end) = a.rhs.span();
                     format!(
@@ -704,7 +871,7 @@ pub fn squash_rules(src: &Rule, dst: &mut Rule, filename: &str) -> Result<(), St
 
 /// Gazelle's `squashExprs`; `Ok(None)` when neither value has a part to keep.
 fn squash_exprs(src: &Expr, dst: &Expr) -> Result<Option<Expr>, ()> {
-    if should_keep(dst.comments()) || is_scalar(dst) {
+    if is_kept(dst.comments()) || is_scalar(dst) {
         return Ok(Some(dst.clone()));
     }
     let x = extract_platform_strings(src)?;
@@ -872,6 +1039,7 @@ pub fn map_expr_strings(e: &Expr, f: &dyn Fn(&str) -> String) -> Option<Expr> {
 mod tests {
     use super::*;
     use crate::rule::File;
+    use starlark_cst::{PrintOptions, Style};
     use std::path::Path;
 
     fn rules(src: &str) -> Vec<Rule> {
@@ -1049,6 +1217,273 @@ mod tests {
             got,
             "x(\n    name = \"n\",\n    srcs = [\n        \"a\",\n    ] + select({\n        \"@io_bazel_rules_go//go/platform:linux\": [\"l\"],\n        \"//conditions:default\": [],\n    }),\n)\n"
         );
+    }
+
+    /// Every keep position and value form the ownership query reads, one
+    /// attribute each.
+    const OWNERSHIP_BUILD: &str = r#"# keep
+x(name = "rule_above", srcs = ["a"])
+
+x(name = "rule_suffix", srcs = ["a"])  # keep
+
+x(  # keep
+    name = "rule_open",
+    srcs = ["a"],
+)
+
+# keep
+x(
+    name = "rule_and_attr",
+    srcs = ["a"],  # keep
+    glob = glob(["*.ts"]),
+    entries = [
+        "a",
+        "b",  # keep
+    ],
+)
+
+x(
+    name = "attrs",
+    # keep
+    line = ["a"],
+    suffix = [
+        "a",
+    ],  # keep
+    glob_keep = glob(["*.ts"]),  # keep
+    scalar_keep = "a",  # keep: reason
+    open = [  # keep
+        "a",
+        "b",
+    ],
+    entries = [
+        "a",
+        "b",  # keep
+        "c",  # keep: reason
+        # keep
+        "d",
+        EXTRA,  # keep
+        EXTRA[0],  # keep
+        ":lbl",  # keep
+        "e",  # keeper
+        "f",  # keep it
+    ],
+    marked =
+        # keep
+        [
+            "a",  # keep
+        ],
+    glob = glob(["*.ts"]),
+    glob_open = glob(  # keep
+        ["*.ts"],
+    ),
+    sel_cfg = select({":cfg": ["a"]}),
+    sel_dup = select({
+        "@io_bazel_rules_go//go/platform:linux": ["a"],
+        "@io_bazel_rules_go//go/platform:linux": ["b"],
+    }),
+    list_glob = ["a"] + glob(["*.ts"]),
+    list_sel = ["a"] + select({":cfg": ["b"]}),
+    sel_platform = ["a"] + select({
+        "@io_bazel_rules_go//go/platform:linux": [
+            "b",  # keep
+            "c",
+        ],
+        "//conditions:default": [],
+    }),
+    sel_default = select({"//conditions:default": ["a"]}),
+    two_lists = ["a"] + ["b"],
+    name_value = SRCS,
+    list_name = ["a"] + SRCS,
+    scalar = "a",
+    number = 1,
+    none = None,
+    call = foo(),
+    dict = {"a": ["b"]},
+    plain = ["a", "b"],
+)
+"#;
+
+    fn ownership_rule(name: &str) -> Rule {
+        rules(OWNERSHIP_BUILD)
+            .into_iter()
+            .find(|r| r.name() == name)
+            .unwrap()
+    }
+
+    /// `e` as source, without its comments.
+    fn bare(e: &Expr) -> String {
+        let mut e = e.clone();
+        *e.comments_mut() = Comments::default();
+        starlark_cst::print_expr(&e, &PrintOptions::new(Style::Default))
+    }
+
+    /// `(state, kept entries as source)` of `rule`'s attribute `key`.
+    fn owner(rule: &Rule, key: &str) -> (State, Vec<String>) {
+        let o = rule.ownership(key).unwrap();
+        (o.state, o.kept.iter().map(|e| bare(e.expr())).collect())
+    }
+
+    #[test]
+    fn ownership_reads_every_keep_position() {
+        use KeptBy::*;
+        use State::*;
+        let none: Vec<String> = Vec::new();
+        let kept = |state: State| (state, none.clone());
+
+        for name in ["rule_above", "rule_suffix"] {
+            let r = ownership_rule(name);
+            assert!(r.should_keep(), "{name}");
+            assert_eq!(owner(&r, "srcs"), kept(Kept(Rule)), "{name}");
+        }
+
+        let r = ownership_rule("rule_open");
+        assert!(
+            !r.should_keep(),
+            "a keep after `(` marks the first argument"
+        );
+        assert_eq!(owner(&r, "name"), kept(Kept(Attr)));
+        assert_eq!(owner(&r, "srcs"), kept(Owned));
+
+        let r = ownership_rule("rule_and_attr");
+        assert_eq!(
+            owner(&r, "srcs"),
+            kept(Kept(Attr)),
+            "the attribute's own mark shows"
+        );
+        assert_eq!(owner(&r, "glob"), kept(Kept(Rule)));
+        assert_eq!(owner(&r, "entries"), (Kept(Rule), vec!["\"b\"".into()]));
+
+        let r = ownership_rule("attrs");
+        assert!(r.ownership("missing").is_none());
+        for key in ["line", "suffix", "glob_keep", "scalar_keep"] {
+            assert_eq!(owner(&r, key), kept(Kept(Attr)), "{key}");
+        }
+        assert_eq!(
+            owner(&r, "open"),
+            (Partial, vec!["\"a\"".into()]),
+            "a keep after `[` marks the first entry only"
+        );
+        assert_eq!(
+            owner(&r, "entries"),
+            (
+                Partial,
+                ["\"b\"", "\"c\"", "\"d\"", "EXTRA", "EXTRA[0]", "\":lbl\""]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        assert_eq!(
+            owner(&r, "marked"),
+            (Owned, vec!["\"a\"".into()]),
+            "a mark on the value itself keeps nothing"
+        );
+        assert_eq!(owner(&r, "sel_platform"), (Partial, vec!["\"b\"".into()]));
+    }
+
+    #[test]
+    fn ownership_reads_every_value_form() {
+        use KeptBy::*;
+        use State::*;
+        let r = ownership_rule("attrs");
+        for key in [
+            "glob",
+            "glob_open",
+            "sel_cfg",
+            "sel_dup",
+            "list_glob",
+            "list_sel",
+            "two_lists",
+            "call",
+        ] {
+            assert_eq!(owner(&r, key), (Kept(Value), vec![]), "{key}");
+        }
+        for key in [
+            "sel_default",
+            "name_value",
+            "list_name",
+            "scalar",
+            "number",
+            "none",
+            "dict",
+            "plain",
+        ] {
+            assert_eq!(owner(&r, key), (Owned, vec![]), "{key}");
+        }
+        let r = ownership_rule("rule_above");
+        assert_eq!(
+            r.ownership("name").unwrap(),
+            Ownership {
+                state: Kept(Rule),
+                kept: vec![]
+            }
+        );
+    }
+
+    /// The merge, before resolution and then after it with no resolve
+    /// attributes, does what the ownership query says, for a generated list
+    /// and for no generated value.
+    #[test]
+    fn the_merge_agrees_with_the_ownership_query() {
+        let show = |e: Option<&Expr>| {
+            e.map(|e| starlark_cst::print_expr(e, &PrintOptions::new(Style::Default)))
+        };
+        for name in ["rule_above", "rule_open", "rule_and_attr", "attrs"] {
+            let old = ownership_rule(name);
+            for key in old.attr_names() {
+                if key == "name" {
+                    continue;
+                }
+                let o = old.ownership(&key).unwrap();
+                let kept: Vec<String> = o.kept.iter().map(|e| bare(e.expr())).collect();
+                for generated in [true, false] {
+                    let src_text = if generated {
+                        format!("x(name = \"{name}\", {key} = [\"g\"])")
+                    } else {
+                        format!("x(name = \"{name}\")")
+                    };
+                    let src = rules(&src_text).remove(0);
+                    let mut dst = old.clone();
+                    let mut log = Vec::new();
+                    for mergeable in [vec![key.clone()], vec![]] {
+                        merge_rules(
+                            &src,
+                            &mut dst,
+                            &mergeable,
+                            SelectMerge::Platforms,
+                            "BUILD",
+                            MergeOptions::default(),
+                            &mut log,
+                        );
+                    }
+                    let before = show(old.attr(&key));
+                    let after = show(dst.attr(&key));
+                    let what = format!("{name}.{key}, generated: {generated}, {o:?}");
+                    match o.state {
+                        State::Kept(_) => assert_eq!(after, before, "{what}"),
+                        State::Owned => {
+                            assert_eq!(after, generated.then(|| "[\"g\"]".to_string()), "{what}")
+                        }
+                        State::Partial => {
+                            let entries = |e: &Expr| -> Vec<String> {
+                                let mut out = Vec::new();
+                                entry_lists(e, &mut out);
+                                out.iter().flat_map(|l| &l.list).map(bare).collect()
+                            };
+                            let got = entries(dst.attr(&key).expect("kept entries remain"));
+                            for k in &kept {
+                                assert!(got.contains(k), "{what}: {k} gone from {got:?}");
+                            }
+                            for e in entries(old.attr(&key).unwrap()) {
+                                if !kept.contains(&e) {
+                                    assert!(!got.contains(&e), "{what}: {e} survived in {got:?}");
+                                }
+                            }
+                            assert_eq!(got.contains(&"\"g\"".to_string()), generated, "{what}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

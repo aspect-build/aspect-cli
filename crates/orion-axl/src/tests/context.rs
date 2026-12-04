@@ -12,6 +12,7 @@ use super::{Fixture, language_file};
 use crate::generate::{AttrValue, GenerateRequest, Provider, generate, with_worker};
 use crate::hooks::{ConfigWrite, ConfigureRequest, OtherConfigs, RuleRequest};
 use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef};
+use crate::ownership::{KeptBy, Ownership, State};
 use crate::view::{BuildFileView, LoadView, RuleView};
 
 fn s(v: &str) -> AttrValue {
@@ -301,6 +302,22 @@ impl Host for FilesHost {
 }
 
 const FILES_LANG: &str = r#"
+def _ownership(r):
+    deps = r.ownership("deps")
+    srcs = r.ownership("srcs")
+    entries = r.expr("deps").list
+    return [deps.state, deps.kept_by] + [e if type(e) == "string" else e.source for e in deps.kept] + [
+        srcs.state,
+        str(srcs.kept_by),
+        str(len(srcs.kept)),
+        str(r.ownership("none")),
+        str(len(entries)),
+        str(entries[2].keep),
+        str(r.expr("deps").keep),
+        str(r.expr("srcs").list),
+        str(r.expr("srcs").concat[0].list),
+    ]
+
 def _generate(ctx):
     r = ctx.build_file.rules[0]
     srcs = r.attr("srcs")
@@ -317,7 +334,7 @@ def _generate(ctx):
         "repo": ctx.repo_name,
         "list": srcs.concat[0].literal,
         "glob": g.patterns + g.excludes,
-        "kept": r.kept_items("deps") + [str(r.attr_keep("deps")), str(r.attr_keep("srcs"))],
+        "kept": _ownership(r),
         "match": [str(orion.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(orion.glob.valid("["))],
     })
 
@@ -337,7 +354,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         .clone();
     let file = starlark_cst::parse(
         "BUILD",
-        "lib(\n    name = \"old\",\n    srcs = [\"a.x\"] + glob([\"**/*.x\"], exclude = [\"b.x\"]),\n    # keep\n    deps = [\n        \"k\",  # keep\n        \"d\",\n    ],\n)\n",
+        "lib(\n    name = \"old\",\n    srcs = [\"a.x\"] + glob([\"**/*.x\"], exclude = [\"b.x\"]),\n    # keep\n    deps = [\n        \"k\",  # keep\n        \"d\",\n        X,  # keep\n    ],\n)\n",
     )
     .unwrap();
     let starlark_cst::Expr::Call(call) = &file.stmts[0] else {
@@ -349,11 +366,26 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         };
         AttrValue::Expr(crate::view::ExprValue::new(a.rhs.clone()))
     };
+    let AttrValue::Expr(deps) = attr(2) else {
+        unreachable!()
+    };
+    let starlark_cst::Expr::List(entries) = deps.expr() else {
+        panic!()
+    };
+    let kept = [0, 2]
+        .map(|i| crate::view::ExprValue::new(entries.list[i].clone()))
+        .to_vec();
     let old = Arc::new(RuleView {
         kind: "lib".into(),
         name: "old".into(),
         attrs: vec![("srcs".into(), attr(1)), ("deps".into(), attr(2))],
-        kept: vec!["deps".into()],
+        ownership: vec![(
+            "deps".into(),
+            Ownership {
+                state: State::Kept(KeptBy::Attr),
+                kept,
+            },
+        )],
         ..Default::default()
     });
     let out = generate(
@@ -380,7 +412,24 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
             ("repo".into(), s("repo")),
             ("list".into(), l(&["a.x"])),
             ("glob".into(), l(&["**/*.x", "b.x"])),
-            ("kept".into(), l(&["k", "True", "False"])),
+            (
+                "kept".into(),
+                l(&[
+                    "kept",
+                    "attr",
+                    "k",
+                    "X",
+                    "owned",
+                    "None",
+                    "0",
+                    "None",
+                    "3",
+                    "True",
+                    "False",
+                    "None",
+                    "[\"a.x\"]"
+                ])
+            ),
             ("match".into(), l(&["True", "False"])),
         ]
     );

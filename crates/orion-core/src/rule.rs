@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use bazel_starlark::{BazelFile, FileType, IntoProfile, Profile};
 use orion_axl::AttrValue;
+use orion_axl::ownership::{Ownership, is_kept};
 use orion_axl::values::{SelectMerge, Symbol};
 use starlark_cst::{
     AssignExpr, BinaryExpr, CallExpr, Comment, Comments, DictExpr, DotExpr, Expr, KeyValueExpr,
@@ -169,41 +170,6 @@ pub struct File {
     comments: Comments,
     slots: Vec<Slot>,
     next_id: u64,
-}
-
-/// Whether a comment is a `# keep` comment.
-pub fn is_keep_comment(c: &Comment) -> bool {
-    let text = c.token.strip_prefix('#').unwrap_or(&c.token).trim();
-    text == "keep" || text.starts_with("keep: ")
-}
-
-/// Whether an expression is marked `# keep`, before it or at the end of its
-/// line.
-pub fn should_keep(comments: &Comments) -> bool {
-    comments
-        .before
-        .iter()
-        .chain(&comments.suffix)
-        .any(is_keep_comment)
-}
-
-/// `comments` without its `# keep` comments.
-pub fn remove_keep(comments: &Comments) -> Comments {
-    Comments::new(
-        comments
-            .before
-            .iter()
-            .filter(|c| !is_keep_comment(c))
-            .cloned()
-            .collect(),
-        comments
-            .suffix
-            .iter()
-            .filter(|c| !is_keep_comment(c))
-            .cloned()
-            .collect(),
-        comments.after.clone(),
-    )
 }
 
 /// The sort priority of an attribute name, as Gazelle's rule sync reads it from
@@ -547,9 +513,17 @@ impl Rule {
         self.st.index
     }
 
-    /// Whether the rule is marked `# keep`.
+    /// Whether the rule is marked `# keep`: on the line above it or at the
+    /// end of its closing line, not after its opening parenthesis (which
+    /// marks the first argument).
     pub fn should_keep(&self) -> bool {
-        should_keep(&self.call.comments)
+        is_kept(&self.call.comments)
+    }
+
+    /// The ownership query on attribute `key`: see
+    /// [`crate::merge::ownership`].
+    pub fn ownership(&self, key: &str) -> Option<Ownership> {
+        crate::merge::ownership(self, key)
     }
 
     /// The comment tokens before the rule.
@@ -1378,9 +1352,7 @@ mod tests {
         let f =
             load("x(\n    name = \"n\",  # keep\n    srcs = [\"a\"],  # keep: reason\n) # keep\n");
         assert!(f.rules[0].should_keep());
-        assert!(should_keep(
-            &f.rules[0].attr_assign("srcs").unwrap().comments
-        ));
+        assert!(is_kept(&f.rules[0].attr_assign("srcs").unwrap().comments));
     }
 
     #[test]

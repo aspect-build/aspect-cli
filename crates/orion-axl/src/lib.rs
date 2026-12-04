@@ -16,6 +16,8 @@
 //!   edits `fix` and `resolve` make, and the conversion between plain values
 //!   and Starlark values; [`select`] the expression values `orion.Select`
 //!   and `orion.Glob`.
+//! - [`ownership`] holds the types of the ownership query (who manages an
+//!   existing rule's attribute) and the `# keep` marks it reads.
 //! - [`go_quote`] is orion-extract's Go `strconv.Quote`, behind `orion.go_quote`.
 //! - [`report`] collects what callbacks print and report.
 //! - [`host`] is how a callback asks the core questions about the whole run;
@@ -41,6 +43,7 @@ pub mod host;
 pub mod language;
 pub mod loader;
 pub mod namespace;
+pub mod ownership;
 pub mod report;
 pub mod select;
 pub mod stdlib;

@@ -12,6 +12,10 @@
 //! generated rule is copied into the BUILD file unchanged, comments included,
 //! as Gazelle does when an extension copies an attribute of an existing rule.
 //!
+//! A rule's view answers the ownership query, `rule.ownership(key)` (see
+//! [`crate::ownership`]), with what the core computed when it built the
+//! view, from the verdict its merge acts on.
+//!
 //! A generated rule's view also carries its private data, which
 //! `rule.private(key)` reads and which never reaches the BUILD file. A BUILD
 //! file's view lists its `load` statements as `loads`, each with `name` and
@@ -44,6 +48,7 @@ use starlark::values::{
 use starlark_cst::{Expr, PrintOptions, Style};
 
 use crate::generate::{AttrValue, attr_value};
+use crate::ownership::{Ownership, is_kept};
 
 /// An expression read from a BUILD file, kept verbatim: `orion.Expr`.
 #[derive(Debug, Clone, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -134,15 +139,28 @@ impl ExprValue {
 #[starlark_value(type = "orion.Expr")]
 impl<'v> StarlarkValue<'v> for ExprValue {
     /// `source` is the expression as written; `literal` its plain value when
-    /// it is a literal, else None; `glob` a struct of `patterns` and
-    /// `excludes` when it is a `glob(...)` call, else None; `concat` the two
-    /// operands of a `+`, as `orion.Expr`s, else None.
+    /// it is a literal, else None; `list` the entries of a list expression,
+    /// each a plain value or an `orion.Expr` as `rule.attr` gives them, else
+    /// None; `glob` a struct of `patterns` and `excludes` when it is a
+    /// `glob(...)` call, else None; `concat` the two operands of a `+`, as
+    /// `orion.Expr`s, else None; `keep` whether the expression itself is
+    /// marked `# keep` (see [`crate::ownership`]).
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "source" => Some(heap.alloc(self.source())),
             "literal" => {
                 Some(literal(&self.0).map_or(Value::new_none(), |v| alloc_value(heap, &v)))
             }
+            "list" => Some(match &*self.0 {
+                Expr::List(l) => heap.alloc(
+                    l.list
+                        .iter()
+                        .map(|e| alloc_value(heap, &AttrValue::Expr(ExprValue::new(e.clone()))))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => Value::new_none(),
+            }),
+            "keep" => Some(Value::new_bool(is_kept(self.0.comments()))),
             "glob" => Some(match self.glob() {
                 None => Value::new_none(),
                 Some((patterns, excludes)) => heap.alloc(AllocStruct([
@@ -162,7 +180,7 @@ impl<'v> StarlarkValue<'v> for ExprValue {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["source", "literal", "glob", "concat"]
+        ["source", "literal", "list", "glob", "concat", "keep"]
             .map(str::to_owned)
             .to_vec()
     }
@@ -182,8 +200,10 @@ pub struct RuleView {
     pub args: Vec<AttrValue>,
     /// The private data the rule was generated with.
     pub private: Vec<(String, AttrValue)>,
-    /// The attributes whose assignment is marked `# keep`.
-    pub kept: Vec<String>,
+    /// The answer of the ownership query for each attribute the generator
+    /// does not manage entirely or that has entries marked `# keep`; an
+    /// attribute missing here is owned.
+    pub ownership: Vec<(String, Ownership)>,
     /// Whether the rule itself is marked `# keep`.
     pub keep: bool,
 }
@@ -191,6 +211,18 @@ pub struct RuleView {
 impl RuleView {
     fn get(&self, key: &str) -> Option<&AttrValue> {
         self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// The ownership of attribute `key`, or `None` when the rule has none.
+    pub fn ownership(&self, key: &str) -> Option<&Ownership> {
+        static OWNED: Ownership = Ownership::OWNED;
+        self.get(key)?;
+        Some(
+            self.ownership
+                .iter()
+                .find(|(k, _)| k == key)
+                .map_or(&OWNED, |(_, o)| o),
+        )
     }
 }
 
@@ -568,38 +600,34 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Whether the assignment of attribute `key` is marked `# keep`, before
-    /// it or at the end of its line.
-    fn attr_keep<'v>(
+    /// Who manages attribute `key`, as the merge before resolution treats
+    /// it, or None when the rule has no such attribute: a struct of `state`
+    /// (`"owned"`, `"partial"` or `"kept"`), `kept_by` (why a kept value is
+    /// kept: `"attr"`, `"rule"` or `"value"`, else None) and `kept` (the
+    /// entries marked `# keep`, each a plain value or an `orion.Expr`). See
+    /// [`crate::ownership`].
+    fn ownership<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] key: &str,
-    ) -> anyhow::Result<bool> {
-        Ok(Rule::of(this).view.kept.iter().any(|k| k == key))
-    }
-
-    /// The strings of attribute `key`'s list that are marked `# keep`, in
-    /// order; empty when the attribute is not a list expression.
-    fn kept_items<'v>(
-        this: Value<'v>,
-        #[starlark(require = pos)] key: &str,
-    ) -> anyhow::Result<Vec<String>> {
-        let Some(AttrValue::Expr(e)) = Rule::of(this).view.get(key) else {
-            return Ok(Vec::new());
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let Some(o) = Rule::of(this).view.ownership(key) else {
+            return Ok(Value::new_none());
         };
-        let Expr::List(l) = e.expr() else {
-            return Ok(Vec::new());
-        };
-        Ok(l.list
+        let kept: Vec<Value<'v>> = o
+            .kept
             .iter()
-            .filter(|x| {
-                let c = x.comments();
-                c.before.iter().chain(&c.suffix).any(|c| {
-                    let text = c.token.strip_prefix('#').unwrap_or(&c.token).trim();
-                    text == "keep" || text.starts_with("keep: ")
-                })
-            })
-            .filter_map(|x| x.as_str().map(str::to_owned))
-            .collect())
+            .map(|e| alloc_value(heap, &AttrValue::Expr(e.clone())))
+            .collect();
+        Ok(heap.alloc(AllocStruct([
+            ("state", heap.alloc(o.state_name())),
+            (
+                "kept_by",
+                o.kept_by_name()
+                    .map_or(Value::new_none(), |k| heap.alloc(k)),
+            ),
+            ("kept", heap.alloc(kept)),
+        ])))
     }
 
     /// The private data `key` the rule was generated with, or `default`.
