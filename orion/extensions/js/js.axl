@@ -1544,7 +1544,7 @@ def _resolve_import(ctx: orion.RuleContext, i: list, group: str) -> tuple:
     return _resolve_named(ctx, i, group)
 
 def _resolve_types(ctx: orion.RuleContext, kind: str, i: list) -> list[str]:
-    """`resolveImportTypes`: the `@types` package of a package or Node.js builtin import, else, for an unresolved one, the rules whose `declare module` names it. A `FILE` import names no package and no ambient module, so it has none."""
+    """`resolveImportTypes`: the `@types` package of a package or Node.js builtin import, else, for an unresolved one, the rules whose `declare module` names it. A `declare module` name matches only an import of exactly that name, never as a pattern such as `"*.svg"`, and a `FILE` import names no package and no ambient module of an exact name, so it has none."""
     if _class_of(i) == FILE:
         return []
     if kind == "native":

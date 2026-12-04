@@ -1995,10 +1995,13 @@ whose reference output varies between runs.
   resolves to nothing, aspect-gazelle's `resolveImportTypes` looks its workspace path
   up among the names of `declare module` statements, so a root-level `./lib/thing`,
   the path `lib/thing`, resolves to the rule of a file declaring `declare module
-  "lib/thing"`. TypeScript matches an ambient module declaration only against a
-  non-relative module name, so that declaration never applies to `./lib/thing`.
-  Orion looks `declare module` names up only for a package specifier (see JS
-  specifier classes in [Index and resolve](#index-and-resolve)). Repros, against the
+  "lib/thing"`. TypeScript matches an exact-name ambient module declaration such as
+  that one only against a non-relative module name, so it never applies to
+  `./lib/thing`; only a pattern declaration such as `declare module "*.svg"` can
+  match a relative import, and neither engine reads patterns, as aspect-gazelle
+  looks the path up as an exact name. Orion looks `declare module` names up only for
+  a package specifier (see JS specifier classes in
+  [Index and resolve](#index-and-resolve)). Repros, against the
   prebuilt-v0.0.30 binary, each with `main.ts` importing `./lib/thing`, which no file
   provides, and `types/m.d.ts` declaring `declare module "lib/thing"`:
   - with `# gazelle:js_validate_import_statements off` at the root
