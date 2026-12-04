@@ -755,14 +755,14 @@ def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_la
         if e in data_files:
             sources[e] = True
         elif "*" not in e:
-            _add_import(imports, _new_import(paths.join(ctx.rel, e), e, pkg_path, optional = True))
-    _add_package_json_files(ctx, cfg, pkg_path, files, data_files, sources, imports)
+            _add_file_import(imports, ctx.rel, e)
+    _add_package_json_files(ctx, cfg, files, data_files, sources, imports)
 
-    # A package is not publishable without its package.json: a source when this rule owns it, else a dep on the rule that does, such as one of a `js_files` group.
+    # A package is not publishable without its package.json: a source when this rule owns it, else a dep on the rule that does, such as one of a `js_files` group. A testonly owner (a test group) fails Bazel analysis, since the package target is not testonly.
     if PACKAGE_JSON in data_files:
         sources[PACKAGE_JSON] = True
     else:
-        _add_import(imports, _new_import(pkg_path, PACKAGE_JSON, pkg_path, optional = True))
+        _add_file_import(imports, ctx.rel, PACKAGE_JSON)
     kind = "js_library" if cfg["package_target_kind"] == "js_library" else "npm_package"
     name = render_npm_package_name(cfg, package_name)
     info = {
@@ -780,13 +780,14 @@ def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_la
     ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
     _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
 
-def _add_package_json_files(ctx, cfg, pkg_path, patterns, data_files, sources, imports) -> None:
+def _add_file_import(imports: dict[str, typing.Any], rel: str, f: str) -> None:
+    """`addFileImport`: an import of `f`, relative to the package directory `rel`, for a file the package target references through its `package.json` but that is not one of its data files: an entry such as `main` or `exports`, a `files` entry, or the `package.json` itself. It resolves to the rule that owns the file, and is optional because `package.json` references are experimental, and a referenced file may not exist anywhere, in which case npm does not publish it."""
+    _add_import(imports, _new_import(paths.join(rel, f), f, paths.join(rel, PACKAGE_JSON), optional = True))
+
+def _add_package_json_files(ctx, cfg, patterns, data_files, sources, imports) -> None:
     """`addPackageJsonFiles`: the files a `package.json` publishes."""
     if not patterns:
         return
-
-    def add_file_import(f):
-        _add_import(imports, _new_import(paths.join(ctx.rel, f), f, pkg_path, optional = True))
 
     includes = []
     excludes = []
@@ -802,7 +803,7 @@ def _add_package_json_files(ctx, cfg, pkg_path, patterns, data_files, sources, i
         if not is_data:
             includes.append(pattern + "/**")
         if not [c for c in "*?[{".elems() if c in pattern] and not is_data:
-            add_file_import(pattern)
+            _add_file_import(imports, ctx.rel, pattern)
         else:
             includes.append(pattern)
     if not includes:
@@ -816,7 +817,7 @@ def _add_package_json_files(ctx, cfg, pkg_path, patterns, data_files, sources, i
             sources[f] = True
     for f in ctx.files.generated:
         if matches(f) and not is_import_ignored(cfg, f):
-            add_file_import(f)
+            _add_file_import(imports, ctx.rel, f)
 
 def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> None:
     """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`.
