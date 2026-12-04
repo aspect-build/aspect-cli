@@ -20,9 +20,12 @@
 //!
 //! The repositories' tier-3 cases ([`crate::tier3`]) run here too, on their
 //! recorded input patches, and the summary counts them apart from the tier-2
-//! cases. One with an `accepted` difference is skipped, with the reason, and
-//! `run` fails unless `docs/orion/plan.md` names it among the known
-//! differences ([`Manifest::check_documented`]).
+//! cases. One with an `accepted` difference is skipped, with the reason; one
+//! with a `reference_skew` runs against its settled output, the engine
+//! under test's; and `run` fails unless `docs/orion/plan.md` names each such
+//! case among the known differences ([`Manifest::check_documented`]) and
+//! each `reference_skew` names a tier-1 case of a known difference
+//! ([`Manifest::check_reference_skews`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -68,6 +71,11 @@ pub fn command(
     manifest
         .check_documented(&crate::corpus::read_plan(parity_dir)?)
         .context("checking docs/orion/plan.md")?;
+    manifest
+        .check_reference_skews(&crate::corpus::Corpus::load(
+            &parity_dir.join("corpus.json"),
+        )?)
+        .context("checking tier2/cases.json")?;
     let kinds = KindsTable::load(&dir.join("kinds.json"))?;
     let selected = sel.apply(&repos.repos)?;
     let engine = engine::by_name(engine_name, parity_dir)?;

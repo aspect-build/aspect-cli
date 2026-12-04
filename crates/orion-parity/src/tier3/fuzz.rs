@@ -875,6 +875,7 @@ fn record(
             signature: Some(f.signature.clone()),
             origin: Some(f.replay.clone()),
             accepted: None,
+            reference_skew: None,
             note: None,
         });
         manifest.put(rc);

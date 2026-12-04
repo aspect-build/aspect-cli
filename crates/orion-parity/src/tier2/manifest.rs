@@ -44,6 +44,10 @@
 //!   replays that finding; optionally `accepted`, why the reference's output
 //!   varies between runs, which makes `tier2 run` skip the case and which
 //!   the plan's known differences must name ([`Manifest::check_documented`]);
+//!   optionally `reference_skew`, the id of the tier-1 case of the known
+//!   difference the finding shows ([`Manifest::check_reference_skews`]),
+//!   whose expected output is then the engine under test's, which `tier2
+//!   settle` records, and which the plan's known differences must name too;
 //!   and optionally `note`, what is known about an open finding.
 
 use std::collections::BTreeMap;
@@ -111,6 +115,8 @@ pub struct CaseRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_skew: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
@@ -158,20 +164,49 @@ impl Manifest {
     }
 
     /// Checks that `plan`, the text of `docs/orion/plan.md`, names each case
-    /// with an `accepted` difference in its known differences
-    /// ([`crate::corpus::check_plan_names`]). An accepted case records output
-    /// of the reference that varies between runs, so unlike a tier-1 known
-    /// difference it has no matching case: no settled reference output pins
-    /// its boundary.
+    /// with an `accepted` difference or a `reference_skew` in its known
+    /// differences ([`crate::corpus::check_plan_names`]). An accepted case
+    /// records output of the reference that varies between runs, so unlike a
+    /// tier-1 known difference it has no matching case: no settled reference
+    /// output pins its boundary. A case with a `reference_skew` is an instance
+    /// of a tier-1 known difference, whose matching cases pin the boundary.
     pub fn check_documented(&self, plan: &str) -> Result<()> {
         let ids: Vec<&str> = self
             .repos
             .iter()
             .flat_map(|r| &r.cases)
-            .filter(|c| c.accepted.is_some())
+            .filter(|c| c.accepted.is_some() || c.reference_skew.is_some())
             .map(|c| c.id.as_str())
             .collect();
         crate::corpus::check_plan_names(plan, &ids)
+    }
+
+    /// Checks that each case's `reference_skew` names a tier-1 case of
+    /// `corpus` that records a known difference, and that no case is both
+    /// `accepted` and a known difference.
+    pub fn check_reference_skews(&self, corpus: &crate::corpus::Corpus) -> Result<()> {
+        for c in self.repos.iter().flat_map(|r| &r.cases) {
+            let Some(skew) = &c.reference_skew else {
+                continue;
+            };
+            if c.accepted.is_some() {
+                bail!("{}: a case is either accepted or a known difference", c.id);
+            }
+            let known = corpus.cases.iter().any(|k| {
+                &k.id == skew
+                    && matches!(
+                        k.reference_skew,
+                        Some(crate::corpus::ReferenceSkew::Difference(_))
+                    )
+            });
+            if !known {
+                bail!(
+                    "{}: reference_skew {skew} is no tier-1 case of a known difference",
+                    c.id
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Replaces or adds `repo`, keeping the repositories sorted by id.
@@ -225,5 +260,46 @@ mod tests {
         assert!(err.to_string().contains("do not name r/fuzz/s1-2"), "{err}");
         assert!(m.check_documented("`r/fuzz/s1-2`").is_err());
         assert!(manifest("").check_documented("").is_ok());
+        let skew = manifest(r#","reference_skew":"s/known""#);
+        assert!(skew.check_documented(&plan("- `r/fuzz/s1-2`")).is_ok());
+        assert!(skew.check_documented(&plan("- `s/known`")).is_err());
+    }
+
+    #[test]
+    fn a_reference_skew_names_a_known_difference() {
+        let corpus: crate::corpus::Corpus = serde_json::from_str(
+            r#"{"version":1,"cases":[
+            {"id":"s/match","tier":1,"source":{"fixture":"m"},"languages":["js"],"reference":"r","arguments":[]},
+            {"id":"s/known","tier":1,"source":{"fixture":"f"},"languages":["js"],"reference":"r","arguments":[],
+             "reference_skew":{"reason":"a","reference":"b","upstream":"none filed yet","matching":["s/match"]},
+             "tags":["reference-skew"]},
+            {"id":"s/older","tier":1,"source":{"fixture":"o"},"languages":["js"],"reference":"r","arguments":[],
+             "reference_skew":"older core","tags":["reference-skew"]}]}"#,
+        )
+        .unwrap();
+        let check = |extra: &str| manifest(extra).check_reference_skews(&corpus);
+        assert!(check("").is_ok());
+        assert!(check(r#","reference_skew":"s/known""#).is_ok());
+        for (extra, why) in [
+            (
+                r#","reference_skew":"s/match""#,
+                "no tier-1 case of a known difference",
+            ),
+            (
+                r#","reference_skew":"s/older""#,
+                "no tier-1 case of a known difference",
+            ),
+            (
+                r#","reference_skew":"s/none""#,
+                "no tier-1 case of a known difference",
+            ),
+            (
+                r#","reference_skew":"s/known","accepted":"varies""#,
+                "either accepted or a known difference",
+            ),
+        ] {
+            let err = check(extra).unwrap_err().to_string();
+            assert!(err.contains(why), "{extra}: {err}");
+        }
     }
 }

@@ -1870,6 +1870,18 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   boundary. A deliberate difference a finding shows, where the reference's output is
   reproducible, becomes a tier-1 known difference with matching cases instead. An
   open finding stays a failing case, with a `note` on what is known of its cause.
+- **Known differences.** A finding that shows a documented known difference is
+  recorded like any other, then marked: its recipe gets `reference_skew`, the id of
+  the tier-1 case of that difference, and loses `expected`, and `tier2 settle`
+  records Orion's output for it, refusing while the reference's output is the same.
+  `tier2 run` holds Orion to that output, and fails unless the difference's entry
+  in [Known differences](#known-differences) names the case and its
+  `reference_skew` names a tier-1 case that records a known difference. Its key
+  makes later sessions count the same finding as known, as any recorded case's
+  does. A known difference is matched by the exact key, not by its ops alone: the
+  same difference reached through another shape of output is recorded again,
+  since a key of ops alone would count a new cause behind a common op, such as
+  `add-file`, as known.
 - **JS shapes and partial runs.** The JS rule ops and seeds run only where
   aspect-gazelle is the reference with JS enabled, and partial runs only where
   aspect-gazelle is the reference, as its tier-1 suites are the ones that pin
@@ -1923,7 +1935,8 @@ tier-1 case that `run` runs (not retired) and has no `reference_skew`
 (`orion-parity` refuses a corpus otherwise), and `run` fails unless this section
 names every such case and its `matching` cases by id. `tier2 run` likewise fails
 unless this section names every tier-3 case that carries `accepted` (see Tier 3),
-whose reference output varies between runs.
+whose reference output varies between runs, or a `reference_skew`, a fuzzing
+finding that shows one of the differences below.
 
 - **buf before proto.** At a buf module root, rules_buf sets proto's
   `strip_import_prefix` to the root. In Gazelle a directory's proto settings are its

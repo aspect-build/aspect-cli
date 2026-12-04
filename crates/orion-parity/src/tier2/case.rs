@@ -456,6 +456,7 @@ mod tests {
             signature: None,
             origin: None,
             accepted: None,
+            reference_skew: None,
             note: None,
         };
         let changes = tree.recipe_changes(&parity, "r", &cr).unwrap();

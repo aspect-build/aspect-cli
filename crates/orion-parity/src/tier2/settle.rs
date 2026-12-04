@@ -4,6 +4,10 @@
 //! patch from the checked-in BUILD files to the reference's, under
 //! `orion/parity/baselines/`, and its exit code.
 //!
+//! A tier-3 case with a `reference_skew`, an instance of a known difference,
+//! is settled with Orion's output instead ([`crate::engine::DEFAULT`]), and
+//! only while the reference's output still differs from it.
+//!
 //! Only unsettled cases run unless `--resettle` is given. A baseline of the
 //! settled repositories that no case names any more is deleted. The restore
 //! rate, the share of cases the reference settles as `checked-in`, is printed
@@ -68,6 +72,7 @@ pub fn command(
     let kinds = KindsTable::load(&dir.join("kinds.json"))?;
     let selected = sel.apply(&repos.repos)?;
     let engine = engine::by_name("reference", parity_dir)?;
+    let orion = engine::by_name(engine::DEFAULT, parity_dir)?;
     let cache = fetch::cache_root()?;
 
     let mut work: Vec<(usize, usize)> = Vec::new();
@@ -111,7 +116,8 @@ pub fn command(
 
     let results = super::parallel(&work, jobs, |&(r, c)| {
         let (rc, tree) = &trees[r];
-        settle_one(engine.as_ref(), parity_dir, rc, tree, c).with_context(|| rc.cases[c].id.clone())
+        settle_one(engine.as_ref(), orion.as_ref(), parity_dir, rc, tree, c)
+            .with_context(|| rc.cases[c].id.clone())
     });
 
     let mut reports: BTreeMap<String, RepoReport> = BTreeMap::new();
@@ -203,25 +209,43 @@ pub fn command(
     })
 }
 
+/// Settles case `c` of `rc` with `reference`'s output, or, for a case with
+/// a `reference_skew`, with `orion`'s, failing when the reference's agrees.
 fn settle_one(
-    engine: &dyn Engine,
+    reference: &dyn Engine,
+    orion: &dyn Engine,
     parity_dir: &Path,
     rc: &RepoCases,
     tree: &RepoTree,
     c: usize,
 ) -> Result<Settled> {
     let cr = &rc.cases[c];
-    if let Some(reason) = case::skip_reason(engine, rc) {
+    if let Some(reason) = case::skip_reason(reference, rc) {
         bail!("the reference cannot run this repository: {reason}");
     }
     let changes = tree.recipe_changes(parity_dir, &rc.id, cr)?;
     if case::digest(&changes) != cr.input {
         bail!("the recipe no longer produces its recorded input; re-run `tier2 cases`");
     }
-    let m = case::materialize(tree, &changes)?;
-    let out = case::run_engine(engine, rc, &cr.extra_arguments, &m.root);
-    let got = super::tree::build_files(&m.root)?;
-    if out.exit_code == 0 && got == tree.build_files {
+    let run = |engine: &dyn Engine| -> Result<(i32, patch::Files)> {
+        let m = case::materialize(tree, &changes)?;
+        let out = case::run_engine(engine, rc, &cr.extra_arguments, &m.root);
+        Ok((out.exit_code, super::tree::build_files(&m.root)?))
+    };
+    let (exit_code, got) = run(reference)?;
+    let (exit_code, got) = match &cr.reference_skew {
+        None => (exit_code, got),
+        Some(skew) => {
+            let ours = run(orion)?;
+            if ours == (exit_code, got) {
+                bail!(
+                    "the reference's output is Orion's, so the case shows no difference: drop its reference_skew ({skew})"
+                );
+            }
+            ours
+        }
+    };
+    if exit_code == 0 && got == tree.build_files {
         return Ok(Settled {
             expected: CHECKED_IN.into(),
             exit_code: 0,
@@ -230,7 +254,7 @@ fn settle_one(
     }
     Ok(Settled {
         expected: baseline_path(&cr.id),
-        exit_code: out.exit_code,
+        exit_code,
         patch: Some(patch::diff(&tree.build_files, &got)),
     })
 }

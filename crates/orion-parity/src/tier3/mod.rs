@@ -28,8 +28,10 @@
 //! `tier2 run` runs it with no reference, so the PR job holds Orion to it. Its `signature` makes
 //! later sessions count the same difference as known. A case whose reference
 //! output varies between runs carries `accepted` with the reason, which the
-//! plan's known differences must name, and `tier2 run` skips it; an open one
-//! may carry a `note`.
+//! plan's known differences must name, and `tier2 run` skips it; one that
+//! shows a known difference carries `reference_skew`, the tier-1 case of that
+//! difference, and is settled with Orion's output; an open one may carry a
+//! `note`.
 //!
 //! # Files
 //!
