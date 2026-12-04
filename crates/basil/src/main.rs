@@ -60,6 +60,10 @@
 //! write no log at all for an rc-file path — reporting a working feature as a
 //! missing log.
 //!
+//! Every verb refuses a short option written with `=` (`-c=opt`), literal or in a
+//! `--default_override` payload, with Bazel's `Invalid options syntax` and exit 2,
+//! as Bazel does (see [`refuse_short_option_with_value`]).
+//!
 //! Scenarios are added in `scenario`. Pick names that document the behavior
 //! they exercise (`success`, `cache_evicted_no_retry`, etc.) so the AXL test
 //! reads obviously: `ctx.bazel.build(flags = ["--scenario=cache_evicted_no_retry"], ...)`.
@@ -114,6 +118,7 @@ fn main() {
         eprintln!("FATAL: Unknown startup option: '--version'.");
         process::exit(2);
     }
+    refuse_short_option_with_value(&args, verb);
     match verb {
         "info" => run_info(&args),
         "build" | "test" => run_build(&args, verb),
@@ -127,6 +132,38 @@ fn main() {
         other => {
             eprintln!("basil: unsupported verb: {other}");
             process::exit(2);
+        }
+    }
+}
+
+/// Fail as Bazel does on a short option written with `=` (`-c=opt`), literal or
+/// carried by a `--default_override` payload: Bazel has no such form, and exits
+/// 2 with `Invalid options syntax`.
+///
+/// The literal tokens and each [`bazel::rc::override_buckets`] bucket for `verb`
+/// are read as Bazel parses them, one stream at a time and up to a `--`. Basil
+/// does not know which flags take a value, so the token after a bare `--long`
+/// flag is taken as its value and never checked: `--copt -DFOO=1` passes.
+fn refuse_short_option_with_value(args: &[String], verb: &str) {
+    let tokens: Vec<&str> = args.iter().map(String::as_str).collect();
+    let literals: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|t| !bazel::rc::is_default_override(t))
+        .collect();
+    let buckets = bazel::rc::override_buckets(&tokens, verb);
+    for stream in buckets.iter().chain([&literals]) {
+        let mut is_value = false;
+        for option in stream.iter().copied().take_while(|t| *t != "--") {
+            if std::mem::take(&mut is_value) {
+                continue;
+            }
+            if option.starts_with("--") {
+                is_value = !option.contains('=');
+            } else if option.starts_with('-') && option.contains('=') {
+                eprintln!("ERROR: {option} :: Invalid options syntax: {option}");
+                process::exit(2);
+            }
         }
     }
 }
