@@ -4,7 +4,8 @@
 //! learns of its directory's name, other directories and `alias_kind`, an AST
 //! query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `ctx.report`, `fix`, the lifecycle callbacks,
-//! `map_kind` and `alias_kind`, resolution through the index, lazy indexing,
+//! `map_kind` and `alias_kind` and the ownership query through them,
+//! resolution through the index, lazy indexing,
 //! drivers of their own, a parallel run giving exactly what a serial run
 //! gives, and messages quoting as their references' Go releases do.
 //!
@@ -802,6 +803,98 @@ fn map_kind_renames_rules_and_loads_the_replacement() {
         std::fs::read_to_string(root.join("w/BUILD.bazel")).unwrap(),
         "# gazelle:alias_kind wrapped_lib lib\n\nwrapped_lib(\n    name = \"w\",\n    srcs = [\"w.src\"],\n)\n"
     );
+}
+
+/// Generates a `lib` named `n` from a directory's `.src` files, and a
+/// `report` whose `state` is what the ownership query says the merge does
+/// with the `assets` of the existing rule named `n`.
+const OWNERSHIP_REPORTER: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if not srcs:
+        return
+    ctx.targets.add("lib", "n", attrs = {"srcs": srcs})
+    for r in ctx.build_file.rules if ctx.build_file else []:
+        if r.name == "n":
+            ctx.targets.add("report", "report", attrs = {"state": r.ownership("assets").state})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "assets"]),
+        orion.kind(name = "report", mergeable = ["state"]),
+    ],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+)
+"#;
+
+/// The ownership query answers for an existing rule with the kind info the
+/// merge uses for it, through chains of `map_kind` replacements, an
+/// `alias_kind` wrapper of a kind in such a chain and a `map_kind` loop: a
+/// `lib` drops an `assets` it did not generate, which a kind no declared
+/// kind merges as keeps.
+#[test]
+fn the_ownership_query_follows_map_kind_chains_as_the_merge_does() {
+    const CHAIN2: &str =
+        "# gazelle:map_kind lib my_lib //:m.bzl\n# gazelle:map_kind my_lib my_lib2 //:m.bzl\n";
+    const CHAIN3: &str = "# gazelle:map_kind lib my_a //:m.bzl\n# gazelle:map_kind my_a my_b //:m.bzl\n# gazelle:map_kind my_b my_c //:m.bzl\n";
+    const LOOP: &str =
+        "# gazelle:map_kind lib my_lib //:m.bzl\n# gazelle:map_kind my_lib lib //:m.bzl\n";
+    let alias_end = format!("{CHAIN2}# gazelle:alias_kind wrapped my_lib2\n");
+    let alias_mid = format!("{CHAIN2}# gazelle:alias_kind wrapped my_lib\n");
+    // (directory, directives, existing kind, the query's answer)
+    let cases: [(&str, &str, &str, &str); 11] = [
+        ("plain", "", "lib", "owned"),
+        ("undeclared", "", "other", "unmanaged"),
+        ("chain2_end", CHAIN2, "my_lib2", "owned"),
+        ("chain2_mid", CHAIN2, "my_lib", "owned"),
+        ("chain3_end", CHAIN3, "my_c", "owned"),
+        ("chain3_mid", CHAIN3, "my_b", "owned"),
+        ("chain3_first", CHAIN3, "my_a", "owned"),
+        ("alias_end", &alias_end, "wrapped", "owned"),
+        ("alias_mid", &alias_mid, "wrapped", "owned"),
+        ("loop_declared", LOOP, "lib", "owned"),
+        ("loop_mapped", LOOP, "my_lib", "unmanaged"),
+    ];
+    let (_dir, specs) = inline_language(OWNERSHIP_REPORTER);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut files = vec![("WORKSPACE".to_owned(), String::new())];
+    for (dir, directives, kind, _) in &cases {
+        files.push((
+            format!("{dir}/BUILD.bazel"),
+            format!(
+                "{directives}\n{kind}(\n    name = \"n\",\n    srcs = [\"old.src\"],\n    assets = [\"x.json\"],\n)\n"
+            ),
+        ));
+        files.push((format!("{dir}/a.src"), String::new()));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    write_tree(&root, &files);
+    let out = run(&specs, &options(&root));
+    assert!(
+        out.stderr.contains("found loop of map_kind replacements"),
+        "{}",
+        out.stderr
+    );
+    for (dir, _, kind, want) in &cases {
+        let build = std::fs::read_to_string(root.join(dir).join("BUILD.bazel")).unwrap();
+        assert!(
+            build.contains(&format!("state = \"{want}\"")),
+            "{dir} ({kind}): want {want} in\n{build}"
+        );
+        assert_eq!(
+            build.contains("x.json"),
+            *want == "unmanaged",
+            "{dir} ({kind}): the merge disagrees with {want}:\n{build}"
+        );
+    }
 }
 
 /// A tree of `n` directories, each with a source and a use of its parent's.

@@ -528,9 +528,12 @@ fn canonical(p: &Path, arg: &str) -> Result<PathBuf, String> {
 }
 
 /// The state of a directory's rules that indexing, resolution and the
-/// ownership query read: Gazelle's meta-resolver for one package.
+/// ownership query read: Gazelle's meta-resolver for one package, and the
+/// directory's `map_kind` and `alias_kind` as its merge applies them.
 struct KindState<'a> {
     alias_map: &'a BTreeMap<String, String>,
+    kind_map: &'a BTreeMap<String, MappedKind>,
+    /// The mappings the meta-resolver looks a kind up in.
     mapped: Vec<MappedKind>,
 }
 
@@ -539,8 +542,10 @@ impl<'a> KindState<'a> {
     /// knows.
     fn none() -> KindState<'static> {
         static NO_ALIASES: BTreeMap<String, String> = BTreeMap::new();
+        static NO_MAPPINGS: BTreeMap<String, MappedKind> = BTreeMap::new();
         KindState {
             alias_map: &NO_ALIASES,
+            kind_map: &NO_MAPPINGS,
             mapped: Vec::new(),
         }
     }
@@ -548,14 +553,22 @@ impl<'a> KindState<'a> {
     /// The state `c`'s `map_kind` and `alias_kind` give, for rules as the
     /// file has them.
     fn of(c: &'a Config) -> KindState<'a> {
+        KindState::with(c, c.kind_map.values().cloned().collect())
+    }
+
+    /// The state of `c`'s directory with `mapped` for the meta-resolver.
+    fn with(c: &'a Config, mapped: Vec<MappedKind>) -> KindState<'a> {
         KindState {
             alias_map: &c.alias_map,
-            mapped: c.kind_map.values().cloned().collect(),
+            kind_map: &c.kind_map,
+            mapped,
         }
     }
 
-    /// The kind its language knows a rule of kind `kind` by: the kind an
-    /// `alias_kind` wrapper wraps, then the kind a `map_kind` maps from.
+    /// The kind its language knows a rule of kind `kind` by for indexing
+    /// and resolution, as Gazelle's meta-resolver looks it up: the kind an
+    /// `alias_kind` wrapper wraps, then the kind one `map_kind` step maps
+    /// from.
     fn known_kind(&self, kind: &str) -> String {
         let mut kind = self.alias_map.get(kind).map_or(kind, String::as_str);
         if let Some(m) = self.mapped.iter().find(|m| m.kind_name == kind) {
@@ -564,19 +577,42 @@ impl<'a> KindState<'a> {
         kind.to_owned()
     }
 
+    /// The kind the merge renames a rule of kind `kind` to: the end of its
+    /// `map_kind` chain as [`lookup_map_kind`] follows it, or `kind` itself
+    /// when it has none or the chain loops, which leaves the rule as it is.
+    fn merged_as(&self, kind: &str) -> String {
+        match lookup_map_kind(self.kind_map, kind) {
+            Ok(Some(m)) => m.kind_name,
+            Ok(None) | Err(_) => kind.to_owned(),
+        }
+    }
+
     /// The kind info the merge uses for `r`, which answers its ownership
-    /// query: its language's, when generated, else that of the kind its
-    /// language knows it by, from `kinds`; `None` for a kind no language
-    /// declares.
+    /// query: its language's, when generated, else that of the generated
+    /// rules the merge matches `r` with, from `kinds`. The merge renames
+    /// every rule to the kind it [merges as](Self::merged_as) and matches a
+    /// rule with generated rules of that kind or, for an `alias_kind`
+    /// wrapper, of the kind it wraps, renamed the same way. Those are the
+    /// rules of the declared kind `map_kind` renames to it, else of that
+    /// kind itself; `None` when no declared kind merges as either.
     fn kind_info(
         &self,
         kinds: &BTreeMap<String, Arc<KindInfo>>,
         r: &Rule,
     ) -> Option<Arc<KindInfo>> {
-        r.private
-            .kind
-            .clone()
-            .or_else(|| kinds.get(&self.known_kind(r.kind())).cloned())
+        if let Some(info) = &r.private.kind {
+            return Some(info.clone());
+        }
+        let kind = self.merged_as(r.kind());
+        let wrapped = self.alias_map.get(&kind).map(|w| self.merged_as(w));
+        wrapped.into_iter().chain([kind]).find_map(|target| {
+            let from = self
+                .kind_map
+                .keys()
+                .filter(|from| **from != target && kinds.contains_key(*from))
+                .find(|from| self.merged_as(from) == target);
+            kinds.get(from.unwrap_or(&target)).cloned()
+        })
     }
 
     /// The language that indexes and resolves `r` and, when `map_kind` or
@@ -3335,22 +3371,13 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
         };
         (
             &visited.file,
-            KindState {
-                alias_map: &c.alias_map,
-                mapped: visited.state_mapped.clone(),
-            },
+            KindState::with(c, visited.state_mapped.clone()),
         )
     } else {
         let Some(f) = v.file() else {
             return (records, events);
         };
-        (
-            f,
-            KindState {
-                alias_map: &c.alias_map,
-                mapped: c.kind_map.values().cloned().collect(),
-            },
-        )
+        (f, KindState::of(c))
     };
     for r in &file.rules {
         index_rule(
@@ -3502,10 +3529,7 @@ fn resolve_dir(
 ) -> (Visited, Vec<Event>) {
     let mut events = Vec::new();
     let c = v.config.clone();
-    let state = KindState {
-        alias_map: &c.alias_map,
-        mapped: v.state_mapped.clone(),
-    };
+    let state = KindState::with(&c, v.state_mapped.clone());
     let finders = finders(&run.langs, &c);
     for g in &mut v.rules_gen {
         let target: &mut Rule = match g.inserted {

@@ -927,12 +927,15 @@ merge after it, of its `resolve` attributes as its `select_merge` says. The core
 computes it from the rule's kind info and the same verdict its merge acts on
 (`orion_core::merge::ownership`), so no language reads `# keep` comments or works out
 from a value's shape or the kind what the merge will do. The kind info is the one the
-merge uses: a generated rule's own, else that of the kind its language knows the rule
-by, through `alias_kind` and `map_kind` (a rule of a mapped kind answers as the kind it
-is mapped from); a rule whose kind no language declares has every attribute
-unmanaged. In `configure` and through `ctx.read_build_file`, the directory's
-`map_kind` and `alias_kind` are not applied, so a kind is looked up as written. It is a
-struct of:
+merge uses: a generated rule's own, else that of the generated rules the merge matches
+the rule with. The merge renames every rule to the end of its chain of `map_kind`
+replacements and matches an `alias_kind` wrapper with rules of the kind it wraps,
+renamed the same way, so a rule answers as the declared kind whose chain ends at the
+kind it merges as: with `map_kind ts_project my_ts` and `map_kind my_ts my_ts2`, a
+`my_ts` or `my_ts2` rule answers as `ts_project`. A chain that loops renames nothing.
+A rule whose kind no declared kind merges as has every attribute unmanaged. In
+`configure` and through `ctx.read_build_file`, the directory's `map_kind` and
+`alias_kind` are not applied, so a kind is looked up as written. It is a struct of:
 
 - `state`: `"owned"` when the generator manages the value (a generated value replaces
   it, and without one it goes), `"partial"` when it manages the value except its
