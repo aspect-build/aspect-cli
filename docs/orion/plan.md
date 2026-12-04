@@ -584,7 +584,8 @@ aspect-gazelle consults no `find` callback for a `nearest` candidate.
 
 An import's identity is its class, mode, origin and name (`_add_import`), not its
 name alone, so a parsed `./jquery` at the root and a parsed `jquery`, or a declared
-and a parsed import of one name, stay two imports, each resolved by its own chain.
+and a parsed import of one name, stay two imports, each resolved by its own chain
+(aspect-gazelle keeps the later statement of one name; see the known differences).
 Its origin says whether it was parsed from the target's own sources, declared by
 `js_import`, or read from a configuration file; only one parsed from the target's own
 sources may make a file of the package one of the target's sources: a target that
@@ -1940,24 +1941,86 @@ fails unless this section names every such case and its `matching` cases by id.
   the group with no package below needing the library, which both generate alike.
   Upstream: none filed yet.
 
-- **A file specifier is never read as an npm package.** When no rule provides a
-  path, aspect-gazelle's `FindRulesByImportWithConfig` cross-resolves it as a
-  specifier, so the first segment of `../jquery/l10n.json` names the `jquery` npm
-  package, and `resolveImportTypes` adds `@types/jquery`; a root-level `./fs` is a
-  Node.js builtin, with `@types/node`, and a path a tsconfig mapping gives is read the
-  same way. The file goes undepended on and the packages, which do not hold it, are
-  added. Orion looks a file specifier up only as a file (see JS specifier classes in
-  [Index and resolve](#index-and-resolve)): the index, other languages' `find`
-  callbacks less the packages it would read the path as, the raw file. Repro,
-  against the prebuilt-v0.0.30 binary: a pnpm project at the root depending on
-  `jquery` and `@types/jquery`, a `jquery/l10n.json` no rule lists, and
-  `app/main.ts` importing `../jquery/l10n.json`. aspect-gazelle writes `deps =
-  ["//:node_modules/@types/jquery", "//:node_modules/jquery"]` for `//app`; Orion
-  writes `deps = ["//jquery:l10n.json"]`. Fixtures:
-  `orion-regressions/js_file_import_not_package` (Orion's output) and
-  `orion-regressions/js_file_import_not_package_bare`, the same tree importing the
-  bare `jquery/l10n.json`, which both resolve to the packages (settled by the
-  reference). Upstream: none filed yet.
+- **A file specifier is never read as an npm package.** aspect-gazelle reads a path
+  as a package specifier in two places. When no rule provides the path,
+  `FindRulesByImportWithConfig` cross-resolves it, so the first segment of
+  `../jquery/l10n.json` names the `jquery` npm package, a root-level `./fs` is a
+  Node.js builtin, and a path a tsconfig mapping gives is read the same way; the file
+  goes undepended on. And `resolveImportTypes`, which runs for every import but a
+  `nearest` one, provided or not, reads the first segment of the import's workspace
+  path as a package and adds its `@types` package: `node/a.ts` importing `./b` gets
+  `@types/node`, `app/main.ts` importing `../jquery/x`, which `//jquery` provides,
+  gets `@types/jquery`, and a declared `# gazelle:js_import ./jquery/x` gives
+  `@types/jquery` to every package below it, the provider included. Each adds
+  packages that hold no file the target imports. Orion looks a file specifier up
+  only as a file (see JS specifier classes in [Index and resolve](#index-and-resolve)):
+  the index, other languages' `find` callbacks less the packages it would read the
+  path as, the raw file; and it adds no `@types` package for one. Repros, against the
+  prebuilt-v0.0.30 binary, each with a pnpm project at the root:
+  - depending on `jquery` and `@types/jquery`, with a `jquery/l10n.json` no rule
+    lists and `app/main.ts` importing `../jquery/l10n.json`
+    (`orion-regressions/js_file_import_not_package`): aspect-gazelle writes `deps =
+    ["//:node_modules/@types/jquery", "//:node_modules/jquery"]` for `//app`; Orion
+    writes `deps = ["//jquery:l10n.json"]`.
+  - depending on `@types/node`, with `node/a.ts` importing `./b`, both sources of
+    `//node` (`orion-regressions/js_file_import_no_types`): aspect-gazelle writes
+    `deps = ["//:node_modules/@types/node"]` for `//node`; Orion writes no `deps`.
+  - depending on `jquery` and `@types/jquery`, with `app/main.ts` importing
+    `../jquery/x`, which `jquery/x.ts` of `//jquery` provides
+    (`orion-regressions/js_file_import_provided_no_types`): aspect-gazelle writes
+    `deps = ["//:node_modules/@types/jquery", "//jquery"]` for `//app`; Orion writes
+    `deps = ["//jquery"]`.
+  - the same, with `# gazelle:js_import ./jquery/x` at the root and an `app/main.ts`
+    that imports nothing (`orion-regressions/js_declared_file_import_no_types`):
+    aspect-gazelle also adds `//:node_modules/@types/jquery` to `//app`, and gives
+    `//jquery` `deps = ["//:node_modules/@types/jquery"]`; Orion writes `deps =
+    ["//jquery"]` for `//app` and no `deps` for `//jquery`.
+
+  The boundaries, settled by the reference, where both resolve alike:
+  `orion-regressions/js_file_import_not_package_bare`, the first tree importing the
+  bare `jquery/l10n.json`, which resolves to both packages, and
+  `orion-regressions/js_package_import_types`, a `node` package importing the bare
+  `node:fs` and `jquery`, which depends on `jquery`, `@types/jquery` and
+  `@types/node`. Upstream: none filed yet.
+- **A relative import never resolves to an ambient module.** When an import
+  resolves to nothing, aspect-gazelle's `resolveImportTypes` looks its workspace path
+  up among the names of `declare module` statements, so a root-level `./lib/thing`,
+  the path `lib/thing`, resolves to the rule of a file declaring `declare module
+  "lib/thing"`. TypeScript matches an ambient module declaration only against a
+  non-relative module name, so that declaration never applies to `./lib/thing`.
+  Orion looks `declare module` names up only for a package specifier (see JS
+  specifier classes in [Index and resolve](#index-and-resolve)). Repros, against the
+  prebuilt-v0.0.30 binary, each with `main.ts` importing `./lib/thing`, which no file
+  provides, and `types/m.d.ts` declaring `declare module "lib/thing"`:
+  - with `# gazelle:js_validate_import_statements off` at the root
+    (`orion-regressions/js_file_import_not_ambient_module`): aspect-gazelle writes
+    `deps = ["//types"]` for `//:root`; Orion writes no `deps`.
+  - with validation on, the default
+    (`orion-regressions/js_file_import_not_ambient_module_error`): aspect-gazelle
+    writes the same and exits 0; Orion exits 1 with `Failed to validate
+    dependencies for target "//:root": Import "./lib/thing" from "main.ts" is an
+    unknown js dependency` and writes nothing.
+
+  The boundary, settled by the reference:
+  `orion-regressions/js_package_import_ambient_module`, the first tree importing the
+  bare `lib/thing`, which both resolve to `//types`. Upstream: none filed yet.
+- **Two spellings of one name are two imports.** aspect-gazelle keys a target's
+  imports by workspace path in a sorted set whose `Put` replaces, so of `import
+  "./foo"` and `import "foo"` at the root, both the path `foo`, it keeps the later
+  statement. With a tsconfig mapping `foo` to `lib/foo` and no `foo` file at the
+  root, `./foo` then `foo` resolves `foo` to `//lib` and exits 0 without checking
+  `./foo`, while `foo` then `./foo` fails on `./foo`: the result depends on statement
+  order. Orion keeps both imports (see JS specifier classes and import identity in
+  [Index and resolve](#index-and-resolve)) and fails on the unresolved `./foo` in
+  either order, which writes nothing. Repro, against the prebuilt-v0.0.30 binary:
+  that `tsconfig.json`, `lib/foo.ts`, and `main.ts` importing `./foo` then `foo`
+  (`orion-regressions/js_duplicate_spelling_bare_last`): aspect-gazelle writes
+  `deps = ["//lib"]` for `//:root` and exits 0; Orion exits 1 with `Failed to
+  validate dependencies for target "//:root": Import "./foo" from "main.ts" is an
+  unknown js dependency`. The boundaries, settled by the reference:
+  `orion-regressions/js_duplicate_spelling_bare_first`, the statements in the other
+  order, which both fail on, and `orion-regressions/js_tsconfig_paths_bare_import`,
+  `foo` alone, which both resolve to `//lib`. Upstream: none filed yet.
 
 ### Scoreboard and ratchet
 
