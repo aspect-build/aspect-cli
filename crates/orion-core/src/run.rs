@@ -979,6 +979,7 @@ impl RepoFiles {
             regular: info.regular_files.clone(),
             subdirs: info.subdirs.clone(),
             generated: info.gen_files.clone(),
+            build_file_name: info.build_file_name.clone(),
         })
     }
 
@@ -2992,6 +2993,7 @@ fn generate_langs(
         regular: v.regular_files.clone(),
         subdirs: v.subdirs.clone(),
         generated: v.gen_files.clone(),
+        build_file_name: v.infos[0].build_file_name.clone(),
     };
     let mut out = LangsOut::default();
     let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();

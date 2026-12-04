@@ -13,7 +13,7 @@
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
 //! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to, or None |
 //! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
-//! | `ctx.dir(rel, ignore_errors = False)` | `generate`, a rule's callbacks | the files the walk lists in another directory |
+//! | `ctx.dir(rel, ignore_errors = False)` | `generate`, a rule's callbacks | the files the walk lists in another directory, and the name of the BUILD file it found there |
 //! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |

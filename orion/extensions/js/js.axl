@@ -939,15 +939,12 @@ def _library_kinds(ctx: orion.GenerateContext) -> list[str]:
     """`js_library` and the kind a `map_kind` maps it to: aspect-gazelle's `isKind` of a rule of a BUILD file, which carries its mapped kind."""
     return ["js_library", _mapped_kind(ctx, "js_library")]
 
-def _package_build_file(ctx: orion.GenerateContext, pkg_cfg: dict[str, typing.Any], rel: str) -> orion.BuildFile | None:
-    """The BUILD file of directory `rel` as the walk finds it, by the names `pkg_cfg` allows, or None when it has none or the directory or its file can't be read."""
+def _package_build_file(ctx: orion.GenerateContext, rel: str) -> orion.BuildFile | None:
+    """The BUILD file the walk found in directory `rel`, by the `build_file_name` directives in effect there, or None when it has none or the directory or its file can't be read."""
     d = ctx.dir(rel)
-    if d == None:
+    if d == None or d.build_file_name == None:
         return None
-    for name in pkg_cfg["build_file_names"]:
-        if name in d.regular:
-            return ctx.read_build_file(paths.join(rel, name))
-    return None
+    return ctx.read_build_file(paths.join(rel, d.build_file_name))
 
 def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
     """`packageScopeLabel`: `(label, None)` for the `js_library` carrying the `package.json` of directory `scope` in the package that holds it, or `(None, reason)` when that package has none.
@@ -964,7 +961,7 @@ def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
         reason = "enable '# gazelle:js_tsconfig_package_deps' there"
     if reason != None:
         src = paths.join(dir, PACKAGE_JSON)
-        f = _package_build_file(ctx, pkg_cfg, pkg_rel)
+        f = _package_build_file(ctx, pkg_rel)
         for r in f.rules if f != None else []:
             if _package_json_library_src(r, _library_kinds(ctx)) == src:
                 return "//%s:%s" % (pkg_rel, r.name), None
@@ -988,7 +985,7 @@ def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typin
         dir = _rel_dir(f)
         scope = paths.join(ctx.rel, dir)
         name = _package_json_target_name(dir)
-        if scope not in requested and not _unregenerated_descendant_uses(ctx, cfg, scope, name, regenerated):
+        if scope not in requested and not _unregenerated_descendant_uses(ctx, scope, name, regenerated):
             continue
         provides = [orion.Symbol(PACKAGE_JSON_LANG, imp) for imp in _import_paths(paths.join_pkg(ctx.rel, f))]
         ctx.targets.add("js_library", name, attrs = {"srcs": [f], "visibility": [":__subpackages__"]}, provides = provides)
@@ -997,7 +994,7 @@ def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typin
         if r.name not in emitted and _is_package_json_library(r, _library_kinds(ctx)):
             ctx.targets.empty("js_library", r.name)
 
-def _unregenerated_descendant_uses(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], rel: str, name: str, regenerated: dict[str, bool]) -> bool:
+def _unregenerated_descendant_uses(ctx: orion.GenerateContext, rel: str, name: str, regenerated: dict[str, bool]) -> bool:
     """`unregeneratedDescendantUses`: whether a BUILD file below `rel` that this run does not regenerate already lists this package's target `name` in a `deps` attribute, as when only an ancestor is generated.
 
     Directories with their own `package.json` are skipped with what is below them, since tsc resolves everything there to that file, and so is `node_modules`, which holds no BUILD files of the repository but may be large. The walk can't stop at `regenerated` directories: a run that does not recurse may regenerate a directory but not its subdirectories.
@@ -1017,14 +1014,14 @@ def _unregenerated_descendant_uses(ctx: orion.GenerateContext, cfg: dict[str, ty
             sd = ctx.dir(sub_rel)
             if sd == None or PACKAGE_JSON in sd.regular:
                 continue
-            if sub_rel not in regenerated and _build_file_depends_on(ctx, cfg, sub_rel, name):
+            if sub_rel not in regenerated and _build_file_depends_on(ctx, sub_rel, name):
                 return True
             work.append(sub_rel)
     fail("more than 1000000 directories below %s" % go_quote(rel))
 
-def _build_file_depends_on(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], rel: str, name: str) -> bool:
-    """`fileDependsOn`: whether a rule of the BUILD file of directory `rel` lists this package's target `name` in its `deps`, written in any form that names it in the main repository."""
-    f = _package_build_file(ctx, cfg, rel)
+def _build_file_depends_on(ctx: orion.GenerateContext, rel: str, name: str) -> bool:
+    """`fileDependsOn`: whether a rule of the BUILD file the walk found in directory `rel` lists this package's target `name` in its `deps`, written in any form that names it in the main repository."""
+    f = _package_build_file(ctx, rel)
     if f == None:
         return False
     for r in f.rules:

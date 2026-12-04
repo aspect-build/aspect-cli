@@ -903,10 +903,10 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// The files of directory `rel`, relative to the repository root, as
     /// `generate`'s `ctx.dir` lists them, `ignore_errors` included: a struct
-    /// with `regular`, `subdirs` and `generated`, or None for a directory the
-    /// walk leaves out, that does not exist or whose listing failed.
-    /// gazelle_cc expands a `glob()` in `hdrs` over the package's
-    /// subdirectories this way.
+    /// with `regular`, `subdirs`, `generated` and `build_file_name`, or None
+    /// for a directory the walk leaves out, that does not exist or whose
+    /// listing failed. gazelle_cc expands a `glob()` in `hdrs` over the
+    /// package's subdirectories this way.
     fn dir<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] rel: &str,

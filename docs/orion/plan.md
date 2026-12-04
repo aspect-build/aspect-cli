@@ -539,6 +539,15 @@ Only rules of the package list its files, so the answer is aspect-gazelle's
 (`orion-regressions/js_package_json_library_partial`, a run that updates only the
 packages below).
 
+Whether a BUILD file below that the run does not regenerate already depends on the
+library is read from the file the walk found in that directory, as aspect-gazelle's
+`fileDependsOn` reads it: `ctx.dir(rel).build_file_name` names it by the
+`build_file_name` directives in effect there, which may differ from those of the
+package holding the library (`orion-regressions/js_package_json_library_custom_build_name`,
+a run with `-r=false` below a `# gazelle:build_file_name BUILD.custom`, and
+`js_package_json_library_custom_build_name_js_disabled`, where the directory below
+disables JS).
+
 ### `starlark-cst` and `bazel-starlark`
 
 A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust, split in two
@@ -1141,7 +1150,8 @@ expression inside parentheses) and `.keep`
     `ctx.dir_name` (the directory's base name, and the repository root directory's
     own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
     `ctx.config`, `ctx.data`;
-  - `ctx.files` (`regular`, `subdirs`, `generated`);
+  - `ctx.files` (`regular`, `subdirs`, `generated`, and `build_file_name`: the name
+    of the directory's BUILD file as the walk found it, or `None`);
   - `ctx.sources.<group>`, each a source with `.path` and `.extracted`, computed
     when first read (see `orion-extract`);
   - `ctx.build_file` (read-only);
@@ -1159,8 +1169,8 @@ expression inside parentheses) and `.keep`
     kind itself, as rules_python's `kindMatches` does;
   - `ctx.dir(rel, ignore_errors = False)`: another directory's files as the walk
     lists them, listing the directories on the way when the walk has not (as
-    `ctx.has_file` does): a struct with `regular`, `subdirs` and `generated` like
-    `ctx.files`, or `None` for a directory the walk leaves out or that does not
+    `ctx.has_file` does): a struct with `regular`, `subdirs`, `generated` and
+    `build_file_name` like `ctx.files`, or `None` for a directory the walk leaves out or that does not
     exist, and, as Gazelle's `GetDirInfo` fails, for one whose listing or whose
     ancestor's listing hit an error (a BUILD file that does not parse) unless
     `ignore_errors`. Its files' extraction results come through `ctx.extract`. Go

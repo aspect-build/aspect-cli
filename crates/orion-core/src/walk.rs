@@ -326,6 +326,11 @@ pub struct DirInfo {
     pub gen_files: Vec<String>,
     /// The BUILD file, or `None` when there is none or it does not load.
     pub file: Option<File>,
+    /// The name of the BUILD file, by the names the `build_file_name`
+    /// directive in effect allows, whether or not it loads; `None` when there
+    /// is none. It stays when a one-shot run takes `file`
+    /// ([`Walker::take_file`]).
+    pub build_file_name: Option<String>,
     pub walk: Arc<WalkConfig>,
     /// The files outside the listing the entry read, relative to the
     /// repository root: the `directive_file`s its BUILD file names, and its
@@ -747,7 +752,12 @@ impl DirCache {
             .map(|(n, t)| (n.clone(), t.is_dir()))
             .collect();
         let mut file = None;
-        if let Some(path) = match_build_file(&dir, &parent_walk.valid_build_file_names, &listing) {
+        let found = match_build_file(&dir, &parent_walk.valid_build_file_names, &listing);
+        let build_file_name = found
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        if let Some(path) = found {
             match File::load(&path, rel, &self.profile) {
                 Ok(f) => file = Some(f),
                 Err(e) => errs.push(e.to_string()),
@@ -803,6 +813,7 @@ impl DirCache {
                 regular_files,
                 gen_files,
                 file,
+                build_file_name,
                 walk: Arc::new(walk),
                 deps,
                 log: Vec::new(),

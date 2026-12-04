@@ -413,6 +413,58 @@ lang = orion.language(
     }
 }
 
+/// `ctx.dir(rel).build_file_name` is the file the walk found in `rel`, by
+/// the `build_file_name` directives in effect there, also once a one-shot
+/// run has taken that directory's parsed file to generate it.
+#[test]
+fn dir_names_the_build_file_the_walk_found() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    if ctx.rel != "":
+        return
+    ctx.targets.add("info", "names", attrs = {
+        "own": ctx.files.build_file_name,
+        "a": ctx.dir("a").build_file_name,
+        "custom": ctx.dir("a/b").build_file_name,
+        "none": ctx.dir("c").build_file_name == None,
+    })
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "info", mergeable = ["own", "a", "custom", "none"])],
+    generate = _generate,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("a/BUILD.bazel", "# gazelle:build_file_name BUILD.custom\n"),
+            ("a/b/BUILD.bazel", ""),
+            ("a/b/BUILD.custom", ""),
+            ("c/x.txt", ""),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let build = std::fs::read_to_string(root.join("BUILD.bazel")).unwrap();
+    for want in [
+        "own = \"BUILD.bazel\"",
+        "a = \"BUILD.bazel\"",
+        "custom = \"BUILD.custom\"",
+        "none = True",
+    ] {
+        assert!(build.contains(want), "{want} not in {build}");
+    }
+}
+
 #[test]
 fn source_groups_skip_build_files_and_glob_excludes() {
     let (_dir, specs) = inline_language(

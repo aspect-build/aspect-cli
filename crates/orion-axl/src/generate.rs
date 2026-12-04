@@ -30,9 +30,10 @@
 //! name, or `""`), `ctx.dir_name` (the directory's base name, the root
 //! directory's own name at the root), `ctx.config` (the language's typed
 //! directive values), `ctx.data` (what its `configure` callbacks derived,
-//! the directory's frozen layer, see [`crate::data`]), `ctx.files` (`regular`, `subdirs` and
-//! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
-//! when the directory has no BUILD file), `ctx.sources.<group>` (a list of
+//! the directory's frozen layer, see [`crate::data`]), `ctx.files` (`regular`,
+//! `subdirs` and `generated` file names, and `build_file_name`),
+//! `ctx.build_file` (an `orion.BuildFile`, or None when the directory has no
+//! BUILD file), `ctx.sources.<group>` (a list of
 //! sources, each with `.path` and `.extracted`, a struct of the language's
 //! extraction results by key, each None where the extraction did not run;
 //! `.extracted` is computed when first read, through the host
@@ -141,6 +142,10 @@ pub struct Files {
     pub subdirs: Vec<String>,
     /// Files rules of the existing BUILD file generate (`out`, `outs`).
     pub generated: Vec<String>,
+    /// The name of the directory's BUILD file as the walk found it, by the
+    /// names the `build_file_name` directive in effect there allows, or
+    /// `None` when it has none.
+    pub build_file_name: Option<String>,
 }
 
 /// A value of a generated rule's attribute.
@@ -407,6 +412,13 @@ pub(crate) fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
         ("regular", list(&files.regular)),
         ("subdirs", list(&files.subdirs)),
         ("generated", list(&files.generated)),
+        (
+            "build_file_name",
+            match &files.build_file_name {
+                Some(n) => heap.alloc(n.as_str()),
+                None => Value::new_none(),
+            },
+        ),
     ]))
 }
 
@@ -583,12 +595,15 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
 
     /// The files of directory `rel`, relative to the repository root, as
     /// the walk lists them, listing the directories on the way when it has
-    /// not: a struct with `regular`, `subdirs` and `generated`, as
-    /// `ctx.files` has, or None for a directory the walk leaves out or that
-    /// does not exist. Listing it or a directory above it hitting an error,
-    /// such as a BUILD file that does not parse, makes it None too, as
-    /// Gazelle's `GetDirInfo` fails, unless `ignore_errors`: a port of a
-    /// plugin that walks the file system itself lists it anyway.
+    /// not: a struct with `regular`, `subdirs`, `generated` and
+    /// `build_file_name`, as `ctx.files` has, or None for a directory the
+    /// walk leaves out or that does not exist. `build_file_name` honours
+    /// the `build_file_name` directives in effect in `rel`, not here, so
+    /// `ctx.read_build_file` of it reads the file the walk found there.
+    /// Listing it or a directory above it hitting an error, such as a BUILD
+    /// file that does not parse, makes it None too, as Gazelle's
+    /// `GetDirInfo` fails, unless `ignore_errors`: a port of a plugin that
+    /// walks the file system itself lists it anyway.
     fn dir<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] rel: &str,
