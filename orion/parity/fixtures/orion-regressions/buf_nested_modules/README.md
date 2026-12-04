@@ -12,6 +12,5 @@ test, and against paths below the module root when listing its protos, so `a/b`'
 breaking test still lists `skip/s.proto`. `a/c`'s v1 `build.excludes` entry
 `gen` matches both ways.
 
-The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
-v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned
-reference binary has rules_buf v0.6.1 yet.
+The expected output is the pinned aspect-gazelle prebuilt's, which builds in
+rules_buf v0.6.1, run with `ENABLE_LANGUAGES=proto,buf`.

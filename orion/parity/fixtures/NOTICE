@@ -284,7 +284,7 @@ rules_buf/
   license:    Apache-2.0 (licenses/LICENSE.rules_buf)
   converter:  suffix_strip
   cases:      11
-  notes:      testRunGazelle in gazelle/buf/buf_test.go: a Gazelle 0.54 binary with the proto and buf languages, run in each case with -build_file_name=BUILD, an empty WORKSPACE added where the case has none. No reference binary builds in rules_buf 0.6.1 (the pinned aspect_gazelle prebuilt has 0.5.4), so the expected output is upstream's.
+  notes:      testRunGazelle in gazelle/buf/buf_test.go: a Gazelle 0.54 binary with the proto and buf languages, run in each case with -build_file_name=BUILD, an empty WORKSPACE added where the case has none. The pinned aspect_gazelle prebuilt builds in this rules_buf release and reproduces the expected output with ENABLE_LANGUAGES=proto,buf.
   skipped:    imports: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
   skipped:    imports_toolchain_name: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
   skipped:    v2: Not a case: it holds the buf.yaml v2 cases, imported by the gazelle/buf/testdata/v2 source.

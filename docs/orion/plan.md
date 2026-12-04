@@ -1607,16 +1607,13 @@ These are the only reference builds. Repos in the corpus never build their own
 generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
 tier-2 and tier-3 case.
 
-buf is ported from rules_buf v0.6.1, its latest release, while the pinned
-aspect-gazelle prebuilt builds in v0.5.4. v0.6.1 lists the module's protos for a
-module breaking test from Gazelle's walk rather than the file system, and logs
-rather than crashes without the proto language. Until a prebuilt with v0.6.1 is
-pinned, `orion/parity/import/sources.json` pins rules_buf itself, and the
-`rules_buf` suite (v0.6.1's `gazelle/buf/testdata`) keeps upstream's expected output
-under the `gazelle-v1` reference, which no binary settles. The
-`orion-regressions/buf_*` cases are recorded the same way: from a Gazelle 0.54
-binary with proto and rules_buf v0.6.1, the binary rules_buf's own suite runs.
-`aspect-gazelle-runner/buf` gives the same output under either version.
+buf is ported from rules_buf v0.6.1, its latest release, which the pinned
+aspect-gazelle prebuilt builds in. `orion/parity/import/sources.json` pins
+rules_buf for its test suite: the `rules_buf` suite (v0.6.1's
+`gazelle/buf/testdata`) keeps upstream's expected output, which the prebuilt
+reproduces with `ENABLE_LANGUAGES=proto,buf`, so its cases are under the
+`aspect-gazelle` reference with that environment. The `orion-regressions/buf_*`
+cases are settled by the prebuilt the same way.
 
 ### Known differences
 

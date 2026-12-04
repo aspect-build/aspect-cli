@@ -6,6 +6,5 @@ breaking test lists the two rules and resolves the unindexed protos to the modul
 `buf_dependencies` repository, `@buf_deps_api`. The module `empty` has no
 protos: its breaking test has no `targets`.
 
-The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
-v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned
-reference binary has rules_buf v0.6.1 yet.
+The expected output is the pinned aspect-gazelle prebuilt's, which builds in
+rules_buf v0.6.1, run with `ENABLE_LANGUAGES=proto,buf`.

@@ -10,6 +10,5 @@ that does not parse, or whose `modules` is not a list, is logged and the
 directory keeps the root's config. `third_party`, which the root config excludes,
 gets no buf rules.
 
-The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
-v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned
-reference binary has rules_buf v0.6.1 yet.
+The expected output is the pinned aspect-gazelle prebuilt's, which builds in
+rules_buf v0.6.1, run with `ENABLE_LANGUAGES=proto,buf`.

@@ -35,6 +35,5 @@ field, with yaml.v3 over what JSON set:
 - `y`'s second `build` is an object whose one key is serde_json's number token,
   which Go reads as an object with an unknown field, so `y/skip` stays excluded.
 
-The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
-v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned
-reference binary has rules_buf v0.6.1 yet.
+The expected output is the pinned aspect-gazelle prebuilt's, which builds in
+rules_buf v0.6.1, run with `ENABLE_LANGUAGES=proto,buf`.

@@ -7,6 +7,5 @@ No directory has a `buf.yaml`, so no directory is a buf module root: each
 missing target, or two targets, stay, as their `targets` are not mergeable. A proto
 import nothing provides resolves to the `@buf_deps` repository.
 
-The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
-v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned
-reference binary has rules_buf v0.6.1 yet.
+The expected output is the pinned aspect-gazelle prebuilt's, which builds in
+rules_buf v0.6.1, run with `ENABLE_LANGUAGES=proto,buf`.
