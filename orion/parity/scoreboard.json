@@ -590,6 +590,8 @@
     "orion-regressions/js_non_ascii_package": "pass",
     "orion-regressions/js_package_json_library_custom_build_name": "pass",
     "orion-regressions/js_package_json_library_custom_build_name_js_disabled": "pass",
+    "orion-regressions/js_package_json_library_group_named_package_json": "pass",
+    "orion-regressions/js_package_json_library_group_named_package_json_existing": "pass",
     "orion-regressions/js_package_json_library_partial": "pass",
     "orion-regressions/js_package_json_library_regenerated_dep": "pass",
     "orion-regressions/js_proto_srcs": "pass",

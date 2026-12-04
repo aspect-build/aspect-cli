@@ -36,6 +36,7 @@ load(
     "PROTO_VAR",
     "REFLECTED_ATTRS",
     "ROOT_DIR_VAR",
+    "TESTS",
     "asset_globs",
     "child",
     "go_quote",
@@ -359,8 +360,8 @@ def _generate(ctx: orion.GenerateContext) -> None:
     if pnpm.is_project(state, ctx.rel):
         ctx.targets.add("npm_link_all_packages", cfg["npm_link_all_name"])
         _index_dirs(ctx, [cfg["lock_rel"]] + sorted(pnpm.local_references(state, ctx.rel).values()))
-    _add_source_rules(ctx, cfg, state)
-    _add_tsconfig_rules(ctx, cfg)
+    source_rules = _add_source_rules(ctx, cfg, state)
+    _add_tsconfig_rules(ctx, cfg, source_rules)
     if cfg["proto_mode"] == "enabled":
         _add_ts_proto_rules(ctx, cfg, state)
 
@@ -425,7 +426,8 @@ def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
             ctx.targets.empty(kind, name)
             return
 
-def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
+def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> dict[str, str]:
+    """`addSourceRules`: a source rule for each group with sources, and the `npm_package` target when the package has one; returns the name of each group's rule, by group."""
     group_configs = {}
     for g in cfg["targets"]:
         anchor, config_rel, c = _find_config(ctx.data, g["name"])
@@ -491,6 +493,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
         if LIBRARY in source_rules:
             src_label = ":" + source_rules[LIBRARY]
         _add_package_rule(ctx, cfg, package_name, data_files, src_label)
+    return source_rules
 
 def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
     """`kind` as the `map_kind` directive in effect renames it."""
@@ -819,12 +822,12 @@ def _add_package_json_files(ctx, cfg, patterns, data_files, sources, imports) ->
         if matches(f) and not is_import_ignored(cfg, f):
             _add_file_import(imports, ctx.rel, f)
 
-def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> None:
+def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
     """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`.
 
     With `js_tsconfig_package_deps`, each depends on the `package.json` files of the package, and, when the directory has none of its own, on the `package_json` `js_library` of the package that holds the nearest one above (`_package_scope_label`), which it asks that package for. Before them come the libraries this package generates for packages below (`_add_package_json_libraries`). A directory without its own `package.json` tells the package holding the nearest one above that this run regenerates it (`TSCONFIG_REGENERATED`), as aspect-gazelle's `tsConfigRegeneratedRels` records it, so that package's walk below reads only the BUILD files this run leaves as they are.
     """
-    _add_package_json_libraries(ctx, cfg)
+    _add_package_json_libraries(ctx, cfg, source_rules)
     has_base = PACKAGE_JSON in ctx.files.regular
     scope = None if has_base else _package_json_scope(ctx)
     if scope != None:
@@ -969,10 +972,12 @@ def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
     ctx.contribute(pkg_rel, PACKAGE_JSON_REQUEST, scope)
     return "//%s:%s" % (pkg_rel, _package_json_target_name(dir)), None
 
-def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> None:
+def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
     """`addPackageJsonLibraries`: a `js_library` for each `package.json` of the package that a package below needs, and the removal of those no longer needed.
 
     A `ts_config` may only copy source files of its own package into the output tree, so a package below depends on this library, whose file is already there. One is needed when a package below asked for it in this run (`PACKAGE_JSON_REQUEST`), or when a BUILD file below that this run does not regenerate already depends on it (`_unregenerated_descendant_uses`). The library is indexed under `PACKAGE_JSON_LANG` (see `_find_indexed`). Without the directive a rule of this shape is hand-written, not stale, and stays.
+
+    A needed library named like the rule of a source group (`source_rules`), such as a `js_files` group named `package_json`, fails the run (`_check_package_json_library_name`).
     """
     if not cfg["tsconfig_package_deps"]:
         return
@@ -987,12 +992,34 @@ def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typin
         name = _package_json_target_name(dir)
         if scope not in requested and not _unregenerated_descendant_uses(ctx, scope, name, regenerated):
             continue
+        _check_package_json_library_name(ctx, f, name, source_rules)
         provides = [orion.Symbol(PACKAGE_JSON_LANG, imp) for imp in _import_paths(paths.join_pkg(ctx.rel, f))]
         ctx.targets.add("js_library", name, attrs = {"srcs": [f], "visibility": [":__subpackages__"]}, provides = provides)
         emitted[name] = True
     for r in ctx.build_file.rules if ctx.build_file != None else []:
         if r.name not in emitted and _is_package_json_library(r, _library_kinds(ctx)):
             ctx.targets.empty("js_library", r.name)
+
+def _check_package_json_library_name(ctx: orion.GenerateContext, f: str, name: str, source_rules: dict[str, str]) -> None:
+    """Fail the run when the rule of a source group in `source_rules` has the name `name` of the library of `package.json` file `f` that a package below needs.
+
+    aspect-gazelle writes both rules, a BUILD file Bazel rejects, and exits 0; Orion fails, saying how to rename the group's rule or turn the library off (plan.md, Known differences).
+    """
+    for group, rule in source_rules.items():
+        if rule != name:
+            continue
+        if group == LIBRARY:
+            owner, fix = "the package's source target", "Rename it with '# gazelle:js_project_naming_convention'"
+        elif group == TESTS:
+            owner, fix = "the package's test target", "Rename it with '# gazelle:js_tests_naming_convention'"
+        else:
+            owner, fix = "the target of js_files group %s" % go_quote(group), "Rename the group in its '# gazelle:js_files' directive"
+        fail("failed to generate target %s, the js_library of %s that a package below depends on with '# gazelle:js_tsconfig_package_deps': %s has the same name. %s, or turn the dependency off with '# gazelle:js_tsconfig_package_deps disabled'" % (
+            go_quote("//%s:%s" % (ctx.rel, name)),
+            paths.join(ctx.rel, f),
+            owner,
+            fix,
+        ))
 
 def _unregenerated_descendant_uses(ctx: orion.GenerateContext, rel: str, name: str, regenerated: dict[str, bool]) -> bool:
     """`unregeneratedDescendantUses`: whether a BUILD file below `rel` that this run does not regenerate already lists this package's target `name` in a `deps` attribute, as when only an ancestor is generated.

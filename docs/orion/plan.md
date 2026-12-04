@@ -1851,6 +1851,31 @@ Deliberate departures from a reference, each decided rather than left to parity:
   whose stderr has that line (`orion-parity run --engine reference`). Closing it needs the
   generate ctx to say whether a directory is updated in the run, or the core to
   hand a language the contributions no directory generated to read.
+- **A `js_files` group named like a needed `package_json` library fails the run.**
+  With `js_tsconfig_package_deps`, when a package below needs the `package_json`
+  library of a package whose source group generates a rule of the same name, such as
+  a group declared with `# gazelle:js_files package_json package.json`,
+  aspect-gazelle writes both rules. Orion fails the run, which writes nothing, with
+  `failed to generate target "//:package_json", the js_library of package.json that
+  a package below depends on with '# gazelle:js_tsconfig_package_deps': the target
+  of js_files group "package_json" has the same name. Rename the group in its
+  '# gazelle:js_files' directive, or turn the dependency off with
+  '# gazelle:js_tsconfig_package_deps disabled'`; a clash with the default source
+  or test target points at `js_project_naming_convention` or
+  `js_tests_naming_convention` instead. Repros, against the prebuilt-v0.0.30 binary,
+  each with `# gazelle:js_tsconfig_package_deps enabled`, that `js_files` group and
+  `# gazelle:js_files **/*.ts` at the root, a root `package.json`, `tsconfig.json`
+  and `main.ts`, and a `child` with its own `tsconfig.json` and `main.ts`:
+  - no existing rule (`orion-regressions/js_package_json_library_group_named_package_json`):
+    aspect-gazelle exits 0, logs `multiple rules found with label //:package_json`
+    and writes two `js_library(name = "package_json")` rules, a BUILD file Bazel
+    rejects;
+  - an existing `js_library(name = "package_json", srcs = ["package.json"])`
+    (`orion-regressions/js_package_json_library_group_named_package_json_existing`):
+    aspect-gazelle exits 0 and merges both generated rules into it, so the group's
+    target and the library are one rule, `visibility` added.
+
+  Both repros exit 1 in Orion with that error.
 
 ### Scoreboard and ratchet
 
