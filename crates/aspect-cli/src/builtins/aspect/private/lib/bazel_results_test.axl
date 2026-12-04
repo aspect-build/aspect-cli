@@ -1414,23 +1414,28 @@ def _test_local_output_path(ctx):
         "/mnt/bb/cas/cache.example/blobs/sha256/file/abc-12",
     )
     _eq(
-        "bytestream without mount falls back to the output tree under base_dir",
-        local_output_path(bs, None, "/ws"),
+        "bytestream without mount falls back to the output tree under the exec root",
+        local_output_path(bs, None, "/ob/execroot/_main", "/ws"),
+        "/ob/execroot/_main/bazel-out/k8-fastbuild/testlogs/pkg/a_test/test.log",
+    )
+    _eq(
+        "under the workspace without an exec root",
+        local_output_path(bs, None, "", "/ws/"),
         "/ws/bazel-out/k8-fastbuild/testlogs/pkg/a_test/test.log",
     )
     _eq(
-        "bytestream without mount or base_dir is relative",
+        "bytestream without mount, exec root or workspace is relative",
         local_output_path(bs, None),
         "bazel-out/k8-fastbuild/testlogs/pkg/a_test/test.log",
     )
     _eq(
         "bytestream without mount or path_prefix is unresolvable",
-        local_output_path(struct(file = bs.file, path_prefix = [], name = "stderr"), None, "/ws"),
+        local_output_path(struct(file = bs.file, path_prefix = [], name = "stderr"), None, "", "/ws"),
         "",
     )
     _eq(
         "file uri is verbatim",
-        local_output_path(struct(file = "file:///out/test.log", path_prefix = [], name = "test.log"), None, "/ws"),
+        local_output_path(struct(file = "file:///out/test.log", path_prefix = [], name = "test.log"), None, "/ob", "/ws"),
         "/out/test.log",
     )
     _eq("missing file", local_output_path(None, None), "")
@@ -1453,6 +1458,48 @@ def _test_test_result_paths_follow_bb_root(ctx):
     detail = data["bazel"]["test_details"]["//pkg:a_test"]
     _eq("log path", detail["log_path"], "/ws/bazel-out/k8-fastbuild/testlogs/pkg/a_test/test.log")
     _eq("xml path", detail["xml_path"], "/ws/bazel-out/k8-fastbuild/testlogs/pkg/a_test/test.xml")
+
+def _test_downloaded_outputs_resolve_under_the_exec_root(ctx):
+    """A downloaded output's `path_prefix` is taken under the exec root the
+    stream names, not the workspace, whose `bazel-out` symlink
+    `--symlink_prefix` renames or removes: a failed action's stdout and
+    stderr, and a test's test.log and test.xml."""
+    data = init_data()
+    process_event(data, struct(
+        kind = "build_started",
+        payload = struct(uuid = "u", workspace_directory = "/ws", working_directory = "/ws/pkg"),
+    ), None)
+    process_event(data, struct(kind = "workspace_config", id = struct(), payload = struct(local_exec_root = "/ob/execroot/_main")), None)
+    out = lambda prefix, name: struct(
+        name = name,
+        file = "bytestream://cache.example/blobs/h/1",
+        path_prefix = ["bazel-out", "k8-fastbuild"] + prefix,
+    )
+    process_event(data, struct(
+        kind = "action_completed",
+        id = struct(label = "//pkg:gen"),
+        payload = struct(
+            success = False,
+            type = "Genrule",
+            stdout = out(["bin", "pkg"], "gen.stdout"),
+            stderr = out(["bin", "pkg"], "gen.stderr"),
+        ),
+    ), None)
+    process_event(data, struct(
+        kind = "test_result",
+        id = struct(label = "//pkg:a_test"),
+        payload = struct(
+            test_action_output = [out(["testlogs", "pkg", "a_test"], "test.log"), out(["testlogs", "pkg", "a_test"], "test.xml")],
+            test_attempt_duration_millis = 5,
+        ),
+    ), None)
+    tree = "/ob/execroot/_main/bazel-out/k8-fastbuild/"
+    action = data["bazel"]["failed_actions"][0]
+    _eq("stdout", action["stdout_path"], tree + "bin/pkg/gen.stdout")
+    _eq("stderr", action["stderr_path"], tree + "bin/pkg/gen.stderr")
+    detail = data["bazel"]["test_details"]["//pkg:a_test"]
+    _eq("log path", detail["log_path"], tree + "testlogs/pkg/a_test/test.log")
+    _eq("xml path", detail["xml_path"], tree + "testlogs/pkg/a_test/test.xml")
 
 def _test_testlogs_dir(ctx):
     """`testlogs_dir` maps a main-repo label to its testlogs directory."""
@@ -2489,6 +2536,7 @@ _UNIT_TESTS = [
     _test_aspect_web_ui_url_discovered_base,
     _test_build_started_preserves_aspect_results_url,
     _test_local_output_path,
+    _test_downloaded_outputs_resolve_under_the_exec_root,
     _test_test_result_paths_follow_bb_root,
     _test_testlogs_dir,
     _test_testlog_path,

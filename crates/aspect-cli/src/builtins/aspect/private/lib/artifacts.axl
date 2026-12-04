@@ -29,7 +29,7 @@ Consumer:
 
 load("@aspect//bazel.axl", "BazelTrait")
 load("./aspect_flags.axl", "publish_all_actions")
-load("./bazel_results.axl", "bes_get", "file_uri_to_path", "test_result_cached", "testlog_path", "testlogs_dir")
+load("./bazel_results.axl", "bes_get", "file_uri_to_path", "local_output_path", "test_result_cached", "testlog_path", "testlogs_dir", "usable_bb_clientd_root")
 load("./buildkite.axl", "buildkite")
 load("./ci.axl", "detect_artifacts_browse_url", "detect_ci_host")
 load("./circleci.axl", "circleci")
@@ -554,11 +554,17 @@ def testlog_dest_dir(label, run, shard, attempt):
         return label_path
     return label_path + "/" + "_".join(parts)
 
-def new_testlog_state():
-    """Per-invocation state `_collect_test_files` keeps across events to place
-    test outputs Bazel reported only as remote URIs (see `pending_testlogs`)."""
+def new_testlog_state(bb_root: str | None = None) -> dict:
+    """Per-invocation state `collect_test_files` keeps across events to find
+    test outputs on disk: the bb_clientd mount `bb_root` a `bytestream://`
+    URI resolves through (`usable_bb_clientd_root`, None for none), the exec
+    root and workspace a downloaded output's `path_prefix` is taken under
+    without one (`local_output_path`), and what places an output Bazel
+    reported only as a remote URI (see `pending_testlogs`)."""
     return {
+        "bb_root": bb_root,
         "exec_root": "",
+        "workspace": "",
         "output_dirs": {},
         # label -> [(run, shard, attempt)] for every test_result seen.
         "attempts": {},
@@ -571,7 +577,7 @@ def pending_testlogs(state, label, run_count, shard_count):
 
     Returns `[(dest, path)]`, where `path` is the on-disk location Bazel's
     testlogs layout puts the file at (`testlog_path`) and `dest` is the archive
-    path `_collect_test_files` chose. An attempt is final when it is the
+    path `collect_test_files` chose. An attempt is final when it is the
     highest seen for its (run, shard). Only test.log / test.xml have a known
     per-attempt location; anything else is dropped. Clears the label.
     """
@@ -595,22 +601,26 @@ def pending_testlogs(state, label, run_count, shard_count):
             out.append((p["dest"], path))
     return out
 
-def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state):
+def collect_test_files(ctx, event, strategy, test_entries, skipped_files, state):
     """Append testlog entries (+ skip reasons) from BES test events into the
     closure-private lists.
 
-    A test_result's outputs are entered as soon as their URI resolves to a
-    file on disk. Bazel reports outputs it uploaded to a remote cache as
-    `bytestream://` URIs with no path_prefix even when they are on disk; those
-    wait in `state` until the label's test_summary supplies the shard/run
-    counts their testlogs path needs (`pending_testlogs`). workspace_config and
-    configuration events supply the exec root and output directory.
+    A test_result's outputs are entered as soon as their local path
+    (`local_output_path`) is a file on disk. Bazel reports outputs it
+    uploaded to a remote cache as `bytestream://` URIs with no path_prefix
+    even when they are on disk; those wait in `state` until the label's
+    test_summary supplies the shard/run counts their testlogs path needs
+    (`pending_testlogs`). build_started, workspace_config and configuration
+    events supply the workspace, the exec root and the output directory.
 
     A test_result event may carry the `aborted` payload variant (lacks
     `status` / `cached_locally` / `test_action_output`); all field reads
     go through `bes_get` so a schema mismatch no-ops instead of raising.
     """
     kind = event.kind
+    if kind == "build_started":
+        state["workspace"] = bes_get(event.payload, "workspace_directory", "") or ""
+        return
     if kind == "workspace_config":
         state["exec_root"] = bes_get(event.payload, "local_exec_root", "") or ""
         return
@@ -655,9 +665,7 @@ def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state
 
     for file in (bes_get(payload, "test_action_output", None) or []):
         raw_uri = file.file
-        src = file_uri_to_path(ctx.std.env, raw_uri)
-        if not src:
-            src = "/".join(file.path_prefix) + "/" + file.name
+        src = local_output_path(file, state["bb_root"], state["exec_root"], state["workspace"])
         if src and ctx.std.fs.exists(src):
             test_entries.append({"src": src, "dest": dest_dir + "/" + file.name, "label": label, "name": file.name})
             continue
@@ -774,7 +782,7 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
     action's stream that has output.
 
     Only `action_completed` carries build stdout/stderr (tests →
-    `_collect_test_files`); `strategy` gates collection ("none" / "failed" /
+    `collect_test_files`); `strategy` gates collection ("none" / "failed" /
     "all", every action Bazel reports: see `upload_build_logs`).
 
     Every stream is materialized into `scratch_dir` (job-scoped, writable) as a
@@ -1029,9 +1037,9 @@ def _artifact_upload_impl(ctx: FeatureContext):
 
     if not is_local and upload_testlogs:
         test_entries = []
-        testlog_state = new_testlog_state()
+        testlog_state = new_testlog_state(usable_bb_clientd_root(ctx.std))
         channels.append(_LogChannel(
-            collect = lambda ctx, event: _collect_test_files(ctx, event, upload_test_logs, test_entries, skipped_files, testlog_state),
+            collect = lambda ctx, event: collect_test_files(ctx, event, upload_test_logs, test_entries, skipped_files, testlog_state),
             cleanup = lambda ctx: None,
             entries = test_entries,
             group = _new_upload_group(),

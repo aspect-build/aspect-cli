@@ -4,7 +4,7 @@ Run with: aspect dev test-artifacts
 """
 
 load("@std//time.axl", "time")
-load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_new_upload_group", "testonly_upload_group_per_file", "upsert_artifact")
+load("./artifacts.axl", "collect_build_action_logs", "collect_test_files", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_new_upload_group", "testonly_upload_group_per_file", "upsert_artifact")
 load("./bazel_results.axl", "test_result_cached")
 
 def _eq(label, got, want):
@@ -201,6 +201,52 @@ def _test_build_action_logs_by_strategy(ctx):
         fail("all: %r" % every)
     _eq("none", _collect("none", events), [])
 
+def _test_downloaded_test_outputs_are_found_under_the_exec_root(ctx):
+    """A test output Bazel downloaded (a `bytestream://` URI with its
+    `path_prefix`, no bb_clientd mount) is collected from under the exec root
+    the stream names, else under the workspace, never relative to where the
+    CLI started: the dev suite's directory has no `bazel-out` of its own."""
+    rel = "bazel-out/k8-fastbuild/testlogs/pkg/t/test.log"
+
+    def _collect(events):
+        entries, skipped = [], []
+        state = new_testlog_state()
+        for event in events:
+            collect_test_files(ctx, event, "all", entries, skipped, state)
+        return [e["src"] for e in entries], [s["raw"] for s in skipped]
+
+    def _tree(root):
+        ctx.std.fs.create_dir_all(root + "/" + rel.rsplit("/", 1)[0])
+        ctx.std.fs.write(root + "/" + rel, "FAIL\n")
+        return root
+
+    output_base = ctx.std.fs.mkdtemp()
+    exec_root = _tree(output_base + "/execroot/_main")
+    workspace = _tree(ctx.std.fs.mkdtemp())
+    started = struct(kind = "build_started", id = struct(), payload = struct(workspace_directory = workspace))
+    config = struct(kind = "workspace_config", id = struct(), payload = struct(local_exec_root = exec_root))
+    result = struct(
+        kind = "test_result",
+        id = struct(label = "//pkg:t", run = 1, shard = 1, attempt = 1),
+        payload = struct(
+            status = "failed",
+            cached_locally = False,
+            execution_info = None,
+            test_action_output = [struct(
+                name = "test.log",
+                file = "bytestream://cache.example/blobs/h/5",
+                path_prefix = ["bazel-out", "k8-fastbuild", "testlogs", "pkg", "t"],
+            )],
+        ),
+    )
+    _eq("under the exec root", _collect([started, config, result]), ([exec_root + "/" + rel], []))
+    _eq("under the workspace without one", _collect([started, result]), ([workspace + "/" + rel], []))
+    ctx.std.fs.remove_dir_all(workspace + "/bazel-out")
+    _eq("the exec root without a bazel-out in the workspace", _collect([started, config, result]), ([exec_root + "/" + rel], []))
+    _eq("not found", _collect([started, result]), ([], [workspace + "/" + rel]))
+    ctx.std.fs.remove_dir_all(output_base)
+    ctx.std.fs.remove_dir_all(workspace)
+
 def _test_executed_skips_any_cache_hit(_ctx):
     _eq("ran", should_collect_test("executed", "passed", False), True)
     _eq("cached", should_collect_test("executed", "passed", True), False)
@@ -213,6 +259,7 @@ _UNIT_TESTS = [
     _test_executed_skips_any_cache_hit,
     _test_build_action_logs_by_strategy,
     _test_pending_testlogs,
+    _test_downloaded_test_outputs_are_found_under_the_exec_root,
     _test_circleci_incremental_links,
     _test_circleci_duplicate_and_archive,
     _test_circleci_permanent_and_transient_failures,

@@ -419,6 +419,28 @@ rust_test(
     ],
 )
 
+# `aspect test` against basil, under Buildkite: a test log Bazel downloaded
+# is quoted in the annotation and collected for upload, from the workspace
+# root or a subdirectory, with or without a `bazel-out` in the workspace.
+rust_test(
+    name = "downloaded_outputs_test",
+    size = "medium",
+    srcs = ["tests/downloaded_outputs.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/downloaded_outputs.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_test(
     name = "interrupt_test",
     srcs = ["tests/interrupt.rs"] + INTEGRATION_TEST_COMMON_SRCS,
