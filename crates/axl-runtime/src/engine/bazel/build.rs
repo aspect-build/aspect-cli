@@ -872,12 +872,15 @@ struct Console {
     /// [`bazel::stream::fd::LINGER`] after the reader has caught up with it.
     client: Arc<std::sync::atomic::AtomicU32>,
     /// Set once the client is reaped (any wait that returns its status), or
-    /// was never spawned: gone for the
-    /// console's gate whatever a probe of its pid, which may by then name
-    /// another process, would say.
+    /// was never spawned: gone for the console's gate whatever a probe of
+    /// its pid, which may by then name another process, would say, and
+    /// told of no resize by `screen`.
     gone: Arc<std::sync::atomic::AtomicBool>,
     /// Sets `gone` if this console is dropped before the client spawned.
     abandon: Abandon,
+    /// For a PTY the screen size sized (a bridged child's), what has it
+    /// follow that size.
+    screen: Option<bazel::console::capture::ScreenFollower>,
 }
 
 /// Sets its flag when dropped, unless [`Abandon::disarm`]ed first.
@@ -902,7 +905,9 @@ impl Console {
     /// [`bazel::console::capture`]: the same capture when stdout is stderr's
     /// file, a pipe of its own otherwise), and the forwarders reading them
     /// into this process's from their own threads, so a task's own lines
-    /// interleave with them by whole line.
+    /// interleave with them by whole line. A PTY the screen size sized (a
+    /// bridged child's) follows that size until its client is reaped
+    /// ([`bazel::console::capture::follow_screen_size`]).
     fn start(
         config: &bazel::console::Config,
         stdout_inherited: bool,
@@ -914,6 +919,7 @@ impl Console {
             stdout: shared_stdout,
             reader,
             hold,
+            screen_sized,
         } = capture::open_with_stdout(
             if config.pty {
                 bazel::console::Mode::Pty
@@ -927,6 +933,15 @@ impl Console {
         let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Armed before anything below can fail and drop this console.
         let abandon = Abandon(Some(gone.clone()));
+        let screen = screen_sized
+            .then(|| capture::follow_screen_size(&reader, gone.clone()))
+            .and_then(|followed| {
+                followed
+                    .inspect_err(|e| {
+                        tracing::debug!("the console's PTY cannot follow the screen's size: {e}")
+                    })
+                    .ok()
+            });
         let gate = || {
             let (pid, gone) = (client.clone(), gone.clone());
             let mut gate = bazel::stream::Gate::new(move || {
@@ -1019,6 +1034,7 @@ impl Console {
                 client,
                 abandon,
                 gone,
+                screen,
             },
         ))
     }
@@ -1110,6 +1126,11 @@ pub struct Build {
     /// Tells the console's gate the client is gone once `wait()` reaps it.
     #[allocative(skip)]
     console_gone: Option<Arc<std::sync::atomic::AtomicBool>>,
+
+    /// Has the console's PTY follow the screen size until the client is
+    /// reaped (`reaped`), when it is let go.
+    #[allocative(skip)]
+    screen_follower: RefCell<Option<bazel::console::capture::ScreenFollower>>,
 
     /// The lines `intercept` stages hold, for the `BazelTrait.output_intercept`
     /// hooks: answered by `run_output_hooks()` and by `wait()`, which answers
@@ -1474,7 +1495,8 @@ impl Build {
 
     /// What follows the client's exit, once a reap sees it: the task's
     /// record notes the exit, the console's gate is told the client is gone,
-    /// so a pid another process may reuse is not probed for it, and the
+    /// so a pid another process may reuse is not probed for it, the
+    /// console's PTY follows the screen size no more, and the
     /// profile Bazel has finished by then is copied to the path the caller
     /// asked for. Only the first call copies. A copy that fails is a warning,
     /// as a profile Bazel cannot write is. A build never reaped here (a
@@ -1487,6 +1509,7 @@ impl Build {
         if let Some(gone) = &self.console_gone {
             gone.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        self.screen_follower.borrow_mut().take();
         if let Some((from, to)) = self.profile_copy.take()
             && let Err(err) = bazel::profile::copy(&from, &to)
         {
@@ -1964,6 +1987,7 @@ impl Build {
         };
 
         let mut console_gone = None;
+        let mut screen_follower = None;
         let (
             console,
             console_stdout,
@@ -1981,6 +2005,10 @@ impl Build {
                     .store(child.id(), std::sync::atomic::Ordering::SeqCst);
                 console.abandon.disarm();
                 console_gone = Some(console.gone);
+                if let Some(follower) = &console.screen {
+                    follower.client_started(child.id());
+                }
+                screen_follower = console.screen;
                 (
                     Some(console.forwarder),
                     console.stdout,
@@ -2224,6 +2252,7 @@ impl Build {
             console_temp,
             kept_build_events,
             console_gone,
+            screen_follower: RefCell::new(screen_follower),
             console_events: RefCell::new(console_events),
             hook_error: RefCell::new(None),
             console_ended: std::cell::Cell::new(false),

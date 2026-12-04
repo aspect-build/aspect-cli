@@ -92,8 +92,9 @@ _CacheEntry = record(
 # The temp folder a build's raw console log goes to when its task keeps no
 # history, as `axl_runtime::engine::temp_console::PREFIX` names it; and the
 # run folder the terminal UI gives each run it starts
-# (`axl_runtime::engine::bridge::RUN_DIR_PREFIX`), which it removes once
-# read, but a crash or a SIGKILL can leave.
+# (`axl_runtime::engine::bridge::RUN_DIR_PREFIX`), holding its screen's
+# size and, for a task that keeps no history, its builds' events, which it
+# removes once read, but a crash or a SIGKILL can leave.
 _TEMP_CONSOLE_PREFIX = "aspect-console-"
 _TUI_RUN_PREFIX = "aspect-tui-"
 

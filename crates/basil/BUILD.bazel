@@ -11,6 +11,7 @@ rust_binary(
     deps = [
         "//crates/axl-proto",
         "//crates/bazel",
+        "@crates//libc",
         "@crates//prost",
         "@crates//serde_json",
         "@crates//zstd",

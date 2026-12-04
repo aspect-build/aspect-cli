@@ -476,6 +476,7 @@ def _loop(ctx, state: dict) -> int:
             # earlier runs, under a line naming it.
             tui_pane.add_history(state, switched = True)
         cols, rows = state["screen"].size()
+        tui_child.resize_child(state, cols, rows)
         if _changed(state, now, (cols, rows)):
             frame = render(state, cols, rows)
             if frame != state.get("drawn"):

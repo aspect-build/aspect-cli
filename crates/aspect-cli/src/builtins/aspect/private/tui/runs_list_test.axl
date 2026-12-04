@@ -3,8 +3,9 @@ runs it lists, in columns and at every width, its title counting them, and
 its keys; the run going here, an ordinary row read live; a past run read
 back from the history and shown in its place (`past_run`), its logs the
 history's copies inside its entry alone, its header ended; a child run's
-bridge messages, live and read back (`child.axl`); a build Bazel restarted
-in place (`take_event`); and when the TUI refuses a terminal.
+bridge messages, live and read back, and its screen's resizes
+(`child.axl`); a build Bazel restarted in place (`take_event`); and when
+the TUI refuses a terminal.
 
 Run with:
   aspect dev test-tui-runs
@@ -2801,6 +2802,32 @@ def _test_divider_spacing(ctx):
     _eq("New Year's Day: last year's day with its year, this year's without", [tui_earlier_runs.day_text(newyear, day(stamp_ms(t))) for t in ("2026-12-31T12:00:00.000Z", "2027-01-01T12:00:00.000Z")], ["Thu Dec 31 2026", "Fri Jan 1"])
     _eq("and as drawn", [_visible(t).strip()[:23] for t, _, _ in tui_pane.testonly_pane_lines(dict(newyear, main_pane = dict(st["main_pane"], blocks = [{"kind": "divider", "day": day(stamp_ms("2026-12-31T12:00:00.000Z"))}])), 40)], ["── Thu Dec 31 2026 ────"])
 
+def _test_resize_child(ctx):
+    """The running child is told a size only once it differs from the one
+    it was last told; one it could not be told is tried again; an ended
+    one is told nothing."""
+    told = []
+    refusing = [True]
+
+    def set_screen_size(cols, rows):
+        if refusing[0]:
+            fail("cannot write the size")
+        told.append((cols, rows))
+
+    proc = struct(set_screen_size = set_screen_size)
+    state = {"child": {"proc": proc, "done": False, "size": (120, 30)}}
+    tui_child.resize_child(state, 120, 30)
+    _eq("the size it has: not told", told, [])
+    tui_child.resize_child(state, 100, 30)
+    _eq("refused: the size it was told kept", state["child"]["size"], (120, 30))
+    refusing[0] = False
+    tui_child.resize_child(state, 100, 30)
+    tui_child.resize_child(state, 100, 30)
+    _eq("tried again, then told once", told, [(100, 30)])
+    state["child"]["done"] = True
+    tui_child.resize_child(state, 80, 24)
+    _eq("ended: not told", told, [(100, 30)])
+
 def _impl(ctx: TaskContext) -> int:
     _test_run_view_from_the_bridge(ctx)
     _test_scrollback(ctx)
@@ -2831,6 +2858,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_files(ctx)
     _test_restart(ctx)
     _test_narrow_header(ctx)
+    _test_resize_child(ctx)
     print("runs_list_test.axl: OK")
     return 0
 
