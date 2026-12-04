@@ -160,6 +160,9 @@ aspect-gazelle-orion/starzelle/
   rewritten:  imports-optional: MODULE.aspect, imports.axl in place of imports.axl
   rewritten:  imports-resolve-override: MODULE.aspect, resoverride.axl in place of resoverride.axl
   rewritten:  imports-symbol-db: MODULE.aspect, db.axl in place of db.axl
+  rewritten:  imports-symbol-import: MODULE.aspect, import.axl in place of import.axl
+  rewritten:  imports-symbol-import-cycle: MODULE.aspect, cycle.axl in place of cycle.axl
+  rewritten:  imports-symbol-import-unresolved: MODULE.aspect, unresolved.axl in place of unresolved.axl
   rewritten:  imports-symbol-nearest: MODULE.aspect, nearest.axl in place of nearest.axl
   rewritten:  imports-symbol-provider: MODULE.aspect, db.axl in place of db.axl
   rewritten:  incremental-0: MODULE.aspect, js.axl in place of js.axl

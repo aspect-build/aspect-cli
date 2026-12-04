@@ -1,22 +1,22 @@
-aspect.gazelle_rule_kind("unresolved_consumer", {
-    "From": "@symbol-import-unresolved-test//:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""Two deferred providers at the root whose imports nothing provides, and an `unresolved_consumer` importing both: each is reported, not only the first."""
 
-# Every deferred symbol whose Import is not found is reported, not only the first.
-def declare(ctx):
-    ctx.add_symbol(id = "u", provider_type = "p", label = aspect.Import(id = "missing/one", provider = "x"))
-    ctx.add_symbol(id = "u", provider_type = "p", label = aspect.Import(id = "missing/two", provider = "x"))
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-    ctx.targets.add(
-        name = "consumer",
-        kind = "unresolved_consumer",
-        attrs = {
-            "deps": [aspect.Import(id = "u", provider = "p", multiple = True)],
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.provide(orion.Import("x", "missing/one"), [orion.Symbol("p", "u")])
+    ctx.targets.provide(orion.Import("x", "missing/two"), [orion.Symbol("p", "u")])
+    ctx.targets.add("unresolved_consumer", "consumer", attrs = {"deps": [orion.Import("p", "u", multiple = True)]})
 
-aspect.orion_extension(
-    id = "symbol-import-unresolved",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+symbol_import_unresolved = orion.language(
+    name = "symbol_import_unresolved",
+    api = 0,
+    kinds = [orion.kind(name = "unresolved_consumer", loaded_from = "@symbol-import-unresolved-test//:rules.bzl", resolve = ["deps"])],
+    generate = _generate,
+    resolve = _resolve,
 )

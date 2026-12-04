@@ -1,113 +1,67 @@
-aspect.gazelle_rule_kind("sym_lib", {
-    "From": "@symbol-import-test//:rules.bzl",
-    "ResolveAttrs": ["self_deps"],
-})
+"""A `sym_lib` in `a` and `b` providing `<dir>/lib`, re-exported through deferred providers (`ctx.targets.provide` with an `orion.Import`), and a `sym_consumer` and a `sym_lib` at the root importing what they provide.
 
-aspect.gazelle_rule_kind("sym_consumer", {
-    "From": "@symbol-import-test//:rules.bzl",
-    "ResolveAttrs": ["all_deps", "one_dep", "maybe_deps", "fallback_dep", "dup_deps", "unique_dep", "scoped_dep"],
-})
+Each deferred provider is resolved in its own directory's scope, so `//c`'s `resolve` directive applies to every importer of `scoped`. A single import whose nearest deferred provider resolves to nothing falls through to the next; one that resolves only to the importer resolves to nothing."""
 
-# ctx.add_symbol() with an aspect.Import() label: the symbol is provided by
-# whatever target(s) the Import resolves to, without the plugin knowing the label.
-def declare(ctx):
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
     if ctx.rel in ["a", "b"]:
-        # A target exporting a symbol under a name the aggregating plugin does not know.
-        ctx.targets.add(
-            name = "lib_" + ctx.rel,
-            kind = "sym_lib",
-            symbols = [aspect.Symbol(id = path.join(ctx.rel, "lib"), provider = "x")],
-        )
-
-        # Re-export "whatever provides <rel>/lib" as the aggregate "all" symbol.
-        ctx.add_symbol(
-            id = "all",
-            provider_type = "agg",
-            label = aspect.Import(id = path.join(ctx.rel, "lib"), provider = "x"),
-        )
-
+        lib = ctx.rel + "/lib"
+        ctx.targets.add("sym_lib", "lib_" + ctx.rel, provides = [orion.Symbol("x", lib)])
+        ctx.targets.provide(orion.Import("x", lib), [orion.Symbol("agg", "all")])
     if ctx.rel == "a":
-        ctx.add_symbol(
-            id = "one",
-            provider_type = "single",
-            label = aspect.Import(id = "a/lib", provider = "x"),
-        )
+        ctx.targets.provide(orion.Import("x", "a/lib"), [orion.Symbol("single", "one")])
 
-        # Two entries with the same id/provider, the second re-exporting the first: a chain,
-        # not a cycle.
-        ctx.add_symbol(id = "dup", provider_type = "d", label = aspect.Import(id = "b/lib", provider = "x"))
-        ctx.add_symbol(id = "dup", provider_type = "d", label = aspect.Import(id = "dup", provider = "d"))
+        # The second re-exports the first: a chain, not a cycle.
+        ctx.targets.provide(orion.Import("x", "b/lib"), [orion.Symbol("d", "dup")])
+        ctx.targets.provide(orion.Import("d", "dup"), [orion.Symbol("d", "dup")])
 
-        # "a/lib" is provided by //a:lib_a through both the rule index and the symbol db, so the
-        # multiple Import below finds it twice.
-        ctx.add_symbol(id = "a/lib", provider_type = "x", label = aspect.Label(pkg = "a", name = "lib_a"))
-        ctx.add_symbol(
-            id = "unique",
-            provider_type = "single",
-            label = aspect.Import(id = "a/lib", provider = "x", multiple = True),
-        )
-
+        # `a/lib` is provided by //a:lib_a both as a rule and by name: found once.
+        ctx.targets.provide("lib_a", [orion.Symbol("x", "a/lib")])
+        ctx.targets.provide(orion.Import("x", "a/lib", multiple = True), [orion.Symbol("single", "unique")])
     if ctx.rel == "b":
-        ctx.add_symbol(id = "fallback", provider_type = "single", label = aspect.Label(pkg = "b", name = "lib_b"))
-
+        ctx.targets.provide("lib_b", [orion.Symbol("single", "fallback")])
     if ctx.rel == "c":
-        # Resolved with //c's config, so its `# gazelle:resolve` applies for every importer.
-        ctx.add_symbol(
-            id = "scoped",
-            provider_type = "single",
-            label = aspect.Import(id = "c/override", provider = "x"),
-        )
-
+        ctx.targets.provide(orion.Import("x", "c/override"), [orion.Symbol("single", "scoped")])
     if ctx.rel == "":
-        ctx.add_symbol(
-            id = "maybe",
-            provider_type = "agg",
-            label = aspect.Import(id = "does/not/exist", provider = "x"),
-        )
-
-        # The nearest "fallback" symbol resolves to nothing, so //b's is used.
-        ctx.add_symbol(
-            id = "fallback",
-            provider_type = "single",
-            label = aspect.Import(id = "does/not/exist", provider = "x", optional = True),
-        )
-        ctx.add_symbol(
-            id = "self",
-            provider_type = "agg",
-            label = aspect.Import(id = "root/lib", provider = "x"),
-        )
-
+        ctx.targets.provide(orion.Import("x", "does/not/exist"), [orion.Symbol("agg", "maybe")])
+        ctx.targets.provide(orion.Import("x", "does/not/exist", optional = True), [orion.Symbol("single", "fallback")])
+        ctx.targets.provide(orion.Import("x", "root/lib"), [orion.Symbol("agg", "self")])
         ctx.targets.add(
-            name = "consumer",
-            kind = "sym_consumer",
+            "sym_consumer",
+            "consumer",
             attrs = {
-                # A multiple import collects every deferred symbol, each resolved to its target.
-                "all_deps": [aspect.Import(id = "all", provider = "agg", multiple = True)],
-                # A single import resolves through one deferred symbol.
-                "one_dep": aspect.Import(id = "one", provider = "single"),
-                # An optional import tolerates a deferred symbol whose Import is not found;
-                # it resolves to nothing and the attribute is dropped.
-                "maybe_deps": [aspect.Import(id = "maybe", provider = "agg", multiple = True, optional = True)],
-                "fallback_dep": aspect.Import(id = "fallback", provider = "single"),
-                "dup_deps": [aspect.Import(id = "dup", provider = "d", multiple = True)],
-                # The same target found twice is still a single target.
-                "unique_dep": aspect.Import(id = "unique", provider = "single"),
-                "scoped_dep": aspect.Import(id = "scoped", provider = "single"),
+                "all_deps": [orion.Import("agg", "all", multiple = True)],
+                "one_dep": orion.Import("single", "one"),
+                "maybe_deps": [orion.Import("agg", "maybe", multiple = True, optional = True)],
+                "fallback_dep": orion.Import("single", "fallback"),
+                "dup_deps": [orion.Import("d", "dup", multiple = True)],
+                "unique_dep": orion.Import("single", "unique"),
+                "scoped_dep": orion.Import("single", "scoped"),
             },
         )
-
-        # A deferred symbol resolving only to the importer itself resolves to nothing,
-        # not an unknown-dependency error.
         ctx.targets.add(
-            name = "root_lib",
-            kind = "sym_lib",
-            attrs = {
-                "self_deps": [aspect.Import(id = "self", provider = "agg", multiple = True)],
-            },
-            symbols = [aspect.Symbol(id = "root/lib", provider = "x")],
+            "sym_lib",
+            "root_lib",
+            attrs = {"self_deps": [orion.Import("agg", "self", multiple = True)]},
+            provides = [orion.Symbol("x", "root/lib")],
         )
 
-aspect.orion_extension(
-    id = "symbol-import",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+x = orion.language(
+    name = "x",
+    api = 0,
+    kinds = [
+        orion.kind(name = "sym_lib", loaded_from = "@symbol-import-test//:rules.bzl", resolve = ["self_deps"]),
+        orion.kind(
+            name = "sym_consumer",
+            loaded_from = "@symbol-import-test//:rules.bzl",
+            resolve = ["all_deps", "one_dep", "maybe_deps", "fallback_dep", "dup_deps", "unique_dep", "scoped_dep"],
+        ),
+    ],
+    generate = _generate,
+    resolve = _resolve,
 )

@@ -1,23 +1,22 @@
-aspect.gazelle_rule_kind("cycle_consumer", {
-    "From": "@symbol-import-cycle-test//:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""Two deferred providers at the root whose imports lead back to each other, and a `cycle_consumer` importing one: an import cycle, a critical error naming it."""
 
-# A symbol re-exported through add_symbol() Imports that lead back to itself is
-# a resolution error, not infinite recursion.
-def declare(ctx):
-    ctx.add_symbol(id = "ping", provider_type = "p", label = aspect.Import(id = "pong", provider = "p"))
-    ctx.add_symbol(id = "pong", provider_type = "p", label = aspect.Import(id = "ping", provider = "p"))
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-    ctx.targets.add(
-        name = "consumer",
-        kind = "cycle_consumer",
-        attrs = {
-            "deps": [aspect.Import(id = "ping", provider = "p")],
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.provide(orion.Import("p", "pong"), [orion.Symbol("p", "ping")])
+    ctx.targets.provide(orion.Import("p", "ping"), [orion.Symbol("p", "pong")])
+    ctx.targets.add("cycle_consumer", "consumer", attrs = {"deps": [orion.Import("p", "ping")]})
 
-aspect.orion_extension(
-    id = "symbol-import-cycle",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+symbol_import_cycle = orion.language(
+    name = "symbol_import_cycle",
+    api = 0,
+    kinds = [orion.kind(name = "cycle_consumer", loaded_from = "@symbol-import-cycle-test//:rules.bzl", resolve = ["deps"])],
+    generate = _generate,
+    resolve = _resolve,
 )
