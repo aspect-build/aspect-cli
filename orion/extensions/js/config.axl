@@ -207,11 +207,11 @@ def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str,
         "testonly": testonly,
     }]
 
-def _parse_label(value: str) -> str:
-    """A label as Gazelle's `label.Parse` and `String` print it, or fail when `label.Parse` refuses it."""
+def _parse_label(value: str, refused: str = "invalid label %r") -> str:
+    """A label as Gazelle's `label.Parse` and `String` print it, or fail with `refused` formatted with `value` when `label.Parse` refuses it."""
     v = value.strip()
     if labels.parse(v) == None:
-        fail("invalid label %r" % value)
+        fail(refused % value)
     repo = ""
     if v.startswith("@"):
         i = v.find("//")
@@ -288,10 +288,11 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             parts = value.split(" ")
             if len(parts) != 2:
                 fail("invalid value for directive %r: %s: value must be filename/glob + label" % (key, d.value))
+            label = _parse_label(parts[1], "invalid label for directive \"js_resolve\": %s")
             if not orion.glob.valid(parts[0].strip()):
                 print("Invalid js resolve glob: %s" % parts[0])
             else:
-                c["resolves"] = c["resolves"] + [[parts[0].strip(), _parse_label(parts[1])]]
+                c["resolves"] = c["resolves"] + [[parts[0].strip(), label]]
         elif key == "js_validate_import_statements":
             if value not in ["error", "warn", "off"]:
                 fail("invalid value for directive %r: %s" % (key, d.value))
