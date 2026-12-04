@@ -2105,6 +2105,57 @@ def _check_delivery_comment_budget(ctx):
     visible_labels = [line[4:] for line in tight_body.splitlines() if line.startswith("ROW:")]
     _eq("rendered rows match state-block rows", visible_labels, tight_labels)
 
+def _check_delivery_comment_budget_edges(ctx):
+    def _render(entry, template, max_body_chars):
+        entries = prepare_for_render([entry])
+        return render_body(
+            ctx,
+            MARKER_FMT % 53,
+            entries,
+            "",
+            template,
+            DEFAULT_STATUS_BADGES,
+            bucket_entries(entries),
+            state = {"entries": entries},
+            max_body_chars = max_body_chars,
+        )
+
+    run_url = "https://github.com/example/" + "workflows-" * 8 + "/actions/runs/12345678901"
+    failed_jobs = [
+        {"name": "integration tests", "url": run_url + "/job/" + str(i), "conclusion": "failure"}
+        for i in range(2)
+    ]
+    row = {"label": "//pkg:app", "outcome": "ok", "metadata": {"run_url": run_url, "failed_jobs": failed_jobs}}
+    delivery = {"counts": {"ok": 1}, "deliveries": [row]}
+    entry = {"job": "delivery", "name": "delivery", "kind": "delivery", "status": "passed", "delivery": delivery}
+    template = """{{ marker }}
+{% for e in entries %}{% for r in e.delivery.deliveries %}{{ r.metadata.run_url | default("") }}
+{% for job in r.metadata.failed_jobs | default([]) %}- [{{ job.name }}]({{ job.url }})
+{% endfor %}{% endfor %}{% endfor %}"""
+    expected_row = dict(row, metadata = {"run_url": run_url}, omitted_metadata_keys = ["failed_jobs"])
+    expected_entry = dict(entry, delivery = dict(delivery, deliveries = [expected_row]))
+    budget = len(_render(expected_entry, template, 0))
+
+    body = _render(entry, template, budget)
+    saved_rows = parse_state(body)["entries"][0]["delivery"]["deliveries"]
+    _eq("comment retains run link after dropping rendered job list", run_url in body, True)
+    _eq("saved delivery drops only the failed jobs", saved_rows, [expected_row])
+    _eq("budget uses the actual rendered size", len(body), budget)
+
+    # The base comment fits, but even the delivery counts alone would put it over the limit.
+    base_entry = {key: value for key, value in entry.items() if key != "delivery"}
+    base_template = "{{ marker }}\n{% for e in entries %}status={{ e.status }}\n{% endfor %}"
+    padding = MAX_COMMENT_BODY_CHARS - len(_render(base_entry, base_template, 0)) - 40
+    padded_template = base_template + "x" * padding
+    summary_entry = dict(entry, delivery = dict(delivery, deliveries = []))
+    _eq("delivery summary alone exceeds the limit", len(_render(summary_entry, padded_template, 0)) > MAX_COMMENT_BODY_CHARS, True)
+
+    fallback = _render(entry, padded_template, MAX_COMMENT_BODY_CHARS)
+    _eq("fallback fits the limit", len(fallback) <= MAX_COMMENT_BODY_CHARS, True)
+    _eq("fallback keeps the task status", "status=passed" in fallback, True)
+    _eq("fallback explains the omitted results", "Delivery results omitted." in fallback, True)
+    _eq("fallback omits delivery from state", "delivery" in parse_state(fallback)["entries"][0], False)
+
 def _check_row_renders_name_and_kind(ctx):
     """Per-task rows lead with the invocation name; the kind is bracketed
     only when it differs from the name (`<name> [<kind>]`). When name == kind
@@ -2451,6 +2502,7 @@ def _test_impl(ctx):
     _check_render_body_no_state_block_when_state_none(ctx)
     _check_results_subset_delivery(ctx)
     _check_delivery_comment_budget(ctx)
+    _check_delivery_comment_budget_edges(ctx)
     _check_row_renders_name_and_kind(ctx)
     _check_ci_host_link_label(ctx)
     _check_select_snippets(ctx)

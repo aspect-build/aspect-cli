@@ -88,8 +88,8 @@ Body-template variables:
                      comment exceeds the size budget, bulky per-target
                      `metadata` keys are trimmed largest-first (recording
                      dropped names in `omitted_metadata_keys`) before omitting
-                     per-target rows from `deliveries`, while preserving
-                     `counts`.
+                     per-target rows from `deliveries`.
+                     If the delivery summaries still exceed the limit, the comment omits `entry.delivery`.
     sections       - `entries` bucketed by status (see `_bucket_entries`);
                      count one with `sections.failed|length`.
     build_snippets / test_snippets / repro_rows / fix_rows - selected items per section.
@@ -116,7 +116,7 @@ load(
 load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "snippet_budget_for")
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_host_link_label", "ci_identity", "detect_ci_host", "resolve_build_url")
-load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "feature_logger", "warn", "workflows_results_url")
 load("../private/lib/github.axl", "github")
 load("../private/lib/lifecycle.axl", "Phases")
 load("../private/lib/links.axl", "INSTALL_LINK_MARKDOWN")
@@ -682,6 +682,9 @@ def _prepare_for_render(entries):
         e["_links_text"] = _links_cell_text(e)
         e["_elapsed_text"] = _elapsed_text(e)
         e["_result_text"] = _result_cell_text(e)
+    return _sort_for_render(entries)
+
+def _sort_for_render(entries):
     return sorted(entries, key = lambda e: (
         e.get("job", ""),
         e.get("kind", ""),
@@ -1392,185 +1395,126 @@ def _format_overflow_note(overflow, noun_singular, noun_plural):
 # preserving delivery counts.
 _MAX_COMMENT_BODY_CHARS = 65536
 
-def _copy_entry_with_delivery(entry):
-    d = entry.get("delivery")
-    if type(d) != "dict":
-        return entry
-    copied = dict(entry)
-    copied_delivery = dict(d)
-    rows = []
-    for r in (d.get("deliveries") or []):
-        if type(r) != "dict":
-            continue
-        rc = dict(r)
-        meta = r.get("metadata")
-        if type(meta) == "dict":
-            rc["metadata"] = dict(meta)
-        omitted = r.get("omitted_metadata_keys")
-        if type(omitted) == "list":
-            rc["omitted_metadata_keys"] = list(omitted)
-        rows.append(rc)
-    copied_delivery["deliveries"] = rows
-    copied["delivery"] = copied_delivery
-    return copied
-
-def _entry_delivery_key(entry):
-    return (
-        str(entry.get("workflow_run_id", "")),
-        str(entry.get("job", "")),
-        str(entry.get("kind", "")),
-        str(entry.get("name", "")),
-        str(entry.get("run_attempt", "")),
-    )
-
-def _collect_delivery_groups(cur_entries, cur_state):
-    """Pair each delivery dict in `cur_entries` with its twin in `cur_state` so
-    both the rendered template and the embedded state block drop identical rows."""
-    groups = []
-    by_key = {}
-    for e in cur_entries:
-        d = e.get("delivery")
-        if type(d) == "dict" and (d.get("deliveries") or []):
-            key = _entry_delivery_key(e)
-            g = {"key": key, "targets": [d]}
-            groups.append(g)
-            by_key.setdefault(key, []).append(g)
-    if cur_state != None:
-        for e in (cur_state.get("entries") or []):
-            d = e.get("delivery")
-            if type(d) == "dict" and (d.get("deliveries") or []):
-                key = _entry_delivery_key(e)
-                matched = None
-                for g in by_key.get(key, []):
-                    if len(g["targets"]) == 1 and len(g["targets"][0]["deliveries"]) == len(d["deliveries"]):
-                        matched = g
-                        break
-                if matched != None:
-                    matched["targets"].append(d)
-                else:
-                    groups.append({"key": key, "targets": [d]})
-    return groups
-
-def _budget_delivery_comment(render_once, entries, state, body, max_body_chars):
-    """Trim per-target delivery details until `body` fits `max_body_chars`.
-
-    Preserves summary fields (`counts`, `prefix`, `mode`, `dry_run`,
-    `track_state`). Drops bulky per-target `metadata` keys largest-first
-    (recording dropped names in `omitted_metadata_keys`) so compact fields
-    such as verdicts and links survive, then omits per-target rows from
-    `deliveries` if still over budget. Caller-owned dicts are never mutated.
+def _fit_by_trimming(render_prefix, candidate_count, max_body_chars):
+    """Render the largest removal first, then double the prefix until it fits or all candidates are gone.
+    Try smaller prefixes in the last interval to retain more detail.
     """
-    cur_entries = [_copy_entry_with_delivery(e) for e in entries]
-    cur_state = None
-    if state != None:
-        cur_state = dict(state)
-        cur_state["entries"] = [_copy_entry_with_delivery(e) for e in (state.get("entries") or [])]
-
-    groups = _collect_delivery_groups(cur_entries, cur_state)
-    if not groups:
-        return body
-
-    # Removing B bytes of JSON from `state` saves ~4/3 * B base64 chars.
-    scale = 4 if cur_state != None else 3
-
-    # Phase 1: drop individual per-target `metadata` keys, largest first.
-    # Never cross into a much smaller size band (< 1/4 of the largest key
-    # dropped in this pass) before re-rendering, because dropping a bulky key
-    # that the template expands can save far more rendered chars than its raw
-    # JSON byte count suggests.
-    halve_next = False
-    for _ in range(32):
+    too_large = 0
+    removed = 1
+    for _ in range(candidate_count):
+        body = render_prefix(removed)
         if len(body) <= max_body_chars:
-            return body
-        candidates = []
-        for gi, g in enumerate(groups):
-            for ri, row in enumerate(g["targets"][0]["deliveries"]):
-                meta = row.get("metadata")
-                if type(meta) == "dict":
-                    for k, v in meta.items():
-                        candidates.append((len(json.encode({k: v})), g["key"], row.get("label", ""), k, gi, ri))
-        if not candidates:
             break
-        candidates = sorted(candidates, key = lambda c: (-c[0], c[1], c[2], c[3], c[4], c[5]))
-        excess = len(body) - max_body_chars
-        band_floor = candidates[0][0] // 4
-        band_count = len([c for c in candidates if c[0] >= band_floor])
-        min_drop = (band_count + 1) // 2 if halve_next else 1
-        saved = 0
-        dropped = 0
-        for key_bytes, _, _, k, gi, ri in candidates:
-            if dropped > 0 and key_bytes < band_floor:
-                break
-            for d in groups[gi]["targets"]:
-                row = d["deliveries"][ri]
-                row["metadata"].pop(k, None)
-                omitted = row.get("omitted_metadata_keys")
-                if type(omitted) != "list":
-                    omitted = []
-                if k not in omitted:
-                    omitted.append(k)
-                    row["omitted_metadata_keys"] = sorted(omitted)
-            net = key_bytes - (len(k) + 4)
-            if net > 0:
-                saved += net
-            dropped += 1
-            if dropped >= min_drop and (saved * scale) // 3 >= excess:
-                break
-        prev_len = len(body)
-        body = render_once(cur_entries, _bucket_entries(cur_entries), cur_state)
-        halve_next = (prev_len - len(body)) < (excess // 2)
+        if removed == candidate_count:
+            return body
+        too_large = removed
+        removed = min(removed * 2, candidate_count)
 
-    # Phase 2: omit per-target rows while preserving `counts`.
-    halve_next = False
-    for _ in range(32):
-        if len(body) <= max_body_chars:
-            return body
-        rows = []
-        total_bytes = 0
-        for gi, g in enumerate(groups):
-            deliveries = g["targets"][0]["deliveries"]
-            group_len = len(deliveries)
-            for ri, row in enumerate(deliveries):
-                row_len = len(json.encode(row))
-                total_bytes += row_len
-                rows.append((row_len, group_len, g["key"], gi, ri))
-        if not rows:
-            return body
-        excess = len(body) - max_body_chars
-        avg = total_bytes // len(rows)
-        outliers = [r for r in rows if r[0] > max(1024, avg * 2)]
-        if outliers:
-            ordered = sorted(outliers, key = lambda r: (-r[0], r[2], r[3], r[4]))
+    for _ in range(removed - too_large - 1):
+        if removed - too_large <= 1:
+            break
+        middle = (too_large + removed) // 2
+        trial = render_prefix(middle)
+        if len(trial) <= max_body_chars:
+            removed = middle
+            body = trial
         else:
-            ordered = sorted(rows, key = lambda r: (-r[1], -r[4], r[2], r[3]))
-        min_drop = (len(rows) + 1) // 2 if halve_next else 1
-        to_drop = {}
-        saved = 0
-        dropped = 0
-        for row_len, _, _, gi, ri in ordered:
-            to_drop.setdefault(gi, {})[ri] = True
-            saved += row_len
-            dropped += 1
-            if dropped >= min_drop and (saved * scale) // 3 >= excess:
-                break
-        if halve_next and dropped < min_drop:
-            for _, _, _, gi, ri in sorted(rows, key = lambda r: (-r[1], -r[4], r[2], r[3])):
-                if ri in to_drop.get(gi, {}):
-                    continue
-                to_drop.setdefault(gi, {})[ri] = True
-                dropped += 1
-                if dropped >= min_drop:
-                    break
-        for gi, drop_idx in to_drop.items():
-            for d in groups[gi]["targets"]:
-                d["deliveries"] = [r for i, r in enumerate(d["deliveries"]) if i not in drop_idx]
-        prev_len = len(body)
-        body = render_once(cur_entries, _bucket_entries(cur_entries), cur_state)
-        halve_next = (prev_len - len(body)) < (excess // 2)
-
+            too_large = middle
     return body
 
-def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None, max_body_chars = _MAX_COMMENT_BODY_CHARS):
+def _without_metadata(row, keys):
+    trimmed = dict(row)
+    trimmed["metadata"] = {key: value for key, value in row["metadata"].items() if key not in keys}
+    omitted = row.get("omitted_metadata_keys")
+    prior = omitted if type(omitted) == "list" else []
+    trimmed["omitted_metadata_keys"] = sorted({key: True for key in prior + keys})
+    return trimmed
+
+def _budget_delivery_comment(render_once, entries, state, body, max_body_chars, select_entries):
+    """Trim metadata before rows and preserve delivery counts while they fit.
+    Use the same delivery data for the template and its persisted state.
+    """
+    source_entries = state.get("entries", []) if state != None else entries
+    snapshot = [dict(entry) for entry in source_entries]
+    deliveries = []
+    for entry in snapshot:
+        delivery = entry.get("delivery")
+        if type(delivery) == "dict":
+            rows = [row for row in (delivery.get("deliveries") or []) if type(row) == "dict"]
+            entry["delivery"] = dict(delivery, deliveries = rows)
+            deliveries.append((entry["delivery"], rows))
+    if not deliveries:
+        return body
+
+    comment_state = dict(state, entries = snapshot) if state != None else None
+    visible_entries = select_entries(snapshot) if state != None else snapshot
+    sections = _bucket_entries(visible_entries)
+
+    def _render_snapshot():
+        return render_once(visible_entries, sections, comment_state)
+
+    metadata = []
+    for delivery_index, (_, rows) in enumerate(deliveries):
+        for row_index, row in enumerate(rows):
+            fields = row.get("metadata")
+            if type(fields) == "dict":
+                for key, value in fields.items():
+                    metadata.append((-len(json.encode({key: value})), delivery_index, row_index, key))
+    metadata = sorted(metadata)
+
+    def _render_without_metadata(count):
+        omissions = {}
+        for _, delivery_index, row_index, key in metadata[:count]:
+            omissions.setdefault((delivery_index, row_index), []).append(key)
+        for delivery_index, (delivery, rows) in enumerate(deliveries):
+            delivery["deliveries"] = [
+                _without_metadata(row, omissions[(delivery_index, row_index)]) if (delivery_index, row_index) in omissions else row
+                for row_index, row in enumerate(rows)
+            ]
+        return _render_snapshot()
+
+    if metadata:
+        body = _fit_by_trimming(_render_without_metadata, len(metadata), max_body_chars)
+        if len(body) <= max_body_chars:
+            return body
+
+    # Drop rows from the ends of the delivery lists so each keeps its leading rows.
+    remaining = [(delivery, delivery.get("deliveries") or []) for delivery, _ in deliveries]
+    tail_rows = sorted([
+        (-row_index, delivery_index)
+        for delivery_index, (_, rows) in enumerate(remaining)
+        for row_index in range(len(rows))
+    ])
+
+    def _render_without_rows(count):
+        tails = {delivery_index: len(rows) for delivery_index, (_, rows) in enumerate(remaining)}
+        for negative_row_index, delivery_index in tail_rows[:count]:
+            tails[delivery_index] = -negative_row_index
+        for delivery_index, (delivery, rows) in enumerate(remaining):
+            delivery["deliveries"] = rows[:tails[delivery_index]]
+        return _render_snapshot()
+
+    if tail_rows:
+        body = _fit_by_trimming(_render_without_rows, len(tail_rows), max_body_chars)
+        if len(body) <= max_body_chars:
+            return body
+
+    # Even delivery summaries can put a comment over the limit.
+    for entry in snapshot:
+        entry.pop("delivery", None)
+    err, fallback = catch(_render_snapshot)
+    if err or len(fallback) > max_body_chars:
+        return body
+    notice = "\n_Delivery results omitted._\n"
+    return fallback + notice if len(fallback) + len(notice) <= max_body_chars else fallback
+
+def _comment_body_fits(ctx, body):
+    if len(body) <= _MAX_COMMENT_BODY_CHARS:
+        return True
+    warn(ctx.std, "Status comment exceeds the %d-character limit" % _MAX_COMMENT_BODY_CHARS)
+    return False
+
+def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None, max_body_chars = _MAX_COMMENT_BODY_CHARS, select_entries = _sort_for_render):
     """Render the comment body via the (possibly overridden) Jinja2 template.
 
     `entries` must be `_prepare_for_render`-d so the template is a pure
@@ -1586,6 +1530,8 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     (with `*_overflow` notes); when `None` they're computed unselected from
     `sections` (snapshot tests / non-merge callers that don't carry state).
     `tip_rows` is `_collect_tip_rows`'s output.
+
+    When state is present, `select_entries` selects the visible entries from the same snapshot used for serialization.
 
     `state` — when set, appends the cross-workflow state block (the
     canonical source of truth across PR workflows). `None` omits it
@@ -1631,7 +1577,7 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     body = _render_once(entries, sections, state)
     if max_body_chars <= 0 or len(body) <= max_body_chars:
         return body
-    return _budget_delivery_comment(_render_once, entries, state, body, max_body_chars)
+    return _budget_delivery_comment(_render_once, entries, state, body, max_body_chars, select_entries)
 
 def _serialize_state(state):
     """Encode the cross-workflow state as a single-line HTML comment.
@@ -1959,6 +1905,8 @@ def _github_status_comments(ctx: FeatureContext):
         Returns `True` on success so the caller stamps the lease; `False`
         on failure so the caller skips the stamp and a sibling can take
         over rather than honor a stale lease behind a broken upsert."""
+        if not _comment_body_fits(ctx, body):
+            return False
         if "_comment_id" in _state:
             res = github.issues.update_comment(ctx, token, owner, repo, _state["_comment_id"], body, skippable = skippable)
             if not res.get("success"):
@@ -2015,6 +1963,8 @@ def _github_status_comments(ctx: FeatureContext):
         if not changed:
             return True
         _stable, body = _render_state(ctx, parsed, merged, epoch_now_s(ctx.std))
+        if not _comment_body_fits(ctx, body):
+            return False
         res = github.issues.update_comment(ctx, token, owner, repo, survivor_id, body)
         if not res.get("success"):
             _LOG.warn(ctx.std, "Merging a duplicate comment failed: %s" % res.get("error", "unknown"))
@@ -2156,6 +2106,7 @@ def _github_status_comments(ctx: FeatureContext):
                 fix_rows = sel["fix_rows"],
                 repro_overflow = sel["repro_overflow"],
                 fix_overflow = sel["fix_overflow"],
+                select_entries = lambda snapshot: _sort_for_render(_dedup_for_display(snapshot)),
             )
 
         return (_body(True), _body(False))
