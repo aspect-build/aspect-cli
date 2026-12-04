@@ -13,8 +13,8 @@ use crate::engine::children::{self, Spawned};
 
 /// Runs bazel clients bound to [`Signals::default_binding`]: a cancel (Ctrl-C,
 /// a `SIGTERM` to the CLI) stops the ones it finds running, one started after
-/// it runs on a token of its own, and waiting on one is a point where the task
-/// can unwind.
+/// it runs on a token of its own that only the CLI's exit cancels, and waiting
+/// on one is a point where the task can unwind.
 pub(crate) struct DefaultRunner<'a>(pub(crate) &'a Arc<Signals>);
 
 impl Runner for DefaultRunner<'_> {

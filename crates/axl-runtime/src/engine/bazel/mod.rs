@@ -505,8 +505,8 @@ fn resolve_invocation_flags<'v>(
 /// the run's root. With none passed and the root cancelled already (a stop
 /// that came before the call), no Bazel starts: the task's exit instead
 /// (`Signals::exit_for`), which `invocation.axl` reads as
-/// `BazelSpawnCancelled`, rather than a client bound to a token of its own
-/// that no stop would ever reach.
+/// `BazelSpawnCancelled`, rather than a client that builds on, uncancelled,
+/// until the CLI exits.
 fn cancellation_token(
     signals: &cancellation::Signals,
     token: NoneOr<&cancellation::Token>,

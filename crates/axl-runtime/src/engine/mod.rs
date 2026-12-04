@@ -65,6 +65,23 @@ pub mod telemetry;
 pub mod temp_console;
 pub mod trait_map;
 
+/// Wind a run's children down once its task has ended:
+///
+/// 1. a process spawned on the default binding after the root was cancelled
+///    and still running, cleanup the task left behind, gets its stop
+///    sequence ([`cancellation::Signals::cancel_late_spawns`]);
+/// 2. after a stop, a Bazel client its cancel never reached gets its Ctrl+C
+///    sequence ([`cancellation::Signals::cancel_unstopped_bazel`]);
+/// 3. the stop sequences in flight get `timeout` to finish
+///    ([`cancellation::Signals::drain`]).
+///
+/// Whether they all finished.
+pub async fn wind_down(signals: &cancellation::Signals, timeout: ::std::time::Duration) -> bool {
+    signals.cancel_late_spawns();
+    signals.cancel_unstopped_bazel();
+    signals.drain(timeout).await
+}
+
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
     const ConfigContext: StarlarkValueAsType<config_context::ConfigContext> =

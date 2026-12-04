@@ -6,9 +6,11 @@
 //! full screen holds the terminal it has no controlling terminal either. One
 //! marked `interactive(True)` gets the terminal, when there is one, and a
 //! line before and after it in the task's output. A process that should
-//! outlive the CLI sets its own stdout and stderr and leads its own group
-//! (`process_group(0)`); one backgrounded by an unmarked child keeps its pipe,
-//! and dies when it writes once the CLI, after a bounded wait, has gone.
+//! outlive the CLI sets its own stdout and stderr, leads its own group
+//! (`process_group(0)`), and is bound to `cancellation =
+//! ctx.cancellation.new()`, so neither a stop nor the CLI's exit stops it;
+//! one backgrounded by an unmarked child keeps its pipe, and dies when it
+//! writes once the CLI, after a bounded wait, has gone.
 //!
 //! A child aspect-cli spawned with `bridge()` reports to this process on a
 //! pipe of its own (see [`crate::engine::std::bridge`]), read through
@@ -601,7 +603,7 @@ impl Command {
         }
         if self.interactive.get() && self.process_group.get().is_some() {
             return Err(anyhow!(
-                "command {}: `interactive(True)` runs the child in the CLI's own process group, so it cannot take `process_group(...)`; a process meant to outlive the CLI sets its own stdout and stderr instead",
+                "command {}: `interactive(True)` runs the child in the CLI's own process group, so it cannot take `process_group(...)`; a process meant to outlive the CLI sets its own stdout and stderr instead and binds to `ctx.cancellation.new()`",
                 self.describe()
             ));
         }
@@ -1417,6 +1419,22 @@ impl std::fmt::Debug for Forwarder {
 /// at the CLI's exit ([`finish_forwarders`]).
 static LEFT: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
 
+/// Keep `handle`, a forwarder a wait left running, in [`LEFT`], joining and
+/// letting go of the ones kept before that have finished since, so a
+/// long-lived process holds only those still running.
+fn leave_running(handle: std::thread::JoinHandle<()>) {
+    let finished: Vec<_> = {
+        let mut left = LEFT.lock().unwrap();
+        let (finished, running) = left.drain(..).partition(|h| h.is_finished());
+        *left = running;
+        left.push(handle);
+        finished
+    };
+    for h in finished {
+        let _ = h.join();
+    }
+}
+
 /// How long the output of a child that has exited is passed on before what
 /// is left is let go: after its wait (a backgrounded grandchild holding the
 /// pipe, writing or not), and again at the CLI's exit.
@@ -1911,8 +1929,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// Unset, it is piped through the CLI (copied to the task's output, then
     /// passed on to the CLI's own), or for a child marked `interactive(True)`
     /// on a terminal, `"inherit"`. A process that should outlive the CLI sets
-    /// it (a file, `"null"` or `"inherit"`): a piped one dies when it writes
-    /// once the CLI has gone.
+    /// it (a file, `"null"` or `"inherit"`), leads its own group
+    /// (`process_group(0)`), and is bound to `cancellation =
+    /// ctx.cancellation.new()`, so neither a stop nor the CLI's exit stops
+    /// it: a piped one dies when it writes once the CLI has gone.
     ///
     /// Accepts the strings `"null"`, `"piped"`, `"inherit"`, or a writable file
     /// stream from `fs.create(...)` to redirect output straight to that file —
@@ -1934,8 +1954,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// Unset, it is piped through the CLI (copied to the task's output, then
     /// passed on to the CLI's own), or for a child marked `interactive(True)`
     /// on a terminal, `"inherit"`. A process that should outlive the CLI sets
-    /// it (a file, `"null"` or `"inherit"`): a piped one dies when it writes
-    /// once the CLI has gone.
+    /// it (a file, `"null"` or `"inherit"`), leads its own group
+    /// (`process_group(0)`), and is bound to `cancellation =
+    /// ctx.cancellation.new()`, so neither a stop nor the CLI's exit stops
+    /// it: a piped one dies when it writes once the CLI has gone.
     ///
     /// Accepts the same values as [`stdout`].
     fn stderr<'v>(
@@ -1953,8 +1975,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     ///
     /// Stdin, stdout and stderr the task did not set are the runtime's: see
     /// [`interactive`] and [`stdin`]/[`stdout`]/[`stderr`]. A process that
-    /// should outlive the CLI sets its stdout and stderr and leads its own
-    /// group (`process_group(0)`), so a Ctrl+C on the CLI does not reach it.
+    /// should outlive the CLI sets its stdout and stderr, leads its own group
+    /// (`process_group(0)`), so a Ctrl+C on the CLI does not reach it, and is
+    /// bound to `cancellation = ctx.cancellation.new()`, so neither a stop
+    /// nor the CLI's exit stops it.
     ///
     /// The child is bound to `cancellation`, `ctx.cancellation.root` unless
     /// given: when that token is cancelled (Ctrl+C for the root) the child is
@@ -1963,7 +1987,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// `ctx.cancellation.new()` to keep a child out of that and stop it
     /// yourself. A child spawned from a post-task hook or `ctx.defer` after
     /// a cancel is cleanup, not part of what was cancelled: without an
-    /// explicit token it gets one of its own and runs to completion.
+    /// explicit token it gets one of its own, so the cancel does not stop
+    /// it, and one still running when the task ends is stopped as the CLI
+    /// exits.
     fn spawn<'v>(
         this: values::Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] cancellation: NoneOr<&'v Token>,
@@ -2089,7 +2115,7 @@ impl Child {
             if f.handle.is_finished() {
                 let _ = f.handle.join();
             } else {
-                LEFT.lock().unwrap().push(f.handle);
+                leave_running(f.handle);
             }
         }
         if let Some((summary, started, suspended)) = self.interactive.borrow_mut().take() {

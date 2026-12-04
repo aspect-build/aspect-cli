@@ -1,7 +1,9 @@
 //! Ctrl+C and SIGTERM reach the AXL task as cancellation, not as a force
 //! exit: the task ends with the conventional code, its post-task hooks and
 //! `ctx.defer` callbacks run, and every child it spawned is stopped. A second
-//! signal is the backstop that ends the process whatever the task does.
+//! signal is the backstop that ends the process whatever the task does. A
+//! process the task starts after the signal and leaves running is stopped
+//! as the CLI exits, after cleanup the task waits on has run to its end.
 //!
 //! Each test starts the real CLI on a fixture task that announces itself on
 //! stderr once its child is running, sends the signal to the CLI process
@@ -505,6 +507,94 @@ shell = task(summary = "Test fixture.", implementation = _impl)
         wait_gone(sleep_pid, Duration::from_secs(5)),
         "`sleep 600` survived"
     );
+}
+
+/// A process the task starts after the stop and leaves running is stopped
+/// as the CLI exits rather than outliving it, while a cleanup step a defer
+/// starts after the stop and waits on runs to its end first.
+#[test]
+fn a_process_started_after_the_stop_does_not_outlive_the_run() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let at = scratch.path().to_string_lossy().into_owned();
+    let _left = KillLeftSleep(scratch.path().join("left.pid"));
+    let source = format!(
+        r#"
+load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    def _cleanup():
+        c = ctx.std.process.command("sh").args(["-c", "sleep 0.5; touch '{at}/cleaned'"]).spawn()
+        ctx.std.fs.write("{at}/cleanup.pid", str(c.id))
+        c.wait()
+
+    ctx.defer(_cleanup)
+    print("ready")
+    for _ in range(6000):
+        if ctx.cancellation.root.cancelled:
+            break
+        sleep(10)
+    left = ctx.std.process.command("sleep").args(["300"]).spawn()
+    ctx.std.fs.write("{at}/left.pid", str(left.id))
+    return 130
+
+late = task(summary = "Test fixture.", implementation = _impl)
+"#
+    );
+    let run = Run::start(&source, "late");
+    run.signal(libc::SIGINT);
+    let (status, stderr) = run.finish();
+    let pid_in = |name: &str| -> i32 {
+        std::fs::read_to_string(scratch.path().join(name))
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("no {name}:\n{stderr}"))
+    };
+    let (left, cleanup) = (pid_in("left.pid"), pid_in("cleanup.pid"));
+    // An ended child not yet reaped, handed to init as the CLI exits, goes
+    // a moment after.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while is_sleep_300(left) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !is_sleep_300(left),
+        "`sleep 300` ({left}) outlived the run:\n{stderr}"
+    );
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(
+        scratch.path().join("cleaned").exists(),
+        "the cleanup ({cleanup}) did not run to its end:\n{stderr}"
+    );
+}
+
+/// Whether `pid` is a `sleep 300`, not a process that took its pid since.
+fn is_sleep_300(pid: i32) -> bool {
+    let ps = Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&ps.stdout).trim() == "sleep 300"
+}
+
+/// Kills, as the test ends however it ends, the `sleep 300` whose pid the
+/// run wrote to the file, if it is still running.
+struct KillLeftSleep(PathBuf);
+
+impl Drop for KillLeftSleep {
+    fn drop(&mut self) {
+        let Ok(pid) = std::fs::read_to_string(&self.0)
+            .unwrap_or_default()
+            .trim()
+            .parse::<i32>()
+        else {
+            return;
+        };
+        if is_sleep_300(pid) {
+            // SAFETY: a signal to the `sleep` this test's run started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
 }
 
 /// A task waiting on a `sleep 600` in a process group of its own, which a

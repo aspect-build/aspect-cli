@@ -5,7 +5,11 @@
 //! process receives Ctrl+C or SIGTERM, and which AXL reaches as
 //! `ctx.cancellation.root`. Every process the runtime spawns is bound to a
 //! token at its spawn (`engine/children.rs`) and is stopped when that token
-//! is cancelled. The AXL body is left alone: its waits return as its children
+//! is cancelled. One spawned with no token of its own after the root was
+//! cancelled is bound under a second tree, the late spawns'
+//! ([`Signals::default_binding`]), which the run's wind-down cancels
+//! (`engine::wind_down`), so cleanup the task leaves running ends with the
+//! run. The AXL body is left alone: its waits return as its children
 //! stop, its loops read `root.cancelled`, and it ends the way it chooses. Only
 //! a deadline the binary's signal task sets ([`Signals::force`]), or a second
 //! signal, ends a body that has not returned: every blocking builtin runs
@@ -195,7 +199,10 @@ pub enum Origin {
 }
 
 /// The run's cancellation state: the root token, what the OS asked for, and
-/// the children whose stop sequences are in flight.
+/// the children whose stop sequences are in flight. Spawns on the default
+/// binding after the root is cancelled hang off a token of their own,
+/// `late_spawns`, which the run's wind-down cancels
+/// ([`Signals::cancel_late_spawns`]).
 pub struct Signals {
     root: CancellationToken,
     /// Cancelled when the body is to be ended: the deadline passed, or a
@@ -214,6 +221,10 @@ pub struct Signals {
     /// Running on a recognized CI host, where a bazel client's stop sequence
     /// ends after its second SIGINT (see `children::BAZEL_SIGINT_TICK`).
     on_ci: bool,
+    /// The parent of every default binding handed out once the root is
+    /// cancelled ([`Signals::default_binding`]), cancelled as the run winds
+    /// down ([`Signals::cancel_late_spawns`]).
+    late_spawns: CancellationToken,
     stops: Mutex<Vec<Arc<Stop>>>,
 }
 
@@ -244,6 +255,7 @@ impl Signals {
             group_signalled: AtomicBool::new(false),
             unwinding: AtomicBool::new(false),
             on_ci,
+            late_spawns: CancellationToken::new(),
             stops: Mutex::new(Vec::new()),
         })
     }
@@ -263,13 +275,25 @@ impl Signals {
     /// What a spawn with no explicit `cancellation =` is bound to: the root,
     /// unless it is already cancelled. A process started after the cancel is
     /// cleanup, not part of what was cancelled: it gets a token of its own,
-    /// and the backstop still covers it.
+    /// which is not cancelled with the root but as the run winds down
+    /// ([`Signals::cancel_late_spawns`]), so one still running then never
+    /// outlives the CLI.
     pub fn default_binding(&self) -> CancellationToken {
         if self.root.is_cancelled() {
-            CancellationToken::new()
+            self.late_spawns.child_token()
         } else {
             self.root.clone()
         }
+    }
+
+    /// Start the stop sequence of every process spawned on the default
+    /// binding after the root was cancelled ([`Signals::default_binding`])
+    /// and still running: a cleanup step the task left behind, which
+    /// [`Signals::drain`] then waits on (`engine::wind_down`). One the task
+    /// waited for has ended by then. One bound to `ctx.cancellation.new()`
+    /// is left running: the task chose to keep it out of every cancel.
+    pub fn cancel_late_spawns(&self) {
+        self.late_spawns.cancel();
     }
 
     /// The OS asked the process to stop: cancel the root. Returns how many
@@ -439,10 +463,10 @@ impl Signals {
     }
 
     /// Start the stop sequence of every Bazel client still alive whose token
-    /// was never cancelled (one a task bound to a token of its own, or that
-    /// started as the stop came), so the exit's [`Signals::drain`] waits on
-    /// its Ctrl+C sequence rather than leaving the server to run on. Only
-    /// after a stop (`kind`). How many it started.
+    /// was never cancelled (one a task bound to `ctx.cancellation.new()`,
+    /// or that started as the stop came), so the exit's [`Signals::drain`]
+    /// waits on its Ctrl+C sequence rather than leaving the server to run
+    /// on. Only after a stop (`kind`). How many it started.
     pub fn cancel_unstopped_bazel(&self) -> usize {
         if self.kind().is_none() {
             return 0;
@@ -761,11 +785,17 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_after_the_cancel_gets_a_token_of_its_own() {
+    fn a_spawn_after_the_cancel_is_cancelled_only_at_exit() {
         let s = Signals::new();
         assert!(!s.default_binding().is_cancelled());
         s.record(Kind::Interrupt, Origin::Process);
-        assert!(!s.default_binding().is_cancelled());
+        let first = s.default_binding();
+        let second = s.default_binding();
+        assert!(!first.is_cancelled());
+        first.cancel();
+        assert!(!second.is_cancelled(), "a token of its own");
+        s.cancel_late_spawns();
+        assert!(second.is_cancelled());
     }
 
     #[cfg(unix)]
@@ -836,21 +866,40 @@ mod tests {
         }
     }
 
+    /// When [`run_signalled`] records its signal.
+    #[derive(Clone, Copy)]
+    enum When {
+        /// This long after the run starts.
+        After(Duration),
+        /// Once the body has a child alive, checked every 5 ms for up to
+        /// 60 s: for a test whose child must be spawned before the stop,
+        /// however slow the run is to reach it.
+        Spawned,
+    }
+
     /// Run `body` as a task with a post-task hook and a defer that each
     /// append a line, under a private `Signals`. Another thread records
-    /// `kind` after `after`, and forces the body after `force_after` when
+    /// `kind` at `when`, and forces the body after `force_after` when
     /// given, the way the binary's deadline would.
     fn run_signalled(
         body: &str,
         kind: Kind,
-        after: Duration,
+        when: When,
         force_after: Option<Duration>,
     ) -> (anyhow::Result<Option<u8>>, String, Arc<Signals>) {
         let trace = Trace::new();
         let signals = Signals::new();
         let raiser = signals.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(after);
+            match when {
+                When::After(after) => std::thread::sleep(after),
+                When::Spawned => {
+                    let until = std::time::Instant::now() + Duration::from_secs(60);
+                    while !raiser.has_live_children() && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
             raiser.record(kind, Origin::Process);
             if let Some(force_after) = force_after {
                 std::thread::sleep(force_after);
@@ -885,7 +934,7 @@ t = task(implementation = _impl)
         (result, trace.read(), signals)
     }
 
-    const SOON: Duration = Duration::from_millis(200);
+    const SOON: When = When::After(Duration::from_millis(200));
     const DEADLINE: Option<Duration> = Some(Duration::from_millis(300));
 
     #[test]
@@ -934,7 +983,7 @@ return 1"#,
 status = c.wait()
 return 3 if status.signal == 2 else 4"#,
             Kind::Interrupt,
-            SOON,
+            When::Spawned,
             None,
         );
         assert_eq!(
@@ -958,7 +1007,7 @@ return 0"#,
                 pidfile.path
             ),
             Kind::Interrupt,
-            SOON,
+            When::Spawned,
             None,
         );
         assert_eq!(result.expect("run_task"), Some(0));
@@ -996,6 +1045,39 @@ for _tick in sleep_iter(20):
         assert_eq!(result.expect("run_task"), Some(130));
         assert_eq!(trace, "post:130\ndefer\n");
         assert_eq!(out.read(), "cleanup:0:None\n");
+    }
+
+    /// A process spawned after the cancel and left running when the task
+    /// ends is stopped as the run winds down rather than outliving it.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_spawned_after_the_cancel_and_left_running_is_stopped_at_the_end() {
+        let pidfile = Trace::new();
+        let (result, _, _) = run_signalled(
+            &format!(
+                r#"for _tick in sleep_iter(10):
+    if ctx.cancellation.root.cancelled:
+        break
+c = ctx.std.process.command("sleep").arg("300").spawn()
+ctx.std.fs.try_append("{}", str(c.id))
+return 130"#,
+                pidfile.path
+            ),
+            Kind::Interrupt,
+            SOON,
+            None,
+        );
+        let pid: u32 = pidfile.read().trim().parse().expect("pid");
+        let exited = bazel::process::signal::has_exited(pid);
+        if !exited {
+            // SAFETY: a signal to the `sleep` this test's task started.
+            unsafe { nix::libc::kill(pid as i32, nix::libc::SIGKILL) };
+        }
+        assert!(
+            exited,
+            "the sleep spawned after the cancel outlived the run"
+        );
+        assert_eq!(result.expect("run_task"), Some(130));
     }
 
     /// After `wait()` the pid may belong to someone else: a signal goes nowhere.
