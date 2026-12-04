@@ -1,0 +1,2 @@
+use_orion_language("ra.axl", "ra")
+use_orion_language("rb.axl", "rb")

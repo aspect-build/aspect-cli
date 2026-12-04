@@ -1,0 +1,11 @@
+load("@t//:r.bzl", "use")
+
+use(
+    name = "use_t",
+    dep = "//c:lib",
+)
+
+use(
+    name = "use_u",
+    dep = "//d:lib",
+)

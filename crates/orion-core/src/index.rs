@@ -12,7 +12,8 @@
 //! provider, an import to resolve ([`Origin::Deferred`]). Each is indexed by
 //! its own imports and takes no part in embedding. A provider named by label
 //! never replaces a rule of its label as a second rule of a label is
-//! dropped, and provides an import once with it, as the rule: an import of
+//! dropped, and provides an import once with a rule of its label and
+//! language, as the rule: an import of
 //! one rule takes the rules that provide it before any other provider
 //! ([`crate::lookup`]).
 //!
@@ -126,8 +127,8 @@ impl RuleIndex {
 
     /// Builds the lookup tables. A second rule with a label already indexed
     /// is dropped with a message in `log`. A provider named by label
-    /// provides an import once with a rule or another provider of its label,
-    /// as the rule when there is one.
+    /// provides an import once with a rule or another provider of its label
+    /// and language, as the rule when there is one.
     pub fn finish(&mut self, log: &mut Vec<String>) {
         let mut kept = Vec::with_capacity(self.records.len());
         for r in std::mem::take(&mut self.records) {
@@ -169,7 +170,9 @@ impl RuleIndex {
                     .then(|| {
                         providers.iter().position(|&j| {
                             let other = &self.records[j];
-                            other.label == r.label && (named(&r.origin) || named(&other.origin))
+                            other.label == r.label
+                                && other.lang == r.lang
+                                && (named(&r.origin) || named(&other.origin))
                         })
                     })
                     .flatten();
@@ -314,5 +317,41 @@ mod tests {
         assert_eq!(one("inner"), ["//a:lib"], "the rule's embeds still close");
         let inside = Label::new("", "a", "inner");
         assert!(ix.find(&spec("x", "fallback"), "x")[0].is_self_import(&inside));
+    }
+    #[test]
+    fn a_provider_named_by_label_stays_beside_a_rule_of_its_label_in_another_language() {
+        for named_first in [false, true] {
+            let mut ix = RuleIndex::default();
+            let rule = Record {
+                lang: "ra".into(),
+                ..record("a", "lib", &["t"], &[])
+            };
+            let named = Record {
+                lang: "rb".into(),
+                origin: Origin::Provided,
+                ..record("a", "lib", &["t"], &[])
+            };
+            if named_first {
+                ix.add(named);
+                ix.add(rule);
+            } else {
+                ix.add(rule);
+                ix.add(named);
+            }
+            let mut log = Vec::new();
+            ix.finish(&mut log);
+            assert!(log.is_empty(), "{log:?}");
+            let kinds = |lang: &str| -> Vec<String> {
+                ix.providers(&spec("x", "t"), lang)
+                    .map(|p| match p {
+                        Provider::Rule(f) => format!("rule {}", f.label),
+                        Provider::Named(f) => format!("named {}", f.label),
+                        Provider::Deferred(..) => "deferred".into(),
+                    })
+                    .collect()
+            };
+            assert_eq!(kinds("ra"), ["rule //a:lib"], "named_first: {named_first}");
+            assert_eq!(kinds("rb"), ["named //a:lib"], "named_first: {named_first}");
+        }
     }
 }
