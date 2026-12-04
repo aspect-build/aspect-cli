@@ -1,0 +1,30 @@
+"""A `lib` in `a` providing `t`, a provider of `s` named by label in `far`, a deferred provider of `s` in `n` with whatever `t` resolves to, and a `use` in `n/c` importing `s`.
+
+No rule provides `s`, so the providers `ctx.targets.provide` declared rank by nearness, named by label or deferred alike: the deferred one in `n`, which encloses `n/c`, beats `//far:thing`."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.rel == "a":
+        ctx.targets.add("lib", "lib", provides = [orion.Symbol("x", "t")])
+    if ctx.rel == "far":
+        ctx.targets.provide("//far:thing", [orion.Symbol("y", "s")])
+    if ctx.rel == "n":
+        ctx.targets.provide(orion.Import("x", "t"), [orion.Symbol("y", "s")])
+    if ctx.rel == "n/c":
+        ctx.targets.add("use", "use", attrs = {"dep": orion.Import("y", "s")})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+rep = orion.language(
+    name = "rep",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", loaded_from = "@t//:r.bzl"),
+        orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
+    ],
+    generate = _generate,
+    resolve = _resolve,
+)

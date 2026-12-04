@@ -13,19 +13,21 @@
 //! again. A lookup that meets a deferred provider resolves it
 //! and keeps the result in the index ([`Cache`]) for every later lookup.
 //!
-//! What a lookup gives ([`find`]):
+//! What a lookup gives ([`find`]), as aspect-gazelle's resolver gives it:
 //!
 //! - of several rules (`multiple`): every provider in index order, each
 //!   deferred one replaced by the rules it resolves to, each label once;
-//! - of one rule: the providers that are not deferred, when there are any;
-//!   otherwise the deferred providers declared in the importer's package or
-//!   above it, deepest first, then the rest in index order, the first that
-//!   resolves to any rule giving them all. One that resolves only to the
-//!   importer gives it, so the import resolves to nothing; one that resolves
-//!   to nothing is passed over;
+//! - of one rule: the rules that provide the import, when there are any;
+//!   otherwise the first of the other providers, named by label or
+//!   deferred, that gives any rule, ranked nearest first: those declared in
+//!   the importer's package or above it, deepest first, then the rest, each
+//!   rank in index order. A provider named by label gives its label, a
+//!   deferred one every rule it resolves to. One that resolves only to the
+//!   importer gives it, so the import resolves to nothing; one that
+//!   resolves to nothing is passed over;
 //! - the import of each deferred provider nothing provides, as a message,
 //!   unless that import is optional; for a lookup of one rule only when no
-//!   deferred provider resolves;
+//!   provider gives a rule;
 //! - an error when deferred providers form an import cycle, naming it.
 //!
 //! A deferred provider's resolution depends on the index alone, so threads
@@ -145,34 +147,14 @@ fn expand(
     chain: &mut Chain,
 ) -> Result<Expanded, String> {
     let providers: Vec<Provider<'_>> = index.providers(spec, provider).collect();
+    let deferred = providers
+        .iter()
+        .any(|p| matches!(p, Provider::Deferred(..)));
     let mut answer = Answer::default();
-    if !providers
-        .iter()
-        .any(|p| matches!(p, Provider::Deferred(..)))
-    {
-        answer.found = providers
-            .into_iter()
-            .filter_map(|p| match p {
-                Provider::Found(f) => Some(f),
-                Provider::Deferred(..) => None,
-            })
-            .collect();
-        return Ok(Expanded {
-            answer,
-            deferred: false,
-        });
-    }
-    let concrete: Vec<&FindResult> = providers
-        .iter()
-        .filter_map(|p| match p {
-            Provider::Found(f) => Some(f),
-            Provider::Deferred(..) => None,
-        })
-        .collect();
     if multiple {
         for p in &providers {
             match p {
-                Provider::Found(f) => answer.found.push(f.clone()),
+                Provider::Rule(f) | Provider::Named(f) => answer.found.push(f.clone()),
                 Provider::Deferred(r, d) => {
                     let resolved = resolve(index, r, d, spec, chain)?;
                     answer.found.extend(resolved.found.iter().cloned());
@@ -183,37 +165,52 @@ fn expand(
                 }
             }
         }
-        answer.found = unique(answer.found);
-    } else if !concrete.is_empty() {
-        answer.found = concrete.into_iter().cloned().collect();
-    } else {
-        let mut deferred: Vec<(&Record, &Arc<Deferred>)> = providers
-            .iter()
-            .filter_map(|p| match p {
-                Provider::Deferred(r, d) => Some((*r, *d)),
-                Provider::Found(_) => None,
-            })
-            .collect();
-        deferred.sort_by_key(|(r, _)| std::cmp::Reverse(nearness(&r.label, from)));
-        let mut passed_over = Vec::new();
-        for (r, d) in deferred {
-            let resolved = resolve(index, r, d, spec, chain)?;
-            answer.specs.extend(resolved.specs.iter().cloned());
-            if resolved.found.is_empty() {
-                passed_over.extend(resolved.unresolved.iter().cloned());
-                continue;
-            }
-            answer.found = unique(resolved.found.clone());
-            break;
+        if deferred {
+            answer.found = unique(answer.found);
         }
-        if answer.found.is_empty() {
-            answer.unresolved = passed_over;
+        return Ok(Expanded { answer, deferred });
+    }
+    answer.found = providers
+        .iter()
+        .filter_map(|p| match p {
+            Provider::Rule(f) => Some(f.clone()),
+            _ => None,
+        })
+        .collect();
+    if !answer.found.is_empty() {
+        return Ok(Expanded { answer, deferred });
+    }
+    let mut ranked: Vec<&Provider<'_>> = providers.iter().collect();
+    ranked.sort_by_key(|p| {
+        let declared = match p {
+            Provider::Rule(f) | Provider::Named(f) => &f.label,
+            Provider::Deferred(r, _) => &r.label,
+        };
+        std::cmp::Reverse(nearness(declared, from))
+    });
+    let mut passed_over = Vec::new();
+    for p in ranked {
+        match p {
+            Provider::Rule(f) | Provider::Named(f) => {
+                answer.found = vec![f.clone()];
+                break;
+            }
+            Provider::Deferred(r, d) => {
+                let resolved = resolve(index, r, d, spec, chain)?;
+                answer.specs.extend(resolved.specs.iter().cloned());
+                if resolved.found.is_empty() {
+                    passed_over.extend(resolved.unresolved.iter().cloned());
+                    continue;
+                }
+                answer.found = unique(resolved.found.clone());
+                break;
+            }
         }
     }
-    Ok(Expanded {
-        answer,
-        deferred: true,
-    })
+    if answer.found.is_empty() {
+        answer.unresolved = passed_over;
+    }
+    Ok(Expanded { answer, deferred })
 }
 
 /// `found` with each label after its first left out.
@@ -227,7 +224,8 @@ fn unique(found: Vec<FindResult>) -> Vec<FindResult> {
     out
 }
 
-/// How near a provider declared in the package of `declared` is to the
+/// How near a provider of the package of `declared` (a deferred
+/// provider's declaring package, or the label a provider names) is to the
 /// importer `from`: the length of its package when it is the importer's or
 /// one above it in the same repository, else -1.
 fn nearness(declared: &Label, from: &Label) -> i64 {
@@ -405,6 +403,11 @@ mod tests {
         record(label(l), provides, "x", Origin::Rule)
     }
 
+    /// A provider of language `x` named by label.
+    fn named(l: &str, provides: &[(&str, &str)]) -> Record {
+        record(label(l), provides, "x", Origin::Provided)
+    }
+
     /// A deferred provider of language `x` declared in `pkg`.
     fn deferred(pkg: &str, i: Import, provides: &[(&str, &str)]) -> Record {
         deferred_with(pkg, i, provides, "x", ResolveConfig::default())
@@ -513,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn providers_that_are_not_deferred_win_a_single_lookup() {
+    fn rules_win_a_single_lookup() {
         let ix = index(vec![
             deferred(
                 "",
@@ -533,6 +536,40 @@ mod tests {
         assert!(
             err.contains("cycle"),
             "a lookup of several resolves it: {err}"
+        );
+    }
+
+    #[test]
+    fn a_single_lookup_ranks_named_and_deferred_providers_together() {
+        let ix = index(vec![
+            named("//far:thing", &[("s", "s")]),
+            deferred("n", imp("x", "t"), &[("s", "s")]),
+            named("//n/c/d:near", &[("s", "s")]),
+            rule("//a:lib", &[("x", "t")]),
+        ]);
+        let one = |from: &str| labels(&find_from(&ix, "s", "s", from, false));
+        assert_eq!(one("//n/c:use"), ["//a:lib"], "n encloses n/c");
+        assert_eq!(one("//n/c/d:use"), ["//n/c/d:near"], "deeper than n");
+        assert_eq!(one("//far/x:use"), ["//far:thing"]);
+        assert_eq!(one("//elsewhere:use"), ["//far:thing"], "index order");
+        assert_eq!(
+            labels(&find_from(&ix, "s", "s", "//n/c:use", true)),
+            ["//far:thing", "//a:lib", "//n/c/d:near"]
+        );
+    }
+
+    #[test]
+    fn a_rule_wins_over_a_provider_named_by_its_label() {
+        let ix = index(vec![
+            named("//a:lib", &[("x", "t")]),
+            rule("//b:lib", &[("x", "t")]),
+            rule("//a:lib", &[("x", "t")]),
+            named("//:near", &[("x", "t")]),
+        ]);
+        assert_eq!(
+            labels(&find_from(&ix, "x", "t", "//:me", false)),
+            ["//a:lib", "//b:lib"],
+            "both rules, for the importer's `ambiguous` to decide"
         );
     }
 

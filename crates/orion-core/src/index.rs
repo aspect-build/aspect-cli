@@ -12,7 +12,9 @@
 //! provider, an import to resolve ([`Origin::Deferred`]). Each is indexed by
 //! its own imports and takes no part in embedding. A provider named by label
 //! never replaces a rule of its label as a second rule of a label is
-//! dropped, and provides an import once with it.
+//! dropped, and provides an import once with it, as the rule: an import of
+//! one rule takes the rules that provide it before any other provider
+//! ([`crate::lookup`]).
 //!
 //! Resolution policy is not here: the default chain is AXL, `resolution` of
 //! `@orion//resolve.axl`, and reaches the index through `ctx.find`, which
@@ -75,8 +77,10 @@ pub struct Record {
 /// A provider of an import in the index.
 #[derive(Debug, Clone)]
 pub enum Provider<'a> {
-    /// A rule, or a target or file `ctx.targets.provide` named.
-    Found(FindResult),
+    /// A rule.
+    Rule(FindResult),
+    /// A target or file `ctx.targets.provide` named.
+    Named(FindResult),
     /// A deferred provider, its record.
     Deferred(&'a Record, &'a Arc<Deferred>),
 }
@@ -122,7 +126,8 @@ impl RuleIndex {
 
     /// Builds the lookup tables. A second rule with a label already indexed
     /// is dropped with a message in `log`. A provider named by label
-    /// provides an import once with a rule or another provider of its label.
+    /// provides an import once with a rule or another provider of its label,
+    /// as the rule when there is one.
     pub fn finish(&mut self, log: &mut Vec<String>) {
         let mut kept = Vec::with_capacity(self.records.len());
         for r in std::mem::take(&mut self.records) {
@@ -161,12 +166,17 @@ impl RuleIndex {
                 let providers = self.by_import.entry(imp.clone()).or_default();
                 let named = |o: &Origin| *o == Origin::Provided;
                 let twice = any_named
-                    && providers.iter().any(|&j| {
-                        let other = &self.records[j];
-                        other.label == r.label && (named(&r.origin) || named(&other.origin))
-                    });
-                if !twice {
-                    providers.push(i);
+                    .then(|| {
+                        providers.iter().position(|&j| {
+                            let other = &self.records[j];
+                            other.label == r.label && (named(&r.origin) || named(&other.origin))
+                        })
+                    })
+                    .flatten();
+                match twice {
+                    None => providers.push(i),
+                    Some(p) if r.origin == Origin::Rule => providers[p] = i,
+                    Some(_) => {}
                 }
             }
         }
@@ -206,12 +216,16 @@ impl RuleIndex {
             .flatten()
             .map(|&i| &self.records[i])
             .filter(move |r| r.lang == lang)
-            .map(|r| match &r.origin {
-                Origin::Deferred(d) => Provider::Deferred(r, d),
-                _ => Provider::Found(FindResult {
+            .map(|r| {
+                let found = || FindResult {
                     label: r.label.clone(),
                     embeds: self.embeds.get(&r.label).cloned().unwrap_or_default(),
-                }),
+                };
+                match &r.origin {
+                    Origin::Rule => Provider::Rule(found()),
+                    Origin::Provided => Provider::Named(found()),
+                    Origin::Deferred(d) => Provider::Deferred(r, d),
+                }
             })
     }
 
@@ -220,7 +234,7 @@ impl RuleIndex {
     pub fn find(&self, imp: &ImportSpec, lang: &str) -> Vec<FindResult> {
         self.providers(imp, lang)
             .filter_map(|p| match p {
-                Provider::Found(f) => Some(f),
+                Provider::Rule(f) | Provider::Named(f) => Some(f),
                 Provider::Deferred(..) => None,
             })
             .collect()
@@ -288,6 +302,13 @@ mod tests {
                 .collect()
         };
         assert_eq!(one("a/lib"), ["//a:lib"], "found once");
+        assert!(
+            matches!(
+                ix.providers(&spec("x", "a/lib"), "x").collect::<Vec<_>>()[..],
+                [Provider::Rule(_)]
+            ),
+            "as the rule"
+        );
         assert_eq!(one("fallback"), ["//a:lib"]);
         assert_eq!(one("more"), ["//a:lib"]);
         assert_eq!(one("inner"), ["//a:lib"], "the rule's embeds still close");
