@@ -506,10 +506,13 @@ rule's `provides` to the same standard (`orion_core::provides`):
   generated value, so it holds every file listed in it.
 - Otherwise the merged value decides. A string or a list holds the files its
   strings name in the package: a plain path, `:name`, or `//pkg:name` and `//pkg`
-  of this package in the main repository, through `+`, parentheses and the branches
-  of a `select()`. A `glob()` of string lists holds the files its patterns match
-  and its excludes do not. Any other value, such as a name (`SRCS`), another call,
-  or a list entry that is not a string, may hold any file, so its symbols stay.
+  of this package in the main repository, through `+` of lists, parentheses and the
+  branches of a `select()`. A `glob()` of string lists holds the files its patterns
+  match and its excludes do not. Any other value may hold any file, so its symbols
+  stay: a string naming a rule of the package (a `filegroup` or `js_library` may
+  hold the file) or a label of another package or repository, a `+` with a string
+  operand (`"da" + "ta.json"`), a name (`SRCS`), another call, or a list entry that
+  is not a string.
 - A symbol of no file (a Go import path, a Kotlin package, an orion symbol), or of
   a file the generated rule lists in no attribute, is always indexed. A rule
   marked `# keep` takes no private data from the generated rule, as in Gazelle, so
@@ -528,10 +531,12 @@ JS names the file of each import path, `declare module` name, `ts_config` source
   `glob()` is read, its patterns matched with the core's doublestar matcher, unless
   one holds `[`, `{` or `\`, which doublestar reads as a class, alternatives or an
   escape where Bazel matches it literally.
-- **A label entry names only itself.** `:assets` in a pinned `srcs` may be a
-  `filegroup` holding the file, but the core reads labels as files, as
-  aspect-gazelle's `ExpandSrcs` and `pinnedSrcFiles` do; the import then depends on
-  the file itself, which still builds.
+- **An entry naming a rule may hold any file.** `:more` in a pinned `srcs` may be
+  a `filegroup` holding the file, so an entry naming a rule of the package, by the
+  names of the merged BUILD file's rules, keeps the generator's symbols, as does a
+  label of another package or repository. Reading it as a file would drop an
+  import the rule does satisfy (`orion-regressions/js_index_pinned_srcs_filegroup`,
+  which agrees with the reference).
 - **Watch mode and lazy indexing need nothing new.** Which symbols a rule backs is
   a function of the merged rule and its kind, both part of what the index stage
   reuses a directory's records by, so an edit of a kept `srcs` merges and indexes
@@ -2143,10 +2148,11 @@ whose reference output varies between runs.
   `orion-regressions/js_index_owned_assets_asset_files`, the same trees with the
   attribute not pinned, where `lib` lists the file and `app` depends on `//lib`.
   The same rule pinned in other ways agrees with the references:
-  `orion-regressions/js_index_pinned_js_library_asset_files` (a `js_library` with
-  pinned `srcs` and a `js_asset_files` match, which both fail on, the shape
-  aspect-gazelle #491 refuses), `orion-regressions/go_index_pinned_srcs` (a Go
-  rule is found by its `importpath` whatever `srcs` holds) and
+  `orion-regressions/js_index_pinned_srcs_filegroup` (a pinned `srcs` listing a
+  `filegroup` of the file), `orion-regressions/js_index_pinned_js_library_asset_files`
+  (a `js_library` with pinned `srcs` and a `js_asset_files` match, which both fail
+  on, the shape aspect-gazelle #491 refuses), `orion-regressions/go_index_pinned_srcs`
+  (a Go rule is found by its `importpath` whatever `srcs` holds) and
   `orion-regressions/python_index_pinned_srcs` (Gazelle indexes the merged
   `srcs`). Upstream: none filed yet.
 - **Reference output that varies between runs.** In proto package mode, when an

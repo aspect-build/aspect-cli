@@ -17,10 +17,12 @@
 //! - otherwise, its value as merged may hold the file ([`Held`]): a string or
 //!   a list holds the files its strings name in the rule's package (a plain
 //!   path, `:name`, `//pkg:name` or `//pkg` of this package, in the main
-//!   repository), through `+`, parentheses and the branches of a
+//!   repository), through `+` of lists, parentheses and the branches of a
 //!   `select()`; a `glob()` holds the files its patterns match and its
-//!   excludes do not; any other value, such as a name, another call or a list
-//!   entry that is not a string, may hold any file.
+//!   excludes do not. Any other value may hold any file: a string naming a
+//!   rule of the package (a `filegroup` may hold the file) or a label of
+//!   another package or repository, a `+` of strings, a name, another call,
+//!   or a list entry that is not a string.
 //!
 //! A symbol of no file, or of a file the generated rule lists in no
 //! attribute, is always indexed. A rule marked `# keep` takes no private data
@@ -50,12 +52,13 @@ pub fn file_attrs(r: &Rule, rel: &str) -> BTreeMap<String, Vec<String>> {
     if files.is_empty() {
         return BTreeMap::new();
     }
+    let no_rules = HashSet::new();
     let held: Vec<(String, Held)> = r
         .attr_names()
         .into_iter()
         .filter_map(|k| {
             let value = r.attr(&k)?;
-            Some((k, Held::of(value, rel)))
+            Some((k, Held::of(value, rel, &no_rules)))
         })
         .collect();
     let mut out = BTreeMap::new();
@@ -73,10 +76,16 @@ pub fn file_attrs(r: &Rule, rel: &str) -> BTreeMap<String, Vec<String>> {
 }
 
 /// The symbols of `r`'s `provides` that `r`, a merged rule of package `rel`
-/// whose kind `info` describes, backs, in order, each import once: a symbol
-/// of a file `r` lacks is left out, and so another symbol of its import
-/// naming a file `r` holds is what keeps the import.
-pub fn backed<'a>(r: &'a Rule, rel: &str, info: &KindInfo) -> Vec<&'a Symbol> {
+/// whose kind `info` describes and whose package has the rules named
+/// `rules`, backs, in order, each import once: a symbol of a file `r` lacks
+/// is left out, and so another symbol of its import naming a file `r` holds
+/// is what keeps the import.
+pub fn backed<'a>(
+    r: &'a Rule,
+    rel: &str,
+    info: &KindInfo,
+    rules: &HashSet<String>,
+) -> Vec<&'a Symbol> {
     let p = &r.private;
     let mut attrs: BTreeMap<&str, Option<Held>> = BTreeMap::new();
     let mut seen = HashSet::new();
@@ -88,7 +97,7 @@ pub fn backed<'a>(r: &'a Rule, rel: &str, info: &KindInfo) -> Vec<&'a Symbol> {
                     names.iter().any(|k| {
                         attrs
                             .entry(k)
-                            .or_insert_with(|| merged_value(r, k, rel, info))
+                            .or_insert_with(|| merged_value(r, k, rel, info, rules))
                             .as_ref()
                             .is_none_or(|h| h.may_hold(f))
                     })
@@ -102,13 +111,20 @@ pub fn backed<'a>(r: &'a Rule, rel: &str, info: &KindInfo) -> Vec<&'a Symbol> {
 
 /// What attribute `key` of merged rule `r` holds once the merges are done:
 /// `None` when it ends up the generated value, which lists every file
-/// [`file_attrs`] found in it, else its value as merged.
-fn merged_value<'a>(r: &'a Rule, key: &str, rel: &str, info: &KindInfo) -> Option<Held<'a>> {
+/// [`file_attrs`] found in it, else its value as merged, in a package with
+/// the rules named `rules`.
+fn merged_value<'a>(
+    r: &'a Rule,
+    key: &str,
+    rel: &str,
+    info: &KindInfo,
+    rules: &HashSet<String>,
+) -> Option<Held<'a>> {
     let value = r.attr(key)?;
     let resolved = info.resolve.iter().any(|a| a == key)
         && ownership(r, key, info)
             .is_some_and(|o| matches!(o.resolve, State::Owned | State::Partial));
-    (!resolved).then(|| Held::of(value, rel))
+    (!resolved).then(|| Held::of(value, rel, rules))
 }
 
 /// The files of a package an attribute value may hold, as its syntax tells.
@@ -123,25 +139,27 @@ struct Held<'a> {
 }
 
 impl<'a> Held<'a> {
-    /// What `e`, a value of an attribute of a rule of package `rel`, holds.
-    fn of(e: &'a Expr, rel: &str) -> Self {
+    /// What `e`, a value of an attribute of a rule of package `rel`, whose
+    /// rules are named `rules`, holds.
+    fn of(e: &'a Expr, rel: &str, rules: &HashSet<String>) -> Self {
         let mut h = Held::default();
-        h.add(e, rel);
+        h.add(e, rel, rules);
         h
     }
 
-    fn add(&mut self, e: &'a Expr, rel: &str) {
+    fn add(&mut self, e: &'a Expr, rel: &str, rules: &HashSet<String>) {
         match e {
-            Expr::String(_) => {
-                if let Some(f) = e.as_str().and_then(|s| package_file(rel, s)) {
+            Expr::String(_) => match e.as_str().and_then(|s| package_file(rel, s)) {
+                Some(f) if !rules.contains(f) => {
                     self.files.insert(f);
                 }
-            }
-            Expr::List(l) => l.list.iter().for_each(|x| self.add(x, rel)),
-            Expr::Paren(p) => self.add(&p.x, rel),
-            Expr::Binary(b) if b.op == "+" => {
-                self.add(&b.x, rel);
-                self.add(&b.y, rel);
+                _ => self.any = true,
+            },
+            Expr::List(l) => l.list.iter().for_each(|x| self.add(x, rel, rules)),
+            Expr::Paren(p) => self.add(&p.x, rel, rules),
+            Expr::Binary(b) if b.op == "+" && !is_string(&b.x) && !is_string(&b.y) => {
+                self.add(&b.x, rel, rules);
+                self.add(&b.y, rel, rules);
             }
             Expr::Call(c) if c.x.as_ident() == Some("select") => {
                 for arg in &c.list {
@@ -149,7 +167,7 @@ impl<'a> Held<'a> {
                         Expr::Dict(d) => {
                             for kv in &d.list {
                                 match kv {
-                                    Expr::KeyValue(kv) => self.add(&kv.value, rel),
+                                    Expr::KeyValue(kv) => self.add(&kv.value, rel, rules),
                                     _ => self.any = true,
                                 }
                             }
@@ -183,6 +201,16 @@ impl<'a> Held<'a> {
     }
 }
 
+/// Whether `e`, through parentheses, is a string literal, which makes a `+`
+/// of it a string concatenation.
+fn is_string(e: &Expr) -> bool {
+    match e {
+        Expr::String(_) => true,
+        Expr::Paren(p) => is_string(&p.x),
+        _ => false,
+    }
+}
+
 /// The patterns and excludes of a `glob()` call whose arguments are all
 /// string lists (the first two positional, or `include` and `exclude`),
 /// besides `allow_empty` and `exclude_directories`; `None` for another call,
@@ -213,11 +241,12 @@ fn glob_patterns(c: &CallExpr) -> Option<(Vec<&str>, Vec<&str>)> {
     Some((include?, exclude.unwrap_or_default()))
 }
 
-/// The file of package `rel` that `s`, an entry of a rule's attribute,
-/// names, read by its structure: a path (`@icons/logo.svg`, with no `//`,
-/// is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` the package, in
-/// the main repository (no repository, or `@//` and `@@//`). `None` for a
-/// label of another package or repository.
+/// The name in package `rel` of the target that `s`, an entry of a rule's
+/// attribute, names, read by its structure: a path (`@icons/logo.svg`, with
+/// no `//`, is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` the
+/// package, in the main repository (no repository, or `@//` and `@@//`); a
+/// file unless a rule has the name. `None` for a label of another package or
+/// repository.
 fn package_file<'s>(rel: &str, s: &'s str) -> Option<&'s str> {
     let rest = match s.strip_prefix('@') {
         None => s,
@@ -271,9 +300,9 @@ mod tests {
     }
 
     /// The imports `generated`, providing a symbol for each of `files` and
-    /// the symbol `sym` of no file, still provides once merged into
-    /// `existing` (or alone, when it is empty) as a rule of package `pkg` of
-    /// a kind `info` describes.
+    /// the symbol `sym` of no file, still provides once merged into the rule
+    /// named `lib` of `existing`, the package's rules (or alone, when it is
+    /// empty), as a rule of package `pkg` of a kind `info` describes.
     fn provided(
         pkg: &str,
         generated: &str,
@@ -285,10 +314,12 @@ mod tests {
         g.private.provides = files.iter().map(|f| sym(f, Some(f))).collect();
         g.private.provides.push(sym("sym", None));
         g.private.file_attrs = file_attrs(&g, pkg);
-        let merged = if existing.is_empty() {
-            g
+        let (merged, names) = if existing.is_empty() {
+            (g, HashSet::new())
         } else {
-            let mut dst = rules(existing).remove(0);
+            let package = rules(existing);
+            let names = package.iter().map(Rule::name).collect();
+            let mut dst = package.into_iter().find(|r| r.name() == "lib").unwrap();
             let mut log = Vec::new();
             merge_rules(
                 &g,
@@ -299,9 +330,9 @@ mod tests {
                 MergeOptions::default(),
                 &mut log,
             );
-            dst
+            (dst, names)
         };
-        backed(&merged, pkg, info)
+        backed(&merged, pkg, info, &names)
             .into_iter()
             .map(|s| s.imp.clone())
             .collect()
@@ -351,7 +382,12 @@ mod tests {
             (
                 r#"x(name = "lib", srcs = ["//q:a.ts", "@other//p:b.json"],  # keep
 )"#,
-                &["sym"][..],
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", "//q:c.ts"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
             ),
             (
                 r#"x(name = "lib", srcs = ["@//p:a.ts", "@@//p:b.json"],  # keep
@@ -362,6 +398,59 @@ mod tests {
                 r#"x(name = "lib", srcs = ["a.ts", MORE],  # keep
 )"#,
                 &["a.ts", "b.json", "sym"][..],
+            ),
+        ] {
+            assert_eq!(
+                provided("p", GEN, &["a.ts", "b.json"], existing, &i),
+                want,
+                "{existing}"
+            );
+        }
+    }
+
+    /// A `filegroup` or other rule of the package an entry names may hold
+    /// any file, as may a string the value builds with `+`.
+    #[test]
+    fn an_entry_naming_a_rule_or_a_built_string_may_hold_any_file() {
+        let i = info(&["srcs"], &[]);
+        for (existing, want) in [
+            (
+                r#"filegroup(name = "more", srcs = ["b.json"])
+x(name = "lib", srcs = ["a.ts", ":more"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"filegroup(name = "more", srcs = ["b.json"])
+x(name = "lib", srcs = ["a.ts", "//p:more"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"filegroup(name = "more", srcs = ["b.json"])
+x(name = "lib", srcs = ["a.ts", "more"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", ":more"],  # keep
+)"#,
+                &["a.ts", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", "b" + ".json"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", ("b" + ".js") + "on"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts"] + ["c.ts"],  # keep
+)"#,
+                &["a.ts", "sym"][..],
             ),
         ] {
             assert_eq!(
@@ -510,7 +599,7 @@ mod tests {
                 MergeOptions::default(),
                 &mut Vec::new(),
             );
-            backed(&dst, "p", &i)
+            backed(&dst, "p", &i, &HashSet::new())
                 .into_iter()
                 .map(|s| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
                 .collect()

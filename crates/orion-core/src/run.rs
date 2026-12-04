@@ -61,7 +61,7 @@
 //! end, and the extraction stage notes the cache's counts
 //! ([`orion_axl::timing`]); the caller prints the report.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -3444,6 +3444,7 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
         };
         (f, KindState::of(c))
     };
+    let rules: HashSet<String> = file.rules.iter().map(Rule::name).collect();
     for r in &file.rules {
         index_rule(
             run,
@@ -3451,6 +3452,7 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
             &v.rel,
             &files,
             r,
+            &rules,
             &state,
             worker,
             &mut records,
@@ -3461,8 +3463,8 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
     (records, events)
 }
 
-/// Adds `r`, a rule of directory `rel`, to the index when its language says
-/// how it is imported: a generated rule by the `provides` it still backs as
+/// Adds `r`, a rule of directory `rel` whose rules are named `rules`, to the
+/// index when its language says how it is imported: a generated rule by the `provides` it still backs as
 /// merged ([`provides::backed`]), else through the
 /// `imports` hook of the language that generated it or, for a rule of a kind
 /// another language declares, of that language, as Gazelle indexes a rule
@@ -3474,6 +3476,7 @@ fn index_rule(
     rel: &str,
     files: &Arc<Vec<String>>,
     r: &Rule,
+    rules: &HashSet<String>,
     state: &KindState,
     worker: &mut Worker,
     records: &mut Vec<Record>,
@@ -3497,7 +3500,7 @@ fn index_rule(
     let label = Label::new(&c.repo_name, rel, &r.name());
     let (imported_as, embeds) = if r.private.lang == Some(li) && !r.private.provides.is_empty() {
         let info = state.kind_info(&run.langs.kinds, r).unwrap_or_default();
-        let imps = provides::backed(r, rel, &info)
+        let imps = provides::backed(r, rel, &info, rules)
             .into_iter()
             .map(|s| ImportSpec {
                 lang: s.lang.clone(),
