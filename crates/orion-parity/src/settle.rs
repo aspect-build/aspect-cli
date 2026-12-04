@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -265,6 +265,7 @@ pub fn settle(
         .map(|rel| Ok((rel.clone(), fs::read(dir.join(rel))?)))
         .collect::<Result<_>>()?;
     let written: Vec<String> = writes.iter().map(|(rel, _)| rel.clone()).collect();
+    let made = missing_dirs(&dir, &written);
     let checked = apply(&dir, &owned, &settled.renamed, &writes).and_then(|()| {
         let check = runner::run_case(engine, parity_dir, case);
         if check.status != Status::Pass {
@@ -279,7 +280,7 @@ pub fn settle(
         Ok(())
     });
     if let Err(e) = checked {
-        restore(&dir, &written, &settled.renamed, &earlier)
+        restore(&dir, &written, &made, &settled.renamed, &earlier)
             .with_context(|| format!("{}: putting the fixture back after: {e:#}", case.id))?;
         return Err(e);
     }
@@ -310,17 +311,39 @@ fn apply(
     Ok(())
 }
 
-/// Undoes what [`apply`] did or began: removes the files `written`, renames
-/// the `.in` files of `renamed` back, and writes the `earlier` owned files
-/// again.
+/// The directories below `dir` that writing the files `rels` would create,
+/// deepest first.
+fn missing_dirs(dir: &Path, rels: &[String]) -> Vec<PathBuf> {
+    let mut out = BTreeSet::new();
+    for rel in rels {
+        let mut d = dir.join(rel);
+        while d.pop() && d != dir && !d.exists() {
+            out.insert(d.clone());
+        }
+    }
+    let mut out: Vec<PathBuf> = out.into_iter().collect();
+    out.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    out
+}
+
+/// Undoes what [`apply`] did or began: removes the files `written` and the
+/// directories `made` for them, renames the `.in` files of `renamed` back,
+/// and writes the `earlier` owned files again.
 fn restore(
     dir: &Path,
     written: &[String],
+    made: &[PathBuf],
     renamed: &[(String, String)],
     earlier: &[(String, Vec<u8>)],
 ) -> Result<()> {
     for rel in written {
         match fs::remove_file(dir.join(rel)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    for d in made {
+        match fs::remove_dir(d) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
@@ -501,6 +524,23 @@ mod tests {
         .unwrap_err();
         assert!(format!("{err:#}").contains("does not pass"), "{err:#}");
         assert_eq!(before(), want);
+    }
+
+    #[test]
+    fn a_refused_settle_removes_the_directories_it_made() {
+        let dir = parity_dir();
+        let f = dir.path().join("fixtures/orion-regressions/case");
+        fs::remove_dir_all(f.join("sub")).unwrap();
+        let err = settle(
+            &Unsteady(std::sync::atomic::AtomicUsize::new(0)),
+            dir.path(),
+            &case(HAND_AUTHORED_SUITE),
+            0,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("does not pass"), "{err:#}");
+        assert!(!f.join("sub").exists());
+        assert!(f.join("BUILD.bazel").exists());
     }
 
     /// [`FakeReference`] on its first run; later runs write another root
