@@ -1,18 +1,30 @@
 //! Bazel's `glob()`: its patterns, read and matched as Bazel matches them,
 //! and its expansion over a package's files.
 //!
-//! Patterns follow Bazel's `UnixGlob`, unlike the doublestar patterns of
-//! [`crate::glob`], which Gazelle matches its own directives with:
+//! Patterns follow Bazel's `UnixGlob` and `GlobValue`, unlike the
+//! doublestar patterns of [`crate::glob`], which Gazelle matches its own
+//! directives with. A pattern is `/`-separated segments:
 //!
-//! - a pattern is `/`-separated segments; an empty pattern, a leading `/`,
-//!   an empty segment, a `.` or `..` segment, or `**` inside a longer
-//!   segment is an error ([`validate`]);
+//! - an `include` pattern holding `?`, or that is empty, starts with `/`, has
+//!   an empty, `.` or `..` segment or `**` inside a longer segment, is an
+//!   error ([`validate_include`]); an `exclude` pattern is checked only when
+//!   it is matched segment by segment ([`validate_exclude`]);
 //! - `**` as a whole segment matches zero or more directories;
-//! - in a segment, `*` matches any run of characters and `?` one character;
-//!   `(` and `)` match nothing, as Bazel drops them; every other character,
-//!   `[`, `{` and `\` among them, matches itself;
-//! - a name starting with `.` matches only a segment starting with `.`,
-//!   except that `*` and `**` alone match every name.
+//! - an `include` segment without `*` names an entry literally;
+//! - any other segment matches a name as `UnixGlob.matches` does
+//!   ([`segment_matches`]): `*` alone matches every name; a name starting
+//!   with `.` matches only a segment starting with `.`; a segment whose one
+//!   `*` is its first or last character matches the names ending or
+//!   starting with the rest, literally; any other segment is a regular
+//!   expression in which `*` matches a run of bytes and `?` one byte, other
+//!   than a line feed, carriage return or `0x85` byte (the line terminators
+//!   Java's `.` refuses in Bazel's Latin-1 strings), `(` and `)` match
+//!   nothing, and every other character, `[`, `{` and `\` among them,
+//!   matches itself;
+//! - an `exclude` pattern without `*` or `?` removes that path, and one of
+//!   the form `<head>**/*<tail>`, with neither part holding a wildcard,
+//!   removes every path starting with `<head>` and ending with `<tail>`,
+//!   names starting with `.` included ([`exclude_matches`]).
 //!
 //! A glob expands ([`Tree::expand`]) to the files below its package's
 //! directory that one of its `include` patterns matches and none of its
@@ -21,19 +33,40 @@
 //! subpackage (a directory holding a `BUILD` or `BUILD.bazel` file) and a
 //! directory `.bazelignore` or `REPO.bazel` leave out are not entered; a
 //! symbolic link to a directory is entered, unless it leads back to a
-//! directory on the way to it (a cycle, which Bazel reports), and any other
-//! link is a file, a dangling one included. Directories are results only with
-//! `exclude_directories = 0`. Bazel's own exclusions of the output base
-//! and `--deleted_packages` are not modelled.
+//! directory on the way to it (a cycle, which Bazel reports), a link to a
+//! file is a file, and a dangling link is left out. Directories are results
+//! only with `exclude_directories = 0`. Bazel's own exclusions of the output
+//! base and `--deleted_packages`, and case-insensitive file systems, are not
+//! modelled.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use starlark_cst::{CallExpr, Expr};
 
-/// Why Bazel rejects `pattern`, or `Ok` when it accepts it: `UnixGlob`'s
+/// Why Bazel rejects `pattern` as an `include` pattern, or `Ok` when it
+/// accepts it: `GlobValue`'s check for `?`, then `UnixGlob`'s
 /// `checkPatternForError`.
-pub fn validate(pattern: &str) -> Result<(), String> {
+pub fn validate_include(pattern: &str) -> Result<(), String> {
+    if pattern.contains('?') {
+        return Err("wildcard ? forbidden".to_owned());
+    }
+    check_pattern(pattern)
+}
+
+/// Why Bazel rejects `pattern` as an `exclude` pattern, or `Ok` when it
+/// accepts it: `UnixGlob.removeExcludes` checks only a pattern it matches
+/// segment by segment, neither one without a wildcard nor one of the
+/// `<head>**/*<tail>` form ([`exclude_matches`]).
+pub fn validate_exclude(pattern: &str) -> Result<(), String> {
+    match exclude_form(pattern) {
+        Exclude::Literal | Exclude::HeadTail(..) => Ok(()),
+        Exclude::Segments => check_pattern(pattern),
+    }
+}
+
+/// `UnixGlob.checkPatternForError`.
+fn check_pattern(pattern: &str) -> Result<(), String> {
     if pattern.is_empty() {
         return Err("pattern cannot be empty".to_owned());
     }
@@ -54,16 +87,39 @@ pub fn validate(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the name `name` matches the pattern segment `pattern`:
-/// `UnixGlob.matches`, which drops `(` and `)` from a pattern, a legacy of
-/// matching it as a regular expression.
+fn wildcard_free(pattern: &str) -> bool {
+    !pattern.contains(['*', '?'])
+}
+
+/// How `UnixGlob.removeExcludes` matches an `exclude` pattern.
+enum Exclude<'a> {
+    /// A pattern without a wildcard, which removes that path.
+    Literal,
+    /// `<head>**/*<tail>`, at the first `**/*`, with neither part holding a
+    /// wildcard: the paths starting with the head and ending with the tail.
+    HeadTail(&'a str, &'a str),
+    /// Any other pattern, matched segment by segment.
+    Segments,
+}
+
+fn exclude_form(pattern: &str) -> Exclude<'_> {
+    if wildcard_free(pattern) {
+        return Exclude::Literal;
+    }
+    if let Some(at) = pattern.find("**/*") {
+        let (head, tail) = (&pattern[..at], &pattern[at + 4..]);
+        if wildcard_free(head) && wildcard_free(tail) {
+            return Exclude::HeadTail(head, tail);
+        }
+    }
+    Exclude::Segments
+}
+
+/// Whether the name `name` matches the pattern segment `pattern`, as
+/// `UnixGlob.matches` decides it; see the module docs.
 pub fn segment_matches(pattern: &str, name: &str) -> bool {
     if pattern.is_empty() || name.is_empty() {
         return false;
-    }
-    let parens = pattern.contains(['(', ')']);
-    if !parens && !pattern.contains(['*', '?']) {
-        return pattern == name;
     }
     if pattern == "*" || pattern == "**" {
         return true;
@@ -71,75 +127,102 @@ pub fn segment_matches(pattern: &str, name: &str) -> bool {
     if name.starts_with('.') && !pattern.starts_with('.') {
         return false;
     }
-    if parens {
-        let bare: String = pattern
-            .chars()
-            .filter(|c| !matches!(c, '(' | ')'))
-            .collect();
-        return wildcard(bare.as_bytes(), name.as_bytes());
+    let stars = pattern.matches('*').count();
+    if stars == 1
+        && let Some(suffix) = pattern.strip_prefix('*')
+    {
+        return name.ends_with(suffix);
     }
-    wildcard(pattern.as_bytes(), name.as_bytes())
+    if stars == 1
+        && let Some(prefix) = pattern.strip_suffix('*')
+    {
+        return name.starts_with(prefix);
+    }
+    let bare: Vec<u8> = pattern
+        .bytes()
+        .filter(|b| !matches!(b, b'(' | b')'))
+        .collect();
+    regex_matches(&bare, name.as_bytes())
 }
 
-/// `*` and `?` matching over bytes of UTF-8 text, `?` one character.
-fn wildcard(p: &[u8], s: &[u8]) -> bool {
-    let (mut pi, mut si) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while si < s.len() {
-        if pi < p.len() && p[pi] == b'*' {
-            star = Some((pi, si));
-            pi += 1;
-        } else if pi < p.len() && p[pi] == b'?' {
-            pi += 1;
-            si += char_len(s[si]);
-        } else if pi < p.len() && p[pi] == s[si] {
-            pi += 1;
-            si += 1;
-        } else if let Some((sp, ss)) = star {
-            let next = ss + char_len(s[ss]);
-            star = Some((sp, next));
-            pi = sp + 1;
-            si = next;
-        } else {
-            return false;
+/// Whether `s` matches `p` as the regular expression Bazel makes of a
+/// pattern segment, its `(` and `)` already dropped: `*` matches a run of
+/// bytes and `?` one byte, other than one Java's `.` refuses.
+fn regex_matches(p: &[u8], s: &[u8]) -> bool {
+    let any = |b: u8| !matches!(b, b'\n' | b'\r' | 0x85);
+    // can[j]: whether the pattern so far matches s[..j].
+    let mut can = vec![false; s.len() + 1];
+    can[0] = true;
+    for &c in p {
+        let mut next = vec![false; s.len() + 1];
+        for j in 0..=s.len() {
+            next[j] = match c {
+                b'*' => can[j] || (j > 0 && next[j - 1] && any(s[j - 1])),
+                b'?' => j > 0 && can[j - 1] && any(s[j - 1]),
+                _ => j > 0 && can[j - 1] && s[j - 1] == c,
+            };
         }
+        can = next;
     }
-    p[pi..].iter().all(|&b| b == b'*')
+    can[s.len()]
 }
 
-/// The byte length of the UTF-8 character starting with `b`.
-fn char_len(b: u8) -> usize {
-    match b {
-        b if b < 0x80 => 1,
-        b if b >> 5 == 0b110 => 2,
-        b if b >> 4 == 0b1110 => 3,
-        _ => 4,
-    }
-}
-
-/// Whether `path`, relative to the package, matches `pattern`, a valid
-/// pattern; a malformed one matches nothing. Only the path's spelling is
-/// read: whether the file exists, or lies in a subpackage, is
+/// Whether `path`, relative to the package, matches the `include` pattern
+/// `pattern`, a valid one; a malformed one matches nothing. Only the path's
+/// spelling is read: whether the file exists, or lies in a subpackage, is
 /// [`Tree::holds`]'s question.
-pub fn matches(pattern: &str, path: &str) -> bool {
-    if validate(pattern).is_err() || path.is_empty() {
+pub fn include_matches(pattern: &str, path: &str) -> bool {
+    if validate_include(pattern).is_err() || path.is_empty() {
         return false;
     }
     let p: Vec<&str> = pattern.split('/').collect();
     let s: Vec<&str> = path.split('/').collect();
-    segments_match(&p, &s)
+    segments_match(&p, &s, true)
 }
 
-fn segments_match(p: &[&str], s: &[&str]) -> bool {
+/// Whether the `exclude` pattern `pattern` removes `path`, relative to the
+/// package, as `UnixGlob.removeExcludes` decides it; a pattern Bazel
+/// rejects removes nothing.
+pub fn exclude_matches(pattern: &str, path: &str) -> bool {
+    match exclude_form(pattern) {
+        Exclude::Literal => pattern == path,
+        Exclude::HeadTail(head, tail) => path.starts_with(head) && path.ends_with(tail),
+        Exclude::Segments => {
+            if check_pattern(pattern).is_err() {
+                return false;
+            }
+            let p: Vec<&str> = pattern.split('/').collect();
+            let s: Vec<&str> = path.split('/').collect();
+            segments_match(&p, &s, false)
+        }
+    }
+}
+
+/// Whether the path segments `s` match the pattern segments `p`; a segment
+/// without `*` is a literal name when `literal_names`, as an `include`
+/// pattern's is.
+fn segments_match(p: &[&str], s: &[&str], literal_names: bool) -> bool {
     match p.split_first() {
         None => s.is_empty(),
         Some((&"**", rest)) => {
-            segments_match(rest, s) || (!s.is_empty() && segments_match(p, &s[1..]))
+            segments_match(rest, s, literal_names)
+                || (!s.is_empty() && segments_match(p, &s[1..], literal_names))
         }
         Some((first, rest)) => match s.split_first() {
-            Some((name, names)) => segment_matches(first, name) && segments_match(rest, names),
+            Some((name, names)) => {
+                name_matches(first, name, literal_names)
+                    && segments_match(rest, names, literal_names)
+            }
             None => false,
         },
+    }
+}
+
+fn name_matches(pattern: &str, name: &str, literal_names: bool) -> bool {
+    if literal_names && !pattern.contains('*') {
+        pattern == name
+    } else {
+        segment_matches(pattern, name)
     }
 }
 
@@ -166,15 +249,11 @@ impl Glob {
         if c.x.as_ident() != Some("glob") {
             return None;
         }
-        fn strings(e: &Expr) -> Option<Vec<String>> {
+        fn strings(e: &Expr, valid: fn(&str) -> Result<(), String>) -> Option<Vec<String>> {
             let Expr::List(l) = e else { return None };
             l.list
                 .iter()
-                .map(|x| {
-                    x.as_str()
-                        .filter(|p| validate(p).is_ok())
-                        .map(str::to_owned)
-                })
+                .map(|x| x.as_str().filter(|p| valid(p).is_ok()).map(str::to_owned))
                 .collect()
         }
         fn boolean(e: &Expr) -> Option<bool> {
@@ -207,10 +286,10 @@ impl Glob {
             };
             match key {
                 "include" => {
-                    g.include = strings(value)?;
+                    g.include = strings(value, validate_include)?;
                     has_include = true;
                 }
-                "exclude" => g.exclude = strings(value)?,
+                "exclude" => g.exclude = strings(value, validate_exclude)?,
                 "exclude_directories" => g.exclude_directories = flag(value)?,
                 "allow_empty" => g.allow_empty = Some(boolean(value)?),
                 _ => return None,
@@ -235,10 +314,10 @@ impl Glob {
 
     /// Whether `path`, relative to the package, matches an `include`
     /// pattern and no `exclude` pattern, by its spelling only (see
-    /// [`matches`]).
+    /// [`include_matches`] and [`exclude_matches`]).
     pub fn matches(&self, path: &str) -> bool {
-        self.include.iter().any(|p| matches(p, path))
-            && !self.exclude.iter().any(|p| matches(p, path))
+        self.include.iter().any(|p| include_matches(p, path))
+            && !self.exclude.iter().any(|p| exclude_matches(p, path))
     }
 }
 
@@ -272,14 +351,11 @@ impl Tree<'_> {
     }
 
     /// What the entry at `rel`, relative to the package, is, or `None`
-    /// when there is none.
+    /// when there is none or it is a dangling link, which Bazel leaves out.
     fn entry(&self, rel: &str) -> Option<Entry> {
         let repo_rel = self.repo_rel(rel);
         let path = self.root.join(&repo_rel);
-        let meta = match std::fs::metadata(&path) {
-            Ok(m) => m,
-            Err(_) => return std::fs::symlink_metadata(&path).ok().map(|_| Entry::File),
-        };
+        let meta = std::fs::metadata(&path).ok()?;
         if !meta.is_dir() {
             return Some(Entry::File);
         }
@@ -333,7 +409,7 @@ impl Tree<'_> {
             self.walk(&segments, "", &mut w);
         }
         let mut out = w.out;
-        out.retain(|f| !g.exclude.iter().any(|p| matches(p, f)));
+        out.retain(|f| !g.exclude.iter().any(|p| exclude_matches(p, f)));
         out
     }
 
@@ -374,7 +450,7 @@ impl Tree<'_> {
             let Ok(name) = e.file_name().into_string() else {
                 continue;
             };
-            if !recursive && !segment_matches(first, &name) {
+            if !recursive && !name_matches(first, &name, true) {
                 continue;
             }
             let rel = if dir.is_empty() {
@@ -414,27 +490,39 @@ mod tests {
 
     #[test]
     fn patterns_are_validated_as_bazel_does() {
-        for ok in [
-            "*.go", "a/**/b", "**", "a/?/c", "[x]", "{a,b}", "a\\b", ".x",
-        ] {
-            assert_eq!(validate(ok), Ok(()), "{ok}");
+        for ok in ["*.go", "a/**/b", "**", "[x]", "{a,b}", "a\\b", ".x", "(a)"] {
+            assert_eq!(validate_include(ok), Ok(()), "{ok}");
+            assert_eq!(validate_exclude(ok), Ok(()), "{ok}");
         }
         for (bad, why) in [
             ("", "pattern cannot be empty"),
-            ("/a", "pattern cannot be absolute"),
-            ("a//b", "empty segment not permitted"),
-            ("a/", "empty segment not permitted"),
-            ("./a", "segment '.' not permitted"),
-            ("a/../b", "segment '..' not permitted"),
+            ("/a*", "pattern cannot be absolute"),
+            ("a//b*", "empty segment not permitted"),
+            ("a*/", "empty segment not permitted"),
+            ("./a*", "segment '.' not permitted"),
+            ("a/../b*", "segment '..' not permitted"),
             ("a**", "recursive wildcard must be its own segment"),
             ("**b/c", "recursive wildcard must be its own segment"),
+            ("?.txt", "wildcard ? forbidden"),
+            ("a/?/c", "wildcard ? forbidden"),
+            ("/?", "wildcard ? forbidden"),
         ] {
-            assert_eq!(validate(bad), Err(why.to_owned()), "{bad}");
+            assert_eq!(validate_include(bad), Err(why.to_owned()), "{bad}");
+        }
+        for bad in ["/a*", "a//b*", "a*/", "./a*", "a/../b*", "a**"] {
+            assert!(validate_exclude(bad).is_err(), "{bad}");
+        }
+        // removeExcludes checks only the patterns it matches segment by
+        // segment.
+        for ok in ["", "/a", "a//b", "../x", "?.txt", "a/?/*", "../**/*.txt"] {
+            assert_eq!(validate_exclude(ok), Ok(()), "{ok}");
         }
     }
 
+    /// Bazel 7.6.0, 8.4.2 and 9.3.3 agree with each row, failing the glob
+    /// for a pattern they reject.
     #[test]
-    fn paths_match_as_bazel_matches_them() {
+    fn include_paths_match_as_bazel_matches_them() {
         let table: &[(&str, &str, bool)] = &[
             ("*.go", "a.go", true),
             ("*.go", "a/b.go", false),
@@ -442,10 +530,6 @@ mod tests {
             ("*", ".hidden", true),
             ("*.txt", ".hidden.txt", false),
             (".*.txt", ".hidden.txt", true),
-            ("?.go", "a.go", true),
-            ("?.go", "ab.go", false),
-            ("?.go", "é.go", true),
-            ("?x", ".x", false),
             ("**", "a/b/c", true),
             ("**", ".git/x", true),
             ("**/*.go", "a.go", true),
@@ -466,12 +550,80 @@ mod tests {
             ("x.go", "x.go", true),
             ("x.go", "y.go", false),
             ("a/../b", "b", false),
+            ("?.go", "a.go", false),
+            // A segment without `*` is a literal name.
+            ("(a)", "(a)", true),
+            ("(a)", "a", false),
+            ("(d)/*.txt", "(d)/x.txt", true),
+            ("(d)/*.txt", "d/x.txt", false),
+            ("**/(a)/f", "q/(a)/f", true),
+            // One `*`, first or last: a literal suffix or prefix.
+            ("*(.foo)", "x(.foo)", true),
+            ("*(.foo)", "x.foo", false),
+            ("x(y)*", "x(y).z", true),
+            ("x(y)*", "xy.z", false),
+            ("(a)*", "(a)b", true),
+            ("(a)*", "ab", false),
+            ("*(b)c", "a(b)c", true),
+            ("*(b)c", "abc", false),
+            // Any other segment is a regular expression without `(` and `)`.
+            ("(x)*(z)", "xaz", true),
+            ("(x)*(z)", "(x)a(z)", false),
+            ("a(b)*c", "abc", true),
+            ("a(b)*c", "a(b)c", false),
+            ("a(*b", "a(xb", true),
             ("(*.foo)", "a.foo", true),
-            ("(a)", "a", true),
-            ("(.x)", ".x", false),
+            ("(.x*)", ".xy", false),
+            // `*` in a regular expression crosses no line terminator.
+            ("a*b", "aéb", true),
+            ("a*b", "a\u{105}b", false),
+            ("a*b", "a\nb", false),
+            ("a*b*", "a\u{105}b", false),
+            ("*b", "a\u{105}b", true),
+            ("*b", "a\nb", true),
         ];
         for (pattern, path, want) in table {
-            assert_eq!(matches(pattern, path), *want, "{pattern} {path}");
+            assert_eq!(include_matches(pattern, path), *want, "{pattern} {path:?}");
+        }
+    }
+
+    /// Bazel 7.6.0, 8.4.2 and 9.3.3 agree with each row, failing the glob
+    /// for a pattern they reject.
+    #[test]
+    fn exclude_paths_match_as_bazel_matches_them() {
+        let table: &[(&str, &str, bool)] = &[
+            // Without a wildcard: the path itself.
+            ("(a)", "(a)", true),
+            ("(a)", "a", false),
+            // `<head>**/*<tail>`: by prefix and suffix, names starting with
+            // `.` included.
+            ("**/*.txt", ".h.txt", true),
+            ("**/*.txt", "sub/.h.txt", true),
+            ("p/**/*.txt", "p/.h.txt", true),
+            ("p/**/*.txt", "q/a.txt", false),
+            ("**/*(t)", "a(t)", true),
+            ("**/*(t)", "at", false),
+            // Any other pattern, segment by segment, a segment without `*`
+            // matched as a regular expression too.
+            ("sub/*.txt", "sub/.h.txt", false),
+            ("sub/*.txt", "sub/b.txt", true),
+            ("sub/**/*.txt", ".h.txt", false),
+            ("(d)/*.txt", "d/x.txt", true),
+            ("(d)/*.txt", "(d)/x.txt", false),
+            ("*(t)", "a(t)", true),
+            ("*(t)", "at", false),
+            ("**/a(*", "a(xb", true),
+            ("**/a(*", "axb", false),
+            // `?`: one byte.
+            ("?.txt", "a.txt", true),
+            ("?.txt", "ab.txt", false),
+            ("?.txt", "é.txt", false),
+            ("a?b", "a\nb", false),
+            // A pattern Bazel rejects removes nothing.
+            ("a//*", "a//b", false),
+        ];
+        for (pattern, path, want) in table {
+            assert_eq!(exclude_matches(pattern, path), *want, "{pattern} {path:?}");
         }
     }
 
@@ -492,6 +644,10 @@ mod tests {
         .unwrap();
         assert_eq!(g.include, ["b", "a"]);
         assert_eq!(g.exclude, ["c"]);
+        assert_eq!(
+            Glob::from_call(&call(r#"glob(["*"], exclude = ["?.txt", "/a"])"#)).map(|g| g.exclude),
+            Some(vec!["?.txt".to_owned(), "/a".to_owned()])
+        );
         assert!(!g.exclude_directories);
         assert_eq!(g.allow_empty, Some(true));
         assert_eq!(
@@ -502,6 +658,8 @@ mod tests {
             "glob(SRCS)",
             r#"glob(["a"], exclude = EX)"#,
             r#"glob(["a/"])"#,
+            r#"glob(["?.txt"])"#,
+            r#"glob(["*"], exclude = ["a//*"])"#,
             r#"glob(["a"], allow_empty = 1)"#,
             r#"glob(["a"], other = True)"#,
             "glob()",
@@ -633,5 +791,33 @@ mod tests {
         };
         let got: Vec<String> = t.expand(&g).into_iter().collect();
         assert_eq!(got, ["dir/c.txt", "link/c.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expansion_leaves_out_dangling_links() {
+        let d = tree();
+        std::os::unix::fs::symlink("missing", d.path().join("pkg/dangling.txt")).unwrap();
+        std::os::unix::fs::symlink("missing", d.path().join("pkg/dir/gone")).unwrap();
+        std::os::unix::fs::symlink("a.txt", d.path().join("pkg/link.txt")).unwrap();
+        let t = Tree {
+            root: d.path(),
+            pkg: "pkg",
+            ignored_dir: &|_| false,
+        };
+        for exclude_directories in [true, false] {
+            let g = Glob {
+                include: vec!["**".into()],
+                exclude: Vec::new(),
+                exclude_directories,
+                allow_empty: None,
+            };
+            let got = t.expand(&g);
+            assert!(got.contains("link.txt"));
+            assert!(!got.contains("dangling.txt"));
+            assert!(!got.contains("dir/gone"));
+            assert!(!t.holds(&g, "dangling.txt"));
+            assert!(t.holds(&g, "link.txt"));
+        }
     }
 }

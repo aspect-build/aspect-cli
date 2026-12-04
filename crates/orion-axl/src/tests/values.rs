@@ -109,7 +109,11 @@ def _generate(ctx):
     elif case == "bad_pattern":
         orion.Glob(["a/**b"])
     elif case == "bad_exclude":
-        orion.Glob(["*"], exclude = ["/abs"])
+        orion.Glob(["*"], exclude = ["/abs*"])
+    elif case == "question_mark":
+        orion.Glob(["?.txt"])
+    elif case == "exclude_question_mark":
+        ctx.targets.add("lib", "n", attrs = {"srcs": orion.Glob(["*"], exclude = ["?.txt", "/abs"])})
     elif case == "in_list":
         ctx.targets.add("lib", "n", attrs = {"srcs": [orion.Glob(["*"])]})
     elif case == "in_select":
@@ -137,6 +141,15 @@ def _generate(ctx):
             }
         )
     );
+    assert_eq!(
+        run("exclude_question_mark").unwrap().targets[0].attrs[0].1,
+        AttrValue::Glob {
+            patterns: vec!["*".into()],
+            exclude: vec!["?.txt".into(), "/abs".into()],
+            allow_empty: false,
+        },
+        "Bazel checks no exclude pattern without a wildcard and lets ? match one byte"
+    );
     for (rel, want) in [
         ("no_include", "orion.Glob: include has no pattern"),
         (
@@ -145,7 +158,11 @@ def _generate(ctx):
         ),
         (
             "bad_exclude",
-            "orion.Glob: pattern \"/abs\": pattern cannot be absolute",
+            "orion.Glob: pattern \"/abs*\": pattern cannot be absolute",
+        ),
+        (
+            "question_mark",
+            "orion.Glob: pattern \"?.txt\": wildcard ? forbidden",
         ),
         (
             "in_list",

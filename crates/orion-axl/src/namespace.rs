@@ -350,8 +350,11 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         if include.items.is_empty() {
             anyhow::bail!("orion.Glob: include has no pattern");
         }
-        for p in include.items.iter().chain(&exclude.items) {
-            if let Err(e) = orion_extract::bazel_glob::validate(p) {
+        use orion_extract::bazel_glob::{validate_exclude, validate_include};
+        let include_errors = include.items.iter().map(|p| (p, validate_include(p)));
+        let exclude_errors = exclude.items.iter().map(|p| (p, validate_exclude(p)));
+        for (p, checked) in include_errors.chain(exclude_errors) {
+            if let Err(e) = checked {
                 anyhow::bail!("orion.Glob: pattern {p:?}: {e}");
             }
         }

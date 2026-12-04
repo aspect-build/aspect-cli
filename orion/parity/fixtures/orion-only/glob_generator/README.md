@@ -11,6 +11,9 @@ arguments are not literals is replaced (`unreadable`). Kept entries a
 generated glob holds go, since Bazel rejects a label listed twice, while one
 naming no file or a target stays (`duplicate`). Each glob replaced logs the
 files it matched that the new value drops, as Bazel expands it: files below
-a subpackage are none of its files (`list/pkg`, `recursive/sub`), and `*`
-matches dotfiles and the BUILD file (`hidden`). An Orion-only feature
+a subpackage are none of its files (`list/pkg`, `recursive/sub`), `*`
+matches dotfiles and the BUILD file (`hidden`), a segment without `*`, or
+whose one `*` is first or last, matches `(` and `)` literally while any other
+drops them (`parens`), and an exclude `**/*.txt` removes dotfiles too
+(`excluded_dotfiles`), each as Bazel 7.6, 8.4 and 9.3 do. An Orion-only feature
 (docs/orion/plan.md, Glob values); the expected output is Orion's.

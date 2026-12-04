@@ -556,6 +556,7 @@
     "orion-only/glob_migration_idempotent": "pass",
     "orion-only/glob_migration_no_root_build": "pass",
     "orion-only/glob_migration_partial": "pass",
+    "orion-only/glob_question_mark": "pass",
     "orion-regressions/aspect_gazelle_bad_common_directive": "pass",
     "orion-regressions/aspect_gazelle_bad_resolve_directive": "pass",
     "orion-regressions/aspect_gazelle_unknown_directive": "pass",
