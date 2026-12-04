@@ -714,14 +714,16 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// A deferred provider (`ctx.targets.provide` with an `orion.Import`)
     /// is replaced by the rules its import resolves to in the directory
     /// that declared it. With `multiple`, every provider counts, each label
-    /// once. Without, for an import of one rule, the providers that are not
-    /// deferred win; when there are none, deferred providers declared in the
-    /// rule's package or above it come first, deepest first, and the first
-    /// that resolves to any rule gives the result. A deferred provider's import
-    /// that nothing provides is reported with severity `unresolved`
-    /// (`"ignore"`, `"info"`, `"warning"`, `"error"` or `"critical"`, which
-    /// fails the call), and an import cycle through deferred providers
-    /// fails the call.
+    /// once. Without, for an import of one rule, the rules that provide it
+    /// win; when there are none, the providers `ctx.targets.provide`
+    /// declared, by label or deferred, rank nearest first (those in the
+    /// rule's package or above it, deepest first), and the first that gives
+    /// any rule gives the result. A deferred provider's import that nothing
+    /// provides is reported with severity `unresolved` (`"ignore"`,
+    /// `"info"`, `"warning"`, `"error"` or `"critical"`, which fails the
+    /// call); an import cycle through deferred providers, or a deferred
+    /// provider's import of one rule that several rules provide, fails the
+    /// call.
     fn find<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,

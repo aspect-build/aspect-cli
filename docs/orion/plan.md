@@ -737,25 +737,30 @@ fixed before the freeze, since version 1 is add-only:
     provider resolves through the core's fixed chain (a `resolve` directive in the
     declaring directory, then the declaring language's index, deferred providers
     again), as aspect-gazelle does, not the declaring language's own `resolve` chain;
-    a per-language chain can be added later without breaking the API. Where Orion
-    differs from aspect-gazelle:
+    a per-language chain can be added later without breaking the API. As in
+    aspect-gazelle, an import of one rule takes the rules that provide it, else ranks
+    the providers named by label and the deferred ones together, nearest first, and a
+    deferred provider's import of one rule that several rules provide fails the run
+    (`orion-regressions/orion_deferred_import_nearest` and
+    `orion_deferred_import_ambiguous`). Where Orion differs from aspect-gazelle:
     - The index of the declaring language is the scope: aspect-gazelle's extensions
       all share one Gazelle language, Orion's are languages of their own, so a
       deferred provider of one never sees another's providers, and an import cycle
-      never spans two languages.
-    - Providers named by label are indexed with rules: a single import
-      takes them when there are any, in index order, and ranks only deferred
-      providers by nearness; aspect-gazelle ranks every `add_symbol` entry, concrete or
-      deferred, after the rule index. A language ranks concrete providers itself, as
-      `imports-symbol-nearest` does. The single-import fallback to another import
-      language is the language's `fallback` callback, as for concrete symbols.
-    - A deferred import of one rule that several rules provide passes them all up to
-      the importer, whose `ambiguous` decides; aspect-gazelle fails it as ambiguous.
+      never spans two languages. This stays: an Orion lookup reads the index of one
+      language, the caller's or the `provider` it names, and an `orion.Import` names
+      no provider language, so the declaring language's index is the one it means.
+      The migration guide stops on an extension whose deferred import another
+      extension provides.
+    - The single-import fallback to another import language is the language's
+      `fallback` callback, as for symbols named by label; aspect-gazelle's resolver
+      falls back to any provider type itself.
     - An import whose only providers are deferred ones that resolve to nothing is
       unknown to the index step, so the default chain goes on and, unless optional,
       reports the import itself after the deferred imports; aspect-gazelle reports
-      only the deferred imports. Under `unresolved = "critical"`, which the ports use,
-      `ctx.find` fails first, so the output is the same.
+      only the deferred imports. A faithful port never shows the difference:
+      aspect-gazelle's import errors are fatal, so the ports pass
+      `unresolved = "critical"`, under which `ctx.find` fails at the deferred import
+      before the chain goes on.
 
 ### Stability rules from version 1
 
@@ -1003,10 +1008,11 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     target of the directory, an absolute label (`//pkg:name`, `@repo//pkg:name`) of a
     target in any package, or an `orion.Import`: a deferred provider, which provides
     whatever that import resolves to, resolved once in the declaring directory's scope
-    and the same for every importer (see `ctx.find`). A provider named by label is
-    found once with a rule of its label, and neither replaces the other's imports. JS
-    indexes every file by the paths it can be imported as, under its own import
-    language, so a raw file reference resolves to the file's label.
+    and the same for every importer (see `ctx.find`). An import of one rule takes the
+    rules that provide it before any provider declared so. A provider named by label is
+    found once with a rule of its label, as the rule, and neither replaces the other's
+    imports. JS indexes every file by the paths it can be imported as, under its own
+    import language, so a raw file reference resolves to the file's label.
   - `ctx.targets.edit_existing(name, kind = None, remove = [])`: changes the kind of
     the BUILD file's rule `name` and removes attributes (`# keep` notwithstanding)
     before generated rules merge into it, as aspect-gazelle's JS language turns a
@@ -1077,15 +1083,20 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     directory: a `resolve` directive in effect there, then the declaring language's
     index, where deferred providers are resolved again (an `ancestor` import walks
     up from the declaring directory). With `multiple`, every provider counts, each
-    label once. Without, the providers that are not deferred win when there are any;
-    otherwise deferred providers declared in the rule's package or above come first,
-    deepest first, then the rest in index order, and the first that resolves to any
-    rule gives the result: one that resolves to nothing is passed over, and one that
-    resolves only to the rule being resolved gives it, so the import resolves to
-    nothing. A deferred provider's import that nothing provides, unless optional, is
-    reported with severity `unresolved` (for a lookup of one rule only when no
-    deferred provider resolves; `"critical"` fails the call), and an import cycle
-    through deferred providers fails the call, naming the chain. The default chain's
+    label once. Without, the rules that provide the import win when there are any;
+    otherwise the providers `ctx.targets.provide` declared, by label or deferred,
+    rank nearest first, as aspect-gazelle ranks its `add_symbol` entries: those in the
+    rule's package or above (a deferred provider's declaring package, or the package
+    of the label named), deepest first, then the rest, each rank in index order. The
+    first that gives any rule gives the result: a label gives itself, a deferred
+    provider every rule it resolves to; one that resolves to nothing is passed over,
+    and one that resolves only to the rule being resolved gives it, so the import
+    resolves to nothing. A deferred provider's import that nothing provides, unless
+    optional, is reported with severity `unresolved` (for a lookup of one rule only
+    when no provider gives a rule; `"critical"` fails the call). An import cycle
+    through deferred providers fails the call, naming the chain, and so does a
+    deferred provider's import of one rule that several rules provide, naming them,
+    whatever the importer does with several rules. The default chain's
     index step passes the import's `multiple` and the caller's `unresolved`, or
     `"ignore"` for an optional import;
   - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the

@@ -974,8 +974,9 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// an `orion.Import`: a deferred provider, which provides whatever the
     /// import resolves to, resolved once for every importer in this
     /// directory's scope, its `resolve` directives applying, through the
-    /// index of this language (see `ctx.find`). A provider named twice is
-    /// indexed with both lists.
+    /// index of this language (see `ctx.find`). An import of one rule
+    /// takes the rules that provide it before any provider declared so. A
+    /// provider named twice is indexed with both lists.
     fn provide<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] provider: Value<'v>,

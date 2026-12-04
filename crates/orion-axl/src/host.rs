@@ -100,7 +100,8 @@ pub trait Host: Send + Sync {
     }
 
     /// The index's answer to `query`; an error fails the callback, as an
-    /// import cycle through deferred providers does.
+    /// import cycle through deferred providers or a deferred provider's
+    /// ambiguous import does.
     fn find(&self, _query: &FindQuery<'_>) -> Result<FindAnswer, String> {
         Err("ctx.find is available only in resolve".to_owned())
     }

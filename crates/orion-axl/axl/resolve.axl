@@ -28,7 +28,7 @@ def _providers(found: list[orion.FindResult]) -> list[str] | None:
     return [f.label for f in found if not f.self_import]
 
 def _index(ctx: orion.RuleContext, imp: orion.Import, unresolved: str = "ignore") -> list[str] | None:
-    """Step 3: the indexed rules of the language that provide the import, in index order, less the rule itself and rules embedding it, each deferred provider replaced by what it resolves to (see `ctx.find`); the import of a deferred provider that nothing provides is reported as `unresolved` unless `imp` is optional."""
+    """Step 3: the indexed rules of the language that provide the import, as `ctx.find` gives them for `imp.multiple`, each deferred provider replaced by what it resolves to, less the rule itself and rules embedding it; the import of a deferred provider that nothing provides is reported as `unresolved` unless `imp` is optional."""
     return _providers(ctx.find(
         imp.lang,
         imp.imp,
