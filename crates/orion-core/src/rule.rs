@@ -59,6 +59,14 @@ pub struct KindInfo {
     pub select_merge: SelectMerge,
 }
 
+impl KindInfo {
+    /// Whether the merge merges attribute `key` of the kind, before or
+    /// after resolution.
+    pub fn merges(&self, key: &str) -> bool {
+        self.mergeable.iter().chain(&self.resolve).any(|a| a == key)
+    }
+}
+
 /// The kinds of native rules no language owns, as Gazelle's `GenericKinds`.
 pub fn generic_kind(kind: &str) -> Option<KindInfo> {
     let attrs = match kind {
@@ -219,7 +227,9 @@ fn kind_expr(kind: &str) -> Expr {
 /// last, its dict and each non-empty list of another key one entry per line.
 /// A concatenation joins its parts with `+`, a first part that is a list
 /// printed one entry per line, as Gazelle's `PlatformStrings` prints. A glob
-/// is `glob(patterns)`, with `exclude = [...]` when it has exclusions.
+/// is `glob(patterns)`, with `exclude = [...]` when it has exclusions and
+/// `allow_empty = True` when it allows that, each list sorted and without
+/// duplicates.
 /// `None` and placeholders have no expression.
 pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
     Some(match value {
@@ -308,19 +318,32 @@ pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
             }
             expr
         }
-        AttrValue::Glob { patterns, exclude } => {
-            let strings =
-                |v: &[String]| Expr::list(v.iter().map(|s| Expr::string(s.as_str())).collect());
-            let mut args = vec![strings(patterns)];
-            if !exclude.is_empty() {
-                args.push(Expr::Assign(Box::new(AssignExpr {
+        AttrValue::Glob {
+            patterns,
+            exclude,
+            allow_empty,
+        } => {
+            let strings = |v: &[String]| {
+                let sorted: std::collections::BTreeSet<&str> =
+                    v.iter().map(String::as_str).collect();
+                Expr::list(sorted.into_iter().map(Expr::string).collect())
+            };
+            let kwarg = |name: &str, rhs: Expr| {
+                Expr::Assign(Box::new(AssignExpr {
                     comments: Comments::default(),
-                    lhs: Expr::ident("exclude"),
+                    lhs: Expr::ident(name),
                     op_pos: Default::default(),
                     op: "=".to_owned(),
                     line_break: false,
-                    rhs: strings(exclude),
-                })));
+                    rhs,
+                }))
+            };
+            let mut args = vec![strings(patterns)];
+            if !exclude.is_empty() {
+                args.push(kwarg("exclude", strings(exclude)));
+            }
+            if *allow_empty {
+                args.push(kwarg("allow_empty", Expr::ident("True")));
             }
             call("glob", args)
         }
@@ -531,9 +554,15 @@ impl Rule {
     }
 
     /// The ownership query on attribute `key` of this rule, of a kind `info`
-    /// describes: see [`crate::merge::ownership`].
-    pub fn ownership(&self, key: &str, info: &KindInfo) -> Option<Ownership> {
-        crate::merge::ownership(self, key, info)
+    /// describes, in a run whose merge gives values holding a glob to
+    /// `globs`: see [`crate::merge::ownership`].
+    pub fn ownership(
+        &self,
+        key: &str,
+        info: &KindInfo,
+        globs: crate::merge::GlobMode,
+    ) -> Option<Ownership> {
+        crate::merge::ownership(self, key, info, globs)
     }
 
     /// The comment tokens before the rule.
@@ -1050,6 +1079,41 @@ impl File {
         self.loads.push(load);
     }
 
+    /// Adds the directive `# aspect:<key> <value>` as a comment block of its
+    /// own after the file's leading comment blocks (a license header, the
+    /// directives already there), so before its first load or rule.
+    pub fn add_directive(&mut self, key: &str, value: &str) {
+        self.sync();
+        let at = self
+            .slots
+            .iter()
+            .take_while(|s| matches!(s, Slot::Other(Expr::CommentBlock(_))))
+            .count();
+        for r in &mut self.rules {
+            if r.st.index >= at {
+                r.st.index += 1;
+            }
+        }
+        for l in &mut self.loads {
+            if l.st.index >= at {
+                l.st.index += 1;
+            }
+        }
+        let token = format!("# aspect:{key} {value}");
+        self.slots.insert(
+            at,
+            Slot::Other(Expr::CommentBlock(Box::new(starlark_cst::CommentBlock {
+                comments: Comments::new(Vec::new(), Vec::new(), vec![Comment::new(token)]),
+                start: Default::default(),
+            }))),
+        );
+        self.directives.push(Directive {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            prefix: directive::Prefix::Aspect,
+        });
+    }
+
     /// Writes every rule's and load's changes back into the statements, as
     /// Gazelle's `File.Sync`: deleted statements go, inserted ones go before
     /// the statement at their index, and every remaining rule and load learns
@@ -1271,6 +1335,7 @@ mod tests {
         let glob = AttrValue::Glob {
             patterns: vec!["t/**".into()],
             exclude: Vec::new(),
+            allow_empty: false,
         };
         r.set_attr("data", expr_from_value(&glob).unwrap());
         f.insert_rule(r);

@@ -75,6 +75,10 @@ pub struct LanguageData {
     pub directives: Vec<(String, DirectiveSpec)>,
     pub sources: Vec<(String, SourceMatcher)>,
     pub extract: Vec<(String, ExtractSpec)>,
+    /// Whether the language generates `orion.Glob` values for attributes
+    /// its kinds merge, which makes a run over the whole repository migrate
+    /// it to generator-owned globs.
+    pub generates_globs: bool,
 }
 
 /// `orion.language(...)` while its module evaluates.
@@ -187,6 +191,8 @@ pub struct LanguageSpec {
     pub directives: Vec<(String, DirectiveSpec)>,
     pub sources: Vec<(String, SourceMatcher)>,
     pub extract: Vec<(String, ExtractSpec)>,
+    /// See [`LanguageData::generates_globs`].
+    pub generates_globs: bool,
     callbacks: Vec<(Hook, Callback)>,
     /// The names of `kinds`, shared by every call's `ctx.targets`.
     kind_names: Arc<Vec<String>>,
@@ -219,6 +225,7 @@ impl LanguageSpec {
             directives,
             sources,
             extract,
+            generates_globs,
         } = language.data.clone();
         Ok(LanguageSpec {
             kind_names: Arc::new(kinds.iter().map(|k| k.name.clone()).collect()),
@@ -228,6 +235,7 @@ impl LanguageSpec {
             directives,
             sources,
             extract,
+            generates_globs,
             callbacks,
         })
     }

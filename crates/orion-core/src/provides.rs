@@ -19,8 +19,12 @@
 //!   path, `:name`, `//pkg:name` or `//pkg` of this package, in the main
 //!   repository) that are regular files the walk lists there and no rule of
 //!   the package is named like, through `+` of lists, parentheses and the
-//!   branches of a `select()`; a `glob()` holds the files its patterns match
-//!   and its excludes do not. Any other value may hold any file: a string
+//!   branches of a `select()`; a `glob()` with literal arguments holds the
+//!   files its patterns match and its excludes do not, as Bazel matches
+//!   them ([`orion_extract::bazel_glob`]), read by the file's path alone: a
+//!   file below a subpackage is held, though Bazel's glob stops there, so
+//!   the rule keeps a symbol it may lack rather than lose one it holds. Any
+//!   other value may hold any file: a string
 //!   naming no such file (a rule, which Bazel resolves the name to even when
 //!   a file shares it, or a target a macro creates under a name of its own,
 //!   such as `:jsons_files`) or a label of another package or repository, a
@@ -43,10 +47,10 @@ use orion_axl::host::LackingAttr;
 use orion_axl::ownership::State;
 use orion_axl::values::Symbol;
 use orion_axl::view::ExprValue;
-use starlark_cst::{CallExpr, Expr};
+use orion_extract::bazel_glob::Glob;
+use starlark_cst::Expr;
 
-use crate::glob;
-use crate::merge::ownership;
+use crate::merge::{GlobMode, ownership};
 use crate::rule::{KindInfo, Rule};
 
 /// For each file a symbol of `r`'s `provides` names, the attributes of `r`,
@@ -101,8 +105,15 @@ pub struct Backing<'a> {
 /// less those a rule of the package is named like, backs of its `provides`:
 /// a symbol of a file `r` lacks is left out, so another symbol of its import
 /// naming a file `r` holds is what keeps the import, and an import with no
-/// such symbol is lacking.
-pub fn backing<'a>(r: &'a Rule, rel: &str, info: &KindInfo, files: &HashSet<&str>) -> Backing<'a> {
+/// such symbol is lacking. `globs` is whom the run's merge gives a value
+/// holding a glob.
+pub fn backing<'a>(
+    r: &'a Rule,
+    rel: &str,
+    info: &KindInfo,
+    files: &HashSet<&str>,
+    globs: GlobMode,
+) -> Backing<'a> {
     let p = &r.private;
     let mut attrs: BTreeMap<&str, Option<Held>> = BTreeMap::new();
     let mut seen = HashSet::new();
@@ -114,7 +125,7 @@ pub fn backing<'a>(r: &'a Rule, rel: &str, info: &KindInfo, files: &HashSet<&str
                 !names.iter().any(|k| {
                     attrs
                         .entry(k)
-                        .or_insert_with(|| merged_value(r, k, rel, info, files))
+                        .or_insert_with(|| merged_value(r, k, rel, info, files, globs))
                         .as_ref()
                         .is_none_or(|h| h.may_hold(f))
                 })
@@ -130,7 +141,7 @@ pub fn backing<'a>(r: &'a Rule, rel: &str, info: &KindInfo, files: &HashSet<&str
         if seen.insert((&s.lang, &s.imp)) {
             let attrs = names
                 .iter()
-                .filter_map(|k| lacking_attr(r, k, info))
+                .filter_map(|k| lacking_attr(r, k, info, globs))
                 .collect();
             out.lacking.push((s, attrs));
         }
@@ -148,10 +159,11 @@ fn merged_value<'a>(
     rel: &str,
     info: &KindInfo,
     files: &HashSet<&str>,
+    globs: GlobMode,
 ) -> Option<Held<'a>> {
     let value = r.attr(key)?;
     let resolved = info.resolve.iter().any(|a| a == key)
-        && ownership(r, key, info)
+        && ownership(r, key, info, globs)
             .is_some_and(|o| matches!(o.resolve, State::Owned | State::Partial));
     (!resolved).then(|| Held::of(value, rel, &|f| files.contains(f)))
 }
@@ -159,8 +171,8 @@ fn merged_value<'a>(
 /// Attribute `key` of merged rule `r`, which lacks a file in it: its value,
 /// and why the merge that manages it (after resolution for an attribute of
 /// the kind's `resolve`, else before) left the value as it is.
-fn lacking_attr(r: &Rule, key: &str, info: &KindInfo) -> Option<LackingAttr> {
-    let o = ownership(r, key, info)?;
+fn lacking_attr(r: &Rule, key: &str, info: &KindInfo, globs: GlobMode) -> Option<LackingAttr> {
+    let o = ownership(r, key, info, globs)?;
     let state = if info.resolve.iter().any(|a| a == key) {
         o.resolve
     } else {
@@ -180,8 +192,8 @@ struct Held<'a> {
     any: bool,
     /// The files its strings name.
     files: HashSet<&'a str>,
-    /// The patterns and excludes of its `glob()`s.
-    globs: Vec<(Vec<&'a str>, Vec<&'a str>)>,
+    /// Its `glob()`s.
+    globs: Vec<Glob>,
 }
 
 impl<'a> Held<'a> {
@@ -224,7 +236,7 @@ impl<'a> Held<'a> {
                     }
                 }
             }
-            Expr::Call(c) if c.x.as_ident() == Some("glob") => match glob_patterns(c) {
+            Expr::Call(c) if c.x.as_ident() == Some("glob") => match Glob::from_call(c) {
                 Some(g) => self.globs.push(g),
                 None => self.any = true,
             },
@@ -235,11 +247,7 @@ impl<'a> Held<'a> {
     /// Whether the value certainly names `f`: a string of it, or a glob
     /// matching it.
     fn names(&self, f: &str) -> bool {
-        self.files.contains(f)
-            || self.globs.iter().any(|(include, exclude)| {
-                include.iter().any(|p| glob::matches(p, f))
-                    && !exclude.iter().any(|p| glob::matches(p, f))
-            })
+        self.files.contains(f) || self.globs.iter().any(|g| g.matches(f))
     }
 
     /// Whether the value may hold `f`.
@@ -258,42 +266,12 @@ fn is_string(e: &Expr) -> bool {
     }
 }
 
-/// The patterns and excludes of a `glob()` call whose arguments are all
-/// string lists (the first two positional, or `include` and `exclude`),
-/// besides `allow_empty` and `exclude_directories`; `None` for another call,
-/// or for a pattern holding `[`, `{` or `\`, which doublestar reads as a
-/// class, alternatives or an escape where Bazel matches it literally.
-fn glob_patterns(c: &CallExpr) -> Option<(Vec<&str>, Vec<&str>)> {
-    fn strings(e: &Expr) -> Option<Vec<&str>> {
-        let Expr::List(l) = e else { return None };
-        l.list
-            .iter()
-            .map(|x| x.as_str().filter(|p| !p.contains(['[', '{', '\\'])))
-            .collect()
-    }
-    let (mut include, mut exclude) = (None, None);
-    for (i, arg) in c.list.iter().enumerate() {
-        match arg {
-            Expr::Assign(a) => match a.lhs.as_ident()? {
-                "include" => include = Some(strings(&a.rhs)?),
-                "exclude" => exclude = Some(strings(&a.rhs)?),
-                "allow_empty" | "exclude_directories" => {}
-                _ => return None,
-            },
-            _ if i == 0 => include = Some(strings(arg)?),
-            _ if i == 1 => exclude = Some(strings(arg)?),
-            _ => return None,
-        }
-    }
-    Some((include?, exclude.unwrap_or_default()))
-}
-
 /// The name in package `rel` of the target that `s`, an entry of a rule's
 /// attribute, names, read by its structure: a path (`@icons/logo.svg`, with
 /// no `//`, is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` the
 /// package, in the main repository (no repository, or `@//` and `@@//`).
 /// `None` for a label of another package or repository.
-fn package_file<'s>(rel: &str, s: &'s str) -> Option<&'s str> {
+pub(crate) fn package_file<'s>(rel: &str, s: &'s str) -> Option<&'s str> {
     let rest = match s.strip_prefix('@') {
         None => s,
         Some(r) => match r.find("//") {
@@ -380,11 +358,12 @@ mod tests {
                 SelectMerge::Platforms,
                 "BUILD",
                 MergeOptions::default(),
+                crate::merge::Globs::default(),
                 &mut log,
             );
             dst
         };
-        let b = backing(&merged, pkg, info, &package_files());
+        let b = backing(&merged, pkg, info, &package_files(), GlobMode::User);
         (
             b.held.iter().map(|s| s.imp.clone()).collect(),
             b.lacking
@@ -615,9 +594,10 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
             SelectMerge::Platforms,
             "BUILD",
             MergeOptions::default(),
+            crate::merge::Globs::default(),
             &mut Vec::new(),
         );
-        let b = backing(&dst, "p", &i, &package_files());
+        let b = backing(&dst, "p", &i, &package_files(), GlobMode::User);
         assert!(b.lacking.is_empty(), "{:?}", b.lacking);
         let mut none = rules(
             r#"x(name = "lib", srcs = [],  # keep
@@ -631,9 +611,10 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
             SelectMerge::Platforms,
             "BUILD",
             MergeOptions::default(),
+            crate::merge::Globs::default(),
             &mut Vec::new(),
         );
-        let lacking: Vec<String> = backing(&none, "p", &i, &package_files())
+        let lacking: Vec<String> = backing(&none, "p", &i, &package_files(), GlobMode::User)
             .lacking
             .iter()
             .map(|(s, _)| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
@@ -662,7 +643,11 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
                 &["b.json", "sym"][..],
             ),
             (
-                r#"x(name = "lib", srcs = glob(["{a,b}.*"]))"#,
+                r#"x(name = "lib", srcs = glob(["{a,b}.*", "[ab].ts"]))"#,
+                &["sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = glob(["sub/../a.ts"]))"#,
                 &["a.ts", "b.json", "sym"][..],
             ),
             (
@@ -781,9 +766,10 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
                 SelectMerge::Platforms,
                 "BUILD",
                 MergeOptions::default(),
+                crate::merge::Globs::default(),
                 &mut Vec::new(),
             );
-            backing(&dst, "p", &i, &package_files())
+            backing(&dst, "p", &i, &package_files(), GlobMode::User)
                 .held
                 .into_iter()
                 .map(|s| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))

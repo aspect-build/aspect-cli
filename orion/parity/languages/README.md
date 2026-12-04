@@ -9,3 +9,7 @@ stateless, cannot check.
 
 `test_loads_from_flag` is not ported: it reads a command-line flag of its
 own, which Orion extensions do not have.
+
+`test_glob` is no port: it is an Orion-only language that generates
+`orion.Glob` values, which no reference generator has, for the `orion-only`
+cases and the glob tests of orion-core (`crates/orion-core/tests/globs.rs`).

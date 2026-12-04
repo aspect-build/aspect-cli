@@ -1,0 +1,55 @@
+"""An Orion-only test language that generates `orion.Glob` values, which no reference generator has: the `orion-only` parity cases run with it (docs/orion/plan.md, Glob values).
+
+In each directory with a BUILD file whose `test_glob_srcs` directive (inherited, as every typed directive is) says so, it generates a `glob_lib` rule named `lib`, whose `srcs` the directive gives as a kind and its arguments, separated by spaces, each list comma-separated:
+
+- `glob <include> [<exclude>]`: `orion.Glob(include, exclude = exclude)`;
+- `glob_allow_empty <include> [<exclude>]`: the same with `allow_empty = True`;
+- `list <files>`: a plain list;
+- `empty`: `[]`;
+- `none`: the rule without `srcs`;
+- `remove`: no rule, the existing `lib` emptied (`ctx.targets.empty`);
+- `off`, the default: nothing.
+"""
+
+load("@orion//orion.axl", "orion")
+
+def _items(s: str) -> list[str]:
+    return [p for p in s.split(",") if p]
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    spec = (ctx.config.test_glob_srcs or "off").split(" ")
+    kind, args = spec[0], spec[1:]
+    if kind == "off" or ctx.build_file == None:
+        return
+    if kind == "remove":
+        ctx.targets.empty("glob_lib", "lib")
+        return
+    attrs = {}
+    if kind == "glob" or kind == "glob_allow_empty":
+        attrs["srcs"] = orion.Glob(
+            _items(args[0]),
+            exclude = _items(args[1]) if len(args) > 1 else [],
+            allow_empty = kind == "glob_allow_empty",
+        )
+    elif kind == "list":
+        attrs["srcs"] = _items(args[0]) if args else []
+    elif kind == "empty":
+        attrs["srcs"] = []
+    elif kind != "none":
+        fail("test_glob_srcs: unknown kind %r" % kind)
+    ctx.targets.add("glob_lib", "lib", attrs = attrs)
+
+test_glob = orion.language(
+    name = "test_glob",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "glob_lib",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    directives = {"test_glob_srcs": orion.directive.string()},
+    generate = _generate,
+    generates_globs = True,
+)

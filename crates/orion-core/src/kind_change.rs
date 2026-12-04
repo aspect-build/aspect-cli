@@ -19,10 +19,12 @@
 //!    rule lacks. An owned value goes: a list none of whose entries is marked
 //!    `# keep`, a value itself marked `# keep` (a `# keep` line between `=`
 //!    and the value, which the merge drops with its entries), a scalar, a
-//!    name, a tuple or a dict. Any other value survives: one under an attribute
-//!    `# keep`, a list with a kept entry, or a value the merge can't merge,
-//!    such as a `glob()`, a `select()` not keyed by platform, a list plus
-//!    either, or two lists.
+//!    name, a tuple or a dict, and a value holding a `glob()` the generator
+//!    owns (`glob_ownership generator`). Any other value survives: one under
+//!    an attribute `# keep`, a list with a kept entry, or a value the merge
+//!    can't merge, such as a `glob()` the user owns, a `select()` not keyed
+//!    by platform, a list plus either, or two lists. A migration run's step
+//!    reads globs as the user's, as its ownership query does.
 //! 3. A surviving value fails the step, naming the rule and the attribute,
 //!    and leaves the rule as it was: the step works on a copy and keeps it
 //!    only when every value could go, so a failed generation leaves nothing
@@ -38,6 +40,7 @@
 
 use orion_axl::ownership::{KeptBy, Phase, State};
 
+use crate::merge::GlobMode;
 use crate::rule::{KindInfo, Rule};
 
 /// Why a value of an attribute the new kind lacks survives the step.
@@ -93,6 +96,8 @@ pub struct Change<'a> {
     pub new: &'a KindInfo,
     /// The attributes the language says `kind` lacks.
     pub lacks: &'a [String],
+    /// Whom the run's merge gives a value holding a glob.
+    pub globs: GlobMode,
 }
 
 /// Applies `change` to `existing`: the rule with every value of an attribute
@@ -108,7 +113,7 @@ pub fn reconcile(existing: &Rule, change: Change<'_>) -> Result<Option<Rule>, Ve
     let refusals: Vec<Refusal> = lacked
         .iter()
         .filter_map(|a| {
-            survives(existing, a).map(|why| Refusal {
+            survives(existing, a, change.globs).map(|why| Refusal {
                 attr: a.clone(),
                 why,
             })
@@ -132,16 +137,14 @@ pub fn reconcile(existing: &Rule, change: Change<'_>) -> Result<Option<Rule>, Ve
 
 /// The attributes of `existing` the new kind lacks, in name order.
 fn lacked_attrs(existing: &Rule, change: &Change<'_>) -> Vec<String> {
-    let merged =
-        |info: &KindInfo, a: &str| info.mergeable.iter().chain(&info.resolve).any(|m| m == a);
     existing
         .attr_names()
         .into_iter()
         .filter(|a| {
             change.lacks.iter().any(|l| l == a)
                 || (change.changes_kind
-                    && change.old.is_some_and(|old| merged(old, a))
-                    && !merged(change.new, a))
+                    && change.old.is_some_and(|old| old.merges(a))
+                    && !change.new.merges(a))
         })
         .collect()
 }
@@ -149,9 +152,9 @@ fn lacked_attrs(existing: &Rule, change: &Change<'_>) -> Vec<String> {
 /// Why the value of attribute `key` of `r`, a rule not marked `# keep`,
 /// survives the step, or `None` when the generator owns it and it goes: the
 /// ownership query's kind-change answer, whatever the kind merges.
-fn survives(r: &Rule, key: &str) -> Option<Survives> {
+fn survives(r: &Rule, key: &str, globs: GlobMode) -> Option<Survives> {
     match r
-        .ownership(key, &KindInfo::default())?
+        .ownership(key, &KindInfo::default(), globs)?
         .state(Phase::KindChange)
     {
         State::Kept(KeptBy::Attr) => Some(Survives::KeptAttr),
@@ -219,6 +222,7 @@ mod tests {
             old: Some(old),
             new,
             lacks,
+            globs: GlobMode::User,
         }
     }
 

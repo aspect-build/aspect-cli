@@ -164,10 +164,12 @@ pub enum AttrValue {
     Select(Vec<(String, AttrValue)>),
     /// Lists and selects joined with `+`.
     Concat(Vec<AttrValue>),
-    /// `glob(patterns, exclude = exclude)`, from `orion.Glob`.
+    /// `glob(patterns, exclude = exclude, allow_empty = allow_empty)`, from
+    /// `orion.Glob`, which is only ever a whole attribute value.
     Glob {
         patterns: Vec<String>,
         exclude: Vec<String>,
+        allow_empty: bool,
     },
 }
 
@@ -181,6 +183,24 @@ impl AttrValue {
                 entries.iter().any(|(_, v)| v.has_import())
             }
             AttrValue::Concat(parts) => parts.iter().any(AttrValue::has_import),
+            _ => false,
+        }
+    }
+
+    /// Whether the value holds an `orion.Glob` other than as itself: in a
+    /// list, dict, select or concatenation.
+    pub fn has_nested_glob(&self) -> bool {
+        fn any_glob(v: &AttrValue) -> bool {
+            match v {
+                AttrValue::Glob { .. } => true,
+                other => other.has_nested_glob(),
+            }
+        }
+        match self {
+            AttrValue::List(items) | AttrValue::Concat(items) => items.iter().any(any_glob),
+            AttrValue::Dict(entries) | AttrValue::Select(entries) => {
+                entries.iter().any(|(_, v)| any_glob(v))
+            }
             _ => false,
         }
     }
@@ -971,6 +991,11 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                 .map(|(key, value)| {
                     let converted = attr_value(value)
                         .map_err(|e| anyhow::anyhow!("rule `{name}`, {what} `{key}`: {e}"))?;
+                    if what == "attribute" && converted.has_nested_glob() {
+                        anyhow::bail!(
+                            "rule `{name}`, attribute `{key}`: an orion.Glob must be the whole value"
+                        );
+                    }
                     Ok((key, converted))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()

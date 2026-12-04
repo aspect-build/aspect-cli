@@ -84,6 +84,7 @@ def _generate(ctx):
             AttrValue::Glob {
                 patterns: vec!["t/**".into()],
                 exclude: vec!["t/x".into()],
+                allow_empty: false,
             }
         )
     );
@@ -92,6 +93,72 @@ def _generate(ctx):
         (out.targets[1].kind.as_str(), out.targets[2].kind.as_str()),
         ("alias", "filegroup")
     );
+}
+
+#[test]
+fn globs_are_whole_values_of_bazel_patterns() {
+    let spec = load(
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate, generates_globs = True"#,
+        r#"
+def _generate(ctx):
+    case = ctx.rel
+    if case == "ok":
+        ctx.targets.add("lib", "n", attrs = {"srcs": orion.Glob(["b", "a"], allow_empty = True)})
+    elif case == "no_include":
+        orion.Glob([])
+    elif case == "bad_pattern":
+        orion.Glob(["a/**b"])
+    elif case == "bad_exclude":
+        orion.Glob(["*"], exclude = ["/abs"])
+    elif case == "in_list":
+        ctx.targets.add("lib", "n", attrs = {"srcs": [orion.Glob(["*"])]})
+    elif case == "in_select":
+        ctx.targets.add("lib", "n", attrs = {"srcs": orion.Select({"//c": orion.Glob(["*"])})})
+"#,
+    );
+    assert!(spec.generates_globs);
+    let run = |rel: &str| {
+        generate(
+            &spec,
+            &GenerateRequest {
+                rel: rel.into(),
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(
+        run("ok").unwrap().targets[0].attrs[0],
+        (
+            "srcs".into(),
+            AttrValue::Glob {
+                patterns: vec!["b".into(), "a".into()],
+                exclude: Vec::new(),
+                allow_empty: true,
+            }
+        )
+    );
+    for (rel, want) in [
+        ("no_include", "orion.Glob: include has no pattern"),
+        (
+            "bad_pattern",
+            "orion.Glob: pattern \"a/**b\": recursive wildcard must be its own segment",
+        ),
+        (
+            "bad_exclude",
+            "orion.Glob: pattern \"/abs\": pattern cannot be absolute",
+        ),
+        (
+            "in_list",
+            "rule `n`, attribute `srcs`: an orion.Glob must be the whole value",
+        ),
+        (
+            "in_select",
+            "rule `n`, attribute `srcs`: an orion.Glob must be the whole value",
+        ),
+    ] {
+        let err = run(rel).unwrap_err();
+        assert!(err.message.contains(want), "{rel}: {}", err.message);
+    }
 }
 
 #[test]

@@ -232,6 +232,13 @@ impl WalkConfig {
             || glob::matches_any(&self.excludes, p)
     }
 
+    /// Whether `.bazelignore` or `REPO.bazel` leave out directory `p`, which
+    /// Bazel itself then never reads: no package, and no `glob()` reaches
+    /// it.
+    pub fn bazel_ignores_dir(&self, p: &str) -> bool {
+        self.ignore_filter.is_dir_ignored(p)
+    }
+
     /// Whether the walk leaves out file `p`.
     pub fn is_excluded_file(&self, p: &str) -> bool {
         self.ignore_filter.is_file_ignored(p) || glob::matches_any(&self.excludes, p)

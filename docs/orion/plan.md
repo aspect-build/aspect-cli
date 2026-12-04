@@ -471,6 +471,103 @@ Decisions, each taken where the reference and the right result part:
   that is kept, pins `srcs` or keeps `assets`. The errors come in aspect-gazelle's
   order (`orion-regressions/js_kind_change_glob_assets_asset_files`).
 
+#### Glob values
+
+An extension may generate a `glob()` as an attribute value, which no reference
+generator does (aspect-gazelle's Go orion attempted it in aspect-gazelle#471; this
+design is the one agreed there): `orion.Glob(include, exclude = [], allow_empty =
+False)`, a whole attribute value, written with its patterns sorted and
+`allow_empty = True` only when set, so a new rule and a merged one look the same.
+`include` must have a pattern, every pattern must be one Bazel accepts, and a glob
+nested in a list, dict or select fails the callback.
+
+**Ownership.** The question is who owns an existing glob, which the merge reads as
+`glob(...)`, `glob(...) + [...]` or `[...] + glob(...)` (any other value holding a
+glob, such as a glob plus a `select()`, is one it cannot merge, in every mode). The
+root BUILD file's `# aspect:glob_ownership generator` records that a repository has
+switched; the core reads it as it reads `format_profile`: from the root BUILD file
+only, `# aspect:` only, `generator` its only value, an error elsewhere.
+
+- **Without the directive** an existing glob is the user's: the merge leaves it as
+  it is and logs that it could not merge it, as Gazelle does, and the ownership
+  query says `kept_by = "value"`.
+- **With it**, a glob no `# keep` keeps is the generator's (owned, or partial when
+  its list has kept entries). A generated glob the same as the
+  existing one (the same `include` and `exclude` in any order, the same
+  `exclude_directories`, the same `allow_empty`, a missing one read as `False`)
+  keeps the existing call as written, comments and order included; a different one
+  replaces it. A generated list, a scalar, no generated value (the attribute not
+  generated, or the rule emptied with `ctx.targets.empty`) drops the glob, and the
+  rest merges as a list does, so an empty and a non-empty generated list behave the
+  same, and an emptied rule whose globs go is deleted. The list part keeps only its
+  entries marked `# keep`, in the order the parts had. `# keep` on the attribute is
+  how a user claims a glob.
+- **The one-hop migration.** The first run over the whole repository with a
+  language declared `generates_globs = True`, without the directive, switches it:
+  every existing glob without `# keep` that the generator would replace or remove
+  (a different generated glob, a generated list, a dropped attribute or emptied
+  rule) gets `# keep` on its attribute and is otherwise left as written; a glob the
+  same as the generated one gets no mark and merges as under the directive; then
+  the run writes the directive into the root BUILD file, after its leading comment
+  blocks, creating the file when there is none, in the same emission as every
+  other file. A run over the whole repository is one over the root, recursive, with
+  no `--lang` and no `--exclude`; a run over some directories never migrates, as
+  marking only some globs and writing the directive would hand the others to the
+  generator. A repository never run with such a language never gets the directive.
+  The ownership query of a migration run answers as without the directive, which
+  is what its merge does with every glob the generator would change; the kind-change
+  step does the same, so a kept glob fails it as before.
+
+**Correctness the merge holds to.**
+
+- **No duplicate labels.** A kept list entry naming a file the glob part expands to
+  goes, since Bazel rejects a label listed twice; an entry naming a missing file, a
+  file below a subpackage or a target stays.
+- **Lost files are reported.** When the merge changes or removes an owned glob, it
+  logs the files the existing glob expands to that the merged value does not hold
+  (or, for a glob whose arguments are not literals, that it may lose files), naming
+  the position and how to keep the glob.
+- **One matcher, Bazel's semantics** (`orion_extract::bazel_glob`): `*` and `?`
+  inside a segment, `**` a whole segment of zero or more directories, `(` and `)`
+  dropped as Bazel drops them, every other character literal (`[`, `{` and `\`
+  included), as Bazel's `UnixGlob` reads them; a name starting with `.` matches
+  only a segment starting with `.`, except `*` and `**` alone; Bazel's pattern
+  errors. A glob expands over the raw directory listing (files `.gitignore` leaves
+  out included, as Bazel sees them), stopping at subpackages (a `BUILD` or
+  `BUILD.bazel` file) and at directories `.bazelignore` or `REPO.bazel` leave out,
+  following links to directories, directories only with `exclude_directories = 0`.
+  The merge uses the expansion (dropping kept entries, lost files); the index reads
+  a glob by path alone, the safe direction ([Index and resolve](#index-and-resolve)).
+
+Decisions, taken without a reference to follow:
+
+- **A language declares that it generates globs** (`orion.language(...,
+  generates_globs = True)`), and only such a language may set an attribute its kind
+  merges to an `orion.Glob`; the run fails otherwise. The declaration, not what one
+  run happens to generate, triggers the migration, so whether a run migrates is
+  known before any merge, whatever the driver's stage order and in watch mode.
+  Gazelle's Go `data = glob(["testdata/**"])` is in an attribute `go_test` does not
+  merge, so Go does not declare it and its output is unchanged.
+- **The directive is written only by a run that read every BUILD file**: one whose
+  walk could not list a directory or parse its BUILD file writes the `# keep`
+  marks, harmless without the directive, but not the directive, so the next clean
+  run finishes the switch.
+- **A generated glob replaces an owned list in every mode**, keeping the list's
+  kept entries it does not hold: the list was the generator's already.
+- **Lost files are logged, not refused**: the directive says the generator owns
+  the glob; the log names the files so a user can claim it with `# keep`.
+- **Watch mode** sets the session up again when the root BUILD file gains or loses
+  the directive, so the cycle after a migration runs as the generator's.
+- **Bazel's output base, `--deleted_packages` and case-insensitive file systems
+  are not modelled** by the expansion; it is exact otherwise.
+
+The `orion-only` parity suite pins these cases (`glob_migration`,
+`glob_migration_partial`, `glob_migration_idempotent`,
+`glob_migration_no_root_build`, `glob_generator`) with `test_glob`, a test language
+in `orion/parity/languages`; `crates/orion-core/tests/globs.rs` and the merge's unit
+tests cover the rest, among them that the merge agrees with the ownership query in
+every mode.
+
 ### Index and resolve
 
 **The index** maps `(lang, import)` to records carrying:
@@ -549,9 +646,9 @@ JS names the file of each import path, `declare module` name, `ts_config` source
 - **A value the core cannot read keeps the generator's symbols.** Dropping them
   for a name or a macro call would leave an import the rule does satisfy
   unresolved, a false negative; keeping them is what the reference does. A
-  `glob()` is read, its patterns matched with the core's doublestar matcher, unless
-  one holds `[`, `{` or `\`, which doublestar reads as a class, alternatives or an
-  escape where Bazel matches it literally.
+  `glob()` of literal arguments is read, its patterns matched as Bazel matches them
+  (see [Glob values](#glob-values)), by the file's path alone: a file below a
+  subpackage counts as held, the safe direction, though Bazel's glob stops there.
 - **Only an entry naming a regular file is a file.** `:more` in a pinned `srcs`
   may be a `filegroup` holding the file, and `:jsons_files` a target a macro
   creates under a name no rule of the BUILD file has, so an entry naming no regular
@@ -1076,6 +1173,7 @@ go = orion.language(
     find = _find,               # optional: cross-language or out-of-index lookup
     fallback = _fallback,       # optional: last resort before "unresolved"
     on_start = None, on_resolve = None, on_finish = None,
+    generates_globs = False,    # True: generate may set merged attributes to orion.Glob
 )
 ```
 
@@ -1198,7 +1296,8 @@ A rule whose kind no declared kind merges as has every attribute unmanaged. In
 - `kept_by`, for a kept value: `"attr"` when the assignment is marked `# keep` (even
   when the rule is too, or the phase does not merge the attribute), `"rule"` when the
   rule is, and `"value"` when neither is but the merge cannot merge the value with a
-  generated list. Merging platform strings, that is a `glob()` or another call, a
+  generated list. Merging platform strings, that is a `glob()` the user owns (see
+  [Glob values](#glob-values)) or another call, a
   `select()` keyed by anything but platforms, a list plus either, or two lists; with
   `select_merge = "any"`, anything but a list plus at most one `select()`, such as a
   name or a list plus a name. `None` otherwise.
@@ -1322,7 +1421,10 @@ expression inside parentheses) and `.keep`
       `orion.Expr` values, `orion.Import(...)` placeholders, `orion.Select(branches)`
       (a `select`; `+` concatenates it with lists and other selects, written as
       Gazelle writes its platform-specific values: keys sorted, `//conditions:default`
-      last, a leading list one entry per line) and `orion.Glob(patterns, exclude = [])`.
+      last, a leading list one entry per line) and
+      `orion.Glob(include, exclude = [], allow_empty = False)`, a whole attribute
+      value only, for an attribute the kind merges only from a language declared with
+      `generates_globs = True` (see [Glob values](#glob-values)).
       `None` leaves the attribute out.
     - `insert_at` places a rule that matches no existing rule before that statement of
       the BUILD file instead of at its end.
@@ -1698,6 +1800,14 @@ How the runner works:
   is a case of a [known difference](#known-differences), recorded with a
   `reference_skew` naming it: its expected output is Orion's, taken from an Orion
   run, and `settle` refuses the case, as the reference engine skips it.
+- A third suite is hand-authored too: `orion-only`, the cases of features no
+  reference has, such as [glob values](#glob-values). Each case records the feature
+  as `orion_only` in `corpus.json` (every case of the suite, and no other); its
+  expected output is Orion's, taken from an Orion run and checked by hand against
+  this plan, the reference engine skips it and `settle` refuses it. It is not a
+  reference skew: there is no reference output to differ from. `reference` names the
+  core behaviour the case runs with (`aspect-gazelle`, whose runs name no
+  languages, so a run can cover the whole repository).
 
 **Tier 2: open-source repos, pinned by commit.**
 

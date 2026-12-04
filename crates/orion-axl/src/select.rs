@@ -1,6 +1,7 @@
 //! Attribute values that are expressions rather than literals:
 //! `orion.Select(branches)`, a list or select concatenated with others with
-//! `+` (both `orion.Select`), and `orion.Glob(patterns)` (`orion.Glob`).
+//! `+` (both `orion.Select`), and `orion.Glob(include)` (`orion.Glob`), which
+//! is only ever a whole attribute value.
 //!
 //! They are written to a BUILD file as Gazelle writes its platform-specific
 //! values: a `select` with its keys sorted and `//conditions:default` last,

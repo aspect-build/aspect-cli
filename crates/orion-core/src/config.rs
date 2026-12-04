@@ -18,6 +18,7 @@ use orion_axl::values::{DirectiveSpec, DirectiveType};
 
 use crate::directive::Directive;
 use crate::label::Label;
+use crate::merge::GlobMode;
 use crate::walk::WalkConfig;
 
 /// What a run writes for the BUILD files it generates.
@@ -305,6 +306,10 @@ pub struct Config {
     pub resolve: Arc<ResolveConfig>,
     /// Each language's configuration, in the run's language order.
     pub lang: Vec<Arc<LangConfig>>,
+    /// Whom the run's merge gives an existing value holding a glob: the
+    /// same for every directory, from the root BUILD file's
+    /// [`GLOB_OWNERSHIP`] directive and what the run covers.
+    pub globs: GlobMode,
 }
 
 impl Config {
@@ -336,16 +341,25 @@ pub const CORE_DIRECTIVES: &[&str] = &[
 
 /// The directives only Orion defines that the core reads, which `# gazelle:`
 /// may not spell.
-pub const ORION_CORE_DIRECTIVES: &[&str] = &[FORMAT_PROFILE];
+pub const ORION_CORE_DIRECTIVES: &[&str] = &[FORMAT_PROFILE, GLOB_OWNERSHIP];
 
 /// The directive that pins the formatting profile of a repository's BUILD
 /// files, read from the root BUILD file only (see [`pinned_profile`]).
 pub const FORMAT_PROFILE: &str = "format_profile";
 
+/// The directive that records that a repository's generator owns the globs
+/// no `# keep` keeps (`# aspect:glob_ownership generator`), read from the
+/// root BUILD file only (see [`root_globs`]).
+pub const GLOB_OWNERSHIP: &str = "glob_ownership";
+
+/// The one value [`GLOB_OWNERSHIP`] takes.
+pub const GLOB_OWNERSHIP_GENERATOR: &str = "generator";
+
 /// Applies the core's directives of a directory to `c`, as Gazelle's
 /// `CommonConfigurer` and `resolve.Configurer`. Returns the errors, among
-/// them a [`FORMAT_PROFILE`] directive outside the root, which pins the
-/// profile of the whole run, and what to log. A malformed `map_kind` or
+/// them a [`FORMAT_PROFILE`] or [`GLOB_OWNERSHIP`] directive outside the
+/// root, each of which sets something for the whole run, and a
+/// [`GLOB_OWNERSHIP`] of another value than `generator`, and what to log. A malformed `map_kind` or
 /// `alias_kind` ends the directory's common directives, and a malformed
 /// `resolve` or `resolve_regexp` is skipped; with `v1` they are logged, as
 /// aspect-gazelle's Gazelle v1 core logs them, else they are errors.
@@ -367,7 +381,45 @@ pub fn configure_core(
             "{rel}: the {FORMAT_PROFILE} directive formats the whole repository; set it in the root BUILD file"
         ));
     }
+    for d in directives.iter().filter(|d| d.key == GLOB_OWNERSHIP) {
+        if !rel.is_empty() {
+            errs.push(format!(
+                "{rel}: the {GLOB_OWNERSHIP} directive applies to the whole repository; set it in the root BUILD file"
+            ));
+        } else if d.prefix == crate::directive::Prefix::Aspect
+            && d.value != GLOB_OWNERSHIP_GENERATOR
+        {
+            errs.push(format!(
+                "{GLOB_OWNERSHIP} {:?}: the only value is {GLOB_OWNERSHIP_GENERATOR}",
+                d.value
+            ));
+        }
+    }
     (errs, log)
+}
+
+/// The root BUILD file of the repository at `root`, the first of
+/// `build_file_names` there, parsed with `profile`; `None` when there is
+/// none or it does not parse, which leaves the run to report it.
+fn root_build_file(
+    root: &Path,
+    build_file_names: &[String],
+    profile: &Arc<bazel_starlark::Profile>,
+) -> Option<(PathBuf, crate::rule::File)> {
+    let path = build_file_names
+        .iter()
+        .map(|n| root.join(n))
+        .find(|p| p.is_file())?;
+    let f = crate::rule::File::load(&path, "", profile).ok()?;
+    Some((path, f))
+}
+
+/// The last `# aspect:` directive `key` among `f`'s.
+fn last_aspect_directive<'a>(f: &'a crate::rule::File, key: &str) -> Option<&'a Directive> {
+    f.directives
+        .iter()
+        .rev()
+        .find(|d| d.key == key && d.prefix == crate::directive::Prefix::Aspect)
 }
 
 /// The formatting profile a run over the repository at `root` formats its
@@ -381,22 +433,10 @@ pub fn pinned_profile(
     build_file_names: &[String],
     profile: &Arc<bazel_starlark::Profile>,
 ) -> Result<Arc<bazel_starlark::Profile>, String> {
-    let Some(path) = build_file_names
-        .iter()
-        .map(|n| root.join(n))
-        .find(|p| p.is_file())
-    else {
+    let Some((path, f)) = root_build_file(root, build_file_names, profile) else {
         return Ok(profile.clone());
     };
-    let Ok(f) = crate::rule::File::load(&path, "", profile) else {
-        return Ok(profile.clone());
-    };
-    let Some(d) = f
-        .directives
-        .iter()
-        .filter(|d| d.key == FORMAT_PROFILE && d.prefix == crate::directive::Prefix::Aspect)
-        .last()
-    else {
+    let Some(d) = last_aspect_directive(&f, FORMAT_PROFILE) else {
         return Ok(profile.clone());
     };
     let name = d.value.trim();
@@ -406,6 +446,20 @@ pub fn pinned_profile(
             path.display(),
             bazel_starlark::profiles::NAMES.join(", ")
         )
+    })
+}
+
+/// Whether the root BUILD file of the repository at `root`, read as
+/// [`pinned_profile`] reads it, says `# aspect:glob_ownership generator`.
+/// Another value is no switch; [`configure_core`] reports it.
+pub fn root_globs(
+    root: &Path,
+    build_file_names: &[String],
+    profile: &Arc<bazel_starlark::Profile>,
+) -> bool {
+    root_build_file(root, build_file_names, profile).is_some_and(|(_, f)| {
+        last_aspect_directive(&f, GLOB_OWNERSHIP)
+            .is_some_and(|d| d.value == GLOB_OWNERSHIP_GENERATOR)
     })
 }
 
@@ -927,6 +981,7 @@ mod tests {
             )),
             resolve: Arc::default(),
             lang: Vec::new(),
+            globs: GlobMode::User,
         }
     }
 
@@ -979,5 +1034,51 @@ mod tests {
                 .contains("\"nope\" is not a builtin formatting profile")
         );
         assert_eq!(pin("x = (\n"), Ok(default.name.clone()));
+    }
+
+    #[test]
+    fn the_root_build_file_switches_glob_ownership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
+        let default = bazel_starlark::profiles::default_profile();
+        let switched = |text: &str| {
+            std::fs::write(root.join("BUILD"), text).unwrap();
+            root_globs(root, &names, &default)
+        };
+        assert!(!switched(""));
+        assert!(switched("# aspect:glob_ownership generator\n"));
+        assert!(!switched("# gazelle:glob_ownership generator\n"));
+        assert!(!switched("# aspect:glob_ownership user\n"));
+        assert!(!switched("# aspect:glob_ownership generator\nx = (\n"));
+        std::fs::write(root.join("BUILD.bazel"), "").unwrap();
+        assert!(
+            !switched("# aspect:glob_ownership generator\n"),
+            "BUILD.bazel is the root BUILD file"
+        );
+    }
+
+    #[test]
+    fn glob_ownership_is_a_root_directive_of_one_value() {
+        let directive = |value: &str| Directive {
+            key: GLOB_OWNERSHIP.to_owned(),
+            value: value.to_owned(),
+            prefix: crate::directive::Prefix::Aspect,
+        };
+        let errs = |rel: &str, value: &str| {
+            let mut c = root_config_for_tests(Path::new("/r"));
+            configure_core(&mut c, rel, &[directive(value)], false).0
+        };
+        assert!(errs("", "generator").is_empty());
+        assert_eq!(
+            errs("", "user"),
+            ["glob_ownership \"user\": the only value is generator"]
+        );
+        assert_eq!(
+            errs("a", "generator"),
+            [
+                "a: the glob_ownership directive applies to the whole repository; set it in the root BUILD file"
+            ]
+        );
     }
 }

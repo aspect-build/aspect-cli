@@ -84,7 +84,10 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// `configure(ctx)`, `fix(ctx)`, `generate(ctx)`, `imports(ctx, rule)`,
     /// `resolve(ctx, rule)`, `skip(ctx, imp)`, `find(ctx, lang, imp)`,
     /// `fallback(ctx, imp)`, `on_start(ctx)`, `on_resolve(ctx)` and
-    /// `on_finish(ctx)`.
+    /// `on_finish(ctx)`. `generates_globs` declares that `generate` sets
+    /// attributes the language's kinds merge to `orion.Glob` values, which
+    /// it may do only then; the first run over the whole repository with
+    /// such a language switches the repository to generator-owned globs.
     #[allow(clippy::too_many_arguments)]
     fn language<'v>(
         #[starlark(require = named)] name: String,
@@ -115,6 +118,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] on_finish: NoneOr<
             StarlarkCallable<'v>,
         >,
+        #[starlark(require = named, default = false)] generates_globs: bool,
     ) -> anyhow::Result<Language<'v>> {
         let data = LanguageData {
             name,
@@ -135,6 +139,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
                 .into_iter()
                 .map(|(k, v)| (k, v.clone()))
                 .collect(),
+            generates_globs,
         };
         let hooks = [
             configure, fix, generate, imports, resolve, skip, find, fallback, on_start, on_resolve,
@@ -328,16 +333,32 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         Ok(SelectValue(AttrValue::Select(entries)))
     }
 
-    /// `glob(patterns, exclude = exclude)` as an attribute value, an
-    /// `orion.Glob`.
+    /// `glob(include, exclude = exclude, allow_empty = allow_empty)` as a
+    /// whole attribute value, an `orion.Glob`, written with its patterns
+    /// sorted and `allow_empty` only when True. `include` must have a
+    /// pattern, and every pattern must be one Bazel accepts. An attribute
+    /// the language's kinds merge may be set to one only by a language
+    /// declared with `generates_globs = True`; how it merges with an
+    /// existing value depends on the repository's `glob_ownership`
+    /// directive (docs/orion/plan.md, Glob values).
     #[allow(non_snake_case)]
     fn Glob(
-        #[starlark(require = pos)] patterns: UnpackList<String>,
+        #[starlark(require = pos)] include: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+        #[starlark(require = named, default = false)] allow_empty: bool,
     ) -> anyhow::Result<GlobValue> {
+        if include.items.is_empty() {
+            anyhow::bail!("orion.Glob: include has no pattern");
+        }
+        for p in include.items.iter().chain(&exclude.items) {
+            if let Err(e) = orion_extract::bazel_glob::validate(p) {
+                anyhow::bail!("orion.Glob: pattern {p:?}: {e}");
+            }
+        }
         Ok(GlobValue(AttrValue::Glob {
-            patterns: patterns.items,
+            patterns: include.items,
             exclude: exclude.items,
+            allow_empty,
         }))
     }
 

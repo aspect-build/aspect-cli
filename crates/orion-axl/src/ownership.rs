@@ -91,7 +91,9 @@ pub enum KeptBy {
     /// The rule is marked `# keep`.
     Rule,
     /// Neither is marked, but the merge cannot merge the value with a
-    /// generated list: with platform strings, a `glob()` or another call, a
+    /// generated list: with platform strings, a `glob()` the user owns (in
+    /// a repository without the `glob_ownership` directive, or in the run
+    /// that writes it) or another call, a
     /// `select()` keyed by anything but platforms, a list plus either, or two
     /// lists; with `select_merge = "any"`, anything but a list plus at most
     /// one `select()`, such as a name or a list plus a name.

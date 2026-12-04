@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use orion_axl::values::SelectMerge;
 
-use crate::merge::{MergeOptions, map_expr_strings, merge_rules};
+use crate::merge::{Globs, MergeOptions, map_expr_strings, merge_rules};
 use crate::rule::{File, KindInfo, Load, Rule};
 use starlark_cst::Expr;
 
@@ -49,6 +49,8 @@ pub struct MergeArgs<'a> {
     /// Wrapper kinds and the kinds they wrap, from `alias_kind`.
     pub aliased: &'a BTreeMap<String, String>,
     pub opts: MergeOptions,
+    /// How values holding a glob merge.
+    pub globs: Globs<'a>,
 }
 
 /// Merges generated rules into `file`, as Gazelle's `MergeFile`. Messages go
@@ -73,6 +75,7 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
                 SelectMerge::Platforms,
                 &filename,
                 args.opts,
+                args.globs,
                 log,
             );
             if file.rules[i].is_empty(&info) {
@@ -124,9 +127,13 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
                 let dst = file.rule_mut(id).expect("a matched rule is in the file");
                 if dst.id() == g.inserted.unwrap_or(0) {
                     let src = dst.clone();
-                    merge_rules(&src, dst, &attrs, selects, &filename, args.opts, log);
+                    let opts = args.opts;
+                    merge_rules(&src, dst, &attrs, selects, &filename, opts, args.globs, log);
                 } else {
-                    merge_rules(&g.rule, dst, &attrs, selects, &filename, args.opts, log);
+                    let opts = args.opts;
+                    merge_rules(
+                        &g.rule, dst, &attrs, selects, &filename, opts, args.globs, log,
+                    );
                 }
             }
         }
@@ -427,6 +434,7 @@ mod tests {
                 kind_info: &|r: &Rule| kind(r.kind()),
                 aliased: &BTreeMap::new(),
                 opts: MergeOptions::default(),
+                globs: crate::merge::Globs::default(),
             },
             &mut log,
         );

@@ -30,7 +30,8 @@
 //! a batch of files read again already runs nothing. A batch
 //! that loses track of what changed (`rescan`), or that changes what a run
 //! sets up from (`MODULE.bazel`, `REPO.bazel`, `.bazelignore`, the WORKSPACE
-//! files, the repository configuration file, the directories to update),
+//! files, the repository configuration file, the directories to update, a
+//! root BUILD file's `format_profile` or `glob_ownership` directive),
 //! sets the session up again, keeping only the languages and the extraction
 //! cache. A batch that changes a `MODULE.aspect`, which declares languages,
 //! or an extension file the languages were loaded from, or a directory above

@@ -13,6 +13,15 @@
 //! keys of any kind; an existing value of another shape then stays as it is,
 //! and nothing is logged.
 //!
+//! A value holding a `glob()` is the user's, which the merge cannot merge
+//! as any other call, unless the repository gives its globs to the
+//! generator ([`GlobMode`]); then [`merge_glob`] merges it, a generated glob
+//! the same as the existing one keeping it as written. A generated
+//! `glob()`, which a language generates with `orion.Glob`, replaces an
+//! owned list. Either way a kept list entry a glob expands to goes, as
+//! Bazel rejects a label listed twice; the glob expands over the package's
+//! files as Bazel expands it ([`orion_extract::bazel_glob`]).
+//!
 //! What the merge does with an existing attribute is decided once in each merge,
 //! by its [`Verdict`], which [`merge_attr_values`] acts on and [`ownership`]
 //! reports to languages as the ownership query (`rule.ownership(key,
@@ -26,18 +35,20 @@
 //! list, and [`squash_rules`] (Gazelle's `SquashRules`) combines one rule
 //! into another.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use starlark_cst::{
-    BinaryExpr, CallExpr, Comments, DictExpr, Expr, KeyValueExpr, ListExpr, StringExpr,
+    AssignExpr, BinaryExpr, CallExpr, Comment, Comments, DictExpr, Expr, KeyValueExpr, ListExpr,
+    StringExpr,
 };
 
 use orion_axl::ownership::{KeptBy, Ownership, State, is_kept, remove_keep};
 use orion_axl::values::SelectMerge;
 use orion_axl::view::ExprValue;
-use starlark_cst::AssignExpr;
+use orion_extract::bazel_glob::{Glob, Tree};
 
 use crate::label::Label;
+use crate::provides::package_file;
 use crate::rule::{KindInfo, Rule, string_value};
 
 /// Options of a merge.
@@ -48,9 +59,61 @@ pub struct MergeOptions {
     pub remove_noop_keep_comments: bool,
 }
 
+/// Who owns an existing value holding a `glob()`, which the merge reads
+/// as `glob(...)`, `glob(...) + [...]` or `[...] + glob(...)` (any other
+/// value holding a glob is one it cannot merge). The root BUILD file's
+/// `# aspect:glob_ownership generator` directive records that a
+/// repository has switched to [`GlobMode::Generator`]; see
+/// `docs/orion/plan.md`, Glob values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GlobMode {
+    /// The user: the merge leaves the value as it is and logs that it could
+    /// not merge it, as Gazelle does. A repository without the directive.
+    #[default]
+    User,
+    /// The generator, unless `# keep` keeps the value: the glob part is
+    /// replaced by a generated glob that is not [the same](Glob::same), and
+    /// goes with a generated list or without a generated value; the list
+    /// part merges as a list. A repository with the directive.
+    Generator,
+    /// The one run that switches a repository to the generator: a run over
+    /// the whole repository, without the directive, with a language that
+    /// generates globs. A value the generator would change is marked
+    /// `# keep` and otherwise left as written; a value whose glob is the
+    /// same as the generated one merges as under [`GlobMode::Generator`].
+    /// The run then writes the directive.
+    Migrate,
+}
+
+impl GlobMode {
+    /// The mode the ownership query answers in. A migration run keeps
+    /// every glob the generator would change, so it answers as the user's;
+    /// only a glob the same as the generated one, which no generated value
+    /// is known for yet, merges otherwise.
+    fn answered(self) -> GlobMode {
+        match self {
+            GlobMode::Migrate => GlobMode::User,
+            m => m,
+        }
+    }
+}
+
+/// What a merge needs for values holding a `glob()`.
+#[derive(Clone, Copy, Default)]
+pub struct Globs<'a> {
+    pub mode: GlobMode,
+    /// The package's files, which a glob expands over. Without them no
+    /// kept entry is dropped for a glob holding it and no lost file is
+    /// reported.
+    pub tree: Option<&'a Tree<'a>>,
+}
+
 /// Merges `src` into `dst` for the attributes in `mergeable`, as Gazelle's
-/// `MergeRules`. A value `src` has merges as `selects` says. Messages about
-/// values that could not be merged go to `log`, prefixed with `filename`.
+/// `MergeRules`. A value `src` has merges as `selects` says, and a value
+/// holding a glob as `globs` says. Messages about values that could not be
+/// merged, and about files a replaced glob matched that the new value does
+/// not hold, go to `log`, prefixed with `filename`.
+#[allow(clippy::too_many_arguments)]
 pub fn merge_rules(
     src: &Rule,
     dst: &mut Rule,
@@ -58,6 +121,7 @@ pub fn merge_rules(
     selects: SelectMerge,
     filename: &str,
     opts: MergeOptions,
+    globs: Globs<'_>,
     log: &mut Vec<String>,
 ) {
     if dst.should_keep() {
@@ -75,7 +139,16 @@ pub fn merge_rules(
         if is_kept(&assign.comments) {
             continue;
         }
-        match merge_attr_values(None, assign, SelectMerge::Platforms, opts) {
+        let merged = merge_attr_values(
+            None,
+            assign,
+            SelectMerge::Platforms,
+            opts,
+            globs,
+            filename,
+            log,
+        );
+        match merged {
             Err(()) => log.push(could_not_merge(filename, &assign.rhs)),
             Ok(None) => dst.del_attr(&key),
             Ok(Some(v)) => dst.set_attr(&key, v),
@@ -87,7 +160,16 @@ pub fn merge_rules(
         match dst.attr_assign_mut(&key) {
             None => dst.set_attr(&key, src_assign.rhs.clone()),
             Some(dst_assign) if is_mergeable(&key) => {
-                match merge_attr_values(Some(&src_assign.rhs), dst_assign, selects, opts) {
+                let merged = merge_attr_values(
+                    Some(&src_assign.rhs),
+                    dst_assign,
+                    selects,
+                    opts,
+                    globs,
+                    filename,
+                    log,
+                );
+                match merged {
                     Err(()) => log.push(could_not_merge(filename, &dst_assign.rhs)),
                     Ok(None) => dst.del_attr(&key),
                     Ok(Some(v)) => dst.set_attr(&key, v),
@@ -100,9 +182,14 @@ pub fn merge_rules(
 }
 
 fn could_not_merge(filename: &str, e: &Expr) -> String {
+    format!("{}: could not merge expression", position(filename, e))
+}
+
+/// `e`'s span in `filename`, as Gazelle prints it.
+fn position(filename: &str, e: &Expr) -> String {
     let (start, end) = e.span();
     format!(
-        "{filename}:{}.{}-{}.{}: could not merge expression",
+        "{filename}:{}.{}-{}.{}",
         start.line, start.line_rune, end.line, end.line_rune
     )
 }
@@ -135,6 +222,9 @@ enum Verdict<'a> {
     /// A value of a shape the merge cannot merge with a generated list or
     /// select, which stays.
     Unmergeable,
+    /// A value holding a `glob()` the generator owns, or may own in a
+    /// migration run ([`GlobMode`]).
+    Glob(GlobParts<'a>),
     /// A scalar or name, which the merge replaces or drops, or a list, a
     /// select or a list plus selects of the shape it merges, with its parts.
     Mergeable(Shape<'a>),
@@ -148,14 +238,60 @@ enum Shape<'a> {
 }
 
 /// The [`Verdict`] on the existing assignment `dst` of a merge whose
-/// generated values merge as `selects` says.
-fn verdict(dst: &AssignExpr, selects: SelectMerge) -> Verdict<'_> {
+/// generated values merge as `selects` says, and whose globs `globs`
+/// owns.
+fn verdict(dst: &AssignExpr, selects: SelectMerge, globs: GlobMode) -> Verdict<'_> {
     if is_kept(&dst.comments) {
         Verdict::KeptAttr
     } else if is_kept(dst.rhs.comments()) {
         Verdict::MarkedValue
+    } else if let Some(p) = glob_parts(&dst.rhs).filter(|_| globs != GlobMode::User) {
+        Verdict::Glob(p)
     } else {
         shape(&dst.rhs, selects).map_or(Verdict::Unmergeable, Verdict::Mergeable)
+    }
+}
+
+/// An existing value holding a `glob()` that the merge takes apart: the
+/// call alone, or plus one list in either order.
+#[derive(Debug, Clone, Copy)]
+struct GlobParts<'a> {
+    glob: &'a CallExpr,
+    list: Option<&'a ListExpr>,
+    glob_first: bool,
+}
+
+/// `e` as a [`GlobParts`], or `None` for any other shape.
+fn glob_parts(e: &Expr) -> Option<GlobParts<'_>> {
+    fn glob(e: &Expr) -> Option<&CallExpr> {
+        match e {
+            Expr::Call(c) if c.x.as_ident() == Some("glob") => Some(c),
+            _ => None,
+        }
+    }
+    if let Some(g) = glob(e) {
+        return Some(GlobParts {
+            glob: g,
+            list: None,
+            glob_first: true,
+        });
+    }
+    let Expr::Binary(b) = e else { return None };
+    if b.op != "+" {
+        return None;
+    }
+    match (&b.x, &b.y) {
+        (x, Expr::List(l)) => glob(x).map(|g| GlobParts {
+            glob: g,
+            list: Some(&**l),
+            glob_first: true,
+        }),
+        (Expr::List(l), y) => glob(y).map(|g| GlobParts {
+            glob: g,
+            list: Some(&**l),
+            glob_first: false,
+        }),
+        _ => None,
     }
 }
 
@@ -235,8 +371,9 @@ fn entry_lists<'a>(e: &'a Expr, out: &mut Vec<&'a ListExpr>) {
 /// generated scalar replaces any value no `# keep` keeps, so a value kept
 /// for its shape is kept from generated lists and selects only. A value
 /// itself marked `# keep` is owned: after resolution its attribute goes even
-/// when a value is generated.
-pub fn ownership(rule: &Rule, key: &str, info: &KindInfo) -> Option<Ownership> {
+/// when a value is generated. A value holding a glob is answered as `globs`
+/// merges it, a migration run's as the user's ([`GlobMode::Migrate`]).
+pub fn ownership(rule: &Rule, key: &str, info: &KindInfo, globs: GlobMode) -> Option<Ownership> {
     let assign = rule.attr_assign(key)?;
     let kept_entries = kept_entries(&assign.rhs);
     let state = |merged: bool, selects: SelectMerge| {
@@ -247,11 +384,13 @@ pub fn ownership(rule: &Rule, key: &str, info: &KindInfo) -> Option<Ownership> {
         } else if rule.should_keep() {
             State::Kept(KeptBy::Rule)
         } else {
-            match verdict(assign, selects) {
+            match verdict(assign, selects, globs.answered()) {
                 Verdict::KeptAttr => State::Kept(KeptBy::Attr),
                 Verdict::Unmergeable => State::Kept(KeptBy::Value),
-                Verdict::Mergeable(_) if !kept_entries.is_empty() => State::Partial,
-                Verdict::Mergeable(_) | Verdict::MarkedValue => State::Owned,
+                Verdict::Mergeable(_) | Verdict::Glob(_) if !kept_entries.is_empty() => {
+                    State::Partial
+                }
+                Verdict::Mergeable(_) | Verdict::Glob(_) | Verdict::MarkedValue => State::Owned,
             }
         }
     };
@@ -265,24 +404,31 @@ pub fn ownership(rule: &Rule, key: &str, info: &KindInfo) -> Option<Ownership> {
 }
 
 /// The merged value of an attribute: `Ok(None)` to delete it, `Err(())` when
-/// the values cannot be merged. May drop no-op `# keep` comments from `dst`.
-/// A generated value merges as `selects` says, as Gazelle hands it to a
-/// `Merger` value; without one, the existing value merges as platform
-/// strings. What happens follows `dst`'s [`Verdict`], decided once here,
-/// except that a missing generated value drops a scalar and a generated
-/// scalar replaces any value that is neither kept nor marked.
+/// the values cannot be merged. May drop no-op `# keep` comments from `dst`,
+/// and in a migration run add one ([`GlobMode::Migrate`]). A generated
+/// value merges as `selects` says, as Gazelle hands it to a `Merger` value;
+/// without one, the existing value merges as platform strings. What happens
+/// follows `dst`'s [`Verdict`], decided once here, except that a missing
+/// generated value drops a scalar and a generated scalar replaces any value
+/// that is neither kept nor marked. A generated `glob()` replaces an owned
+/// list, its entries marked `# keep` staying unless the glob holds them
+/// ([`with_kept_entries`]), and a value holding a glob merges as
+/// [`merge_glob`] says. Messages go to `log`, prefixed with `filename`.
 fn merge_attr_values(
     src: Option<&Expr>,
     dst: &mut AssignExpr,
     selects: SelectMerge,
     opts: MergeOptions,
+    globs: Globs<'_>,
+    filename: &str,
+    log: &mut Vec<String>,
 ) -> Result<Option<Expr>, ()> {
     let selects = if src.is_some() {
         selects
     } else {
         SelectMerge::Platforms
     };
-    let parts = match verdict(dst, selects) {
+    let parts = match verdict(dst, selects, globs.mode) {
         Verdict::KeptAttr => {
             if let Some(src) = src
                 && is_scalar(src)
@@ -296,6 +442,15 @@ fn merge_attr_values(
             return Ok(Some(dst.rhs.clone()));
         }
         Verdict::MarkedValue => return Ok(None),
+        Verdict::Glob(p) => {
+            let (glob, list) = (p.glob.clone(), p.list.cloned());
+            let p = GlobParts {
+                glob: &glob,
+                list: list.as_ref(),
+                glob_first: p.glob_first,
+            };
+            return merge_glob(src, dst, p, selects, opts, globs, filename, log);
+        }
         _ if src.is_none() && is_scalar(&dst.rhs) => return Ok(None),
         _ if src.is_some_and(is_scalar) => return Ok(src.cloned()),
         Verdict::Unmergeable => {
@@ -306,6 +461,22 @@ fn merge_attr_values(
         }
         Verdict::Mergeable(parts) => parts,
     };
+    if let Some(src) = src.filter(|s| generated_glob(s).is_some()) {
+        let (list, has_select) = match parts {
+            Shape::Platforms(d) => (d.generic, d.os.or(d.arch).or(d.platform).is_some()),
+            Shape::Any(d) => (d.generic, d.select.is_some()),
+        };
+        return match (has_select, selects) {
+            (false, _) => Ok(Some(with_kept_entries(
+                src.clone(),
+                merge_list(None, list, opts),
+                true,
+                globs,
+            ))),
+            (true, SelectMerge::Platforms) => Err(()),
+            (true, SelectMerge::Any) => Ok(Some(dst.rhs.clone())),
+        };
+    }
     match (src, parts) {
         (Some(src), Shape::Any(d)) => Ok(merge_any_select(src, d, &dst.rhs, opts)),
         (src, Shape::Platforms(d)) => {
@@ -319,6 +490,203 @@ fn merge_attr_values(
         }
         (None, Shape::Any(_)) => unreachable!("a merge without a generated value reads platforms"),
     }
+}
+
+/// `e` as a glob, when it is a `glob()` call with literal arguments, as
+/// `orion.Glob` generates them.
+fn generated_glob(e: &Expr) -> Option<Glob> {
+    match e {
+        Expr::Call(c) => Glob::from_call(c),
+        _ => None,
+    }
+}
+
+/// The merged value of `dst`, an existing value holding a glob whose parts
+/// are `p`, and `src`, the generated value, as [`GlobMode`] says for
+/// `globs.mode`, [`GlobMode::Generator`] or [`GlobMode::Migrate`]:
+///
+/// - a generated glob [the same](Glob::same) as the existing one keeps the
+///   existing call as written, comments included; a different one replaces
+///   it; either way the list part keeps only its entries marked `# keep`,
+///   less those the glob holds ([`with_kept_entries`]), in the order the
+///   parts had;
+/// - a generated list, a scalar or no generated value drops the glob part,
+///   and the list part (or nothing) merges with it as any list does;
+/// - in a migration run, only a generated glob the same as the existing
+///   one merges: otherwise `dst` is marked `# keep` and stays as it is.
+///
+/// When the glob part changes, the files the existing glob expands to that
+/// the merged value does not hold are reported to `log`, so that a user can
+/// claim the glob before a file drops out of the rule unseen.
+#[allow(clippy::too_many_arguments)]
+fn merge_glob(
+    src: Option<&Expr>,
+    dst: &mut AssignExpr,
+    p: GlobParts<'_>,
+    selects: SelectMerge,
+    opts: MergeOptions,
+    globs: Globs<'_>,
+    filename: &str,
+    log: &mut Vec<String>,
+) -> Result<Option<Expr>, ()> {
+    let existing = Glob::from_call(p.glob);
+    let generated = src.and_then(generated_glob);
+    let same = matches!((&existing, &generated), (Some(e), Some(g)) if e.same(g));
+    if globs.mode == GlobMode::Migrate && !same {
+        dst.comments.suffix.push(Comment::new("# keep"));
+        return Ok(Some(dst.rhs.clone()));
+    }
+    let merged = match src {
+        Some(s) if generated.is_some() => {
+            let glob = if same {
+                Expr::Call(Box::new(p.glob.clone()))
+            } else {
+                s.clone()
+            };
+            Some(with_kept_entries(
+                glob,
+                merge_list(None, p.list, opts),
+                p.glob_first,
+                globs,
+            ))
+        }
+        _ => {
+            let mut rest = dst.clone();
+            rest.rhs = Expr::List(Box::new(p.list.cloned().unwrap_or_default()));
+            merge_attr_values(src, &mut rest, selects, opts, globs, filename, log)?
+        }
+    };
+    if !same && let Some(tree) = globs.tree {
+        report_lost_files(existing.as_ref(), merged.as_ref(), dst, tree, filename, log);
+    }
+    Ok(merged)
+}
+
+/// `glob`, a generated glob, plus `kept`, the entries marked `# keep` of the
+/// existing value's list, after it, or before it unless `glob_first`. A
+/// kept entry naming a file the glob expands to goes, since Bazel rejects a
+/// label listed twice; an entry naming any other file, or a target, stays.
+/// Without `globs.tree` no entry goes.
+fn with_kept_entries(
+    glob: Expr,
+    kept: Option<ListExpr>,
+    glob_first: bool,
+    globs: Globs<'_>,
+) -> Expr {
+    let mut kept = kept.unwrap_or_default();
+    if let (Some(tree), Some(g)) = (globs.tree, generated_glob(&glob)) {
+        kept.list.retain(|e| {
+            !e.as_str()
+                .and_then(|s| package_file(tree.pkg, s))
+                .is_some_and(|f| tree.holds(&g, f))
+        });
+    }
+    if kept.list.is_empty() {
+        return glob;
+    }
+    let list = Expr::List(Box::new(kept));
+    let (x, y) = if glob_first {
+        (glob, list)
+    } else {
+        (list, glob)
+    };
+    Expr::Binary(Box::new(BinaryExpr {
+        comments: Comments::default(),
+        x,
+        op_start: Default::default(),
+        op: "+".to_owned(),
+        line_break: false,
+        y,
+    }))
+}
+
+/// How many lost files [`report_lost_files`] names before counting the rest.
+const LOST_FILES_SHOWN: usize = 5;
+
+/// Logs the files `existing`, the glob of `dst` that the merge replaces,
+/// expands to in `tree` that `merged`, the merged value or `None` for a
+/// removed attribute, does not hold. Nothing is logged when no file is lost,
+/// or when what `merged` holds is unknown (a name or a call). A glob whose
+/// arguments are not literals, which expands to unknown files, is reported
+/// as such.
+fn report_lost_files(
+    existing: Option<&Glob>,
+    merged: Option<&Expr>,
+    dst: &AssignExpr,
+    tree: &Tree<'_>,
+    filename: &str,
+    log: &mut Vec<String>,
+) {
+    let key = dst.lhs.as_ident().unwrap_or_default();
+    let at = position(filename, &dst.rhs);
+    let fix = format!("mark {key} # keep to keep the glob");
+    let Some(existing) = existing else {
+        log.push(format!(
+            "{at}: {key}: the merge changes a glob whose arguments are not literals, so files it matched may drop out; {fix}"
+        ));
+        return;
+    };
+    let held = match merged {
+        Some(m) => match held_files(m, tree) {
+            Some(h) => h,
+            None => return,
+        },
+        None => BTreeSet::new(),
+    };
+    let lost: Vec<String> = tree
+        .expand(existing)
+        .into_iter()
+        .filter(|f| !held.contains(f))
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let mut named = lost[..lost.len().min(LOST_FILES_SHOWN)].join(", ");
+    if lost.len() > LOST_FILES_SHOWN {
+        named.push_str(&format!(" and {} more", lost.len() - LOST_FILES_SHOWN));
+    }
+    log.push(format!(
+        "{at}: {key}: the merge drops {named}, which this glob matched; {fix}"
+    ));
+}
+
+/// The files of `tree`'s package that `e`, a merged value, holds: the
+/// files its strings name (a label of another package names none), the
+/// files its globs expand to, through `+`, parentheses and the branches of
+/// a `select()`. `None` when a part holds unknown files: a name, another
+/// call, a glob whose arguments are not literals, or a list entry that is
+/// not a string.
+fn held_files(e: &Expr, tree: &Tree<'_>) -> Option<BTreeSet<String>> {
+    fn add(e: &Expr, tree: &Tree<'_>, out: &mut BTreeSet<String>) -> Option<()> {
+        match e {
+            Expr::String(_) => {
+                if let Some(f) = e.as_str().and_then(|s| package_file(tree.pkg, s)) {
+                    out.insert(f.to_owned());
+                }
+            }
+            Expr::List(l) => l.list.iter().try_for_each(|x| add(x, tree, out))?,
+            Expr::Paren(p) => add(&p.x, tree, out)?,
+            Expr::Binary(b) if b.op == "+" => {
+                add(&b.x, tree, out)?;
+                add(&b.y, tree, out)?;
+            }
+            Expr::Call(c) if c.x.as_ident() == Some("select") => {
+                for arg in &c.list {
+                    let Expr::Dict(d) = arg else { return None };
+                    for kv in &d.list {
+                        let Expr::KeyValue(kv) = kv else { return None };
+                        add(&kv.value, tree, out)?;
+                    }
+                }
+            }
+            Expr::Call(c) => out.extend(tree.expand(&Glob::from_call(c)?)),
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut out = BTreeSet::new();
+    add(e, tree, &mut out)?;
+    Some(out)
 }
 
 /// The parts of a value shaped like Gazelle's `PlatformStrings`: a list plus
@@ -1101,9 +1469,213 @@ mod tests {
             selects,
             "BUILD",
             opts,
+            Globs::default(),
             &mut log,
         );
         (String::from_utf8(f.format()).unwrap(), log)
+    }
+
+    /// `old`'s rule after merging `gen_src`'s into it for `srcs`, with
+    /// globs owned as `mode` says over `tree`'s files, and the log, its
+    /// temporary paths cut.
+    fn merged_globs(
+        gen_src: &str,
+        old: &str,
+        mode: GlobMode,
+        tree: Option<&Tree<'_>>,
+    ) -> (String, Vec<String>) {
+        let src = rules(gen_src).remove(0);
+        let mut f = file(old);
+        let mut log = Vec::new();
+        merge_rules(
+            &src,
+            &mut f.rules[0],
+            &["srcs".to_owned()],
+            SelectMerge::Platforms,
+            "BUILD",
+            MergeOptions::default(),
+            Globs { mode, tree },
+            &mut log,
+        );
+        (String::from_utf8(f.format()).unwrap(), log)
+    }
+
+    /// A package `pkg` holding `a.txt`, `b.txt`, `c.md` and `sub/d.txt`,
+    /// and the subpackage `pkg/inner` holding `e.txt`.
+    fn glob_package() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for f in [
+            "a.txt",
+            "b.txt",
+            "c.md",
+            "sub/d.txt",
+            "inner/BUILD",
+            "inner/e.txt",
+        ] {
+            let p = d.path().join("pkg").join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_generated_glob_replaces_an_owned_list_and_a_user_glob_stays() {
+        let d = glob_package();
+        let tree = Tree {
+            root: d.path(),
+            pkg: "pkg",
+            ignored_dir: &|_| false,
+        };
+        let old = "x(\n    name = \"n\",\n    srcs = [\n        \"a.txt\",  # keep\n        \"//pkg:b.txt\",  # keep\n        \"inner/e.txt\",  # keep\n        \"missing.txt\",  # keep\n        \":gen\",  # keep\n        \"stale.txt\",\n    ],\n)\n";
+        let generated = "x(name = \"n\", srcs = glob([\"**/*.txt\"]))";
+        for mode in GLOB_MODES {
+            let (got, log) = merged_globs(generated, old, mode, Some(&tree));
+            assert!(log.is_empty(), "{log:?}");
+            assert_eq!(
+                got,
+                "x(\n    name = \"n\",\n    srcs = glob([\"**/*.txt\"]) + [\n        \"inner/e.txt\",  # keep\n        \"missing.txt\",  # keep\n        \":gen\",  # keep\n    ],\n)\n",
+                "{mode:?}: kept entries the glob holds go, as Bazel rejects a label listed twice"
+            );
+        }
+        let (got, _) = merged_globs(generated, old, GlobMode::User, None);
+        assert!(
+            got.contains("\"a.txt\",  # keep"),
+            "without the files nothing goes: {got}"
+        );
+
+        let user = "x(\n    name = \"n\",\n    srcs = glob([\"*.txt\"]),\n)\n";
+        let (got, log) = merged_globs(generated, user, GlobMode::User, Some(&tree));
+        assert_eq!(got, user);
+        assert_eq!(log, ["BUILD:3.12-3.27: could not merge expression"]);
+    }
+
+    #[test]
+    fn the_generator_owns_a_glob_no_keep_keeps() {
+        let d = glob_package();
+        let tree = Tree {
+            root: d.path(),
+            pkg: "pkg",
+            ignored_dir: &|_| false,
+        };
+        let merge =
+            |gen_src: &str, old: &str| merged_globs(gen_src, old, GlobMode::Generator, Some(&tree));
+        let rule = |srcs: &str| format!("x(\n    name = \"n\",\n    srcs = {srcs},\n)\n");
+        let glob_txt = "x(name = \"n\", srcs = glob([\"*.txt\"]))";
+
+        let same = rule("glob([\n        \"b.txt\",  # second\n        \"a.txt\",\n    ])");
+        let gen_same = "x(name = \"n\", srcs = glob([\"a.txt\", \"b.txt\"]))";
+        assert_eq!(
+            merge(gen_same, &same),
+            (same.clone(), vec![]),
+            "the same glob stays as written"
+        );
+
+        let (got, log) = merge(glob_txt, &rule("glob([\"**/*.txt\", \"*.md\"])"));
+        assert_eq!(got, rule("glob([\"*.txt\"])"));
+        assert_eq!(
+            log,
+            [
+                "BUILD:3.12-3.38: srcs: the merge drops c.md, sub/d.txt, which this glob matched; mark srcs # keep to keep the glob"
+            ],
+            "a subpackage's files are no glob's"
+        );
+
+        let (got, log) = merge(
+            "x(name = \"n\", srcs = [\"a.txt\", \"b.txt\"])",
+            &rule("glob([\"*.txt\"]) + [\":gen\"]"),
+        );
+        assert_eq!(
+            got,
+            rule("[\n        \"a.txt\",\n        \"b.txt\",\n    ]")
+        );
+        assert!(log.is_empty(), "the list holds every file: {log:?}");
+
+        for generated in [
+            "x(name = \"n\", srcs = [])",
+            "x(name = \"n\", srcs = [\"z.txt\"])",
+        ] {
+            let from_glob = merge(generated, &rule("glob([\"c.md\"])")).0;
+            let from_list = merge(generated, &rule("[\"c.md\"]")).0;
+            assert_eq!(
+                from_glob, from_list,
+                "an empty and a non-empty list alike: {generated}"
+            );
+        }
+
+        let (got, log) = merge(
+            "x(name = \"n\")",
+            &rule("[\n        \"k\",  # keep\n    ] + glob([\"*.md\"])"),
+        );
+        assert_eq!(got, rule("[\n        \"k\",  # keep\n    ]"));
+        assert_eq!(log.len(), 1, "{log:?}");
+
+        let (got, _) = merge(
+            "x(name = \"n\", srcs = glob([\"*.md\"]))",
+            &rule("[\n        \"k\",  # keep\n    ] + glob([\"*.md\"])"),
+        );
+        assert_eq!(
+            got,
+            rule("[\n        \"k\",  # keep\n    ] + glob([\"*.md\"])"),
+            "the parts keep their order"
+        );
+
+        let (got, log) = merge(glob_txt, &rule("glob([\"*.txt\"], allow_empty = True)"));
+        assert_eq!(got, rule("glob([\"*.txt\"])"), "allow_empty differs");
+        assert!(log.is_empty(), "{log:?}");
+
+        let (got, log) = merge(glob_txt, &rule("glob(SRCS)"));
+        assert_eq!(got, rule("glob([\"*.txt\"])"));
+        assert_eq!(
+            log,
+            [
+                "BUILD:3.12-3.22: srcs: the merge changes a glob whose arguments are not literals, so files it matched may drop out; mark srcs # keep to keep the glob"
+            ]
+        );
+
+        let kept = "x(\n    name = \"n\",\n    srcs = glob([\"*.md\"]),  # keep\n)\n";
+        assert_eq!(merge(glob_txt, kept).0, kept);
+        let sel = rule("glob([\"*.md\"]) + select({\":c\": [\"x\"]})");
+        let (got, log) = merge(glob_txt, &sel);
+        assert_eq!(
+            (got, log.len()),
+            (sel, 1),
+            "a glob plus a select cannot merge"
+        );
+    }
+
+    #[test]
+    fn a_migration_marks_every_glob_the_generator_would_change() {
+        let merge = |gen_src: &str, old: &str| merged_globs(gen_src, old, GlobMode::Migrate, None);
+        let rule = |srcs: &str| format!("x(\n    name = \"n\",\n    srcs = {srcs},\n)\n");
+        let glob_md = rule("glob([\"*.md\"]) + [\"x\"]");
+        let marked =
+            "x(\n    name = \"n\",\n    srcs = glob([\"*.md\"]) + [\"x\"],  # keep\n)\n".to_owned();
+        for generated in [
+            "x(name = \"n\", srcs = glob([\"*.txt\"]))",
+            "x(name = \"n\", srcs = glob([\"*.md\"], allow_empty = True))",
+            "x(name = \"n\", srcs = [\"a.md\"])",
+            "x(name = \"n\", srcs = [])",
+            "x(name = \"n\", srcs = \"a.md\")",
+            "x(name = \"n\")",
+        ] {
+            assert_eq!(
+                merge(generated, &glob_md),
+                (marked.clone(), vec![]),
+                "{generated}"
+            );
+        }
+        assert_eq!(
+            merge("x(name = \"n\", srcs = glob([\"*.md\"]))", &glob_md).0,
+            rule("glob([\"*.md\"])"),
+            "the same glob is the generator's: its list merges"
+        );
+        let user = "x(\n    name = \"n\",\n    srcs = glob([\"*.md\"]),  # keep\n)\n";
+        assert_eq!(
+            merge("x(name = \"n\")", user).0,
+            user,
+            "a kept glob gets no second mark"
+        );
     }
 
     #[test]
@@ -1283,6 +1855,14 @@ mod tests {
             "ATTR = select({\n        \"@io_bazel_rules_go//go/platform:linux\": [\"a\"],\n        \"@io_bazel_rules_go//go/platform:linux\": [\"b\"],\n    }),",
         ),
         ("list_glob", "ATTR = [\"a\"] + glob([\"*.ts\"]),"),
+        (
+            "glob_kept_entry",
+            "ATTR = glob([\"*.ts\"]) + [\n        \"k\",  # keep\n        \"u\",\n    ],",
+        ),
+        (
+            "glob_sel",
+            "ATTR = glob([\"*.ts\"]) + select({\":cfg\": [\"b\"]}),",
+        ),
         ("list_sel", "ATTR = [\"a\"] + select({\":cfg\": [\"b\"]}),"),
         (
             "sel_platform",
@@ -1310,6 +1890,9 @@ mod tests {
         ("dict", "ATTR = {\"a\": [\"b\"]},"),
         ("plain", "ATTR = [\n        \"a\",\n        \"b\",\n    ],"),
     ];
+
+    /// Every [`GlobMode`].
+    const GLOB_MODES: [GlobMode; 3] = [GlobMode::User, GlobMode::Generator, GlobMode::Migrate];
 
     /// A rule of kind `kind` holding `form` as attribute `attr`, marked
     /// `# keep` when `keep`.
@@ -1378,7 +1961,9 @@ x(
     /// `(state before resolution, kept entries as source)` of `rule`'s
     /// attribute `key`, for a kind that merges every attribute then.
     fn owner(rule: &Rule, key: &str) -> (State, Vec<String>) {
-        let o = rule.ownership(key, &merging_all(rule)).unwrap();
+        let o = rule
+            .ownership(key, &merging_all(rule), GlobMode::User)
+            .unwrap();
         (
             o.generate,
             o.kept_entries.iter().map(|e| bare(e.expr())).collect(),
@@ -1416,7 +2001,10 @@ x(
         assert_eq!(owner(&r, "entries"), (Kept(Rule), vec!["\"b\"".into()]));
 
         let r = ownership_rule("attrs");
-        assert!(r.ownership("missing", &merging_all(&r)).is_none());
+        assert!(
+            r.ownership("missing", &merging_all(&r), GlobMode::User)
+                .is_none()
+        );
         for key in ["line", "suffix", "glob_keep", "scalar_keep"] {
             assert_eq!(owner(&r, key), kept(Kept(Attr)), "{key}");
         }
@@ -1453,6 +2041,8 @@ x(
             "sel_cfg",
             "sel_dup",
             "list_glob",
+            "glob_kept_entry",
+            "glob_sel",
             "list_sel",
             "two_lists",
             "call",
@@ -1476,7 +2066,8 @@ x(
         assert_eq!(owner(&r, "list_name_keep").0, Partial);
         let r = ownership_rule("rule_above");
         assert_eq!(
-            r.ownership("srcs", &merging_all(&r)).unwrap(),
+            r.ownership("srcs", &merging_all(&r), GlobMode::User)
+                .unwrap(),
             Ownership {
                 generate: Kept(Rule),
                 resolve: Unmanaged,
@@ -1499,17 +2090,17 @@ x(
             ..KindInfo::default()
         };
         let r = form_rule("js_library", "assets", "ATTR = [\"x.png\"],", false);
-        let o = r.ownership("assets", &js_library).unwrap();
+        let o = r.ownership("assets", &js_library, GlobMode::User).unwrap();
         assert_eq!((o.generate, o.resolve), (Unmanaged, Unmanaged));
         let r = form_rule("js_library", "assets", FORMS[0].1, true);
-        let o = r.ownership("assets", &js_library).unwrap();
+        let o = r.ownership("assets", &js_library, GlobMode::User).unwrap();
         assert_eq!(
             (o.generate, o.resolve),
             (Kept(Attr), Kept(Attr)),
             "the attribute's own mark is never hidden"
         );
         let r = form_rule("js_library", "srcs", "ATTR = [\"a.js\"],", true);
-        let o = r.ownership("srcs", &js_library).unwrap();
+        let o = r.ownership("srcs", &js_library, GlobMode::User).unwrap();
         assert_eq!((o.generate, o.resolve), (Kept(Rule), Unmanaged));
 
         let cc_library = KindInfo {
@@ -1524,22 +2115,31 @@ x(
             "ATTR = select({\":cfg\": [\"//a\"]}),",
             false,
         );
-        let o = r.ownership("deps", &cc_library).unwrap();
+        let o = r.ownership("deps", &cc_library, GlobMode::User).unwrap();
         assert_eq!((o.generate, o.resolve), (Unmanaged, Owned));
         let platforms = KindInfo {
             select_merge: SelectMerge::Platforms,
             ..cc_library.clone()
         };
         assert_eq!(
-            r.ownership("deps", &platforms).unwrap().resolve,
+            r.ownership("deps", &platforms, GlobMode::User)
+                .unwrap()
+                .resolve,
             Kept(Value)
         );
         let r = form_rule("cc_library", "deps", "ATTR = [\"//a\"] + SRCS,", false);
         assert_eq!(
-            r.ownership("deps", &cc_library).unwrap().resolve,
+            r.ownership("deps", &cc_library, GlobMode::User)
+                .unwrap()
+                .resolve,
             Kept(Value)
         );
-        assert_eq!(r.ownership("deps", &platforms).unwrap().resolve, Owned);
+        assert_eq!(
+            r.ownership("deps", &platforms, GlobMode::User)
+                .unwrap()
+                .resolve,
+            Owned
+        );
     }
 
     /// `orion/`, read when the test runs: cargo sets `CARGO_MANIFEST_DIR`,
@@ -1587,9 +2187,12 @@ x(
     /// Each phase's merge does what the ownership query says: for every
     /// kind the extensions declare, under each `select_merge` mode, for each
     /// attribute the kind merges and one it does not, every value form, on
-    /// a rule marked `# keep` or not, with a generated list and with none;
-    /// and the kind-change step's answer is what the merge before
-    /// resolution does with the attribute alone and no generated value.
+    /// a rule marked `# keep` or not, in every [`GlobMode`], with a
+    /// generated list and with none; and the kind-change step's answer is
+    /// what the merge before resolution does with the attribute alone and
+    /// no generated value. A migration run's answer is the user's, and its
+    /// merge keeps every glob a generated list or no generated value would
+    /// change.
     #[test]
     fn the_merge_agrees_with_the_ownership_query() {
         let show = |e: Option<&Expr>| {
@@ -1625,9 +2228,10 @@ x(
                     let with = rules(&format!("{kind}(name = \"n\", {attr} = [\"g\"])")).remove(0);
                     let without = rules(&format!("{kind}(name = \"n\")")).remove(0);
                     for (form_name, form) in FORMS {
-                        for keep in [false, true] {
+                        let keeps = [false, true].into_iter();
+                        for (keep, globs) in keeps.flat_map(|k| GLOB_MODES.map(|g| (k, g))) {
                             let old = form_rule(&kind, attr, form, keep);
-                            let o = old.ownership(attr, &info).unwrap();
+                            let o = old.ownership(attr, &info, globs).unwrap();
                             let kept: Vec<String> =
                                 o.kept_entries.iter().map(|e| bare(e.expr())).collect();
                             let assign = old.attr_assign(attr).unwrap();
@@ -1647,7 +2251,7 @@ x(
                                     let state = if generated {
                                         o.state(phase)
                                     } else {
-                                        old.ownership(attr, &platforms).unwrap().state(phase)
+                                        old.ownership(attr, &platforms, globs).unwrap().state(phase)
                                     };
                                     let mut dst = old.clone();
                                     merge_rules(
@@ -1657,12 +2261,16 @@ x(
                                         phase_selects,
                                         "BUILD",
                                         MergeOptions::default(),
+                                        Globs {
+                                            mode: globs,
+                                            tree: None,
+                                        },
                                         &mut Vec::new(),
                                     );
                                     let before = show(old.attr(attr));
                                     let after = show(dst.attr(attr));
                                     let what = format!(
-                                        "{kind} ({selects:?}).{attr} = {form_name}, rule keep: {keep}, {phase:?}, generated: {generated}, {state:?}"
+                                        "{kind} ({selects:?}).{attr} = {form_name}, rule keep: {keep}, {globs:?}, {phase:?}, generated: {generated}, {state:?}"
                                     );
                                     checked += 1;
                                     match state {

@@ -72,6 +72,7 @@ use orion_axl::{
     HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, OtherConfigs, Pipeline, Provider,
     RuleRequest, RuleView, Worker, with_worker,
 };
+use orion_extract::bazel_glob::Tree;
 use orion_extract::{Cache, FileJob, Outcome};
 
 use crate::config::{
@@ -86,7 +87,7 @@ use crate::kind_change;
 use crate::label::Label;
 use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
 use crate::lookup;
-use crate::merge::MergeOptions;
+use crate::merge::{GlobMode, Globs, MergeOptions};
 use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file};
 use crate::pool;
 use crate::provides;
@@ -536,18 +537,22 @@ struct KindState<'a> {
     kind_map: &'a BTreeMap<String, MappedKind>,
     /// The mappings the meta-resolver looks a kind up in.
     mapped: Vec<MappedKind>,
+    /// Whom the run's merge gives a value holding a glob, which the
+    /// ownership query answers with.
+    globs: GlobMode,
 }
 
 impl<'a> KindState<'a> {
     /// No `map_kind` or `alias_kind`: every kind is the one its language
-    /// knows.
-    fn none() -> KindState<'static> {
+    /// knows, in a run whose merge gives a value holding a glob to `globs`.
+    fn none(globs: GlobMode) -> KindState<'static> {
         static NO_ALIASES: BTreeMap<String, String> = BTreeMap::new();
         static NO_MAPPINGS: BTreeMap<String, MappedKind> = BTreeMap::new();
         KindState {
             alias_map: &NO_ALIASES,
             kind_map: &NO_MAPPINGS,
             mapped: Vec::new(),
+            globs,
         }
     }
 
@@ -563,6 +568,7 @@ impl<'a> KindState<'a> {
             alias_map: &c.alias_map,
             kind_map: &c.kind_map,
             mapped,
+            globs: c.globs,
         }
     }
 
@@ -641,8 +647,9 @@ impl<'a> KindState<'a> {
 
 /// `r` as a callback sees it, with kind `kind`, its ownership query
 /// answered with `info`, the kind info the merge uses for it (none for a
-/// kind no language declares, whose attributes no merge touches).
-fn rule_view(r: &Rule, kind: &str, info: Option<&KindInfo>) -> Arc<RuleView> {
+/// kind no language declares, whose attributes no merge touches), in a run
+/// whose merge gives a value holding a glob to `globs`.
+fn rule_view(r: &Rule, kind: &str, info: Option<&KindInfo>, globs: GlobMode) -> Arc<RuleView> {
     let undeclared = KindInfo::default();
     let info = info.unwrap_or(&undeclared);
     let mut attrs: Vec<(String, AttrValue)> = r
@@ -669,7 +676,9 @@ fn rule_view(r: &Rule, kind: &str, info: Option<&KindInfo>) -> Arc<RuleView> {
             .attr_keys()
             .into_iter()
             .map(|k| {
-                let o = r.ownership(&k, info).expect("a listed key is an attribute");
+                let o = r
+                    .ownership(&k, info, globs)
+                    .expect("a listed key is an attribute");
                 (k, o)
             })
             .collect(),
@@ -695,7 +704,10 @@ fn build_file_view(
         rules: f
             .rules
             .iter()
-            .map(|r| rule_view(r, r.kind(), state.kind_info(kinds, r).as_deref()))
+            .map(|r| {
+                let info = state.kind_info(kinds, r);
+                rule_view(r, r.kind(), info.as_deref(), state.globs)
+            })
             .collect(),
         stmt_count: f.stmt_count(),
         loads: f
@@ -894,6 +906,9 @@ struct Run {
     bzlmod: bool,
     /// `ctx.index`: `all`, `lazy` or `none`.
     index: &'static str,
+    /// Whom the merge gives an existing value holding a glob, as every
+    /// directory's configuration says.
+    globs: GlobMode,
 }
 
 /// The base name of directory `rel` of the repository at `root`, as Go's
@@ -925,6 +940,9 @@ struct RepoFiles {
     /// on the rules of a file `ctx.read_build_file` reads, their kinds as
     /// written.
     kinds: BTreeMap<String, Arc<KindInfo>>,
+    /// Whom the run's merge gives a value holding a glob, which the
+    /// ownership query on those rules answers with.
+    globs: GlobMode,
 }
 
 impl RepoFiles {
@@ -1035,7 +1053,7 @@ impl RepoFiles {
         let pkg = walk::parent(rel);
         Ok(File::load(&path, pkg, &self.profile)
             .ok()
-            .map(|f| build_file_view(&f, &self.root, &self.kinds, &KindState::none())))
+            .map(|f| build_file_view(&f, &self.root, &self.kinds, &KindState::none(self.globs))))
     }
 }
 
@@ -1421,6 +1439,9 @@ struct State {
     regenerated: Vec<String>,
     /// The files written, relative to the root, with what was written.
     written: Vec<(String, Vec<u8>)>,
+    /// Whether the walk could not list a directory or parse its BUILD file,
+    /// so the run may not have reached every BUILD file.
+    walk_failed: bool,
 }
 
 /// A run's read-only setup, which the cycles of a watch session share.
@@ -1468,8 +1489,9 @@ impl Base {
     /// Whether a change of `rel`, relative to the root, changes the setup
     /// itself: `rel` is `MODULE.bazel`, `REPO.bazel`, `.bazelignore`, a
     /// WORKSPACE file or a file the repository configuration was read from,
-    /// a root BUILD file that now pins another formatting profile, or one
-    /// of the directories to update or a directory above one.
+    /// a root BUILD file that now pins another formatting profile or
+    /// gains or loses the `glob_ownership` directive, or one of the
+    /// directories to update or a directory above one.
     pub(crate) fn changes_setup(&self, rel: &str) -> bool {
         const FILES: &[&str] = &[
             "MODULE.bazel",
@@ -1480,12 +1502,17 @@ impl Base {
         ];
         let repins = || {
             self.options.build_file_names.iter().any(|n| n == rel)
-                && config::pinned_profile(
+                && (config::pinned_profile(
                     &self.run.root,
                     &self.options.build_file_names,
                     &self.requested_profile,
                 )
                 .map_or(true, |p| p.name != self.options.profile.name)
+                    || config::root_globs(
+                        &self.run.root,
+                        &self.options.build_file_names,
+                        &self.options.profile,
+                    ) != (self.root_config.globs == GlobMode::Generator))
         };
         FILES.contains(&rel)
             || repins()
@@ -1556,6 +1583,7 @@ impl Session {
                 stopped: false,
                 regenerated: Vec::new(),
                 written: Vec::new(),
+                walk_failed: false,
             }),
         }
     }
@@ -1659,6 +1687,19 @@ impl Base {
             )
             .map_err(|e| e.to_string())
         );
+        let globs = if config::root_globs(&root, &options.build_file_names, &options.profile) {
+            GlobMode::Generator
+        } else if !render
+            && recurse
+            && rels.iter().any(String::is_empty)
+            && options.langs.is_empty()
+            && options.excludes.is_empty()
+            && langs.langs.iter().any(|l| l.spec.generates_globs)
+        {
+            GlobMode::Migrate
+        } else {
+            GlobMode::User
+        };
         let mut setup_log = Vec::new();
         let root_walk = Arc::new(WalkConfig::root(
             &root,
@@ -1706,6 +1747,7 @@ impl Base {
             walk: root_walk.clone(),
             resolve: Arc::default(),
             lang: root_lang.clone(),
+            globs,
         };
         let threads = threads(options);
         let mut known = langs.known_directives();
@@ -1731,6 +1773,7 @@ impl Base {
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
             profile: options.profile.clone(),
             kinds: langs.kinds.clone(),
+            globs,
         });
         let bzlmod = options
             .bzlmod
@@ -1780,6 +1823,7 @@ impl Base {
                     Index::Lazy => "lazy",
                     Index::None => "none",
                 },
+                globs,
             },
             options: options.clone(),
             work_dir,
@@ -1898,6 +1942,7 @@ impl Session {
     /// walk's, configuration's and the walk errors, as Gazelle orders them.
     fn flush(st: &mut State) {
         let st = &mut *st;
+        st.walk_failed |= !st.walk_errors.is_empty();
         let mut walk_errors = std::mem::take(&mut st.walk_errors);
         for d in &mut st.dirs[st.reported_dirs..] {
             for l in std::mem::take(&mut d.visit.log) {
@@ -2591,8 +2636,15 @@ impl Pipeline for Session {
         let loads = self.run.langs.loads(&self.root_config);
         let fixer = LoadFixer::new(&loads);
         let st = &mut *st;
+        let mut switch_globs = self.root_config.globs == GlobMode::Migrate && !st.walk_failed;
+        let mut root_emitted = false;
         for &i in dirs {
             let d = &mut st.dirs[i];
+            let root = d.visit.rel.is_empty();
+            root_emitted |= root;
+            if switch_globs && root {
+                Session::materialize(d);
+            }
             if d.entries.carried {
                 let memo = self.memo.as_ref().expect("carried in a watch cycle");
                 let emitted = d
@@ -2617,6 +2669,11 @@ impl Pipeline for Session {
             } else {
                 LoadFixer::new(&apply_kind_mappings(&v.mapped_kinds, &loads)).fix(&mut v.file);
             }
+            if switch_globs && root {
+                v.file
+                    .add_directive(config::GLOB_OWNERSHIP, config::GLOB_OWNERSHIP_GENERATOR);
+                switch_globs = false;
+            }
             let emitted = emit(&self.options, &self.run.root, &mut v.file);
             if let Some(memo) = &self.memo
                 && let Some(r) = &d.entries.resolved
@@ -2636,6 +2693,27 @@ impl Pipeline for Session {
                     .unwrap_or(&v.file.path);
                 st.written
                     .push((rel.to_string_lossy().replace('\\', "/"), content.clone()));
+            }
+            st.apply(emitted);
+        }
+        let no_root_file = || {
+            self.root_config
+                .valid_build_file_names
+                .iter()
+                .all(|n| !self.run.root.join(n).exists())
+        };
+        if switch_globs && root_emitted && no_root_file() {
+            let name = self.root_config.default_build_file_name();
+            let mut f = File::empty(self.run.root.join(name), "");
+            f.profile = self.run.profile.clone();
+            f.add_directive(config::GLOB_OWNERSHIP, config::GLOB_OWNERSHIP_GENERATOR);
+            let emitted = emit(&self.options, &self.run.root, &mut f);
+            if let Ok(Emission {
+                wrote: Some(content),
+                ..
+            }) = &emitted
+            {
+                st.written.push((name.to_owned(), content.clone()));
             }
             st.apply(emitted);
         }
@@ -2813,7 +2891,8 @@ fn configure_languages(
     let mut events = Vec::new();
     let mut errs = Vec::new();
     let directives = file.map(|f| f.directives.as_slice()).unwrap_or(&[]);
-    let view = file.map(|f| build_file_view(f, &run.root, &run.langs.kinds, &KindState::none()));
+    let view =
+        file.map(|f| build_file_view(f, &run.root, &run.langs.kinds, &KindState::none(run.globs)));
     let n = run.langs.langs.len();
     let mut out: Vec<Arc<LangConfig>> = Vec::with_capacity(n);
     // The values each language not yet configured starts from: its parent's,
@@ -3040,12 +3119,12 @@ fn generate_langs(
             other_gen: out
                 .rules
                 .iter()
-                .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref()))
+                .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref(), c.globs))
                 .collect(),
             other_empty: out
                 .empty
                 .iter()
-                .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref()))
+                .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref(), c.globs))
                 .collect(),
             contributions: contributions.get(li).cloned().unwrap_or_default(),
             run_kinds: langs.declared.clone(),
@@ -3072,7 +3151,21 @@ fn generate_langs(
                 out.index_dirs.extend(o.index_dirs);
                 for t in o.targets {
                     let mut r = Rule::new(&t.kind, &t.name);
+                    let kind = langs.kind_of(li, &t.kind);
+                    let merged_as = kind.clone().or_else(|| langs.kinds.get(&t.kind).cloned());
                     for (k, val) in t.attrs {
+                        if matches!(val, AttrValue::Glob { .. })
+                            && !lang.spec.generates_globs
+                            && merged_as.as_ref().is_some_and(|i| i.merges(&k))
+                        {
+                            events.push(Event::critical(
+                                &lang.spec.name,
+                                format!(
+                                    ": rule {:?} of kind {:?}: attribute {k:?}, which the kind merges, is an orion.Glob; declare the language with generates_globs = True",
+                                    t.name, t.kind
+                                ),
+                            ));
+                        }
                         if val.has_import() {
                             r.private.pending.push((k, val));
                         } else if let Some(e) = expr_from_value(&val) {
@@ -3080,7 +3173,7 @@ fn generate_langs(
                         }
                     }
                     r.private.lang = Some(li);
-                    r.private.kind = langs.kind_of(li, &t.kind);
+                    r.private.kind = kind;
                     r.private.insert_at = t.insert_at;
                     r.private.change_kind = t.change_kind;
                     r.private.lacks = t.lacks;
@@ -3343,6 +3436,7 @@ fn change_kinds(
             old: old.as_deref(),
             new,
             lacks: &g.private.lacks,
+            globs: v.config.globs,
         };
         match kind_change::reconcile(existing, change) {
             Ok(None) => {}
@@ -3392,6 +3486,12 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
         Some(mut f) => {
             let mut log = Vec::new();
             let kind_info = kind_info_fn(&run.langs, &g.mapped_kind_info);
+            let ignored = |p: &str| c.walk.bazel_ignores_dir(p);
+            let tree = Tree {
+                root: &run.root,
+                pkg: &v.rel,
+                ignored_dir: &ignored,
+            };
             merge_file(
                 &mut f,
                 MergeArgs {
@@ -3401,6 +3501,10 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
                     kind_info: &kind_info,
                     aliased: &g.aliased,
                     opts: run.merge,
+                    globs: Globs {
+                        mode: c.globs,
+                        tree: Some(&tree),
+                    },
                 },
                 &mut log,
             );
@@ -3541,7 +3645,7 @@ fn index_rule(
     let mut lacking = Vec::new();
     let (imported_as, embeds) = if r.private.lang == Some(li) && !r.private.provides.is_empty() {
         let info = state.kind_info(&run.langs.kinds, r).unwrap_or_default();
-        let b = provides::backing(r, rel, &info, regular);
+        let b = provides::backing(r, rel, &info, regular, c.globs);
         lacking = b
             .lacking
             .into_iter()
@@ -3561,6 +3665,7 @@ fn index_rule(
                 r,
                 inverse.as_deref().unwrap_or(r.kind()),
                 state.kind_info(&run.langs.kinds, r).as_deref(),
+                c.globs,
             ),
             label: label.to_string(),
             files: files.clone(),
@@ -3668,6 +3773,7 @@ fn resolve_dir(
                 target,
                 inverse.as_deref().unwrap_or(target.kind()),
                 state.kind_info(&run.langs.kinds, target).as_deref(),
+                c.globs,
             ),
             label: from.to_string(),
             files: v.files.clone(),
@@ -3697,6 +3803,12 @@ fn resolve_dir(
     let mapped_kind_info = std::mem::take(&mut v.mapped_kind_info);
     let kind_info = kind_info_fn(&run.langs, &mapped_kind_info);
     let empty = std::mem::take(&mut v.empty);
+    let ignored = |p: &str| c.walk.bazel_ignores_dir(p);
+    let tree = Tree {
+        root: &run.root,
+        pkg: &v.rel,
+        ignored_dir: &ignored,
+    };
     merge_file(
         &mut v.file,
         MergeArgs {
@@ -3706,6 +3818,10 @@ fn resolve_dir(
             kind_info: &kind_info,
             aliased: &v.aliased,
             opts: run.merge,
+            globs: Globs {
+                mode: c.globs,
+                tree: Some(&tree),
+            },
         },
         &mut log,
     );

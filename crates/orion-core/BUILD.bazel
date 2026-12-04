@@ -63,6 +63,19 @@ rust_test(
 )
 
 rust_test(
+    name = "globs_test",
+    size = "small",
+    srcs = ["tests/globs.rs"],
+    # The test language the glob tests run.
+    data = ["//orion/parity/languages:files"],
+    deps = [
+        ":orion-core",
+        "//crates/orion-axl",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "watch_test",
     size = "small",
     srcs = ["tests/watch.rs"],

@@ -1,0 +1,425 @@
+//! `glob()` attribute values end to end: who owns an existing glob, the
+//! one-hop migration of a run over the whole repository and the root
+//! directive it writes, and the language declaration a generated glob
+//! needs. The languages are `test_glob` (`orion/parity/languages`), which
+//! the `orion-only` parity cases run too, and languages written in the
+//! test.
+//!
+//! Each test builds its own repository in a temporary directory and passes
+//! the repository root explicitly, so nothing on the machine answers.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use orion_axl::{ExtensionRef, LanguageSpec};
+use orion_core::{Loaded, Mode, Options, Output, Watch, run};
+
+/// `orion/`; see the e2e tests.
+fn orion_dir() -> PathBuf {
+    match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => Path::new(&dir).join("../../orion"),
+        None => std::env::current_dir().unwrap().join("orion"),
+    }
+}
+
+fn test_glob() -> Vec<LanguageSpec> {
+    load(ExtensionRef {
+        module: "test".into(),
+        root: orion_dir().join("parity/languages"),
+        file: PathBuf::from("test_glob.axl"),
+        symbols: vec!["test_glob".into()],
+    })
+}
+
+fn load(r: ExtensionRef) -> Vec<LanguageSpec> {
+    orion_axl::load(&[r])
+        .unwrap()
+        .languages
+        .into_iter()
+        .map(|l| l.spec)
+        .collect()
+}
+
+/// A language written in the test, from AXL source `src` exporting `lang`.
+fn inline_language(src: &str) -> (tempfile::TempDir, Vec<LanguageSpec>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lang.axl"), src).unwrap();
+    let specs = load(ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: vec!["lang".into()],
+    });
+    (dir, specs)
+}
+
+fn repo(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::write(root.join("MODULE.bazel"), "").unwrap();
+    for (p, c) in files {
+        let p = root.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, c).unwrap();
+    }
+    (tmp, root)
+}
+
+fn read_tree(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                out.insert(rel, std::fs::read_to_string(&p).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+fn options(root: &Path) -> Options {
+    Options {
+        work_dir: root.to_path_buf(),
+        repo_root: Some(root.to_path_buf()),
+        log_prefix: "orion: ".into(),
+        jobs: 1,
+        ..Options::default()
+    }
+}
+
+fn fix(specs: &[LanguageSpec], root: &Path, dirs: &[&str]) -> Output {
+    let out = run(
+        specs,
+        &Options {
+            dirs: dirs.iter().map(|d| d.to_string()).collect(),
+            ..options(root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    out
+}
+
+const DIRECTIVE: &str = "# aspect:glob_ownership generator\n";
+
+/// Packages the migration treats each its own way: a glob the generator
+/// replaces, one it generates the same, one a list replaces, one a removed
+/// rule would lose and one already kept.
+const PACKAGES: &[(&str, &str)] = &[
+    (
+        "differs/BUILD.bazel",
+        "# aspect:test_glob_srcs glob *.md\n\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n",
+    ),
+    (
+        "same/BUILD.bazel",
+        "# aspect:test_glob_srcs glob a.txt,b.txt\n\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\n        \"b.txt\",\n        \"a.txt\",\n    ]),\n)\n",
+    ),
+    (
+        "list/BUILD.bazel",
+        "# aspect:test_glob_srcs list a.txt\n\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\"**/*.txt\"]),\n)\n",
+    ),
+    (
+        "removed/BUILD.bazel",
+        "# aspect:test_glob_srcs remove\n\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n",
+    ),
+    (
+        "kept/BUILD.bazel",
+        "# aspect:test_glob_srcs glob *.md\n\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),  # keep\n)\n",
+    ),
+    ("differs/a.txt", ""),
+    ("same/a.txt", ""),
+    ("same/b.txt", ""),
+    ("list/a.txt", ""),
+    ("list/x/b.txt", ""),
+    ("removed/a.txt", ""),
+];
+
+/// The packages after the migration: every glob the generator would change
+/// marked `# keep`, the one it generates the same left to it.
+fn migrated() -> BTreeMap<String, String> {
+    let mut want: BTreeMap<String, String> = PACKAGES
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect();
+    for p in ["differs", "list", "removed"] {
+        let f = want.get_mut(&format!("{p}/BUILD.bazel")).unwrap();
+        *f = f.replace("]),\n)", "]),  # keep\n)");
+    }
+    want.insert("MODULE.bazel".into(), String::new());
+    want
+}
+
+#[test]
+fn a_whole_repository_run_migrates_once() {
+    let specs = test_glob();
+    let (_tmp, root) = repo(PACKAGES);
+    std::fs::write(
+        root.join("BUILD.bazel"),
+        "# Header.\n\nexports_files([\"x\"])\n",
+    )
+    .unwrap();
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(out.stderr, "");
+    let mut want = migrated();
+    want.insert(
+        "BUILD.bazel".into(),
+        format!("# Header.\n\n{DIRECTIVE}\nexports_files([\"x\"])\n"),
+    );
+    assert_eq!(read_tree(&root), want);
+
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(read_tree(&root), want, "a second run changes nothing");
+    assert_eq!(out.stderr, "");
+}
+
+#[test]
+fn a_run_over_some_directories_never_migrates() {
+    let specs = test_glob();
+    let (_tmp, root) = repo(PACKAGES);
+    let before = read_tree(&root);
+    for dirs in [&["differs", "list"][..], &["."][..]] {
+        let out = run(
+            &specs,
+            &Options {
+                dirs: dirs.iter().map(|d| d.to_string()).collect(),
+                recursive: if dirs == ["."] {
+                    orion_core::Recursive::False
+                } else {
+                    orion_core::Recursive::True
+                },
+                ..options(&root)
+            },
+        );
+        assert_eq!(read_tree(&root), before, "{dirs:?}: {}", out.stderr);
+    }
+    let out = fix(&specs, &root, &["differs", "list"]);
+    assert_eq!(
+        out.stderr.lines().count(),
+        2,
+        "each glob left as it is is logged: {}",
+        out.stderr
+    );
+    let out = run(
+        &specs,
+        &Options {
+            langs: vec!["test_glob".into()],
+            ..options(&root)
+        },
+    );
+    assert_eq!(
+        read_tree(&root),
+        before,
+        "a run of named languages: {}",
+        out.stderr
+    );
+    let out = run(
+        &specs,
+        &Options {
+            excludes: vec!["kept".into()],
+            ..options(&root)
+        },
+    );
+    assert_eq!(
+        read_tree(&root),
+        before,
+        "a run with exclusions: {}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_migration_without_a_root_build_file_creates_one() {
+    let specs = test_glob();
+    let (_tmp, root) = repo(PACKAGES);
+    fix(&specs, &root, &[]);
+    let mut want = migrated();
+    want.insert("BUILD.bazel".into(), DIRECTIVE.into());
+    assert_eq!(read_tree(&root), want);
+}
+
+#[test]
+fn a_migration_diff_shows_it_and_writes_nothing() {
+    let specs = test_glob();
+    let (_tmp, root) = repo(PACKAGES);
+    let before = read_tree(&root);
+    let out = run(
+        &specs,
+        &Options {
+            mode: Mode::Diff,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        diff.contains("+# aspect:glob_ownership generator"),
+        "{diff}"
+    );
+    assert_eq!(diff.matches("# keep\n").count(), 3, "{diff}");
+    assert_eq!(read_tree(&root), before);
+}
+
+#[test]
+fn a_run_that_could_not_read_every_build_file_writes_no_directive() {
+    let specs = test_glob();
+    let mut files = PACKAGES.to_vec();
+    files.push(("broken/BUILD.bazel", "glob_lib(\n"));
+    let (_tmp, root) = repo(&files);
+    let out = run(&specs, &options(&root));
+    assert!(out.stderr.contains("broken/BUILD.bazel"), "{}", out.stderr);
+    let tree = read_tree(&root);
+    assert!(!tree.contains_key("BUILD.bazel"), "no directive: {tree:?}");
+    assert!(
+        tree["differs/BUILD.bazel"].contains("# keep"),
+        "the marks are harmless"
+    );
+}
+
+#[test]
+fn with_the_directive_the_generator_owns_globs() {
+    let specs = test_glob();
+    let mut files = PACKAGES.to_vec();
+    files.push(("BUILD.bazel", DIRECTIVE));
+    let (_tmp, root) = repo(&files);
+    let out = fix(&specs, &root, &["differs", "list", "removed", "kept"]);
+    let tree = read_tree(&root);
+    assert_eq!(
+        tree["differs/BUILD.bazel"],
+        "# aspect:test_glob_srcs glob *.md\n\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.md\"]),\n)\n"
+    );
+    assert_eq!(
+        tree["list/BUILD.bazel"],
+        "# aspect:test_glob_srcs list a.txt\n\nglob_lib(\n    name = \"lib\",\n    srcs = [\"a.txt\"],\n)\n"
+    );
+    assert_eq!(
+        tree["removed/BUILD.bazel"],
+        "# aspect:test_glob_srcs remove\n"
+    );
+    assert_eq!(tree["kept/BUILD.bazel"], PACKAGES[4].1);
+    let lost: Vec<&str> = out.stderr.lines().collect();
+    assert_eq!(lost.len(), 3, "{}", out.stderr);
+    assert!(lost[0].ends_with("differs/BUILD.bazel:5.12-5.27: srcs: the merge drops a.txt, which this glob matched; mark srcs # keep to keep the glob"), "{}", lost[0]);
+    assert!(
+        lost[1].contains("list/BUILD.bazel:5.12-5.30: srcs: the merge drops x/b.txt,"),
+        "{}",
+        lost[1]
+    );
+    assert!(lost[2].contains("removed/BUILD.bazel"), "{}", lost[2]);
+}
+
+#[test]
+fn the_ownership_query_answers_as_the_merge_does() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    if ctx.build_file == None:
+        return
+    for r in ctx.build_file.rules:
+        o = r.ownership("srcs")
+        print("%s %s %s" % (ctx.rel, o.state, o.kept_by))
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
+    generate = _generate,
+    generates_globs = True,
+)
+"#,
+    );
+    let files = [
+        (
+            "a/BUILD.bazel",
+            "glob_lib(name = \"lib\", srcs = glob([\"*.txt\"]))\n",
+        ),
+        (
+            "b/BUILD.bazel",
+            "glob_lib(name = \"lib\", srcs = glob([\"*.txt\"]) + [\"k\",  # keep\n])\n",
+        ),
+    ];
+    let (_tmp, root) = repo(&files);
+    let out = run(&specs, &options(&root));
+    assert_eq!(
+        out.stderr, "a kept value\nb kept value\n",
+        "a migration answers as the user's"
+    );
+    std::fs::write(root.join("BUILD.bazel"), DIRECTIVE).unwrap();
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.stderr, "a owned None\nb partial None\n");
+}
+
+#[test]
+fn a_glob_of_a_merged_attribute_needs_the_declaration() {
+    let src = |declared: &str| {
+        format!(
+            r#"
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    ctx.targets.add("glob_lib", "lib", attrs = {{"srcs": orion.Glob(["*.txt"]), "data": orion.Glob(["*.md"])}})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
+    generate = _generate,{declared}
+)
+"#
+        )
+    };
+    let (_tmp, root) = repo(&[]);
+    let (_dir, specs) = inline_language(&src(""));
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1);
+    assert_eq!(
+        out.stderr,
+        "orion: : critical: lang: rule \"lib\" of kind \"glob_lib\": attribute \"srcs\", which the kind merges, is an orion.Glob; declare the language with generates_globs = True\n"
+    );
+    assert!(!root.join("BUILD.bazel").exists());
+    let (_dir, specs) = inline_language(&src("\n    generates_globs = True,"));
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(root.join("BUILD.bazel")).unwrap(),
+        format!(
+            "{DIRECTIVE}\nglob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n    data = glob([\"*.md\"]),\n)\n"
+        )
+    );
+}
+
+#[test]
+fn a_watch_session_migrates_in_its_first_cycle_only() {
+    let specs = test_glob();
+    let (_tmp, root) = repo(PACKAGES);
+    let mut watch = Watch::new(
+        Box::new(move || {
+            Ok(Loaded {
+                specs: specs.clone(),
+                files: Vec::new(),
+            })
+        }),
+        options(&root),
+    );
+    let first = watch.cycle(&[], true);
+    assert_eq!(first.output.exit_code, 0, "{}", first.output.stderr);
+    let mut want = migrated();
+    want.insert("BUILD.bazel".into(), DIRECTIVE.into());
+    assert_eq!(read_tree(&root), want);
+    let written: Vec<PathBuf> = first.written.iter().map(|w| root.join(w)).collect();
+    let second = watch.cycle(&written, false);
+    assert!(second.written.is_empty(), "{:?}", second.written);
+    assert_eq!(read_tree(&root), want);
+    std::fs::write(root.join("differs/c.md"), "").unwrap();
+    let third = watch.cycle(&[root.join("differs/c.md")], false);
+    assert!(
+        third.written.is_empty(),
+        "the kept glob stays: {:?}",
+        third.written
+    );
+}
