@@ -269,8 +269,9 @@ pub struct CallbackError {
     pub message: String,
     /// What the callback printed and reported before it failed, in order.
     pub messages: Vec<Message>,
-    /// The failure codes its `fail()` gave, unqualified; none for any
-    /// other error.
+    /// The failure codes, unqualified, of what failed it: its `fail()`'s
+    /// `code`, or a [`crate::report::CodedFailure`] a method raised for it,
+    /// such as `ctx.find`'s `import-cycle`; none for any other error.
     pub codes: Vec<String>,
 }
 

@@ -7,7 +7,8 @@
 //! words joined by `-`. An extension names the cause of a `fail()` with its
 //! `code` argument and of a reported error with `ctx.report`'s; the core
 //! prefixes it with the language. A callback that fails without a code gets
-//! [`CALLBACK_ERROR`] under its language.
+//! [`CALLBACK_ERROR`] under its language, and an error it reports without
+//! one [`REPORT_ERROR`].
 //!
 //! [`crate::Output::failure_codes`] holds the codes of a run's errors of
 //! severity error or critical and of whatever else failed it. The codes are
@@ -54,6 +55,9 @@ pub const DIFF: &str = "core/diff";
 pub const DRIVER: &str = "core/driver";
 /// The name, under a language, of a callback failure without a code.
 pub const CALLBACK_ERROR: &str = "callback-error";
+/// The name, under a language, of an error a callback reported without a
+/// code.
+pub const REPORT_ERROR: &str = "report-error";
 
 /// `name`, a code an extension gave, under `owner`, the language that gave
 /// it (`driver` for the driver).

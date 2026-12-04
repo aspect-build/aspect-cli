@@ -28,9 +28,10 @@
 //! - the import of each deferred provider nothing provides, as a message,
 //!   unless that import is optional; for a lookup of one rule only when no
 //!   provider gives a rule;
-//! - an error when deferred providers form an import cycle, naming it, or
-//!   when a deferred provider's import of one rule resolves to several,
-//!   naming them, whatever the importer does with several rules.
+//! - an error when deferred providers form an import cycle, naming it
+//!   (failure code `import-cycle`), or when a deferred provider's import of
+//!   one rule resolves to several, naming them (`ambiguous-import`),
+//!   whatever the importer does with several rules.
 //!
 //! A deferred provider's resolution depends on the index alone, so threads
 //! that race to resolve one compute the same result, and whichever is kept
@@ -45,6 +46,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use orion_axl::report::{AMBIGUOUS_IMPORT, CodedFailure, IMPORT_CYCLE};
 use orion_axl::values::{Import, ImportSpec};
 
 use crate::config::ResolveConfig;
@@ -67,8 +69,9 @@ pub struct Answer {
 /// The rules of the index language `provider` indexed that provide `imp` of
 /// language `lang`, as a lookup of several rules (`multiple`) or of one
 /// made for the rule `from` gives them; see the module docs. The error is
-/// an import cycle through deferred providers, or a deferred provider's
-/// import of one rule that several provide.
+/// an import cycle through deferred providers ([`IMPORT_CYCLE`]), or a
+/// deferred provider's import of one rule that several provide
+/// ([`AMBIGUOUS_IMPORT`]).
 pub fn find(
     index: &RuleIndex,
     lang: &str,
@@ -76,13 +79,16 @@ pub fn find(
     provider: &str,
     from: &Label,
     multiple: bool,
-) -> Result<Answer, String> {
+) -> Result<Answer, CodedFailure> {
     let spec = ImportSpec {
         lang: lang.to_owned(),
         imp: imp.to_owned(),
     };
     let mut answer = expand(index, &spec, provider, from, multiple, &mut Vec::new())
-        .map_err(|e| format!("{from}: {e}"))?
+        .map_err(|e| CodedFailure {
+            message: format!("{from}: {}", e.message),
+            ..e
+        })?
         .answer;
     for m in &mut answer.unresolved {
         *m = format!("{from}: {m}");
@@ -180,7 +186,7 @@ fn expand(
     from: &Label,
     multiple: bool,
     chain: &mut Chain,
-) -> Result<Expanded, String> {
+) -> Result<Expanded, CodedFailure> {
     let providers: Vec<Provider<'_>> = index.providers(spec, provider).collect();
     let deferred = providers
         .iter()
@@ -285,7 +291,7 @@ fn resolve(
     d: &Deferred,
     met: &ImportSpec,
     chain: &mut Chain,
-) -> Result<Arc<Resolved>, String> {
+) -> Result<Arc<Resolved>, CodedFailure> {
     let key = Key::of(r, d);
     if let Some(done) = index.resolved.0.lock().unwrap().get(&key) {
         return Ok(done.clone());
@@ -297,10 +303,13 @@ fn resolve(
             .map(|(_, s)| s.as_str())
             .chain([step.as_str()])
             .collect();
-        return Err(format!(
-            "deferred providers form an import cycle: {}",
-            steps.join(" -> ")
-        ));
+        return Err(CodedFailure {
+            message: format!(
+                "deferred providers form an import cycle: {}",
+                steps.join(" -> ")
+            ),
+            codes: vec![IMPORT_CYCLE.to_owned()],
+        });
     }
     chain.push((key.clone(), step));
     let chained = chain_resolve(index, &d.import, &r.label, &r.lang, &d.resolve, chain);
@@ -308,12 +317,15 @@ fn resolve(
     let (mut resolved, found) = chained?;
     if !d.import.multiple && resolved.found.len() > 1 {
         let labels: Vec<String> = resolved.found.iter().map(|f| f.label.to_string()).collect();
-        return Err(format!(
-            "{step} is provided by import {:?} of language {}, which several rules provide: {}",
-            d.import.imp,
-            d.import.lang,
-            labels.join(", ")
-        ));
+        return Err(CodedFailure {
+            message: format!(
+                "{step} is provided by import {:?} of language {}, which several rules provide: {}",
+                d.import.imp,
+                d.import.lang,
+                labels.join(", ")
+            ),
+            codes: vec![AMBIGUOUS_IMPORT.to_owned()],
+        });
     }
     if d.import.optional {
         resolved.unresolved.clear();
@@ -345,7 +357,7 @@ fn chain_resolve(
     lang: &str,
     resolve: &ResolveConfig,
     chain: &mut Chain,
-) -> Result<(Resolved, bool), String> {
+) -> Result<(Resolved, bool), CodedFailure> {
     let mut out = Resolved::default();
     for spec in candidates(imp, &from.pkg) {
         if let Some(l) = resolve.find(&spec.lang, &spec.imp, lang) {
@@ -573,8 +585,9 @@ mod tests {
             ["//r:lib"]
         );
         let err = find(&ix, "s", "s", "x", &label("//:me"), true).unwrap_err();
-        assert!(
-            err.contains("cycle"),
+        assert_eq!(
+            err.codes,
+            [IMPORT_CYCLE],
             "a lookup of several resolves it: {err}"
         );
     }
@@ -631,7 +644,8 @@ mod tests {
         let want = "//:use: import \"s\" of language y in // is provided by import \"t\" of language x, which several rules provide: //a:lib, //b:lib";
         for multiple in [false, true] {
             let err = find(&ix, "y", "s", "x", &label("//:use"), multiple).unwrap_err();
-            assert_eq!(err, want, "multiple = {multiple}");
+            assert_eq!(err.message, want, "multiple = {multiple}");
+            assert_eq!(err.codes, [AMBIGUOUS_IMPORT]);
         }
         assert_eq!(
             labels(&find_from(&ix, "y", "all", "//:use", false)),
@@ -741,8 +755,11 @@ mod tests {
             deferred("c", imp("q", "a"), &[("q", "c")]),
             deferred("s", imp("r", "s"), &[("r", "s")]),
         ]);
-        let err =
-            |lang: &str, i: &str| find(&ix, lang, i, "x", &label("//:me"), false).unwrap_err();
+        let err = |lang: &str, i: &str| {
+            let e = find(&ix, lang, i, "x", &label("//:me"), false).unwrap_err();
+            assert_eq!(e.codes, [IMPORT_CYCLE]);
+            e.message
+        };
         let step =
             |i: &str, l: &str, pkg: &str| format!("import \"{i}\" of language {l} in //{pkg}");
         assert_eq!(
@@ -882,7 +899,7 @@ mod tests {
         records
     }
 
-    fn ask_all(ix: &RuleIndex, order: &[usize]) -> Vec<(usize, Result<Answer, String>)> {
+    fn ask_all(ix: &RuleIndex, order: &[usize]) -> Vec<(usize, Result<Answer, CodedFailure>)> {
         order
             .iter()
             .map(|&i| {
@@ -912,7 +929,7 @@ mod tests {
         );
         for round in 0..8 {
             let ix = index(tangled());
-            let got: Vec<Vec<(usize, Result<Answer, String>)>> = std::thread::scope(|s| {
+            let got: Vec<Vec<(usize, Result<Answer, CodedFailure>)>> = std::thread::scope(|s| {
                 let threads: Vec<_> = (0..8)
                     .map(|t| {
                         let ix = &ix;

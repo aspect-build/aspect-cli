@@ -42,6 +42,15 @@ use starlark::values::{Value, ValueLike};
 /// a deferred provider's and the resolution chain an unresolved import.
 pub const UNRESOLVED_IMPORT: &str = "unresolved-import";
 
+/// The failure code of an import of one rule that several rules provide,
+/// as `ctx.find` fails for a deferred provider's and the resolution chain
+/// reports an import's.
+pub const AMBIGUOUS_IMPORT: &str = "ambiguous-import";
+
+/// The failure code of deferred providers whose imports form a cycle, as
+/// `ctx.find` fails for it.
+pub const IMPORT_CYCLE: &str = "import-cycle";
+
 /// How serious a reported message is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
@@ -145,6 +154,17 @@ impl std::fmt::Display for CodedFailure {
 }
 
 impl std::error::Error for CodedFailure {}
+
+/// A failure that names no cause, which the core counts as the failing
+/// callback's own (`<lang>/callback-error`).
+impl From<String> for CodedFailure {
+    fn from(message: String) -> CodedFailure {
+        CodedFailure {
+            message,
+            codes: Vec::new(),
+        }
+    }
+}
 
 /// The failure codes `e` carries: those of a [`CodedFailure`], or none.
 pub fn failure_codes(e: &starlark::Error) -> Vec<String> {

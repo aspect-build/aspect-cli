@@ -41,6 +41,7 @@ use allocative::Allocative;
 
 use crate::generate::{AttrValue, Files};
 use crate::ownership::KeptBy;
+use crate::report::CodedFailure;
 use crate::view::{BuildFileView, ExprValue};
 
 /// A rule the index found for an import: `orion.FindResult`.
@@ -144,11 +145,12 @@ pub trait Host: Send + Sync {
         Err("ctx.override is available only in imports and resolve".to_owned())
     }
 
-    /// The index's answer to `query`; an error fails the callback, as an
-    /// import cycle through deferred providers or a deferred provider's
-    /// ambiguous import does.
-    fn find(&self, query: &FindQuery<'_>) -> Result<FindAnswer, String> {
-        Err(query.unavailable())
+    /// The index's answer to `query`; an error fails the callback with its
+    /// failure codes, as an import cycle through deferred providers
+    /// ([`crate::report::IMPORT_CYCLE`]) or a deferred provider's ambiguous
+    /// import ([`crate::report::AMBIGUOUS_IMPORT`]) does.
+    fn find(&self, query: &FindQuery<'_>) -> Result<FindAnswer, CodedFailure> {
+        Err(query.unavailable().into())
     }
 
     /// The kind a `map_kind` directive in effect maps `kind` to, or `None`

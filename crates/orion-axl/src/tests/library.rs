@@ -358,7 +358,7 @@ impl Host for ChainHost {
         Ok((imp == "over").then(|| "//over:ride".to_owned()))
     }
 
-    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, crate::report::CodedFailure> {
         let found = match q.imp {
             "indexed" => vec![Found {
                 label: "//ix:a".into(),
@@ -534,7 +534,7 @@ impl Host for AncestorHost {
         Ok(None)
     }
 
-    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, crate::report::CodedFailure> {
         let found = |label: &str| Found {
             label: label.into(),
             embeds: vec![],

@@ -715,9 +715,10 @@ lang = orion.language(name = "lang", api = 0, generate = _generate)
 }
 
 /// A failure's codes name its causes: `fail()`'s `code`, one or a list,
-/// and `ctx.report`'s on an error, each qualified with the language; a
-/// warning's code is no failure's. The message reads as without codes, and
-/// a code that is not lowercase words joined by `-` is refused.
+/// and `ctx.report`'s on an error, or `report-error` when it gives none,
+/// each qualified with the language; a warning's code is no failure's. The
+/// message reads as without codes, and a code that is not lowercase words
+/// joined by `-` is refused.
 #[test]
 fn failure_codes_name_the_causes_a_language_gives() {
     let (_dir, specs) = inline_language(
@@ -727,6 +728,8 @@ def _generate(ctx):
         ctx.report("warning", "just a warning", code = "harmless")
     if ctx.rel == "error":
         ctx.report("error", "an error", code = "bad-input")
+    if ctx.rel == "uncoded":
+        ctx.report("error", "an uncoded error")
     if ctx.rel == "one":
         fail("one cause", code = "first-cause")
     if ctx.rel == "two":
@@ -740,6 +743,20 @@ lang = orion.language(name = "lang", api = 0, generate = _generate)
         ("warn", true, 0, &[][..], "just a warning"),
         ("error", false, 0, &["lang/bad-input"][..], "an error"),
         ("error", true, 1, &["lang/bad-input"][..], "an error"),
+        (
+            "uncoded",
+            false,
+            0,
+            &["lang/report-error"][..],
+            "an uncoded error",
+        ),
+        (
+            "uncoded",
+            true,
+            1,
+            &["lang/report-error"][..],
+            "an uncoded error",
+        ),
         (
             "one",
             false,
@@ -906,6 +923,77 @@ lib(
         (0, 0),
         "a fixed tree has no diff"
     );
+}
+
+/// `ctx.find` fails with the failure code of what a deferred provider
+/// meets: `ambiguous-import` when its import of one rule resolves to
+/// several, `import-cycle` when deferred providers import each other.
+#[test]
+fn ctx_find_failures_name_their_cause() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx):
+    for f in ctx.sources.src:
+        name, ext = f.path.rsplit(".", 1)
+        if ext == "lib":
+            ctx.targets.add("lib", name + "_" + ctx.rel, provides = [orion.Symbol("x", name)])
+        elif ext == "reexport":
+            sym, lang, imp = name.split("--")
+            ctx.targets.provide(orion.Import(lang, imp), [orion.Symbol("y", sym)])
+        else:
+            ctx.targets.add("use", "use_" + name, attrs = {"dep": orion.Import("y", name)})
+
+def _resolve(ctx, rule):
+    resolution.resolve_rule(ctx, rule)
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib"), orion.kind(name = "use", resolve = ["dep"])],
+    sources = {"src": orion.match.extensions(".lib", ".reexport", ".use")},
+    generate = _generate,
+    resolve = _resolve,
+)
+"#,
+    );
+    for (files, code, message) in [
+        (
+            &[
+                ("a/dup.lib", ""),
+                ("b/dup.lib", ""),
+                ("r/s--x--dup.reexport", ""),
+                ("c/s.use", ""),
+            ][..],
+            "lang/ambiguous-import",
+            "which several rules provide",
+        ),
+        (
+            &[
+                ("r/ping--y--pong.reexport", ""),
+                ("r/pong--y--ping.reexport", ""),
+                ("c/ping.use", ""),
+            ][..],
+            "lang/import-cycle",
+            "deferred providers form an import cycle",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("WORKSPACE", "")]);
+        write_tree(&root, files);
+        let out = run(
+            &specs,
+            &Options {
+                index: Index::All,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, 1, "{code}: {}", out.stderr);
+        assert_eq!(out.failure_codes, codes(&[code]), "{}", out.stderr);
+        assert!(out.stderr.contains(message), "{code}: {}", out.stderr);
+    }
 }
 
 #[test]

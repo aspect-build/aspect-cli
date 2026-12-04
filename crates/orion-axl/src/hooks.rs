@@ -735,8 +735,9 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// provides is reported with severity `unresolved` (`"ignore"`,
     /// `"info"`, `"warning"`, `"error"` or `"critical"`, which fails the
     /// call) and the failure code `unresolved-import`; an import cycle
-    /// through deferred providers, or a deferred provider's import of one
-    /// rule that several rules provide, fails the call.
+    /// through deferred providers fails the call with the code
+    /// `import-cycle`, and a deferred provider's import of one rule that
+    /// several rules provide with `ambiguous-import`.
     fn find<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
@@ -759,7 +760,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 multiple,
                 lacking: false,
             })
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::new)?;
         match unresolved {
             "ignore" => {}
             "critical" if !answer.unresolved.is_empty() => {
@@ -813,7 +814,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 multiple: true,
                 lacking: true,
             })
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::new)?;
         Ok(answer.found.into_iter().map(found_result).collect())
     }
 

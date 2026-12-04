@@ -788,6 +788,11 @@ fn what_a_deferred_provider_resolves_through_resolves_its_importers_again() {
         "{}",
         c.output.stderr
     );
+    assert!(
+        c.output.failure_codes.contains("lang/import-cycle"),
+        "{:?}",
+        c.output.failure_codes
+    );
 
     s.remove("r/pong--y--ping.reexport");
     let c = s.cycle("the cycle is broken", &["r/pong--y--ping.reexport"]);

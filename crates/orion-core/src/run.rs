@@ -68,6 +68,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use orion_axl::report::CodedFailure;
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
@@ -189,7 +190,8 @@ impl Event {
 /// said: prints as they are, `info` reports as log lines and warnings and
 /// errors with their severity, each after the absolute path of the file or
 /// directory it is about (`""` is the repository root). A report's code is
-/// qualified with the language, `driver` for the driver.
+/// qualified with the language, `driver` for the driver; an error reported
+/// without one gets [`failure::REPORT_ERROR`].
 fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
     messages
         .into_iter()
@@ -201,6 +203,10 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                 path,
                 code,
             } => {
+                let code = match (code, severity) {
+                    (None, orion_axl::Severity::Error) => Some(failure::REPORT_ERROR.to_owned()),
+                    (code, _) => code,
+                };
                 let codes: Vec<String> = code
                     .iter()
                     .map(|c| failure::qualified(lang.unwrap_or("driver"), c))
@@ -1302,9 +1308,9 @@ impl Host for RuleHost {
             .map(|l| l.to_string()))
     }
 
-    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, CodedFailure> {
         let Some(index) = &self.index else {
-            return Err(q.unavailable());
+            return Err(q.unavailable().into());
         };
         let provider = q.provider.unwrap_or(&self.lang);
         let answer = find_in(
@@ -1363,7 +1369,7 @@ fn find_in(
     from: &Label,
     multiple: bool,
     lacking: bool,
-) -> Result<(FindAnswer, Vec<ImportSpec>), String> {
+) -> Result<(FindAnswer, Vec<ImportSpec>), CodedFailure> {
     let found = |r: &FindResult| Found {
         self_import: r.is_self_import(from),
         label: r.label.to_string(),

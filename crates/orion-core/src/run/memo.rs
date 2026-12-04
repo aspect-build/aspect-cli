@@ -34,6 +34,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use orion_axl::report::CodedFailure;
 use orion_axl::values::ImportSpec;
 use orion_axl::{Contribution, FindAnswer};
 
@@ -65,7 +66,7 @@ pub(super) struct Lookup {
     pub from: Label,
     pub multiple: bool,
     pub lacking: bool,
-    pub answer: Result<(FindAnswer, Vec<ImportSpec>), String>,
+    pub answer: Result<(FindAnswer, Vec<ImportSpec>), CodedFailure>,
 }
 
 /// What the callbacks of one directory's stage read through their hosts.

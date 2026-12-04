@@ -59,7 +59,7 @@ impl Host for TestHost {
         Ok((lang == "x" && imp == "o").then(|| "//over:ride".to_owned()))
     }
 
-    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, crate::report::CodedFailure> {
         let (lacks, lacks_in) = match q.lacking {
             true => (
                 Some(format!("{}.json", q.imp)),
@@ -310,8 +310,10 @@ impl Host for FilesHost {
         Ok((kind == "lib").then(|| "my_lib".into()))
     }
 
-    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
-        let provider = q.provider.ok_or("the test asks for a provider")?;
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, crate::report::CodedFailure> {
+        let provider = q
+            .provider
+            .ok_or("the test asks for a provider".to_owned())?;
         Ok(FindAnswer {
             found: vec![Found {
                 label: format!("//{provider}:{}", q.imp),

@@ -1729,7 +1729,12 @@ lowercase words joined by `-`. An extension gives the name: `fail(*args, code =
 and `ctx.report(..., code = ...)` for an error it reports; the core prefixes the
 language (`js/unknown-dependency`). Extension files get this `fail` in place of
 Starlark's; it reads the same. A callback that fails without a code, or with a
-Starlark error, is `<lang>/callback-error`. A run's output carries the codes of the
+Starlark error, is `<lang>/callback-error`, and an error it reports without one
+`<lang>/report-error`. `ctx.find` gives codes of its own: it reports a deferred
+provider's import that nothing provides with `unresolved-import`, at the severity its
+`unresolved` names, and fails the callback with `ambiguous-import` when a deferred
+provider's import of one rule resolves to several, and with `import-cycle` when
+deferred providers form an import cycle. A run's output carries the codes of the
 errors of severity error or critical it reported and of whatever else failed it
 (`orion_core::Output::failure_codes`, `crates/orion-core/src/failure.rs`); the parity
 harness reads them from the run, never from its messages, and a tier-3 finding's key
@@ -1756,8 +1761,10 @@ names them (see Tier 3).
 | `core/diff` | diff mode found a BUILD file to change |
 | `core/driver` | the driver failed |
 | `<lang>/callback-error` | a callback failed without a code |
+| `<lang>/report-error` | a callback reported an error without a code |
 | `<lang>/duplicate-rule` | `generate` emitted two rules of one name |
-| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error or critical |
+| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
+| `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
 | `js/provider-lacks-file` | an import's provider, as merged, lacks the imported file |
 | `js/ambiguous-import` | an import resolves to several rules |
