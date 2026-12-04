@@ -350,13 +350,13 @@ def _generate(ctx: orion.GenerateContext) -> None:
     if cfg["proto_mode"] == "enabled":
         _add_ts_proto_rules(ctx, cfg, state)
 
-def _expand_srcs(files: list[str], value: typing.Any) -> tuple:
-    """`ExpandSrcs`: the files a `srcs` value names, lists, `+` and `glob()` expanded against `files`, label references left out; or None and why."""
+def _expand_srcs(files: list[str], value: typing.Any) -> list[str] | None:
+    """`ExpandSrcs`: the files a `srcs` value names, lists, `+` and `glob()` expanded against `files`, label references left out; or None for another value, which aspect-gazelle logs only at its Info and Debug levels, hidden by default."""
     out = []
     work = [value]
     for _ in range(100000):
         if not work:
-            return out, ""
+            return out
         v = work.pop(0)
         if type(v) == "orion.Expr":
             lit = v.literal
@@ -372,14 +372,14 @@ def _expand_srcs(files: list[str], value: typing.Any) -> tuple:
                         out.append(f)
                 continue
             else:
-                return None, "expected list or glob expression, got %s" % v.source
+                return None
         if type(v) != "list":
-            return None, "expected list or glob expression, got %r" % v
+            return None
         for s in v:
             if type(s) != "string" or s.startswith(":") or s.startswith("//") or (s.startswith("@") and "//" in s):
                 continue
             out.append(s)
-    return out, ""
+    return out
 
 def _srcs_pinned(r: orion.Rule) -> bool:
     """`srcsArePinned`: `srcs` is not a list, or its assignment is marked `# keep`."""
@@ -444,10 +444,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
         srcs = []
         gen_srcs = []
         if pinned:
-            custom, err = _expand_srcs(ctx.files.regular, existing.attr("srcs"))
-            if err:
-                print("Failed to expand custom srcs %s:%s - %s" % (ctx.rel, existing.name, err))
-            srcs = [s for s in custom or [] if s in walkable]
+            srcs = [s for s in _expand_srcs(ctx.files.regular, existing.attr("srcs")) or [] if s in walkable]
         else:
             src_set = dict(source_groups.get(g["name"], {}))
             gen_set = generated_groups.get(g["name"], {})
@@ -903,8 +900,8 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
         src = rule.attr("src")
         return orion.Indexed(imports = [orion.ImportSpec(LANG, paths.join(ctx.rel, src if type(src) == "string" else ""))])
     if rule.kind in ["ts_project", "js_library"]:
-        srcs, err = _expand_srcs(ctx.files, rule.attr("srcs"))
-        if err:
+        srcs = _expand_srcs(ctx.files, rule.attr("srcs"))
+        if srcs == None:
             return None
 
         def string_attr(key):
