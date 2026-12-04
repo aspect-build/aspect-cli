@@ -31,7 +31,9 @@ field, with yaml.v3 over what JSON set:
   ignored, so `f`, `k`, `k/m` and `l` are no module roots;
 - `o`'s `1.5` and `q`'s `18446744073709551615` are the wrong type for `name`, so YAML
   decodes the file and refuses its repeated `build`: `o/skip` and `q/skip` are not
-  excluded.
+  excluded;
+- `y`'s second `build` is an object whose one key is serde_json's number token,
+  which Go reads as an object with an unknown field, so `y/skip` stays excluded.
 
 The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
 v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned

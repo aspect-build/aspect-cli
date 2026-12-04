@@ -188,8 +188,11 @@ fn escaped_unit(b: &[u8], i: usize) -> Option<u32> {
 /// Under serde_json's `arbitrary_precision` feature, which this crate enables
 /// and starlark enables in the engine, a number that is neither an `i64` nor a
 /// `u64` reaches the visitor as a map of [`NUMBER_TOKEN`] to its text as
-/// written. An object of that one key with a string value is indistinguishable
-/// from it, as it is to `serde_json::Value`.
+/// written. serde_json hands that text to the value's visitor as an owned
+/// `String` (`visit_string`), while a string written in the file arrives
+/// borrowed or copied (`visit_borrowed_str`, `visit_str`), so [`TokenValue`]
+/// tells a number from an object written with that key, which stays an
+/// object.
 struct Ordered(Value);
 
 /// The key of serde_json's `arbitrary_precision` number map.
@@ -251,19 +254,90 @@ impl<'de> Visitor<'de> for OrderedVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
         let mut entries = Vec::new();
-        while let Some((k, Ordered(v))) = map.next_entry::<String, Ordered>()? {
+        while let Some(k) = map.next_key::<String>()? {
+            let v = if entries.is_empty() && k == NUMBER_TOKEN {
+                match map.next_value_seed(TokenValue)? {
+                    Token::Number(text) => return Ok(number(text)),
+                    Token::Value(v) => v,
+                }
+            } else {
+                map.next_value::<Ordered>()?.0
+            };
             entries.push((k, v));
-        }
-        if let [(k, Value::String(text))] = entries.as_slice()
-            && k == NUMBER_TOKEN
-        {
-            return Ok(number(text.clone()));
         }
         let entries = entries
             .into_iter()
             .map(|(k, v)| Value::List(vec![Value::String(k), v]))
             .collect();
         Ok(Ordered(Value::record([("entries", Value::List(entries))])))
+    }
+}
+
+/// The value of a [`NUMBER_TOKEN`] key that opens a map: a number's text when
+/// serde_json hands it over as an owned `String`, as only its number map does,
+/// and otherwise the value as [`Ordered`] reads it.
+struct TokenValue;
+
+enum Token {
+    Number(String),
+    Value(Value),
+}
+
+impl From<Ordered> for Token {
+    fn from(Ordered(v): Ordered) -> Token {
+        Token::Value(v)
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for TokenValue {
+    type Value = Token;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Token, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for TokenValue {
+    type Value = Token;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Token, E> {
+        Ok(Token::Number(text))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Token, E> {
+        OrderedVisitor.visit_unit().map(Token::from)
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, b: bool) -> Result<Token, E> {
+        OrderedVisitor.visit_bool(b).map(Token::from)
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<Token, E> {
+        OrderedVisitor.visit_i64(n).map(Token::from)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Token, E> {
+        OrderedVisitor.visit_u64(n).map(Token::from)
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, n: f64) -> Result<Token, E> {
+        OrderedVisitor.visit_f64(n).map(Token::from)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Token, E> {
+        OrderedVisitor.visit_str(s).map(Token::from)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Token, A::Error> {
+        OrderedVisitor.visit_seq(seq).map(Token::from)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Token, A::Error> {
+        OrderedVisitor.visit_map(map).map(Token::from)
     }
 }
 
@@ -465,6 +539,33 @@ mod tests {
         assert_eq!(
             token.get("value"),
             Some(&object(vec![(NUMBER_TOKEN, object(vec![]))]))
+        );
+    }
+
+    #[test]
+    fn json_document_reads_an_object_of_the_number_token_key_as_an_object() {
+        let v = strict(
+            r#"{"n": 1.5, "s": {"$serde_json::private::Number": "x"}, "e": {"$serde_json::private::Number": "1\n5"}, "f": {"$serde_json::private::Number": 2.5}, "t": {"$serde_json::private::Number": "1.5", "a": 1}}"#,
+        );
+        assert_eq!(v.get("error"), Some(&Value::String(String::new())));
+        assert_eq!(
+            v.get("value"),
+            Some(&object(vec![
+                ("n", num("1.5")),
+                ("s", object(vec![(NUMBER_TOKEN, Value::String("x".into()))])),
+                (
+                    "e",
+                    object(vec![(NUMBER_TOKEN, Value::String("1\n5".into()))])
+                ),
+                ("f", object(vec![(NUMBER_TOKEN, num("2.5"))])),
+                (
+                    "t",
+                    object(vec![
+                        (NUMBER_TOKEN, Value::String("1.5".into())),
+                        ("a", Value::Int(1)),
+                    ])
+                ),
+            ]))
         );
     }
 
