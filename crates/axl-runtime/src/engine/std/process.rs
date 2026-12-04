@@ -8,7 +8,10 @@
 //! line before and after it in the task's output. A process that should
 //! outlive the CLI sets its own stdout and stderr and leads its own group
 //! (`process_group(0)`); one backgrounded by an unmarked child keeps its pipe,
-//! and dies when it writes once the CLI, after a bounded wait, has gone.
+//! and dies when it writes once the CLI, after a bounded wait, has gone. A
+//! file the task gives a stream is the next spawned child's alone: the
+//! command closes its own handle on it then, and a spawn after that needs a
+//! new one.
 
 use std::cell::{Cell, RefCell};
 use std::process;
@@ -188,11 +191,15 @@ pub struct Command {
     interactive: Cell<bool>,
     /// Which of its streams the task chose itself.
     #[allocative(skip)]
-    chosen: Cell<Chosen>,
+    chosen: Cell<StreamSet>,
     /// Which of them hold a file the task gave, the next spawned child's
     /// alone ([`Command::choose`]).
     #[allocative(skip)]
-    files: Cell<Chosen>,
+    files: Cell<StreamSet>,
+    /// Which of them gave their file to a child already: a spawn refuses
+    /// them until the task sets them again ([`Command::try_spawn`]).
+    #[allocative(skip)]
+    spent: Cell<StreamSet>,
     /// The colour variables a spawn added, for the next to take back.
     #[allocative(skip)]
     added_env: RefCell<Vec<String>>,
@@ -212,11 +219,9 @@ enum Forward {
     Each(bool, bool),
 }
 
-/// A set of a command's streams: those the task set (`stdin()`,
-/// `stdout()`, `stderr()`), the others being the runtime's to choose, or
-/// those holding a file.
+/// A set of a command's standard streams.
 #[derive(Debug, Clone, Copy, Default)]
-struct Chosen {
+struct StreamSet {
     stdin: bool,
     stdout: bool,
     stderr: bool,
@@ -230,7 +235,7 @@ enum Stream {
     Stderr,
 }
 
-impl Chosen {
+impl StreamSet {
     /// This set with `stream` in it, or out of it.
     fn with(self, stream: Stream, on: bool) -> Self {
         match stream {
@@ -238,6 +243,18 @@ impl Chosen {
             Stream::Stdout => Self { stdout: on, ..self },
             Stream::Stderr => Self { stderr: on, ..self },
         }
+    }
+
+    /// The names of the streams in this set, in order.
+    fn names(self) -> Vec<&'static str> {
+        [
+            (self.stdin, "stdin"),
+            (self.stdout, "stdout"),
+            (self.stderr, "stderr"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
     }
 }
 
@@ -250,20 +267,23 @@ impl Command {
             inner: RefCell::new(inner),
             process_group: Cell::new(None),
             interactive: Cell::new(false),
-            chosen: Cell::new(Chosen::default()),
-            files: Cell::new(Chosen::default()),
+            chosen: Cell::new(StreamSet::default()),
+            files: Cell::new(StreamSet::default()),
+            spent: Cell::new(StreamSet::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         }
     }
 
-    /// Set `stream` to `stdio`, the task's choice. `file` says `stdio` holds
-    /// a file stream the task gave: the next child to spawn takes it, and
-    /// [`Command::try_spawn`] then closes the command's own handle on it.
+    /// Set `stream` to `stdio`, the task's choice, replacing whatever it
+    /// held. `file` says `stdio` holds a file stream the task gave: the next
+    /// child to spawn takes it, and [`Command::try_spawn`] then closes the
+    /// command's own handle on it.
     fn choose(&self, stream: Stream, stdio: Stdio, file: bool) {
         self.chosen.set(self.chosen.get().with(stream, true));
         self.files.set(self.files.get().with(stream, file));
+        self.spent.set(self.spent.get().with(stream, false));
         let mut cmd = self.inner.borrow_mut();
         match stream {
             Stream::Stdin => cmd.stdin(stdio),
@@ -391,9 +411,11 @@ impl Command {
     /// task spawning many children keeps no descriptor open per child: the
     /// merged pipe's write end, whether or not the child started, so its
     /// reader ends with the child's; and any file the task gave a stream
-    /// ([`Command::choose`]), once a child has it, leaving that stream
-    /// `/dev/null` for a later spawn. A spawn that fails keeps the files for
-    /// the next.
+    /// ([`Command::choose`]), once the child has it. `spawn` returns once
+    /// the child holds its own copies, so closing ours cannot race it. A
+    /// stream whose file went to a child is spent: a later spawn fails,
+    /// naming it, until the task sets it again. A spawn that fails keeps the
+    /// files for the next.
     fn try_spawn(
         &self,
         signals: &Arc<Signals>,
@@ -411,6 +433,20 @@ impl Command {
         if self.interactive.get() && self.process_group.get().is_some() {
             return Err(anyhow!(
                 "command {}: `interactive(True)` runs the child in the CLI's own process group, so it cannot take `process_group(...)`; a process meant to outlive the CLI sets its own stdout and stderr instead",
+                self.describe()
+            ));
+        }
+        let spent = self.spent.get().names();
+        if !spent.is_empty() {
+            let (what, give) = match spent.as_slice() {
+                [one] => (format!("its {one} file"), format!("give {one} a new file")),
+                many => (
+                    format!("its {} files", many.join(" and ")),
+                    "give each a new file".to_string(),
+                ),
+            };
+            return Err(anyhow!(
+                "command {}: {what} went to the child it spawned before; {give} from fs.create(...), or another value, to spawn it again",
                 self.describe()
             ));
         }
@@ -443,8 +479,9 @@ impl Command {
         let files = if spawned.is_ok() {
             self.files.take()
         } else {
-            Chosen::default()
+            StreamSet::default()
         };
+        self.spent.set(files);
         let mut cmd = self.inner.borrow_mut();
         if files.stdin {
             cmd.stdin(Stdio::null());
@@ -887,8 +924,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// with it, the command closes its own handle on the file (the child
     /// keeps its own until it exits), so a task can spawn any number of
     /// commands with files of their own without running out of descriptors.
-    /// Spawning the command again writes that stream to `/dev/null` unless it
-    /// is given another file first; a spawn that fails keeps the file.
+    /// Spawning the command again fails, naming the stream, until it is
+    /// given a new file or another value; a spawn that fails keeps the file.
     fn stdout<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Writable>,
@@ -1784,8 +1821,9 @@ t = task(implementation = _impl)
         assert_eq!(read("err"), seq(10000));
     }
 
-    /// A file is one child's: the command spawned again writes that stream
-    /// to `/dev/null`, and to a file given since.
+    /// A file is one child's: spawning the command again fails, naming the
+    /// spent streams, until each is set again, to a new file or another
+    /// value.
     #[test]
     fn a_file_is_the_next_childs_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -1796,8 +1834,17 @@ def _impl(ctx):
     cmd = ctx.std.process.command("sh").args(["-c", "echo out; echo err >&2"]) \
         .stdout(ctx.std.fs.create("{path}/out1")).stderr(ctx.std.fs.create("{path}/err1"))
     cmd.spawn().wait()
-    cmd.spawn().wait()
-    cmd.stdout(ctx.std.fs.create("{path}/out2")).spawn().wait()
+    both, _ = catch(cmd.spawn)
+    cmd.stdout(ctx.std.fs.create("{path}/out2"))
+    one, _ = catch(cmd.spawn)
+    if not both or not one:
+        return 1
+    if "its stdout and stderr files went to the child it spawned before" not in both.message:
+        return 2
+    if "its stderr file went to the child it spawned before; give stderr a new file" not in one.message:
+        return 3
+    if not cmd.stderr("null").spawn().wait().success:
+        return 4
     return 0
 
 t = task(implementation = _impl)
