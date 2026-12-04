@@ -15,6 +15,8 @@
 //! 4. A terminal gets color when `TERM` is not `dumb` (and, off Windows, is
 //!    set), or when `CLICOLOR` or `CI` is set. Stderr also gets it on a CI
 //!    host whose log viewer renders ANSI ([`crate::ci::renders_ansi`]).
+//!    The TUI's bridged child's stderr counts as a terminal: the TUI shows
+//!    it on its own ([`crate::out::stderr_on_terminal`]).
 //!    Anything else, such as a log file, a `| grep` or an AI agent capturing
 //!    output, stays plain.
 //!
@@ -40,10 +42,11 @@ impl StreamColor {
         static PROCESS: OnceLock<StreamColor> = OnceLock::new();
         *PROCESS.get_or_init(|| {
             // As the streams were before a full screen captured them, if one
-            // has: a pipe then, they are the terminal's still.
+            // has: a pipe then, they are the terminal's still. A bridged
+            // child's stderr is the TUI's screen.
             Self::from_snapshot(
                 crate::engine::stdout_is_terminal(),
-                crate::engine::stderr_is_terminal(),
+                crate::out::stderr_on_terminal(),
                 |name| std::env::var_os(name),
             )
         })

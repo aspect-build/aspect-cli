@@ -131,9 +131,19 @@ fn read_all(mut read: std::io::PipeReader) -> std::thread::JoinHandle<String> {
 /// `aspect <args>` in `dir` as this test's bridged child: its output, and
 /// the bridge's messages, one JSON object a line.
 fn bridged(dir: &std::path::Path, args: &[&str]) -> (Output, Vec<serde_json::Value>) {
+    bridged_with(dir, args, &[])
+}
+
+/// [`bridged`], with `env` set too.
+fn bridged_with(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Output, Vec<serde_json::Value>) {
     let (read, write) = std::io::pipe().expect("pipe");
     let mut cmd = cli(dir);
     cmd.args(args)
+        .envs(env.iter().copied())
         .env("ASPECT_BRIDGE", bridge_var(std::process::id()));
     on_fd_3(&mut cmd, &write);
     let child = cmd
@@ -325,6 +335,122 @@ fn a_bridged_child_reports_on_its_bridge_alone() {
     );
     let ui = std::fs::read_to_string(entry.join("ui.jsonl")).unwrap_or_default();
     assert!(ui.contains(r#""t":"task""#), "{ui}");
+}
+
+/// What the TUI draws of `messages`' lines: whether any of the CLI's own
+/// (`cli` messages and frames' `cli`) is coloured, and the URLs the CLI's
+/// lines and Bazel's console's (frames' `lines`) link to.
+fn colour_and_links(messages: &[serde_json::Value]) -> (bool, Vec<String>, Vec<String>) {
+    let urls = |links: &serde_json::Value| -> Vec<String> {
+        links
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l[2].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (mut coloured, mut cli, mut bazel) = (false, vec![], vec![]);
+    for m in messages {
+        let entries = match m["t"].as_str() {
+            Some("cli") => &m["lines"],
+            Some("frame") => &m["cli"],
+            _ => continue,
+        };
+        for entry in entries.as_array().into_iter().flatten() {
+            coloured |= entry[2].as_str().is_some_and(|c| c.contains("\x1b["));
+            cli.extend(urls(&entry[1]));
+        }
+        if m["t"] == "frame" {
+            for links in m["links"].as_array().into_iter().flatten() {
+                bazel.extend(urls(links));
+            }
+        }
+    }
+    (coloured, cli, bazel)
+}
+
+/// A bridged child's lines reach the TUI through pipes but show on its
+/// terminal, so they are coloured and linked as on one: the CLI's own
+/// lines keep their colour, and a path to a file of the workspace is a
+/// link, in a line the task prints and in Bazel's console (basil's), in
+/// the messages the TUI shows live and in the `ui.jsonl` it reopens the
+/// run from.
+#[test]
+fn a_bridged_childs_lines_keep_their_colour_and_links() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("see src/a.ts:3:4")
+    return 0
+
+prints = task(implementation = _impl, summary = "x")
+"#,
+    );
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::create_dir_all(dir.path().join("src")).expect("src");
+    std::fs::write(dir.path().join("src/a.ts"), "x\n").expect("src/a.ts");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=console_noise")
+    ctx.traits[BazelTrait].extra_flags.append("--basil-scratch={}")
+"#,
+            dir.path().join("basil").display()
+        ),
+    )
+    .expect("config.axl");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+        ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+    ];
+    let file = format!(
+        "vscode://file{}",
+        dir.path()
+            .canonicalize()
+            .expect("canonical")
+            .join("src/a.ts")
+            .display()
+    );
+    let linked = |urls: &[String]| urls.iter().any(|u| u.starts_with(&file));
+    for (args, bazel) in [(&["prints"][..], false), (&["build", "//..."], true)] {
+        let (output, live) = bridged_with(dir.path(), args, &env);
+        assert!(output.status.success(), "{args:?}: {output:?}\n{live:?}");
+        let entry = records(dir.path())
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .max_by_key(|e| e.file_name().map(|n| n.to_owned()))
+            .expect("a record");
+        let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+        let reopened: Vec<serde_json::Value> = ui
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        for (how, messages) in [("live", &live), ("reopened", &reopened)] {
+            let (coloured, cli, console) = colour_and_links(messages);
+            assert!(
+                coloured,
+                "{args:?} {how}: the CLI's lines coloured: {messages:?}"
+            );
+            if bazel {
+                assert!(
+                    linked(&console),
+                    "{args:?} {how}: Bazel's lines linked to {file}: {console:?}"
+                );
+            } else {
+                assert!(
+                    linked(&cli),
+                    "{args:?} {how}: the CLI's lines linked to {file}: {cli:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Neither `ASPECT_BRIDGE` nor the bridge's descriptor reaches what a

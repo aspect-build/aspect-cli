@@ -1641,15 +1641,24 @@ fn redactions(text: &str, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
 /// ([`bazel::console::links`]), a relative path from where the process runs.
 pub struct TolerantPrintHandler;
 
-/// Whether this process's stderr is a person's terminal that shows links:
-/// a TTY (as it was before a feature's full screen captured it) with a
+/// Whether this process's stderr reaches a person's terminal: a TTY (as
+/// it was before a feature's full screen captured it), or, in the TUI's
+/// bridged child, the TUI's screen, which shows the child's output with
+/// its colours and links as a terminal would, though it reads it through
+/// a pipe.
+pub(crate) fn stderr_on_terminal() -> bool {
+    crate::engine::stderr_is_terminal() || crate::engine::bridge::accepted().is_some()
+}
+
+/// Whether this process's stderr is a person's terminal that shows links
+/// ([`stderr_on_terminal`]) with a
 /// `TERM` other than `dumb` (which writes an escape as text),
 /// not a CI job's (a file's link names the runner's disk, and a log
 /// viewer may show the escape), and no coding agent reading it (its
 /// environment set, as the Console feature's `auto` profile checks), which
 /// gets each path once, plain.
 pub(crate) fn terminal_links() -> bool {
-    crate::engine::stderr_is_terminal()
+    stderr_on_terminal()
         && std::env::var_os("TERM").is_some_and(|t| !t.is_empty() && t != "dumb")
         && !crate::ci::on_recognized_ci()
         && !crate::agent::detected(|v| std::env::var_os(v))
@@ -1794,9 +1803,12 @@ fn repository_may_choose(value: &str, format: &bazel::console::links::LinkFormat
 }
 
 /// Whether links' URLs are written beside them too: Terminal.app, which
-/// shows no OSC 8 link but opens a URL written out by Cmd+double-click.
+/// shows no OSC 8 link but opens a URL written out by Cmd+double-click;
+/// never in the TUI's bridged child, whose links the TUI marks and opens
+/// itself.
 pub(crate) fn links_as_text() -> bool {
     std::env::var_os("TERM_PROGRAM").is_some_and(|t| t == "Apple_Terminal")
+        && crate::engine::bridge::accepted().is_none()
 }
 
 /// `auto`'s format for this process: its environment, and the editors
