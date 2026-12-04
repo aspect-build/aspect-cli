@@ -22,6 +22,18 @@ rust_test(
     name = "orion-core_test",
     size = "small",
     crate = ":orion-core",
+    # The extensions whose kinds the merge tests read.
+    data = [
+        "//orion/extensions/buf:files",
+        "//orion/extensions/bzl:files",
+        "//orion/extensions/cc:files",
+        "//orion/extensions/go:files",
+        "//orion/extensions/js:files",
+        "//orion/extensions/kotlin:files",
+        "//orion/extensions/proto:files",
+        "//orion/extensions/python:files",
+        "//orion/extensions/visibility:files",
+    ],
     deps = ["@crates//:tempfile"],
 )
 

@@ -1,7 +1,8 @@
 //! Who manages an attribute of an existing rule, and the `# keep` marks that
-//! decide it: the types of the ownership query, which orion-core computes from
-//! the same verdict its merge acts on (`orion_core::merge::ownership`), and
-//! which callbacks read as `rule.ownership(key)`.
+//! decide it: the types of the ownership query, which orion-core computes for
+//! each merge, before and after resolution, from the rule's kind info and the
+//! same verdict its merge acts on (`orion_core::merge::ownership`), and which
+//! callbacks read as `rule.ownership(key, phase = "generate")`.
 //!
 //! A `# keep` mark is a comment `# keep` or `# keep: <reason>` that the parser
 //! attached to a node: a whole-line comment before it, or an end-of-line
@@ -53,67 +54,113 @@ pub fn remove_keep(comments: &Comments) -> Comments {
     )
 }
 
+/// The merge an ownership answer is about: the one before resolution, which
+/// merges a kind's `mergeable` attributes as platform strings, or the one
+/// after it, which merges its `resolve` attributes as its `select_merge`
+/// says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Generate,
+    Resolve,
+}
+
+impl Phase {
+    /// The phase a callback names: `"generate"` or `"resolve"`.
+    pub fn parse(name: &str) -> Option<Phase> {
+        match name {
+            "generate" => Some(Phase::Generate),
+            "resolve" => Some(Phase::Resolve),
+            _ => None,
+        }
+    }
+}
+
 /// Why the merge leaves an attribute's value as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptBy {
     /// The attribute's assignment is marked `# keep`. Reported even when the
-    /// rule is marked too, so the attribute's own mark is never hidden.
+    /// rule is marked too or the phase does not merge the attribute, so the
+    /// attribute's own mark is never hidden.
     Attr,
     /// The rule is marked `# keep`.
     Rule,
     /// Neither is marked, but the merge cannot merge the value with a
-    /// generated list, such as a `glob()` or another call, a `select()`
-    /// keyed by anything but platforms, a list plus either, or two lists.
+    /// generated list: with platform strings, a `glob()` or another call, a
+    /// `select()` keyed by anything but platforms, a list plus either, or two
+    /// lists; with `select_merge = "any"`, anything but a list plus at most
+    /// one `select()`, such as a name or a list plus a name.
     Value,
 }
 
-/// How the merge treats an existing attribute.
+/// How one phase's merge treats an existing attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// The generator manages the value: a generated value replaces it, and
-    /// without one it goes. Scalars and names such as `SRCS` are owned: the
-    /// merge replaces them, and drops a name from `[...] + SRCS`.
+    /// without one it goes. Scalars and names such as `SRCS` are owned where
+    /// the merge merges platform strings: it replaces them, and drops a name
+    /// from `[...] + SRCS`.
     Owned,
     /// The generator manages the value except its entries marked `# keep`,
     /// which survive the merge.
     Partial,
     /// The merge leaves the value as it is.
     Kept(KeptBy),
+    /// The rule's kind does not merge the attribute in this phase, so the
+    /// merge leaves it as it is, whatever it holds: a hand-written `assets`
+    /// on a `js_library`, `deps` before resolution, or any attribute of a
+    /// kind no language declares.
+    Unmanaged,
 }
 
-/// The answer of the ownership query for one attribute of an existing rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ownership {
-    pub state: State,
-    /// The entries marked `# keep`, in file order: those of the value's list
-    /// and of its `select()` branches. Reported whatever the state.
-    pub kept: Vec<ExprValue>,
-}
-
-impl Ownership {
-    /// The attribute the generator manages entirely, with no kept entries.
-    pub const OWNED: Ownership = Ownership {
-        state: State::Owned,
-        kept: Vec::new(),
-    };
-
-    /// `state` as a callback reads it: `"owned"`, `"partial"` or `"kept"`.
-    pub fn state_name(&self) -> &'static str {
-        match self.state {
+impl State {
+    /// The state as a callback reads it: `"owned"`, `"partial"`, `"kept"` or
+    /// `"unmanaged"`.
+    pub fn name(self) -> &'static str {
+        match self {
             State::Owned => "owned",
             State::Partial => "partial",
             State::Kept(_) => "kept",
+            State::Unmanaged => "unmanaged",
         }
     }
 
-    /// Why the value is kept, as a callback reads it: `"attr"`, `"rule"` or
-    /// `"value"`, or `None` unless the state is kept.
-    pub fn kept_by_name(&self) -> Option<&'static str> {
-        match self.state {
+    /// Why a kept value is kept, as a callback reads it: `"attr"`, `"rule"`
+    /// or `"value"`; `None` for any other state.
+    pub fn kept_by_name(self) -> Option<&'static str> {
+        match self {
             State::Kept(KeptBy::Attr) => Some("attr"),
             State::Kept(KeptBy::Rule) => Some("rule"),
             State::Kept(KeptBy::Value) => Some("value"),
             _ => None,
+        }
+    }
+}
+
+/// The answer of the ownership query for one attribute of an existing rule:
+/// what each phase's merge does with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ownership {
+    pub generate: State,
+    pub resolve: State,
+    /// The entries marked `# keep`, in file order: those of the value's list
+    /// and of its `select()` branches. Reported whatever the state.
+    pub kept_entries: Vec<ExprValue>,
+}
+
+impl Ownership {
+    /// An attribute no merge touches and with no kept entries, as an
+    /// attribute of a rule whose kind no language declares.
+    pub const UNMANAGED: Ownership = Ownership {
+        generate: State::Unmanaged,
+        resolve: State::Unmanaged,
+        kept_entries: Vec::new(),
+    };
+
+    /// What `phase`'s merge does with the attribute.
+    pub fn state(&self, phase: Phase) -> State {
+        match phase {
+            Phase::Generate => self.generate,
+            Phase::Resolve => self.resolve,
         }
     }
 }

@@ -67,7 +67,7 @@ const LEGACY_REPO_NAMES: &[(&str, &str)] = &[
     ("rules_go", "io_bazel_rules_go"),
 ];
 
-fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
+pub(crate) fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
     let loaded_from = match &spec.loaded_from {
         Some(l) => Some(Label::parse(l).map_err(|e| anyhow::anyhow!("kind `{}`: {e}", spec.name))?),
         None => None,

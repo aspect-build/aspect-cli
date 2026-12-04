@@ -65,7 +65,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use orion_axl::ownership::Ownership;
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue,
@@ -527,24 +526,62 @@ fn canonical(p: &Path, arg: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("{arg}: failed to resolve symlinks: {e}"))
 }
 
-/// The state of a directory's rules that indexing and resolution read:
-/// Gazelle's meta-resolver for one package.
+/// The state of a directory's rules that indexing, resolution and the
+/// ownership query read: Gazelle's meta-resolver for one package.
 struct KindState<'a> {
     alias_map: &'a BTreeMap<String, String>,
     mapped: Vec<MappedKind>,
 }
 
-impl KindState<'_> {
+impl<'a> KindState<'a> {
+    /// No `map_kind` or `alias_kind`: every kind is the one its language
+    /// knows.
+    fn none() -> KindState<'static> {
+        static NO_ALIASES: BTreeMap<String, String> = BTreeMap::new();
+        KindState {
+            alias_map: &NO_ALIASES,
+            mapped: Vec::new(),
+        }
+    }
+
+    /// The state `c`'s `map_kind` and `alias_kind` give, for rules as the
+    /// file has them.
+    fn of(c: &'a Config) -> KindState<'a> {
+        KindState {
+            alias_map: &c.alias_map,
+            mapped: c.kind_map.values().cloned().collect(),
+        }
+    }
+
+    /// The kind its language knows a rule of kind `kind` by: the kind an
+    /// `alias_kind` wrapper wraps, then the kind a `map_kind` maps from.
+    fn known_kind(&self, kind: &str) -> String {
+        let mut kind = self.alias_map.get(kind).map_or(kind, String::as_str);
+        if let Some(m) = self.mapped.iter().find(|m| m.kind_name == kind) {
+            kind = &m.from_kind;
+        }
+        kind.to_owned()
+    }
+
+    /// The kind info the merge uses for `r`, which answers its ownership
+    /// query: its language's, when generated, else that of the kind its
+    /// language knows it by, from `kinds`; `None` for a kind no language
+    /// declares.
+    fn kind_info(
+        &self,
+        kinds: &BTreeMap<String, Arc<KindInfo>>,
+        r: &Rule,
+    ) -> Option<Arc<KindInfo>> {
+        r.private
+            .kind
+            .clone()
+            .or_else(|| kinds.get(&self.known_kind(r.kind())).cloned())
+    }
+
     /// The language that indexes and resolves `r` and, when `map_kind` or
     /// `alias_kind` changed its kind, the kind its language knows it by.
     fn resolver(&self, langs: &Languages, r: &Rule) -> Option<(usize, Option<String>)> {
-        let mut kind = r.kind().to_owned();
-        if let Some(w) = self.alias_map.get(&kind) {
-            kind = w.clone();
-        }
-        if let Some(m) = self.mapped.iter().find(|m| m.kind_name == kind) {
-            kind = m.from_kind.clone();
-        }
+        let kind = self.known_kind(r.kind());
         let lang = r
             .private
             .lang
@@ -553,8 +590,12 @@ impl KindState<'_> {
     }
 }
 
-/// `r` as a callback sees it, with kind `kind`.
-fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
+/// `r` as a callback sees it, with kind `kind`, its ownership query
+/// answered with `info`, the kind info the merge uses for it (none for a
+/// kind no language declares, whose attributes no merge touches).
+fn rule_view(r: &Rule, kind: &str, info: Option<&KindInfo>) -> Arc<RuleView> {
+    let undeclared = KindInfo::default();
+    let info = info.unwrap_or(&undeclared);
     let mut attrs: Vec<(String, AttrValue)> = r
         .attr_keys()
         .into_iter()
@@ -579,15 +620,22 @@ fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
             .attr_keys()
             .into_iter()
             .filter_map(|k| {
-                let o = r.ownership(&k)?;
-                (o != Ownership::OWNED).then_some((k, o))
+                let o = r.ownership(&k, info)?;
+                Some((k, o))
             })
             .collect(),
         keep: r.should_keep(),
     })
 }
 
-fn build_file_view(f: &File, root: &Path) -> Arc<BuildFileView> {
+/// `f` as a callback sees it, each rule's ownership query answered with the
+/// kind info `kinds` finds for it in `state`.
+fn build_file_view(
+    f: &File,
+    root: &Path,
+    kinds: &BTreeMap<String, Arc<KindInfo>>,
+    state: &KindState,
+) -> Arc<BuildFileView> {
     Arc::new(BuildFileView {
         path: f
             .path
@@ -595,7 +643,11 @@ fn build_file_view(f: &File, root: &Path) -> Arc<BuildFileView> {
             .unwrap_or(&f.path)
             .to_string_lossy()
             .into_owned(),
-        rules: f.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
+        rules: f
+            .rules
+            .iter()
+            .map(|r| rule_view(r, r.kind(), state.kind_info(kinds, r).as_deref()))
+            .collect(),
         stmt_count: f.stmt_count(),
         loads: f
             .loads
@@ -820,6 +872,10 @@ struct RepoFiles {
     extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
     /// How `ctx.read_build_file` parses.
     profile: Arc<bazel_starlark::Profile>,
+    /// The languages' kind info by kind, which answers the ownership query
+    /// on the rules of a file `ctx.read_build_file` reads, their kinds as
+    /// written.
+    kinds: BTreeMap<String, Arc<KindInfo>>,
 }
 
 impl RepoFiles {
@@ -929,7 +985,7 @@ impl RepoFiles {
         let pkg = walk::parent(rel);
         Ok(File::load(&path, pkg, &self.profile)
             .ok()
-            .map(|f| build_file_view(&f, &self.root)))
+            .map(|f| build_file_view(&f, &self.root, &self.kinds, &KindState::none())))
     }
 }
 
@@ -1602,6 +1658,7 @@ impl Base {
             dirs: cache.clone(),
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
             profile: options.profile.clone(),
+            kinds: langs.kinds.clone(),
         });
         let bzlmod = options
             .bzlmod
@@ -2551,7 +2608,8 @@ impl Pipeline for Session {
             },
             (None, None) => d.visit.file(),
         };
-        Ok(file.map(|f| build_file_view(f, &self.run.root)))
+        let state = KindState::of(&d.visit.config);
+        Ok(file.map(|f| build_file_view(f, &self.run.root, &self.run.langs.kinds, &state)))
     }
 
     fn say(&self, messages: Vec<Message>) {
@@ -2683,7 +2741,7 @@ fn configure_languages(
     let mut events = Vec::new();
     let mut errs = Vec::new();
     let directives = file.map(|f| f.directives.as_slice()).unwrap_or(&[]);
-    let view = file.map(|f| build_file_view(f, &run.root));
+    let view = file.map(|f| build_file_view(f, &run.root, &run.langs.kinds, &KindState::none()));
     let n = run.langs.langs.len();
     let mut out: Vec<Arc<LangConfig>> = Vec::with_capacity(n);
     // The values each language not yet configured starts from: its parent's,
@@ -2798,7 +2856,7 @@ fn fix_langs(
             rel: v.rel.clone(),
             config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
-            build_file: build_file_view(file, &run.root),
+            build_file: build_file_view(file, &run.root, &run.langs.kinds, &KindState::of(c)),
             should_fix: run.should_fix,
             host: HostRef::new(NamesHost(run.apparent.clone())),
         };
@@ -2885,7 +2943,7 @@ fn generate_langs(
 ) -> LangsOut {
     let c = &v.config;
     let langs = &run.langs;
-    let view = file.map(|f| build_file_view(f, &run.root));
+    let view = file.map(|f| build_file_view(f, &run.root, &langs.kinds, &KindState::of(c)));
     let existing = Arc::new(file.map(|f| f.rules.clone()).unwrap_or_default());
     let files = Files {
         regular: v.regular_files.clone(),
@@ -2908,8 +2966,16 @@ fn generate_langs(
             files: files.clone(),
             build_file: view.clone(),
             sources: groups,
-            other_gen: out.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
-            other_empty: out.empty.iter().map(|r| rule_view(r, r.kind())).collect(),
+            other_gen: out
+                .rules
+                .iter()
+                .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref()))
+                .collect(),
+            other_empty: out
+                .empty
+                .iter()
+                .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref()))
+                .collect(),
             contributions: contributions.get(li).cloned().unwrap_or_default(),
             run_kinds: langs.declared.clone(),
             host: HostRef::new(GenerateHost {
@@ -3351,7 +3417,11 @@ fn index_rule(
             rel: rel.to_owned(),
             config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
-            rule: rule_view(r, inverse.as_deref().unwrap_or(r.kind())),
+            rule: rule_view(
+                r,
+                inverse.as_deref().unwrap_or(r.kind()),
+                state.kind_info(&run.langs.kinds, r).as_deref(),
+            ),
             label: label.to_string(),
             files: files.clone(),
             finders: Arc::default(),
@@ -3456,7 +3526,11 @@ fn resolve_dir(
             rel: v.rel.clone(),
             config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
-            rule: rule_view(target, inverse.as_deref().unwrap_or(target.kind())),
+            rule: rule_view(
+                target,
+                inverse.as_deref().unwrap_or(target.kind()),
+                state.kind_info(&run.langs.kinds, target).as_deref(),
+            ),
             label: from.to_string(),
             files: v.files.clone(),
             finders: finders.clone(),

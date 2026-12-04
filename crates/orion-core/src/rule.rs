@@ -520,10 +520,10 @@ impl Rule {
         is_kept(&self.call.comments)
     }
 
-    /// The ownership query on attribute `key`: see
-    /// [`crate::merge::ownership`].
-    pub fn ownership(&self, key: &str) -> Option<Ownership> {
-        crate::merge::ownership(self, key)
+    /// The ownership query on attribute `key` of this rule, of a kind `info`
+    /// describes: see [`crate::merge::ownership`].
+    pub fn ownership(&self, key: &str, info: &KindInfo) -> Option<Ownership> {
+        crate::merge::ownership(self, key, info)
     }
 
     /// The comment tokens before the rule.

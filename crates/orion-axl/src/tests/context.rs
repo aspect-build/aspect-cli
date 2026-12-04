@@ -306,10 +306,12 @@ def _ownership(r):
     deps = r.ownership("deps")
     srcs = r.ownership("srcs")
     entries = r.expr("deps").list
-    return [deps.state, deps.kept_by] + [e if type(e) == "string" else e.source for e in deps.kept] + [
+    return [deps.state, deps.kept_by] + [e if type(e) == "string" else e.source for e in deps.kept_entries] + [
         srcs.state,
         str(srcs.kept_by),
-        str(len(srcs.kept)),
+        str(len(srcs.kept_entries)),
+        r.ownership("srcs", phase = "resolve").state,
+        r.ownership("deps", phase = "resolve").kept_by,
         str(r.ownership("none")),
         str(len(entries)),
         str(entries[2].keep),
@@ -379,13 +381,24 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         kind: "lib".into(),
         name: "old".into(),
         attrs: vec![("srcs".into(), attr(1)), ("deps".into(), attr(2))],
-        ownership: vec![(
-            "deps".into(),
-            Ownership {
-                state: State::Kept(KeptBy::Attr),
-                kept,
-            },
-        )],
+        ownership: vec![
+            (
+                "srcs".into(),
+                Ownership {
+                    generate: State::Owned,
+                    resolve: State::Unmanaged,
+                    kept_entries: Vec::new(),
+                },
+            ),
+            (
+                "deps".into(),
+                Ownership {
+                    generate: State::Kept(KeptBy::Attr),
+                    resolve: State::Kept(KeptBy::Rule),
+                    kept_entries: kept,
+                },
+            ),
+        ],
         ..Default::default()
     });
     let out = generate(
@@ -422,6 +435,8 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
                     "owned",
                     "None",
                     "0",
+                    "unmanaged",
+                    "rule",
                     "None",
                     "3",
                     "True",

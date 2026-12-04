@@ -391,7 +391,7 @@ def _srcs_pinned(r: orion.Rule) -> bool:
 def _kept_srcs(r: orion.Rule) -> list[str]:
     """`keptSrcs`: the strings marked `# keep` of `srcs`, a list unless pinned."""
     o = r.ownership("srcs")
-    return [e for e in o.kept if type(e) == "string"] if o != None else []
+    return [e for e in o.kept_entries if type(e) == "string"] if o != None else []
 
 def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
     """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind, or one a `map_kind` maps a source kind to."""

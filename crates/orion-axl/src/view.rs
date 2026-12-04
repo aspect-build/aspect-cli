@@ -12,9 +12,10 @@
 //! generated rule is copied into the BUILD file unchanged, comments included,
 //! as Gazelle does when an extension copies an attribute of an existing rule.
 //!
-//! A rule's view answers the ownership query, `rule.ownership(key)` (see
-//! [`crate::ownership`]), with what the core computed when it built the
-//! view, from the verdict its merge acts on.
+//! A rule's view answers the ownership query, `rule.ownership(key, phase)`
+//! (see [`crate::ownership`]), with what the core computed for each phase
+//! when it built the view, from the rule's kind info and the verdict its
+//! merge acts on.
 //!
 //! A generated rule's view also carries its private data, which
 //! `rule.private(key)` reads and which never reaches the BUILD file. A BUILD
@@ -48,7 +49,7 @@ use starlark::values::{
 use starlark_cst::{Expr, PrintOptions, Style};
 
 use crate::generate::{AttrValue, attr_value};
-use crate::ownership::{Ownership, is_kept};
+use crate::ownership::{Ownership, Phase, is_kept};
 
 /// An expression read from a BUILD file, kept verbatim: `orion.Expr`.
 #[derive(Debug, Clone, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -200,9 +201,8 @@ pub struct RuleView {
     pub args: Vec<AttrValue>,
     /// The private data the rule was generated with.
     pub private: Vec<(String, AttrValue)>,
-    /// The answer of the ownership query for each attribute the generator
-    /// does not manage entirely or that has entries marked `# keep`; an
-    /// attribute missing here is owned.
+    /// The answer of the ownership query for each attribute; an attribute
+    /// missing here is unmanaged, with no kept entries.
     pub ownership: Vec<(String, Ownership)>,
     /// Whether the rule itself is marked `# keep`.
     pub keep: bool,
@@ -215,13 +215,13 @@ impl RuleView {
 
     /// The ownership of attribute `key`, or `None` when the rule has none.
     pub fn ownership(&self, key: &str) -> Option<&Ownership> {
-        static OWNED: Ownership = Ownership::OWNED;
+        static UNMANAGED: Ownership = Ownership::UNMANAGED;
         self.get(key)?;
         Some(
             self.ownership
                 .iter()
                 .find(|(k, _)| k == key)
-                .map_or(&OWNED, |(_, o)| o),
+                .map_or(&UNMANAGED, |(_, o)| o),
         )
     }
 }
@@ -600,33 +600,40 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Who manages attribute `key`, as the merge before resolution treats
-    /// it, or None when the rule has no such attribute: a struct of `state`
-    /// (`"owned"`, `"partial"` or `"kept"`), `kept_by` (why a kept value is
-    /// kept: `"attr"`, `"rule"` or `"value"`, else None) and `kept` (the
-    /// entries marked `# keep`, each a plain value or an `orion.Expr`). See
-    /// [`crate::ownership`].
+    /// What `phase`'s merge (`"generate"`, before resolution, the default,
+    /// or `"resolve"`, after it) does with attribute `key`, or None when the
+    /// rule has no such attribute: a struct of `state` (`"owned"`,
+    /// `"partial"`, `"kept"` or `"unmanaged"`), `kept_by` (why a kept value is
+    /// kept: `"attr"`, `"rule"` or `"value"`, else None) and `kept_entries`
+    /// (the entries marked `# keep`, each a plain value or an `orion.Expr`).
+    /// See [`crate::ownership`].
     fn ownership<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] key: &str,
+        #[starlark(require = named, default = "generate")] phase: &str,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
+        let phase = Phase::parse(phase).ok_or_else(|| {
+            anyhow::anyhow!("ownership: phase must be \"generate\" or \"resolve\", got {phase:?}")
+        })?;
         let Some(o) = Rule::of(this).view.ownership(key) else {
             return Ok(Value::new_none());
         };
-        let kept: Vec<Value<'v>> = o
-            .kept
+        let state = o.state(phase);
+        let kept_entries: Vec<Value<'v>> = o
+            .kept_entries
             .iter()
             .map(|e| alloc_value(heap, &AttrValue::Expr(e.clone())))
             .collect();
         Ok(heap.alloc(AllocStruct([
-            ("state", heap.alloc(o.state_name())),
+            ("state", heap.alloc(state.name())),
             (
                 "kept_by",
-                o.kept_by_name()
+                state
+                    .kept_by_name()
                     .map_or(Value::new_none(), |k| heap.alloc(k)),
             ),
-            ("kept", heap.alloc(kept)),
+            ("kept_entries", heap.alloc(kept_entries)),
         ])))
     }
 

@@ -359,7 +359,7 @@ Gazelle's `KindInfo` semantics, reimplemented:
   `resolve` attributes (post-resolve); `non_empty` for deletion.
 - **`# keep`:** on rules, attributes and list entries. One verdict per existing
   attribute decides what the merge does with it, and the same verdict answers the
-  ownership query languages ask (`rule.ownership(key)`; see
+  ownership query languages ask (`rule.ownership(key, phase)`; see
   [Views of BUILD files](#callbacks)), so the merge and the languages cannot disagree.
 - **Edge cases:** `select()` and `list + select` values; empty-rule deletion; squashing.
 - **Selects of resolved values:** a kind's `select_merge` says how the value of a
@@ -917,33 +917,49 @@ when it changes.
     attribute value of a generated rule, an `orion.Expr` is copied into the BUILD file
     unchanged, comments included.
   - `rule.private(key, default = None)` is the rule's private data (see below).
-  - `rule.ownership(key)` is the ownership query (see below), or `None` when the rule
-    has no attribute `key`.
+  - `rule.ownership(key, phase = "generate")` is the ownership query (see below), or
+    `None` when the rule has no attribute `key`.
 
-**The ownership query.** `rule.ownership(key)` says who manages an attribute of an
-existing rule, as the merge before resolution treats it. The core computes it from
-the same verdict its merge acts on (`orion_core::merge::ownership`), so no language
-reads `# keep` comments or works out from a value's shape what the merge will do. It
-is a struct of:
+**The ownership query.** `rule.ownership(key, phase = "generate")` says what one
+merge does with an attribute of an existing rule: `phase = "generate"`, the merge
+before resolution, of the kind's `mergeable` attributes, or `phase = "resolve"`, the
+merge after it, of its `resolve` attributes as its `select_merge` says. The core
+computes it from the rule's kind info and the same verdict its merge acts on
+(`orion_core::merge::ownership`), so no language reads `# keep` comments or works out
+from a value's shape or the kind what the merge will do. The kind info is the one the
+merge uses: a generated rule's own, else that of the kind its language knows the rule
+by, through `alias_kind` and `map_kind` (a rule of a mapped kind answers as the kind it
+is mapped from); a rule whose kind no language declares has every attribute
+unmanaged. In `configure` and through `ctx.read_build_file`, the directory's
+`map_kind` and `alias_kind` are not applied, so a kind is looked up as written. It is a
+struct of:
 
 - `state`: `"owned"` when the generator manages the value (a generated value replaces
   it, and without one it goes), `"partial"` when it manages the value except its
-  entries marked `# keep`, which survive, and `"kept"` when the merge leaves the value
-  as it is.
+  entries marked `# keep`, which survive, `"kept"` when the merge leaves the value as
+  it is, and `"unmanaged"` when the kind does not merge the attribute in that phase,
+  so the merge leaves it as it is whatever it holds: a hand-written `assets` on a
+  `js_library`, `deps` before resolution.
 - `kept_by`, for a kept value: `"attr"` when the assignment is marked `# keep` (even
-  when the rule is too), `"rule"` when the rule is, and `"value"` when neither is but
-  the merge cannot merge the value with a generated list, such as a `glob()` or
-  another call, a `select()` keyed by anything but platforms, a list plus either, or
-  two lists. `None` otherwise.
-- `kept`: the entries marked `# keep` of the value's list and of its `select()`
-  branches, in file order, each a plain value or an `orion.Expr` (a label, a name or
-  an index expression counts as an entry), whatever the state.
+  when the rule is too, or the phase does not merge the attribute), `"rule"` when the
+  rule is, and `"value"` when neither is but the merge cannot merge the value with a
+  generated list. Merging platform strings, that is a `glob()` or another call, a
+  `select()` keyed by anything but platforms, a list plus either, or two lists; with
+  `select_merge = "any"`, anything but a list plus at most one `select()`, such as a
+  name or a list plus a name. `None` otherwise.
+- `kept_entries`: the entries marked `# keep` of the value's list and of its
+  `select()` branches, in file order, each a plain value or an `orion.Expr` (a label,
+  a name or an index expression counts as an entry), whatever the state.
 
-Scalars and names such as `SRCS` are owned: the merge replaces them, and drops a name
-from `[...] + SRCS`. A generated scalar replaces any value no `# keep` keeps, so a
-value kept for its shape is kept from generated lists and selects only. A language
-may pin more than the merge keeps: JS pins `srcs` that is not a list expression, as
-aspect-gazelle's `srcsArePinned` does, though the merge would replace a name.
+The state is what the merge does when the generated rule has the attribute. Without a
+generated value, the merge reads the existing value as `"platforms"` does in either
+phase, so only a `resolve` attribute of a `select_merge = "any"` kind can tell the two
+apart. Scalars and names such as `SRCS` are owned where the merge merges platform
+strings: it replaces them, and drops a name from `[...] + SRCS`. A generated scalar
+replaces any value no `# keep` keeps, so a value kept for its shape is kept from
+generated lists and selects only. A language may pin more than the merge keeps: JS
+pins `srcs` that is not a list expression, as aspect-gazelle's `srcsArePinned` does,
+though the merge would replace a name.
 
 Where a `# keep` comment lands follows buildtools, so its position decides what it
 marks:
@@ -955,7 +971,7 @@ marks:
 | `# keep` on the line above `srcs = ...`, `srcs = [...],  # keep`, `srcs = glob([...]),  # keep` | the attribute |
 | `srcs = [  # keep` | the list's first entry, not the attribute |
 | `"a",  # keep`, `"a",  # keep: <reason>`, `# keep` on the line above an entry | that entry |
-| `srcs =`, then `# keep` on a line of its own, then the value | the value itself, which the merge does not honour: before resolution it drops the attribute, and after resolution the generated value comes back without the mark |
+| `srcs =`, then `# keep` on a line of its own, then the value | the value itself, which the merge does not honour: the attribute is owned and the merge drops it; for a `mergeable` attribute the generated value comes back without the mark after resolution, and a `resolve` attribute stays out even when a value is generated |
 
 `# keeper` or `# keep it` is no mark. An `orion.Expr`'s `.keep` is whether the
 expression itself is marked, Gazelle's `rule.ShouldKeep` on it: Gazelle's Go fix
