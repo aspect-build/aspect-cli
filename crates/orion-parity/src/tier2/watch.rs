@@ -67,6 +67,7 @@ pub fn command(
             module: None,
             reference: &rc.reference,
             reference_skew: None,
+            orion_only: None,
             oracle: Oracle::Tree,
         };
         let Some(n) = bench else {

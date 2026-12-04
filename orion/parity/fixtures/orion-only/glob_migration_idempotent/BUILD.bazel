@@ -1,0 +1,7 @@
+# Copyright header.
+
+# aspect:glob_ownership generator
+
+load("@other//:defs.bzl", "macro")
+
+macro(name = "root")

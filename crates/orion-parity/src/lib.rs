@@ -24,6 +24,10 @@
 //!   on the inputs and writes it ([`settle`]). The exception is a case of a
 //!   documented difference from the reference, recorded as a `reference_skew`:
 //!   its expected output is Orion's.
+//! - `fixtures/orion-only/<case>/`: hand-authored cases of features only Orion
+//!   has, such as `glob()` attribute values, each with an `orion_only` entry
+//!   in `corpus.json` saying which; their expected output is Orion's, checked
+//!   by hand, as no reference can settle it.
 //! - `corpus.json`: every case ([`corpus`]).
 //! - `repos.json`: the tier-2 repository manifest ([`repos`]), when present.
 //! - `tier2/` and `baselines/`: the tier-2 kinds table, invocations, case recipes,
@@ -71,6 +75,7 @@
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
 //! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`, and the reference engine skips it): a string when an imported suite's generator differs from the reference, or for a deliberate difference the plan documents, `{"reason", "reference", "upstream", "matching"}`: what Orion does and why, what the reference does and why that is wrong, the aspect-gazelle issue or pull request URL or exactly `none filed yet`, and the ids of the cases of the nearest inputs where Orion still matches the reference, at least one, each a tier-1 case that is not retired and has no `reference_skew`; every `orion-regressions` skew is the latter, and `run` fails unless the plan's known differences name each such case and its matching cases |
+//! | `orion_only` | what feature beyond the references the case tests, for a case of the hand-authored `orion-only` suite, which every case of that suite has and no other case does (optional): no reference has the feature, so the expected output is Orion's own, checked by hand against the plan; the reference engine skips the case, `settle` refuses it, and `reference` names the core behaviour Orion runs it with |
 //! | `settled` | why the expected output is the pinned reference's, which `settle` wrote, rather than the imported suite's (optional) |
 //! | `retired` | why the case no longer runs: it tests only a behaviour Orion deliberately does not have, such as a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops, a non-goal or a documented difference (optional); `run` leaves it out |
 //!

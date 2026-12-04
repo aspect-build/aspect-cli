@@ -301,6 +301,7 @@ impl Bench<'_> {
             languages: &self.rc.languages,
             reference: &self.rc.reference,
             reference_skew: None,
+            orion_only: None,
             oracle: Oracle::Tree,
             module: None,
         }
@@ -469,6 +470,7 @@ pub fn orion_child(
         languages: &rc.languages,
         reference: &rc.reference,
         reference_skew: None,
+        orion_only: None,
         oracle: Oracle::Tree,
         module: None,
     });

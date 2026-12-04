@@ -281,6 +281,7 @@ struct OwnedInput {
     module: Option<String>,
     reference: String,
     reference_skew: Option<String>,
+    orion_only: Option<String>,
     oracle: crate::corpus::Oracle,
 }
 
@@ -294,6 +295,7 @@ impl OwnedInput {
             module: i.module.map(str::to_owned),
             reference: i.reference.to_owned(),
             reference_skew: i.reference_skew.map(str::to_owned),
+            orion_only: i.orion_only.map(str::to_owned),
             oracle: i.oracle,
         }
     }
@@ -307,6 +309,7 @@ impl OwnedInput {
             module: self.module.as_deref(),
             reference: &self.reference,
             reference_skew: self.reference_skew.as_deref(),
+            orion_only: self.orion_only.as_deref(),
             oracle: self.oracle,
         }
     }
@@ -576,6 +579,7 @@ pub fn tier1(parity_dir: &Path, cases: &[&crate::corpus::Case], jobs: usize) -> 
             module: module.as_deref(),
             reference: &case.reference,
             reference_skew: case.reference_skew.as_ref().map(ReferenceSkew::reason),
+            orion_only: case.orion_only.as_deref(),
             oracle: case.oracle,
         };
         check_case(&engine, &case.id, &input)

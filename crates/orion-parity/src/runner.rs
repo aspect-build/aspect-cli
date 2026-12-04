@@ -216,6 +216,7 @@ fn try_run_case(
         module: fixture.module.as_deref(),
         reference: &case.reference,
         reference_skew: case.reference_skew.as_ref().map(ReferenceSkew::reason),
+        orion_only: case.orion_only.as_deref(),
         oracle: case.oracle,
     };
     if let Some(reason) = engine.skip_reason(&input) {
@@ -358,6 +359,7 @@ mod tests {
             tags: vec![],
             holdout: false,
             reference_skew: None,
+            orion_only: None,
             settled: None,
             retired: None,
             check_stdio: true,

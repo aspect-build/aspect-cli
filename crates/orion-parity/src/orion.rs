@@ -106,6 +106,12 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
         "test_same_kind.axl",
         "test_same_kind_2",
     ),
+    (
+        "test_glob",
+        "parity/languages",
+        "test_glob.axl",
+        "test_glob",
+    ),
 ];
 
 /// The engine; it caches loaded languages by language set.
@@ -525,6 +531,7 @@ mod tests {
             module: None,
             reference,
             reference_skew: None,
+            orion_only: None,
             oracle: Oracle::Tree,
         })
     }

@@ -52,6 +52,15 @@ pub struct Case {
     /// plan's known differences document ([`ReferenceSkew::Difference`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_skew: Option<ReferenceSkew>,
+    /// What feature beyond the references the case tests, for a case of the
+    /// [`ORION_ONLY_SUITE`], which every case of that suite has and no
+    /// other case does. No reference generator has the feature, so the
+    /// expected output is Orion's own, taken from an Orion run and checked by
+    /// hand against the plan; the reference engine skips the case, and
+    /// `settle` refuses it. `reference` still names the core behaviour the
+    /// case runs Orion with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orion_only: Option<String>,
     /// Why this imported case's expected output is the pinned reference's,
     /// which `orion-parity settle` wrote, rather than the upstream suite's:
     /// how the generator the suite runs differs from the reference. The
@@ -163,6 +172,10 @@ impl ReferenceSkew {
 /// reported.
 pub const REGRESSIONS_SUITE: &str = "orion-regressions";
 
+/// The hand-authored suite of cases of features only Orion has, each with an
+/// [`Case::orion_only`].
+pub const ORION_ONLY_SUITE: &str = "orion-only";
+
 fn default_true() -> bool {
     true
 }
@@ -239,6 +252,22 @@ impl Corpus {
             }
             if case.reference.is_empty() {
                 bail!("{}: no reference", case.id);
+            }
+            match (&case.orion_only, case.suite() == ORION_ONLY_SUITE) {
+                (Some(f), true) if f.is_empty() => bail!("{}: empty orion_only", case.id),
+                (Some(_), true) if case.reference_skew.is_some() => bail!(
+                    "{}: an orion_only case has no reference to skew from; drop its reference_skew",
+                    case.id
+                ),
+                (Some(_), true) | (None, false) => {}
+                (None, true) => bail!(
+                    "{}: a case of the {ORION_ONLY_SUITE} suite needs orion_only: the feature it tests",
+                    case.id
+                ),
+                (Some(_), false) => bail!(
+                    "{}: only cases of the {ORION_ONLY_SUITE} suite are orion_only",
+                    case.id
+                ),
             }
             if let Some(skew) = &case.reference_skew {
                 skew.validate().with_context(|| case.id.clone())?;
@@ -490,6 +519,32 @@ mod tests {
         assert!(parse(&case("s/a", missing)).is_err());
         let unknown = r#"{"reason":"a","reference":"b","upstream":"none filed yet","matching":["s/match"],"x":1}"#;
         assert!(parse(&case("s/a", unknown)).is_err());
+    }
+
+    #[test]
+    fn orion_only_cases_are_the_orion_only_suite() {
+        let case = |id: &str, extra: &str| {
+            format!(
+                r#"{{"version":1,"cases":[{{"id":"{id}","tier":1,"source":{{"fixture":"f"}},
+                "languages":["test_glob"],"reference":"aspect-gazelle","arguments":[]{extra}}}]}}"#
+            )
+        };
+        let only = r#","orion_only":"glob() values""#;
+        let c = parse(&case("orion-only/a", only)).unwrap();
+        assert_eq!(c.cases[0].orion_only.as_deref(), Some("glob() values"));
+        for (id, extra, want) in [
+            ("orion-only/a", "", "needs orion_only"),
+            ("orion-only/a", r#","orion_only":"""#, "empty orion_only"),
+            ("s/a", only, "only cases of the orion-only suite"),
+            (
+                "orion-only/a",
+                r#","orion_only":"x","reference_skew":"y","tags":["reference-skew"]"#,
+                "no reference to skew from",
+            ),
+        ] {
+            let err = format!("{:#}", parse(&case(id, extra)).unwrap_err());
+            assert!(err.contains(want), "{id} {extra}: {err}");
+        }
     }
 
     #[test]

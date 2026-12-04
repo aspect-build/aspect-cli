@@ -1,0 +1,8 @@
+# aspect:test_glob_srcs list a.txt
+
+glob_lib(
+    name = "lib",
+    srcs = glob(["*.txt"]) + select({
+        "//conditions:default": [],
+    }),
+)

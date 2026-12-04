@@ -265,6 +265,7 @@ pub fn run_engine(
         module: None,
         reference: &rc.reference,
         reference_skew: None,
+        orion_only: None,
         oracle: Oracle::Tree,
     };
     engine.run(&input)
@@ -280,6 +281,7 @@ pub fn skip_reason(engine: &dyn Engine, rc: &RepoCases) -> Option<String> {
         module: None,
         reference: &rc.reference,
         reference_skew: None,
+        orion_only: None,
         oracle: Oracle::Tree,
     };
     engine.skip_reason(&input)

@@ -100,6 +100,11 @@ impl ReferenceEngine {
         if let Some(reason) = input.reference_skew {
             return Err(format!("recorded reference skew: {reason}"));
         }
+        if let Some(feature) = input.orion_only {
+            return Err(format!(
+                "an Orion-only case, which no reference runs: {feature}"
+            ));
+        }
         if input.oracle == Oracle::GeneratedRules {
             return Err("generated_rules cases need a generate-only mode".into());
         }
@@ -381,6 +386,7 @@ mod tests {
             languages,
             reference,
             reference_skew: None,
+            orion_only: None,
             oracle: Oracle::Tree,
         }
     }

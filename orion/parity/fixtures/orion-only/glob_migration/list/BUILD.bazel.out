@@ -1,0 +1,6 @@
+# aspect:test_glob_srcs list A.java
+
+glob_lib(
+    name = "lib",
+    srcs = glob(["**/*.java"]),  # keep
+)

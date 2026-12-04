@@ -406,6 +406,7 @@ filegroup(name = "x")
             tags: vec![],
             holdout: false,
             reference_skew: None,
+            orion_only: None,
             settled: None,
             retired: None,
             check_stdio,

@@ -48,6 +48,11 @@
      "minLength": 1,
      "description": "Why the case no longer runs: its expected output depends only on a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops. The importer writes it from sources.json; the harness leaves the case out."
     },
+    "orion_only": {
+     "type": "string",
+     "minLength": 1,
+     "description": "What feature beyond the references a case of the orion-only suite tests; every case of that suite has it and no other case does. Its expected output is Orion's own; the reference engine skips the case and settle refuses it."
+    },
     "reference_skew": {
      "description": "Why the reference binary pinned in orion/parity/reference/versions.json does not reproduce the expected output; the case is also tagged reference-skew. A string when the generator an imported suite runs differs from the reference; an object for a deliberate difference that docs/orion/plan.md lists under Known differences, with the cases where Orion still matches the reference, which every orion-regressions case with a skew must use.",
      "oneOf": [

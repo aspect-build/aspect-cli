@@ -31,6 +31,9 @@ pub struct EngineInput<'a> {
     /// The case's recorded reason the reference binary does not reproduce its
     /// expected output, if any.
     pub reference_skew: Option<&'a str>,
+    /// What Orion-only feature the case tests, which no reference has, if it
+    /// is such a case (see [`crate::corpus::Case::orion_only`]).
+    pub orion_only: Option<&'a str>,
     pub oracle: Oracle,
 }
 
