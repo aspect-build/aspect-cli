@@ -15,8 +15,9 @@
 //! 4. A terminal gets color when `TERM` is not `dumb` (and, off Windows, is
 //!    set), or when `CLICOLOR` or `CI` is set. Stderr also gets it on a CI
 //!    host whose log viewer renders ANSI ([`crate::ci::renders_ansi`]).
-//!    The TUI's bridged child's stderr counts as a terminal: the TUI shows
-//!    it on its own ([`crate::out::stderr_on_terminal`]).
+//!    The TUI's bridged child's stdout and stderr count as terminals: the
+//!    TUI shows them on its screen ([`stdout_reaches_screen`],
+//!    [`stderr_reaches_screen`]). Clap's own output keeps to a terminal's.
 //!    Anything else, such as a log file, a `| grep` or an AI agent capturing
 //!    output, stays plain.
 //!
@@ -41,14 +42,9 @@ impl StreamColor {
     pub fn of_process() -> Self {
         static PROCESS: OnceLock<StreamColor> = OnceLock::new();
         *PROCESS.get_or_init(|| {
-            // As the streams were before a full screen captured them, if one
-            // has: a pipe then, they are the terminal's still. A bridged
-            // child's stderr is the TUI's screen.
-            Self::from_snapshot(
-                crate::engine::stdout_is_terminal(),
-                crate::out::stderr_on_terminal(),
-                |name| std::env::var_os(name),
-            )
+            Self::from_snapshot(stdout_reaches_screen(), stderr_reaches_screen(), |name| {
+                std::env::var_os(name)
+            })
         })
     }
 
@@ -64,6 +60,20 @@ impl StreamColor {
             stderr: console_color_from(stderr_tty, &var),
         }
     }
+}
+
+/// Whether stdout reaches a screen a person reads: a terminal (as it was
+/// before a full screen captured it, a pipe then), or, in the TUI's
+/// bridged child, the TUI's screen, which shows what the child writes as a
+/// terminal would, though it reads it through a pipe.
+pub fn stdout_reaches_screen() -> bool {
+    crate::engine::stdout_is_terminal() || crate::engine::bridge::accepted().is_some()
+}
+
+/// Whether stderr reaches a screen a person reads, as
+/// [`stdout_reaches_screen`] says for stdout.
+pub fn stderr_reaches_screen() -> bool {
+    crate::engine::stderr_is_terminal() || crate::engine::bridge::accepted().is_some()
 }
 
 /// Whether stdout may carry ANSI color: [`stdout_color_from`] over the

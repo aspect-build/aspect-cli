@@ -134,7 +134,8 @@ fn bridged(dir: &std::path::Path, args: &[&str]) -> (Output, Vec<serde_json::Val
     bridged_with(dir, args, &[])
 }
 
-/// [`bridged`], with `env` set too.
+/// [`bridged`], with `env` set too (an `ASPECT_BRIDGE` in it replacing
+/// the offer's).
 fn bridged_with(
     dir: &std::path::Path,
     args: &[&str],
@@ -143,8 +144,8 @@ fn bridged_with(
     let (read, write) = std::io::pipe().expect("pipe");
     let mut cmd = cli(dir);
     cmd.args(args)
-        .envs(env.iter().copied())
-        .env("ASPECT_BRIDGE", bridge_var(std::process::id()));
+        .env("ASPECT_BRIDGE", bridge_var(std::process::id()))
+        .envs(env.iter().copied());
     on_fd_3(&mut cmd, &write);
     let child = cmd
         .stdout(Stdio::piped())
@@ -337,10 +338,22 @@ fn a_bridged_child_reports_on_its_bridge_alone() {
     assert!(ui.contains(r#""t":"task""#), "{ui}");
 }
 
-/// What the TUI draws of `messages`' lines: whether any of the CLI's own
-/// (`cli` messages and frames' `cli`) is coloured, and the URLs the CLI's
-/// lines and Bazel's console's (frames' `lines`) link to.
-fn colour_and_links(messages: &[serde_json::Value]) -> (bool, Vec<String>, Vec<String>) {
+/// What the TUI shows of `messages`' lines ([`child_lines`]).
+#[derive(Debug, Default)]
+struct ChildLines {
+    /// Whether any of the CLI's own lines (`cli` messages and frames'
+    /// `cli`) is coloured.
+    cli_coloured: bool,
+    /// The URLs the CLI's own lines link to.
+    cli_links: Vec<String>,
+    /// The URLs Bazel's console's lines (frames' `lines`) link to.
+    bazel_links: Vec<String>,
+    /// Every line's text, plain and coloured, the CLI's and Bazel's.
+    texts: Vec<String>,
+}
+
+/// What the TUI shows of `messages`' lines.
+fn child_lines(messages: &[serde_json::Value]) -> ChildLines {
     let urls = |links: &serde_json::Value| -> Vec<String> {
         links
             .as_array()
@@ -349,7 +362,14 @@ fn colour_and_links(messages: &[serde_json::Value]) -> (bool, Vec<String>, Vec<S
             .filter_map(|l| l[2].as_str().map(str::to_owned))
             .collect()
     };
-    let (mut coloured, mut cli, mut bazel) = (false, vec![], vec![]);
+    let strings = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut got = ChildLines::default();
     for m in messages {
         let entries = match m["t"].as_str() {
             Some("cli") => &m["lines"],
@@ -357,24 +377,47 @@ fn colour_and_links(messages: &[serde_json::Value]) -> (bool, Vec<String>, Vec<S
             _ => continue,
         };
         for entry in entries.as_array().into_iter().flatten() {
-            coloured |= entry[2].as_str().is_some_and(|c| c.contains("\x1b["));
-            cli.extend(urls(&entry[1]));
+            let coloured = entry[2].as_str().unwrap_or_default();
+            got.cli_coloured |= coloured.contains("\x1b[");
+            got.cli_links.extend(urls(&entry[1]));
+            got.texts
+                .push(entry[0].as_str().unwrap_or_default().to_owned());
+            got.texts.push(coloured.to_owned());
         }
         if m["t"] == "frame" {
             for links in m["links"].as_array().into_iter().flatten() {
-                bazel.extend(urls(links));
+                got.bazel_links.extend(urls(links));
             }
+            got.texts.extend(strings(&m["lines"]));
+            got.texts.extend(strings(&m["colours"]));
         }
     }
-    (coloured, cli, bazel)
+    got
+}
+
+/// The messages of the run in `dir`'s history recorded last, as its
+/// `ui.jsonl` keeps them for the TUI to reopen it from.
+fn last_ui_log(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    let entry = records(dir)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .max_by_key(|e| e.file_name().map(|n| n.to_owned()))
+        .expect("a record");
+    std::fs::read_to_string(entry.join("ui.jsonl"))
+        .expect("ui.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect()
 }
 
 /// A bridged child's lines reach the TUI through pipes but show on its
-/// terminal, so they are coloured and linked as on one: the CLI's own
+/// screen, so they are coloured and linked as on a terminal: the CLI's own
 /// lines keep their colour, and a path to a file of the workspace is a
 /// link, in a line the task prints and in Bazel's console (basil's), in
 /// the messages the TUI shows live and in the `ui.jsonl` it reopens the
-/// run from.
+/// run from. `NO_COLOR` still takes the colour off and leaves the links;
+/// on Terminal.app no URL is written beside a link, as the TUI marks and
+/// opens links itself.
 #[test]
 fn a_bridged_childs_lines_keep_their_colour_and_links() {
     let dir = with_task(
@@ -402,7 +445,7 @@ def config(ctx: ConfigContext):
     )
     .expect("config.axl");
     let credentials = dir.path().join("credentials.json");
-    let env = [
+    let base = [
         ("BAZEL_REAL", common::basil_bin()),
         (
             "ASPECT_CREDENTIALS_FILE",
@@ -419,36 +462,73 @@ def config(ctx: ConfigContext):
             .display()
     );
     let linked = |urls: &[String]| urls.iter().any(|u| u.starts_with(&file));
-    for (args, bazel) in [(&["prints"][..], false), (&["build", "//..."], true)] {
-        let (output, live) = bridged_with(dir.path(), args, &env);
-        assert!(output.status.success(), "{args:?}: {output:?}\n{live:?}");
-        let entry = records(dir.path())
-            .into_iter()
-            .map(|(entry, _)| entry)
-            .max_by_key(|e| e.file_name().map(|n| n.to_owned()))
-            .expect("a record");
-        let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
-        let reopened: Vec<serde_json::Value> = ui
-            .lines()
-            .map(|l| serde_json::from_str(l).expect("json"))
-            .collect();
-        for (how, messages) in [("live", &live), ("reopened", &reopened)] {
-            let (coloured, cli, console) = colour_and_links(messages);
-            assert!(
-                coloured,
-                "{args:?} {how}: the CLI's lines coloured: {messages:?}"
-            );
-            if bazel {
-                assert!(
-                    linked(&console),
-                    "{args:?} {how}: Bazel's lines linked to {file}: {console:?}"
+    for (extra, coloured) in [
+        (None, true),
+        (Some(("NO_COLOR", "1")), false),
+        (Some(("TERM_PROGRAM", "Apple_Terminal")), true),
+    ] {
+        let env: Vec<(&str, &str)> = base.iter().copied().chain(extra).collect();
+        for (args, bazel) in [(&["prints"][..], false), (&["build", "//..."], true)] {
+            let (output, live) = bridged_with(dir.path(), args, &env);
+            let what = format!("{extra:?} {args:?}");
+            assert!(output.status.success(), "{what}: {output:?}\n{live:?}");
+            for (how, messages) in [("live", live), ("reopened", last_ui_log(dir.path()))] {
+                let got = child_lines(&messages);
+                assert_eq!(
+                    got.cli_coloured, coloured,
+                    "{what} {how}: the CLI's lines coloured: {messages:?}"
                 );
-            } else {
+                let links = if bazel {
+                    &got.bazel_links
+                } else {
+                    &got.cli_links
+                };
+                assert!(linked(links), "{what} {how}: linked to {file}: {links:?}");
                 assert!(
-                    linked(&cli),
-                    "{args:?} {how}: the CLI's lines linked to {file}: {cli:?}"
+                    !got.texts.iter().any(|t| t.contains("vscode://")),
+                    "{what} {how}: a URL written beside a link: {:?}",
+                    got.texts
                 );
             }
+        }
+    }
+}
+
+/// A bridged child takes the TUI's screen as its terminal: its stdout takes
+/// colour as its stderr does, so a program its task runs is told to colour
+/// its output (`FORCE_COLOR`), and its theme reads the background the TUI's
+/// terminal said (the offer's `bg`), not the dark one `COLORFGBG` would
+/// otherwise say, which the TUI's own run has none of here.
+#[test]
+fn a_bridged_child_colours_as_the_tui_screen_does() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("stdout colour: %s" % ctx.std.io.stdout.color)
+    print("background: %s" % ctx.std.theme.info()["background"])
+    ctx.std.process.command("sh").args(["-c", 'echo "force=$FORCE_COLOR"']).spawn().wait()
+    return 0
+
+shows = task(implementation = _impl, summary = "x")
+"#,
+    );
+    for bg in ["light", "dark"] {
+        let offer = serde_json::json!({
+            "pid": std::process::id(), "fd": 3, "cols": 100, "rows": 30, "bg": bg,
+        })
+        .to_string();
+        let (output, messages) = bridged_with(
+            dir.path(),
+            &["shows"],
+            &[("ASPECT_BRIDGE", &offer), ("COLORFGBG", "")],
+        );
+        assert!(output.status.success(), "{bg}: {output:?}\n{messages:?}");
+        let lines = cli_texts(&messages);
+        for want in [
+            "stdout colour: True".to_owned(),
+            format!("background: {bg}"),
+            "force=1".to_owned(),
+        ] {
+            assert!(lines.contains(&want), "{bg}: {want}: {lines:?}");
         }
     }
 }

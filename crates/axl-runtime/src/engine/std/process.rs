@@ -372,7 +372,8 @@ impl Command {
     /// stderr. An unmarked one reads `/dev/null`, has its stdout and stderr
     /// piped (one pipe for both when the CLI's are one file, their order
     /// kept), colour forced on (`FORCE_COLOR`, `CLICOLOR_FORCE`) when its
-    /// stdout reaches a colour terminal through the CLI unless the task set
+    /// stdout reaches a colour terminal through the CLI (or, in the TUI's
+    /// bridged child, the TUI's screen) unless the task set
     /// them or the CLI inherited them, and while a full screen holds the
     /// terminal, no controlling terminal.
     fn streams(&self, interactive: bool) -> anyhow::Result<Forward> {
@@ -695,8 +696,8 @@ impl Command {
 
     /// For a spawn with `bridge()`: a pipe whose write end the child gets on
     /// [`bridge::FD`] ([`Command::streams`]' closure), both ends closed on
-    /// exec here, and [`bridge::VAR`] naming this process, the descriptor
-    /// and the screen size. Without, the variable a spawn of this command
+    /// exec here, and [`bridge::VAR`] naming this process, the descriptor,
+    /// the screen size and its background. Without, the variable a spawn of this command
     /// set taken back, and no descriptor passed.
     fn bridge_pipe(&self) -> anyhow::Result<Option<(std::io::PipeReader, std::io::PipeWriter)>> {
         let mut cmd = self.inner.borrow_mut();
@@ -723,7 +724,13 @@ impl Command {
             let dir = bridge::make_run_dir();
             cmd.env(
                 bridge::VAR,
-                bridge::offer_value(process::id(), cols, rows, dir.as_deref()),
+                bridge::offer_value(
+                    process::id(),
+                    cols,
+                    rows,
+                    dir.as_deref(),
+                    crate::theme::learnt_background(),
+                ),
             );
             *self.bridge_dir.borrow_mut() = dir;
             self.bridge_env.set(true);
@@ -1725,8 +1732,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
 
     /// Spawn the child, an aspect-cli, as a bridged child of this process:
     /// it reports to it on a pipe of its own (its fd 3, named in
-    /// `ASPECT_BRIDGE` with this process's pid and the screen size `cols` by
-    /// `rows` it shows the run in), which `Child.bridge()` reads, one JSON
+    /// `ASPECT_BRIDGE` with this process's pid, the screen size `cols` by
+    /// `rows` it shows the run in and the background its terminal said it
+    /// has), which `Child.bridge()` reads, one JSON
     /// message a line. The child heeds it only as this process's child. It
     /// leads a process group of its own (`process_group(0)`, unless one was
     /// given), so a SIGINT to it as a terminal's reaches its run alone; so it

@@ -26,7 +26,9 @@
 //! or `COLORFGBG` is a known background and gets the fixed colours; the
 //! system's light or dark preference ([`system_appearance`]) picks the
 //! variant but keeps the theme's `follow_terminal` roles on the terminal's
-//! own colours; with neither, the dark variant does the same.
+//! own colours; with neither, the dark variant does the same. What the
+//! terminal says of its background ([`learn_background`]) is known too; a
+//! TUI's bridged child takes what the TUI's terminal said.
 //!
 //! A stream that takes no colour ([`crate::color`], which a non-empty
 //! `NO_COLOR` turns off) gets plain text. When neither does, nothing is read:
@@ -127,8 +129,9 @@ impl Inputs {
         }
     }
 
-    /// The process's own. A unit test's process has none: no environment, no
-    /// home, no colour.
+    /// The process's own, with any background learnt before it had a theme
+    /// ([`learn_background`]). A unit test's process has none: no
+    /// environment, no home, no colour.
     pub fn of_process() -> Inputs {
         if cfg!(test) {
             let off = StreamColor {
@@ -139,6 +142,7 @@ impl Inputs {
         }
         Inputs {
             process: true,
+            learnt: *LEARNT_EARLY.lock().unwrap_or_else(|e| e.into_inner()),
             ..Inputs::snapshot(
                 StreamColor::of_process(),
                 |name| std::env::var_os(name),
@@ -332,13 +336,18 @@ pub fn flush_warnings() {
     }
 }
 
+/// A background learnt before the process had a theme (a bridged child's,
+/// from the TUI's offer), which [`Inputs::of_process`] starts from.
+static LEARNT_EARLY: Mutex<Option<Appearance>> = Mutex::new(None);
+
 /// The terminal's background, now the terminal has said it (the full-screen
-/// console's OSC 11 query): the process's theme is resolved again as if it
-/// had been known from the start, so a family's `follow_terminal` roles take
-/// their fixed values, and every run's theme (`ctx.std.theme`) follows. It
-/// changes nothing where something surer decided (an explicit `appearance`
-/// or variant, `COLORFGBG`, a CI host), or before the process has a theme.
-/// Idempotent, and safe from any thread.
+/// console's OSC 11 query, or the TUI's, in its bridged child): the
+/// process's theme is resolved again as if it had been known from the
+/// start, so a family's `follow_terminal` roles take their fixed values,
+/// and every run's theme (`ctx.std.theme`) follows; before the process has
+/// a theme, it is resolved with it when it first is. It changes nothing
+/// where something surer decided (an explicit `appearance` or variant,
+/// `COLORFGBG`, a CI host). Idempotent, and safe from any thread.
 ///
 /// Palettes already captured are not updated: a console that is running
 /// (its `Config::palette`) and output coloured on request ([`shown`]) keep
@@ -347,7 +356,8 @@ pub fn learn_background(bg: Appearance) {
     let Ok(mut state) = STATE.lock() else {
         return;
     };
-    let Some(state) = state.as_mut() else {
+    let Some(state) = state.as_mut().filter(|s| s.inputs.is_some()) else {
+        *LEARNT_EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(bg);
         return;
     };
     let Some(inputs) = state.inputs.as_mut() else {
@@ -360,6 +370,16 @@ pub fn learn_background(bg: Appearance) {
     let inputs = inputs.clone();
     let (palette, _) = resolve_with(&inputs, &state.axl);
     publish(state, &Arc::new(palette));
+}
+
+/// The background the process's terminal said it has
+/// ([`learn_background`]), if it said.
+pub fn learnt_background() -> Option<Appearance> {
+    let state = STATE.lock().ok()?;
+    state.as_ref().and_then(|s| s.inputs.as_ref()).map_or_else(
+        || *LEARNT_EARLY.lock().unwrap_or_else(|e| e.into_inner()),
+        |i| i.learnt,
+    )
 }
 
 /// The palette for output the user asked to colour (`--color=yes`, so
