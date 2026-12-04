@@ -310,11 +310,12 @@ def _find_config(data: dict[str, typing.Any], group: str, dir: str | None = None
             break
     return anchor, config_rel, found["config"]
 
-def _expand_paths(data: dict[str, typing.Any], group: str, imp: str) -> list[str]:
-    _, _, c = _find_config(data, group)
+def _expand_paths(data: dict[str, typing.Any], group: str, from_path: str, written: str) -> list[str]:
+    """`TsWorkspace.ExpandPaths`: the workspace paths the tsconfig of the directory of `from_path` maps `written`, an import as written in that file, to, each read as a path (`toExpandedImportSpecPath`): a leading `.` is part of a name such as `.gen`, never relative to the importer."""
+    _, _, c = _find_config(data, group, _rel_dir(from_path))
     if c == None:
         return []
-    return tsconfig.expand_paths(c, imp)
+    return [_import_spec_path("", "", p) for p in tsconfig.expand_paths(c, from_path, written)]
 
 # Generation
 
@@ -1216,7 +1217,7 @@ def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], inf
             rels.extend(_nearest_candidates(ctx.data["cfg"]["rel"], imp))
             continue
         rels.append(imp)
-        rels.extend(_expand_paths(ctx.data, info["group"], imp))
+        rels.extend(_expand_paths(ctx.data, info["group"], i["src"], i["path"]))
         if pkg == None:
             continue
         if node.is_subpath_import(imp):
@@ -1408,8 +1409,8 @@ def _resolve_named(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str)
     kind, labels = _matches(ctx, _find(ctx, i["imp"]), i, i["imp"])
     if kind != "not_found":
         return kind, labels
-    for p in _expand_paths(ctx.data, group, i["path"]):
-        kind, labels = _matches(ctx, _find(ctx, _import_spec_path("", i["src"], p)), i, i["imp"])
+    for p in _expand_paths(ctx.data, group, i["src"], i["path"]):
+        kind, labels = _matches(ctx, _find(ctx, p), i, i["imp"])
         if kind != "not_found":
             return kind, labels
     f = _file_label(ctx, i["imp"])
@@ -1438,8 +1439,8 @@ def _resolve_file(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) 
         if kind != "not_found":
             return kind, labels
     for _, written in spellings:
-        for p in _expand_paths(ctx.data, group, written):
-            kind, labels = _matches(ctx, _find(ctx, _import_spec_path("", i["src"], p)), i, i["imp"])
+        for p in _expand_paths(ctx.data, group, i["src"], written):
+            kind, labels = _matches(ctx, _find(ctx, p), i, i["imp"])
             if kind != "not_found":
                 return kind, labels
     for imp, _ in spellings:
