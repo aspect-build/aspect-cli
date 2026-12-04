@@ -67,6 +67,16 @@ def _test_hunk_edit_blocks():
     _eq("a zero-context insertion has nothing to sit on", blocks("--- a/f\n+++ b/f\n@@ -1,0 +2 @@\n+X\n"), [])
     _eq("a final newline alone changes no text", blocks("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"), [])
 
+    def edited(patch):
+        return [(b["start_line"], b["end_line"], b["edited_start_line"], b["edited_end_line"]) for b in hunk_edit_blocks(parse(patch)[0]["hunks"][0])]
+
+    _eq("a deletion edits only its own lines", edited("--- a/f\n+++ b/f\n@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n"), [(1, 3, 2, 3)])
+    _eq("merged deletions edit the line between", edited("--- a/f\n+++ b/f\n@@ -1,3 +1,1 @@\n-a\n b\n-c\n"), [(1, 3, 1, 3)])
+    _eq("an insertion edits the line it sits on", edited("--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n+X\n b\n"), [(1, 1, 1, 1)])
+    _eq("a deletion below a blank line takes the line below", blocks("--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n \n-b\n c\n"), [(2, 3, "c", 1, 0)])
+    _eq("a deletion between blank lines has nothing to sit on", blocks("--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n \n-b\n  \n"), [])
+    _eq("a carriage return leaves a block out", blocks("--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n"), [])
+
 def _impl(ctx: TaskContext) -> int:
     _test_scan()
     _test_parse()
