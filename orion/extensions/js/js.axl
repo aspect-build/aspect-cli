@@ -1510,20 +1510,24 @@ def _find_lacking(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
     return ctx.find_lacking(LANG, path) or ctx.find_lacking(PACKAGE_JSON_LANG, path)
 
 def _lacking_error(i: list, f: orion.FindResult) -> str:
-    """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its attributes `f.lacks_in` lack once merged. An attribute marked `# keep`, or of a rule marked `# keep`, reads "kept srcs"; any other, whose value the merge cannot merge or does not merge, is named with its value (`_sketch`), such as "srcs glob(...)". The fix is for the first attribute: a value of `glob()`s only must match the file, and any other must list it."""
+    """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its attributes `f.lacks_in` lack once merged. An attribute marked `# keep`, or of a rule marked `# keep`, reads "kept srcs"; any other, whose value the merge cannot merge or does not merge, is named with its value (`_sketch`), such as "srcs glob(...)". The fix is for the first attribute: a value of `glob()`s only must match the file, and any other must list it.
+
+    The rule is named as `//pkg` or `//pkg:name`, without the main repository's module name the index records: only rules of this repository lack a file."""
+    l = labels.parse(f.label)
+    rule = labels.new("", l.pkg, l.name) if l != None else f.label
     named = []
     for a in f.lacks_in:
         named.append("kept " + a.attr if _kept_by_mark(a) else a.attr + " " + _sketch(a.value))
     first = f.lacks_in[0]
     verb = "don't" if len(named) > 1 or _kept_by_mark(first) else "doesn't"
     if not _kept_by_mark(first) and not [t for t in _terms(first.value) if t.glob == None]:
-        fix = "make %s match %s" % ("it" if len(named) == 1 else "%s's %s" % (f.label, first.attr), f.lacks)
+        fix = "make %s match %s" % ("it" if len(named) == 1 else "%s's %s" % (rule, first.attr), f.lacks)
     else:
-        fix = "add it to %s's %s" % (f.label, first.attr)
+        fix = "add it to %s's %s" % (rule, first.attr)
     return "Import %s from %s: %s's %s %s hold %s; %s" % (
         go_quote(i[_PATH]),
         go_quote(i[_SRC]),
-        f.label,
+        rule,
         " and ".join(named),
         verb,
         f.lacks,
