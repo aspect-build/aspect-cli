@@ -1,8 +1,9 @@
 //! The embedded task catalog lets a run leave the builtin task files out of
-//! phase 1: every command reads the same with it as with
-//! `ASPECT_TASK_CATALOG=off`, which evaluates every file up front, a
-//! dispatched task's file is evaluated when it runs, and the builtin files a
-//! config needed are kept for the next run to evaluate in phase 1.
+//! phase 1: every command reads the same with `ASPECT_TASK_CATALOG=on` as
+//! with `off`, which evaluates every file up front, a dispatched task's file
+//! is evaluated when it runs, and the builtin files a config needed are kept
+//! for the next run to evaluate in phase 1. Each run says which it wants,
+//! since a cargo debug build evaluates every file unless told otherwise.
 //!
 //! Spawns the real CLI, each test with a cache of its own.
 
@@ -66,7 +67,7 @@ impl Workspace {
         Workspace { dir }
     }
 
-    /// `aspect <args>`, with the task catalog unless `catalog` is false.
+    /// `aspect <args>`, with the task catalog or, `catalog` false, without.
     fn run_with(&self, catalog: bool, env: &[(&str, &str)], args: &[&str]) -> Output {
         let root = self.dir.path();
         let mut command = common::aspect_command();
@@ -79,9 +80,7 @@ impl Workspace {
             .env("ASPECT_HISTORY_DIR", root.join("history"))
             .env("HOME", root.join("home"))
             .envs(env.iter().copied());
-        if !catalog {
-            command.env("ASPECT_TASK_CATALOG", "off");
-        }
+        command.env("ASPECT_TASK_CATALOG", if catalog { "on" } else { "off" });
         command
             .output()
             .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")))

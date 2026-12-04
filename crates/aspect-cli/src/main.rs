@@ -143,6 +143,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         spawn_telemetry();
     }
 
+    // Parsed beside the steps below, which do not need it.
+    let task_catalog = std::thread::spawn(builtins::task_catalog);
+
     let mut _tracing = time("tracing", trace::init);
     // Debug lines from config.axl and other start-up AXL print before the
     // console resolves the level; an invalid value fails there.
@@ -192,17 +195,15 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     // of phase 1 and evaluated only when needed (`MultiPhaseEval::defer_tasks`),
     // except those the repository's configs needed last time.
     let (task_catalog, eager_task_files) = step("read_task_catalog", || {
-        let catalog = builtins::task_catalog(&builtins.tree);
+        let catalog = task_catalog.join().ok().flatten();
         let path = disk_store.deps_path().join(".eager-task-files");
         let eager = match &catalog {
-            Some(_) => builtins::read_eager_task_files(&path, &builtins.tree),
+            Some(_) => builtins::read_eager_task_files(&path, &cargo_pkg_short_version()),
             None => Default::default(),
         };
         (catalog, (path, eager))
     });
-    let tree = builtins.tree;
-    let module_roots =
-        step_async("store", disk_store.expand_store(&root_mod, builtins.roots)).await?;
+    let module_roots = step_async("store", disk_store.expand_store(&root_mod, builtins)).await?;
 
     let modules = step("modules", || -> Result<Vec<Mod>, anyhow::Error> {
         let mut modules: Vec<Mod> = vec![];
@@ -315,7 +316,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     if wanted.iter().any(|label| !eager.contains(label)) {
                         let mut eager = eager.clone();
                         eager.extend(wanted);
-                        builtins::write_eager_task_files(path, &tree, &eager);
+                        builtins::write_eager_task_files(path, &cli_version, &eager);
                     }
                 });
             }

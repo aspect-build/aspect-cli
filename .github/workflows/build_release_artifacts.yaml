@@ -86,6 +86,14 @@ jobs:
           common --credential_helper=cache.aspect.build=${helper_dir}/credential-helper
           common --credential_helper=bes.aspect.build=${helper_dir}/credential-helper
           EOF
+      - name: Check the task catalog against the builtin tree
+        # The release binary reads its builtin tasks from the generated task
+        # catalog. Main does not require a pull request to be up to date
+        # before it merges, so two that each passed CI can leave the catalog
+        # stale together; this refuses to build a release from such a commit.
+        run: |
+          bazel test --config=ci //crates/aspect-cli:test \
+            --test_filter=builtins::tests::the_task_catalog_is_what_the_builtin_tree_evaluates_to
       - name: Build release artifacts
         # `release.sh` (genrule output of //bazel/release:release.bzl) cps
         # bazel-out paths directly without declaring the binaries / .sha256

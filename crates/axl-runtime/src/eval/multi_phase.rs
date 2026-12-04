@@ -268,26 +268,19 @@ pub struct MultiPhaseEval<'v, 'e, 'l, 'm> {
     /// ([`Self::load_internal_tasks`]).
     internal_tasks: bool,
     /// The builtin module's task files phase 1 leaves out
-    /// ([`Self::defer_tasks`]), by path.
-    deferred: HashMap<PathBuf, DeferredEntry<'m>>,
+    /// ([`Self::defer_tasks`]), and where each is in it, by path.
+    deferred: Option<(Rc<BuiltinFileLoader>, HashMap<PathBuf, usize>)>,
 }
 
-/// A builtin task file phase 1 leaves out: the module it is evaluated in,
-/// its `use_task` label, its number in the task map's deferred files, and the
-/// tasks it was recorded to define, until phase 1 makes their stand-ins.
-struct DeferredEntry<'m> {
-    scope: &'m Mod,
-    label: String,
-    file: usize,
-    tasks: RefCell<Vec<TaskDescriptor>>,
-}
-
-/// One builtin task file [`MultiPhaseEval::defer_tasks`] left out.
+/// One builtin task file [`MultiPhaseEval::defer_tasks`] left out: the
+/// module it is evaluated in, where, its `use_task`, and the tasks it was
+/// recorded to define until phase 1 makes their stand-ins.
 struct DeferredFile {
     scope: &'static Mod,
     path: PathBuf,
     label: String,
     symbols: Vec<String>,
+    tasks: RefCell<Vec<TaskDescriptor>>,
 }
 
 /// Evaluates the builtin task files [`MultiPhaseEval::defer_tasks`] left
@@ -320,6 +313,11 @@ impl DeferredFileLoader for BuiltinFileLoader {
             tasks.push(heap.alloc(thaw_task(&frozen, symbol, heap)?));
         }
         Ok(tasks)
+    }
+
+    fn label(&self, file: usize) -> String {
+        let f = &self.files[file];
+        format!("@{}//{}", f.scope.name, f.label)
     }
 }
 
@@ -360,7 +358,7 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
             hooks_value: TaskHooks::alloc(heap),
             task_groups: RefCell::new(Vec::new()),
             internal_tasks: true,
-            deferred: HashMap::new(),
+            deferred: None,
         }
     }
 
@@ -385,12 +383,11 @@ impl<'v, 'e> MultiPhaseEval<'v, 'e, 'static, 'static> {
     /// put a [`DeferredTask`] stand-in where each of their tasks would be. A
     /// file is evaluated, and its tasks take their stand-ins' places, when
     /// a config looks one of its tasks up, looks up a key no task has or
-    /// iterates `ctx.tasks` ([`TaskMap`]), when one of
-    /// its tasks is dispatched ([`Self::evaluate_deferred_task`]), or when
-    /// everything is wanted ([`Self::evaluate_all_deferred`]). Until then
-    /// help, `describe` and parsing see the stand-ins, which show the CLI
-    /// what the tasks would. The caller checks that `catalog` describes the
-    /// builtin tree being run ([`TaskCatalog::tree`]).
+    /// iterates `ctx.tasks` ([`TaskMap`]), or when one of its tasks is
+    /// dispatched ([`Self::evaluate_deferred_task`]). Until then help,
+    /// `describe` and parsing see the stand-ins, which show the CLI what the
+    /// tasks would. The caller vouches that `catalog` was made from the
+    /// builtin tree being run.
     ///
     /// Only a `use_task` of the builtin module recorded with the same symbols
     /// is deferred, never an internal task file, nor one whose label is in
@@ -411,27 +408,27 @@ impl<'v, 'e> MultiPhaseEval<'v, 'e, 'static, 'static> {
                 let Some(recorded) = catalog.take_file(label, symbols) else {
                     continue;
                 };
-                self.deferred.insert(
-                    path.clone(),
-                    DeferredEntry {
-                        scope,
-                        label: label.clone(),
-                        file: files.len(),
-                        tasks: RefCell::new(recorded.tasks),
-                    },
-                );
                 files.push(DeferredFile {
                     scope,
                     path: path.clone(),
                     label: label.clone(),
                     symbols: symbols.clone(),
+                    tasks: RefCell::new(recorded.tasks),
                 });
             }
         }
-        if !files.is_empty() {
-            let loader = DeferredLoaderId::register(Rc::new(BuiltinFileLoader { loader, files }));
-            self.task_map().defer_to(loader);
+        if files.is_empty() {
+            return;
         }
+        let at = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.clone(), i))
+            .collect();
+        let files = Rc::new(BuiltinFileLoader { loader, files });
+        self.task_map()
+            .set_deferred_loader(DeferredLoaderId::register(files.clone()));
+        self.deferred = Some((files, at));
     }
 }
 
@@ -494,7 +491,7 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
         let mut out = PhaseFailures::default();
 
         let skip_internal = !self.internal_tasks;
-        let deferred = &self.deferred;
+        let deferred = self.deferred.as_ref().map(|(_, at)| at);
         let roots = scripts
             .iter()
             .map(|path| (root_mod, path.clone()))
@@ -504,7 +501,8 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
                     .iter()
                     .filter(move |(path, (label, _))| {
                         !(skip_internal && internal_task_file(r#mod, label))
-                            && !(is_builtin_module(r#mod) && deferred.contains_key(*path))
+                            && !(is_builtin_module(r#mod)
+                                && deferred.is_some_and(|at| at.contains_key(*path)))
                     })
                     .map(move |(path, _)| (r#mod, path.clone()));
                 let features = r#mod
@@ -529,12 +527,7 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
                     if self.skips(mode, label) {
                         continue;
                     }
-                    if let Some(entry) = self
-                        .deferred
-                        .get(abs_path)
-                        .filter(|_| is_builtin_module(mode))
-                    {
-                        self.insert_deferred(entry);
+                    if is_builtin_module(mode) && self.insert_deferred(abs_path) {
                         continue;
                     }
                     if let Err(error) = self.eval_used_tasks(mode, abs_path, label, symbols) {
@@ -825,38 +818,49 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
             .expect("self.tasks is a TaskMap")
     }
 
-    /// Insert the stand-ins of the tasks of deferred file `entry`.
-    fn insert_deferred(&self, entry: &DeferredEntry<'m>) {
+    /// Insert the stand-ins of the tasks of the builtin task file at `path`,
+    /// if it is deferred; whether it is.
+    fn insert_deferred(&self, path: &Path) -> bool {
+        let Some((files, at)) = &self.deferred else {
+            return false;
+        };
+        let Some(&file) = at.get(path) else {
+            return false;
+        };
         let heap = self.heap();
-        for descriptor in entry.tasks.take() {
+        let deferred = &files.files[file];
+        for descriptor in deferred.tasks.take() {
             self.task_map().insert(heap.alloc(DeferredTask::new(
-                entry.file,
+                file,
                 descriptor,
-                &entry.scope.root,
+                &deferred.scope.root,
             )));
         }
+        true
     }
 
     /// The `use_task` labels of the deferred task files evaluated so far,
     /// sorted: whether a config looked their tasks up or loaded them, or
     /// something else needed them.
     pub fn evaluated_deferred_files(&self) -> Vec<String> {
-        let mut labels: Vec<String> = self
-            .deferred
+        let Some((files, _)) = &self.deferred else {
+            return vec![];
+        };
+        let mut labels: Vec<String> = files
+            .files
             .iter()
-            .filter(|(path, _)| self.loader.loaded_module(path).is_some())
-            .map(|(_, entry)| entry.label.clone())
+            .filter(|f| self.loader.loaded_module(&f.path).is_some())
+            .map(|f| f.label.clone())
             .collect();
         labels.sort();
         labels
     }
 
-    /// The task catalog of the builtin tree `tree`, from its task files
-    /// evaluated so far: every `use_task` of the builtin module, but its
-    /// internal task files, whose symbols all name tasks
-    /// [`TaskDescriptor::of`] can record. For a run that deferred nothing,
-    /// after phase 1.
-    pub fn task_catalog(&self, tree: String) -> TaskCatalog {
+    /// The task catalog of the builtin task files evaluated so far: every
+    /// `use_task` of the builtin module, but its internal task files, whose
+    /// symbols all name tasks [`TaskDescriptor::of`] can record. For a run
+    /// that deferred nothing, after phase 1.
+    pub fn task_catalog(&self) -> TaskCatalog {
         let mut files = vec![];
         for scope in self
             .loader
@@ -887,7 +891,7 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
                 }
             }
         }
-        TaskCatalog::new(tree, files)
+        TaskCatalog::new(files)
     }
 
     /// Evaluate the file of the task at `task_index` in [`Self::tasks`] if it
@@ -906,6 +910,7 @@ impl<'v, 'e, 'l, 'm> MultiPhaseEval<'v, 'e, 'l, 'm> {
 
     /// Evaluate every deferred task file, leaving [`Self::tasks`] as phase 1
     /// would have made it without [`Self::defer_tasks`].
+    #[cfg(test)]
     pub fn evaluate_all_deferred(&self) -> Result<(), EvalError> {
         Ok(self.task_map().evaluate_all_deferred(self.heap())?)
     }
@@ -2867,7 +2872,7 @@ beta = task(summary = "Beta.", implementation = _impl)
             fn catalog(&self) -> TaskCatalog {
                 self.run(None, |mpe, p1, _| {
                     assert!(p1.is_empty(), "{p1:?}");
-                    mpe.task_catalog("tree".into())
+                    mpe.task_catalog()
                 })
             }
         }
@@ -3028,17 +3033,31 @@ beta = task(summary = "Beta.", implementation = _impl)
             assert_eq!(errors(Some(&catalog)), eager);
         }
 
+        /// Whatever a task shows the CLI that changed since the catalog was
+        /// made fails its file's evaluation, naming the file as a user would.
         #[test]
         fn a_file_that_differs_from_its_record_fails_loudly() {
-            let fx = Fixture::new(NO_CONFIG);
-            let catalog = fx.catalog();
-            std::fs::write(fx.path("a.axl"), ALPHA.replace("Alpha.", "Changed.")).unwrap();
-            fx.run(Some(&catalog), |mpe, _, _| {
-                let alpha = index_of(mpe, "alpha");
-                let err = mpe.evaluate_deferred_task(alpha).unwrap_err().to_string();
-                assert!(err.contains("internal error"), "{err}");
-                assert_eq!(deferred(mpe), [true, true], "nothing moved");
-            });
+            for (what, from, to) in [
+                ("summary", "Alpha.", "Changed."),
+                ("an arg's default", r#"default = "x""#, r#"default = "y""#),
+                ("group", r#"group = ["g"]"#, r#"group = ["h"]"#),
+                ("display", "group = [", r#"display = "view", group = ["#),
+            ] {
+                let fx = Fixture::new(NO_CONFIG);
+                let catalog = fx.catalog();
+                assert!(ALPHA.contains(from), "{what}");
+                std::fs::write(fx.path("a.axl"), ALPHA.replace(from, to)).unwrap();
+                fx.run(Some(&catalog), |mpe, _, _| {
+                    let alpha = index_of(mpe, "alpha");
+                    let err = mpe.evaluate_deferred_task(alpha).unwrap_err().to_string();
+                    assert!(
+                        err.contains("internal error: @aspect//a.axl")
+                            && err.contains("ASPECT_TASK_CATALOG=off"),
+                        "{what}: {err}"
+                    );
+                    assert_eq!(deferred(mpe), [true, true], "{what}: nothing moved");
+                });
+            }
         }
     }
 }

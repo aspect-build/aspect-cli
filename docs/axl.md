@@ -601,3 +601,11 @@ shell = task(
     implementation = _shell_impl,
 )
 ```
+
+**§20 The task catalog.** The CLI's builtin tasks are recorded in a generated
+catalog (`crates/aspect-cli/src/builtins/task_catalog.json`), which release
+and Bazel builds read in place of evaluating every builtin task file. When a
+change alters what a builtin task shows the CLI (a task, its help text, its
+args or their defaults), run `tools/gen_task_catalog.sh`; `cargo test -p
+aspect-cli` fails until you do. `ASPECT_TASK_CATALOG=on` makes a cargo debug
+build use the catalog too, and `off` makes any build evaluate every file.

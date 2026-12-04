@@ -12,7 +12,7 @@
 //! hands out or looks up holds it, so it takes no name from a repository.
 //!
 //! An entry may be a [`DeferredTask`], standing in for a task whose file has
-//! not been evaluated ([`TaskMap::defer_to`]). Starlark never sees one:
+//! not been evaluated ([`TaskMap::set_deferred_loader`]). Starlark never sees one:
 //! looking a deferred task up evaluates its file first and puts the real
 //! tasks in their stand-ins' places, a key no entry has evaluates every
 //! deferred file before failing, and iterating the map evaluates every
@@ -78,7 +78,7 @@ fn lookup<'v>(key: &str, values: impl Iterator<Item = Value<'v>>) -> starlark::R
     )))
 }
 
-#[derive(ProvidesStaticType, NoSerialize, Allocative)]
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct TaskMap<'v> {
     #[allocative(skip)]
     entries: RefCell<Vec<Value<'v>>>,
@@ -88,15 +88,6 @@ pub struct TaskMap<'v> {
     /// Evaluates the files of the [`DeferredTask`]s in `entries`.
     #[allocative(skip)]
     deferred_loader: Cell<Option<DeferredLoaderId>>,
-}
-
-impl fmt::Debug for TaskMap<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TaskMap")
-            .field("entries", &self.entries)
-            .field("internal", &self.internal)
-            .finish_non_exhaustive()
-    }
 }
 
 impl<'v> TaskMap<'v> {
@@ -114,7 +105,7 @@ impl<'v> TaskMap<'v> {
 
     /// What evaluates the files of the [`DeferredTask`]s inserted from now
     /// on, when they are needed.
-    pub fn defer_to(&self, loader: DeferredLoaderId) {
+    pub fn set_deferred_loader(&self, loader: DeferredLoaderId) {
         self.deferred_loader.set(Some(loader));
     }
 
@@ -129,8 +120,8 @@ impl<'v> TaskMap<'v> {
     /// Evaluate deferred file `file` and put each of its tasks in its
     /// stand-in's place, so no entry moves. A no-op once the file has been
     /// evaluated. Tasks that do not match their stand-ins one for one fail
-    /// it: the embedded task catalog, which a test checks against every
-    /// builtin task file, says otherwise of the tree it was made from.
+    /// it, with an internal error: the task catalog the stand-ins came from
+    /// says otherwise, which its test keeps from shipping.
     pub fn evaluate_deferred(&self, file: usize, heap: Heap<'v>) -> anyhow::Result<()> {
         let at_stand_ins = |entries: &[Value<'v>]| -> Vec<usize> {
             entries
@@ -163,14 +154,12 @@ impl<'v> TaskMap<'v> {
                     .is_some_and(|task| stand_in.describes(task))
             });
         if !matched {
-            let path = entries[slots[0]]
-                .downcast_ref::<DeferredTask>()
-                .map(|d| TaskLike::path(d).display().to_string())
-                .unwrap_or_default();
             return Err(anyhow!(
-                "internal error: {path} defines other tasks than the CLI's task catalog \
-                 records; the catalog was not regenerated with the builtin tree \
-                 (tools/gen_task_catalog.sh)"
+                "internal error: {} defines other tasks than the CLI's task catalog \
+                 records for it. Please report this at \
+                 https://github.com/aspect-build/aspect-cli/issues; meanwhile \
+                 ASPECT_TASK_CATALOG=off works around it",
+                loader.label(file)
             ));
         }
         for (slot, task) in slots.into_iter().zip(real) {
