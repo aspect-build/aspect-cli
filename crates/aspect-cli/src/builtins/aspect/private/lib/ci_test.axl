@@ -21,7 +21,10 @@ variables alone, without an authenticated API call:
                        checkout's origin remote off a recognized host, and
                        `""` when nothing names one.
   - `resolve_build_url` — delegation off GitHub Actions, cached job URLs,
-                       run-level fallback upgrades, and stale-run rejection.
+                       run-level fallback upgrades, stale-run rejection, and
+                       a failing jobs lookup made once per job (the job's
+                       `RUNNER_TEMP` carries it to later tasks) until it
+                       expires.
 
 These exercise real `ctx.std.env` — there's no env-mocking layer in AXL —
 so each subtest snapshots and restores the CI env vars it touches.
@@ -37,6 +40,9 @@ load("./github.axl", "github_actions_run_url")
 # each subtest so the harness's own CI environment can't leak in.
 _ENV_KEYS = [
     "ASPECT_JOB_URL_CACHE",
+    "ASPECT_GHA_JOB_LOOKUP",
+    "RUNNER_TEMP",
+    "RUNNER_NAME",
     "GITHUB_ACTIONS",
     "GITHUB_SERVER_URL",
     "GITHUB_REPOSITORY",
@@ -311,6 +317,74 @@ def _test_resolve_build_url_cache(test_ctx):
     ])
     _restore_env(test_ctx, snapshot)
 
+def _test_resolve_build_url_failed_lookup(test_ctx):
+    """A failing jobs lookup costs one request per job, not one per caller:
+    later callers in the task and later tasks of the job (a new process,
+    sharing only `RUNNER_TEMP`) get the run URL without a request until the
+    failure expires. A found URL is reused by later tasks the same way."""
+    run_url = "https://github.com/acme/web/actions/runs/1234"
+    jobs_url = "https://api.github.com/repos/acme/web/actions/runs/1234/jobs?per_page=100&attempt_number=2"
+    snapshot = _snapshot_env(test_ctx)
+    _clear_env(test_ctx)
+    runner_temp = test_ctx.std.fs.mkdtemp(prefix = "ci-test-runner-temp-")
+    lookup_file = runner_temp + "/aspect-gha-job-lookup.json"
+    for name, value in {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "acme/web",
+        "GITHUB_RUN_ID": "1234",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": "test",
+        "RUNNER_TEMP": runner_temp,
+    }.items():
+        test_ctx.std.env.set_var(name, value)
+    calls = []
+    healthy = [False]
+
+    def _get(url, headers):
+        calls.append(url)
+        if healthy[0]:
+            response = struct(status = 200, body = json.encode({"jobs": [{"name": "test", "html_url": run_url + "/job/567"}]}), headers = [])
+        else:
+            response = struct(status = 502, body = "Bad Gateway", headers = [])
+        return struct(catch = lambda: struct(block = lambda: (None, response)))
+
+    ctx = struct(
+        std = struct(env = test_ctx.std.env, fs = test_ctx.std.fs, io = test_ctx.std.io, process = struct(id = lambda: 1)),
+        http = lambda: struct(get = _get),
+    )
+
+    def _new_task():
+        for name in ["ASPECT_JOB_URL_CACHE", "ASPECT_GHA_JOB_LOOKUP"]:
+            test_ctx.std.env.remove_var(name)
+
+    for i in range(3):
+        _eq("failed lookup - call %d falls back to the run URL" % i, resolve_build_url(ctx, existing_app_token = "app-token"), run_url)
+    _eq("failed lookup - one request, not retried, in a task", calls, [jobs_url])
+
+    _new_task()
+    _eq("failed lookup - a later task falls back to the run URL", resolve_build_url(ctx, existing_app_token = "app-token"), run_url)
+    _eq("failed lookup - a later task makes no request", len(calls), 1)
+
+    _new_task()
+    test_ctx.std.env.set_var("GITHUB_JOB", "lint")
+    resolve_build_url(ctx, existing_app_token = "app-token")
+    _eq("failed lookup - another job's failure is not reused", len(calls), 2)
+    test_ctx.std.env.set_var("GITHUB_JOB", "test")
+
+    _new_task()
+    test_ctx.std.fs.write(lookup_file, json.encode({"key": "1234/2/test/", "failed_ms": 0}))
+    healthy[0] = True
+    _eq("failed lookup - retried once it expires", resolve_build_url(ctx, existing_app_token = "app-token"), run_url + "/job/567")
+    _eq("failed lookup - the retry is one request", len(calls), 3)
+
+    _new_task()
+    _eq("found lookup - a later task reuses the job URL", resolve_build_url(ctx, existing_app_token = "app-token"), run_url + "/job/567")
+    _eq("found lookup - a later task makes no request", len(calls), 3)
+
+    test_ctx.std.fs.remove_dir_all(runner_temp)
+    _restore_env(test_ctx, snapshot)
+
 def _test_circleci_artifacts_browse_url(ctx):
     snapshot = _snapshot_env(ctx)
     _clear_env(ctx)
@@ -375,9 +449,10 @@ def _test_impl(ctx):
     _test_detect_build_url_cache_first(ctx)
     _test_resolve_build_url_off_gha(ctx)
     _test_resolve_build_url_cache(ctx)
+    _test_resolve_build_url_failed_lookup(ctx)
     _test_circleci_artifacts_browse_url(ctx)
     _test_repository(ctx)
-    print("ci.axl: OK (10 sections)")
+    print("ci.axl: OK (11 sections)")
     return 0
 
 ci_tests = task(
