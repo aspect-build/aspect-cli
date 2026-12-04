@@ -588,6 +588,7 @@
     "orion-regressions/js_kind_change_same_mapped_kind": "pass",
     "orion-regressions/js_kind_change_scalar_assets": "pass",
     "orion-regressions/js_library_marked_assets_kept_entry": "pass",
+    "orion-regressions/js_library_marked_assets_kept_entry_unimported": "pass",
     "orion-regressions/js_literal_none_attrs": "pass",
     "orion-regressions/js_non_ascii_messages": "pass",
     "orion-regressions/js_non_ascii_package": "pass",

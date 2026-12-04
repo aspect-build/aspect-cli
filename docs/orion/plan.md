@@ -1802,9 +1802,12 @@ Each entry names its fixtures and the aspect-gazelle issue or pull request about
 or says none is filed yet. A fixture of a difference carries Orion's expected output,
 and its `corpus.json` entry records the difference as a structured `reference_skew`:
 what Orion does and why (`reason`), what the reference does and why that is wrong
-(`reference`), and the same `upstream` link. A difference also gets a fixture of the
-nearest input where Orion still matches the reference, settled by the reference, so
-the boundary is pinned.
+(`reference`), the same `upstream` link, and `matching`, the cases of the nearest
+inputs where Orion still matches the reference, settled by the reference, so the
+boundary is pinned. The harness enforces the pairing: a case with a
+`reference_skew` carries the `reference-skew` tag, each `matching` case exists and
+has no `reference_skew` (`orion-parity` refuses a corpus otherwise), and `run`
+fails unless this section names every such case and its `matching` cases by id.
 
 - **buf before proto.** At a buf module root, rules_buf sets proto's
   `strip_import_prefix` to the root. In Gazelle a directory's proto settings are its
@@ -1888,10 +1891,12 @@ the boundary is pinned.
     same error.
 
   aspect-gazelle could adopt the same check, counting the kept entries of a marked
-  list in `dropJsLibraryAssets`, a small follow-up there. The boundary,
-  `orion-regressions/js_kind_change_marked_assets_kept_entry_unimported`, is the
-  same `ts_project` with a kept entry the target does not import, which both drop
-  and exit 0 on. Upstream: none filed yet.
+  list in `dropJsLibraryAssets`, a small follow-up there. The boundaries are the
+  same rules with a kept entry the target does not import, which both drop and exit
+  0 on: the `ts_project`
+  (`orion-regressions/js_kind_change_marked_assets_kept_entry_unimported`) and the
+  `js_library` (`orion-regressions/js_library_marked_assets_kept_entry_unimported`).
+  Upstream: none filed yet.
 - **No warning for a `package_json` library the run leaves missing.** With
   `js_tsconfig_package_deps`, a `ts_config` in a package without its own
   `package.json` depends on the `package_json` library of the package holding the

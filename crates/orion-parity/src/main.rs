@@ -25,8 +25,9 @@
 //!
 //! `run` writes the results file that `ratchet` and `groups` read. Its exit code is
 //! 0 whether cases pass or fail; it fails (2) when a case could not be run (an
-//! unreadable fixture, or a corpus entry that disagrees with it) and when it refuses
-//! a scoreboard update. `ratchet` exits 1 on a violation. `groups --json` prints
+//! unreadable fixture, or a corpus entry that disagrees with it), when
+//! `docs/orion/plan.md` does not name a known difference of the corpus or one of
+//! its matching cases, and when it refuses a scoreboard update. `ratchet` exits 1 on a violation. `groups --json` prints
 //! each group with its stable id, every member case, and the members' suites,
 //! languages, tiers and held-out cases (tiers and held-out cases from
 //! `corpus.json`).
@@ -36,7 +37,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use orion_parity::corpus::{Case, Corpus};
@@ -267,6 +268,21 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+/// Fails unless the plan, `docs/orion/plan.md` two levels above `parity_dir`,
+/// names every known difference of `corpus` and its matching cases
+/// ([`Corpus::check_documented`]). A missing plan names none.
+fn check_documented(parity_dir: &std::path::Path, corpus: &Corpus) -> Result<()> {
+    let path = parity_dir.join("../../docs/orion/plan.md");
+    let plan = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
+    };
+    corpus
+        .check_documented(&plan)
+        .with_context(|| format!("checking {}", path.display()))
+}
+
 fn run(
     parity_dir: &std::path::Path,
     results_path: &std::path::Path,
@@ -275,6 +291,7 @@ fn run(
     let start = Instant::now();
     let (suites, cases) = (&args.suite, &args.case);
     let corpus = Corpus::load(&parity_dir.join("corpus.json"))?;
+    check_documented(parity_dir, &corpus)?;
     if let Some(repos) = Repos::load_if_present(&parity_dir.join("repos.json"))? {
         eprintln!(
             "repos.json: {} tier-2 repositories (run them with `tier2 run`)",

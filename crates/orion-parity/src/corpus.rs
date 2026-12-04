@@ -1,6 +1,8 @@
 //! `orion/parity/corpus.json`: every parity case, with what runs it and how it is
 //! judged. The schema is `orion/parity/schema/corpus.schema.json`; the crate docs
-//! describe each field.
+//! describe each field. [`Corpus::validate`] checks what the schema cannot, and
+//! [`Corpus::check_documented`] that `docs/orion/plan.md` lists every known
+//! difference with its fixtures.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -44,8 +46,8 @@ pub struct Case {
     pub holdout: bool,
     /// Why the reference binary pinned in `orion/parity/reference/versions.json`
     /// does not reproduce this case's expected output, when it does not. The case
-    /// also carries the `reference-skew` tag, and the reference engine skips it,
-    /// so `settle` refuses it. An imported case's expected output stays the
+    /// also carries the [`REFERENCE_SKEW_TAG`] tag, and the reference engine skips
+    /// it, so `settle` refuses it. An imported case's expected output stays the
     /// upstream suite's; a hand-authored case's is Orion's, for a difference the
     /// plan's known differences document ([`ReferenceSkew::Difference`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,7 +94,17 @@ pub struct KnownDifference {
     /// The aspect-gazelle issue or pull request about the difference, or
     /// exactly [`NONE_FILED`].
     pub upstream: String,
+    /// The ids of the cases of the nearest inputs where Orion still matches
+    /// the reference, which pin the boundary of the difference: at least one,
+    /// each a case of the corpus without a `reference_skew`.
+    pub matching: Vec<String>,
 }
+
+/// The tag every case with a `reference_skew` carries.
+pub const REFERENCE_SKEW_TAG: &str = "reference-skew";
+
+/// The heading of the plan section that lists the known differences.
+pub const KNOWN_DIFFERENCES_HEADING: &str = "### Known differences";
 
 /// The `upstream` of a [`KnownDifference`] nobody has reported yet.
 pub const NONE_FILED: &str = "none filed yet";
@@ -112,8 +124,9 @@ impl ReferenceSkew {
         }
     }
 
-    /// Checks a [`KnownDifference`]: every field set, and `upstream` either
-    /// [`NONE_FILED`] or an aspect-gazelle issue or pull request URL.
+    /// Checks a [`KnownDifference`] on its own: every field set, and `upstream`
+    /// either [`NONE_FILED`] or an aspect-gazelle issue or pull request URL.
+    /// [`Corpus::validate`] checks its `matching` cases against the corpus.
     fn validate(&self) -> Result<()> {
         match self {
             ReferenceSkew::Reason(r) if r.is_empty() => bail!("empty reference_skew"),
@@ -121,6 +134,11 @@ impl ReferenceSkew {
             ReferenceSkew::Difference(d) => {
                 if d.reason.is_empty() || d.reference.is_empty() {
                     bail!("reference_skew needs a reason and what the reference does");
+                }
+                if d.matching.is_empty() {
+                    bail!(
+                        "reference_skew needs a matching case: the nearest input where Orion matches the reference, settled by it"
+                    );
                 }
                 let numbered = UPSTREAM_PREFIXES.iter().any(|p| {
                     d.upstream
@@ -193,7 +211,10 @@ impl Corpus {
         Ok(corpus)
     }
 
-    /// Checks the invariants the schema cannot express.
+    /// Checks the invariants the schema cannot express, among them that every
+    /// case with a `reference_skew` carries [`REFERENCE_SKEW_TAG`], and that each
+    /// case a [`KnownDifference`] names as `matching` exists and has no
+    /// `reference_skew`.
     pub fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             bail!(
@@ -220,6 +241,24 @@ impl Corpus {
             }
             if let Some(skew) = &case.reference_skew {
                 skew.validate().with_context(|| case.id.clone())?;
+                if !case.tags.iter().any(|t| t == REFERENCE_SKEW_TAG) {
+                    bail!(
+                        "{}: a case with a reference_skew needs the {REFERENCE_SKEW_TAG:?} tag",
+                        case.id
+                    );
+                }
+                if let ReferenceSkew::Difference(d) = skew {
+                    for m in &d.matching {
+                        match self.cases.iter().find(|c| &c.id == m) {
+                            None => bail!("{}: matching case {m} is not in the corpus", case.id),
+                            Some(c) if c.reference_skew.is_some() => bail!(
+                                "{}: matching case {m} has a reference_skew; name a case settled by the reference",
+                                case.id
+                            ),
+                            Some(_) => {}
+                        }
+                    }
+                }
                 if case.suite() == REGRESSIONS_SUITE
                     && !matches!(skew, ReferenceSkew::Difference(_))
                 {
@@ -253,6 +292,61 @@ impl Corpus {
         }
         Ok(())
     }
+
+    /// Checks that `plan`, the text of `docs/orion/plan.md`, names each case of
+    /// a [`KnownDifference`] and each of its `matching` cases in its
+    /// [`KNOWN_DIFFERENCES_HEADING`] section, so no difference goes
+    /// undocumented. A case id is named when it appears whole, as written in
+    /// `corpus.json`, not as the start of a longer id.
+    pub fn check_documented(&self, plan: &str) -> Result<()> {
+        let mut ids: Vec<&str> = Vec::new();
+        for case in &self.cases {
+            if let Some(ReferenceSkew::Difference(d)) = &case.reference_skew {
+                for id in std::iter::once(&case.id).chain(&d.matching) {
+                    if !ids.contains(&id.as_str()) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let section = known_differences_section(plan)
+            .with_context(|| format!("the plan has no {KNOWN_DIFFERENCES_HEADING:?} section"))?;
+        let missing: Vec<&str> = ids.into_iter().filter(|id| !names(&section, id)).collect();
+        if !missing.is_empty() {
+            bail!(
+                "the plan's known differences do not name {}; list each difference there with its fixtures",
+                missing.join(", ")
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The lines of `plan`'s [`KNOWN_DIFFERENCES_HEADING`] section, up to the next
+/// heading of its level or above.
+fn known_differences_section(plan: &str) -> Option<String> {
+    let mut lines = plan
+        .lines()
+        .skip_while(|l| l.trim_end() != KNOWN_DIFFERENCES_HEADING);
+    lines.next()?;
+    Some(
+        lines
+            .take_while(|l| !l.starts_with("## ") && !l.starts_with("### "))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Whether `text` holds `id` whole, not as part of a longer id.
+fn names(text: &str, id: &str) -> bool {
+    let is_id = |c: char| c.is_ascii_alphanumeric() || "_-/".contains(c);
+    text.match_indices(id).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(is_id)
+            && !text[i + id.len()..].chars().next().is_some_and(is_id)
+    })
 }
 
 /// Whether `s` is a full lowercase hex git SHA-1.
@@ -308,27 +402,38 @@ mod tests {
         assert!(parse(tier2_fixture).is_err());
     }
 
+    /// A corpus of `s/match`, settled by the reference, and case `id` with
+    /// `skew` as its `reference_skew` and `tags` as its tags.
+    fn skewed(id: &str, skew: &str, tags: &str) -> String {
+        format!(
+            r#"{{"version":1,"cases":[
+            {{"id":"s/match","tier":1,"source":{{"fixture":"m"}},"languages":["js"],"reference":"r","arguments":[]}},
+            {{"id":"{id}","tier":1,"source":{{"fixture":"f"}},"languages":["js"],"reference":"r","arguments":[],
+            "reference_skew":{skew},"tags":{tags}}}]}}"#
+        )
+    }
+
+    fn case(id: &str, skew: &str) -> String {
+        skewed(id, skew, r#"["reference-skew"]"#)
+    }
+
+    fn difference(upstream: &str, matching: &str) -> String {
+        format!(
+            r#"{{"reason":"Orion fails","reference":"writes a broken rule","upstream":"{upstream}","matching":{matching}}}"#
+        )
+    }
+
     #[test]
     fn reference_skews() {
-        let case = |id: &str, skew: &str| {
-            format!(
-                r#"{{"version":1,"cases":[{{"id":"{id}","tier":1,"source":{{"fixture":"f"}},
-                "languages":["js"],"reference":"r","arguments":[],"reference_skew":{skew}}}]}}"#
-            )
-        };
-        let difference = |upstream: &str| {
-            format!(
-                r#"{{"reason":"Orion fails","reference":"writes a broken rule","upstream":"{upstream}"}}"#
-            )
-        };
+        let matched = |upstream: &str| difference(upstream, r#"["s/match"]"#);
         let c = parse(&case("s/a", r#""older core""#)).unwrap();
         assert_eq!(
-            c.cases[0].reference_skew.as_ref().unwrap().reason(),
+            c.cases[1].reference_skew.as_ref().unwrap().reason(),
             "older core"
         );
-        let c = parse(&case("orion-regressions/a", &difference(NONE_FILED))).unwrap();
+        let c = parse(&case("orion-regressions/a", &matched(NONE_FILED))).unwrap();
         assert_eq!(
-            c.cases[0].reference_skew.as_ref().unwrap().reason(),
+            c.cases[1].reference_skew.as_ref().unwrap().reason(),
             "Orion fails"
         );
         for upstream in [
@@ -336,7 +441,7 @@ mod tests {
             "https://github.com/aspect-build/aspect-gazelle/pull/3",
         ] {
             assert!(
-                parse(&case("s/a", &difference(upstream))).is_ok(),
+                parse(&case("s/a", &matched(upstream))).is_ok(),
                 "{upstream}"
             );
         }
@@ -348,16 +453,75 @@ mod tests {
             "https://github.com/other/repo/issues/12",
         ] {
             assert!(
-                parse(&case("s/a", &difference(upstream))).is_err(),
+                parse(&case("s/a", &matched(upstream))).is_err(),
                 "{upstream}"
             );
         }
         assert!(parse(&case("orion-regressions/a", r#""free text""#)).is_err());
         assert!(parse(&case("s/a", r#""""#)).is_err());
-        let missing = r#"{"reason":"Orion fails","upstream":"none filed yet"}"#;
+        let missing =
+            r#"{"reason":"Orion fails","upstream":"none filed yet","matching":["s/match"]}"#;
         assert!(parse(&case("s/a", missing)).is_err());
-        let unknown = r#"{"reason":"a","reference":"b","upstream":"none filed yet","x":1}"#;
+        let unknown = r#"{"reason":"a","reference":"b","upstream":"none filed yet","matching":["s/match"],"x":1}"#;
         assert!(parse(&case("s/a", unknown)).is_err());
+    }
+
+    #[test]
+    fn reference_skews_carry_the_tag() {
+        for skew in [r#""older core""#, &difference(NONE_FILED, r#"["s/match"]"#)] {
+            assert!(parse(&skewed("s/a", skew, "[]")).is_err(), "{skew}");
+            assert!(
+                parse(&skewed("s/a", skew, r#"["other"]"#)).is_err(),
+                "{skew}"
+            );
+        }
+    }
+
+    #[test]
+    fn known_differences_name_a_matching_case() {
+        let err = |matching: &str| {
+            format!(
+                "{:#}",
+                parse(&case("s/a", &difference(NONE_FILED, matching))).unwrap_err()
+            )
+        };
+        assert!(err("[]").contains("needs a matching case"));
+        assert!(err(r#"["s/gone"]"#).contains("s/gone is not in the corpus"));
+        assert!(err(r#"["s/a"]"#).contains("s/a has a reference_skew"));
+        assert!(
+            parse(&case(
+                "s/a",
+                &difference(NONE_FILED, r#"["s/match","s/match"]"#)
+            ))
+            .is_ok()
+        );
+        let no_matching = r#"{"reason":"a","reference":"b","upstream":"none filed yet"}"#;
+        assert!(parse(&case("s/a", no_matching)).is_err());
+    }
+
+    #[test]
+    fn plan_documents_each_known_difference() {
+        let c = parse(&case("s/a", &difference(NONE_FILED, r#"["s/match"]"#))).unwrap();
+        let plan = |section: &str| {
+            format!(
+                "# Plan\n\n### Known differences\n\n{section}\n\n### Scoreboard\n\n`s/a` `s/match`\n"
+            )
+        };
+        assert!(
+            c.check_documented(&plan("- **x.** `s/a`, and `s/match`."))
+                .is_ok()
+        );
+        let err = c.check_documented(&plan("- **x.** `s/a`.")).unwrap_err();
+        assert!(err.to_string().contains("do not name s/match"), "{err}");
+        let err = c
+            .check_documented(&plan("- **x.** `s/match`."))
+            .unwrap_err();
+        assert!(err.to_string().contains("do not name s/a"), "{err}");
+        assert!(c.check_documented(&plan("`s/a_other` `s/match`")).is_err());
+        assert!(c.check_documented(&plan("`x-s/a` `s/match`")).is_err());
+        assert!(c.check_documented("`s/a` `s/match`").is_err());
+        let plain = parse(&case("s/a", r#""older core""#)).unwrap();
+        assert!(plain.check_documented("").is_ok());
     }
 
     #[test]
