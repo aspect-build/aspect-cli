@@ -730,7 +730,7 @@ pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
                     let l = Label::parse(&l).map_err(|e| {
                         format!(
                             "failed to parse include label {}: {e}",
-                            orion_axl::go_quote::quote(&l)
+                            orion_axl::go_quote::quote(&l, Default::default())
                         )
                     })?;
                     queue.insert(0, Path::new(&l.pkg).join(&l.name));

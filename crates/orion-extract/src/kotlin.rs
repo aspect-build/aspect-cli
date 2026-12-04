@@ -20,7 +20,7 @@
 //! backticks. A package or import that fails the check is left out and its
 //! error recorded; an alias that fails it is dropped the same way.
 //!
-//! The result, schema version 1, is a record:
+//! The result, schema version 2, is a record:
 //!
 //! | field | value |
 //! | --- | --- |
@@ -36,6 +36,7 @@ use regex::Regex;
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{Query, QueryCursor};
 
+use crate::go_quote;
 use crate::grammar::{self, Grammar, Source};
 use crate::registry::{Kind, Run};
 use crate::value::Value;
@@ -131,7 +132,7 @@ impl Kind for KotlinFile {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn arity(&self) -> usize {
@@ -147,24 +148,6 @@ impl Kind for KotlinFile {
     }
 }
 
-/// Go's `%q` of `s`, for the strings the reference's errors quote.
-fn go_quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// `NewSimpleIdentifier`: `value` without its backticks when what they quote
 /// is a plain segment, or the error the reference gives.
 fn simple_identifier(value: &str) -> Result<String, String> {
@@ -178,7 +161,7 @@ fn simple_identifier(value: &str) -> Result<String, String> {
     } else {
         Err(format!(
             "NewSimpleIdentifier only supports identifiers that match {SEGMENT_PATTERN}; {} doesn't match",
-            go_quote(value)
+            go_quote::quote(value, go_quote::Unicode::V17)
         ))
     }
 }
@@ -392,6 +375,12 @@ mod tests {
             r#"NewSimpleIdentifier only supports identifiers that match ^[\p{L}_][\p{L}_\d]*$; "`a b`" doesn't match"#
         );
         assert!(simple_identifier("1a").is_err());
+        assert!(
+            simple_identifier("a\u{ad}\u{20c1}")
+                .unwrap_err()
+                .contains("; \"a\\u00ad\u{20c1}\" doesn't match"),
+            "quoted as Go 1.27 quotes it"
+        );
         assert!(
             simple_identifier("a\u{0663}").is_err(),
             "\\d is ASCII, as in Go"

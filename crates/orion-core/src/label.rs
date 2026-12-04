@@ -52,7 +52,9 @@ impl Label {
         }
     }
 
-    /// Parses `s`, as Gazelle's `label.Parse`.
+    /// Parses `s`, as Gazelle's `label.Parse`. The core runs under both
+    /// references, so the error quotes `s` under the default
+    /// [`orion_axl::go_quote::Unicode`], Gazelle v2's.
     pub fn parse(s: &str) -> Result<Label, ParseError> {
         Label::parse_as(s, true)
     }
@@ -71,7 +73,7 @@ impl Label {
         let err = |what: &str| {
             Err(ParseError(format!(
                 "label parse error: {what}: {}",
-                orion_axl::go_quote::quote(orig)
+                orion_axl::go_quote::quote(orig, Default::default())
             )))
         };
         let mut s = s;

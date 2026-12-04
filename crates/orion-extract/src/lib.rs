@@ -24,6 +24,8 @@
 //!   across runs and on disk with bincode.
 //! - [`glob`] matches paths with doublestar globs, for extraction filters
 //!   and the walk's patterns.
+//! - [`go_quote`] is Go's `strconv.Quote`, for errors that quote what they
+//!   refuse as a reference generator does.
 //! - [`value`] is the plain data an extraction returns.
 //!
 //! The crate has no starlark-rust dependency; `orion-axl` turns [`Value`]s into
@@ -36,6 +38,7 @@ pub mod cc;
 pub mod engine;
 pub mod glob;
 pub mod go;
+pub mod go_quote;
 pub mod grammar;
 pub mod js;
 pub mod json;

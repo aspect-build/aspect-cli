@@ -333,18 +333,25 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         Ok(crate::api::has(feature))
     }
 
+    /// Go's `strconv.Quote(s)`, as a reference generator's `%q` prints `s`:
+    /// Starlark's `%r` escapes every character outside ASCII, where Go keeps
+    /// the printable ones. Which characters are printable follows the
+    /// Unicode version of the Go release the reference is built with:
+    /// `"15.0.0"`, the default, for Gazelle v2 and its plugins, `"17.0.0"`
+    /// for aspect-gazelle.
+    fn go_quote(
+        #[starlark(require = pos)] s: &str,
+        #[starlark(require = named, default = "15.0.0")] unicode: &str,
+    ) -> anyhow::Result<String> {
+        let unicode = crate::go_quote::Unicode::parse(unicode).map_err(anyhow::Error::msg)?;
+        Ok(crate::go_quote::quote(s, unicode))
+    }
+
     /// A data file of the extension's module, called when the module loads:
     /// `./x` and `../x` from the loading file's directory, other paths from
     /// the module root. The file must exist; it is read only when a callback
     /// first calls the value's `json()`, which decodes it as `json.decode`
     /// does and shares the frozen result with every later call.
-    /// Go's `strconv.Quote(s)`, as Gazelle's `%q` messages print `s`: Starlark's
-    /// `%r` escapes every character outside ASCII, where Go keeps the
-    /// printable ones.
-    fn go_quote(#[starlark(require = pos)] s: &str) -> anyhow::Result<String> {
-        Ok(crate::go_quote::quote(s))
-    }
-
     fn data_file<'v>(
         #[starlark(require = pos)] path: &str,
         eval: &mut Evaluator<'v, '_, '_>,

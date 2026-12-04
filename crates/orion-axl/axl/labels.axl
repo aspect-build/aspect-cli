@@ -28,8 +28,8 @@ def _all(s: str, pred) -> bool:
             return False
     return True
 
-def _parse_checked(s: str) -> tuple:
-    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label."""
+def _parse_checked(s: str, unicode: str = "15.0.0") -> tuple:
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `orion.go_quote` does under `unicode`."""
     orig = s
     relative = True
     canonical = False
@@ -51,7 +51,7 @@ def _parse_checked(s: str) -> tuple:
             repo = rest
             s = "//:" + rest
         if repo != "@" and not _all(repo, _is_repo_char):
-            return ("label parse error: repository has invalid characters: %s" % orion.go_quote(orig), None)
+            return ("label parse error: repository has invalid characters: %s" % orion.go_quote(orig, unicode = unicode), None)
     pkg = ""
     if s.startswith("//"):
         relative = False
@@ -64,14 +64,14 @@ def _parse_checked(s: str) -> tuple:
             pkg = rest[:end]
             s = rest[end:]
         if not _all(pkg, _is_pkg_char):
-            return ("label parse error: package has invalid characters: %s" % orion.go_quote(orig), None)
+            return ("label parse error: package has invalid characters: %s" % orion.go_quote(orig, unicode = unicode), None)
     if s == ":":
-        return ("label parse error: empty name: %s" % orion.go_quote(orig), None)
+        return ("label parse error: empty name: %s" % orion.go_quote(orig, unicode = unicode), None)
     name = s.removeprefix(":")
     if not _all(name, _is_pkg_char):
-        return ("label parse error: name has invalid characters: %s" % orion.go_quote(orig), None)
+        return ("label parse error: name has invalid characters: %s" % orion.go_quote(orig, unicode = unicode), None)
     if pkg == "" and name == "":
-        return ("label parse error: empty package and name: %s" % orion.go_quote(orig), None)
+        return ("label parse error: empty package and name: %s" % orion.go_quote(orig, unicode = unicode), None)
     if name == "":
         name = paths.base(pkg)
     return (None, Label(repo = repo, pkg = pkg, name = name, relative = relative, canonical = canonical))
@@ -80,9 +80,9 @@ def _parse(s: str) -> Label | None:
     """Gazelle's `label.Parse`, or None when `s` is not a label."""
     return _parse_checked(s)[1]
 
-def _parse_error(s: str) -> str | None:
-    """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label."""
-    return _parse_checked(s)[0]
+def _parse_error(s: str, unicode: str = "15.0.0") -> str | None:
+    """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label. `unicode` is the Unicode version `orion.go_quote` quotes `s` under."""
+    return _parse_checked(s, unicode)[0]
 
 def _format(label: Label) -> str:
     """Gazelle's `Label.String`: `:name` when relative, else the shortest of `@repo//pkg:name`, `//pkg` and `@repo`."""

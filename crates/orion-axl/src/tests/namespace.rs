@@ -232,6 +232,11 @@ fn constructors_refuse_invalid_arguments() {
             r#"api = 0, sources = {"s": orion.match.globs("**", exclude = ["["])}"#,
             "orion.match.globs: \"[\" is not a valid glob",
         ),
+        (
+            r#"_Q = orion.go_quote("x", unicode = "16.0.0")"#,
+            "api = 0",
+            "unknown Unicode version \"16.0.0\": use \"15.0.0\" or \"17.0.0\"",
+        ),
         ("", r#"api = 0, generate = "not a function""#, "generate"),
         ("", r#"api = 0, kinds = ["go_library"]"#, "kinds"),
     ] {
