@@ -28,7 +28,9 @@
 //! - the import of each deferred provider nothing provides, as a message,
 //!   unless that import is optional; for a lookup of one rule only when no
 //!   provider gives a rule;
-//! - an error when deferred providers form an import cycle, naming it.
+//! - an error when deferred providers form an import cycle, naming it, or
+//!   when a deferred provider's import of one rule resolves to several,
+//!   naming them, whatever the importer does with several rules.
 //!
 //! A deferred provider's resolution depends on the index alone, so threads
 //! that race to resolve one compute the same result, and whichever is kept
@@ -63,7 +65,8 @@ pub struct Answer {
 /// The rules of the index language `provider` indexed that provide `imp` of
 /// language `lang`, as a lookup of several rules (`multiple`) or of one
 /// made for the rule `from` gives them; see the module docs. The error is
-/// an import cycle through deferred providers.
+/// an import cycle through deferred providers, or a deferred provider's
+/// import of one rule that several provide.
 pub fn find(
     index: &RuleIndex,
     lang: &str,
@@ -77,7 +80,7 @@ pub fn find(
         imp: imp.to_owned(),
     };
     let mut answer = expand(index, &spec, provider, from, multiple, &mut Vec::new())
-        .map_err(|cycle| format!("{from}: {cycle}"))?
+        .map_err(|e| format!("{from}: {e}"))?
         .answer;
     for m in &mut answer.unresolved {
         *m = format!("{from}: {m}");
@@ -137,7 +140,7 @@ struct Expanded {
 
 /// The providers of `spec` language `provider` indexed, each deferred one
 /// replaced by what it resolves to, for a lookup of several rules or of one
-/// made for `from`. The error is a cycle.
+/// made for `from`. The error is a cycle or an ambiguous deferred import.
 fn expand(
     index: &RuleIndex,
     spec: &ImportSpec,
@@ -244,7 +247,7 @@ fn nearness(declared: &Label, from: &Label) -> i64 {
 
 /// What the deferred provider `d` of record `r`, met looking up `met`,
 /// resolves to: kept in the index's cache, or resolved on `chain`. The
-/// error is a cycle.
+/// error is a cycle, or its import of one rule resolving to several.
 fn resolve(
     index: &RuleIndex,
     r: &Record,
@@ -275,6 +278,15 @@ fn resolve(
     let chained = chain_resolve(index, &d.import, &r.label, &r.lang, &d.resolve, chain);
     let (_, step) = chain.pop().expect("pushed above");
     let (mut resolved, found) = chained?;
+    if !d.import.multiple && resolved.found.len() > 1 {
+        let labels: Vec<String> = resolved.found.iter().map(|f| f.label.to_string()).collect();
+        return Err(format!(
+            "{step} is provided by import {:?} of language {}, which several rules provide: {}",
+            d.import.imp,
+            d.import.lang,
+            labels.join(", ")
+        ));
+    }
     if d.import.optional {
         resolved.unresolved.clear();
     } else if !found {
@@ -299,7 +311,8 @@ fn resolve(
 /// and whether a step knew it: a directive, providers, or deferred
 /// providers that resolve to nothing. An `ancestor` candidate whose
 /// providers are all `from` itself, or deferred ones that resolve to
-/// nothing, gives way to the next. The error is a cycle.
+/// nothing, gives way to the next. The error is a cycle or an ambiguous
+/// deferred import met on the way.
 fn chain_resolve(
     index: &RuleIndex,
     imp: &Import,
@@ -327,12 +340,13 @@ fn chain_resolve(
         if e.answer.found.is_empty() && !e.deferred {
             continue;
         }
-        out.found = e
-            .answer
-            .found
-            .into_iter()
-            .filter(|f| !f.is_self_import(from))
-            .collect();
+        out.found = unique(
+            e.answer
+                .found
+                .into_iter()
+                .filter(|f| !f.is_self_import(from))
+                .collect(),
+        );
         if !out.found.is_empty() || !imp.ancestor {
             return Ok((out, true));
         }
@@ -570,6 +584,33 @@ mod tests {
             labels(&find_from(&ix, "x", "t", "//:me", false)),
             ["//a:lib", "//b:lib"],
             "both rules, for the importer's `ambiguous` to decide"
+        );
+    }
+
+    #[test]
+    fn a_deferred_import_of_one_rule_that_several_provide_fails_every_lookup() {
+        let ix = index(vec![
+            deferred("", imp("x", "t"), &[("y", "s")]),
+            deferred(
+                "",
+                Import {
+                    multiple: true,
+                    ..imp("x", "t")
+                },
+                &[("y", "all")],
+            ),
+            rule("//a:lib", &[("x", "t")]),
+            rule("//b:lib", &[("x", "t")]),
+        ]);
+        let want = "//:use: import \"s\" of language y in // is provided by import \"t\" of language x, which several rules provide: //a:lib, //b:lib";
+        for multiple in [false, true] {
+            let err = find(&ix, "y", "s", "x", &label("//:use"), multiple).unwrap_err();
+            assert_eq!(err, want, "multiple = {multiple}");
+        }
+        assert_eq!(
+            labels(&find_from(&ix, "y", "all", "//:use", false)),
+            ["//a:lib", "//b:lib"],
+            "an import of several takes them all"
         );
     }
 
