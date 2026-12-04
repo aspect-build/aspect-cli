@@ -144,7 +144,8 @@ impl<'v> StarlarkValue<'v> for ExprValue {
     /// each a plain value or an `orion.Expr` as `rule.attr` gives them, else
     /// None; `glob` a struct of `patterns` and `excludes` when it is a
     /// `glob(...)` call, else None; `concat` the two operands of a `+`, as
-    /// `orion.Expr`s, else None; `keep` whether the expression itself is
+    /// `orion.Expr`s, else None; `paren` the expression inside parentheses,
+    /// as an `orion.Expr`, else None; `keep` whether the expression itself is
     /// marked `# keep` (see [`crate::ownership`]).
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -176,14 +177,20 @@ impl<'v> StarlarkValue<'v> for ExprValue {
                 ]),
                 _ => Value::new_none(),
             }),
+            "paren" => Some(match &*self.0 {
+                Expr::Paren(p) => heap.alloc(ExprValue::new(p.x.clone())),
+                _ => Value::new_none(),
+            }),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["source", "literal", "list", "glob", "concat", "keep"]
-            .map(str::to_owned)
-            .to_vec()
+        [
+            "source", "literal", "list", "glob", "concat", "paren", "keep",
+        ]
+        .map(str::to_owned)
+        .to_vec()
     }
 }
 

@@ -1,0 +1,12 @@
+# A kept rule's kind does not change, and the assets a js_library lacks
+# can't be removed from it.
+# gazelle:map_kind ts_project my_ts //:my.bzl
+
+load("//:my.bzl", "my_ts")
+
+# keep
+my_ts(
+    name = "mapped",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],
+)

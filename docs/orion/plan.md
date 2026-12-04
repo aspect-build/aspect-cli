@@ -431,6 +431,16 @@ Decisions, each taken where the reference and the right result part:
   load fixing only touches the files of the kinds in use. Output parity needs it
   (`js_library_mapped_ts_project` expects the load), and an unused load is not an
   error, so Orion matches the reference here rather than recording a difference.
+- **Which rules lose `assets` is JS policy.** The core removes what `lacks` names
+  from any rule; JS asks for `assets` unless the existing rule is of the kind
+  `js_library` is mapped to, which may accept them, as aspect-gazelle decides with
+  one `map_kind` step. (An `alias_kind` wrapper never gets this far: it collides
+  with the target's name, `orion-regressions/js_kind_change_alias_kind`.) JS keeps
+  its own checks: pinned `srcs` that don't hold a removed entry still one of the
+  target's files (the strict "held" of `pinnedSrcFiles`, read structurally), and
+  `js_asset_files` matches on a rule that is kept, pins `srcs` or keeps `assets`. It
+  skips both when the core will refuse `assets`, so the error is the one
+  aspect-gazelle reports first.
 
 ### Index and resolve
 
@@ -1074,7 +1084,8 @@ doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its
 value when it is a literal), `.list` (the entries of a list expression, each a plain
 value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entries),
 `.glob` (`patterns` and `excludes` of a `glob(...)` call, as Gazelle's
-`rule.ParseGlobExpr` reads them), `.concat` (the operands of a `+`) and `.keep`
+`rule.ParseGlobExpr` reads them), `.concat` (the operands of a `+`), `.paren` (the
+expression inside parentheses) and `.keep`
 (whether the expression itself is marked `# keep`; see the ownership query).
 
 **`generate(ctx)`**
@@ -1142,14 +1153,16 @@ value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entrie
     existing rule is emptied first, then the emitted one merges, as in Gazelle.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
-    target of the directory, an absolute label (`//pkg:name`, `@repo//pkg:name`) of a
-    target in any package, or an `orion.Import`: a deferred provider, which provides
-    whatever that import resolves to, resolved once in the declaring directory's scope
-    and the same for every importer (see `ctx.find`). An import of one rule takes the
-    rules that provide it before any provider declared so. A provider named by label is
-    found once with a rule of its label, as the rule, and neither replaces the other's
-    imports. JS indexes every file by the paths it can be imported as, under its own
-    import language, so a raw file reference resolves to the file's label.
+    target of the directory (a name starting with `@` but holding no `//`, such as
+    `@icons/logo.svg`, is a file), an absolute label (`//pkg:name`,
+    `@repo//pkg:name`) of a target in any package, or an `orion.Import`: a deferred
+    provider, which provides whatever that import resolves to, resolved once in the
+    declaring directory's scope and the same for every importer (see `ctx.find`). An
+    import of one rule takes the rules that provide it before any provider declared
+    so. A provider named by label is found once with a rule of its label, as the
+    rule, and neither replaces the other's imports. JS indexes every file by the paths
+    it can be imported as, under its own import language, so a raw file reference
+    resolves to the file's label.
   - `ctx.index_dirs(rels)`: directories, relative to the repository root, whose
     rules resolution needs indexed, as Gazelle's `RelsToIndex`. When the run indexes
     (`--index=lazy` or `all`), each one not visited is visited with its parents and

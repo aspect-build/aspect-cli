@@ -3157,7 +3157,9 @@ fn generate_dir(
         for (li, provider, symbols) in provided {
             let lang = langs.langs[li].spec.name.clone();
             let (label, origin) = match provider {
-                Provider::Label(name) if name.starts_with("//") || name.starts_with('@') => {
+                Provider::Label(name)
+                    if name.starts_with("//") || (name.starts_with('@') && name.contains("//")) =>
+                {
                     match Label::parse(&name) {
                         Ok(mut l) => {
                             if l.repo.is_empty() || l.repo == "@" {

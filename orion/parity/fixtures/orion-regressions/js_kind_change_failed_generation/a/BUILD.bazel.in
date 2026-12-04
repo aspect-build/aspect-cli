@@ -1,0 +1,10 @@
+# This ts_project would become a js_library, but b fails generation, so
+# nothing is written.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "a",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],
+)

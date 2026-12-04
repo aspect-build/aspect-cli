@@ -161,6 +161,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     parent = ctx.data.get("cfg")
     cfg = _root_config() if parent == None else child(parent, ctx.rel)
     _apply_directives(cfg, ctx.directives)
+    cfg["build_file_names"] = list(ctx.build_file_names)
     ctx.data["cfg"] = cfg
     rel = ctx.rel
     if rel == cfg["lock_rel"] and ctx.has_file(paths.join(cfg["lock_rel"], cfg["lock_path"])):
@@ -425,16 +426,15 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
     data_files = []
 
     def process(groups, f):
-        ext = paths.ext(f)
-        if _is_source_ext(ext) or _is_data_ext(ext):
+        if f not in cfg["build_file_names"]:
             g = _classify(classify_file, f)
             if g != None:
                 groups.setdefault(g["name"], {})[f] = True
                 return
-        g = _classify(classify_asset, f)
-        if g != None:
-            asset_groups.setdefault(g["name"], {})[f] = True
-            return
+            g = _classify(classify_asset, f)
+            if g != None:
+                asset_groups.setdefault(g["name"], {})[f] = True
+                return
         data_files.append(f)
 
     for f in ctx.files.regular:
@@ -521,7 +521,7 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
     return src
 
 def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes, which the core removes or refuses (`lacks`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, which the core removes or refuses (`lacks`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -556,6 +556,15 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     kind = "ts_project" if [s for s in sources if _is_transpiled_file(s)] else "js_library"
     attrs = {}
     all_sources = sorted(sources.keys())
+    existing = _existing(ctx, name)
+    assets_refused = False
+    keeps_assets = False
+    if kind == "js_library" and existing != None:
+        keeps_assets = _keeps_assets(ctx, existing)
+        if not keeps_assets and "assets" in existing.attrs:
+            assets_refused = _assets_survive(existing)
+            if not assets_refused:
+                _check_pinned_assets(ctx, existing, name, all_sources, custom_assets)
     if kind == "ts_project":
         src_files = [s for s in all_sources if s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s)))]
         asset_files = [s for s in all_sources if not (s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s))))]
@@ -563,11 +572,13 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         if asset_files:
             attrs["assets"] = asset_files
     else:
-        if custom_assets:
-            fail("Source rule generation error: target %s has no transpiled sources and resolves to js_library, which does not support asset files; remove the %s directive matching: %s" % (
+        if custom_assets and existing != None and not assets_refused and (existing.keep or _srcs_pinned(existing) or (keeps_assets and "assets" in existing.attrs)):
+            fail("Source rule generation error: target %s has no transpiled sources and resolves to %s, and its existing rule is kept, has pinned \"srcs\" or has \"assets\", so the %s matches %s can't be added to its \"srcs\"; narrow the %s glob so it doesn't match here, or let gazelle own the rule by removing its \"# keep\", pinned \"srcs\" or \"assets\"" % (
                 go_quote(name),
+                "js_library",
                 go_quote("js_asset_files"),
                 ", ".join(sorted(custom_assets.keys())),
+                go_quote("js_asset_files"),
             ))
         attrs["srcs"] = all_sources
     if group["testonly"]:
@@ -577,7 +588,6 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     if kind == "ts_project" and tsc != None and tsc["isolated_declarations"] != None:
         attrs["isolated_typecheck"] = tsc["isolated_declarations"]
     gname = group["name"]
-    existing = _existing(ctx, name)
     if kind == "ts_project" and tsconfig_enabled(cfg, gname):
         _reflect_tsconfig(ctx, cfg, gname, tsconfig_rel, tsc, attrs)
     elif kind == "ts_project" and existing != None:
@@ -598,10 +608,84 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         "package": False,
         "source": None,
     }
-    lacks = REFLECTED_ATTRS if kind == "js_library" else []
+    lacks = []
+    if kind == "js_library":
+        lacks = REFLECTED_ATTRS + ([] if keeps_assets else ["assets"])
     ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks)
     _index_dirs(ctx, _rels_to_index(ctx, state, info))
     return name
+
+def _keeps_assets(ctx, existing: orion.Rule) -> bool:
+    """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind `js_library` is mapped to may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` or the kind change (`dropJsLibraryAssets`)."""
+    return existing.kind != "js_library" and existing.kind == ctx.map_kind("js_library")
+
+def _assets_survive(existing: orion.Rule) -> bool:
+    """Whether the core cannot remove `existing`'s `assets`, which it then reports as a generation error: the rule, the attribute or an entry is marked `# keep`, or the value is neither a plain list nor a literal scalar."""
+    o = existing.ownership("assets")
+    v = existing.expr("assets")
+    return existing.keep or o.kept_by == "attr" or len(o.kept_entries) > 0 or (v.list == None and type(v.literal) not in ["string", "int", "bool", "NoneType"])
+
+def _check_pinned_assets(ctx, existing: orion.Rule, name: str, sources: list[str], custom_assets: dict[str, bool]) -> None:
+    """Fails when `existing` pins its `srcs` and they don't hold an `assets` entry the core removes that is still one of the target's `sources`, so the file is not silently dropped (`dropJsLibraryAssets`). `js_asset_files` matches are left to that directive's own check."""
+    if not _srcs_pinned(existing):
+        return
+    current = []
+    for e in existing.expr("assets").list or []:
+        if type(e) != "string":
+            continue
+        f, in_package, _ = _package_file(ctx.rel, e)
+        if in_package and f in sources and f not in custom_assets:
+            current.append(f)
+    if not current:
+        return
+    pinned = _pinned_src_files(ctx.rel, existing.expr("srcs"))
+    unplaced = sorted({f: True for f in current if f not in pinned}.keys())
+    if unplaced:
+        fail("Source rule generation error: target %s in %s has no transpiled sources and resolves to a js_library, which has no \"assets\" attribute, and its pinned \"srcs\" don't list its assets %s; add them to \"srcs\", or remove the imports that need them" % (
+            go_quote(name),
+            go_quote("//" + ctx.rel),
+            ", ".join(unplaced),
+        ))
+
+def _pinned_src_files(rel: str, srcs: orion.Expr) -> dict[str, bool]:
+    """`pinnedSrcFiles`: the files pinned `srcs` certainly hold, the entries of its plain lists, through `+` and parentheses, that name a file of package `rel` in the main repository. A glob, a `select()` or a variable holds nothing, since Gazelle cannot evaluate them exactly as Bazel does."""
+    files = {}
+    work = [srcs]
+    for _ in range(100000):
+        if not work:
+            break
+        e = work.pop()
+        if e.list != None:
+            for item in e.list:
+                if type(item) == "string":
+                    f, in_package, main_repo = _package_file(rel, item)
+                    if in_package and main_repo:
+                        files[f] = True
+        elif e.concat != None:
+            work.extend(e.concat)
+        elif e.paren != None:
+            work.append(e.paren)
+    return files
+
+def _package_file(rel: str, s: str) -> tuple:
+    """`packageFile`: `(name, in_package, main_repo)` for `s`, an entry of `srcs` or `assets`, read by its structure, not with a label parser, which rejects names Bazel accepts. `name` is the package-relative file `s` names; `in_package` whether that is a file of package `rel`, whatever the repository: a path (`@icons/logo.svg`, with no `//`, is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` this package. `main_repo` whether `s` is certainly in the main repository: no repository, or the empty one (`@//`, `@@//`)."""
+    repo = ""
+    rest = s
+    if s.startswith("@"):
+        i = s.find("//")
+        if i < 0:
+            return (s, True, True)
+        repo = s[1:i].removeprefix("@")
+        rest = s[i:]
+    main_repo = repo == ""
+    if rest.startswith(":"):
+        return (rest[1:], True, main_repo)
+    if rest.startswith("//"):
+        parts = rest[2:].split(":", 1)
+        pkg = parts[0]
+        target = parts[1] if len(parts) == 2 else paths.base(pkg)
+        return (target, pkg == rel, main_repo)
+    return (s, True, True)
 
 def _reflect_tsconfig(ctx, cfg, group: str, tsconfig_rel: str, tsc: typing.Any, attrs: dict[str, typing.Any]) -> None:
     """The tsconfig options a `ts_project` reflects, unless a `js_tsconfig_ignore` opts out; an unset option removes the attribute."""

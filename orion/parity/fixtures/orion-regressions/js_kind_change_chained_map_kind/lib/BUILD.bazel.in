@@ -1,0 +1,13 @@
+# index.ts was removed, so this ts_project, whose kind is mapped on through
+# a chain of map_kind directives, becomes a js_library and loses its
+# assets and tsconfig attributes.
+
+load("//:my.bzl", "my_ts")
+
+my_ts(
+    name = "lib",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],
+    declaration = True,
+    tsconfig = "//:tsconfig",
+)
