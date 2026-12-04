@@ -36,8 +36,8 @@
       "python": {
         "binary_language": "py",
         "repo": "https://github.com/bazel-contrib/rules_python",
-        "version": "2.5.1",
-        "commit": "4dc287f010f39efa223d93cbd2262753d1e00343",
+        "version": "2.5.2",
+        "commit": "0efa53f123715ab68cab13ad4435966f863a5cd9",
         "package": "gazelle/python",
         "pinned_by": "orion/parity/reference/versions.json: rules_python_gazelle_plugin"
       },

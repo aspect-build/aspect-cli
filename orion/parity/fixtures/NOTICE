@@ -69,16 +69,16 @@ gazelle-proto/
 
 rules_python/
   repository: https://github.com/bazel-contrib/rules_python
-  version:    2.5.1
-  commit:     4dc287f010f39efa223d93cbd2262753d1e00343
+  version:    2.5.2
+  commit:     0efa53f123715ab68cab13ad4435966f863a5cd9
   path:       gazelle/python/testdata
   license:    Apache-2.0 (licenses/LICENSE.rules_python)
   converter:  suffix_strip
   cases:      80
   notes:      testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml.
-  settled:    directive_python_generate_proto: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
-  settled:    directive_python_generate_proto_bzlmod_protobuf: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
-  settled:    directive_python_generate_proto_bzlmod_protobuf_renamed: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto: rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf: rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf_renamed: rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
   settled:    naming_convention: rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.
   settled:    remove_invalid_per_file: The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them.
 

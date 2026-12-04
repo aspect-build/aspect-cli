@@ -89,9 +89,9 @@
       "expect": "test_yaml",
       "reference": "gazelle-v2",
       "settled": {
-        "directive_python_generate_proto": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
-        "directive_python_generate_proto_bzlmod_protobuf": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
-        "directive_python_generate_proto_bzlmod_protobuf_renamed": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto": "rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto_bzlmod_protobuf": "rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto_bzlmod_protobuf_renamed": "rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
         "naming_convention": "rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.",
         "remove_invalid_per_file": "The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them."
       },
