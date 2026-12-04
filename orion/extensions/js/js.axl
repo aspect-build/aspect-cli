@@ -1004,11 +1004,17 @@ def _library_kinds(ctx: orion.GenerateContext) -> list[str]:
     return ["js_library", _mapped_kind(ctx, "js_library")]
 
 def _package_build_file(ctx: orion.GenerateContext, rel: str) -> orion.BuildFile | None:
-    """The BUILD file the walk found in directory `rel`, by the `build_file_name` directives in effect there, or None when it has none or the directory or its file can't be read."""
+    """The BUILD file of directory `rel` as aspect-gazelle reads it again (`GetDirInfo`), or None when it has none or the directory or its file can't be read: the one the walk found, by the `build_file_name` directives in effect there, except at the root, which is looked up by the root's own directives, so a root file that renames itself is not found."""
     d = ctx.dir(rel)
-    if d == None or d.build_file_name == None:
+    if d == None:
         return None
-    return ctx.read_build_file(paths.join(rel, d.build_file_name))
+    name = d.build_file_name
+    if rel == "":
+        names = [n for n in ctx.data["package_cfgs"][0]["build_file_names"] if n in d.regular]
+        name = names[0] if names else None
+    if name == None:
+        return None
+    return ctx.read_build_file(paths.join(rel, name))
 
 def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
     """`packageScopeLabel`: `(label, None)` for the `js_library` carrying the `package.json` of directory `scope` in the package that holds it, or `(None, reason)` when that package has none.

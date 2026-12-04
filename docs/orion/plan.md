@@ -548,6 +548,13 @@ a run with `-r=false` below a `# gazelle:build_file_name BUILD.custom`, and
 `js_package_json_library_custom_build_name_js_disabled`, where the directory below
 disables JS).
 
+A hand-written library in a package that disables JS or the directive is read from
+that package's BUILD file the same way, except at the root, which aspect-gazelle
+looks up again by the root's own `build_file_name` directives: a root `BUILD.bazel`
+that renames the build file holds no library it can find
+(`orion-regressions/js_package_json_library_custom_build_name_root`, and
+`..._nonroot` for the same file below the root, which is found).
+
 ### `starlark-cst` and `bazel-starlark`
 
 A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust, split in two

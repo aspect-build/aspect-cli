@@ -1,0 +1,1 @@
+2026/12/04 09:01:34 //c cannot include package.json in its ts_config: // does not provide it; js generation is disabled there
