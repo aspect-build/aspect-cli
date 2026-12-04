@@ -21,7 +21,8 @@
 //!
 //! Every trial runs both engines, so the whole minimisation is held to a
 //! budget of trials; on running out it returns the smallest input so far,
-//! marked cut short.
+//! marked cut short. A candidate that cannot show any difference (no op of
+//! it applies, or it changes nothing) is refused without a trial.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,7 +59,7 @@ pub fn minimise(
     };
     let keep = reduce(
         ops.len(),
-        &mut |mask| {
+        &mut |mask, spend| {
             let kept: Vec<&Op> = ops
                 .iter()
                 .zip(mask)
@@ -66,7 +67,7 @@ pub fn minimise(
                 .map(|(o, _)| o)
                 .collect();
             let (changes, applied) = mutations::apply(src, &kept);
-            applied.contains(&true) && still(&changes)
+            applied.contains(&true) && spend() && still(&changes)
         },
         &mut remaining,
     );
@@ -89,14 +90,14 @@ pub fn minimise(
     let paths: Vec<String> = changes.keys().cloned().collect();
     let keep = reduce(
         paths.len(),
-        &mut |mask| {
+        &mut |mask, spend| {
             let trial: Changes = paths
                 .iter()
                 .zip(mask)
                 .filter(|(_, k)| **k)
                 .map(|(p, _)| (p.clone(), changes[p].clone()))
                 .collect();
-            !trial.is_empty() && still(&trial)
+            !trial.is_empty() && spend() && still(&trial)
         },
         &mut remaining,
     );
@@ -148,7 +149,7 @@ pub fn minimise(
         let base = changes.clone();
         let keep = reduce(
             units.len(),
-            &mut |mask| {
+            &mut |mask, spend| {
                 let mut trial = base.clone();
                 let text = rebuild(mask);
                 if src.files.contains(&path) && text == old {
@@ -156,7 +157,7 @@ pub fn minimise(
                 } else {
                     trial.insert(path.clone(), Some(text));
                 }
-                !trial.is_empty() && still(&trial)
+                !trial.is_empty() && spend() && still(&trial)
             },
             &mut remaining,
         );
@@ -328,10 +329,16 @@ pub struct Budget {
 /// Greedy reduction of `n` units: tries dropping chunks of the kept units,
 /// halving the chunk size down to one, and repeats single-unit passes until
 /// one drops nothing. Returns the mask of kept units; `test` sees each
-/// candidate mask and says whether it still shows the finding. Each test
-/// costs one of `budget`; a reduction that needs another when none is left
-/// stops there and marks the budget run out.
-pub fn reduce(n: usize, test: &mut dyn FnMut(&[bool]) -> bool, budget: &mut Budget) -> Vec<bool> {
+/// candidate mask and says whether it still shows the finding. A test that
+/// runs the engines first calls `spend`, which takes one of `budget`, or,
+/// when none is left, marks the budget run out and answers false; the
+/// reduction then stops there. A test that refuses a candidate without
+/// running them costs nothing.
+pub fn reduce(
+    n: usize,
+    test: &mut dyn FnMut(&[bool], &mut dyn FnMut() -> bool) -> bool,
+    budget: &mut Budget,
+) -> Vec<bool> {
     let mut keep = vec![true; n];
     if n == 0 {
         return keep;
@@ -341,18 +348,24 @@ pub fn reduce(n: usize, test: &mut dyn FnMut(&[bool]) -> bool, budget: &mut Budg
         let kept: Vec<usize> = (0..n).filter(|i| keep[*i]).collect();
         let mut dropped = false;
         for group in kept.chunks(chunk) {
-            if budget.left == 0 {
-                budget.ran_out = true;
-                return keep;
-            }
-            budget.left -= 1;
             let mut trial = keep.clone();
             for i in group {
                 trial[*i] = false;
             }
-            if test(&trial) {
+            let mut spend = || {
+                if budget.left == 0 {
+                    budget.ran_out = true;
+                    return false;
+                }
+                budget.left -= 1;
+                true
+            };
+            if test(&trial, &mut spend) {
                 keep = trial;
                 dropped = true;
+            }
+            if budget.ran_out {
+                return keep;
             }
         }
         if chunk > 1 {
@@ -373,7 +386,7 @@ mod tests {
             left: 1000,
             ran_out: false,
         };
-        let keep = reduce(10, &mut |m| m[3] && m[7], &mut budget);
+        let keep = reduce(10, &mut |m, spend| spend() && m[3] && m[7], &mut budget);
         assert_eq!(
             keep.iter()
                 .enumerate()
@@ -387,16 +400,30 @@ mod tests {
             left: 2,
             ran_out: false,
         };
-        let keep = reduce(10, &mut |_| true, &mut budget);
+        let keep = reduce(10, &mut |_, spend| spend(), &mut budget);
         assert_eq!((budget.left, budget.ran_out), (0, false));
         assert!(keep.iter().all(|k| !*k));
         let mut budget = Budget {
             left: 1,
             ran_out: false,
         };
-        let keep = reduce(10, &mut |_| true, &mut budget);
+        let keep = reduce(10, &mut |_, spend| spend(), &mut budget);
         assert_eq!((budget.left, budget.ran_out), (0, true));
         assert_eq!(keep.iter().filter(|k| !**k).count(), 5);
+        let mut budget = Budget {
+            left: 0,
+            ran_out: false,
+        };
+        let keep = reduce(4, &mut |m, spend| !m[0] && spend(), &mut budget);
+        assert!(keep.iter().all(|k| *k));
+        assert!(budget.ran_out);
+        let mut budget = Budget {
+            left: 0,
+            ran_out: false,
+        };
+        let keep = reduce(4, &mut |_, _| false, &mut budget);
+        assert!(keep.iter().all(|k| *k));
+        assert!(!budget.ran_out);
     }
 
     #[test]
@@ -411,10 +438,31 @@ mod tests {
         }];
         let mut still = |c: &Changes| c.contains_key("n.go");
         let needed = minimise(&src, &ops, 500, &mut still).trials;
+        // Only dropping the file's one line runs the engines: dropping the op
+        // applies nothing and dropping the file changes nothing.
+        assert_eq!(needed, 1);
         let m = minimise(&src, &ops, needed, &mut still);
         assert_eq!(m.trials, needed);
         assert!(!m.cut_short);
         assert!(minimise(&src, &ops, needed - 1, &mut still).cut_short);
+    }
+
+    #[test]
+    fn candidates_that_change_nothing_cost_no_trial() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.go"), "package a\n").unwrap();
+        let src =
+            Source::load(tmp.path().to_path_buf(), &["go".into()], "gazelle-v2", &[]).unwrap();
+        let ops = vec![Op {
+            label: "remove-file".into(),
+            edits: vec![("a.go".into(), None)],
+            bases: vec![("a.go".into(), Some("package a\n".into()))],
+        }];
+        let mut still = |c: &Changes| c.get("a.go") == Some(&None);
+        let m = minimise(&src, &ops, 1, &mut still);
+        assert_eq!((m.trials, m.cut_short), (0, false));
+        assert_eq!(m.ops, ["remove-file"]);
+        assert_eq!(m.changes, Changes::from([("a.go".to_string(), None)]));
     }
 
     #[test]
