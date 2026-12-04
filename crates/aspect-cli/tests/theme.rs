@@ -7,8 +7,8 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
-use std::process::{Command, Output, Stdio};
+use common::base_env;
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// `aspect feature` under `vars`, with `config` as the user's
@@ -55,7 +55,7 @@ fn aspect(
         std::fs::create_dir_all(home.join(".aspect")).unwrap();
         std::fs::write(home.join(".aspect/config.json"), config).unwrap();
     }
-    let mut child = Command::new(aspect_cli())
+    let mut child = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env_clear()

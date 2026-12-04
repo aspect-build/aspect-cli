@@ -38,8 +38,9 @@ impl<'v> values::StarlarkValue<'v> for ReadIterator {
         let mut buf = vec![0; 65536];
         let r = match &self.readable {
             stream::Readable::Stdin(stdin) => (&**stdin).read(&mut buf),
-            stream::Readable::ChildStderr(err) => err.lock().unwrap().read(&mut buf),
-            stream::Readable::ChildStdout(out) => out.lock().unwrap().read(&mut buf),
+            stream::Readable::ChildStderr(err, _) => err.lock().unwrap().read(&mut buf),
+            stream::Readable::ChildStdout(out, _) => out.lock().unwrap().read(&mut buf),
+            stream::Readable::Bridge(pipe) => pipe.lock().unwrap().read(&mut buf),
             stream::Readable::File(file) => file.lock().unwrap().read(&mut buf),
         };
         if r.is_err() {

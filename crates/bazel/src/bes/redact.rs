@@ -29,7 +29,7 @@
 //! given as two arguments (`--remote_header` `Authorization: Bearer <token>`),
 //! as a command line typed at a shell can be; and a flag carried in another's
 //! value (`--bazel-flag=--remote_header=…`) is redacted as itself. For a
-//! screen that shows the flags (the Dashboard's Invocation tab, through
+//! screen that shows the flags (the terminal UI's Details tab, through
 //! `bazel.redact_flags`), [`redact_shown_args`] also hides what any setting
 //! named like a secret holds (`--define=API_TOKEN=…`), which the stream
 //! keeps for its backend.
@@ -781,6 +781,188 @@ pub fn login_end(url: &str) -> Option<usize> {
     url[..next].rfind('@')
 }
 
+/// Where in `hay` a secret is, as sorted byte ranges that do not overlap
+/// (overlapping and nested matches merged into one, so no part of a longer
+/// secret survives a shorter one inside it). A [`REDACTED`] already there
+/// is no text a secret can be found in (a secret `DACT` would split it),
+/// so redacting again changes nothing. Ranges in text fall on character
+/// boundaries, as each secret is text too.
+pub fn redaction_ranges(hay: &[u8], secrets: &[String]) -> Vec<std::ops::Range<usize>> {
+    use memchr::memmem;
+    let marked: Vec<std::ops::Range<usize>> = memmem::find_iter(hay, REDACTED.as_bytes())
+        .map(|i| i..i + REDACTED.len())
+        .collect();
+    let mut found: Vec<std::ops::Range<usize>> = secrets
+        .iter()
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| memmem::find_iter(hay, s.as_bytes()).map(move |i| i..i + s.len()))
+        .filter(|r| !marked.iter().any(|m| r.start < m.end && m.start < r.end))
+        .collect();
+    found.sort_by_key(|r| r.start);
+    let mut merged: Vec<std::ops::Range<usize>> = vec![];
+    for range in found {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// `hay` with each of [`redaction_ranges`] replaced by [`REDACTED`]; None
+/// where there is none.
+fn redact_bytes(hay: &[u8], secrets: &[String]) -> Option<Vec<u8>> {
+    let ranges = redaction_ranges(hay, secrets);
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hay.len());
+    let mut from = 0;
+    for r in ranges {
+        out.extend_from_slice(&hay[from..r.start]);
+        out.extend_from_slice(REDACTED.as_bytes());
+        from = r.end;
+    }
+    out.extend_from_slice(&hay[from..]);
+    Some(out)
+}
+
+/// The secrets a copy of a stream is scrubbed of ([`scrub_encoded`]), each
+/// with its byte search built once, for the copy's every event.
+pub struct Scrubber {
+    secrets: Vec<String>,
+    finders: Vec<memchr::memmem::Finder<'static>>,
+}
+
+impl Scrubber {
+    /// A scrubber of `secrets`, those that are not empty.
+    pub fn new(secrets: Vec<String>) -> Self {
+        let secrets: Vec<String> = secrets.into_iter().filter(|s| !s.is_empty()).collect();
+        let finders = secrets
+            .iter()
+            .map(|s| memchr::memmem::Finder::new(s.as_bytes()).into_owned())
+            .collect();
+        Self { secrets, finders }
+    }
+
+    /// Whether any secret is in `bytes`.
+    fn holds(&self, bytes: &[u8]) -> bool {
+        self.finders.iter().any(|f| f.find(bytes).is_some())
+    }
+
+    /// Whether any secret is in `bytes` outside a [`REDACTED`] already
+    /// there, so a secret that is part of the marker (`DACT`) does not
+    /// count as left in what was just redacted.
+    fn left_in(&self, bytes: &[u8]) -> bool {
+        self.holds(bytes) && !redaction_ranges(bytes, &self.secrets).is_empty()
+    }
+
+    /// Whether there is nothing to scrub.
+    pub fn is_empty(&self) -> bool {
+        self.secrets.is_empty()
+    }
+}
+
+/// What a copy of the stream does with one event ([`scrub_encoded`]).
+#[derive(Debug, PartialEq)]
+pub enum Scrubbed {
+    /// It holds no secret: written as it came.
+    Kept,
+    /// It held one: written so, without.
+    Rewritten(Vec<u8>),
+    /// It holds one no rewrite removes (it does not decode, or a field the
+    /// descriptors do not know holds it even without the unknown fields):
+    /// left out of the copy, which never has it.
+    Dropped,
+}
+
+/// `encoded`, one build event's bytes, scrubbed of `scrubber`'s secrets: the
+/// values a run must show nowhere (a typed variable's, a secret flag's)
+/// that reached Bazel's own command line, for a copy of the stream a screen
+/// shows (the task history's). Found by its bytes first, so an event
+/// without one costs a scan alone; one with is decoded by its descriptors
+/// and every string and bytes field replaced, a map's keys too, however
+/// deep ([`redaction_ranges`]: a secret inside another redacts the whole).
+/// Fails closed: an event still holding one once rewritten (outside a
+/// [`REDACTED`]) is rewritten again without its unknown fields, and one
+/// that still does, or does not decode, is dropped.
+pub fn scrub_encoded(encoded: &[u8], scrubber: &Scrubber) -> Scrubbed {
+    use prost::Message as _;
+    use prost_reflect::{DynamicMessage, MapKey, Value};
+    if scrubber.is_empty() || !scrubber.holds(encoded) {
+        return Scrubbed::Kept;
+    }
+    let secrets = &scrubber.secrets;
+    fn text(s: &str, secrets: &[String]) -> String {
+        match redact_bytes(s.as_bytes(), secrets) {
+            Some(b) => String::from_utf8(b)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+            None => s.to_owned(),
+        }
+    }
+    fn walk(value: &mut Value, secrets: &[String]) {
+        match value {
+            Value::String(s) => *s = text(s, secrets),
+            Value::Bytes(b) => {
+                if let Some(out) = redact_bytes(b, secrets) {
+                    *b = prost::bytes::Bytes::from(out);
+                }
+            }
+            Value::List(items) => items.iter_mut().for_each(|v| walk(v, secrets)),
+            Value::Map(map) => {
+                let entries: Vec<(MapKey, Value)> = map.drain().collect();
+                for (key, mut v) in entries {
+                    walk(&mut v, secrets);
+                    let key = match key {
+                        MapKey::String(k) => MapKey::String(text(&k, secrets)),
+                        other => other,
+                    };
+                    map.insert(key, v);
+                }
+            }
+            Value::Message(m) => message(m, secrets),
+            _ => {}
+        }
+    }
+    fn message(m: &mut DynamicMessage, secrets: &[String]) {
+        for (_, v) in m.fields_mut() {
+            walk(v, secrets);
+        }
+    }
+    /// `m` without the fields its descriptors do not know, at every level.
+    fn known_only(m: &mut DynamicMessage) {
+        m.take_unknown_fields().for_each(drop);
+        for (_, v) in m.fields_mut() {
+            strip(v);
+        }
+    }
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Message(m) => known_only(m),
+            Value::List(items) => items.iter_mut().for_each(strip),
+            Value::Map(map) => map.values_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let Some(descriptor) = super::stored::BUILD_EVENT.clone().ok() else {
+        return Scrubbed::Dropped;
+    };
+    let Ok(mut event) = DynamicMessage::decode(descriptor, encoded) else {
+        return Scrubbed::Dropped;
+    };
+    message(&mut event, secrets);
+    let out = event.encode_to_vec();
+    if !scrubber.left_in(&out) {
+        return Scrubbed::Rewritten(out);
+    }
+    known_only(&mut event);
+    let out = event.encode_to_vec();
+    if scrubber.left_in(&out) {
+        Scrubbed::Dropped
+    } else {
+        Scrubbed::Rewritten(out)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,6 +971,125 @@ mod tests {
         BuildStarted as ProtoBuildStarted, UnstructuredCommandLine as ProtoUnstructured,
     };
     use prost::Message;
+
+    /// An event holding a secret is scrubbed of it in every string, a
+    /// map's keys among them; one without is left alone, found so by its
+    /// bytes.
+    #[test]
+    fn scrub_encoded_replaces_a_secret_everywhere_and_skips_an_event_without() {
+        let scrubber = Scrubber::new(vec!["s3cr3tVal".to_string()]);
+        let rewritten = |bytes: Vec<u8>| match scrub_encoded(&bytes, &scrubber) {
+            Scrubbed::Rewritten(out) => ProtoBuildEvent::decode(out.as_slice()).expect("decodes"),
+            other => panic!("{other:?}"),
+        };
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::UnstructuredCommandLine(ProtoUnstructured {
+                args: vec!["build".into(), "--define=foo=s3cr3tVal".into()],
+            })),
+            ..Default::default()
+        };
+        let Some(Payload::UnstructuredCommandLine(cl)) = rewritten(event.encode_to_vec()).payload
+        else {
+            panic!("no command line");
+        };
+        assert_eq!(cl.args, ["build", "--define=foo=<REDACTED>"]);
+        let mut metadata = ProtoBuildMetadata::default();
+        metadata
+            .metadata
+            .insert("s3cr3tVal".into(), "x s3cr3tVal".into());
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::BuildMetadata(metadata)),
+            ..Default::default()
+        };
+        let Some(Payload::BuildMetadata(bm)) = rewritten(event.encode_to_vec()).payload else {
+            panic!("no metadata");
+        };
+        assert_eq!(
+            bm.metadata.get("<REDACTED>").map(String::as_str),
+            Some("x <REDACTED>")
+        );
+        let plain = ProtoBuildEvent {
+            payload: Some(Payload::Started(ProtoBuildStarted::default())),
+            ..Default::default()
+        };
+        assert_eq!(
+            scrub_encoded(&plain.encode_to_vec(), &scrubber),
+            Scrubbed::Kept
+        );
+        assert_eq!(
+            scrub_encoded(&plain.encode_to_vec(), &Scrubber::new(vec![])),
+            Scrubbed::Kept
+        );
+    }
+
+    /// A secret inside another (`s3cr3t` in `xs3cr3ty`) redacts the whole
+    /// match, no part of the longer one left; text already redacted stays
+    /// whole.
+    #[test]
+    fn nested_secrets_leave_no_part_behind() {
+        let secrets = vec!["s3cr3t".to_string(), "xs3cr3ty".to_string()];
+        assert_eq!(
+            redact_bytes(b"a xs3cr3ty b", &secrets).as_deref(),
+            Some(&b"a <REDACTED> b"[..])
+        );
+        assert!(redaction_ranges(b"<REDACTED>", &["DACT".to_string()]).is_empty());
+        let scrubber = Scrubber::new(secrets);
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::UnstructuredCommandLine(ProtoUnstructured {
+                args: vec!["--define=x=xs3cr3ty".into()],
+            })),
+            ..Default::default()
+        };
+        let Scrubbed::Rewritten(out) = scrub_encoded(&event.encode_to_vec(), &scrubber) else {
+            panic!("not rewritten");
+        };
+        assert!(!String::from_utf8_lossy(&out).contains("3ty"));
+        // A secret that is part of the marker is no secret left in it.
+        let marker = Scrubber::new(vec!["DACT".to_string()]);
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::UnstructuredCommandLine(ProtoUnstructured {
+                args: vec!["--x=<REDACTED>".into(), "--y=aDACTb".into()],
+            })),
+            ..Default::default()
+        };
+        let Scrubbed::Rewritten(out) = scrub_encoded(&event.encode_to_vec(), &marker) else {
+            panic!("not rewritten");
+        };
+        let Some(Payload::UnstructuredCommandLine(cl)) = ProtoBuildEvent::decode(out.as_slice())
+            .expect("decodes")
+            .payload
+        else {
+            panic!("no command line");
+        };
+        assert_eq!(cl.args, ["--x=<REDACTED>", "--y=a<REDACTED>b"]);
+    }
+
+    /// A secret in a field the descriptors do not know is rid of with the
+    /// unknown fields; bytes that do not decode are dropped, never written.
+    #[test]
+    fn scrub_encoded_fails_closed() {
+        let scrubber = Scrubber::new(vec!["s3cr3tVal".to_string()]);
+        let mut bytes = ProtoBuildEvent {
+            payload: Some(Payload::Started(ProtoBuildStarted::default())),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        // Field 999, length-delimited, holding the secret.
+        prost::encoding::encode_key(999, prost::encoding::WireType::LengthDelimited, &mut bytes);
+        prost::encoding::encode_varint(9, &mut bytes);
+        bytes.extend_from_slice(b"s3cr3tVal");
+        match scrub_encoded(&bytes, &scrubber) {
+            Scrubbed::Rewritten(out) => {
+                assert!(!String::from_utf8_lossy(&out).contains("s3cr3tVal"));
+                ProtoBuildEvent::decode(out.as_slice()).expect("decodes");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            scrub_encoded(b"\xff\xff\xff s3cr3tVal", &scrubber),
+            Scrubbed::Dropped
+        );
+    }
 
     /// The CLI restates rc entries as `--default_override=N:section=<option>`,
     /// so a secret set in an rc file reaches the command line inside one. The

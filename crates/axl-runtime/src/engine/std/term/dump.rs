@@ -5,21 +5,22 @@
 use std::fs::File;
 use std::os::fd::FromRawFd;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::fd::{STALL_LIMIT, writable, write_patiently};
 
 /// The dump's line for the older lines it leaves out (`{n}` their count),
-/// naming the task to show them, as the Dashboard's own release does.
+/// naming the command that shows them (the run's Output in the terminal
+/// UI, where the dump went), as a screen's release with a dump does.
 pub(super) fn older_lines_note() -> String {
     let id = crate::out::output_ansi_path()
         .as_deref()
         .and_then(std::path::Path::parent)
         .and_then(crate::engine::history::entry_task_id);
     match id {
-        Some(id) => format!("… {{n}} older lines: aspect history show {id}"),
-        None => "… {n} older lines: aspect history show".to_string(),
+        Some(id) => format!("… {{n}} older lines: aspect history open {id}"),
+        None => "… {n} older lines: aspect history open".to_string(),
     }
 }
 
@@ -28,18 +29,10 @@ pub(super) fn older_lines_note() -> String {
 /// what came before. None once dumped, or with no screen taken.
 static DUMP_MARK: Mutex<Option<u64>> = Mutex::new(None);
 
-/// Whether the screen given back last had its dump written, or is having it
-/// written (set as the mark is taken): by its release ([`release`](super::release) with a
-/// dump), by a suspend still in force, or by a dump of its own. A later
-/// [`dump_output`] says so rather than write it again. Cleared when a screen
-/// is taken or comes back from a suspend.
-pub(super) static DUMPED: AtomicBool = AtomicBool::new(false);
-
 /// The dump's mark from here on (at a take, or back from a suspend): what
 /// follows is dumped on leaving, and nothing of it is dumped yet.
 pub(super) fn set_dump_mark() {
     *DUMP_MARK.lock().unwrap() = crate::out::output_ansi_mark();
-    DUMPED.store(false, Ordering::SeqCst);
 }
 
 /// How long a dump that takes stderr's turn itself waits for a writer that
@@ -59,29 +52,6 @@ pub(super) fn dump_ready() -> bool {
     DUMP_MARK.lock().unwrap().is_some() && crate::out::output_ansi_mark().is_some()
 }
 
-/// Write the task's output since the mark ([`DUMP_MARK`]) to stderr, as
-/// `output.ansi` keeps it, its links made again as the CLI's own
-/// lines make them (the file keeps colour, not links; Bazel's lines are kept
-/// before their URLs are written), but for a line holding a URL already
-/// where the terminal shows them as text (the CLI's own lines write
-/// theirs). Its newest `max_lines`,
-/// after a line `older` gives, `{n}` the count of those it leaves out.
-/// An unended last line (the task's, the console's, or a stray writer's the
-/// capture copied) is written as far as it goes, its end following on the
-/// terminal. Where the terminal is left mid-line, the dump starts on a line
-/// of its own: no row is erased, so a line the CLI left unended shows its
-/// start again in the dump. Not copied to the output
-/// files, which hold it; what stderr takes nothing of for `STALL_LIMIT` is
-/// dropped. Whether the screen's dump is written: by this call, or already
-/// by the release or suspend that gave the screen back ([`DUMPED`]); never
-/// twice, nor without a mark or the task's files.
-pub(crate) fn dump_output(max_lines: usize, older: &str) -> bool {
-    if DUMPED.load(Ordering::SeqCst) {
-        return true;
-    }
-    dump_output_turned(max_lines, older, false)
-}
-
 /// A pause between a dump reading `output.ansi` and writing it, from
 /// `ASPECT_TEST_DUMP_DELAY_MS` (read once, at most 5s): for tests, to widen
 /// the window a writer not held off would land in.
@@ -98,29 +68,34 @@ fn dump_test_delay() {
     }
 }
 
-/// [`dump_output`], with stderr's target already held by the caller
-/// (`held`): for a release or a suspend, which holds the targets from giving
-/// the descriptors back to the end of the dump, so no line printed meanwhile
-/// shows both live and in it. Where giving the descriptors back gave up on
-/// stderr's (a writer stalled on it), `held` is false and the dump takes
-/// stderr's turn itself, as a dump of its own does; one given up on stdout's
-/// alone leaves `held` true.
+/// Write the task's output since the mark ([`DUMP_MARK`]) to stderr, as
+/// `output.ansi` keeps it, its links made again as the CLI's own lines make
+/// them (the file keeps colour, not links; Bazel's lines are kept before
+/// their URLs are written), but for a line holding a URL already where the
+/// terminal shows them as text (the CLI's own lines write theirs). Its
+/// newest `max_lines`, after a line `older` gives, `{n}` the count of those
+/// it leaves out. An unended last line (the task's, the console's, or a
+/// stray writer's the capture copied) is written as far as it goes, its end
+/// following on the terminal. Where the terminal is left mid-line, the dump
+/// starts on a line of its own: no row is erased, so a line the CLI left
+/// unended shows its start again in the dump. Not copied to the output
+/// files, which hold it; what stderr takes nothing of for `STALL_LIMIT` is
+/// dropped. Whether the screen's dump is written, once: never twice, nor
+/// without a mark or the task's files.
+///
+/// For a release or a suspend, which holds the targets from giving the
+/// descriptors back to the end of the dump (`held`), so no line printed
+/// meanwhile shows both live and in it. Where giving the descriptors back
+/// gave up on stderr's (a writer stalled on it), `held` is false and the
+/// dump takes stderr's turn itself; one given up on stdout's alone leaves
+/// `held` true.
 pub(super) fn dump_output_turned(max_lines: usize, older: &str, held: bool) -> bool {
-    // Said to be dumped as the mark is taken, under its lock: a release or
-    // suspend racing this one sees either the mark or that it is dumped.
-    let mark = {
-        let mut mark = DUMP_MARK.lock().unwrap();
-        let taken = mark.take();
-        if taken.is_some() {
-            DUMPED.store(true, Ordering::SeqCst);
-        }
-        taken
-    };
-    let Some(mark) = mark else {
+    // Taken under its lock: a release or suspend racing this one finds no
+    // mark, so the dump is written once.
+    let Some(mark) = DUMP_MARK.lock().unwrap().take() else {
         return false;
     };
     let Some((text, _)) = crate::out::output_ansi_since(mark) else {
-        DUMPED.store(false, Ordering::SeqCst);
         return false;
     };
     dump_test_delay();
@@ -172,13 +147,13 @@ pub(super) fn dump_output_turned(max_lines: usize, older: &str, held: bool) -> b
     true
 }
 
-/// The URLs the dumps have written out beside their links ([`dump_output`]):
+/// The URLs the dumps have written out beside their links ([`dump_output_turned`]):
 /// a build's console writes none out while a screen holds the terminal, so
 /// these are the ones a terminal that shows them as text has in its
 /// scrollback.
 pub(super) static DUMP_WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// What [`dump_output`] writes of `text`: its newest `max_lines` lines,
+/// What [`dump_output_turned`] writes of `text`: its newest `max_lines` lines,
 /// each through `link` without its end, after a line `older` gives (`{n}`
 /// the count left out) when any were.
 fn dump_text(text: &str, max_lines: usize, older: &str, link: impl Fn(&str) -> String) -> String {

@@ -21,6 +21,12 @@
 //! Every feed's lines are numbered from one counter as each ends
 //! ([`Drained::seqs`]): a screen that drains two (the console's and the
 //! process's own output) merges them by it, in the order they arrived.
+//!
+//! A line longer than [`MAX_LINE_BYTES`] is cut as it is written, before
+//! the rest of it is known, so a secret the cut splits could not be
+//! redacted later: a reader that keeps what it drains drains with the
+//! secrets it redacts ([`Feed::drain_with`]), and a cut line then ends
+//! short of any start of one ([`cut_short_of`]).
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -40,7 +46,7 @@ static ARRIVAL: AtomicU64 = AtomicU64::new(1);
 pub const MAX_LINES: usize = 10_000;
 
 /// The most of a line kept as written, escapes and all; the rest of it is
-/// cut.
+/// cut, short of a character it splits.
 pub const MAX_LINE_BYTES: usize = 64 << 10;
 
 #[derive(Debug, Default)]
@@ -67,12 +73,15 @@ struct State {
     /// A carriage return each source wrote last, not yet known to end its
     /// line (`\r\n`) or to start a redraw over it.
     cr: [bool; 2],
+    /// Whether the line each source is writing was cut at
+    /// [`MAX_LINE_BYTES`].
+    cut: [bool; 2],
     dropped: u64,
     progress: Vec<String>,
 }
 
-/// One line kept: as [`line_of`] makes it, with its kind and whether it is
-/// one of Bazel's own ([`Kinds`]).
+/// One line kept: as [`line_of`] makes it, with its kind, whether it is
+/// one of Bazel's own ([`Kinds`]), and whether it was cut.
 #[derive(Debug)]
 struct Kept {
     text: String,
@@ -81,6 +90,7 @@ struct Kept {
     kind: &'static str,
     bazel: bool,
     seq: u64,
+    cut: bool,
 }
 
 /// What [`Feed::drain`] hands over.
@@ -125,15 +135,13 @@ impl Feed {
             // A run of carriage returns is one, as on a terminal.
             if std::mem::take(&mut s.cr[at]) && b != b'\n' && b != b'\r' {
                 s.partial[at].clear();
+                s.cut[at] = false;
             }
             match b {
-                b'\n' => {
-                    let line = std::mem::take(&mut s.partial[at]);
-                    s.push(line_of(&line));
-                }
+                b'\n' => s.end_line(at),
                 b'\r' => s.cr[at] = true,
                 _ if s.partial[at].len() < MAX_LINE_BYTES => s.partial[at].push(b),
-                _ => {}
+                _ => s.cut[at] = true,
             }
         }
     }
@@ -147,10 +155,9 @@ impl Feed {
     /// console's, there is no progress area any more.
     pub fn finish(&self, source: Source) {
         let mut s = self.state.lock().unwrap();
-        let line = std::mem::take(&mut s.partial[source as usize]);
         s.cr[source as usize] = false;
-        if !line.is_empty() {
-            s.push(line_of(&line));
+        if !s.partial[source as usize].is_empty() {
+            s.end_line(source as usize);
         }
         if source == Source::Stderr {
             s.progress.clear();
@@ -159,6 +166,13 @@ impl Feed {
 
     /// The lines since the last drain, and the progress area now.
     pub fn drain(&self) -> Drained {
+        self.drain_with(&[])
+    }
+
+    /// [`Feed::drain`], each line that was cut ending short of any start of
+    /// one of `secrets` ([`cut_short_of`]), so what a reader keeps redacted
+    /// of them holds no part of one either.
+    pub fn drain_with(&self, secrets: &[String]) -> Drained {
         let mut s = self.state.lock().unwrap();
         let mut lines = Vec::new();
         let mut links = Vec::new();
@@ -166,7 +180,10 @@ impl Feed {
         let mut kinds = Vec::new();
         let mut bazel = Vec::new();
         let mut seqs = Vec::new();
-        for kept in s.lines.drain(..) {
+        for mut kept in s.lines.drain(..) {
+            if kept.cut {
+                cut_short_of(&mut kept, secrets);
+            }
             lines.push(kept.text);
             links.push(kept.links);
             colours.push(kept.coloured);
@@ -276,8 +293,64 @@ fn linked_line(raw: &[u8]) -> (String, Vec<Link>) {
     (text, spans)
 }
 
+/// `kept`, a line that was cut, made to end short of the longest end of
+/// its text that starts one of `secrets` (a part of one, not all of it,
+/// which a later redaction finds whole): that end dropped, its coloured
+/// form the shortened text and its links past it dropped. Left as it is
+/// where it ends with none.
+fn cut_short_of(kept: &mut Kept, secrets: &[String]) {
+    let text = &kept.text;
+    let keep = secrets
+        .iter()
+        .flat_map(|secret| {
+            secret
+                .char_indices()
+                .skip(1)
+                .map(|(at, _)| &secret[..at])
+                .filter(|start| text.ends_with(start))
+                .map(|start| text.len() - start.len())
+        })
+        .min();
+    let Some(keep) = keep else {
+        return;
+    };
+    kept.text.truncate(keep);
+    let chars = kept.text.chars().count() as u32;
+    kept.links.retain(|(_, end, _)| *end <= chars);
+    kept.coloured = kept.text.clone();
+}
+
+/// `line` without a UTF-8 character its end splits.
+fn whole_chars(line: &[u8]) -> &[u8] {
+    let Some(back) = line.iter().rev().take(4).position(|&b| b & 0xc0 != 0x80) else {
+        return line;
+    };
+    let lead = line.len() - 1 - back;
+    let len = match line[lead] {
+        b if b >= 0xf0 => 4,
+        b if b >= 0xe0 => 3,
+        b if b >= 0xc0 => 2,
+        _ => 1,
+    };
+    if line.len() - lead < len {
+        &line[..lead]
+    } else {
+        line
+    }
+}
+
 impl State {
-    fn push(&mut self, (text, links, coloured): (String, Vec<Link>, String)) {
+    /// End the line `source` (an index of `partial`) is writing: kept as
+    /// [`line_of`] makes it, a cut one first short of a character the cut
+    /// split.
+    fn end_line(&mut self, source: usize) {
+        let line = std::mem::take(&mut self.partial[source]);
+        let cut = std::mem::take(&mut self.cut[source]);
+        let whole = if cut { whole_chars(&line) } else { &line[..] };
+        self.push(line_of(whole), cut);
+    }
+
+    fn push(&mut self, (text, links, coloured): (String, Vec<Link>, String), cut: bool) {
         let kind = self.kinds.kind(&text);
         let bazel = Kinds::bazel(&text, &coloured);
         if self.lines.len() == MAX_LINES {
@@ -291,6 +364,7 @@ impl State {
             kind,
             bazel,
             seq: ARRIVAL.fetch_add(1, Ordering::Relaxed),
+            cut,
         });
     }
 }
@@ -565,6 +639,43 @@ mod tests {
         feed.write(Source::Stderr, &vec![b'x'; MAX_LINE_BYTES + 10]);
         feed.write(Source::Stderr, b"\n");
         assert_eq!(feed.drain().lines[0].len(), MAX_LINE_BYTES);
+    }
+
+    /// A line cut through a secret ends short of the part of it before
+    /// the cut, its colour and the links past that dropped, whether the
+    /// cut lands in the text, an escape or a character; drained without
+    /// secrets, or not cut, a line is kept as it is.
+    #[test]
+    fn a_cut_line_ends_short_of_a_secret_it_splits() {
+        let secrets = ["SECRETé-VALUE".to_string()];
+        let cases: [&[u8]; 3] = [b"SEC", b"SECRET\x1b[1", b"SECRET\xc3"];
+        for before_cut in cases {
+            let mut line = b"\x1b]8;;https://x\x1b\\x\x1b]8;;\x1b\\\x1b[31m".to_vec();
+            line.resize(MAX_LINE_BYTES - before_cut.len(), b'y');
+            line.extend_from_slice(before_cut);
+            line.extend_from_slice("mRETé-VALUE after\n".as_bytes());
+            let feed = Feed::default();
+            feed.write(Source::Stderr, &line);
+            let got = feed.drain_with(&secrets);
+            let text = &got.lines[0];
+            assert!(
+                text.ends_with('y'),
+                "{before_cut:?}: {:?}",
+                &text[text.len() - 8..]
+            );
+            assert_eq!(got.colours[0], *text);
+            assert_eq!(got.links[0], vec![(0, 1, "https://x".to_string())]);
+
+            feed.write(Source::Stderr, &line);
+            let kept = &feed.drain().lines[0];
+            assert!(
+                kept.ends_with("SEC") || kept.ends_with("SECRET"),
+                "{kept:?}"
+            );
+        }
+        let feed = Feed::default();
+        feed.write(Source::Stderr, b"ends with SEC\n");
+        assert_eq!(feed.drain_with(&secrets).lines, vec!["ends with SEC"]);
     }
 
     #[test]

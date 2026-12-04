@@ -280,14 +280,20 @@ impl TaskInfo {
     /// `signals` now: the post-task hook concludes that surface with this
     /// reading. Otherwise the reading of the last terminal status update, so
     /// the verdict agrees with what it told its surfaces, or the token now
-    /// if no surface was ever opened.
+    /// if no surface was ever opened. The token is read once a stop the
+    /// signal handler already noted has reached it
+    /// ([`crate::engine::cancellation::settle_noted_stop`]): a SIGTERM or
+    /// Ctrl+C that also ended the child the body waited on can end the body
+    /// before the watcher, on another thread, cancels the root.
     pub fn cancelled_reading(&self, signals: &crate::engine::cancellation::Signals) -> bool {
+        let root = || {
+            crate::engine::cancellation::settle_noted_stop(signals);
+            signals.root().is_cancelled()
+        };
         if self.open_surfaces.get() > 0 {
-            return signals.root().is_cancelled();
+            return root();
         }
-        self.terminal_cancelled
-            .get()
-            .unwrap_or_else(|| signals.root().is_cancelled())
+        self.terminal_cancelled.get().unwrap_or_else(root)
     }
 
     /// Close the active phase, if any. Idempotent — safe to call after

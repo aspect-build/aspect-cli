@@ -1,0 +1,982 @@
+"""The TUI's main pane, full-screen on the alternate screen from the
+start: a title bar (`title_bar`), one scrollable pane of command blocks,
+and the prompt (prompt.axl) in its box at the foot.
+
+A block is of a kind (`kind`): `past`, an earlier run; `run`, a command
+typed this session; `no_run`, a line the prompt ran nothing for; `card`,
+the welcome card, at the top of the pane of the workspace the TUI
+launched in (`_card_lines`), lines with no input line; or one line of
+its own: `divider` (the day changing, its `day` named as drawn), `switch` (a
+switch into another workspace, `switched_to`: `Workspace ~/ws2 ·
+commands run here now`) or `marker` (how many earlier runs are left
+out, from its `text` and the command in `more`).
+
+The pane holds the card where it has one, this workspace's earlier runs
+(earlier_runs.axl's `history_blocks`), then each command typed this
+session in this workspace, a block each, under a divider naming its day
+where the last one names another (`start_block`, `_day_divider`; a
+switch shows the other workspace's, `add_history`): its input line
+(`~/repo ⬢ aspect build //app/...`, the folder cut from the left where
+the line does not fit, `_cut_folder`), on the theme's `input`
+background, or after `› ` in the role's other styling where it has no
+background), then
+
+- for a small task, one that stays in the pane, its output as it comes,
+  folded past `FOLD` lines (`… N more lines`, its newest `TAIL` after),
+  then its line where its output does not say how it ended (`_outcome_rows`);
+- for a run that goes to its run view (at its first Bazel build, or a task
+  declared `task(display = "view")`: render.axl's run view), one live
+  line while it goes (`▶ 1,204 of 3,980 actions done · 1m03s`), then its recap:
+  its line and up to three failures (`block_recap`);
+- for a task that needs the terminal (`display = "terminal"`), its line once
+  it is back (`end_terminal_block`).
+
+A run that hands over to a program (`exec()`) shows the program's output
+live, in its block; the next session's pane shows the run's own output
+alone (earlier_runs.axl), as the program's is no part of the run's record.
+
+A block ended is kept as drawn (`end_block`), with what its view opens
+from: its record, else what the run was (a task that keeps no history),
+kept for the newest `_OPENABLE_UNRECORDED` such runs only.
+
+A frame draws only the pane's window (`pane_rows`): each block's height is
+counted from its rows without drawing them, and a block ended keeps its
+rows as fitted to the screen's width (`_block_lines`), so a frame fits
+only what the window shows anew. A small task's block keeps its first
+`FOLD` rows as they arrive (`keep_head`, every frame, wherever the TUI
+is), and reads only its console's tail, so a run longer than the console
+keeps still shows its first lines and counts every line.
+
+A click on a block's input line opens its view (`openable`, `input_at`),
+whose Esc comes back here as it was left. ⌥↑ gives the pane the keys
+(`focus`), a block selected (`select`), Enter opening its view; Esc or
+typing gives them back to the prompt (`unfocus`). The wheel, PgUp/PgDn
+(half the window, `half`) and, with the pane's keys, ⇧↑/⇧↓ scroll the
+pane (`scroll`, from where the keys before it left it, even within one
+frame); Ctrl+Home (Home) goes to its top (`scroll_top`); scrolled to
+its foot, it follows what is new, and Ctrl+End (End) or a key that
+changes the prompt's line goes back there (`follow`). Scrolled up, the
+pane keeps its first line whatever the run going appends and however the
+window's height changes. A line the prompt ran nothing for has a block
+too (`no_run_block`), and ↑ recalls the blocks' commands
+(`prompt.axl`'s `_recalled`).
+
+Leaving the TUI prints a recap of the commands typed this session to the
+terminal's own scrollback (`exit_recap`).
+"""
+
+load("@std//theme.axl", "theme")
+load("@std//time.axl", "now_ms")
+load("./actions.axl", "tui_actions")
+load("./child.axl", "tui_child")
+load("./earlier_runs.axl", "tui_earlier_runs")
+load("./prompt.axl", "tui_prompt")
+load("./runs.axl", "tui_runs")
+load("./runs_list.axl", "tui_runs_list")
+load("../lib/failures.axl", "failures")
+load("../lib/history_query.axl", "history_query")
+load("../lib/links.axl", "CLI_DOCS_URL", "CLI_GITHUB_URL")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+
+prompt_rows = tui_prompt.prompt_rows
+
+_c = term_text.c
+_RESET = term_text.RESET
+_BOLD = "\x1b[1m"
+_UNDERLINE = "\x1b[4m"
+fit = term_text.fit
+text_width = term_text.text_width
+
+FOLD = tui_earlier_runs.FOLD
+
+TAIL = tui_earlier_runs.TAIL
+
+# How many rows a turn of the mouse wheel scrolls the pane.
+_WHEEL = 3
+
+# How many ended runs that keep no record keep what they were, for their
+# view: the newest; an older one's block opens nothing.
+_OPENABLE_UNRECORDED = 5
+
+def new_pane() -> dict:
+    """An empty pane, following what is new, nothing selected, the prompt
+    with the keys (`focused` once ⌥↑ gives them to the pane). `blocks`
+    are what it shows: the current workspace's earlier runs, then the
+    blocks of the runs this session started there; `session` holds every
+    run block of the session, each tagged with the workspace it ran in
+    (`workspace`). `run` is the index in `blocks` of the run started last
+    (None before one, or once a switch hid it), `top` is
+    the first line shown while scrolled (None while following), `last`
+    the furthest it scrolls (as the last frame drew it), `start` and
+    `height` the window the last frame drew (`cols` its width and
+    `card_rows` its screen's rows less the title bar and the prompt at
+    rest, which choose the card's form), `input_at` each block's
+    input line, `spans` each block's first line and height, `rows_at` the
+    block of each of its rows on the screen (by row), and `fitted` how
+    many lines the last frame fitted anew rather than from a block's
+    cache, which the tests read."""
+    return {"blocks": [], "session": [], "top": None, "last": 0, "selected": None, "focused": False, "run": None, "input_at": {}, "spans": {}, "rows_at": {}, "inputs_at": {}, "start": 0, "height": 1, "cols": 80, "card_rows": 0, "fitted": 0}
+
+def add_history(state: dict, switched: bool = False) -> None:
+    """The pane of the current workspace (`browser`'s): the welcome card
+    where it is the one the TUI launched in (`started_in`), its earlier
+    runs (`earlier_runs.history_blocks`), those this session ran there
+    left out by their task IDs, then the blocks of the runs this session
+    started there (`session`), each day's under a divider naming it where
+    the last one names another (`_day_divider`); after a switch into it,
+    all of it under a line naming it in the warning colour, the selection
+    let go. Another workspace's blocks
+    are hidden, not dropped, and come back with a switch back; its earlier
+    runs are dropped, with every block's fitted lines (`fit`), so a switch
+    keeps no other workspace's history. Never while a run goes (a switch
+    is refused then). The pane follows what is new again."""
+    pane = state["main_pane"]
+    root = state["browser"]["workspace"]
+    mine = [b for b in pane["session"] if b.get("workspace") == root]
+    ran = {}
+    for b in mine:
+        id = (b.get("record") or {}).get("task", {}).get("id")
+        if id:
+            ran[id] = True
+    blocks = []
+    if switched:
+        for block in pane["session"]:
+            block.pop("fit", None)
+        blocks.append({"kind": "switch", "switched_to": tui_child.home_short(state, root)})
+        pane["selected"] = None
+        pane["focused"] = False
+        pane["run"] = None
+    if root and root == state["browser"].get("started_in"):
+        blocks.append({"kind": "card"})
+    blocks += tui_earlier_runs.history_blocks(state, exclude = ran)
+    for block in mine:
+        _day_divider(blocks, block.get("day"))
+        blocks.append(block)
+    pane["blocks"] = blocks
+    follow(state)
+
+# The welcome card's mark, the Aspect logo in quadrant blocks: its rows,
+# and the rows the name and version (`name_row`) and the two links
+# (`link_rows`) sit beside. Data alone, so another mark is a change here,
+# such as the 6-row one (`name_row = 1`, `link_rows = [3, 4]`):
+#
+#      ▄████▄
+#     ████████
+#    ▄▀██▀ ▄▄▄▄
+#  ▄██▄▀    ████▄
+#  ▀███████ ▄███▀
+#   ▀█████ ████▀
+_CARD_MARK = {
+    "rows": [
+        "  ▗███▖  ",
+        " ▖▜█▘▄▄▄ ",
+        "▟█▖▘ ▝██▙",
+        "▝███▛▟██▘",
+    ],
+    "name_row": 0,
+    "link_rows": [2, 3],
+}
+
+# The card's name, its version after it.
+_CARD_NAME = "Aspect CLI"
+
+# The card's links, `(label, url)`, each shown as its URL after its label
+# in the full card, as its label alone in the narrower one.
+_CARD_LINKS = [("Docs", CLI_DOCS_URL), ("GitHub", CLI_GITHUB_URL)]
+
+# The cells between the mark and what it sits beside.
+_CARD_GAP = 3
+
+# The fewest rows between the title bar and the prompt at rest for the
+# card to show its mark; fewer, two lines.
+_CARD_MARK_MIN_ROWS = 12
+
+# The prompt's rows at rest: its box of one line and the keys row, with no
+# notice, which the card's form is chosen by so typing never changes it.
+_RESTING_FOOT = 4
+
+def _card_widths(version: str) -> tuple:
+    """What the card needs, from its mark (`_CARD_MARK`), its labels and
+    the CLI's `version` as it shows it (`v2026.48.3`, a build's longer):
+    `(lead, label_cells, full, mark_min)`: the cells before what sits
+    beside the mark (a space, the mark, `_CARD_GAP`), a link's label
+    column, the columns the full card needs (each link's URL after its
+    label, the name and version) and the fewest that show the mark (the
+    name and version, or `Docs · GitHub`, beside it)."""
+    lead = 1 + max([text_width(r) for r in _CARD_MARK["rows"]]) + _CARD_GAP
+    label_cells = max([text_width(label) for label, _ in _CARD_LINKS]) + 2
+    named = text_width(_CARD_NAME) + 2 + text_width(version)
+    full = lead + max(named, label_cells + max([text_width(url.removeprefix("https://")) for _, url in _CARD_LINKS]))
+    words = text_width(" · ".join([label for label, _ in _CARD_LINKS]))
+    mark_min = lead + max(named, words)
+    return (lead, label_cells, full, mark_min)
+
+def _card_lines(state: dict, cols: int) -> list:
+    """The welcome card the pane starts with in the workspace the TUI
+    launched in (`card`), left-aligned, a blank row first so it does not
+    sit right under the title bar (the blank row after it is the pane's,
+    as between any two blocks; both count in its height, `_height`): the
+    mark (`_CARD_MARK`, in the accent) beside `Aspect CLI` (strong) and
+    its version (muted), and the docs and the source as OSC 8 links
+    (`link`, `_CARD_LINKS`), their labels muted, where the full card fits
+    (`_card_widths`); the links as words (`Docs · GitHub`) where the mark
+    still does; narrower, or with fewer than `_CARD_MARK_MIN_ROWS` rows
+    between the title bar and the prompt at rest (`card_rows`,
+    `_RESTING_FOOT`), the name and the words alone, on two lines.
+    Where no colour is drawn the mark is in the default colour, the name
+    bold and the links underlined."""
+    version = "v" + (state.get("cli_version") or "?")
+    name = (_c("strong") or _BOLD) + _CARD_NAME + _RESET + "  " + _c("muted") + version + _RESET
+
+    def linked(url, text):
+        return (_c("link") or _UNDERLINE) + term_text.link(url, text) + _RESET
+
+    words = (_c("muted") + " · " + _RESET).join([linked(url, label) for label, url in _CARD_LINKS])
+    lead, label_cells, full, mark_min = _card_widths(version)
+    if cols < mark_min or state["main_pane"].get("card_rows", 0) < _CARD_MARK_MIN_ROWS:
+        return [_fit_row("", cols), _fit_row(" " + name, cols), _fit_row(" " + words, cols)]
+    beside = {_CARD_MARK["name_row"]: name}
+    if cols >= full:
+        for at, (label, url) in zip(_CARD_MARK["link_rows"], _CARD_LINKS):
+            beside[at] = _c("muted") + label + _RESET + " " * (label_cells - text_width(label)) + linked(url, url.removeprefix("https://"))
+    else:
+        beside[_CARD_MARK["link_rows"][0]] = words
+    out = [_fit_row("", cols)]
+    for at, row in enumerate(_CARD_MARK["rows"]):
+        line = " " + _c("accent") + row + _RESET
+        if at in beside:
+            line += " " * (lead - 1 - text_width(row)) + beside[at]
+        out.append(_fit_row(line, cols))
+    return out
+
+_wall_ms = tui_earlier_runs.wall_ms
+
+def _day_divider(blocks: list, day: int | None) -> None:
+    """Before a block of this session's started on `day` (`day_of`'s
+    number), a divider of that day where what came last in `blocks` names
+    another (the earlier runs' last divider, `earlier` for runs with no
+    start among them, or this session's last block, before midnight);
+    none where nothing before it names a day."""
+    if day == None:
+        return
+    for b in reversed(blocks):
+        if b["kind"] == "divider" or b.get("day") != None:
+            if b.get("day") != day:
+                blocks.append({"kind": "divider", "day": day})
+            return
+
+# The Aspect mark (U+2B22, one cell wide): where a shell would write `$`,
+# before `aspect` on the prompt and on an input line.
+MARK = "⬢"
+
+def marked(echo: str) -> str:
+    """A command echoed as a shell would (`~/repo $ aspect build …`) as an
+    input line writes it, the mark in the `$`'s place."""
+    return echo.replace(" $ aspect", " " + MARK + " aspect", 1)
+
+def plain_command(input: str) -> str:
+    """What an input line runs, as a shell takes it: from `aspect` on, the
+    folder and the mark left out (`aspect build …`)."""
+    at = input.find(MARK + " aspect")
+    return input[at + len(MARK) + 1:] if at >= 0 else input
+
+def typed_echo(state: dict, command: dict) -> str:
+    """A run's command as typed, as a shell would echo it, safe to show
+    before the run said it redacted: a typed one's words before the first
+    flag, a past run's command line as its record redacted it
+    (`child.axl`'s `task_words`)."""
+    return printable(tui_child.home_short(state, command.get("cwd", "")) + " " + MARK + " aspect " + tui_child.task_words(command, tui_child.argv_home(state)), keep = "")
+
+def start_block(state: dict, command: dict, line: str = "", again: dict | None = None) -> None:
+    """The block of the run just started from `command`, live, in the
+    current workspace (`workspace`, kept with the session's, `session`),
+    under a divider naming today where the last one names another day
+    (`_day_divider`), the pane following it; `line` is the prompt's line
+    it ran from, and
+    `again` the history's record it ran again (recalled unedited), which ↑
+    recalls it by (`prompt.axl`'s `_recalled`)."""
+    pane = state["main_pane"]
+    browser = state.get("browser") or {}
+    block = {"kind": "run", "input": typed_echo(state, command), "line": line, "again": again, "live": True, "lines": [], "outcome": "", "record": None, "run": None, "head": [], "workspace": browser.get("workspace"), "day": tui_earlier_runs.day_of(_wall_ms(state))}
+    _day_divider(pane["blocks"], block["day"])
+    pane["blocks"].append(block)
+    pane["session"].append(block)
+    pane["run"] = len(pane["blocks"]) - 1
+    follow(state)
+
+def no_run_block(state: dict, line: str, said: str) -> None:
+    """A block for a line the prompt ran nothing for: one of its own
+    (`history`, `exit`) or one it refused (`aspect` alone, a quote left
+    open, a secret redacted), its input line as typed and what came of it
+    (`no_run`), so ↑ recalls it as it recalls a run; `line` is what was
+    typed after `aspect`, as the prompt shows it."""
+    pane = state["main_pane"]
+    browser = state.get("browser") or {}
+    cwd = (state.get("prompt") or {}).get("cwd", "")
+    block = {"kind": "no_run", "input": printable((tui_child.home_short(state, cwd) + " " + MARK + " aspect " + line).rstrip(" "), keep = ""), "line": line, "lines": [_c("muted") + "└ " + _RESET + said], "outcome": "", "record": None, "workspace": browser.get("workspace"), "day": tui_earlier_runs.day_of(_wall_ms(state))}
+    _day_divider(pane["blocks"], block["day"])
+    pane["blocks"].append(block)
+    pane["session"].append(block)
+    follow(state)
+
+def _run_block(state: dict) -> dict | None:
+    pane = state["main_pane"]
+    return pane["blocks"][pane["run"]] if pane["run"] != None else None
+
+def has_record(state: dict, child: dict) -> bool:
+    """Whether the child's run keeps a record, so its ID names something
+    `aspect history info` finds: its record read once it ended, else the
+    history asked once its task started (its `task` message: an ID the TUI
+    gave it is there before its record is; a task that keeps none has an
+    ID all the same)."""
+    if child.get("record") != None:
+        return True
+    if child["done"] or not child.get("task_id") or not child.get("task_started"):
+        return False
+    if child.get("has_record") == None:
+        child["has_record"] = tui_child.run_record(state["browser"]["history"], child["task_id"], child.get("started_ms", 0)) != None
+    return child["has_record"]
+
+def _ran_ms(run: dict) -> int:
+    """How long a run the TUI started has gone, by the TUI's clock."""
+    return max(0, run.get("now_ms", 0) - run.get("task_start_ms", run.get("start_ms", 0)))
+
+def run_line(state: dict, run: dict, live: bool, ended_words: tuple | None = None) -> str:
+    """A run's line in its block: `▶ 1,204 of 3,980 actions done · 1m03s` while
+    it goes; `└ ✗ exit 1 · 2 failed · 41.2s · 4abdb61f` once it has ended
+    (`ended_words`: how, `(text, role)`; what failed counted as every run's
+    line counts it, `failures.run_pair`), its ID only where
+    it keeps a record (`has_record`)."""
+    child = state["child"]
+    id = (child.get("task_id") or "")[:8] if has_record(state, child) else ""
+    took = term_text.elapsed(_ran_ms(run)) if live else history_query.duration(_ran_ms(run))
+    if live:
+        status = tui_actions.phase_status(run, False)
+        what = status[0] if status else (run.get("phase") or "running")
+        return _c("accent") + "▶ " + _RESET + " · ".join([what, took])
+    words, role = ended_words if ended_words != None else ("ended", "muted")
+    failed = history_query.failure_text(failures.run_pair(run))
+    parts = [_c(role) + words + _RESET] + ([failed] if failed else []) + [took] + ([id] if id else [])
+    return _c("muted") + "└ " + _RESET + " · ".join(parts)
+
+def _record_row(record: dict, took_ms: int) -> dict:
+    """`record`'s row (`history_query.row`), as of its end; where the record
+    has no duration (a run whose end it never wrote, stopped by force),
+    how long it took by the TUI's own clock (`took_ms`)."""
+    row = history_query.row(record, history_query.stamp_ms(record.get("ended") or "") or 0, typed = True)
+    if record.get("duration_ms") == None:
+        row["took"] = history_query.duration(took_ms)
+    return row
+
+def _echo_rows(run: dict) -> int:
+    """1 where the run's console starts with its echo (its input line,
+    which the block draws itself), else 0."""
+    return 1 if run.get("echo") != None else 0
+
+def keep_head(state: dict) -> None:
+    """Every frame, wherever the TUI is: the run block's first `FOLD` rows
+    of output kept as its console has them (`head`), before the console's
+    trim can let them go. Lines its trim let go before they were kept stay
+    out; the fold counts them."""
+    block = _run_block(state)
+    child = state.get("child")
+    if block == None or not block.get("live") or child == None or child.get("has_view"):
+        return
+    _take_head(tui_child.child_run(state), block)
+
+def _take_head(run: dict, block: dict) -> None:
+    """Keep the block's first `FOLD` lines (`head`) as they come: lost
+    (`head_lost`) where its console let them go first, or where lines that
+    never reached the TUI (`unreceived_at`) cut in before there were
+    `FOLD`, the head then what came before them."""
+    head = block.setdefault("head", [])
+    if len(head) >= FOLD or block.get("head_lost"):
+        return
+    log = run.get("log") or []
+    base = run.get("log_base", 0)
+    colour_of = run.get("colour_of") or {}
+    at = _echo_rows(run) + len(head)
+    if at < base:
+        block["head_lost"] = True
+        return
+    gap = run.get("unreceived_at")
+    room = FOLD - len(head) if gap == None else min(FOLD - len(head), max(0, gap - at))
+    for line in log[at - base:at - base + room]:
+        head.append(colour_of.get(line, line))
+    if gap != None and len(head) < FOLD and _echo_rows(run) + len(head) >= gap:
+        block["head_lost"] = True
+
+def _output_rows(run: dict, block: dict) -> list:
+    """A small task's output as its block shows it, its echo left out: its
+    first `FOLD` lines (`head`, kept as they came), then, past them, how
+    many it holds (`… N more lines`) and its newest `TAIL`, read from its
+    console's end. Lines are counted from its console's start (`log_base`,
+    which its trim moves on), and those its bridge let go before they
+    reached the TUI (`unreceived`) too, so a run longer than the console
+    keeps counts them all; under the fold a muted line says how many never
+    reached it (the history has them: the next session's pane shows
+    them)."""
+    _take_head(run, block)
+    log = run.get("log") or []
+    colour_of = run.get("colour_of") or {}
+    skip = _echo_rows(run)
+    unreceived = run.get("unreceived", 0)
+    total = run.get("log_base", 0) + len(log) - skip + unreceived
+    head = block["head"]
+    if total <= FOLD + TAIL and not block.get("head_lost") and not unreceived:
+        return [colour_of.get(l, l) for l in log[skip:]]
+    received = run.get("log_base", 0) + len(log) - skip
+    tail = [colour_of.get(l, l) for l in log[max(0, len(log) - min(TAIL, received - len(head))):]]
+    said = [_c("muted") + term_text.counts("  %d line", unreceived) + ("" if unreceived == 1 else "s") + " never reached the TUI · the history has them" + _RESET] if unreceived else []
+    return head + [tui_earlier_runs.fold_line(total - len(head) - len(tail))] + said + tail
+
+def _outcome_rows(state: dict, run: dict) -> list:
+    """A small task's line where nothing it printed says how it ended, by
+    the rule the next session's pane reads its record by
+    (`earlier_runs.needs_outcome_line`): from its record where it has one; else
+    from how it ended here: it handed over, or ended other than ok without
+    the CLI's closing line (`exit`'s `closing_line_printed`: refused before its
+    task started, `nosuchtask`, a bad flag, stopped while starting, ended
+    by a signal). Empty otherwise."""
+    child = state["child"]
+    ended = state.get("ended_runs") or []
+    if not ended:
+        return []
+    last = ended[-1]
+    kept = child.get("record")
+    if kept != None and kept.get("argv"):
+        row = _record_row(kept, _ran_ms(run))
+        if not tui_earlier_runs.needs_outcome_line(bool(kept.get("handed_over")), row["outcome"], kept.get("closing_line_printed")):
+            return []
+        return [tui_earlier_runs.outcome_line(row, state)]
+    ok = last["signal"] == None and last["code"] in (0, None)
+    closing_line_printed = bool((child.get("exit") or {}).get("closing_line_printed"))
+    if not tui_earlier_runs.needs_outcome_line(bool(run.get("replaced")), "ok" if ok else "failed", closing_line_printed):
+        return []
+    return [run_line(state, run, False, (last["words"], last["role"]))]
+
+def block_recap(state: dict, run: dict) -> list:
+    """A run that went to its run view, ended: its line and up to three of
+    its failures (`earlier_runs.failure_rows`, from
+    `history_query.failure_list`): from its record's row, as the next
+    session's pane has them; a run with no record, from what its builds
+    kept, laid out alike."""
+    kept = state["child"].get("record")
+    if kept != None and kept.get("argv"):
+        return tui_earlier_runs.outcome_lines(_record_row(kept, _ran_ms(run)), state)
+    last = (state.get("ended_runs") or [{}])[-1]
+    line = run_line(state, run, False, (last.get("words", "ended"), last.get("role", "muted")))
+    return [line] + tui_earlier_runs.failure_rows(history_query.failure_list(failures.run_summaries(run)))
+
+def end_block(state: dict) -> None:
+    """Close the run block once its run has ended: its rows as drawn
+    from here on (`_output_rows` and `_outcome_rows` for a small task, its
+    recap for one that went to its run view), its one line for the exit
+    recap (`outcome`), and what its view opens from: its record, else what
+    the run was (`_keep_run`). A small task whose first lines were let go
+    (`head_lost`: its console's trim, or its bridge's drops) and that keeps
+    a record reads its output from its `output.ansi` instead, as the next
+    session's pane does (`earlier_runs.output_lines`)."""
+    block = _run_block(state)
+    child = state.get("child")
+    if block == None or not block["live"] or child == None:
+        return
+    run = tui_child.child_run(state)
+    if run.get("echo") != None:
+        block["input"] = marked(printable(run["echo"], keep = ""))
+    if child.get("has_view"):
+        block["lines"] = block_recap(state, run)
+        block["has_view"] = True
+    else:
+        kept = child.get("record")
+        whole = None
+        if (block.get("head_lost") or run.get("unreceived")) and kept != None and kept.get("dir"):
+            whole = tui_earlier_runs.output_lines(state, kept)
+        block["lines"] = (whole if whole != None else _output_rows(run, block)) + _outcome_rows(state, run)
+    block["live"] = False
+    block.pop("head", None)
+    last = (state.get("ended_runs") or [{}])[-1]
+    if last.get("raw_log"):
+        # A run that handed over after a build of its failed: where that
+        # build's raw log is, as no failure summary says it.
+        block["lines"].append(_c("muted") + "  a build failed before it handed over · Bazel's raw log: " + _RESET + last["raw_log"])
+    kept = child.get("record")
+    if kept != None and kept.get("argv"):
+        block["record"] = kept
+        block["outcome"] = tui_earlier_runs.outcome_line(_record_row(kept, _ran_ms(run)), state)
+    else:
+        block["outcome"] = run_line(state, run, False, (last.get("words", "ended"), last.get("role", "muted")))
+        _keep_run(state, block, tui_runs.run_of(dict(run)))
+
+def _keep_run(state: dict, block: dict, run: dict) -> None:
+    """`run` as what `block` opens, and only the newest
+    `_OPENABLE_UNRECORDED` such blocks of its workspace keep theirs: an
+    older one's is let go (`view_dropped`), its view no longer opened."""
+    block["run"] = run
+    kept = [b for b in state["main_pane"]["session"] if b.get("run") != None and b.get("workspace") == block.get("workspace")]
+    for old in kept[:max(0, len(kept) - _OPENABLE_UNRECORDED)]:
+        old.update(run = None, view_dropped = True)
+        old.pop("fit", None)
+
+def end_terminal_block(state: dict, words: tuple, took_ms: int, record: dict | None, never_ran: bool = False) -> None:
+    """Close the block of a task that needed the terminal, back from it:
+    from the record its run wrote, where it keeps one, its command line as
+    the record redacted it, its line (`└ ✔ ok · 3.2s · 4abdb61f`) and its
+    view opened from it; else its line from how it ended (`words`), its
+    input line as typed, nothing to open (`never_ran` where it could not
+    start)."""
+    block = _run_block(state)
+    if block == None:
+        return
+    block.pop("fit", None)
+    if record != None and record.get("argv"):
+        line = tui_earlier_runs.outcome_line(_record_row(record, took_ms), state)
+        input = printable(tui_child.home_short(state, record.get("cwd", "")) + " " + MARK + " " + history_query.command(record, tui_child.argv_home(state), typed = True), keep = "")
+        block.update(live = False, lines = [line], outcome = line, terminal = True, record = record, input = input)
+        return
+    line = _c("muted") + "└ " + _RESET + _c(words[1]) + words[0] + _RESET + " · " + history_query.duration(took_ms)
+    block.update(live = False, lines = [line], outcome = line, terminal = True, never_ran = never_ran)
+
+def _live_rows(state: dict, block: dict) -> list:
+    """The run block's rows while its run goes: its output so far, or, for
+    one in its run view, its live line."""
+    child = state.get("child")
+    if child == None:
+        return []
+    run = tui_child.child_run(state)
+    if run.get("echo") != None:
+        block["input"] = marked(printable(run["echo"], keep = ""))
+    if child.get("has_view"):
+        return [run_line(state, run, True)]
+    return _output_rows(run, block)
+
+def openable(state: dict, at: int) -> bool:
+    """Whether block `at` has a view to open: the run going, or one ended
+    with a record or what it was (`view_dropped` once newer runs took its
+    place)."""
+    block = state["main_pane"]["blocks"][at]
+    if block["kind"] == "past":
+        return True
+    return block["kind"] == "run" and (block["live"] or block.get("record") != None or block.get("run") != None)
+
+# What the switch marker says after the workspace it names.
+_HERE_NOW = " · commands run here now"
+
+def _switch_marker(path: str, cols: int) -> str:
+    """The line a switch adds above a workspace's runs, `cols` wide:
+    `Workspace ~/ws2` in the warning colour, then `· commands run here
+    now`, muted, where it fits; the path cut from the left (`…` and its
+    end) where it does not."""
+    lead = "Workspace "
+    tail = _HERE_NOW if text_width(lead + path + _HERE_NOW) <= cols else ""
+    room = cols - text_width(lead + tail)
+    if text_width(path) > room:
+        path = "…" + term_text.tail(path, max(1, room - 1))
+    return _c("warning") + lead + path + _RESET + (_c("muted") + tail + _RESET if tail else "")
+
+def _cut_folder(text: str, cols: int) -> str:
+    """An input line's `text` (`~/repo ⬢ aspect build …`) for a row `cols`
+    wide: where it does not fit, its folder cut from the left (`…` and its
+    end) to what the command leaves it, a third of the row at least, so
+    the command shows, and as much of the folder as fits beside it."""
+    at = text.find(MARK + " aspect")
+    if at <= 0 or text_width(text) + 2 <= cols:
+        return text
+    folder = text[:at].rstrip(" ")
+    room = max(1, (cols - 2) // 3, cols - 2 - text_width(text[at:]) - 1)
+    if text_width(folder) > room:
+        folder = ("…" + term_text.tail(folder, room - 1)) if room > 1 else "…"
+    return folder + " " + text[at:]
+
+def _input_row(text: str, cols: int, selected: bool) -> str:
+    """An input line as wide as the screen: on the `input` role's
+    background (`chosen`'s when selected, as a chosen row is); where the
+    role has none (no colour, or a theme of 16 colours that makes it
+    bold), after `› ` (`» ` selected), in what styling the role has, else
+    bold. Its folder is cut from the left where the line does not fit
+    (`_cut_folder`)."""
+    text = _cut_folder(text, cols)
+    role = "chosen" if selected else "input"
+    on = _c(role) if theme.bg(role, stream = True) else (_c(role) or _BOLD)
+    shown = fit(" " + text, cols) if theme.bg(role, stream = True) else fit(("» " if selected else "› ") + text, cols)
+
+    # The mark in the accent and `aspect` dimmed, as the prompt has them.
+    shown = shown.replace(MARK + " aspect", _c("accent") + MARK + _RESET + on + " " + _c("muted") + "aspect" + _RESET + on, 1)
+    return on + shown + " " * max(0, cols - text_width(term_text.plain(shown))) + _RESET
+
+def _drawn(row: str) -> str:
+    """What `row` draws: its colours (`ESC [ ... m`) and links (`ESC ] 8`)
+    left out."""
+    parts = row.split("\x1b]8;;")
+    for at in range(1, len(parts)):
+        end = parts[at].find("\x1b\\")
+        parts[at] = parts[at][end + 2:] if end >= 0 else parts[at]
+    return term_text.plain("".join(parts))
+
+def _fit_row(row: str, cols: int) -> str:
+    """`row`, its colours and links kept, cut (with `…`) or padded to
+    `cols` cells by what it draws, as `fit` does a plain row (`fit` counts
+    an escape's bytes as cells); a tab as two spaces."""
+    if "\x1b" not in row:
+        return fit(row, cols)
+    row = row.replace("\t", "  ")
+    width = text_width(_drawn(row))
+    if width > cols:
+        row = term_text.cut_escaped(row, max(0, cols - 1)) + _RESET + ("\x1b]8;;\x1b\\" if "\x1b]8;;" in row else "") + "…"
+        width = text_width(_drawn(row))
+    return row + _RESET + " " * max(0, cols - width)
+
+def _hinted(state: dict, at: int) -> bool:
+    """Whether block `at` says Enter opens it: selected, and openable."""
+    return state["main_pane"]["selected"] == at and openable(state, at)
+
+def _block_rows(state: dict, at: int, block: dict):
+    """Block `at`'s rows under its input line, unfitted: live for the run
+    going; None for one ended (its `lines`, fitted from its cache)."""
+    return _live_rows(state, block) if block.get("live") else None
+
+def _height(state: dict, at: int, block: dict, rows) -> int:
+    """How many lines block `at` takes, without the blank line before it:
+    one for a divider, a switch or a marker line; the welcome card's
+    (`_card_lines`, by the pane's width and window); its input line and its rows
+    (`rows`, or its `lines`), at least the hint's when it says Enter opens
+    it."""
+    if block["kind"] in ("divider", "marker", "switch"):
+        return 1
+    if block["kind"] == "card":
+        pane = state["main_pane"]
+        return len(_card_lines(state, pane.get("cols", 80)))
+    n = len(rows if rows != None else block["lines"])
+    return 1 + (n if n or not _hinted(state, at) else 1)
+
+def _block_lines(state: dict, at: int, block: dict, cols: int, rows) -> list:
+    """Block `at`'s lines, `cols` wide: a divider or a marker line's one;
+    else its input line, then its rows (`rows`, the live ones, or its
+    `lines`), the last saying Enter opens it where it is selected
+    (`_hinted`). An ended
+    block's are kept per width, selection and hint (`fit`), so a frame
+    fits only what changed."""
+    pane = state["main_pane"]
+    selected = pane["selected"] == at
+    hinted = _hinted(state, at)
+    key = (cols, selected, hinted)
+    cached = block.get("fit")
+    if rows == None and cached != None and cached[0] == key:
+        return cached[1]
+    kind = block["kind"]
+    if kind == "card":
+        return _card_lines(state, cols)
+    if kind == "divider":
+        out = [_fit_row(tui_earlier_runs.divider(tui_earlier_runs.day_text(state, block["day"]), cols), cols)]
+    elif kind == "switch":
+        out = [_fit_row(_switch_marker(block["switched_to"], cols), cols)]
+    elif kind == "marker":
+        # Its words first; what it says `more` (a command) whole or not at
+        # all, as a cut command would read as another.
+        whole = block["text"] + block.get("more", "")
+        out = [_fit_row(whole if text_width(_drawn(whole)) <= cols else block["text"], cols)]
+    else:
+        rows = list(rows if rows != None else block["lines"])
+        if hinted:
+            # Said whole, the row cut to leave it room.
+            hint = " · Enter view"
+            if rows:
+                room = max(1, cols - text_width(hint))
+                last = rows[-1] if text_width(_drawn(rows[-1])) <= room else _fit_row(rows[-1], room)
+                rows[-1] = last + _RESET + _c("muted") + hint + _RESET
+            else:
+                rows = [_c("muted") + hint.removeprefix(" · ") + _RESET]
+        out = [_input_row(block["input"], cols, selected)] + [_fit_row(r, cols) for r in rows]
+    pane["fitted"] += len(out)
+    if not block.get("live"):
+        block["fit"] = (key, out)
+    return out
+
+def _layout(state: dict) -> tuple:
+    """`(spans, total)`: each block's `(at, first, sep, rows, height)` (its
+    index, its first line, 1 where a blank line goes before it, its live
+    rows or None, its height without that blank line), and how many lines
+    the pane holds; each block's input line and span kept in the pane
+    (`input_at`, `spans`). A blank line goes before every block but the
+    first, one right under a divider, which belongs to the blocks under
+    it, and the welcome card, which starts with a blank row of its own."""
+    pane = state["main_pane"]
+    spans = []
+    line = 0
+    input_at = {}
+    above = None
+    for at, block in enumerate(pane["blocks"]):
+        rows = _block_rows(state, at, block)
+        sep = 1 if line and above != "divider" and block["kind"] != "card" else 0
+        above = block["kind"]
+        n = _height(state, at, block, rows)
+        spans.append((at, line, sep, rows, n))
+        if block["kind"] not in ("divider", "marker", "switch", "card"):
+            input_at[at] = line + sep
+        line += sep + n
+    pane["input_at"] = input_at
+    pane["spans"] = {at: (first + sep, n) for at, first, sep, _, n in spans}
+    return spans, line
+
+def _pane_lines(state: dict, cols: int) -> list:
+    """The pane's lines, `cols` wide, each `(text, block, input)`: a blank
+    line between blocks, each block's input line, then its rows (live for
+    the run going); the selected one's last row saying Enter opens it."""
+    state["main_pane"]["fitted"] = 0
+    spans, _ = _layout(state)
+    out = []
+    for at, _, sep, rows, _ in spans:
+        out += [("", None, False)] * sep
+        out += _tagged(state, at, cols, rows)
+    return out
+
+def _tagged(state: dict, at: int, cols: int, rows) -> list:
+    """Block `at`'s lines (`_block_lines`), each `(text, block, input)`."""
+    block = state["main_pane"]["blocks"][at]
+    lines = _block_lines(state, at, block, cols, rows)
+    if block["kind"] in ("divider", "marker", "switch", "card"):
+        return [(l, None, False) for l in lines]
+    return [(lines[0], at, True)] + [(l, at, False) for l in lines[1:]]
+
+def _view_start(pane: dict) -> int:
+    """The first line the pane shows: where it was scrolled to, no
+    further than its foot (`last`), else its foot."""
+    return pane["last"] if pane["top"] == None else min(pane["top"], pane["last"])
+
+def _scroll_to(pane: dict, line: int) -> None:
+    """The pane's first line `line`, its foot or past it following."""
+    pane["top"] = None if line >= pane["last"] else max(0, line)
+
+def follow(state: dict) -> None:
+    """The pane at its foot, following what is new."""
+    state["main_pane"]["top"] = None
+
+def scroll(state: dict, rows: int) -> None:
+    """The pane scrolled `rows` (up when negative) from where the keys
+    before left it, within this frame too; at its foot, it follows what is
+    new again."""
+    pane = state["main_pane"]
+    _scroll_to(pane, _view_start(pane) + rows)
+
+def in_view(state: dict, at: int) -> bool:
+    """Whether any line of block `at` is in the pane's window."""
+    pane = state["main_pane"]
+    span = pane["spans"].get(at)
+    if span == None:
+        return False
+    start = _view_start(pane)
+    return span[0] < start + pane["height"] and span[0] + span[1] > start
+
+def show_block(state: dict, at: int) -> None:
+    """Scroll block `at`'s input line into the window, a line above it,
+    where it is out of it."""
+    pane = state["main_pane"]
+    line = pane["input_at"].get(at)
+    start = _view_start(pane)
+    if line != None and (line < start or line >= start + pane["height"]):
+        _scroll_to(pane, line - 1)
+
+def select(state: dict, step: int) -> None:
+    """Select the block `step` blocks on from the selected one among those
+    with an input line, scrolled into sight (`show_block`); with none
+    selected, ↑ (`step` below 0) selects the newest and ↓ nothing."""
+    pane = state["main_pane"]
+    ids = _selectable(pane)
+    if not ids:
+        return
+    if pane["selected"] == None or pane["selected"] not in ids:
+        if step >= 0:
+            return
+        at = len(ids) - 1
+    else:
+        at = max(0, min(len(ids) - 1, ids.index(pane["selected"]) + step))
+    pane["selected"] = ids[at]
+    show_block(state, ids[at])
+
+def input_at(state: dict, row: int) -> int | None:
+    """The block whose input line the last frame drew on screen row `row`,
+    or None."""
+    return state["main_pane"]["inputs_at"].get(row)
+
+def _selectable(pane: dict) -> list:
+    """The blocks ↑↓ select among: those with an input line."""
+    return [i for i, b in enumerate(pane["blocks"]) if b["kind"] in ("past", "run", "no_run")]
+
+def focus(state: dict, at: int | None = None) -> bool:
+    """Give the pane the keys (⌥↑), block `at` selected, else the newest,
+    scrolled into sight; with no block to select, it keeps none (False)."""
+    pane = state["main_pane"]
+    if not _selectable(pane):
+        return False
+    pane["focused"] = True
+    if at != None and at < len(pane["blocks"]):
+        pane["selected"] = at
+        show_block(state, at)
+    else:
+        pane["selected"] = None
+        select(state, -1)
+    return True
+
+def unfocus(state: dict) -> None:
+    """The keys back to the prompt, the selection let go."""
+    pane = state["main_pane"]
+    pane["focused"] = False
+    pane["selected"] = None
+
+def scroll_top(state: dict) -> None:
+    """The pane scrolled to its first line."""
+    _scroll_to(state["main_pane"], 0)
+
+def half(state: dict) -> int:
+    """Half the pane's window, as PgUp and PgDn scroll it."""
+    return max(1, state["main_pane"]["height"] // 2)
+
+def following(state: dict) -> bool:
+    """Whether the pane is at its foot, following what is new."""
+    pane = state["main_pane"]
+    return pane["top"] == None or pane["top"] >= pane["last"]
+
+def title_bar(state: dict, cols: int) -> str:
+    """The screen's first row, the title bar History and the run view head
+    their screens with: the theme's `status_bar` across the screen,
+    ` aspect` at its left, in the column History's header has it, and the
+    CLI's version (`v…`) at its right; where they do not both fit, the
+    version cut first (`…`), then dropped, then the name cut."""
+    name = " " + tui_runs_list.APP_NAME
+    version = " v" + (state.get("cli_version") or "?") + " "
+    room = cols - text_width(name)
+    if text_width(version) > room:
+        version = (fit(version.rstrip(" "), room - 1) + " ") if room >= 5 else ""
+    if text_width(name) > cols:
+        name = fit(name, cols)
+    pad = " " * max(0, cols - text_width(name) - text_width(version))
+    return _c("status_bar") + name + pad + version + _RESET
+
+def pane_rows(state: dict, cols: int, rows: int) -> list:
+    """The main pane's screen, `cols` by `rows`: the title bar (`title_bar`),
+    the pane's
+    window, and the prompt's rows (`prompt_rows`, its box's rows kept,
+    `framed`, for a selection to leave its frame out); while `?` shows
+    the keys' list, that alone (`keys_screen`). The window is at
+    the pane's foot while it follows, else from its `top`, no further than
+    its foot (a taller window shows more, `top` kept); only the blocks in
+    it are fitted (`_block_lines`)."""
+    if state["prompt"]["help"]:
+        # The keys' list on the whole screen, the pane left as it was; a
+        # selection keeps inside its box, its frame and the rows' one-cell
+        # indent left out.
+        out = tui_prompt.keys_screen(state, cols, rows)
+        state["framed"] = {r: (None if r in (0, len(out) - 2) else (3, cols - 2)) for r in range(len(out) - 1)}
+        state["click_rows"] = {}
+        state["pane"] = (-1, -1)
+        pane = state["main_pane"]
+        pane["rows_at"] = {}
+        pane["inputs_at"] = {}
+        return out
+    pane = state["main_pane"]
+    foot = prompt_rows(state, cols)
+    height = max(1, rows - 1 - len(foot))
+    pane["fitted"] = 0
+
+    # What the welcome card's form is chosen by (`_card_lines`): the
+    # screen, never the live window, which typing changes.
+    pane["cols"] = cols
+    pane["card_rows"] = rows - 1 - _RESTING_FOOT
+    spans, total = _layout(state)
+    pane["last"] = max(0, total - height)
+    start = _view_start(pane)
+    pane.update(start = start, height = height)
+    shown = []
+    for at, first, sep, live, n in spans:
+        if first + sep + n <= start:
+            continue
+        if first >= start + height:
+            break
+        lines = [("", None, False)] * sep + _tagged(state, at, cols, live)
+        shown += lines[max(0, start - first):start + height - first]
+    pane["rows_at"] = {1 + n: b for n, (_, b, _) in enumerate(shown) if b != None}
+    pane["inputs_at"] = {1 + n: b for n, (_, b, input) in enumerate(shown) if b != None and input}
+    state["click_rows"] = {row: (0, cols) for row, b in pane["inputs_at"].items() if openable(state, b)}
+    state["pane"] = (1, height)
+
+    # The prompt's box: a selection keeps to its text, its frame and the
+    # line's mark (`⬢ `) left out.
+    first, last = state.get("prompt_box", (0, 0))
+    at = 1 + height
+    state["framed"] = {at + r: (None if r in (first, last) else (2, cols - 2)) for r in range(first, last + 1)}
+    for r in range(first + 1, last):
+        drawn = _drawn(foot[r]) if r < len(foot) else ""
+        mark = drawn.find(MARK + " ")
+        if mark >= 0 and drawn[:mark].strip(" ") == "│":
+            state["framed"][at + r] = (text_width(drawn[:mark]) + 2, cols - 2)
+
+    # An input line: a selection takes its command from `aspect` on, as a
+    # shell takes it (`plain_command`).
+    for row in pane["inputs_at"].keys():
+        drawn = _drawn(shown[row - 1][0])
+        mark = drawn.find(MARK + " aspect")
+        if mark >= 0:
+            state["framed"][row] = (text_width(drawn[:mark]) + 2, cols)
+    body = [t for t, _, _ in shown] + [""] * (height - len(shown))
+    return [title_bar(state, cols)] + body + foot
+
+def exit_recap(state: dict) -> list:
+    """What leaving prints to the terminal's own scrollback: each command
+    typed this session, in every workspace, its command (`plain_command`,
+    as a shell takes it) and its line, each that draws a
+    style closed by a reset; plain text where none does (no colour, or a
+    palette that gives its roles none)."""
+    out = []
+    for block in state["main_pane"]["session"]:
+        if block["kind"] != "run":
+            continue
+
+        # Its command as a shell takes it, to paste into one.
+        for line in [_c("muted") + plain_command(block["input"]) + _RESET] + ([block["outcome"]] if block.get("outcome") else []):
+            plain = _drawn(line)
+            styled = theme.depth(stream = True) > 0 and line.replace(_RESET, "") != plain
+            if not styled:
+                out.append(plain)
+            else:
+                out.append(line if line.endswith(_RESET) else line + _RESET)
+    return out
+
+tui_pane = namespace(
+    MARK = MARK,
+    OPENABLE_UNRECORDED = _OPENABLE_UNRECORDED,
+    WHEEL = _WHEEL,
+    add_history = add_history,
+    title_bar = title_bar,
+    block_recap = block_recap,
+    focus = focus,
+    following = following,
+    half = half,
+    input_at = input_at,
+    no_run_block = no_run_block,
+    scroll_top = scroll_top,
+    unfocus = unfocus,
+    end_block = end_block,
+    end_terminal_block = end_terminal_block,
+    exit_recap = exit_recap,
+    follow = follow,
+    has_record = has_record,
+    in_view = in_view,
+    keep_head = keep_head,
+    new_pane = new_pane,
+    openable = openable,
+    testonly_input_row = _input_row,
+    testonly_pane_lines = _pane_lines,
+    testonly_switch_marker = _switch_marker,
+    testonly_block_lines = _block_lines,
+    testonly_card_lines = _card_lines,
+    testonly_card_widths = _card_widths,
+    testonly_drawn = _drawn,
+    pane_rows = pane_rows,
+    run_line = run_line,
+    scroll = scroll,
+    select = select,
+    show_block = show_block,
+    start_block = start_block,
+    typed_echo = typed_echo,
+)

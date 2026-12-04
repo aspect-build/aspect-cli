@@ -6,8 +6,8 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
-use std::process::{Command, Output};
+use common::base_env;
+use std::process::Output;
 
 const TASKS: &str = r#"
 def _impl(ctx):
@@ -43,7 +43,7 @@ def config(ctx):
             .collect::<String>()
     );
     std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env_clear()

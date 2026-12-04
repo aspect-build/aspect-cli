@@ -1,0 +1,914 @@
+"""The TUI's runs as child processes: a command typed at the prompt (or
+recalled from the history with ↑ or ^R) run as a child `aspect-cli`,
+shown live, in its block in the pane or in its run view, and the same run
+read back from what it sent.
+
+`start_child` spawns it in the directory its record names (`cwd`: the
+prompt's folder, the workspace's root or where a switch put it), with a
+bridge
+(`Command.bridge()`: a pipe of its own, fd 3 in the child, which only a
+task uses; `private/feature/bridge.axl` is the sending side), its stdout
+and stderr piped and read on threads of their own (`Readable.poller()`,
+redacting: what the run writes past the CLI is redacted of the values its
+typed variables gave it, which the runtime noted as it spawned it), in
+a process group of its own with no controlling terminal while the screen
+is up, so a prompt in it fails rather than competing with the screen's
+keys. `pump_child`, called every frame, takes what came since into the
+run: the bridge's messages (`take_message`), the build events it follows
+from the file a message names (`bazel.build_events.follow`), and any text
+on its stdout and stderr, which joins the console as the CLI's. A command
+that is no task (`version`, `help`) sends nothing on the bridge, so its
+output is its console alone. Once the child has exited and its streams
+ended, the run ends as its record says it did (`finish_run`), and what it
+left running in its process group is ended with it.
+
+A task that needs the terminal (`aspect run`, `init`, ...) says so on the
+bridge before it runs anything: the TUI then gives the terminal up, runs
+that command with it (`run_with_terminal`, `Command.run_with_terminal()`)
+and takes the terminal back once it ends.
+
+`replay_run` reads a run the TUI showed back from the `ui.jsonl` the child
+kept of every message it sent, through the same `take_message` and
+`finish_run`, so a run reopened from the list reads as it did live.
+"""
+
+load("@std//time.axl", _wall_ms = "now_ms")
+load("./log.axl", "tui_log")
+load("./runs.axl", "tui_runs")
+load("../feature/bridge.axl", "SPAWN_KEYS", "add_delta")
+load("../lib/failure_records.axl", "failure_records")
+load("../lib/history_query.axl", "history_query")
+load("../lib/history_records.axl", "read_error", "unlinked_under", "unread_why")
+load("../lib/results_pages.axl", "results_pages")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+
+add_lines = tui_log.add_lines
+end_build = tui_runs.end_build
+new_build = tui_runs.new_build
+new_run = tui_runs.new_run
+on_run = tui_runs.on_run
+take_event = tui_runs.take_event
+
+# How long after the child exits, or a backlog of its output is drained,
+# the rest is still waited for: a process it left behind may hold its
+# stdout or stderr open for good, and write to it.
+_EXIT_GRACE_MS = 2000
+
+# The most lines one poll takes of a stream; a poll that took this many
+# had more waiting, a backlog still being drained.
+_POLL_LINES = 10000
+
+# The longest a backlog is drained after the child exits, and once a stop
+# is asked, both counted from the exit, so one a process it left behind
+# keeps writing never holds the run open.
+_DRAIN_MAX_MS = 15000
+_STOP_DRAIN_MS = 5000
+
+# The most of a `ui.jsonl` read back.
+_MAX_UI_BYTES = 256 << 20
+
+# A run's phase until its task says it started (`task` or `echo`).
+_STARTING = "Starting…"
+
+def typed_command(run_argv: list, cwd: str, typed_argv: list | None = None, values: list = []) -> dict:
+    """A command typed at the prompt (`run_argv`, the words it runs, the
+    program first, run in `cwd`), in a record's shape, so `start_child`
+    takes it as it takes a past run's record to run again; `typed_argv`,
+    its words as typed where a variable expanded in them (`$TOKEN`, not
+    its value), which is all that is shown of it (its `argv` too), and
+    `values`, the values its variables gave it, secrets of the run.
+    Both are told to the run for its record (`run_command`)."""
+    typed_argv = typed_argv or run_argv
+    return {"run_argv": run_argv, "typed_argv": typed_argv, "values": values, "argv": typed_argv, "cwd": cwd, "task": {"id": "", "group": [], "kind": run_argv[1] if len(run_argv) > 1 else ""}}
+
+# What tells a run the words it was typed with and the values its
+# variables gave it, for its record (main.rs's `read_typed`; axl-runtime's `TypedLine`).
+TYPED_VAR = "ASPECT_TUI_TYPED"
+
+def run_command(state: dict, command: dict):
+    """`command` as a `std.process.Command`: a typed one's words;
+    a past run's command line as typed (`ctx.std.history.command`, its
+    secrets kept, never handed back; its variables, if the TUI typed it
+    with any, expanded anew), without the `--task:id` it was given, as an
+    ID is a run's own, with the one the TUI gave it now (`again_id`, app.axl's
+    `_with_id`); None when that line was not kept as typed, or why it
+    cannot run (a variable unset now). Run by this process's own binary
+    (`std.env.current_exe()`), not the one that ran the record."""
+    run_argv = command.get("run_argv")
+    if run_argv != None:
+        cmd = state["process"].command(state["env"].current_exe()).args(run_argv[1:])
+        if command.get("values"):
+            # Its record keeps the words as typed beside the real ones, and
+            # counts each variable's value a secret, redacted everywhere.
+            cmd.env(TYPED_VAR, json.encode({"words": command["typed_argv"], "values": command["values"]}))
+        return cmd
+    id = command.get("task", {}).get("id", "")
+    err, cmd = catch(lambda: state["browser"]["history"].command(id, drop = ["--task:id"], task_id = command.get("again_id")))
+    return err.message if err else cmd
+
+def home_short(state: dict, path: str) -> str:
+    """`path`, safe to draw, the home folder as `~`: as `$HOME` names it,
+    or with its symbolic links followed (`home_real`), as a folder from
+    `current_dir()` names it."""
+    shown = printable(path, keep = "")
+    for home in (state.get("home") or "", state.get("home_real") or ""):
+        home = home.rstrip("/")
+        if home and (shown == home or shown.startswith(home + "/")):
+            return "~" + shown[len(home):]
+    return shown
+
+# Why a run cannot start when this aspect-cli's own binary is gone
+# (replaced by an upgrade, a launcher cache pruned, a rebuild elsewhere).
+_EXE_GONE = "this aspect-cli's binary is gone (replaced or removed): start aspect again"
+
+def _cannot_run(state: dict, command: dict, cmd):
+    """Why `command` cannot run (`cmd`, `run_command`'s), or None."""
+    if cmd == None:
+        return "its command line was not kept as typed"
+    if type(cmd) == "string":
+        return cmd
+    cwd = command.get("cwd", "")
+    fs = state["fs"]
+    if not cwd or not fs.exists(cwd) or not fs.is_dir(cwd):
+        return "%s is gone" % home_short(state, cwd)
+    if not fs.exists(state["env"].current_exe()):
+        return _EXE_GONE
+    return None
+
+def start_child(state: dict, ctx, command: dict, now_ms: int, task_id = None):
+    """Run `command` as a child reporting over the bridge, its run
+    the one to show, known by `task_id` from the start where the TUI gave
+    it one (`app.axl`'s `_with_id`); or say why not, as a string."""
+    cmd = run_command(state, command)
+    why = _cannot_run(state, command, cmd)
+    if why != None:
+        return why
+    cols, rows = state["screen"].size() if state.get("screen") != None else (120, 40)
+    proc = (
+        cmd
+            .current_dir(command["cwd"])
+            .stdin("null")
+            .stdout("piped")
+            .stderr("piped")
+            .bridge(cols, rows)
+            .process_group(0)
+            .spawn(
+            # Its own token: the task's stop does not run its ladder on it,
+            # whose SIGTERM 1.5s later is a child aspect-cli's cue to kill
+            # all it runs; the TUI sends it the one SIGINT (`stopping_child`).
+            cancellation = ctx.cancellation.new(),
+        )
+    )
+    return _started(state, proc, command, now_ms, task_id)
+
+def _started(state: dict, proc, command: dict, now_ms: int, task_id = None) -> dict:
+    """The run of a child just started (`proc`), the one to show, its
+    bridge and streams read from here on."""
+    state["child"] = {
+        "proc": proc,
+        "bridge": proc.bridge().poller(),
+        # What the run writes past the CLI (a program it runs with its own
+        # output, `exec()`'s) redacted of its typed variables' values.
+        "out": proc.stdout().poller(redact = True),
+        "err": proc.stderr().poller(redact = True),
+        "events": None,
+        "status": None,
+        "exited_ms": 0,
+        "done": False,
+        "asked": 0,
+        "command": command,
+        "run_dir": proc.bridge_dir or "",
+        "home_dirs": {"home": state.get("home", ""), "home_real": state.get("home_real", "")},
+        "task_id": task_id,
+        "terminal": False,
+        "started_ms": _wall_ms(),
+    }
+    return new_run(task = task_words(command, argv_home(state)), task_kind = _task_kind(command), run_cwd = command.get("cwd", ""), run_dir = proc.bridge_dir or "", phase = _STARTING, start_ms = now_ms, task_start_ms = now_ms, now_ms = now_ms)
+
+def argv_home(state: dict) -> str | None:
+    """The home folder the TUI writes a run's paths under as `~/…`, and its
+    prompt expands a `~` to (`history_query.tilde_home` of its `$HOME`)."""
+    return history_query.tilde_home(state.get("home"))
+
+def task_words(record: dict, home: str | None = None) -> str:
+    """What a run's header calls it until the run says (`echo`): its
+    command without `aspect` (the header fits it to its width); typed, only
+    its words before the first flag, as a flag's value may be a secret the
+    history redacts; `…` for the rest. The ID the TUI gave it
+    (`--task:id=`, `app.axl`'s `_with_id`) is no part of what was typed."""
+    typed = (record.get("typed_argv") or record["run_argv"]) if record.get("run_argv") != None else None
+    if typed != None:
+        typed = [w for w in typed if not w.startswith("--task:id=")]
+        words = []
+        for w in typed[1:]:
+            if w.startswith("-"):
+                break
+            words.append(w)
+        return " ".join([history_query.typed_word(w, home) for w in words] + (["…"] if len(words) < len(typed) - 1 else []))
+    return history_query.command(record, home, typed = True).removeprefix("aspect").strip()
+
+def _task_kind(record: dict) -> str:
+    """The task a run's command names, by its kind (`build`, `test`), for
+    what the run view shows of it; "" before it is known."""
+    task = record.get("task") or {}
+    if record.get("run_argv") != None:
+        words = [w for w in record["run_argv"][1:] if not w.startswith("-")]
+        return words[0] if words else ""
+    return task.get("kind", "") if not task.get("group") else ""
+
+def child_running(state: dict) -> bool:
+    """Whether a child run is going."""
+    child = state.get("child")
+    return child != None and not child["done"]
+
+def interrupt_child(state: dict) -> None:
+    """SIGINT to the running child's group, as a terminal's Ctrl+C: the
+    child aspect-cli counts it as reaching its Bazel, whose own escalation
+    applies to a second and third. Its run reads as cancelling."""
+    child = state.get("child")
+    if child == None or child["done"]:
+        return
+    child["proc"].interrupt()
+    child["asked"] += 1
+    child_run(state)["cancelling"] = True
+
+def stopping_child(state: dict, terminate: bool = False) -> None:
+    """Ask the running child to stop because the TUI was told to (SIGINT,
+    SIGTERM, the terminal closed): one signal, the first, and never more,
+    as a second is a child aspect-cli's cue to kill all it runs and exit
+    before its record is written. SIGINT, or with `terminate` SIGTERM, so
+    the run ends as a plain run told so would (143, not 130)."""
+    child = state.get("child")
+    if child == None or child["done"]:
+        return
+    if child["asked"] == 0:
+        if terminate:
+            child["proc"].terminate()
+        else:
+            child["proc"].interrupt()
+        child["asked"] = 1
+    child_run(state)["cancelling"] = True
+
+def child_run(state: dict) -> dict:
+    """The run of the TUI's child: aside while another is shown (`aside`),
+    else the state."""
+    return state["aside"] if state.get("aside") != None else state
+
+def pump_child(state: dict, now_ms: int) -> None:
+    """Take what the child sent since the last frame into its run. It ends
+    once the child has exited and both its streams ended, or a moment after
+    it exited (`_EXIT_GRACE_MS`, counted from when a backlog of its output
+    was drained, so all of it is read), as a process it left behind may
+    hold them open and write to them. However much that writes, a drain is
+    cut `_DRAIN_MAX_MS` after the exit, `_STOP_DRAIN_MS` once asked to stop.
+    Its streams are then closed and its record read (`finish_run`). Once
+    its task has started (its `task` message), its record is written:
+    History reads anew."""
+    child = state.get("child")
+    if child == None or child["done"]:
+        return
+    history = state["browser"]["history"]
+    clean = _cleaner(state)
+    change = lambda s: _pump(s, child, now_ms, history, clean)
+    started = child.get("task_started")
+    if state.get("aside") != None:
+        tui_runs.on_aside(state, change)
+    else:
+        change(state)
+    if child.get("task_started") and not started:
+        # Its task started, its record written by now: History reads anew.
+        state["browser"]["records"] = None
+        state["browser"]["census"] = None
+
+def _take_events(s: dict, child: dict) -> bool:
+    """The child's build events since the last call (`take_event`, which
+    starts a build's events over when Bazel restarts it in place); whether
+    there were any."""
+    if child["events"] == None:
+        return False
+    events = child["events"].poll()
+    for event in events:
+        take_event(s, event)
+    return len(events) > 0
+
+def _take_output(s: dict, child: dict, now_ms: int, clean) -> bool:
+    """The bridge's messages and what the child wrote to its stdout and
+    stderr since the last call, at most `_POLL_LINES` of each; whether any
+    had that many, a backlog still being drained."""
+    messages = child["bridge"].poll(limit = _POLL_LINES)
+    for line in messages:
+        message = json.try_decode(line, None)
+        if type(message) == "dict" and type(message.get("t")) == "string":
+            take_message(s, child, message, now_ms, clean)
+    out = child["out"].poll(limit = _POLL_LINES)
+    err = child["err"].poll(limit = _POLL_LINES)
+    if out:
+        _add_text(s, out, clean)
+    if err:
+        _add_text(s, err, clean)
+    return len(messages) >= _POLL_LINES or len(out) >= _POLL_LINES or len(err) >= _POLL_LINES
+
+def _pump(s: dict, child: dict, now_ms: int, history, clean):
+    _take_events(s, child)
+    if _take_output(s, child, now_ms, clean):
+        child["draining_ms"] = now_ms
+    s["pages"] = results_pages(s["bes_base"], s["bazel_uuid"], s["update"])
+    s["now_ms"] = now_ms
+    if child["status"] == None:
+        child["status"] = child["proc"].try_wait()
+        if child["status"] != None:
+            child["exited_ms"] = now_ms
+    streams_ended = child["bridge"].ended and child["out"].ended and child["err"].ended
+
+    # Once it exited: ended when its streams did, else a moment after its
+    # output went quiet, and whatever is left behind writes, a while after
+    # the exit, shorter asked to stop.
+    exited = child["status"] != None
+    quiet_since = max(child["exited_ms"], child.get("draining_ms", 0))
+    cap = _STOP_DRAIN_MS if child["asked"] > 0 else _DRAIN_MAX_MS
+    if not exited or not (streams_ended or now_ms - quiet_since >= _EXIT_GRACE_MS or now_ms - child["exited_ms"] >= cap):
+        return
+
+    # What reached its streams by now, its last messages among them, and
+    # the rest of its events, however many are left.
+    _take_output(s, child, now_ms, clean)
+    for _ in range(1 << 20):
+        if not _take_events(s, child):
+            break
+
+    # Nothing more is read: a process left behind that still writes no
+    # longer fills memory.
+    for stream in ("bridge", "out", "err"):
+        child[stream].close()
+    child["done"] = True
+    code = child["status"].code
+
+    # What it started that outlived it in its process group (the TUI made
+    # the group, `process_group(0)`), ended with it.
+    catch(lambda: child["proc"].kill_group())
+
+    # Its run folder, read to its end: what a run that keeps no history
+    # wrote there (its builds' events) is in the run now.
+    drop_run_dir(s, child)
+
+    # A process ended by a signal has no code: the signal, for the TUI's
+    # own exit (128 + it, as a shell gives).
+    s["signal"] = child["status"].signal
+    if child.get("task_id"):
+        child["record"] = run_record(history, child["task_id"], child.get("started_ms", 0))
+
+    # It ended when it exited where no message says when: one killed with
+    # no `exit`, or one that handed over, whose program ran on after its
+    # last message of its own.
+    exited_ms = child["exited_ms"] if child.get("exit") == None or s.get("replaced") else None
+    finish_run(s, child.get("record"), code, now_ms, child.get("exit"), end_ms = exited_ms)
+
+def _cancelled(code, cancelled: bool) -> bool:
+    """Whether a run that exited `code`, `cancelled` as its `exit` message
+    says, reads cancelled: the library's rule (`history_query.outcome`) for
+    a record that would say so."""
+    return history_query.outcome({"status": "ended", "exit_code": code, "cancelled": cancelled}) == "cancelled"
+
+def finish_run(s: dict, record, code, now_ms: int, exited = None, end_ms = None) -> None:
+    """End the run `s`: its last build folded to a row, and how it ended as
+    its `record` says (`outcome`: `ok`, `exit N`, `cancelled`, `error`,
+    `replaced`: handed over to another command, whose exit `code` is the
+    process's);
+    with none (a task that keeps no history, a command that is no task, a
+    run the CLI refused), as the child's `exit` message said (`exited`:
+    its code and whether it was cancelled), else its exit `code`. A
+    cancelled run reads Cancelled only when it exited non-zero, as on
+    every surface; its failure summary reads it as interrupted, not
+    failed. It ends at its last message's time, or at `end_ms` where that
+    is given (a child that exited with no `exit` message, killed by a
+    signal, or one that handed over: when it exited)."""
+    if s.get("building"):
+        _end_build(s, s.get("last_ms", now_ms))
+    if record != None and history_query.outcome(record) not in ("", "running"):
+        # The record says how it ended (a run handed over to another
+        # command too: the program's exit, `handed_over`), whatever a
+        # message said before; its code the `exit` message's where it sent
+        # one, as the process exited with it.
+        s["replaced"] = bool(record.get("handed_over")) or history_query.outcome(record) == "replaced"
+        if exited != None and exited["code"] != None:
+            code = exited["code"]
+        elif record.get("exit_code") != None:
+            code = record["exit_code"]
+        cancelled = history_query.outcome(record) == "cancelled"
+    elif exited != None:
+        code = exited["code"] if exited["code"] != None else code
+        cancelled = _cancelled(code, exited["cancelled"])
+    else:
+        cancelled = False
+    s.update(ended = True, cancelling = False, progress = [], succeeded = code == 0, exit_code = code, cancelled = cancelled, now_ms = end_ms if end_ms != None else s.get("last_ms", now_ms))
+    if record != None:
+        s["past"] = record
+    if cancelled:
+        s.update(stopped = True, phase = "Cancelled")
+    elif s.get("replaced"):
+        s["phase"] = "Replaced"
+    elif code == 0:
+        s["phase"] = "Done"
+    elif code != None:
+        s["phase"] = "Exit %d" % code
+    else:
+        s["phase"] = "Ended by signal %d" % s["signal"] if type(s.get("signal")) == "int" else "Ended by a signal"
+
+def _task_id_form(id: str) -> bool:
+    """Whether `id` has a task ID's form: hex digits in groups of 8, 4, 4,
+    4 and 12 apart by `-`."""
+    groups = id.split("-")
+    return [len(g) for g in groups] == [8, 4, 4, 4, 12] and [c for c in id.elems() if c not in "0123456789abcdefABCDEF-"] == []
+
+def run_record(history, id, since_ms: int):
+    """The record of the run the TUI started with task ID `id` at
+    `since_ms` (wall clock), or None: `history.get(id)` exactly, its own
+    ID `id` and started no earlier, so a typed ID no run has, or an
+    earlier run's, attaches no record."""
+    if not id or not _task_id_form(id):
+        return None
+    err, got = catch(lambda: history.get(id))
+    if err or got == None or got.get("ambiguous") or (got.get("task") or {}).get("id") != id:
+        return None
+    started = history_query.stamp_ms(got.get("started") or "")
+    return got if started != None and started >= since_ms else None
+
+def _field(message: dict, key: str, kind: str, default = None):
+    """`message[key]` where it is of type `kind`, else `default`."""
+    value = message.get(key)
+    return value if type(value) == kind else default
+
+def _all(items: list, kind: str) -> bool:
+    """Whether every one of `items` is of type `kind`."""
+    return [i for i in items if type(i) != kind] == []
+
+def _link(link) -> bool:
+    """Whether `link` is one as `output_feed()` gives them: `[start, end,
+    url]`."""
+    return type(link) == "list" and len(link) == 3 and type(link[0]) == "int" and type(link[1]) == "int" and type(link[2]) == "string"
+
+# What of the child's text may reach the screen: colour (SGR, `ESC [ … m`)
+# alone. Every other escape sequence (a window title, clearing the screen,
+# moving the cursor, the clipboard) is dropped, as are control characters.
+_NOT_SGR = "\\x1b\\[[0-9;:]*[<-?][0-?]*[ -/]*[@-~]|\\x1b\\[[0-?]*[ -/]+[@-~]|\\x1b\\[[0-?]*[@-ln-~]|\\x1b\\[[0-?]*[ -/]*$|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|\\x1b[ -/]+[0-~]|\\x1b[^\\[]|\\x1b$"
+_CONTROLS_BUT_ESC = "[\\x00-\\x08\\x0b-\\x1a\\x1c-\\x1f\\x7f-\\x9f]"
+
+def _cleaner(state: dict):
+    """The patterns the child's text is cleaned with, compiled once a
+    screen (`std.re`, the screen's own `ansi` and `controls`); None without
+    them, as in a state with no `re`."""
+    if state.get("cleaner") == None and state.get("re") != None and state.get("ansi") != None:
+        re = state["re"]
+        state["cleaner"] = struct(ansi = state["ansi"], controls = state["controls"], not_sgr = re.compile(_NOT_SGR), controls_but_esc = re.compile(_CONTROLS_BUT_ESC))
+    return state.get("cleaner")
+
+def _plain(clean, line: str) -> str:
+    """`line` with no escape sequence or control character left."""
+    return clean.controls.replace(clean.ansi.replace(line, ""), "")
+
+def _coloured(clean, line: str, plain: str):
+    """`line` with its colour (SGR) alone kept, where that reads as `plain`
+    once the colour is gone, else None: a colour that says other text than
+    its line is not drawn in its place."""
+    kept = clean.controls_but_esc.replace(clean.not_sgr.replace(line, ""), "")
+    return kept if _plain(clean, kept) == plain else None
+
+def _add_text(s: dict, lines: list, clean) -> None:
+    """Text the child wrote to its stdout or stderr itself, as the CLI's
+    lines: each line plain, its colour where it had one."""
+    if clean == None:
+        add_lines(s, lines, None, None, cli = True)
+        return
+    plain = [_plain(clean, l) for l in lines]
+    add_lines(s, plain, None, [_coloured(clean, l, p) or "" for l, p in zip(lines, plain)], cli = True)
+
+def _cli_lists(entries, clean):
+    """The CLI's own lines a message carries (`[line, links, coloured,
+    seq]` each, as `bridge.cli_lines()` gives them), those of that shape,
+    as `(lines, links, colours, seqs)`, each line plain and its colour
+    SGR alone (`_coloured`)."""
+    if type(entries) != "list":
+        return [], [], [], []
+    kept = [e for e in entries if type(e) == "list" and len(e) == 4 and type(e[0]) == "string" and type(e[1]) == "list" and type(e[2]) == "string" and type(e[3]) == "int"]
+    lines = [e[0] for e in kept]
+    links = [[k for k in e[1] if _link(k)] for e in kept]
+    colours = [e[2] for e in kept]
+    if clean != None:
+        lines = [_plain(clean, l) for l in lines]
+        colours = [_coloured(clean, c, l) or "" for c, l in zip(colours, lines)]
+    return lines, links, colours, [e[3] for e in kept]
+
+def _frame_lists(message: dict, clean = None):
+    """A `frame`'s lines with their links, colours, kinds, whether each is
+    Bazel's own and its number (`seqs`), or None when its `lines` are not a
+    list of strings. One of the others not of its shape is left out:
+    `add_lines` reads the kinds itself then, and draws the lines plain."""
+    lines = _field(message, "lines", "list")
+    if lines == None or not _all(lines, "string"):
+        return None
+    n = len(lines)
+
+    def each(key, ok):
+        value = _field(message, key, "list")
+        return value if value != None and len(value) == n and [v for v in value if not ok(v)] == [] else None
+
+    links = each("links", lambda l: type(l) == "list" and [k for k in l if not _link(k)] == [])
+    colours = each("colours", lambda c: type(c) == "string")
+    if clean != None:
+        lines = [_plain(clean, l) for l in lines]
+        if colours != None:
+            colours = [_coloured(clean, c, l) or "" for c, l in zip(colours, lines)]
+    kinds = each("kinds", lambda k: type(k) == "string")
+    own = each("bazel", lambda b: type(b) == "bool")
+    if kinds == None or own == None:
+        kinds, own = None, None
+    seqs = each("seqs", lambda q: type(q) == "int") or []
+    return lines, links, colours, kinds, own, seqs
+
+def _slice(values, a: int, b: int):
+    return values[a:b] if values != None else None
+
+def add_arrived(s: dict, cli: tuple, bazel: tuple) -> None:
+    """The CLI's own lines (`cli`, `_cli_lists`) and Bazel's console's
+    (`bazel`, `_frame_lists`) read together, in the order they arrived,
+    merged by the number each was given as it ended (one counter numbers
+    both, as `output.log` has them). A run of either's goes in at once."""
+    c_lines, c_links, c_colours, c_seqs = cli
+    lines, links, colours, kinds, own, seqs = bazel
+    i, j = 0, 0
+    for _ in range(len(c_lines) + len(lines)):
+        if i >= len(c_lines) and j >= len(lines):
+            break
+        if j >= len(lines) or (i < len(c_lines) and j < len(seqs) and c_seqs[i] < seqs[j]):
+            k = i
+            for _ in range(len(c_lines)):
+                if k >= len(c_lines) or (j < len(seqs) and c_seqs[k] > seqs[j]):
+                    break
+                k += 1
+            add_lines(s, c_lines[i:k], c_links[i:k], c_colours[i:k], cli = True)
+            i = k
+        else:
+            k = j
+            for _ in range(len(lines)):
+                if k >= len(lines) or (i < len(c_lines) and k < len(seqs) and seqs[k] > c_seqs[i]):
+                    break
+                k += 1
+            add_lines(s, lines[j:k], _slice(links, j, k), _slice(colours, j, k), _slice(kinds, j, k), _slice(own, j, k))
+            j = k
+
+def _update_data(data: dict) -> dict:
+    """What an `update` message's `data` holds that the results pages are
+    made from, each of its type."""
+    out = {}
+    url = _field(data, "aspect_results_url", "string", "")
+    if url.startswith("https://") or url.startswith("http://"):
+        out["aspect_results_url"] = url
+    if _field(data, "sink_invocation_id", "string"):
+        out["sink_invocation_id"] = data["sink_invocation_id"]
+    if _field(data, "bes_streamed_by_bazel", "bool") != None:
+        out["bes_streamed_by_bazel"] = data["bes_streamed_by_bazel"]
+    return out
+
+def _start_build(s: dict, now_ms: int) -> None:
+    """A build's first message (or a retried attempt's) starts its own
+    counts (`new_build`)."""
+    if not s.get("building") or s["fresh"]:
+        new_build(s, now_ms)
+        s["building"] = True
+
+def _echo_line(child: dict, message: dict):
+    """The console's first line, from an `echo` message: the folder the run
+    runs in (home as `~`) and its command line as `aspect history list`
+    shows it, as a shell echoes a command (`~/repo $ aspect build //...`);
+    None for a message without both."""
+    cwd = _field(message, "cwd", "string")
+    argv = message.get("argv")
+    if cwd == None or type(argv) != "list" or not argv or [a for a in argv if type(a) != "string"]:
+        return None
+    return printable(home_short(child.get("home_dirs") or {}, cwd) + " $ " + _echo_command(child, message), keep = "")
+
+def _echo_command(child: dict, message: dict) -> str:
+    """An `echo` message's command line as the TUI shows a run's
+    (`history_query.command`, a path under the home folder as `~/…`;
+    `_echo_line` checked it)."""
+    home = history_query.tilde_home((child.get("home_dirs") or {}).get("home"))
+    typed = message.get("typed_argv")
+    shown = {"argv": message["argv"], "task": {"id": child.get("task_id") or ""}}
+    if type(typed) == "list" and len(typed) == len(message["argv"]) and not [w for w in typed if type(w) != "string"]:
+        shown["typed_argv"] = typed
+    return history_query.command(shown, home, typed = True)
+
+# What a run read back says where its `ui.jsonl` stopped keeping messages.
+CUT_NOTE = "the rest of this run was not kept"
+
+def _unreceived(s: dict, n: int) -> None:
+    """`n` lines the run's bridge let go before the lines that follow
+    (`dropped`), which never reached the TUI: counted (`unreceived`) apart
+    from those its console let go, with where the first gap came
+    (`unreceived_at`, how many lines had arrived), for the block's fold
+    (pane.axl's `_output_rows`); and in `dropped`, which the view says."""
+    if not n:
+        return
+    if s.get("unreceived_at") == None:
+        s["unreceived_at"] = s.get("log_base", 0) + len(s.get("log") or [])
+    s["unreceived"] = s.get("unreceived", 0) + n
+    s["dropped"] = s.get("dropped", 0) + n
+
+def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None):
+    """One bridge message (`private/feature/bridge.axl`) into the run `s`:
+    a build's first frame (or a retried attempt's) starts its own counts,
+    its end folds it to a row (`end_build`), each timed by the message's
+    `ms` where it has one (else `now_ms`), from the run's start. A field not of its type is
+    left out (`_field`), and a file a message names is followed only in
+    the task history (`_kept_file`)."""
+    kind = message["t"]
+    if type(message.get("ms")) == "int":
+        # Timed as the child sent it, so a run read back times its builds
+        # as they ran.
+        now_ms = s.get("start_ms", 0) + message["ms"]
+        s["last_ms"] = now_ms
+    if kind in ("task", "echo") and s.get("phase") == _STARTING:
+        # Its task has started: no longer starting, though no build may
+        # ever say what it does.
+        s["phase"] = "running"
+    if kind == "task":
+        id = _field(message, "id", "string")
+        if child.get("task_id") == None and id != None and _task_id_form(id):
+            child["task_id"] = id
+        child["task_started"] = True
+    elif kind == "echo":
+        echo = _echo_line(child, message)
+        if echo != None:
+            add_lines(s, [echo], colours = [term_text.c("muted") + echo + "\x1b[0m"], cli = True)
+            s["echo"] = echo
+
+            # The header's command now whole, redacted as the history has it.
+            s["task"] = printable(_echo_command(child, message).removeprefix("aspect").strip(), keep = "")
+    elif kind in ("build", "view"):
+        # A build started, or a task declared `display = "view"`: the run
+        # has its run view from here on (`app.axl`).
+        child["has_view"] = True
+    elif kind == "terminal":
+        child["terminal"] = True
+    elif kind == "replaced":
+        # The task handed its run over to another command (`exec()`),
+        # which started: what follows is that program's, and the exit code
+        # its. An exec that could not start sends none.
+        s["replaced"] = True
+    elif kind == "exit":
+        # The runtime's last word, after the program's end for a run that
+        # handed over too: the exit code and whether the run was cancelled,
+        # for a run with no record of its own.
+        child["exit"] = {"code": _field(message, "code", "int"), "cancelled": _field(message, "cancelled", "bool", False), "closing_line_printed": _field(message, "closing_line_printed", "bool", False)}
+    elif kind == "cli":
+        cli = _cli_lists(message.get("lines"), clean)
+        _unreceived(s, max(0, _field(message, "dropped", "int", 0)))
+        add_arrived(s, cli, ([], None, None, None, None, []))
+    elif kind == "cut":
+        # Its `ui.jsonl` stopped keeping messages here (read back): what
+        # came after is not in it, which its header says too.
+        s["messages_cut"] = True
+        mib = max(0, _field(message, "max_bytes", "int", 0)) >> 20
+        note = CUT_NOTE + (" (its ui.jsonl stops at %d MiB)" % mib if mib else "")
+        add_lines(s, [note], colours = [term_text.c("muted") + note + "\x1b[0m"], cli = True)
+    elif kind == "overlong":
+        # A message too long for a line the reader keeps: said, not shown.
+        add_lines(s, ["(a message of %d bytes from the run was too long to show)" % max(0, _field(message, "bytes", "int", 0))], cli = True)
+    elif kind == "frame":
+        frame = _frame_lists(message, clean)
+        if frame == None:
+            return
+        _start_build(s, now_ms)
+        if frame[4] and True in frame[4]:
+            child["bazel_seen"] = True
+        _unreceived(s, max(0, _field(message, "dropped", "int", 0)))
+        add_arrived(s, _cli_lists(message.get("cli"), clean), frame)
+        s["all_actions"] = _field(message, "all_actions", "bool", True)
+        progress = _field(message, "progress", "list", [])
+        if progress and _all(progress, "string"):
+            s["progress"] = progress
+            s["phase"] = progress[0]
+    elif kind == "events":
+        _start_build(s, now_ms)
+        named = _field(message, "path", "string", "")
+        path = _kept_file(s, named)
+        if path != None:
+            child["events"] = bazel.build_events.follow(path, kinds = failure_records.READ_KINDS)
+        else:
+            _say_unread(s, child, named)
+    elif kind == "update":
+        s["update"] = _update_data(_field(message, "data", "dict", {}))
+    elif kind == "spawns":
+        change = _field(message, "delta", "dict", {})
+        add_delta(s["counts"], {k: v for k, v in change.items() if k in SPAWN_KEYS})
+        actions = _field(message, "actions", "dict", {})
+        s["counts"].setdefault("log_actions", {}).update({k: v for k, v in actions.items() if type(v) == "string" and v in ("ran", "disk", "remote")})
+        slowest = _field(message, "slowest", "list", [])
+        s["spawn_slowest"] = [tuple(t) for t in slowest if type(t) == "list" and len(t) == 3 and type(t[0]) == "int" and type(t[1]) == "string" and type(t[2]) == "string"]
+    elif kind == "tips":
+        tips = _field(message, "tips", "list", [])
+        s["tips"] = [t for t in tips if type(t) == "dict"]
+    elif kind == "attempt_end":
+        s["fresh"] = True
+        s["exec_log_read"] = True
+        code = _field(message, "exit_code", "int")
+        if code != None:
+            s["bazel_exit"] = code
+    elif kind == "end":
+        # The build's last events first, so its row folds with all of them.
+        for _ in range(1 << 20):
+            if not _take_events(s, child):
+                break
+        log = _field(message, "log", "string", "")
+        kept = _field(message, "log_kept", "bool", True)
+        inside = _kept_file(s, log)
+        s["log_path"] = inside or s["log_path"]
+        s["log_kept"] = kept
+
+        # A task that keeps no history keeps its raw log in a temp folder
+        # when the build needed it (it failed, or its console hid lines):
+        # named in the failure summary, as the console names it, never
+        # read from here (`_kept_file`).
+        s["log_named"] = log if inside == None and kept else ""
+        errors = _field(message, "errors", "dict")
+        if errors != None:
+            s["collected_errors"] = errors
+        s["progress"] = []
+        if s.get("building"):
+            _end_build(s, now_ms)
+
+def _end_build(s: dict, now_ms: int) -> None:
+    """End the build going (`end_build`), at its `end` message or as the
+    run ends without one (`finish_run`); one whose events did not read
+    (`events_unread`, `_say_unread`) gets no row: its counts are no fact,
+    so no Metrics of it either, as a run read from its files has none."""
+    unread = s.pop("events_unread", False)
+    end_build(s, now_ms)
+    if unread and s.get("builds"):
+        s["builds"] = s["builds"][:-1]
+
+def _say_unread(s: dict, child: dict, path: str) -> None:
+    """Where the build events a message names are in the task history but
+    do not read (a folder on their way, or the file, that refuses, mode
+    000: `unread_why`), say so on the Output in the words a run read from
+    its files has: `build events of Bazel N could not be read: <why> ·
+    aspect history info <id>`, what refused named within the run's folder
+    (`entry`, its record's `dir`, else up to the path's last `/bazel/`),
+    the `info` command where the run is read back (`show`). The build then
+    gets no row once it ends (`events_unread`), as a run read from its
+    files has none for it, and is counted for the next one's number
+    (`builds_unread`). Nothing where they are not there."""
+    within = s.get("history_within")
+    inside = within(path) if path and within != None else None
+    root = s.get("history_root", "")
+    why = unread_why(s.get("fs"), root, inside) if inside != None and "�" not in inside else None
+    if not why:
+        return
+    n = len(s.get("builds") or []) + s.get("builds_dropped", 0) + s.get("builds_unread", 0) + 1
+    s["events_unread"] = True
+    s["builds_unread"] = s.get("builds_unread", 0) + 1
+    entry = child.get("entry") or (inside[:inside.rfind("/bazel/")] if "/bazel/" in inside else "")
+    line = "build events of Bazel %d could not be read: %s" % (n, read_error(why, entry))
+    if child.get("show"):
+        line += " · " + child["show"]
+    add_lines(s, [line], cli = True)
+
+def _kept_file(s: dict, path: str):
+    """`path`, a file a bridge message names (a build's event stream, its
+    raw log), where it is in the task history (`history_within`, from the
+    filesystem), or in the run's own folder (`run_dir`, where a run that
+    keeps no history writes its builds' events), reached through no
+    symbolic link (`unlinked_under`); else None."""
+    fs = s.get("fs")
+    if not path or fs == None or "�" in path:
+        return None
+    run_dir = s.get("run_dir", "")
+    if run_dir and path.startswith(run_dir + "/") and unlinked_under(fs, run_dir, path):
+        return path
+    within = s.get("history_within")
+    root = s.get("history_root", "")
+    if within == None or not root:
+        return None
+    inside = within(path)
+    if inside == None or "�" in inside or not unlinked_under(fs, root, inside):
+        return None
+    return inside
+
+def drop_run_dir(s: dict, child: dict) -> None:
+    """Remove the run folder the runtime made for `child` (its
+    `Child.bridge_dir`), once its run has been read: nothing of it is read
+    again (a run without a record cannot be reopened). Quietly, as `aspect
+    gc` sweeps what is left."""
+    run_dir = child.get("run_dir", "")
+    fs = s.get("fs")
+    if run_dir and fs != None:
+        catch(lambda: fs.remove_dir_all(run_dir))
+    child["run_dir"] = ""
+
+def ui_log(state: dict, record: dict):
+    """The path of the `ui.jsonl` a run the TUI showed kept of what it sent
+    (`bridge.send`), where it is in the history and reads; else None."""
+    dir = record.get("dir", "")
+    if not dir or state.get("read") == None:
+        return None
+    path = dir + "/ui.jsonl"
+    return path if state["read"](path, 0) != None else None
+
+def replay_run(state: dict, record: dict, path: str) -> dict:
+    """The run of `record` read back from its `ui.jsonl` (`path`): every
+    message through `take_message`, as it came live, its events followed
+    from the files the messages name, then ended as its record says
+    (`finish_run`); one whose record says it is still running is left in
+    progress, as far as it has come."""
+    got = state["read"](path, _MAX_UI_BYTES)
+    text = got[0] if got != None else ""
+    child = {
+        "events": None,
+        "task_id": None,
+        "terminal": False,
+        "home_dirs": {"home": state.get("home", ""), "home_real": state.get("home_real", "")},
+        "entry": record.get("dir", ""),
+        "show": "aspect history info " + (record.get("task") or {}).get("id", "")[:8],
+    }
+    clean = _cleaner(state)
+
+    def read(s):
+        for line in text.split("\n"):
+            message = json.try_decode(line, None) if line else None
+            if type(message) == "dict" and type(message.get("t")) == "string":
+                take_message(s, child, message, 0, clean)
+        for _ in range(1 << 20):
+            if not _take_events(s, child):
+                break
+        s["pages"] = results_pages(s["bes_base"], s["bazel_uuid"], s["update"])
+        if history_query.outcome(record) == "running":
+            # Still going (another TUI's run): what it sent so far, its
+            # build in progress, not folded as ended.
+            s["past"] = record
+            s["in_progress"] = True
+        else:
+            finish_run(s, record, record.get("exit_code"), 0)
+
+        # Shown in the pane all along (no `build` or `view` came, nor
+        # does its record say it had its run view): its Output alone, as it
+        # was seen.
+        s["output_only"] = not (child.get("has_view") or history_query.had_view(record))
+
+    return on_run(state, new_run(task = task_words(record, argv_home(state)), task_kind = _task_kind(record), run_cwd = record.get("cwd", "")), read)
+
+def run_with_terminal(state: dict, command: dict) -> tuple:
+    """Run `command`, a task that needs the terminal (`aspect
+    run`, `init`, ...), with the terminal, in the directory it was typed
+    in, the TUI's screen already given up, and wait for it: its process
+    group the terminal's foreground one meanwhile, so a Ctrl+C reaches it
+    alone, and marked (`ASPECT_TUI_DISPLAY`) so its record says it was
+    shown on the terminal (`display: "terminal"`). `(None, status)` once
+    it ended (a `std.process.ExitStatus`: its `code`, or the `signal` that
+    ended it), or `(why, None)` where it cannot run."""
+    cmd = run_command(state, command)
+    why = _cannot_run(state, command, cmd)
+    if why != None:
+        return why, None
+    cmd.env("ASPECT_TUI_DISPLAY", "terminal")
+    err, ended = catch(lambda: cmd.current_dir(command["cwd"]).run_with_terminal())
+    if err:
+        return err.message, None
+    return None, ended
+
+def start_run(state: dict, ctx, command: dict, now_ms: int, task_id = None):
+    """Run `command` (typed at the prompt, or a past run's): a
+    child run shown as the run view's, following it. Why it could not run,
+    as a string, or None."""
+    run = start_child(state, ctx, command, now_ms, task_id)
+    if type(run) == "string":
+        return run
+
+    # The child's run is the one shown; any run before it let go.
+    state["aside"] = None
+    tui_runs.show_run(state, run)
+    tui_runs.fresh_view(state)
+    state["mode"] = "run"
+    return None
+
+tui_child = namespace(
+    CUT_NOTE = CUT_NOTE,
+    run_record = run_record,
+    task_id_form = _task_id_form,
+    task_words = task_words,
+    argv_home = argv_home,
+    child_run = child_run,
+    run_with_terminal = run_with_terminal,
+    child_running = child_running,
+    finish_run = finish_run,
+    home_short = home_short,
+    interrupt_child = interrupt_child,
+    pump_child = pump_child,
+    replay_run = replay_run,
+    start_run = start_run,
+    stopping_child = stopping_child,
+    take_message = take_message,
+    drop_run_dir = drop_run_dir,
+    typed_command = typed_command,
+    ui_log = ui_log,
+)

@@ -8,6 +8,7 @@ load("@std//theme.axl", "theme")
 load("./bazel_results.axl", "bes_get")
 load("./failure_records.axl", "failure_records")
 load("./failure_ties.axl", "failure_ties")
+load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
 
 _c = term_text.c
@@ -80,15 +81,82 @@ _GAP_ROW = "\x00gap"
 
 def target_counts(state: dict) -> tuple:
     """`(built, failed, blocked)` targets, from the failure entries: the
-    targets with an entry of their own that is no test's and no pattern's
-    are failed (`_own_labels`), each once however many entries it has; one
-    that failed for a failed dependency (`blocked_targets`) is blocked."""
+    labels with an entry of their own that is no test's are failed (a
+    target pattern's and a label that failed loading among them, so every
+    `✗` row of a target counts), each once however many entries it has;
+    one that failed for a failed dependency (`blocked_targets`) is
+    blocked."""
     found = failure_entries(state)
     failed = {}
     for e in found["entries"]:
-        if e["group"] != "test" and not e["pattern"] and e["label"]:
+        if e["group"] != "test" and e["label"]:
             failed[e["label"]] = True
     return (state["counts"]["built"], len(failed), len(_blocked_targets(state)))
+
+def summary_of_build(state: dict) -> dict:
+    """A build the TUI shows (`state`, live or folded), as its summary in
+    a record counts it (`history_query.failure_pair`): its targets that
+    failed themselves and those blocked (`target_counts`), its failed
+    tests and those that failed to build, and its failures listed as a
+    record's are (`build_failures`). A build kept with no failure records
+    counts its failed targets as its own."""
+    c = state.get("counts") or {}
+    err, counted = catch(lambda: target_counts(state)) if state.get("fails") != None and c else (None, None)
+    own, blocked = (counted[1], counted[2]) if err == None and counted != None else (c.get("failed", 0), 0)
+    return {
+        "targets_failed_own": own,
+        "targets_blocked": blocked,
+        "tests_failed": c.get("tests_failed", 0),
+        "tests_failed_to_build": len(c.get("tests_failed_to_build") or {}),
+        "failures": build_failures(state),
+    }
+
+def build_failures(state: dict) -> list:
+    """A build's failures (`state`, live or folded) as its summary in a
+    record lists them (`history_query.failure_list` takes either), by the
+    rule its Failures tab lists them by: each failed action and failed
+    test attempt in the order Bazel reported it, a test attempt `flaky`
+    where the test passed in the end; then the targets the tab has an
+    entry of (`failure_entries`: a root cause that failed analysis or
+    loading, a target with no action of its own, one no other failure is
+    about); then each target blocked by others' failures, with those root
+    causes (`blocked_by`, `failure_records.blocked_targets`)."""
+    counts = state.get("counts") or {}
+    flaky = counts.get("flaky") or {}
+    out = []
+    explained = {}
+    for rec in state.get("fails") or []:
+        label = rec.get("label", "")
+        if rec.get("kind") == "action":
+            out.append({"kind": "action", "label": label, "detail": rec.get("detail", "")})
+        elif rec.get("kind") == "test":
+            out.append({"kind": "test", "label": label, "detail": "", "attempt": [rec.get("run", 1), rec.get("shard", 1), rec.get("attempt", 1)], "flaky": bool(flaky.get(label))})
+        else:
+            continue
+        explained[label] = True
+    err, found = catch(lambda: failure_entries(state)) if state.get("fails") != None and state.get("counts") != None else (None, None)
+    if err == None and found != None:
+        targets = [e["label"] for e in found["entries"] if e["group"] == "target" and e["label"]]
+    else:
+        targets = list(counts.get("failures") or [])
+    blocked = failure_records.blocked_targets(state) if state.get("root_causes") else {}
+    out += [{"kind": "target", "label": l, "detail": ""} for l in targets if l not in explained and l not in blocked]
+    out += [{"kind": "target", "label": l, "detail": "", "blocked_by": roots} for l, roots in blocked.items()]
+    return out
+
+def run_summaries(run: dict) -> list:
+    """A run's builds (`run`, the TUI's state of a run: its folded `builds`
+    and, while one goes, itself), each as `summary_of_build` gives it, and
+    those it dropped, keeping only its newest, as their sums
+    (`builds_dropped_summary`), as a record's `dropped` counts them."""
+    builds = [b.get("snapshot") or {} for b in run.get("builds") or []] + ([run] if run.get("building") else [])
+    dropped = run.get("builds_dropped_summary")
+    return [summary_of_build(b) for b in builds] + ([dropped] if dropped else [])
+
+def run_pair(run: dict) -> tuple:
+    """A run's `(failed, blocked)` over its builds (`run_summaries`), as
+    every run's line counts it (`history_query.failure_pair`)."""
+    return history_query.failure_pair(run_summaries(run))
 
 def counted(e: dict) -> bool:
     """Whether entry `e` counts as a failure: not a flaky test's, which
@@ -96,15 +164,11 @@ def counted(e: dict) -> bool:
     (`interrupted`), which failed nothing."""
     return not e["flaky"] and not e.get("interrupted")
 
-def _failure_counts(state: dict) -> tuple:
-    """`(failed, blocked)`: the failure entries that count (`counted`, as
-    the failure summary counts them, and the Failures list has their `✗`
-    rows), and the targets not built for a failed dependency."""
-    found = failure_entries(state)
-    return (len([e for e in found["entries"] if counted(e)]), len(_blocked_targets(state)))
-
-# The most flaky tests' failed attempts the scrollback lists.
-_MAX_FLAKY_LISTED = 20
+def build_pair(state: dict) -> tuple:
+    """One build's `(failed, blocked)` (`summary_of_build`), by the rule
+    every run's line counts by (`history_query.failure_pair`): what its
+    Failures tab, folded row and Metrics say beside `✗` and `○`."""
+    return history_query.failure_pair([summary_of_build(state)])
 
 # The most entries, and of Bazel's other errors, the failure summary lists
 # unless told (`failure_summary`'s `max_entries`): as many as the console
@@ -563,13 +627,24 @@ def _last_words(state: dict) -> list:
     return words[-_EXCERPT_LINES:]
 
 def history_id(task_ctx) -> str:
-    """The task ID `aspect history show` takes for this run: its own, when
-    the history keeps an entry of it (`std.history.entry()`), else `""`,
-    which names no `aspect history show`."""
+    """The task ID `aspect history info` and `open` take for this run: its
+    own, when the history keeps an entry of it (`std.history.entry()`),
+    else `""`, which names neither."""
     return task_ctx.task.id if task_ctx.std.history.entry() else ""
 
-def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True) -> list:
-    """The end of a build's console, the same with the Dashboard or without:
+def history_command(std) -> str:
+    """What a run's pointers name to see it again: `aspect history open`
+    (its run view in the terminal UI) where the TUI could open on this
+    terminal (`std.term.tui_can_open`, the CLI's check of the terminal
+    alone: not a run the TUI started, no CI, no coding agent, `TERM` set
+    and not `dumb`, a terminal it can take of a size it draws in;
+    `--tui=false` on this run changes nothing, as `open` would still
+    work); `aspect history info` (it in words) anywhere else, where `open`
+    would refuse."""
+    return "aspect history open" if std.term.tui_can_open else "aspect history info"
+
+def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True, history_command: str = "aspect history info") -> list:
+    """The end of a build's console, the same in the TUI or without it:
     a `── Failures (N) ──` rule when anything failed, then an entry for each
     failure Bazel's build events report (`failure_entries`, its heading and
     excerpt `entry_text`'s): a heading (`✗ //pkg:t  Genrule · exit 1`: the
@@ -599,11 +674,12 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     outcome restated, claimed, `console_ties`).
 
     Past `max_entries` entries (`_SUMMARY_MAX` when None), and as many of
-    Bazel's other errors, `… and N more failures · aspect history show
-    <id>`; then the counts and Bazel's raw log (`log_path`, unless not
+    Bazel's other errors, `… and N more failures · aspect history info
+    <id>` (`history_command`'s, `history_command(std)` gives `open` on a
+    terminal); then the counts and Bazel's raw log (`log_path`, unless not
     `log_named`: `build.output_log_kept` false, a temp log removed when the
     task ends). A `task_id` of `""`, a run the history keeps no entry of
-    (`ctx.std.history.entry()`), names no `aspect history show`. Where the
+    (`ctx.std.history.entry()`), names no command. Where the
     whole run is kept is said once, as the task ends, by the Console
     feature, not after each build. Every line goes through `linked`
     (`ctx.std.io.linked`) when given, so its paths are links as the CLI's
@@ -618,7 +694,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     ascii = theme.info()["name"] == "mono"
     cross = "x" if ascii else "✗"
     bar = "|" if ascii else "│"
-    show = (" · aspect history show %s" % task_id) if task_id else ""
+    show = (" · %s %s" % (history_command, task_id)) if task_id else ""
     state = dict(state, log_path = log_path or state.get("log_path", ""), building = False, excerpt = excerpt or state.get("excerpt"), excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, bazel_exit = bazel_exit if bazel_exit != None else state.get("bazel_exit"))
     found = failure_entries(state)
     entries = [e for e in found["entries"] if counted(e)]
@@ -702,20 +778,24 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
 
 failures = namespace(
     counted = counted,
+    history_command = history_command,
     history_id = history_id,
     FLAKY_NOTE = FLAKY_NOTE,
     entry_text = entry_text,
     excerpt_rows = excerpt_rows,
     expand_tabs = _expand_tabs,
-    failure_counts = _failure_counts,
+    build_pair = build_pair,
     failure_detail = failure_detail,
     failure_entries = failure_entries,
     failure_summary = failure_summary,
     GAP_ROW = _GAP_ROW,
     NO_REASON = _NO_REASON,
     testonly_quoted_rows = quoted_rows,
-    MAX_FLAKY_LISTED = _MAX_FLAKY_LISTED,
     tab_extras = _tab_extras,
+    summary_of_build = summary_of_build,
+    build_failures = build_failures,
+    run_summaries = run_summaries,
+    run_pair = run_pair,
     target_counts = target_counts,
     testonly_test_group = test_group,
 )

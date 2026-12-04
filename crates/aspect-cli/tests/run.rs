@@ -24,9 +24,9 @@ mod session;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 use session::Cli;
 
 /// A target that records its run and exits: what it saw, one
@@ -99,7 +99,7 @@ def config(ctx: ConfigContext):
     fn start(self, args: &[&str]) -> Session {
         let state = self.state();
         let cli = Cli::spawn(
-            Command::new(aspect_cli())
+            common::aspect_command()
                 .args(args)
                 .current_dir(self.root().join("sub"))
                 .env_clear()

@@ -238,7 +238,7 @@ pub enum Stage {
     /// and naming the raw log itself ([`report::Summary::log_named_elsewhere`]).
     RecapInSummary,
     /// [`report::ErrorCollector`], at the chain's front, for the failure
-    /// summary and the Dashboard ([`processors::Observations::collected_errors`]): one
+    /// summary and the terminal UI ([`processors::Observations::collected_errors`]): one
     /// however many stages ask for it.
     CollectErrors,
     /// [`processors::CollapseRepeats`].
@@ -354,7 +354,9 @@ pub struct Config {
     /// How report lines are set apart from bazel's.
     pub style: Style,
     /// Capture through a pseudo-terminal rather than a pipe: for a terminal
-    /// destination that keeps the curses UI, whose size Bazel then follows.
+    /// destination that keeps the curses UI, whose size Bazel then follows,
+    /// and for a hidden console, whose running actions Bazel lists only on
+    /// a terminal.
     pub pty: bool,
     /// What is forwarded; see [`Output`].
     pub output: Output,

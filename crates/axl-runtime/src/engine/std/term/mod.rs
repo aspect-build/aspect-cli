@@ -5,7 +5,8 @@
 //! row too wide is cut at the edge, rather than scrolling the screen), keys
 //! read one at a time without echo. Ctrl+C still interrupts, so the CLI's cancel path stays
 //! the way out of a stuck screen, unless the feature reads it as a key
-//! (`screen.interrupts(False)`). The mouse is the terminal's (selection and
+//! (`screen.interrupts(False)`, or `take(interrupts = False)` from the
+//! start). The mouse is the terminal's (selection and
 //! links its own) unless the feature takes it (`screen.mouse(True)`: the
 //! wheel, and the left button's presses, drags and releases, as keys),
 //! or asks for the wheel as arrow keys with the mouse still the terminal's
@@ -13,10 +14,10 @@
 //! the screen: the CLI's own output (its lines, `print()`, diagnostics, the
 //! AXL streams, the build console) is routed to it ([`capture::ROUTER`]),
 //! and what else reaches fds 1 and 2 (a stray writer, a child that
-//! inherited them) is captured. `screen.output()` hands both to the
-//! feature, and `release()` puts the terminal back and writes them to the
-//! scrollback (the newest 8 MiB of each stream, or the task's `output.ansi`
-//! dumped), so what was printed while the screen was up is not lost.
+//! inherited them) is captured. `release()` puts the terminal back and
+//! writes them to the scrollback (the newest 8 MiB of each stream, or, given
+//! back by the runtime, the task's `output.ansi` dumped), so what was printed
+//! while the screen was up is not lost.
 //!
 //! One screen at a time, process-wide: a take waits for a release still
 //! writing its screen's output to end. [`release_all`] restores a screen
@@ -27,6 +28,16 @@
 //! a process killed outright leaves the terminal as the screen had it
 //! (`reset` fixes it). The replay writes stdout's capture, then stderr's, so
 //! the order between the two is lost.
+//!
+//! A screen may be released to lend the terminal to a program
+//! (`Command.run_with_terminal()`) and taken again after it. While the
+//! program has it, whichever of fds 1 and 2 is the terminal is captured as
+//! a screen's are ([`quiet_while_lent`]), so this process, in the
+//! background then, never writes to the terminal; what it wrote is
+//! written to the terminal once the program has ended. A take after a
+//! release, and a resume, first put back the key modes a program killed
+//! before it restored them leaves set ([`KEYS_RESET`]). From the first take
+//! on, Ctrl+\ (SIGQUIT) does nothing to this process ([`ignore_quit`]).
 //!
 //! The `std.term` namespace holds what needs no terminal, for a module's
 //! top level as much as a task: `dump_lines`, the dump's size, and `width`
@@ -68,15 +79,13 @@ use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{self, NoSerialize, ProvidesStaticType, ValueLike, starlark_value};
 
 use capture::{
-    MAX_CAPTURED_BYTES, Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured,
-    same_file,
+    Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured, same_file,
 };
-use crash::{forget_for_crash, install_panic_hook, remember_for_crash};
+use crash::{crash_alternate, forget_for_crash, install_panic_hook, remember_for_crash};
 use dump::{
-    DUMP_LINES, DUMP_WRITTEN, DUMPED, dump_output, dump_output_turned, dump_ready,
-    older_lines_note, set_dump_mark,
+    DUMP_LINES, DUMP_WRITTEN, dump_output_turned, dump_ready, older_lines_note, set_dump_mark,
 };
-use fd::{hung_up, in_foreground, size_of, tty_readable};
+use fd::{drain_output, hung_up, in_foreground, size_of, tty_readable};
 use keys::{KEY_SLICE, Keys};
 use replies::{
     BACKGROUND_WAIT, WHEEL, WHEEL_ASKED, WHEEL_KEYS_OFF, WHEEL_KEYS_ON, WHEEL_UNTOUCHED,
@@ -166,8 +175,8 @@ fn lock_until<T>(m: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T>> {
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// How long, in microseconds, `key(reading = True)` has waited for a key
-/// in this process: a screen its caller says is up for its reader (the
-/// Dashboard's finished screen, its countdown), never one that polls keys
+/// in this process: a screen its caller says is up for its reader (a
+/// finished screen held until it is left), never one that polls keys
 /// while it works ([`reader_wait`]).
 static READER_WAIT_US: AtomicU64 = AtomicU64::new(0);
 
@@ -207,14 +216,17 @@ struct Held {
     frame_size: Option<(i32, i32)>,
     /// Whether `mouse(True)` took the mouse, for a resume to take it again.
     mouse_on: bool,
+    /// Whether the screen is drawn on the terminal's alternate screen
+    /// (`take()`'s default, `alternate(True)`), else inline on the main
+    /// screen, its scrollback the terminal's own (`take(alternate =
+    /// False)`).
+    alternate: bool,
     /// Given back for a prompt or an interactive child ([`suspend`]).
     suspended: bool,
     /// How many [`suspend`]s are outstanding: the last [`resume`] takes the
     /// screen back, so two interactive children at once share one suspend.
     suspends: usize,
     capture: Arc<Feed>,
-    /// What the task wrote before Bazel's console began, for `earlier()`.
-    earlier: Vec<u8>,
     keys: Keys,
 }
 
@@ -223,7 +235,7 @@ const FALLBACK_SIZE: (i32, i32) = (80, 24);
 
 /// The controlling terminal's size, held or not; None without one, or,
 /// unheld, while this process is in the background.
-fn terminal_size() -> Option<(i32, i32)> {
+pub fn terminal_size() -> Option<(i32, i32)> {
     if let Some(h) = lock_held().as_ref() {
         return size_of(h.tty.as_raw_fd());
     }
@@ -255,15 +267,7 @@ fn claim(
     tty: &File,
     in_foreground: impl FnOnce() -> bool,
 ) -> anyhow::Result<(MutexGuard<'static, Option<Held>>, Termios)> {
-    let mut held = lock_held();
-    // The end is signalled under the lock where it can be, so a wake-up is
-    // rarely missed; the timeout looks again in case.
-    while RELEASING.load(Ordering::SeqCst) > 0 {
-        held = RELEASES_ENDED
-            .wait_timeout(held, LOCK_RETRY)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
-    }
+    let held = wait_out_releases(lock_held());
     if held.is_some() {
         anyhow::bail!("the terminal is already taken");
     }
@@ -276,9 +280,29 @@ fn claim(
     Ok((held, saved_termios))
 }
 
+/// `held` (`HELD` locked) once no release is in progress ([`RELEASING`]):
+/// its dump and replays written, fds 1 and 2 given back. The lock is let go
+/// while it waits.
+fn wait_out_releases(
+    mut held: MutexGuard<'static, Option<Held>>,
+) -> MutexGuard<'static, Option<Held>> {
+    // The end is signalled under the lock where it can be, so a wake-up is
+    // rarely missed; the timeout looks again in case.
+    while RELEASING.load(Ordering::SeqCst) > 0 {
+        held = RELEASES_ENDED
+            .wait_timeout(held, LOCK_RETRY)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+    held
+}
+
 /// Take the terminal; see the module docs. Its generation. Refused while
 /// this process runs in the background (another job has the terminal).
-fn take() -> anyhow::Result<u64> {
+/// With `interrupts` false, Ctrl+C, Ctrl+Z and Ctrl+\ are keys from the
+/// first mode change on (`Screen.interrupts`), so none typed while the
+/// terminal's answers are awaited signals this process.
+fn take(alternate: bool, interrupts: bool) -> anyhow::Result<u64> {
     // Stdout is not flushed: a writer waiting on a stdout nobody reads may
     // hold its lock, and the take would wait on it. The CLI's own output
     // goes to the screen from here on ([`route`]), not through std's
@@ -291,9 +315,17 @@ fn take() -> anyhow::Result<u64> {
         .write(true)
         .open("/dev/tty")
         .map_err(|e| anyhow::anyhow!("no terminal to take: {e}"))?;
-    let (mut held, saved_termios) = claim(&tty, || in_foreground(tty.as_raw_fd()))?;
+    let (mut held, now) = claim(&tty, || in_foreground(tty.as_raw_fd()))?;
+    // The modes every release and the exit put back: the first take's,
+    // though a later take finds the ones a program lent the terminal left.
+    INTERRUPTS_OFF.store(false, Ordering::SeqCst);
+    let saved_termios = FIRST_MODES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert(now)
+        .clone();
     let mut cbreak = saved_termios.clone();
-    // Keys as they are typed, unechoed; ISIG stays, so Ctrl+C interrupts.
+    // Keys as they are typed, unechoed; ISIG as `interrupts` says.
     // No flow control: Ctrl+S would stop the screen's writes.
     cbreak.input_flags.remove(InputFlags::IXON);
     // No IEXTEN: Ctrl+O would discard the screen's output, Ctrl+V eat keys.
@@ -302,6 +334,8 @@ fn take() -> anyhow::Result<u64> {
         .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::IEXTEN);
     cbreak.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
     cbreak.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+    cbreak.local_flags.set(LocalFlags::ISIG, interrupts);
+    ignore_quit();
     termios::tcsetattr(&tty, SetArg::TCSANOW, &cbreak)?;
     let undo_termios = |e: std::io::Error| {
         let _ = termios::tcsetattr(&tty, SetArg::TCSANOW, &saved_termios);
@@ -316,9 +350,6 @@ fn take() -> anyhow::Result<u64> {
         )));
     }
     let capture = Arc::new(Feed::default());
-    // The screen shows the task's output from its start: what it wrote
-    // before Bazel's console began, handed over apart (`earlier()`).
-    let earlier = crate::out::output_before_console_ansi(MAX_CAPTURED_BYTES as u64);
     let forget_tty = || {
         mark_captured(None);
         crate::out::set_capture_copies(false);
@@ -346,7 +377,8 @@ fn take() -> anyhow::Result<u64> {
     drop(moving);
 
     let mut tty = tty;
-    if let Err(e) = tty.write_all(ENTER).and_then(|()| tty.flush()) {
+    let enter = entering(alternate, RELEASED.load(Ordering::SeqCst));
+    if let Err(e) = tty.write_all(&enter).and_then(|()| tty.flush()) {
         stderr.restore();
         stdout.restore();
         forget_tty();
@@ -370,6 +402,7 @@ fn take() -> anyhow::Result<u64> {
         &saved_termios,
         stdout.saved.as_raw_fd(),
         stderr.saved.as_raw_fd(),
+        alternate,
     );
     axl_types::stream::set_terminal_input(suspend, resume);
     stop_with_the_screen();
@@ -383,10 +416,10 @@ fn take() -> anyhow::Result<u64> {
         last_frame: vec![],
         frame_size: None,
         mouse_on: false,
+        alternate,
         suspended: false,
         suspends: 0,
         capture,
-        earlier,
         keys: Keys {
             pending: typed,
             ..Keys::default()
@@ -404,21 +437,34 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 /// Put back a screen still held: the terminal's modes, the main screen, the
 /// process's stdout and stderr, and then what was captured from each,
-/// written to it. A no-op when none is held. Whether one was.
+/// written to it; first, what was held while a program has the terminal
+/// lent (`run_with_terminal()`, a forced exit's lines after it). Then the
+/// terminal's interrupts back on where they were left off for a take that
+/// never came ([`interrupts_left_off`]: a screen that read Ctrl+C as a key,
+/// or a program lent the terminal after it). Whether one was held.
 ///
-/// Returns in bounded time unless it gets the screen's lock and the terminal
-/// itself then stops taking output (the leave sequence and the mode restore
-/// wait on it): the locks are waited on for `LOCK_WAIT`, and the crash
-/// state's writers' lock for another at most (about 1 s in all), and the
-/// replay, run without them, gives up on a destination that takes nothing
-/// for `STALL_LIMIT`. A frame, or another release giving the terminal back,
+/// Returns in bounded time unless it gets the screen's lock and the
+/// terminal itself then stops taking output (the leave sequence's write
+/// waits on it; the drain after it is bounded and the modes are set at
+/// once): the locks are waited on for `LOCK_WAIT`, and the crash state's
+/// writers' lock for another at most (about 1 s in all), and the replay,
+/// run without them, gives up on a destination that takes nothing for
+/// `STALL_LIMIT`. A frame, or another release giving the terminal back,
 /// still holding the screen's lock after that (stuck in a write to a
-/// terminal that takes nothing) gets the crash path's restore instead, with
-/// nothing replayed, which waits a moment at most for the terminal to be
-/// ready for each write ([`restore_terminal_after_crash`]). Only this call is
-/// bounded: that release still holds stdout's and stderr's turns, so a later
-/// write to them waits for it.
+/// terminal that takes nothing) gets the crash path's restore instead,
+/// with nothing replayed, which waits a moment at most for the terminal to
+/// be ready for each write ([`restore_terminal_after_crash`]). Only this
+/// call is bounded: that release still holds stdout's and stderr's turns,
+/// so a later write to them waits for it.
 pub fn release_all() -> bool {
+    // Output held while a program has the terminal, given back first: a
+    // forced exit's lines then reach the terminal. A give-back the lending
+    // thread has under way (its lend just ended) is waited for, up to
+    // `LOCK_WAIT`, so these lines are not written into the capture as it
+    // ends.
+    if let Some(mut lent) = lock_until(&LENT, Instant::now() + LOCK_WAIT) {
+        drop(lent.take());
+    }
     let deadline = Instant::now() + LOCK_WAIT;
     // No forwarder writes into the replay (see [`OUTPUT_ORDER`]), unless one
     // holds a lock past the deadline.
@@ -427,12 +473,16 @@ pub fn release_all() -> bool {
         restore_terminal_after_crash();
         return true;
     };
-    release_dumping(held, &mut order)
+    let was = release_dumping(held, &mut order);
+    // A screen that read Ctrl+C as a key gave the terminal back with its
+    // interrupts off; at the end, nothing takes it again to want them so.
+    interrupts_back_on();
+    was
 }
 
 /// Give a held screen back for a while, for something that needs
 /// the real terminal (a prompt reading stdin, an interactive child): the
-/// task's output so far dumped to it ([`dump_output`]) and stdout's captured
+/// task's output so far dumped to it ([`dump_output_turned`]) and stdout's captured
 /// lines to a stdout that is not the terminal, the main screen (the screen's
 /// own cleared first), its modes and stdout and stderr back, the capture's
 /// copies stopped, and no answer to its own queries or key typed for it left
@@ -441,6 +491,7 @@ pub fn release_all() -> bool {
 /// already suspended counts another, and comes back with the last resume.
 /// None held: false.
 pub(crate) fn suspend() -> bool {
+    interrupts_back_on();
     let finishing;
     let moving;
     {
@@ -460,8 +511,10 @@ pub(crate) fn suspend() -> bool {
         // The child gets a quiet terminal: no answer meant for the screen
         // in its input, no frame left on the screen it leaves.
         drop_answers_due(&mut h.tty);
-        let _ = h.tty.write_all(CLEAR);
-        let _ = h.tty.write_all(LEAVE);
+        if h.alternate {
+            let _ = h.tty.write_all(CLEAR);
+        }
+        let _ = h.tty.write_all(leave(h.alternate));
         let _ = h.tty.write_all(wheel_restore());
         let _ = h.tty.flush();
         let _ = termios::tcsetattr(&h.tty, SetArg::TCSANOW, &h.saved_termios);
@@ -472,9 +525,7 @@ pub(crate) fn suspend() -> bool {
         h.suspended = true;
     }
     let held = moving.holds(2);
-    if dump_output_turned(DUMP_LINES, &older_lines_note(), held) {
-        DUMPED.store(true, Ordering::SeqCst);
-    }
+    dump_output_turned(DUMP_LINES, &older_lines_note(), held);
     drop(moving);
     // After the dump: what a child still writes into a capture comes after
     // it. Stdout's lines go to a stdout that is not the terminal, as on a
@@ -489,29 +540,6 @@ pub(crate) fn suspend() -> bool {
         r.finish(false);
     }
     true
-}
-
-/// `bytes` (output.ansi's, which keeps colour, not links, its `unlinked`
-/// text marked) with their links made again as the CLI's own lines make
-/// them, as OSC 8 links only: a screen opens a link itself, so no URL is
-/// written out beside it, even where the terminal shows them as text.
-/// Without the marks either way.
-fn relinked(bytes: &[u8]) -> Vec<u8> {
-    if !crate::out::terminal_links() {
-        return bazel::console::links::strip_unlinked(bytes).into_owned();
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len() + 64);
-    for line in text.split_inclusive('\n') {
-        match line.strip_suffix('\n') {
-            Some(body) => {
-                out.push_str(&crate::out::linked_for_screen(body));
-                out.push('\n');
-            }
-            None => out.push_str(&crate::out::linked_for_screen(line)),
-        }
-    }
-    out.into_bytes()
 }
 
 /// Ctrl+Z (SIGTSTP) while a screen holds the terminal: the screen is given
@@ -571,6 +599,12 @@ pub(crate) fn screen_holds_terminal() -> bool {
     lock_held().as_ref().is_some_and(|h| !h.suspended)
 }
 
+/// Whether a screen is held now, given back for a while ([`suspend`]) or
+/// not.
+pub(crate) fn screen_taken() -> bool {
+    lock_held().is_some()
+}
+
 /// Take a screen [`suspend`] gave back again: its modes, the alternate
 /// screen, the mouse when it had it, stdout and stderr captured again, its
 /// last frame drawn when the terminal is the size it was drawn for (else
@@ -616,13 +650,14 @@ pub(crate) fn resume() {
     // not the screen's first key.
     let _ = termios::tcflush(&h.tty, termios::FlushArg::TCIFLUSH);
     let _ = termios::tcsetattr(&h.tty, SetArg::TCSANOW, &h.cbreak);
-    let mut enter = ENTER.to_vec();
+    let mut enter = entering(h.alternate, true);
     if h.mouse_on {
         enter.extend_from_slice(MOUSE_ON);
     }
     // The last frame only at the size it was drawn for; else the screen
-    // stays clear until its next frame, which reads the size anew.
-    if h.frame_size.is_some() && h.frame_size == size_of(h.tty.as_raw_fd()) {
+    // stays clear until its next frame, which reads the size anew. Inline,
+    // the next frame draws below what the child left.
+    if h.alternate && h.frame_size.is_some() && h.frame_size == size_of(h.tty.as_raw_fd()) {
         enter.extend_from_slice(&synchronized(&h.last_frame));
     }
     let _ = h.tty.write_all(&enter).and_then(|()| h.tty.flush());
@@ -640,14 +675,16 @@ pub(crate) fn resume() {
             &h.saved_termios,
             out.saved.as_raw_fd(),
             err.saved.as_raw_fd(),
+            h.alternate,
         );
     }
     h.suspended = false;
 }
 
 /// [`release_all`] for the screen in `held`: the task's output since the
-/// screen was taken written from `output.ansi` ([`dump_output`]) when there
-/// is one to write, else what was captured replayed. Whether one was held.
+/// screen was taken written from `output.ansi` ([`dump_output_turned`]) when
+/// there is one to write, else what was captured replayed. Whether one was
+/// held.
 fn release_dumping(held: MutexGuard<'_, Option<Held>>, order: &mut Order) -> bool {
     let was = held.is_some();
     let dumping = was && dump_ready();
@@ -671,7 +708,7 @@ fn release_dumping(held: MutexGuard<'_, Option<Held>>, order: &mut Order) -> boo
 ///
 /// With `dump` (its newest lines, and the line saying how many older ones
 /// it left out), the task's output since the screen was taken is dumped
-/// ([`dump_output`]) right after the main screen comes back, before any
+/// ([`dump_output_turned`]) right after the main screen comes back, before any
 /// replay, with `order` and every target giving the descriptors back took
 /// still held: no line written meanwhile shows both live and in the dump,
 /// nor before it. A target given up on there (a writer stalled on it) is
@@ -699,12 +736,31 @@ fn release(
     // Both descriptors back first, so a crash during the replays below
     // reports to the terminal.
     let moving = give_back_descriptors([held.stdout.as_mut(), held.stderr.as_mut()]);
-    let _ = held.tty.write_all(LEAVE);
+    let _ = held.tty.write_all(leave(held.alternate));
     let _ = held.tty.write_all(wheel_restore());
     let _ = held.tty.flush();
+    RELEASED.store(true, Ordering::SeqCst);
+    let keys = !held.cbreak.local_flags.contains(LocalFlags::ISIG);
+    RELEASED_KEYS.store(keys, Ordering::SeqCst);
     WHEEL.store(WHEEL_UNTOUCHED, Ordering::SeqCst);
-    // Keys typed but never read go too: the shell would run them.
-    let _ = termios::tcsetattr(&held.tty, SetArg::TCSAFLUSH, &held.saved_termios);
+    // The mouse off reaches the terminal before unread input is dropped, so
+    // no report it sent before then is left for the shell; bounded, since a
+    // terminal that hung up (its window closed) never drains, where a
+    // `TCSAFLUSH` would wait on it for ever. Keys typed but never read go
+    // too, before the modes are set: the shell would run them.
+    drain_output(held.tty.as_raw_fd(), RELEASE_DRAIN);
+    // A screen that read Ctrl+C as a key gives the terminal back with its
+    // interrupts still off (`interrupts_left_off`): one typed before a
+    // program lent it next is its foreground group is a key for the next
+    // take, not a signal to this process. The program turns them on as it
+    // takes the terminal; the process's end, where none does.
+    let mut modes = held.saved_termios.clone();
+    if keys {
+        modes.local_flags.remove(LocalFlags::ISIG);
+        interrupts_left_off();
+    }
+    let _ = termios::tcflush(&held.tty, termios::FlushArg::TCIFLUSH);
+    let _ = termios::tcsetattr(&held.tty, SetArg::TCSANOW, &modes);
     forget_for_crash(held.generation);
     mark_captured(None);
     let _releasing = Releasing::begin();
@@ -713,10 +769,8 @@ fn release(
     // takes `HELD`, which comes before the targets.
     let moving = moving;
     let all_held = moving.holds(2);
-    if let Some((max_lines, older)) = dump
-        && dump_output_turned(max_lines, older, all_held)
-    {
-        DUMPED.store(true, Ordering::SeqCst);
+    if let Some((max_lines, older)) = dump {
+        dump_output_turned(max_lines, older, all_held);
     }
     drop(moving);
     let one_file = match (&held.stdout, &held.stderr) {
@@ -744,6 +798,255 @@ fn release(
     held.capture.drain().colours
 }
 
+/// The longest `release` waits for the terminal to send what it wrote
+/// ([`drain_output`]) before it drops unread input and sets the modes.
+const RELEASE_DRAIN: Duration = Duration::from_millis(100);
+
+/// Wait for the terminal `fd` to send what it was written, as a release
+/// does before it sets the modes: at most [`RELEASE_DRAIN`], so a terminal
+/// that hung up never holds the caller.
+pub(crate) fn drain_terminal(fd: std::os::fd::RawFd) {
+    drain_output(fd, RELEASE_DRAIN);
+}
+
+/// Set once a screen has been released in this process: the terminal has
+/// been the user's or a program's since (`Command.run_with_terminal()`),
+/// so the next take resets the key modes one may have left ([`KEYS_RESET`]).
+static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the screen released last read Ctrl+C as a key
+/// (`interrupts(False)`): a program lent the terminal after it gives it
+/// back with interrupts off ([`released_reads_interrupts_as_keys`]).
+static RELEASED_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the screen released last read Ctrl+C, Ctrl+Z and Ctrl+\ as
+/// keys, so the terminal comes back from a program lent it with its
+/// interrupts off, for the next take to read one typed meanwhile as a key.
+pub(crate) fn released_reads_interrupts_as_keys() -> bool {
+    RELEASED_KEYS.load(Ordering::SeqCst)
+}
+
+/// Set while the terminal's interrupts are off after a screen that read
+/// Ctrl+C as a key was released, or a program lent the terminal after it
+/// ended, for the next take to read a Ctrl+C typed meanwhile as a key
+/// ([`interrupts_left_off`]); a take clears it, a program lent the
+/// terminal turns them on as it takes it (`run_with_terminal()`), and the
+/// process's end without either puts them back on ([`release_all`]).
+pub(super) static INTERRUPTS_OFF: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Note that the terminal's interrupts were left off, as a screen that read
+/// Ctrl+C as a key was released, or a program lent the terminal after it
+/// ended ([`released_reads_interrupts_as_keys`]).
+pub(crate) fn interrupts_left_off() {
+    INTERRUPTS_OFF.store(true, Ordering::SeqCst);
+}
+
+/// The terminal's interrupts on again where they were left off for a take
+/// that never came ([`interrupts_left_off`]), from the foreground only: at
+/// the process's end, and before the terminal is given back to the shell
+/// for a while ([`suspend`]). A program lent the terminal turns them on
+/// itself once it is the foreground group (`run_with_terminal()`).
+pub(crate) fn interrupts_back_on() {
+    if !INTERRUPTS_OFF.load(Ordering::SeqCst) {
+        return;
+    }
+    let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return;
+    };
+    if !in_foreground(tty.as_raw_fd()) {
+        return;
+    }
+    // In the foreground, where the modes can be set: noted done only now.
+    INTERRUPTS_OFF.store(false, Ordering::SeqCst);
+    if let Ok(mut modes) = termios::tcgetattr(&tty) {
+        modes.local_flags.insert(LocalFlags::ISIG);
+        let _ = termios::tcsetattr(&tty, SetArg::TCSANOW, &modes);
+    }
+}
+
+/// The terminal's modes as the process's first take found them: what
+/// every release and the exit put back, though a later take finds the
+/// modes a program lent the terminal left (interrupts off, as
+/// [`released_reads_interrupts_as_keys`] gives it back).
+static FIRST_MODES: Mutex<Option<Termios>> = Mutex::new(None);
+
+/// The key modes a program killed before it could restore them leaves set,
+/// put back: the kitty keyboard protocol's mode it pushed popped (`CSI <
+/// u`), the cursor keys sent as `CSI` again (DECCKM off, `?1l`) and the
+/// keypad numeric (`ESC >`). Written ahead of [`ENTER`] on a take after a
+/// release and on a resume, so the screen reads keys as the shell's.
+const KEYS_RESET: &[u8] = b"\x1b[<u\x1b[?1l\x1b>";
+
+/// What takes the terminal for a screen: [`ENTER`], or [`ENTER_INLINE`] for
+/// one drawn inline, after [`KEYS_RESET`] when the terminal has been given
+/// up since (`given_up`).
+fn entering(alternate: bool, given_up: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if given_up {
+        out.extend_from_slice(KEYS_RESET);
+    }
+    out.extend_from_slice(if alternate { ENTER } else { ENTER_INLINE });
+    out
+}
+
+/// Ctrl+\ (SIGQUIT) does nothing from the first take on: a screen that
+/// keeps interrupts on, and the moments around a terminal lent (from a
+/// release to the program's own process group taking the terminal, and
+/// from its end to the next take), have the terminal's ISIG on with this
+/// process in the foreground, where SIGQUIT's default would end it with a
+/// core dump, the terminal left as the screen had it. Caught by a handler
+/// that does nothing, never ignored, so a program this process starts
+/// gets SIGQUIT at its default.
+fn ignore_quit() {
+    static ONCE: Once = Once::new();
+    extern "C" fn on_quit(_: libc::c_int) {}
+    ONCE.call_once(|| {
+        // SAFETY: a handler that does nothing.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_quit as *const () as usize;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGQUIT, &action, std::ptr::null_mut());
+        }
+    });
+}
+
+/// Whichever of fds 1 and 2 is the terminal, captured while a program
+/// has the terminal (`Command.run_with_terminal()`), put back when
+/// dropped, what was written to it then written to the terminal.
+struct LentOutput {
+    stdout: Option<Redirect>,
+    stderr: Option<Redirect>,
+}
+
+/// The CLI's writes to fds 1 and 2 held ([`axl_types::terminal::every_turn_within`]),
+/// for a program about to be lent the terminal: [`quiet_while_lent`] lets
+/// them go once it captured them. A screen's release in progress is waited
+/// out first ([`wait_out_releases`]), as a take waits it out, so the lend
+/// captures fds 1 and 2 only once they are given back and that screen's
+/// output written. Each target is waited for at most [`SWITCH_WAIT`] (100
+/// ms): one a writer holds past that (stalled on a full terminal) is not
+/// held, and what that writer writes next can still reach the terminal
+/// ahead of the program's output.
+pub(crate) fn hold_writes() -> axl_types::terminal::Turns {
+    drop(wait_out_releases(lock_held()));
+    axl_types::terminal::every_turn_within(SWITCH_WAIT)
+}
+
+/// Keep this process off the terminal while a program it started has it:
+/// whichever of fds 1 and 2 is the terminal captured as a screen captures
+/// it, with the CLI's own output routed past it, copied to the task's
+/// output files as it comes. A stray write to the terminal from the
+/// background would land on the program's display, or, with `stty
+/// tostop`, stop this process. One that is not the terminal (a file, a
+/// pipe) is left as it is. Dropped once this process has the terminal
+/// back, what was written is written to the terminal then (as
+/// [`Redirect::restore`] does), so a task that keeps no output files
+/// loses none of it either. None when neither is the terminal, or they
+/// could not be captured (the writes then go where they would).
+///
+/// `held` are the CLI's writes held since before the program was spawned
+/// ([`hold_writes`]), let go once the capture is in place: what the CLI
+/// writes as the program starts (a child's output passed on) waits for the
+/// capture rather than landing on the terminal ahead of the program's.
+pub(crate) fn quiet_while_lent(held: axl_types::terminal::Turns) -> Option<LentQuiet> {
+    use std::io::IsTerminal;
+    let (out_tty, err_tty) = (
+        std::io::stdout().is_terminal(),
+        std::io::stderr().is_terminal(),
+    );
+    if !out_tty && !err_tty {
+        return None;
+    }
+    install_panic_hook();
+    let capture = Arc::new(Feed::default());
+    let moving = held;
+    // Set aside for a crash before either is captured, so none finds them
+    // captured with nothing to put back.
+    crash::remember_lent([out_tty.then_some(1), err_tty.then_some(2)]);
+    let stdout = if out_tty {
+        match Redirect::new(1, capture.clone(), Source::Stdout, true) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                crash::forget_lent();
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    let stderr = if err_tty {
+        match Redirect::new(2, capture.clone(), Source::Stderr, true) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                if let Some(r) = stdout {
+                    r.restore();
+                }
+                crash::forget_lent();
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    crate::out::set_capture_copies(true);
+    ROUTER.set_some(Some((&capture, stdout.as_ref(), stderr.as_ref())));
+    *LENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(LentOutput { stdout, stderr });
+    drop(moving);
+    Some(LentQuiet)
+}
+
+/// The output held while a program has the terminal ([`quiet_while_lent`]),
+/// kept here rather than on the lending thread's stack, so a forced exit,
+/// which runs no destructor of that thread, still gives it back
+/// ([`release_all`], [`give_back_lent_output`]). Locked for the whole of a
+/// give-back.
+static LENT: Mutex<Option<LentOutput>> = Mutex::new(None);
+
+/// What [`quiet_while_lent`] gives: the held output given back, fds 1 and 2
+/// with it, when dropped (as the lend ends), unless a forced exit did first.
+pub(crate) struct LentQuiet;
+
+impl Drop for LentQuiet {
+    fn drop(&mut self) {
+        give_back_lent_output();
+    }
+}
+
+/// Fds 1 and 2 back on the terminal and what was written meanwhile written
+/// there, where a program still has the terminal lent ([`LENT`]), as its
+/// lend ends. The lock is held until both are done, so a forced exit
+/// ([`release_all`]) that comes meanwhile waits for them rather than
+/// writing its lines into the capture.
+fn give_back_lent_output() {
+    let mut lent = LENT.lock().unwrap_or_else(|p| p.into_inner());
+    drop(lent.take());
+}
+
+impl Drop for LentOutput {
+    fn drop(&mut self) {
+        drop(give_back_descriptors([
+            self.stdout.as_mut(),
+            self.stderr.as_mut(),
+        ]));
+        // Forgotten once fds 1 and 2 are back: a crash before then puts
+        // them back itself.
+        crash::forget_lent();
+        for r in [self.stdout.take(), self.stderr.take()]
+            .into_iter()
+            .flatten()
+        {
+            r.finish(true);
+        }
+    }
+}
+
 /// What takes the terminal for the screen: the alternate screen
 /// (`?1049h`), no wrapping (`?7l`), the cursor hidden (`?25l`), bracketed
 /// paste (`?2004h`), cleared, the cursor at the top left.
@@ -751,10 +1054,24 @@ const ENTER: &[u8] = b"\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?2004h\x1b[2J\x1b[H";
 
 /// What gives the terminal back its cursor, the mouse (`mouse(True)`), a
 /// synchronized update a frame cut short left open (`?2026`), bracketed
-/// paste, wrapping and the main screen; its wheel (`wheel_keys`) is put back
-/// as it was apart ([`wheel_restore`]).
-const LEAVE: &[u8] =
-    b"\x1b[?2026l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l";
+/// paste, wrapping, the mouse pointer's shape a frame set (OSC 22, which a
+/// terminal that has none ignores) and the main screen; its wheel
+/// (`wheel_keys`) is put back as it was apart ([`wheel_restore`]).
+const LEAVE: &[u8] = b"\x1b[?2026l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b]22;default\x1b\\\x1b[?1049l";
+
+/// What takes the terminal for a screen drawn inline on the main screen
+/// (`take(alternate = False)`): as [`ENTER`], without the alternate screen
+/// or the clear, so what the terminal shows stays above it.
+const ENTER_INLINE: &[u8] = b"\x1b[?7l\x1b[?25l\x1b[?2004h";
+
+/// What gives back a screen drawn inline: as [`LEAVE`], without leaving an
+/// alternate screen it never entered.
+const LEAVE_INLINE: &[u8] = b"\x1b[?2026l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b]22;default\x1b\\";
+
+/// [`LEAVE`] or, for a screen drawn inline, [`LEAVE_INLINE`].
+fn leave(alternate: bool) -> &'static [u8] {
+    if alternate { LEAVE } else { LEAVE_INLINE }
+}
 
 /// Clear the screen and put the cursor at the top left.
 const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
@@ -783,9 +1100,9 @@ fn synchronized(frame: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a feed drained, as `[line, links, coloured]` a line: what
-/// `screen.output()` and `screen.earlier()` hand out.
-fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
+/// What a feed drained, as `[line, links, coloured, seq]` a line: what a
+/// bridged child's `ctx.std.bridge.cli_lines()` hands out.
+pub(crate) fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
     serde_json::json!(
         got.lines
             .into_iter()
@@ -799,19 +1116,13 @@ fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
 
 /// `Screen.release()` for the screen of `generation`: a no-op, returning
 /// none, unless it holds the terminal.
-fn release_screen(
-    generation: u64,
-    replay_stderr: bool,
-    dump_lines: i32,
-    older: &str,
-) -> Vec<String> {
+fn release_screen(generation: u64, replay_stderr: bool) -> Vec<String> {
     // No forwarder writes while the screen goes and its capture is
     // replayed: its lines would land inside the replay's.
     let mut order = Order::lock();
     let held = lock_held();
     if held.as_ref().is_some_and(|h| h.generation == generation) {
-        let dump = (dump_lines > 0 && dump_ready()).then_some((dump_lines as usize, older));
-        return release(held, replay_stderr, dump, &mut order);
+        return release(held, replay_stderr, None, &mut order);
     }
     vec![]
 }
@@ -842,9 +1153,8 @@ fn generation_of(this: values::Value) -> anyhow::Result<u64> {
 #[starlark_module]
 pub(crate) fn register_globals(globals: &mut GlobalsBuilder) {
     /// The most lines a screen's dump writes when the runtime writes it (a
-    /// suspend, a release at exit) and `dump_output`'s default: a screen
-    /// that keeps its own log keeps as many, so the dump and the screen
-    /// show the same lines.
+    /// suspend, a release at exit): a screen that keeps its own log keeps
+    /// as many, so the dump and the screen show the same lines.
     const dump_lines: i32 = DUMP_LINES as i32;
 
     /// How many cells a terminal draws `text` in: a wide character (`✅`,
@@ -883,6 +1193,18 @@ impl<'v> values::StarlarkValue<'v> for Term {
     }
 }
 
+/// Whether the terminal UI could open on this process's terminal, the
+/// terminal alone, as the CLI judged it ([`set_tui_can_open`]); unset, it
+/// could not.
+static TUI_CAN_OPEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Note whether the terminal UI could open on this process's terminal, the
+/// terminal alone (no `--tui=false` counted), as the CLI judged it at its
+/// start, for `std.term.tui_can_open`. The first note holds.
+pub fn set_tui_can_open(can: bool) {
+    let _ = TUI_CAN_OPEN.set(can);
+}
+
 #[starlark_module]
 fn term_methods(registry: &mut MethodsBuilder) {
     /// The terminal's size as `(columns, rows)`, or None without one a
@@ -891,48 +1213,7 @@ fn term_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(terminal_size()))
     }
 
-    /// Write to stderr, once a screen is given back, the task's
-    /// output since it was taken, as the task's `output.ansi` keeps it
-    /// (redacted, its colour kept, its links made again): the scrollback a
-    /// run without the screen would have. Its newest `max_lines`, after a
-    /// line `older` gives (`{n}` the count left out). Written in chunks, no
-    /// child's stderr lines between them, and given up after 2s of stderr
-    /// taking nothing; not copied to the output files, which hold it. Whether it wrote: once
-    /// per screen, never without the task's files (the history off), when
-    /// the screen's own lines are the fallback; true too when the screen's
-    /// `release(dump_lines = …)`, or a suspend still in force, wrote it.
-    fn dump_output<'v>(
-        #[allow(unused)] this: values::Value<'v>,
-        #[starlark(require = named, default = DUMP_LINES as i32)] max_lines: i32,
-        #[starlark(require = named, default = "")] older: &str,
-    ) -> anyhow::Result<bool> {
-        Ok(dump_output(max_lines.max(1) as usize, older))
-    }
-
-    /// Keep `text` in the task's output files (`output.log`, `output.ansi`)
-    /// without writing it on a screen: for a line the terminal alone shows,
-    /// written while a screen holds it, which the scrollback the screen
-    /// leaves (`dump_output`) then has in its place. With the screen given
-    /// back (a prompt), or none, it is written to stderr too, without
-    /// `unlinked`'s markers, which its copy keeps. Decided, written and
-    /// copied under stderr's turn, which every screen switch holds: the copy
-    /// lands on the side of a dump that matches where the text went.
-    fn keep_output<'v>(
-        #[allow(unused)] this: values::Value<'v>,
-        #[starlark(require = pos)] text: &str,
-    ) -> anyhow::Result<NoneType> {
-        let _turn = axl_types::terminal::turn(2);
-        if !ROUTER.is_set() {
-            use std::io::Write as _;
-            let shown = bazel::console::links::strip_unlinked(text.as_bytes());
-            let _ = std::io::stderr().write_all(&shown);
-            axl_types::terminal::wrote(2, &shown);
-        }
-        crate::out::copy_only(text.as_bytes());
-        Ok(NoneType)
-    }
-
-    /// How many URLs the scrollback a screen left (`dump_output`) has
+    /// How many URLs the scrollback a screen left (its dump) has
     /// written out beside its links, as a terminal that shows no link (the
     /// macOS Terminal) has them: a build's console wrote none out while the
     /// screen held the terminal. 0 elsewhere.
@@ -947,14 +1228,60 @@ fn term_methods(registry: &mut MethodsBuilder) {
         Ok(lock_held().is_some())
     }
 
+    /// Whether the Aspect terminal UI could open on this terminal, the
+    /// terminal alone, as the CLI judged it at its start
+    /// ([`set_tui_can_open`]): one it can take, of a size it draws in, no
+    /// coding agent running this, not `TERM=dumb`, no CI, not a run the TUI
+    /// started. What tells a person where to look again (`aspect history
+    /// open`, else `info`); `--tui=false` on this command changes nothing
+    /// there (`std.history.open_refusal` counts it).
+    #[starlark(attribute)]
+    fn tui_can_open<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
+        Ok(TUI_CAN_OPEN.get().copied().unwrap_or(false))
+    }
+
     /// Take the terminal for a screen of your own, drawn on the terminal's
     /// alternate screen, leaving the scrollback as it was; see `std.term`.
-    /// Fails when there is no terminal, another screen holds it, or this
-    /// process runs in the background (another job has the terminal). While
-    /// another screen is being released, waits until its output is written.
-    fn take<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<Screen> {
+    /// With `alternate = False`, drawn inline on the main screen instead:
+    /// what the terminal shows stays above it, and what the screen writes
+    /// goes into its scrollback as any output does (the screen moves the
+    /// cursor itself to redraw its own rows); `screen.alternate(True)`
+    /// moves it to the alternate screen and back. Fails when there is no
+    /// terminal, another screen holds it, or this process runs in the
+    /// background (another job has the terminal). While another screen is
+    /// being released, waits until its output is written.
+    ///
+    /// A process may take the terminal again once a screen is released
+    /// (to give the terminal to a program, `Command.run_with_terminal()`):
+    /// the new `Screen` sets the modes, captures stdout and stderr, reads
+    /// keys and arms the crash restore anew, on the alternate screen or
+    /// inline as `alternate` says, the mouse the terminal's until
+    /// `mouse(True)`; the released `Screen` stays released. It first puts
+    /// back the key modes a program may have left set (the kitty keyboard
+    /// protocol, application cursor keys and keypad), as a program killed
+    /// before it restored them would.
+    ///
+    /// With `interrupts = False`, as `screen.interrupts(False)` right after
+    /// but from the first mode change on: Ctrl+C, Ctrl+Z and Ctrl+\ are
+    /// keys, so none typed while the take waits on the terminal's answers
+    /// (up to 150 ms) interrupts this process. For a screen taken back
+    /// after a program had the terminal, which must never be interrupted:
+    /// once a screen that read Ctrl+C as a key is released, the terminal
+    /// comes back from the program with its interrupts off, so one typed
+    /// as the program ends is a key to the next take. Every take after the
+    /// first keeps the first one's modes as the ones to put back on
+    /// release and on exit.
+    ///
+    /// From the first take on, Ctrl+\ (SIGQUIT) does nothing to this
+    /// process: around a terminal lent, the terminal's interrupts can be on
+    /// with this process in the foreground, where it would end it.
+    fn take<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = true)] alternate: bool,
+        #[starlark(require = named, default = true)] interrupts: bool,
+    ) -> anyhow::Result<Screen> {
         Ok(Screen {
-            generation: take()?,
+            generation: take(alternate, interrupts)?,
         })
     }
 }
@@ -1004,6 +1331,40 @@ fn screen_methods(registry: &mut MethodsBuilder) {
         })
     }
 
+    /// Move the screen to the terminal's alternate screen (`on`), cleared,
+    /// or back to the main screen as it was before (`?1049`), where a
+    /// screen taken inline goes on drawing; a no-op when it is there
+    /// already. The mouse goes with the alternate screen: `mouse(True)` is
+    /// kept only there, the main screen's scrollback and selection the
+    /// terminal's.
+    fn alternate<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = pos)] on: bool,
+    ) -> anyhow::Result<NoneType> {
+        with_held(this, |h| {
+            if h.alternate == on {
+                return Ok(NoneType);
+            }
+            h.alternate = on;
+            crash_alternate(h.generation, on);
+            h.last_frame.clear();
+            if h.suspended {
+                return Ok(NoneType);
+            }
+            let mut out: Vec<u8> = vec![];
+            if on {
+                out.extend_from_slice(b"\x1b[?1049h\x1b[2J\x1b[H");
+                if h.mouse_on {
+                    out.extend_from_slice(MOUSE_ON);
+                }
+            } else {
+                out.extend_from_slice(MOUSE_OFF);
+                out.extend_from_slice(b"\x1b[?1049l");
+            }
+            gone_is_fine(h.tty.write_all(&out).and_then(|()| h.tty.flush()))
+        })
+    }
+
     /// The terminal's size now as `(columns, rows)`; read it every frame to
     /// follow a resize.
     fn size<'v>(this: values::Value<'v>) -> anyhow::Result<(i32, i32)> {
@@ -1014,23 +1375,27 @@ fn screen_methods(registry: &mut MethodsBuilder) {
 
     /// The next key typed, by name, waiting up to `timeout_ms` (default 0,
     /// not at all); None when none was, or the terminal is gone (closed, a
-    /// hangup, which the task's cancellation says). A printable character is itself;
-    /// otherwise `up`, `down`, `left`, `right`, `shift-up`, `shift-down`,
-    /// `shift-left`, `shift-right`, `alt-up`, `alt-down`, `alt-left`,
-    /// `alt-right` (xterm's Alt, or Option as Meta), `pageup`, `pagedown`,
-    /// `home`, `end`, `enter`, `tab`, `shift-tab`, `backspace`, `esc`,
-    /// `ctrl-<letter>`,
-    /// `alt-<key>` (where the terminal sends Alt as Meta, and for an Esc
-    /// typed just before a key), `alt-backspace`, `paste:<text>` (pasted text: bracketed
-    /// paste is on while the screen is held; a long paste comes as several,
-    /// the last maybe empty), `wheel-up` and
-    /// `wheel-down` (the mouse's wheel, once `mouse(True)`), and its left
-    /// button's `mouse-press:<col>:<row>`, `mouse-move:<col>:<row>` (the
-    /// pointer moved, no button held), `mouse-drag:<col>:<row>` (moved
-    /// while held) and `mouse-release:<col>:<row>`, from 0 at the top left
-    /// (its other buttons are skipped), or `ctrl-@`,
-    /// `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_`. A key it does not
-    /// know (a function key) is skipped. With `reading`, the wait is the
+    /// hangup, which the task's cancellation says). A printable character
+    /// is itself; otherwise `up`, `down`, `left`, `right`, `shift-up`,
+    /// `shift-down`, `shift-left`, `shift-right`, `alt-up`, `alt-down`,
+    /// `alt-left`, `alt-right` (xterm's Alt, or Option as Meta),
+    /// `ctrl-left`, `ctrl-right` (Ctrl with ↑ or ↓ is skipped), `pageup`,
+    /// `pagedown`, `home`, `end`, `ctrl-home`, `ctrl-end`, `enter`, `tab`,
+    /// `shift-tab`, `backspace`, `delete`, `esc`, `ctrl-<letter>`,
+    /// `alt-<key>` (where the terminal sends Alt as Meta; an Esc and a key
+    /// arriving in one read are the same bytes, so they read as Alt with
+    /// that key, as every terminal program reads them: a person's Esc and
+    /// next key are far enough apart to read as two, a script's or a
+    /// paste's may not be),
+    /// `alt-backspace`, `paste:<text>` (pasted text: bracketed paste is on
+    /// while the screen is held; a long paste comes as several, the last
+    /// maybe empty), `wheel-up` and `wheel-down` (the mouse's wheel, once
+    /// `mouse(True)`), and its left button's `mouse-press:<col>:<row>`,
+    /// `mouse-move:<col>:<row>` (the pointer moved, no button held),
+    /// `mouse-drag:<col>:<row>` (moved while held) and
+    /// `mouse-release:<col>:<row>`, from 0 at the top left (its other
+    /// buttons are skipped), or `ctrl-@`, `ctrl-\`, `ctrl-]`, `ctrl-^`,
+    /// `ctrl-_`. A key it does not know (a function key) is skipped. With `reading`, the wait is the
     /// screen held up for its reader (a finished screen, nothing left to
     /// do but read it): the task's recorded duration and its closing line
     /// leave it out ([`reader_wait`]). Any other wait, a screen polling keys
@@ -1072,38 +1437,6 @@ fn screen_methods(registry: &mut MethodsBuilder) {
         }
     }
 
-    /// The lines the process wrote to its stdout and stderr since the last
-    /// call, each as `[line, links, coloured, seq]`: `line` with its escape
-    /// sequences stripped, `links` its OSC 8 links (`print()` links URLs and
-    /// paths) as `[start, end, url]` by character, as `output_feed()` gives
-    /// a build's, `coloured` the same text with its colour kept, and `seq`
-    /// its place in the order lines arrived, counted with `output_feed()`'s
-    /// `seqs`, so a screen showing both keeps that order. The CLI's own
-    /// lines, `print()` and diagnostics, which `release()` also writes to
-    /// the scrollback.
-    fn output<'v>(
-        this: values::Value<'v>,
-        heap: values::Heap<'v>,
-    ) -> anyhow::Result<values::Value<'v>> {
-        let got = with_held(this, |h| Ok(h.capture.drain()))?;
-        Ok(heap.alloc(lines_linked_and_coloured(got)))
-    }
-
-    /// What the task wrote before Bazel's console began, as `[line, links,
-    /// coloured, seq]` like `output()`, its links made again (the banner's URL
-    /// among them): for a screen that shows the task's output from its
-    /// start, before any of Bazel's lines. Once: a second call gives none.
-    fn earlier<'v>(
-        this: values::Value<'v>,
-        heap: values::Heap<'v>,
-    ) -> anyhow::Result<values::Value<'v>> {
-        let bytes = with_held(this, |h| Ok(std::mem::take(&mut h.earlier)))?;
-        let feed = Feed::default();
-        feed.write(Source::Stderr, &relinked(&bytes));
-        feed.finish(Source::Stderr);
-        Ok(heap.alloc(lines_linked_and_coloured(feed.drain())))
-    }
-
     /// Give the terminal back: its modes, the main screen, and the process's
     /// stdout and stderr, to which everything captured is then written:
     /// stderr's only with `replay_stderr`, for a screen that writes what it
@@ -1111,23 +1444,11 @@ fn screen_methods(registry: &mut MethodsBuilder) {
     /// too only where stdout is not the terminal, and the lines the
     /// captures still held as they stopped are returned, with their colour,
     /// for the screen to add. A no-op once released, returning none.
-    ///
-    /// With `dump_lines` above 0, the scrollback (`dump_output`, its newest
-    /// `dump_lines` after the line `older` gives) is written as part of the
-    /// release, nothing else written between the main screen coming back
-    /// and it; a later `dump_output` then says it was written.
     fn release<'v>(
         this: values::Value<'v>,
         #[starlark(require = named, default = true)] replay_stderr: bool,
-        #[starlark(require = named, default = 0)] dump_lines: i32,
-        #[starlark(require = named, default = "")] older: &str,
     ) -> anyhow::Result<Vec<String>> {
-        Ok(release_screen(
-            generation_of(this)?,
-            replay_stderr,
-            dump_lines,
-            older,
-        ))
+        Ok(release_screen(generation_of(this)?, replay_stderr))
     }
 
     /// Interrupt as Ctrl+C does: SIGINT to this process's group, this
@@ -1218,12 +1539,27 @@ fn screen_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<NoneType> {
         with_held(this, |h| {
             h.mouse_on = enabled;
-            if h.suspended {
+            // Inline, the mouse stays the terminal's (its scrollback and
+            // selection), and is taken once on the alternate screen.
+            if h.suspended || !h.alternate {
                 return Ok(NoneType);
             }
             let set = if enabled { MOUSE_ON } else { MOUSE_OFF };
             gone_is_fine(h.tty.write_all(set).and_then(|()| h.tty.flush()))
         })
+    }
+
+    /// Whether a paste is still coming: its start read, its end not yet, so
+    /// more `paste:` keys follow; False once it has ended, or the screen no
+    /// longer holds the terminal.
+    #[starlark(attribute)]
+    fn pasting<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
+        let generation = generation_of(this)?;
+        Ok(HELD
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| h.generation == generation && h.keys.in_paste))
     }
 
     /// Whether this screen still holds the terminal.
@@ -1242,6 +1578,168 @@ mod tests {
 
     use super::fd::tests::private_pty;
     use super::*;
+
+    /// A forced exit while a program has the terminal lent
+    /// (`release_all` with a `LentQuiet` still held, its lend never ended)
+    /// gives back the output held meanwhile: what the CLI wrote then
+    /// reaches the terminal, and fd 1 is the terminal again. Run in a
+    /// process of its own (this test binary again), its fds 1 and 2 a pty.
+    #[test]
+    fn a_forced_exit_gives_back_the_output_held_while_lent() {
+        const CHILD: &str = "ASPECT_TERM_LENT_EXIT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::std::term::tests::a_forced_exit_gives_back_the_output_held_while_lent",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let pty = private_pty();
+        // SAFETY: fds 1 and 2 of this process alone made the pty's slave,
+        // kept to put back for what the test says.
+        let saved = unsafe {
+            let saved = (libc::dup(1), libc::dup(2));
+            libc::dup2(pty.slave.as_raw_fd(), 1);
+            libc::dup2(pty.slave.as_raw_fd(), 2);
+            saved
+        };
+        let quiet = quiet_while_lent(hold_writes()).expect("fds 1 and 2 captured");
+        let _ = crate::out::write_std(1, b"HELD-WHILE-LENT\n");
+        release_all();
+        // SAFETY: isatty of fd 1.
+        let tty = unsafe { libc::isatty(1) } == 1;
+        let got = read_until(pty.master, "HELD-WHILE-LENT");
+        drop(quiet);
+        // SAFETY: putting back the descriptors kept above.
+        unsafe {
+            libc::dup2(saved.0, 1);
+            libc::dup2(saved.1, 2);
+        }
+        assert!(tty, "fd 1 the terminal again");
+        assert!(
+            String::from_utf8_lossy(&got).contains("HELD-WHILE-LENT"),
+            "{:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+
+    /// What the pty's `master` reads until it has `what`, for at most 5s.
+    fn read_until(master: OwnedFd, what: &str) -> Vec<u8> {
+        let mut master = std::fs::File::from(master);
+        let mut got = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !String::from_utf8_lossy(&got).contains(what) && Instant::now() < deadline {
+            let mut fds = libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll of one descriptor this test owns.
+            if unsafe { libc::poll(&mut fds, 1, 100) } > 0 {
+                let mut buf = [0u8; 4096];
+                match std::io::Read::read(&mut master, &mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+        }
+        got
+    }
+
+    /// A crash while a program has the terminal lent (no screen held) puts
+    /// fds 1 and 2 back on the terminal, so its report reaches it rather
+    /// than the capture's pipe. Run in a process of its own (this test
+    /// binary again), its fds 1 and 2 a pty.
+    #[test]
+    fn a_crash_while_lent_puts_the_terminal_back() {
+        const CHILD: &str = "ASPECT_TERM_LENT_CRASH_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::std::term::tests::a_crash_while_lent_puts_the_terminal_back",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let pty = private_pty();
+        // SAFETY: fds 1 and 2 of this process alone made the pty's slave,
+        // kept to put back for what the test says.
+        let saved = unsafe {
+            let saved = (libc::dup(1), libc::dup(2));
+            libc::dup2(pty.slave.as_raw_fd(), 1);
+            libc::dup2(pty.slave.as_raw_fd(), 2);
+            saved
+        };
+        let quiet = quiet_while_lent(hold_writes()).expect("fds 1 and 2 captured");
+        crash::restore_terminal_after_crash();
+        // SAFETY: isatty of fds 1 and 2, then a plain write to fd 2, as a
+        // crash report is written.
+        let tty = unsafe {
+            let tty = (libc::isatty(1) == 1, libc::isatty(2) == 1);
+            libc::write(2, b"CRASH-REPORT\n".as_ptr().cast(), 13);
+            tty
+        };
+        let got = read_until(pty.master, "CRASH-REPORT");
+        drop(quiet);
+        // SAFETY: putting back the descriptors kept above.
+        unsafe {
+            libc::dup2(saved.0, 1);
+            libc::dup2(saved.1, 2);
+        }
+        assert_eq!(tty, (true, true), "fds 1 and 2 the terminal again");
+        assert!(
+            String::from_utf8_lossy(&got).contains("CRASH-REPORT"),
+            "{:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+
+    /// A screen held inline never enters or leaves the alternate screen, nor
+    /// clears what the terminal shows; given back, either kind puts back
+    /// the cursor, wrapping, bracketed paste, the mouse and a synchronized
+    /// update left open.
+    #[test]
+    fn an_inline_screen_keeps_the_main_screen() {
+        let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+        assert!(!has(ENTER_INLINE, b"\x1b[?1049h") && !has(ENTER_INLINE, CLEAR));
+        assert!(has(ENTER, b"\x1b[?1049h"));
+        assert!(!has(leave(false), b"\x1b[?1049l"));
+        assert!(has(leave(true), b"\x1b[?1049l"));
+        for alternate in [false, true] {
+            for put_back in [
+                &b"\x1b[?25h"[..],
+                b"\x1b[?7h",
+                b"\x1b[?2004l",
+                MOUSE_OFF,
+                SYNC_END,
+            ] {
+                assert!(has(leave(alternate), put_back), "{alternate} {put_back:?}");
+            }
+        }
+    }
 
     /// A seeded line's URL, linked as the screen's linker links it (no URL
     /// written out), reaches the feed as a link the screen can open.
@@ -1264,6 +1762,23 @@ mod tests {
                 .any(|(_, _, url)| url == "https://aspect.build/go/cli"),
             "{:?}",
             got.links
+        );
+    }
+
+    /// A take with the terminal never given up enters as it is; one after a
+    /// release (a program had the terminal) first pops the kitty keyboard
+    /// mode and puts the cursor keys and keypad back, alternate or inline.
+    #[test]
+    fn a_take_after_the_terminal_was_given_up_resets_the_key_modes() {
+        assert_eq!(entering(true, false), ENTER);
+        assert_eq!(entering(false, false), ENTER_INLINE);
+        assert_eq!(
+            entering(true, true),
+            [b"\x1b[<u\x1b[?1l\x1b>".as_slice(), ENTER].concat()
+        );
+        assert_eq!(
+            entering(false, true),
+            [b"\x1b[<u\x1b[?1l\x1b>".as_slice(), ENTER_INLINE].concat()
         );
     }
 
@@ -1368,8 +1883,8 @@ mod tests {
                 mouse_on: false,
                 suspended: false,
                 suspends: 0,
+                alternate: true,
                 capture: Arc::new(Feed::default()),
-                earlier: vec![],
                 keys: Keys::default(),
             });
             test
@@ -1495,7 +2010,7 @@ mod tests {
         let generation = u64::MAX - 1;
         let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
 
-        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        let releasing = std::thread::spawn(move || release_screen(generation, true));
         wait_for_the_release();
         let (was_claimed, taking) = claiming(&tty);
         // A take that does not wait for the release claims the terminal in
@@ -1507,13 +2022,15 @@ mod tests {
 
         assert!(released.is_ok(), "the release panicked");
         let saved = saved.expect("the take panicked");
+        // The kernel may add PENDIN on the switch back to canonical input.
         assert_eq!(
-            saved.local_flags, before.local_flags,
+            saved.local_flags - LocalFlags::PENDIN,
+            before.local_flags - LocalFlags::PENDIN,
             "the take saved the screen's modes as the terminal's"
         );
         assert_eq!(
-            termios::tcgetattr(&tty).unwrap().local_flags,
-            before.local_flags
+            termios::tcgetattr(&tty).unwrap().local_flags - LocalFlags::PENDIN,
+            before.local_flags - LocalFlags::PENDIN
         );
     }
 
@@ -1530,7 +2047,7 @@ mod tests {
         let generation = u64::MAX - 3;
         let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
 
-        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        let releasing = std::thread::spawn(move || release_screen(generation, true));
         wait_for_the_release();
         let observing = {
             let tty = tty.try_clone().unwrap();
@@ -1551,8 +2068,10 @@ mod tests {
         assert!(released.is_ok(), "the release panicked");
         let (gone, modes) = observed.expect("the observer panicked");
         assert!(gone, "the screen is still held after its release");
+        // The kernel may add PENDIN on the switch back to canonical input.
         assert_eq!(
-            modes, before.local_flags,
+            modes - LocalFlags::PENDIN,
+            before.local_flags - LocalFlags::PENDIN,
             "the screen was seen gone before its modes were restored"
         );
     }
@@ -1587,7 +2106,7 @@ mod tests {
         );
         test.read(0);
 
-        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        let releasing = std::thread::spawn(move || release_screen(generation, true));
         wait_for_the_release();
         let (was_claimed, taking) = claiming(&tty);
         assert!(
@@ -1601,9 +2120,10 @@ mod tests {
         let saved = taking.join();
 
         assert!(released.is_ok(), "the release panicked");
+        // The kernel may add PENDIN on the switch back to canonical input.
         assert_eq!(
-            saved.expect("the take panicked").local_flags,
-            before.local_flags
+            saved.expect("the take panicked").local_flags - LocalFlags::PENDIN,
+            before.local_flags - LocalFlags::PENDIN
         );
     }
 
@@ -1623,9 +2143,9 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         // As the take publishes it.
-        super::crash::remember_for_crash(generation, tty.as_raw_fd(), &before, 1, 2);
+        super::crash::remember_for_crash(generation, tty.as_raw_fd(), &before, 1, 2, true);
 
-        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        let releasing = std::thread::spawn(move || release_screen(generation, true));
         wait_for_the_release();
         let (ended, has_ended) = std::sync::mpsc::channel();
         let exiting = std::thread::spawn(move || {
@@ -1654,5 +2174,9 @@ mod tests {
         assert_eq!(synchronized(b"ab"), b"\x1b[?2026hab\x1b[?2026l");
         // One cut short is closed when the terminal is given back.
         assert!(LEAVE.starts_with(SYNC_END));
+        // The pointer's shape back to the terminal's, however left.
+        for leaving in [LEAVE, LEAVE_INLINE] {
+            assert!(leaving.windows(14).any(|w| w == b"\x1b]22;default\x1b\\"));
+        }
     }
 }

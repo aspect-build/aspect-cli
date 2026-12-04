@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
+use common::base_env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -25,7 +25,7 @@ fn add(args: &[&str], config: Option<&str>) -> Output {
         std::fs::create_dir(&aspect).expect(".aspect");
         std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
     }
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(["worktree", "add", "probe", "--output=json"])
         .args(args)
         .current_dir(dir.path())
@@ -138,7 +138,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// `aspect worktree <args>` in the clone at `dir/repo`; asserts it succeeded.
 fn worktree(dir: &Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.env_clear().envs(base_env());
     let out = in_clone(cmd, dir)
         .env("ASPECT_CLI_CACHE", dir.join("cache"))

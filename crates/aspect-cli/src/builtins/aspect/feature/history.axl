@@ -5,12 +5,12 @@
 file re-exports it at the stable public path so user `config.axl` files load
 it as `load("@aspect//feature/history.axl", "History")`. To list other
 tasks' runs than those that started Bazel by default, in `aspect history
-list` and the History screen:
+list` and the TUI's History:
 
     load("@aspect//feature/history.axl", "History")
 
     def config(ctx: ConfigContext):
-        ctx.features[History].args.default_tasks = ["build", "test", "deploy"]
+        ctx.features[History].args.main_tasks = ["build", "test", "deploy"]
 """
 
 load("../private/lib/history_settings.axl", _History = "History")

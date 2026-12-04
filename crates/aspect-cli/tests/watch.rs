@@ -23,9 +23,9 @@ mod common;
 mod session;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 use session::Cli;
 
 /// A watch session: the CLI and the dirs it runs in.
@@ -86,7 +86,7 @@ def config(ctx: ConfigContext):
             std::fs::write(state.join("hold"), "").expect("hold");
         }
         let cli = Cli::spawn(
-            Command::new(aspect_cli())
+            common::aspect_command()
                 .args(
                     match verb {
                         "gazelle" => vec![verb],
@@ -232,7 +232,7 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
             runs.iter().all(|l| l.split_whitespace().any(|a| a == verb)),
             "{verb}: every run is a `{verb}`:\n{runs:#?}"
         );
-        let pointer = "INFO: Full logs and results: aspect history show ";
+        let pointer = "INFO: Full logs and results: aspect history info ";
         assert_eq!(
             stderr.matches(pointer).count(),
             1,
@@ -479,8 +479,9 @@ fn gazelle_and_run_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
 }
 
 /// Ctrl-C while the first run is still starting Bazel ends the task as it
-/// would without `--watch`: cancelled, not passed, with no traceback, for
-/// every `--watch` task, and so does one without `--watch`.
+/// would without `--watch`: cancelled, with the stop's code (130), not
+/// passed, with no traceback, for every `--watch` task, and so does one
+/// without `--watch`.
 #[test]
 fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
     for verb in ["build", "test", "run", "gazelle"] {
@@ -488,7 +489,7 @@ fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
             let mut session = Session::start_with(verb, "success", &[], true, watch);
             session.wait_until_held();
             let (status, stderr, runs) = session.interrupt();
-            assert_eq!(status.code(), Some(1), "{verb} watch={watch}: {stderr}");
+            assert_eq!(status.code(), Some(130), "{verb} watch={watch}: {stderr}");
             assert!(
                 stderr
                     .lines()

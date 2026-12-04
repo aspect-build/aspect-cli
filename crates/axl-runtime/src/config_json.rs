@@ -7,8 +7,10 @@
 //! `crate::out::config_link_format`). Both hold `tips` too, unioned (see
 //! `crate::user_config`, which also writes the user's file). Only the user's
 //! file holds the colour keys ([`theme`]): what a user's terminal looks like
-//! is theirs. A file that is not a JSON object is one warning however many of
-//! its keys are read ([`first_time`]).
+//! is theirs, and `tui` ([`tui_mode`]): whether the terminal UI, the
+//! full screen that runs tasks, opens for a command. A file that is not a
+//! JSON object is one warning however many of its keys are read
+//! ([`first_time`]).
 
 use std::path::{Path, PathBuf};
 
@@ -84,6 +86,59 @@ pub(crate) fn first_time(warning: &str) -> bool {
         .insert(warning.to_owned())
 }
 
+/// When the terminal UI, the full screen that runs tasks as its children,
+/// opens for a command: the user's `config.json` `"tui"` ([`tui_mode`]). A
+/// bare `aspect` on a terminal opens it either way, and `--tui` or
+/// `--tui=false` decides for one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuiMode {
+    /// A command runs plainly unless `--tui`: the default.
+    Off,
+    /// A command that keeps history opens it too, on a terminal it can
+    /// take, unless `--tui=false`.
+    Auto,
+}
+
+/// The user's `"tui"` ([`TuiMode`]), `Off` when it is not set or the file
+/// cannot be read (its own readers say what is wrong with it). Any other
+/// value is warned about once and means `Off`. Read from the user's file
+/// alone: whether a screen takes their terminal is theirs.
+pub fn tui_mode() -> TuiMode {
+    let path = match user_path() {
+        Ok(path) => path,
+        Err(_) => return TuiMode::Off,
+    };
+    let (mode, warning) = tui_mode_at(&path);
+    if let Some(warning) = warning
+        && first_time(&warning)
+    {
+        crate::diag::warn(&warning);
+    }
+    mode
+}
+
+/// [`tui_mode`] for the `config.json` at `path`, and what is wrong with
+/// its `tui`, if anything.
+fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
+    let value = object(path)
+        .ok()
+        .flatten()
+        .and_then(|json| json.get("tui").cloned());
+    match value.as_ref().map(|v| v.as_str()) {
+        None => (TuiMode::Off, None),
+        Some(Some("off")) => (TuiMode::Off, None),
+        Some(Some("auto")) => (TuiMode::Auto, None),
+        Some(_) => (
+            TuiMode::Off,
+            Some(format!(
+                "{} \"tui\" must be \"off\" or \"auto\", got {}; using \"off\"",
+                path.display(),
+                value.unwrap_or_default()
+            )),
+        ),
+    }
+}
+
 /// The top-level `editor` string of the `config.json` at `path`: `None` when
 /// the file or the key is missing, else an error naming the file: the
 /// file's own ([`object`]), or that the value is not a string.
@@ -149,6 +204,40 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tui_mode_reads_off_or_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None), "no file");
+        std::fs::write(&path, r#"{"editor": "zed"}"#).unwrap();
+        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None), "no key");
+        for (text, mode) in [("off", TuiMode::Off), ("auto", TuiMode::Auto)] {
+            std::fs::write(&path, format!(r#"{{"tui": "{text}"}}"#)).unwrap();
+            assert_eq!(tui_mode_at(&path), (mode, None), "{text}");
+        }
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(
+            tui_mode_at(&path),
+            (TuiMode::Off, None),
+            "a broken file means off, its own readers saying why"
+        );
+        for wrong in [
+            r#"{"tui": "always"}"#,
+            r#"{"tui": "never"}"#,
+            r#"{"tui": false}"#,
+            r#"{"tui": "Auto"}"#,
+            r#"{"tui": null}"#,
+        ] {
+            std::fs::write(&path, wrong).unwrap();
+            let (mode, warning) = tui_mode_at(&path);
+            assert_eq!(mode, TuiMode::Off, "{wrong}");
+            assert!(
+                warning.is_some_and(|w| w.contains(r#""tui" must be "off" or "auto""#)),
+                "{wrong}"
+            );
+        }
+    }
 
     #[test]
     fn editor_reads_the_key_and_reports_a_missing_file_or_key_as_none() {

@@ -269,6 +269,38 @@ def utf8_bytes_escaped(ch: str) -> str:
         raw = [0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)]
     return "".join([("\\x0%x" if b < 16 else "\\x%x") % b for b in raw])
 
+def utf8_decoded(raw: list) -> str | None:
+    """The text the UTF-8 bytes `raw` (each an int) spell, as
+    `utf8_bytes_escaped` writes them; None where they spell none (a byte
+    out of place, a sequence cut short or overlong, a surrogate)."""
+    out = []
+    i = 0
+    for _ in range(len(raw)):
+        if i >= len(raw):
+            break
+        b = raw[i]
+        if b < 0x80:
+            size, code = 1, b
+        elif b >= 0xc2 and b < 0xe0:
+            size, code = 2, b & 0x1f
+        elif b >= 0xe0 and b < 0xf0:
+            size, code = 3, b & 0x0f
+        elif b >= 0xf0 and b < 0xf5:
+            size, code = 4, b & 0x07
+        else:
+            return None
+        if i + size > len(raw):
+            return None
+        for c in raw[i + 1:i + size]:
+            if c & 0xc0 != 0x80:
+                return None
+            code = (code << 6) | (c & 0x3f)
+        if (size == 3 and code < 0x800) or (size == 4 and (code < 0x10000 or code > 0x10ffff)) or (code >= 0xd800 and code <= 0xdfff):
+            return None
+        out.append(chr(code))
+        i += size
+    return "".join(out)
+
 def ascii_escaped(s: str) -> str:
     """`s` with `\\` doubled and each character outside printable ASCII as
     its `escaped_char` code, so two spellings that look alike (NFC and NFD)

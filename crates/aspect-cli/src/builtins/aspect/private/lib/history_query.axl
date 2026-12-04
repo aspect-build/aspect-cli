@@ -3,11 +3,12 @@
 (`places`), how it ended (`outcome`, as the runtime decides it), what an
 empty list says (`empty`), a run named by its ID or the start of one
 (`resolve`), and the Aspect workspaces the history keeps runs of
-(`workspaces`). `aspect history list` and `show` (history.axl), the
-Dashboard's History screen (feature/dashboard/history.axl) and the TUI lay
-these out and decide nothing of their own; history_records.axl holds the
-text layout the CLI shares (local times, a run's lines), and the screen its
-columns.
+(`workspaces`), with what the terminal UI asks besides (a filter typed
+over runs and workspaces, a run's checkout, whether it went
+full-screen). `aspect history list` and `show` (history.axl) and the
+terminal UI (`private/tui/`) lay these out and decide nothing of their
+own; history_records.axl holds the text layout the CLI shares (local
+times, a run's lines), and the TUI its screens.
 
 The runtime reads the records (`ctx.std.history`): `list` filters them,
 `census` counts them, and each record comes with the `outcome` the runtime
@@ -15,6 +16,8 @@ gives it, its cancel rule applied (a cancelled run that exits 0 is `ok`).
 """
 
 load("./history_settings.axl", "history_settings")
+load("./shell.axl", "shell_quote")
+load("./term_text.axl", "term_text")
 load("./worktree_layout.axl", "slot_name")
 
 # The word a query's `workspace` takes for every workspace, as
@@ -23,7 +26,7 @@ load("./worktree_layout.axl", "slot_name")
 ALL = "all"
 
 # How a run can end, as `outcome` names it.
-OUTCOMES = ["ok", "failed", "error", "cancelled", "running", "abandoned"]
+OUTCOMES = ["ok", "failed", "error", "cancelled", "replaced", "running", "abandoned"]
 
 # The most runs an ambiguous start of an ID is said to match, by ID.
 _MATCHES_SHOWN = 10
@@ -47,7 +50,7 @@ def query(history, default: dict, workspace: str | None = None, all_tasks: bool 
     those that started Bazel, when either is given; else every run with
     `all_tasks`, else `default`'s, the default listing
     (`history_settings.default_filter`: the runs that started Bazel, or
-    those of `default_tasks`); those that ended `outcome` (`all` for any) on
+    those of `main_tasks`); those that ended `outcome` (`all` for any) on
     git `branch` ("" for any); at most `limit`."""
     if kind or builds:
         chosen = {"kind": kind or None, "builds": builds}
@@ -76,22 +79,34 @@ def outcome(record: dict) -> str:
     `outcome` `ctx.std.history` gives each record, its cancel rule applied.
     A record with none (a live run told of some other way) is read by the
     same rule: `running` or `abandoned` by its `status`, `error` for an
-    error, `ok` for exit 0 (a cancelled run that exits 0 too), `cancelled`
-    for a non-zero exit once cancelled, else `failed`."""
+    error; for a run that became another command (`Command.exec()`,
+    `handed_over`), `cancelled` when it was stopped and the program exited
+    non-zero, else `replaced`; `ok` for exit 0 (a cancelled run that exits
+    0 too), `cancelled` for a non-zero exit once cancelled, else
+    `failed`."""
     if record.get("outcome"):
         return record["outcome"]
     if record.get("status") in ("running", "abandoned"):
         return record["status"]
     if record.get("error"):
         return "error"
+    if record.get("handed_over"):
+        return "cancelled" if record.get("cancelled") and record.get("exit_code") else "replaced"
     if not record.get("exit_code"):
         return "ok"
     return "cancelled" if record.get("cancelled") else "failed"
 
 def outcome_text(record: dict) -> str:
-    """`outcome` in a word or two, `failed` spelled `exit <n>`."""
+    """`outcome` in a word or two, `failed` spelled `exit <n>`, and
+    `replaced` followed by the program's exit where it is not 0
+    (`replaced · exit 5`): what every surface says (the pane, History, a
+    run's header, `aspect history list`)."""
     word = outcome(record)
-    return "exit %d" % (record.get("exit_code") or 0) if word == "failed" else word
+    if word == "failed":
+        return "exit %d" % (record.get("exit_code") or 0)
+    if word == "replaced" and record.get("exit_code") not in (0, None):
+        return "replaced · exit %d" % record["exit_code"]
+    return word
 
 def stamp_ms(stamp: str) -> int | None:
     """A record's UTC timestamp (`2026-11-21T15:39:39.143Z`) as milliseconds
@@ -133,10 +148,132 @@ def task_name(record: dict) -> str:
     task = record.get("task", {})
     return " ".join(task.get("group", []) + [task.get("kind", "")])
 
-def command(record: dict) -> str:
-    """A run's command line, redacted, without the program."""
-    argv = record.get("argv", [])
-    return " ".join(["aspect"] + argv[1:]) if argv else ""
+def tilde_home(home: str | None) -> str | None:
+    """The home folder a leading `~` stands for, from `home` (`$HOME`, as
+    `std.env.home_dir()` gives it): its trailing `/` dropped; None for none,
+    or for `/` itself. The TUI's prompt expands with it and its screens
+    shorten with it (`shown_word`), so the two agree."""
+    return (home or "").rstrip("/") or None
+
+def shown_word(word: str, home: str | None = None) -> str:
+    """`word` as a shell would echo it (`shell_quote`); with `home`
+    (`tilde_home`'s), a word that is that folder or starts with it and a
+    `/` written `~` or `~/…`, unquoted, which a shell and the TUI's prompt
+    expand back to it. Only the textual `$HOME/` prefix, never a folder it
+    links to."""
+    if home and (word == home or word.startswith(home + "/")):
+        return shell_quote("~" + word[len(home):], home = True)
+    return shell_quote(word)
+
+def command(record: dict, home: str | None = None, typed: bool = False) -> str:
+    """A run's command line, redacted (`shown_args`), as a shell would echo
+    it: `aspect`, then each word quoted where a shell would read it
+    otherwise (`shell_quote`: `'--flag=<REDACTED>'`, `'a b'`); with `home`,
+    a path under it as `~/…` (`shown_word`), as the TUI shows it. Without,
+    every path whole, for what scripts and agents read. With `typed`, as
+    the TUI typed it where its record keeps that (`typed_argv`): a word
+    naming a variable as the prompt reads it back (`typed_word`)."""
+    if not record.get("argv", []):
+        return ""
+    typed = typed and _typed_argv(record) != None
+    return " ".join(["aspect"] + [typed_word(w, home) if typed else shown_word(w, home) for w in shown_args(record, typed = typed)])
+
+# What a word naming a variable may hold to be written bare, its
+# variables as typed: none of a shell's other specials.
+_BARE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_=./:,@%+"
+
+def _variable_at(chars: list, i: int) -> int:
+    """How many characters the variable `$NAME` or `${NAME}` at `chars[i]`
+    takes, 0 for none."""
+    braced = i + 1 < len(chars) and chars[i + 1] == "{"
+    at = i + (2 if braced else 1)
+    n = 0
+    for c in chars[at:]:
+        if c == "_" or ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or (n and "0" <= c and c <= "9"):
+            n += 1
+        else:
+            break
+    if not n:
+        return 0
+    if braced:
+        return n + 3 if at + n < len(chars) and chars[at + n] == "}" else 0
+    return n + 1
+
+def _typed_parts(word: str) -> list:
+    """`word`, as the TUI keeps a typed word (`typed_argv`: `\\$` a `$`,
+    `\\\\` a backslash), in parts, `(kind, text)`: `lit` a character, `var` a
+    variable as typed."""
+    chars = list(word.elems())
+    parts = []
+    i = 0
+    for _ in range(len(chars) + 1):
+        if i >= len(chars):
+            break
+        c = chars[i]
+        if c == "\\" and i + 1 < len(chars):
+            parts.append(("lit", chars[i + 1]))
+            i += 2
+            continue
+        n = _variable_at(chars, i) if c == "$" else 0
+        if n:
+            parts.append(("var", "".join(chars[i:i + n])))
+            i += n
+            continue
+        parts.append(("lit", c))
+        i += 1
+    return parts
+
+def names_variable(word: str) -> bool:
+    """Whether `word`, as the TUI keeps a typed word (`typed_argv`), names a
+    variable (`$TOKEN`, `${TOKEN}`)."""
+    return "$" in word and [k for k, _ in _typed_parts(word) if k == "var"] != []
+
+def typed_word(word: str, home: str | None = None) -> str:
+    """A word as the TUI typed it, as its prompt reads it back: one that
+    names a variable with it as typed, bare where nothing else in it is a
+    shell's special, else in double quotes, a `"`, `` ` ``, `\\` or `$`
+    of its own escaped; any other word, its escapes read (`\\$` a `$`), as
+    `shown_word` writes it."""
+    parts = _typed_parts(word)
+    if not [k for k, _ in parts if k == "var"]:
+        return shown_word("".join([t for _, t in parts]), home)
+    if not [t for k, t in parts if k == "lit" and t not in _BARE]:
+        return "".join([t for _, t in parts])
+    out = ""
+    for kind, text in parts:
+        out += ("\\" + text) if kind == "lit" and text in ("\"", "`", "\\", "$") else text
+    return "\"" + out + "\""
+
+def _typed_argv(record: dict) -> list | None:
+    """A run's words as the TUI typed them, where its record keeps them
+    (`typed_argv`, as long as `argv`), else None."""
+    words = record.get("typed_argv") or []
+    if type(words) != "list" or not words or len(words) != len(record.get("argv", [])) or [w for w in words if type(w) != "string"]:
+        return None
+    return words
+
+def shown_args(record: dict, typed: bool = False) -> list:
+    """A run's arguments as shown, redacted: without the program, or a
+    `--task:id` naming the run's own ID (`--task:id=<id>` or `--task:id
+    <id>`), which says nothing the record's ID does not. With `typed`, its
+    words as the TUI typed them where its record keeps them
+    (`typed_argv`, as long as `argv`; a word naming a variable as typed)."""
+    argv = (typed and _typed_argv(record)) or record.get("argv", [])
+    if not argv:
+        return []
+    args = argv[1:]
+    end = args.index("--") if "--" in args else len(args)
+    own = record.get("task", {}).get("id", "")
+    kept = []
+    skip = False
+    for i, arg in enumerate(args[:end]):
+        if skip:
+            skip = False
+        elif own and arg == "--task:id" and i + 1 < end and args[i + 1] == own:
+            skip = True
+        elif not own or arg != "--task:id=" + own:
+            kept.append(arg)
+    return kept + args[end:]
 
 def _folder(dir: str) -> str:
     """The workspace folder an entry's folder (`dir`) is in."""
@@ -158,15 +295,17 @@ def _total(summaries: list, key: str) -> int:
         total += summary.get(key) or 0
     return total
 
-def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
+def row(record: dict, now_ms: int, folders: dict | None = None, typed: bool = False) -> dict:
     """A run as a list shows it, from its `record` (`ctx.std.history`), the
     time now `now_ms` (ms since 1970) and the workspaces by folder
     (`folders`, `by_folder(workspaces(...))`, for its root, name and
     repository):
 
-    - `id`, `short_id` (enough for `show`), `task` (as typed), `words`, its
+    - `id`, `short_id` (enough for `info`), `task` (as typed), `words`, its
       command line after the program, redacted, as typed (an alias as
-      such), `args` (those after the task's), `command` (all of it, from
+      such; with `typed`, as the TUI typed it where its record keeps that,
+      `words_typed` then True, each word to quote with `typed_word`),
+      `args` (those after the task's), `command` (all of it, from
       `aspect`), and `patterns`, its builds' target patterns, each once, in
       order, those of the builds it dropped first;
     - `name`, the invocation's own name (`--task:name`, else a generated
@@ -176,10 +315,15 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
     - `started` (UTC), `started_ms`, `ended_ms`, `duration_ms` (so far, for
       a run still going), `took` (`…` after it while it runs), `age_ms`;
     - `counts`: `builds` (its Bazel invocations), `targets_built`,
-      `targets_failed`, `tests_passed` and `tests_failed` over them, the
-      builds the task dropped from its record, keeping only its newest
-      (its `dropped`), counted in;
+      `targets_failed`, `targets_skipped`, `tests_passed`, `tests_failed`
+      and `tests_failed_to_build` over them, the builds the task dropped
+      from its record, keeping only its newest (its `dropped`), counted in;
+    - `failure_pair`: `(failed, blocked)`, its line's pair
+      (`failure_pair`), the dropped builds counted in by their sums;
     - `links` (results pages, each a `label` and a `url`);
+    - `failures`: its builds' failures, `failure_list`'s: each a `kind`
+      (`action`, `test`, `target`), `label` and `detail`, a flaky test's
+      (failed, then passed) left out;
     - `branch`, `commit` and `dirty` (None where not told); `cwd`;
       `workspace`, its Aspect workspace's root, the history's key
       (the record's own root without `folders`); `workspace_name`, how a list
@@ -191,9 +335,9 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
       for none), `dir`, `evicted` (its files
       pruned) and `evicted_ms` (when, None for files kept)."""
     word = outcome(record)
-    words = record.get("argv", [])[1:]
-    typed = task_name(record)
-    args = words[len([w for w in typed.split(" ") if w]):]
+    words = shown_args(record, typed = typed)
+    name = task_name(record)
+    args = words[len([w for w in name.split(" ") if w]):]
     dropped = record.get("dropped") or None
     patterns = []
     for build in [dropped or {}] + (record.get("bazel", []) or []):
@@ -216,10 +360,11 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
     return {
         "id": record.get("task", {}).get("id", ""),
         "short_id": record.get("task", {}).get("id", "")[:8],
-        "task": typed,
+        "task": name,
         "words": words,
+        "words_typed": typed and _typed_argv(record) != None,
         "args": args,
-        "command": command(record),
+        "command": command(record, typed = typed),
         "patterns": patterns,
         "name": record.get("task", {}).get("name", ""),
         "outcome": word,
@@ -238,10 +383,14 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
             "builds": len(summaries) + dropped_builds,
             "targets_built": _total(counted, "targets_built"),
             "targets_failed": _total(counted, "targets_failed"),
+            "targets_skipped": _total(counted, "targets_skipped"),
             "tests_passed": _total(counted, "tests_passed"),
             "tests_failed": _total(counted, "tests_failed"),
+            "tests_failed_to_build": _total(counted, "tests_failed_to_build"),
         },
+        "failure_pair": failure_pair(counted),
         "links": [{"label": l.get("label", ""), "url": l.get("url", "")} for l in record.get("links", []) or []],
+        "failures": failure_list(summaries),
         "branch": git.get("branch"),
         "commit": git.get("commit"),
         "dirty": git.get("dirty"),
@@ -273,7 +422,7 @@ def places(rows: list, every: bool) -> list | None:
     return None
 
 def _runs(n: int) -> str:
-    return "%d run%s" % (n, "" if n == 1 else "s")
+    return "%s run%s" % (term_text.thousands(n), "" if n == 1 else "s")
 
 # The hint `empty` gives by default, `%s` how many runs it lists.
 CLI_HINT = "--all-tasks lists %s"
@@ -340,18 +489,30 @@ def _fill(template: str, shown: str) -> str:
             out.append(c)
     return "".join(out)
 
-def asked_words(kind: str = "", builds: bool = False, outcome: str = "all", branch: str = "") -> str:
+def asked_words(kind: str = "", builds: bool = False, outcome: str = "all", branch: str = "", text: str = "") -> str:
     """What a query's filters (as `query` takes them) ask for in words, as
     `empty` takes them (`asked_what`): the runs of `kind`, or those that
     started Bazel with `builds`, else the default listing's (`%s`), those
-    that ended `outcome` first and on `branch` after (`cancelled %s on
-    main`); the user's text in it escaped (`_escaped`)."""
+    that ended `outcome` first, on `branch` after, and those that match
+    `text` (`matches`) last (`cancelled %s on main matching "e2e"`); the
+    user's text in it escaped (`_escaped`)."""
     what = ("runs of " + _escaped(kind)) if kind else ("runs that started Bazel" if builds else "%s")
     if outcome != "all":
         what = _escaped(outcome) + " " + what
     if branch:
         what += " on " + _escaped(branch)
+    if text:
+        what += ' matching "%s"' % _escaped(text)
     return what
+
+def matches(row: dict, text: str) -> bool:
+    """Whether a run (its `row`) matches `text`, a filter typed to find
+    runs: every word of it (split on any whitespace) found, ignoring case, in the run's task as
+    typed (`task`), its command line (`command`), its task's own name, its
+    branch, its ID or its outcome in words (`outcome_text`); any run for no
+    text."""
+    hay = " ".join([row["task"], row["command"], row["name"], row["branch"] or "", row["id"], row["outcome_text"]]).lower()
+    return not [w for w in text.lower().split() if w not in hay]
 
 def unseen_tasks(history, default: dict, workspace: str | None = None) -> list:
     """The tasks the default listing (`default`) names that no run in
@@ -441,6 +602,218 @@ def workspaces(history, repo: str | None = None, read = None, dirs: list | None 
         named.append(w | {"name": name})
     return named
 
+# The Bazel commands whose start gives a run its run view in the terminal
+# UI, as the runtime sends `build` for them (`engine/bazel/build.rs`'s
+# `BUILD_VERBS`).
+_VIEW_VERBS = ["build", "test", "run", "coverage", "mobile-install"]
+
+def had_view(record: dict) -> bool:
+    """Whether `record`'s run had its run view in the terminal UI, or would
+    have: as its record says (`display`: `view`, which the runtime writes
+    once a bridged run gets one, at its first build or for a task declared
+    `task(display = "view")`; not `pane` or `terminal`); for a record
+    that does not say (a run outside the TUI), one that started a Bazel
+    build, test, run, coverage or mobile-install (`_VIEW_VERBS`)."""
+    if record.get("display"):
+        return record["display"] == "view"
+    return [b for b in record.get("bazel", []) or [] if b.get("command") in _VIEW_VERBS] != []
+
+def checkout(history, dir: str) -> dict:
+    """The git checkout `dir` is in, as the runtime finds it
+    (`history.git`): `repo`, its common git directory (the same for a clone
+    and its worktrees), `origin` and `branch` (None while detached); each
+    None outside one, or for no `dir`."""
+    got = history.git(dir) if dir else None
+    return got or {"repo": None, "origin": None, "branch": None}
+
+def _counted_failures(summary: dict) -> list:
+    """A build summary's failures as its run counts them: a flaky test's
+    attempts left out. (A summary an older CLI kept lists none blocked:
+    `blocked_by` came with `targets_failed_own`.)"""
+    return [f for f in summary.get("failures") or [] if type(f) == "dict" and not f.get("flaky")]
+
+def failure_list(summaries: list) -> list:
+    """A run's failures as its line lists them, from its builds' summaries
+    (`summaries`, each a build's summary as a record keeps it, or a live
+    build's alike, `failures.summary_of_build`; its `failures` each a
+    dict: `kind`, `label`, `detail`, a test attempt's `attempt`, `[run,
+    shard, attempt]`, `flaky`, and a blocked target's `blocked_by`, its
+    root causes), as `_counted_failures` takes them: each `{kind, label,
+    detail, blocked_by}`, in order, once over the run's builds, a failure of its
+    own (`✗`) by its kind, label and detail, a blocked target (`○`) by its
+    label, and not at all where that label is `✗` in any build of the run.
+    A test once, where its first failed attempt is, its attempts counted
+    in that build alone: `N runs failed` where more than one of its runs
+    failed, `N shards failed` where more than one shard of one run did,
+    else `failed`, or `failed N attempts` for N failed attempts of that
+    shard and run, after its shard and run where the test has more than
+    one (`shard 2 · failed`), its attempts taken in (run, shard) order
+    whatever order they came in, so a run's line and its record's agree."""
+    builds = [_counted_failures(s) for s in summaries]
+    own = {f.get("label", ""): True for b in builds for f in b if not f.get("blocked_by")}
+    places = {}
+    for b in builds:
+        here = {}
+        for f in b:
+            at = f.get("attempt")
+            if f.get("kind") == "test" and type(at) in ("list", "tuple") and len(at) == 3 and f.get("label", "") not in places:
+                here.setdefault(f.get("label", ""), []).append((at[0], at[1]))
+        places.update(here)
+    out = []
+    seen = {}
+    for f in [f for b in builds for f in b]:
+        label = f.get("label", "")
+        if f.get("kind") != "test":
+            if f.get("blocked_by") and label in own:
+                continue
+            key = ("blocked", label) if f.get("blocked_by") else (f.get("kind", ""), label, f.get("detail", ""))
+            if key in seen:
+                continue
+            seen[key] = True
+            out.append({"kind": f.get("kind", ""), "label": label, "detail": f.get("detail", ""), "blocked_by": list(f.get("blocked_by") or [])})
+            continue
+        if label in seen:
+            continue
+        seen[label] = True
+        at = sorted(places.get(label) or [(1, 1)])
+        failed_runs = {r: True for r, _ in at}
+        failed_shards = {s: True for _, s in at}
+        if len(failed_runs) > 1:
+            detail = "%d runs failed" % len(failed_runs)
+        elif len(failed_shards) > 1:
+            detail = "%d shards failed" % len(failed_shards)
+        else:
+            runs = max([r for r, _ in at])
+            shards = max([s for _, s in at])
+            n = len([p for p in at if p == at[0]])
+            where = (["shard %d" % at[0][1]] if shards > 1 else []) + (["run %d" % at[0][0]] if runs > 1 else [])
+            detail = " · ".join(where + ["failed" if n == 1 else "failed %d attempts" % n])
+        out.append({"kind": "test", "label": label, "detail": detail, "blocked_by": []})
+    return out
+
+def blocked_text(label: str, roots: list) -> str:
+    """`blocked by :broken`: a blocked target's first root cause, one in
+    `label`'s package by its name, another by its label, and how many more
+    there are; the same in the run's view, its pane and `aspect history
+    show`."""
+    pkg = label.rpartition(":")[0]
+    first = roots[0]
+    shown = ":" + first.rpartition(":")[2] if first.rpartition(":")[0] == pkg else first
+    more = len(roots) - 1
+    return "blocked by " + shown + ((term_text.counts(" and %d more", more)) if more else "")
+
+def targets_failed_own(summary: dict) -> int:
+    """A build summary's targets that failed themselves
+    (`targets_failed_own`), or, in one an older CLI kept without it (none
+    written, not 0), every target it counted failed."""
+    if "targets_failed_own" in summary:
+        return summary["targets_failed_own"] or 0
+    return summary.get("targets_failed") or 0
+
+def failure_pair(summaries: list) -> tuple:
+    """`(failed, blocked)` over a run's builds (`summaries`, as
+    `failure_list` takes them): the pair every run's line gives (`└ ✗ exit
+    1 · 2 failed · 3 blocked`), live, kept and read back alike, counting
+    the rows its line lists. `failed` is what failed itself: the distinct
+    labels of `failure_list`'s `✗` rows and of the failures each build
+    kept past its list (`unlisted_failed`, labels only); `blocked` the
+    distinct labels of its `○` rows and of the blocked targets past the
+    list (`unlisted_blocked`), a label failed in any build left out.
+    Each build then adds what it counted but named nowhere: its failed
+    count (its targets with a failure of their own, `targets_failed_own`,
+    and its failed tests, a test whose target failed to build once,
+    `tests_failed_to_build`) less the labels it named failed, and its
+    `targets_blocked` less those it named blocked; `failures_not_listed`
+    counts attempts, a flaky test's among them, so this CLI's summary is
+    counted by labels, never by it. An empty summary (`{}`, a build with
+    none) counts none. One an older CLI kept (no `targets_failed_own`)
+    counts every failure it listed as its own, and past its list the
+    failures it did not list (`failures_not_listed`, all it has), or,
+    where it listed none, every failed target and test it counted."""
+    listed = failure_list(summaries)
+    own = {f["label"]: True for f in listed if not f["blocked_by"]}
+    for s in summaries:
+        for label in s.get("unlisted_failed") or []:
+            own[label] = True
+    held = {f["label"]: True for f in listed if f["blocked_by"]}
+    for s in summaries:
+        for label in s.get("unlisted_blocked") or []:
+            held[label] = True
+    failed = len(own)
+    blocked = len([label for label in held if label not in own])
+    for s in summaries:
+        b = _counted_failures(s)
+        if "targets_failed_own" not in s:
+            failed += (s.get("failures_not_listed") or 0) if b else (s.get("targets_failed") or 0) + (s.get("tests_failed") or 0)
+            continue
+        named = {f.get("label", ""): True for f in b if not f.get("blocked_by")}
+        for label in s.get("unlisted_failed") or []:
+            named[label] = True
+        named_held = {f.get("label", ""): True for f in b if f.get("blocked_by")}
+        for label in s.get("unlisted_blocked") or []:
+            named_held[label] = True
+        counted = targets_failed_own(s) + (s.get("tests_failed") or 0) - (s.get("tests_failed_to_build") or 0)
+        failed += max(0, counted - len(named))
+        blocked += max(0, (s.get("targets_blocked") or 0) - len(named_held))
+    return failed, blocked
+
+def failure_text(counts: tuple) -> str:
+    """`failure_pair` as a run's line says it: `2 failed · 3
+    blocked`, either left out at 0; "" for none."""
+    failed, blocked = counts
+    return " · ".join(([term_text.counts("%d failed", failed)] if failed else []) + ([term_text.counts("%d blocked", blocked)] if blocked else []))
+
+def text_pool(history, kwargs: dict, now_ms: int) -> list:
+    """Every run a query (`kwargs`, `query`'s) lists, not only the newest,
+    each `(record, row)`: what a text filter searches (`text_hits`), read
+    once while the text is typed."""
+    return [(r, row(r, now_ms)) for r in history.list(**(kwargs | {"limit": 1 << 30}))]
+
+def text_hits(pool: list, text: str, limit: int) -> tuple:
+    """The records of `pool` (`text_pool`'s) that match `text`
+    (`matches`): the newest `limit` of them, and how many match in all."""
+    hits = [r for r, shown in pool if matches(shown, text)]
+    return hits[:limit], len(hits)
+
+def text_query(history, kwargs: dict, text: str, now_ms: int, limit: int) -> tuple:
+    """The runs a query (`kwargs`, `query`'s) lists that match `text`
+    (`matches`), every record of its scope searched rather than only the
+    newest `limit`: the newest `limit` of them, and how many match in all."""
+    return text_hits(text_pool(history, kwargs, now_ms), text, limit)
+
+def repo_name(workspace: dict) -> str:
+    """A workspace's git repository (`workspaces`' entry) as a list names
+    it: its `origin` without the scheme, a user, a port or a trailing
+    `.git` (`github.com/aspect-build/aspect-cli`, from an scp-like
+    `git@github.com:aspect-build/aspect-cli.git` too), else the folder its common git
+    directory is in (`aspect-cli` for `…/aspect-cli/.git`); "" outside
+    one."""
+    origin = workspace.get("origin") or ""
+    if origin:
+        scp = "://" not in origin
+        origin = origin.partition("://")[2] or origin
+        origin = origin.rpartition("@")[2] if "@" in origin.partition("/")[0] else origin
+        host, slash, path = origin.partition("/")
+        if scp and ":" in host:
+            # scp-like (`git@github.com:acme/r.git`): the host, then the path.
+            origin = origin.replace(":", "/", 1)
+        elif ":" in host and host.rpartition(":")[2].isdigit():
+            # A port (`ssh://git@host:22/acme/r`) names no repository.
+            origin = host.rpartition(":")[0] + slash + path
+        return origin.removesuffix("/").removesuffix(".git")
+    repo = (workspace.get("repo") or "").rstrip("/")
+    if not repo:
+        return ""
+    folder = repo.removesuffix("/.git") if repo.endswith("/.git") else repo
+    return folder.rpartition("/")[2]
+
+def workspace_matches(workspace: dict, text: str) -> bool:
+    """Whether a workspace (`workspaces`' entry) matches `text`, a filter
+    typed to find one: every word of it found, ignoring case, in its name,
+    its root or its repository's (`repo_name`); any for no text."""
+    hay = " ".join([workspace.get("name") or "", workspace.get("root") or "", repo_name(workspace)]).lower()
+    return not [w for w in text.lower().split() if w not in hay]
+
 def folders_of(records: list) -> list:
     """The workspaces' folders `records` (`history.list`'s) are in, each
     once, for `workspaces(dirs = ...)`."""
@@ -456,26 +829,44 @@ def by_folder(listed: list) -> dict:
 # The library, as renderers load it.
 history_query = struct(
     ALL = ALL,
+    names_variable = names_variable,
     CLI_HINT = CLI_HINT,
     OUTCOMES = OUTCOMES,
     asked = asked,
     asked_words = asked_words,
     by_folder = by_folder,
+    checkout = checkout,
     command = command,
+    shown_args = shown_args,
+    shown_word = shown_word,
+    typed_word = typed_word,
+    tilde_home = tilde_home,
     duration = duration,
     empty = empty,
+    blocked_text = blocked_text,
+    failure_pair = failure_pair,
+    targets_failed_own = targets_failed_own,
+    failure_text = failure_text,
+    failure_list = failure_list,
     folders_of = folders_of,
+    had_view = had_view,
+    matches = matches,
     outcome = outcome,
     outcome_text = outcome_text,
     places = places,
     query = query,
     query_for = query_for,
+    repo_name = repo_name,
     resolve = resolve,
     row = row,
     scope = scope,
     stamp_ms = stamp_ms,
     task_name = task_name,
+    text_hits = text_hits,
+    text_pool = text_pool,
+    text_query = text_query,
     took = took,
     unseen_tasks = unseen_tasks,
+    workspace_matches = workspace_matches,
     workspaces = workspaces,
 )

@@ -347,11 +347,11 @@ def _test_interrupted(ctx):
     state = ended(interrupted)
     found = failures.failure_entries(state)
     _eq("interrupted: one entry, marked", [(e["exited"], e["interrupted"]) for e in found["entries"]], [(8, True)])
-    _eq("interrupted: no failure counted", (failures.failure_counts(state), failures.target_counts(state)[1]), ((0, 0), 0))
+    _eq("interrupted: no failure counted", (failures.build_pair(state), failures.target_counts(state)[1]), ((0, 0), 0))
     got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)
     _eq("interrupted: a mark, no rule nor ✗", ([l for l in got if "Bazel" in l and "raw log" not in l], [l for l in got if "Failures" in l or "✗" in l]), (["■ Bazel was interrupted (exit 8)"], []))
     _eq("interrupted: the counts say so", got[-1].startswith("interrupted · "), True)
-    _eq("no history pointer: the Console feature says it once, as the task ends", [l for l in got if "history show" in l], [])
+    _eq("no history pointer: the Console feature says it once, as the task ends", [l for l in got if "history info" in l], [])
 
     # A Ctrl+C that ended in the server being killed: `BuildFinished` says
     # `INTERRUPTED` and 8, Bazel's client exits 1. The mark says the code
@@ -379,7 +379,7 @@ def _test_interrupted(ctx):
     for name in ("BUILD_FAILURE", None):
         state = ended(struct(exit_code = struct(name = name, code = 8)) if name else None)
         got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)
-        _eq("%s: a failure" % name, ("── Failures (1) ──" in got, "✗ Bazel exited 8" in got, failures.failure_counts(state)), (True, True, (1, 0)))
+        _eq("%s: a failure" % name, ("── Failures (1) ──" in got, "✗ Bazel exited 8" in got), (True, True))
 
     # As Bazel ends a real Ctrl+C: its console says `ERROR: build
     # interrupted`, its `BuildFinished` the same as its `failure_detail`'s
@@ -391,7 +391,7 @@ def _test_interrupted(ctx):
     for name, events, failures_rule in [("alone", [said], []), ("after a failure", [action, said], ["── Failures (1) ──"])]:
         state = _ended(ctx, events, console)
         got = failures.failure_summary(state, "t-1", False, bazel_exit = 8)
-        _eq("Ctrl+C %s: its rule, the mark, no other error" % name, ([l for l in got if l.startswith("──")], "■ Bazel was interrupted (exit 8)" in got, failures.failure_counts(state)[0]), (failures_rule, True, len(failures_rule)))
+        _eq("Ctrl+C %s: its rule, the mark, no other error" % name, ([l for l in got if l.startswith("──")], "■ Bazel was interrupted (exit 8)" in got), (failures_rule, True))
 
     # Its `BuildFinished` naming no message (an interrupted `test` on Bazel
     # 7, 8 and 9): the line is Bazel's own message for it, claimed the same.
@@ -402,6 +402,13 @@ def _test_interrupted(ctx):
     other = _error("build interrupted early") + _redrawn(_error("Build did NOT complete successfully"))
     got = failures.failure_summary(_ended(ctx, [bare], other), "t-1", False, bazel_exit = 8)
     _eq("no message: another line stays", [l for l in got if l.startswith("ERROR: ")], ["ERROR: build interrupted early"])
+
+def _test_history_command(ctx):
+    """A run's pointers name `open` (the TUI's run view) where the TUI could
+    open, as the CLI judged it (`std.term.tui_can_open`), `info` anywhere
+    else."""
+    for can, want in [(True, "aspect history open"), (False, "aspect history info")]:
+        _eq("the TUI could open: %s" % can, failures.history_command(struct(term = struct(tui_can_open = can))), want)
 
 def _impl(ctx: TaskContext) -> int:
     # The glyphs these compare are the default theme's, whatever the caller's.
@@ -430,6 +437,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_target_counts(ctx)
     _test_last_words(ctx)
     _test_interrupted(ctx)
+    _test_history_command(ctx)
     print("failures_test.axl: OK")
     return 0
 

@@ -9,7 +9,7 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "redact_flags", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "strip_url_creds", "summary_title_state", "testlog_path", "testlogs_dir", "truncate_label")
+load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "redact_flags", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "strip_url_creds", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -1400,6 +1400,18 @@ def _test_build_started_preserves_aspect_results_url(ctx):
     ), None)
     _eq("discovered base survives build_started", data["aspect_results_url"], "https://app.gcp.aspect.build/i")
 
+# The cases the runtime's own bb_clientd check (build.rs's
+# `usable_bb_clientd_root`) is held to as well, under the workspace's root.
+_BB_CLIENTD_CASES = "crates/axl-runtime/src/engine/bazel/bb_clientd_cases.json"
+
+def _test_usable_bb_clientd_root_as_the_runtime(ctx):
+    """`usable_bb_clientd_root` tells a bb_clientd runner as the runtime
+    does, by the cases both are held to."""
+    for case in json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _BB_CLIENTD_CASES)):
+        env, mounts, there = case["env"], case["mounts"], case["exists"]
+        got = testonly_usable_root_of(lambda k, env = env: env.get(k), lambda m = mounts: m, lambda p, there = there: p in there)
+        _eq(case["why"], got, case["root"])
+
 def _test_local_output_path(ctx):
     """`local_output_path` resolves bytestream URIs through bb_clientd only when
     a mount is given, otherwise through the output tree; file:// is verbatim."""
@@ -2489,6 +2501,7 @@ _UNIT_TESTS = [
     _test_aspect_web_ui_url_discovered_base,
     _test_build_started_preserves_aspect_results_url,
     _test_local_output_path,
+    _test_usable_bb_clientd_root_as_the_runtime,
     _test_test_result_paths_follow_bb_root,
     _test_testlogs_dir,
     _test_testlog_path,

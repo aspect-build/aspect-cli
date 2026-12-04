@@ -211,6 +211,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+ "vt100",
 ]
 
 [[package]]
@@ -557,6 +558,7 @@ dependencies = [
  "http",
  "indexmap",
  "libc",
+ "memchr",
  "nix 0.30.1",
  "opentelemetry",
  "opentelemetry_sdk",

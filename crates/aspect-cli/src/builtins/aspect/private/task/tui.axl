@@ -1,0 +1,41 @@
+"""The Aspect terminal UI: an internal task. A bare `aspect` on a terminal
+opens it, full-screen on the alternate screen, and `aspect <task> … --tui`
+opens it with that command running (`main.rs` decides; `"tui": "auto"`
+in `~/.aspect/config.json` opens it for a command without `--tui`). It
+takes no name from a repository's tasks, shows no header or closing line
+around its screen, and keeps no history of its own: each run it starts is
+a child that keeps its own.
+
+The app is `private/tui/app.axl`'s.
+"""
+
+load("../tui/app.axl", "tui_app")
+
+def _tui_impl(ctx: TaskContext) -> int:
+    # `main.rs` opens it only on a terminal the screen takes; one that
+    # changed since (resized under 40x12) is refused.
+    why, detail = tui_app.refusal_reason(ctx.std)
+    if why or not ctx.std.io.stdin.is_tty:
+        ctx.std.io.stderr.write("error: the Aspect terminal UI needs an interactive terminal of at least 40x12%s; aspect --help lists the tasks\n" % ((" (" + detail + ")") if detail else ""))
+        return 1
+    return tui_app.run_app(ctx, list(ctx.args.command), command_words = [w for w in ctx.args.command_words.split(" ") if w], open = ctx.args.open)
+
+tui = task(
+    kind = "tui",
+    summary = "The Aspect terminal UI: a full-screen pane of your commands, each build in its run view while it runs, and History.",
+    keep_history = False,
+    implementation = _tui_impl,
+    args = {
+        "command_words": args.string(
+            default = "",
+            description = "The first words of this workspace's commands, space-separated (main.rs gives them), which the prompt tells a shell's command from.",
+        ),
+        "open": args.string(
+            default = "",
+            description = "The task ID of a run to open at once in its run view, whose Esc leaves the TUI (main.rs gives it for `aspect history open`).",
+        ),
+        "command": args.trailing_var_args(
+            description = "The command to run at once, as typed after `aspect`.",
+        ),
+    },
+)

@@ -19,6 +19,19 @@
 //! and the iterators and handles that hold it from construction. The binary's
 //! signal task records into [`Signals::global`], which is also what a fresh
 //! `Env` starts with; the test harness gives each run a `Signals` of its own.
+//!
+//! The signal handler itself notes a stop as it lands ([`note_stop`],
+//! [`stop_noted`], the first one's signal in [`first_stop_signal`]), before
+//! the watcher, on another thread, records it and cancels the root. What
+//! must not miss a stop the watcher has yet to record reads that note: a
+//! child spawned after it never got the terminal's signal, and a decision
+//! that turns on the root first waits for the watcher
+//! ([`settle_noted_stop`]): AXL's `Token.cancelled` and
+//! `Cancellation.exit_code`, the run's verdict
+//! (`TaskInfo::cancelled_reading`), `run_with_terminal()` before its
+//! program starts and after it ends, a failed server or flag probe read as
+//! the stop, no client spawned after a stop, the Bazel version probe, and
+//! the bridge's last message (`bridge::finish`).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,6 +50,106 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::children::Stop;
 use crate::eval::TaskExit;
+
+/// Set as a stop (SIGINT, SIGTERM, a hangup) reaches this process, in the
+/// signal handler itself ([`note_stop`]), so what reads it later (whether a
+/// run was stopped, whether to ask a program to stop, whether a failed
+/// probe was a stop) never misses one the async watcher has yet to record.
+static STOP_NOTED: AtomicBool = AtomicBool::new(false);
+
+/// The signal the first stop came as ([`note_stop`]), 0 for none.
+static FIRST_STOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Note that a stop reached this process, as `signo`. Async-signal-safe:
+/// atomic stores alone.
+pub fn note_stop(signo: i32) {
+    let _ = FIRST_STOP.compare_exchange(0, signo, Ordering::SeqCst, Ordering::SeqCst);
+    STOP_NOTED.store(true, Ordering::SeqCst);
+}
+
+/// Whether a stop reached this process ([`note_stop`]).
+pub fn stop_noted() -> bool {
+    STOP_NOTED.load(Ordering::SeqCst)
+}
+
+/// The signal the first stop came as ([`note_stop`]), 0 for none.
+/// Async-signal-safe: an atomic load alone.
+pub fn first_stop_signal() -> i32 {
+    FIRST_STOP.load(Ordering::SeqCst)
+}
+
+/// Whether a stop (SIGINT, SIGTERM, a hangup) is pending while the
+/// calling thread blocks it (`sigpending`, which reports only blocked
+/// signals): a bridged run's SIGINT before the main thread takes it, once
+/// the handlers are installed. On Linux that is a stop pending for the
+/// calling thread or the process; on macOS only one pending on the
+/// calling thread, so it sees a stop held for the main thread from the
+/// main thread, and not from an evaluation thread. A stop no thread
+/// blocks is delivered at once, to a thread whose handler a loaded machine
+/// may not have run yet, and this does not see it; [`wait_for_stop_note`]
+/// waits for that handler instead.
+#[cfg(unix)]
+pub fn blocked_stop_pending() -> bool {
+    // SAFETY: a signal set filled by sigpending, then read.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        if libc::sigpending(&mut set) != 0 {
+            return false;
+        }
+        [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
+            .into_iter()
+            .any(|s| libc::sigismember(&set, s) == 1)
+    }
+}
+
+/// Whether a stop is pending while blocked: never, without Unix signals.
+#[cfg(not(unix))]
+pub fn blocked_stop_pending() -> bool {
+    false
+}
+
+/// How long [`wait_for_stop_note`] waits for the signal handler.
+const STOP_NOTE_WAIT: Duration = Duration::from_millis(100);
+
+/// Wait up to [`STOP_NOTE_WAIT`] for the signal handler to note a stop
+/// ([`stop_noted`]): for a caller whose child just ended by a signal sent
+/// to the whole run (SIGTERM, a hangup, or the exit code a shell gives
+/// one), which may have reached this process too and whose handler a
+/// loaded machine has yet to run. Returns at once where one is noted.
+pub fn wait_for_stop_note() {
+    let until = std::time::Instant::now() + STOP_NOTE_WAIT;
+    while !stop_noted() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// How long [`settle_noted_stop`] waits for the signal watcher.
+const STOP_SETTLE: Duration = Duration::from_secs(1);
+
+/// Where a stop has reached this process ([`stop_noted`], or pending while
+/// blocked, [`blocked_stop_pending`]) but the signal watcher, on another
+/// thread, has yet to cancel `signals`' root: wait for it, up to
+/// [`STOP_SETTLE`], so what is decided next sees the stop. The module docs
+/// list the callers. A Ctrl+C reaches a child in this process's group at
+/// the same moment as this process, and the child's end can beat the
+/// watcher. Returns at once otherwise.
+///
+/// Two gaps are left: a signal that arrives after the root was read and
+/// before the caller acts on it (a few microseconds) is not seen here, and
+/// the stop then reaches what the caller started through its token; and a
+/// signal delivered to a thread whose handler has yet to run is not seen
+/// either (a caller that knows a stop may have come waits for the handler
+/// first, [`wait_for_stop_note`]).
+pub fn settle_noted_stop(signals: &Signals) {
+    let until = std::time::Instant::now() + STOP_SETTLE;
+    while (stop_noted() || blocked_stop_pending())
+        && !signals.root().is_cancelled()
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 /// What the operating system asked for. AXL never sees the signal's name;
 /// the kind only picks the conventional exit code of the default ending.
@@ -184,6 +297,45 @@ impl Signals {
         !self.alive().is_empty()
     }
 
+    /// Whether a bridged child (`Command.bridge()`, a run the TUI shows)
+    /// is still alive, its whole group: one asked to stop runs its own
+    /// ladder, as long as this process's, which the backstop waits out
+    /// rather than cutting it short.
+    pub fn has_live_bridged(&self) -> bool {
+        !self.live_bridged().is_empty()
+    }
+
+    /// The bridged children still alive: picked out before asking whether
+    /// each is alive, which can read every process's `/proc` entry.
+    fn live_bridged(&self) -> Vec<Arc<Stop>> {
+        let bridged: Vec<Arc<Stop>> = self
+            .stops
+            .lock()
+            .map(|stops| stops.iter().filter(|s| s.is_bridged()).cloned().collect())
+            .unwrap_or_default();
+        bridged.into_iter().filter(|s| s.alive()).collect()
+    }
+
+    /// Pass `kind`, the second signal this process got, to each bridged
+    /// child still alive (to its group), before the backstop kills it: a
+    /// second stop ends a bridged run at once, its record ended as a
+    /// stopped run's on its way out (`history::end_forced` in it). How
+    /// many it was passed to.
+    pub fn stop_bridged_again(&self, kind: Kind) -> usize {
+        let bridged = self.live_bridged();
+        for stop in &bridged {
+            stop.stop_again(kind == Kind::Terminate);
+        }
+        bridged.len()
+    }
+
+    /// For each bridged child still alive, when the task first asked it to
+    /// stop (`Child.interrupt()`, `terminate()`), where its own ladder
+    /// starts; None for one not asked yet.
+    pub fn bridged_asked(&self) -> Vec<Option<std::time::Instant>> {
+        self.live_bridged().iter().map(|s| s.asked()).collect()
+    }
+
     /// What the OS asked for, if it did.
     pub fn kind(&self) -> Option<Kind> {
         self.kind.get().copied()
@@ -251,29 +403,59 @@ impl Signals {
         }
     }
 
+    /// How many bound children it tracks.
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        self.stops.lock().map(|stops| stops.len()).unwrap_or(0)
+    }
+
     /// The bound children whose stop sequence has begun and not finished:
     /// what process exit waits for.
     pub(crate) fn stopping(&self) -> Vec<Arc<Stop>> {
-        self.stops
+        let stops: Vec<Arc<Stop>> = self
+            .stops
             .lock()
-            .map(|stops| stops.iter().filter(|s| s.stopping()).cloned().collect())
-            .unwrap_or_default()
+            .map(|stops| stops.clone())
+            .unwrap_or_default();
+        stops.into_iter().filter(|s| s.stopping()).collect()
     }
 
     /// Every bound child still alive, for the backstop, but for what a
-    /// reaped group leader left running on a token nobody cancelled (see
-    /// `Stop::left_behind`).
+    /// group leader that exited, reaped or not, left running on a token
+    /// nobody cancelled (see `Stop::left_behind`); a bridged child leading its own group, held
+    /// unreaped once it ended, is never spared so.
     pub(crate) fn alive(&self) -> Vec<Arc<Stop>> {
-        self.stops
+        // Looked at with the list let go: whether one is alive can read
+        // every process's `/proc` entry.
+        let stops: Vec<Arc<Stop>> = self
+            .stops
             .lock()
-            .map(|stops| {
-                stops
-                    .iter()
-                    .filter(|s| !s.left_behind() && s.alive())
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map(|stops| stops.clone())
+            .unwrap_or_default();
+        stops
+            .into_iter()
+            .filter(|s| !s.left_behind() && s.alive())
+            .collect()
+    }
+
+    /// Start the stop sequence of every Bazel client still alive whose token
+    /// was never cancelled (one a task bound to a token of its own, or that
+    /// started as the stop came), so the exit's [`Signals::drain`] waits on
+    /// its Ctrl+C sequence rather than leaving the server to run on. Only
+    /// after a stop (`kind`). How many it started.
+    pub fn cancel_unstopped_bazel(&self) -> usize {
+        if self.kind().is_none() {
+            return 0;
+        }
+        let unstopped: Vec<Arc<Stop>> = self
+            .alive()
+            .into_iter()
+            .filter(|s| s.is_bazel() && !s.cancelled())
+            .collect();
+        for stop in &unstopped {
+            stop.cancel();
+        }
+        unstopped.len()
     }
 
     /// Wait until every stop sequence in flight has finished, or `timeout`
@@ -387,10 +569,16 @@ fn token_methods(registry: &mut MethodsBuilder) {
 
     /// Whether this token has been cancelled, by `cancel()` on it or on an
     /// ancestor, or by the operating system for the root. What a loop checks
-    /// on its tick.
+    /// on its tick. A stop the signal handler has noted is read as one: the
+    /// read first waits (up to a second) for the watcher to cancel the root
+    /// ([`settle_noted_stop`]), so a run whose child the same Ctrl+C or
+    /// SIGTERM ended never reads as not stopped.
     #[starlark(attribute)]
     fn cancelled<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
         let token = this.downcast_ref_err::<Token>().into_anyhow_result()?;
+        if !token.inner.is_cancelled() {
+            settle_noted_stop(&token.signals);
+        }
         Ok(token.inner.is_cancelled())
     }
 
@@ -489,12 +677,16 @@ fn cancellation_methods(registry: &mut MethodsBuilder) {
     /// by the shell's convention and the first signal's kind: 143 when that
     /// asked it to terminate (SIGTERM, a hangup), else 130 (Ctrl+C, SIGINT,
     /// or `root.cancel()` with no signal); None while the root is not
-    /// cancelled.
+    /// cancelled, a stop the signal handler noted read as one
+    /// ([`settle_noted_stop`]).
     #[starlark(attribute)]
     fn exit_code<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<i32>> {
         let this = this
             .downcast_ref_err::<Cancellation>()
             .into_anyhow_result()?;
+        if !this.signals.root().is_cancelled() {
+            settle_noted_stop(&this.signals);
+        }
         if !this.signals.root().is_cancelled() {
             return Ok(NoneOr::None);
         }

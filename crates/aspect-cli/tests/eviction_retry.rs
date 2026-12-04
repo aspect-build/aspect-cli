@@ -9,9 +9,9 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 
 const EVICTION_RETRIES: &str = "--experimental_remote_cache_eviction_retries";
 
@@ -54,7 +54,7 @@ fn run(root: &Path, verb: &str, args: &[&str], env: &[(&str, &str)]) -> (Output,
 
 /// Runs `aspect <args>` in `root` against basil, with `env` on top.
 fn aspect(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-    Command::new(aspect_cli())
+    common::aspect_command()
         .args(args)
         .current_dir(root)
         .env_clear()
@@ -118,7 +118,7 @@ fn an_eviction_is_retried_as_an_invocation_of_its_own() {
     assert!(stderr.contains("build_end=0"), "{stderr}");
     assert_eq!(
         stderr
-            .matches("INFO: Full logs and results: aspect history show ")
+            .matches("INFO: Full logs and results: aspect history info ")
             .count(),
         1,
         "where the whole run is kept, once for both attempts:\n{stderr}"

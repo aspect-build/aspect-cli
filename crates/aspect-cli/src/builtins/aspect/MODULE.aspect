@@ -18,7 +18,8 @@ use_task("wrapper.axl", "tools_bazel_wrapper")
 use_task("init.axl", "init")
 use_task("mcp.axl", "mcp")
 use_task("gc.axl", "gc")
-use_task("history.axl", "history_list", "history_show", "history_browse")
+use_task("history.axl", "history_list", "history_info", "history_open")
+use_task("private/task/tui.axl", "tui")
 use_task(
     "worktree.axl",
     "add",
@@ -48,10 +49,10 @@ use_task(
 
 use_feature("feature/artifacts.axl", "ArtifactUpload")
 use_feature("feature/bazel_flags.axl", "BazelFlags")
+use_feature("private/feature/bridge.axl", "Bridge")
 use_feature("feature/build_events.axl", "BuildEvents")
 use_feature("feature/circleci_test_results.axl", "CircleCITestResults")
 use_feature("feature/console.axl", "Console")
-use_feature("feature/dashboard.axl", "Dashboard")
 use_feature("feature/deployment.axl", "Deployment")
 use_feature("feature/github_lint_comments.axl", "GithubLintComments")
 use_feature("feature/github_status_checks.axl", "GithubStatusChecks")

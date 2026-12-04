@@ -1,13 +1,14 @@
 //! `aspect --help` lists the commands by category, from the `category` each
 //! task declares and the `task_group()` declarations, builtin and the repo's
-//! own alike; `aspect describe` reports the same.
+//! own alike; `aspect describe` reports the same, and how the TUI shows
+//! each task (`display`).
 //!
 //! Spawns the real CLI so the help reaches the user as it would in a repo.
 
 mod common;
 
-use common::{aspect_cli, base_env};
-use std::process::{Command, Output};
+use common::base_env;
+use std::process::Output;
 
 const TASKS: &str = r#"
 def _impl(ctx):
@@ -56,7 +57,7 @@ fn run_with(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
     for var in ["LANG", "LC_ALL", "LC_CTYPE"] {
         env.remove(var);
     }
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env_clear()
@@ -317,6 +318,36 @@ fn describe_selects_a_group() {
     );
 }
 
+/// A described task says how the TUI shows its runs (`display`), so a
+/// caller can tell one that has the terminal to itself, for which `--tui`
+/// is ignored.
+#[test]
+fn describe_says_how_the_tui_shows_a_task() {
+    let files = [(
+        "shown.axl",
+        r#"
+def _impl(ctx):
+    return 0
+
+prompts = task(implementation = _impl, display = "terminal")
+shown = task(implementation = _impl, display = "view")
+"#,
+    )];
+    for (task, display) in [
+        ("scratch", "pane"),
+        ("prompts", "terminal"),
+        ("shown", "view"),
+    ] {
+        let doc: serde_json::Value = serde_json::from_str(&stdout(&run_with(
+            &files,
+            &["describe", task],
+            "en_US.UTF-8",
+        )))
+        .expect("JSON");
+        assert_eq!(doc["display"], display, "{task}: {doc}");
+    }
+}
+
 /// A bare `aspect` or `aspect <group>` prints its help to stdout, where help
 /// is measured, keeping the "no command" exit code.
 #[test]
@@ -339,6 +370,31 @@ fn bare_command_help_goes_to_stdout() {
             "stderr of `aspect {}`:\n{err}",
             args.join(" ")
         );
+    }
+}
+
+/// A group, or `aspect` itself, given only `--task:id` (as the TUI gives
+/// every command it runs) prints its help, as a bare group or a bare
+/// `aspect` does, with the same exit code: no task runs, and nothing
+/// panics.
+#[test]
+fn a_group_given_only_a_task_id_prints_its_help() {
+    for (path, usage) in [
+        (&["worktree"][..], "Usage: aspect worktree <COMMAND>"),
+        (&[][..], "Usage: aspect <COMMAND>"),
+    ] {
+        let bare = run(path, "en_US.UTF-8");
+        let mut args = path.to_vec();
+        args.push("--task:id=0123abcd-1111-4222-8333-444455556666");
+        let output = run(&args, "en_US.UTF-8");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{path:?}: {err}");
+        assert_eq!(output.stdout, bare.stdout, "{path:?}: {err}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(usage),
+            "{path:?}: {err}"
+        );
+        assert!(!err.contains("panicked"), "{path:?}: {err}");
     }
 }
 

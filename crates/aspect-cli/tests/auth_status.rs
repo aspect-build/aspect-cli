@@ -17,8 +17,7 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
-use std::process::Command;
+use common::base_env;
 
 /// Run `auth status` against an empty credential store.
 ///
@@ -31,7 +30,7 @@ use std::process::Command;
 /// Cloud entry, which is present whatever else is configured; overriding `$HOME`
 /// would isolate them at the cost of re-extracting the AXL bundle on every run.
 fn auth_status(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(aspect_cli())
+    common::aspect_command()
         .args(["auth", "status"])
         .args(args)
         .env("ASPECT_CREDENTIALS_FILE", dir.join("credentials.json"))
@@ -120,7 +119,7 @@ fn auth_status_reads_an_empty_user_config() {
     let home = dir.path().join("home");
     std::fs::create_dir_all(home.join(".aspect")).unwrap();
     std::fs::write(home.join(".aspect/config.json"), "").unwrap();
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(["auth", "status"])
         .current_dir(dir.path())
         .env_clear()

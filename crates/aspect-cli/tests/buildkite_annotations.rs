@@ -11,9 +11,8 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 
-use common::{aspect_cli, base_env};
+use common::base_env;
 
 const FIXTURE: &str = r#"
 load("@aspect//private/lib/bazel_results.axl", "init_data")
@@ -63,7 +62,7 @@ fn run_probe() -> (String, Vec<String>) {
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = Command::new(aspect_cli())
+    let out = common::aspect_command()
         .arg("probe")
         .current_dir(root)
         .env_clear()

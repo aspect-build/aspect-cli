@@ -13,7 +13,10 @@
     "error": "red",
     "link.hover": { "fg": "@accent", "bold": true, "underline": true },
     "selection": { "reverse": true },
+    "chosen": { "reverse": true },
+    "cursor": { "reverse": true },
     "hover": { "underline": true },
+    "input": { "bold": true },
     "tip.important": { "fg": "magenta", "bold": true }
   }
 }

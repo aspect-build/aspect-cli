@@ -6,15 +6,14 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
-use std::process::Command;
+use common::base_env;
 
 /// Whether `aspect <args>` wrote any ANSI escape to its piped stdout, run in a
 /// scratch workspace under `vars` with no ambient color variables.
 fn colored(args: &[&str], vars: &[(&str, &str)]) -> bool {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env_clear()

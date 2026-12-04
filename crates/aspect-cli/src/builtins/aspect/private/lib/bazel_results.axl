@@ -231,15 +231,21 @@ def bb_clientd_root(env: std.Env) -> str | None:
     (ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD=1) — bytestream URIs cannot be
     resolved locally at all, so callers should skip remote-blob reads.
     Otherwise the runner-exported ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT, falling
-    back to the legacy hard-coded root for runners predating the env vars.
+    back to the legacy hard-coded root for runners predating the env vars,
+    a trailing `/` left out.
 
     An implementation detail of the runner platform, deliberately absent from
     the public `@aspect//helpers.axl` facade: user code resolves URIs through
     `file_uri_to_path(env, uri)`, which reads the same configuration.
     """
-    if env.var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD"):
+    return _root_of(env.var)
+
+def _root_of(var) -> str | None:
+    """`bb_clientd_root` by `var`, a reader of the environment."""
+    if var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD"):
         return None
-    return env.var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT") or _DEFAULT_BB_CLIENTD_ROOT
+    root = var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT") or _DEFAULT_BB_CLIENTD_ROOT
+    return root.rstrip("/") or "/"
 
 def file_uri_to_path(env: std.Env, uri) -> str:
     """Convert a Bazel output `file://` or `bytestream://` URI to a local path.
@@ -296,12 +302,25 @@ def bb_clientd_mounted(std, root) -> bool:
 
     Read from /proc/self/mounts: procfs never blocks, while stat()ing the
     mount root would be served by the (possibly wedged) bb_clientd daemon
-    itself. Without procfs (macOS) fall back to a direct existence check.
+    itself; a line's mount point, its spaces, tabs, newlines and
+    backslashes octal-escaped as procfs writes them. Without procfs (macOS)
+    fall back to a direct existence check. The runtime's own
+    (`build.rs`'s `usable_bb_clientd_root`) is held to the same cases
+    (`bb_clientd_cases.json`).
     """
-    mounts = std.fs.try_read_to_string("/proc/self/mounts")
+    return _mounted_in(root, std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
+
+def _mounted_in(root: str, mounts, exists) -> bool:
+    """`bb_clientd_mounted` by `mounts` (`/proc/self/mounts`, None without
+    procfs) and `exists`, a check of a path."""
     if mounts:
-        return " " + root + " " in mounts
-    return std.fs.exists(root)
+        escaped = root.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+        for line in mounts.split("\n"):
+            fields = line.split(" ")
+            if len(fields) > 1 and fields[1] == escaped:
+                return True
+        return False
+    return exists(root)
 
 def usable_bb_clientd_root(std) -> str | None:
     """The bb_clientd root `bytestream://` URIs should resolve through, or None.
@@ -312,8 +331,14 @@ def usable_bb_clientd_root(std) -> str | None:
     the output-tree fallback in `local_output_path`. Resolve once per task and
     pass the result to `process_event`.
     """
-    root = bb_clientd_root(std.env)
-    if root != None and not bb_clientd_mounted(std, root):
+    return testonly_usable_root_of(std.env.var, lambda: std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
+
+def testonly_usable_root_of(var, read_mounts, exists) -> str | None:
+    """`usable_bb_clientd_root` by `var` (the environment), `read_mounts`
+    (`/proc/self/mounts`, read only for a root to look for; None without
+    procfs) and `exists`, for a test to give each its own."""
+    root = _root_of(var)
+    if root != None and not _mounted_in(root, read_mounts(), exists):
         return None
     return root
 

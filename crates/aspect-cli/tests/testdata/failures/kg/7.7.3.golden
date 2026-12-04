@@ -29,7 +29,7 @@ exit 1
 ✗ //kgo/p04:x  loading · kgo/p04/BUILD.bazel:1:8
 
 ✗ //kgo/p10:x  loading · kgo/p10/BUILD.bazel:1:8
-… and 27 more failures · aspect history show t-replay
+… and 27 more failures · aspect history info t-replay
 0 built, 37 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ //kgo/p01:x  loading · kgo/p01/BUILD.bazel:1:8

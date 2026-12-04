@@ -386,16 +386,26 @@ const BUILD_COMMAND: &str = "build";
 
 /// The flags both verbs add to the rc-resolved command line, and the
 /// runfiles mode the rc implies; see [`bazel::command::run::prepare_flags`].
+/// Probed on `token`; a stop that ended the probe fails as the stop.
 fn prepare_flags(
     signals: &Arc<Signals>,
+    token: &CancellationToken,
     flags: &mut Vec<String>,
     startup_flags: &[String],
 ) -> anyhow::Result<SymlinksMode> {
-    let runner = super::runner::CancellableRunner(signals);
+    let runner = super::runner::TokenRunner(signals, token);
     let server = bazel::server::Server::new(&runner, startup_flags);
-    bazel::command::run::prepare_flags(&server, flags, BUILD_COMMAND).map_err(|e| match e {
-        PrepareError::Refused(message) => RunError { message }.into(),
-        PrepareError::Other(e) => e,
+    bazel::command::run::prepare_flags(&server, flags, BUILD_COMMAND).map_err(|e| {
+        // A stop that ended its probe fails the run as the stop, as a
+        // build's server probe does.
+        crate::engine::cancellation::settle_noted_stop(signals);
+        if token.is_cancelled() && signals.root().is_cancelled() {
+            return std::io::Error::other(signals.exit_for()).into();
+        }
+        match e {
+            PrepareError::Refused(message) => RunError { message }.into(),
+            PrepareError::Other(e) => e,
+        }
     })
 }
 
@@ -434,7 +444,7 @@ fn start<'v>(
         }
         None => (vec![], super::read_startup_flags(this)?),
     };
-    let mode = prepare_flags(&env.signals, &mut flags, &startup_flags)?;
+    let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
 
     let dirs = dirs_from_env(env);
     let labels = dirs.labels(directory.as_deref());
@@ -930,7 +940,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<Run> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env_: &Env = Env::from_eval(eval)?;
-        let token = super::cancellation_token(&env_.signals, cancellation);
+        let token = super::cancellation_token(&env_.signals, cancellation)?;
         let (child_tx, child_rx) = oneshot::channel();
         let spec = SpawnSpec {
             args: args.items,
@@ -1047,7 +1057,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<Runs> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
-        let token = super::cancellation_token(&env.signals, cancellation);
+        let token = super::cancellation_token(&env.signals, cancellation)?;
         let started = start(
             this,
             env,

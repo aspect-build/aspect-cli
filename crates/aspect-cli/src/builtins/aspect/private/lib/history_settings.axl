@@ -1,8 +1,7 @@
 """The `History` feature: what each task invocation's history keeps of its
 builds' logs, and which runs a history list shows by default; with the
-private `_HistorySettings` trait it writes, which `aspect history list`,
-`aspect history browse` and the Dashboard's History screen read through
-`history_settings`.
+private `_HistorySettings` trait it writes, which `aspect history list`
+and the terminal UI's History read through `history_settings`.
 
 The task history (`aspect/history/` in the user cache, or
 `$ASPECT_HISTORY_DIR`), for a task that keeps one (every task but one
@@ -44,8 +43,8 @@ This feature adds, each with its own default:
   took from a cache, `all` every one. Hard-linked as action logs are (Bazel
   replaces a test's logs with new files on its next run, never rewriting
   them), and copied where a link cannot be made.
-- **Default tasks** (`--history:default-tasks`, none by default): the tasks
-  whose runs `aspect history list` and the History screen show when not
+- **Main tasks** (`--history:main-tasks`, none by default): the tasks
+  whose runs `aspect history list` and the TUI's History show when not
   asked for others, each as typed after `aspect` (`build`, `test`,
   `deploy`, `worktree add`); empty names are left out. With none named they
   show the runs that started Bazel. The rule itself is
@@ -54,7 +53,7 @@ This feature adds, each with its own default:
       load("@aspect//feature/history.axl", "History")
 
       def config(ctx: ConfigContext):
-          ctx.features[History].args.default_tasks = ["build", "test", "deploy"]
+          ctx.features[History].args.main_tasks = ["build", "test", "deploy"]
 
 The two log options apply to `aspect build` and `aspect test`; other tasks
 keep no logs unless they pass `keep_*` to `ctx.bazel.build` themselves. `auto`, the
@@ -71,10 +70,10 @@ alone and pruned as usual. Uploading the same logs as CI artifacts is
 load("@aspect//bazel.axl", "BazelTrait")
 
 _HistorySettings = trait(
-    default_tasks = attr(
+    main_tasks = attr(
         list[str],
         default = [],
-        description = "Set from `History`'s `default_tasks` option.",
+        description = "Set from `History`'s `main_tasks` option.",
     ),
 )
 
@@ -85,7 +84,7 @@ def _history_impl(ctx: FeatureContext):
         t.keep_action_logs = ctx.args.action_logs
     if ctx.args.test_logs != "auto":
         t.keep_test_logs = ctx.args.test_logs
-    ctx.traits[_HistorySettings].default_tasks = list(ctx.args.default_tasks)
+    ctx.traits[_HistorySettings].main_tasks = list(ctx.args.main_tasks)
 
 History = feature(
     display_name = "History",
@@ -102,19 +101,19 @@ History = feature(
             values = ["auto", "none", "failed", "executed", "all"],
             description = "Which test attempts' logs to keep in the history: 'auto' (default; config's choice, which is 'failed' unless config set another), 'none', 'failed' (attempts that did not pass), 'executed' (ran in this build, not cached) or 'all'.",
         ),
-        "default_tasks": args.string_list(
-            description = "The tasks whose runs `aspect history list` and the History screen show when not asked for others, each as typed after `aspect` (`build`, `test`, `worktree add`); empty names are left out. None named (the default) shows the runs that started Bazel. `aspect history list --all-tasks` lists every run.",
+        "main_tasks": args.string_list(
+            description = "The tasks whose runs `aspect history list` and the TUI's History show when not asked for others, each as typed after `aspect` (`build`, `test`, `worktree add`); empty names are left out. None named (the default) shows the runs that started Bazel. `aspect history list --all-tasks` lists every run.",
         ),
     },
 )
 
 def _default_filter(ctx) -> dict:
     """The `ctx.std.history.list` keyword arguments for the runs a list shows
-    when not asked for others: `History`'s `default_tasks`, through
+    when not asked for others: `History`'s `main_tasks`, through
     `ctx.std.history.default_filter`."""
-    return ctx.std.history.default_filter(tasks = ctx.traits[_HistorySettings].default_tasks)
+    return ctx.std.history.default_filter(tasks = ctx.traits[_HistorySettings].main_tasks)
 
-# The `History` options as `aspect history` and the History screen read them.
+# The `History` options as `aspect history` and the TUI's History read them.
 history_settings = struct(
     default_filter = _default_filter,
 )

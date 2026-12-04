@@ -1,0 +1,763 @@
+"""The Aspect terminal UI, full-screen on the terminal's alternate screen
+from the start. Its main screen is the pane (pane.axl): a title bar, a
+welcome card in the workspace it launched in, the workspace's earlier
+runs and each command typed this session as a block, and the prompt
+(prompt.axl) at the foot. Each command runs as a child
+`aspect-cli` reporting over a bridge (child.axl): a small task's output
+goes into its block; a run that builds, or a task declared
+`task(display = "view")`, opens its run view (render.axl's run view and its
+tabs) and leaves a recap in its block. History (runs_list.axl) and
+Workspaces (workspaces.axl) are screens of their own. A task that needs
+the terminal (`aspect run`) gets it: the TUI gives the screen up, runs it
+with the terminal, and takes the screen again (`_run_on_terminal`).
+
+`run_app` is the internal task's body (`private/task/tui.axl`): with a
+command (`aspect build … --tui`) it starts it at once in the pane; then it
+runs the loop: a frame drawn where anything changed since the last
+(`_changed`), then the keys typed since, the first waited for, the child's
+output taken in between. Leaving the TUI gives the
+terminal back and prints a recap of the session's commands to its own
+scrollback (`_leave_screen`).
+
+Exit codes: a TUI opened for a command exits with that run's code
+once left (1 where it could not start), whatever ran after it, and told
+to stop too once that run ended; a bare `aspect`'s exits 0, but for a
+signal (SIGINT 130, SIGTERM or a hangup 143: the run going asked to stop
+once and waited for first).
+"""
+
+load("@std//time.axl", "monotonic", "now_ms", "sleep")
+load("./child.axl", "tui_child")
+load("./keys.axl", "tui_keys")
+load("./pane.axl", "tui_pane")
+load("./pointer.axl", "tui_pointer")
+load("./prompt.axl", "tui_prompt")
+load("./render.axl", "tui_render")
+load("./runs.axl", "tui_runs")
+load("./runs_list.axl", "tui_runs_list")
+load("./workspaces.axl", "tui_workspaces")
+load("../lib/agent.axl", "under_agent")
+load("../lib/console_settings.axl", "console_settings")
+load("../lib/history_query.axl", "history_query")
+load("../lib/history_settings.axl", "history_settings")
+load("../lib/random.axl", "random_hex")
+load("../lib/tips.axl", "silence_tip", "unsilence_tip")
+
+AFTER_STOP_MS = tui_prompt.AFTER_STOP_MS
+new_prompt = tui_prompt.new_prompt
+prompt_frame = tui_prompt.prompt_frame
+prompt_key = tui_prompt.prompt_key
+say = tui_prompt.say
+
+dispatch = tui_keys.on_key
+page_of = tui_render.page_of
+render = tui_render.render
+
+# The smallest terminal the screen draws in; `main.rs`'s check says the
+# same.
+_MIN_COLS = 40
+
+_MIN_ROWS = 12
+
+# How long into a run the TUI polls its keys quickly, until its first line
+# of Bazel's.
+_FAST_WAIT_MS = 5000
+
+# How often an idle TUI draws all the same, for what tells time.
+_IDLE_REDRAW_MS = 1000
+
+# The most keys a frame applies before it draws, so the screen keeps up
+# with a burst of wheel or drag reports.
+_KEYS_PER_FRAME = 16
+
+def refusal_reason(std) -> tuple:
+    """Whether the TUI can take this terminal, `(why, detail)`: `("", "")`
+    when it can; else `tty` (stdout or stderr is no terminal), `ci`,
+    `agent` (a coding agent is running this: the screen would wait for
+    keys nobody types), `term` (`TERM` is `dumb`, or `not set`), `size`
+    (the terminal is under 40x12, `WxH`), or `unsized` (no size to read)."""
+    io = std.io
+    if not (io.stdout.is_tty and io.stderr.is_tty):
+        return ("tty", "")
+    if std.env.var("CI"):
+        return ("ci", "")
+    if under_agent(std):
+        return ("agent", "")
+    term = std.env.var("TERM") or ""
+    if term in ("", "dumb"):
+        return ("term", "dumb" if term else "not set")
+    size = std.term.size()
+    if size == None:
+        return ("unsized", "")
+    if size[0] < _MIN_COLS or size[1] < _MIN_ROWS:
+        return ("size", "%dx%d, under %dx%d" % (size[0], size[1], _MIN_COLS, _MIN_ROWS))
+    return ("", "")
+
+def new_tui_state(ctx, screen) -> dict:
+    """The TUI's state on `screen`, from its task's `ctx`: a run of its own
+    that never builds, the task's context taken (`use_context`), the
+    screen's own clock for its notes, and History, of the workspace the TUI
+    runs in (`std.env.aspect_root_dir()`: the closest `MODULE.aspect` or
+    `.aspect/version.axl`, else the Bazel workspace, else the directory
+    itself, the history's key), its default listing `config.axl`'s."""
+    state = tui_runs.new_state(task = "", screen = screen, mouse = True, excerpt = ctx.std.excerpt, clock = lambda: int(monotonic() * 1000))
+    tui_runs.use_context(state, ctx)
+    workspace = ctx.std.env.aspect_root_dir()
+    state["browser"] = tui_runs_list.new_browser(ctx.std.history, workspace = workspace, default = history_settings.default_filter(ctx))
+    state["browser"]["branch"] = history_query.checkout(ctx.std.history, workspace)["branch"] or ""
+    return state
+
+def run_app(ctx, command: list, command_words: list = [], open: str = "") -> int:
+    """The TUI until it is left, `command` (the words after `aspect`)
+    started at once in the pane when given; `command_words`, the first words of
+    the workspace's commands, which its prompt tells a shell's command
+    from; `open`, a run's task ID to show at once in its run view, whose
+    Esc leaves (`aspect history open`); the caller has made sure the
+    terminal is one the screen takes. Its exit code (see the module
+    docs)."""
+
+    state = new_tui_state(ctx, None)
+    state["silencer"] = lambda id, on: silence_tip(ctx, id) if on else unsilence_tip(ctx, id)
+    state["on_pane"] = True
+    state["mode"] = "run"
+    state["mouse_wanted"] = mouse_wanted(ctx.std.env)
+    state["recap_max"] = console_settings.recap_max(ctx)
+    state["main_pane"] = tui_pane.new_pane()
+    state["app"]["command_words"] = {w: True for w in command_words} if command_words else None
+    _take_screen(ctx, state)
+
+    # A run left before it was read to its end leaves no run folder, the TUI
+    # ended by its own stop's backstop included.
+    ctx.defer(_drop_run_dir, state)
+    state["prompt"] = new_prompt(ctx)
+    state["app"]["command_words_stamp"] = tui_prompt.aspect_stamp(state, state["browser"]["workspace"] or state["prompt"]["cwd"])
+    state["draw"] = lambda: _draw_now(state)
+    tui_pane.add_history(state)
+    if open:
+        why = _open_run(state, open, True)
+        if why != None:
+            _leave_screen(state, ctx)
+            ctx.std.io.stderr.write("error: " + why + "\n")
+            return 1
+    if command:
+        record = tui_child.typed_command(["aspect"] + command, state["prompt"]["cwd"])
+        state["exit_with_run"] = True
+        line = " ".join([history_query.shown_word(w, tui_child.argv_home(state)) for w in command if w != "--tui" and not w.startswith("--tui=")])
+        if not _start(ctx, state, record, line = line):
+            # Its failure is the TUI's exit code, whatever runs after it.
+            state["app"]["first_code"] = 1
+    code = _loop(ctx, state)
+    _leave_screen(state, ctx)
+    return code
+
+def _take_screen(ctx, state: dict) -> None:
+    """The terminal taken, its alternate screen shown, keys read as keys
+    (Ctrl+C among them), the mouse taken unless told not to
+    (`mouse_wanted`)."""
+    screen = ctx.std.term.take(alternate = True, interrupts = False)
+    if state["mouse_wanted"]:
+        screen.mouse(True)
+    state["screen"] = screen
+    state["mouse"] = state["mouse_wanted"]
+    state["drawn"] = None
+
+def _start(ctx, state: dict, command: dict, line: str = "", again: dict | None = None) -> bool:
+    """Start `command`'s run, its block in the pane (`line` the prompt's
+    line it ran from, `again` the record it runs again, for ↑ to recall it
+    by); whether it started (else the prompt's foot says why). Every
+    command, typed or a past run's again, runs with an ID (`_with_id`:
+    the TUI's own, or one typed with it), so the TUI knows the run, and
+    its record, from the start, whatever its first message says, or
+    whether it says one at all (stopped at once); only one typed with an
+    ID not of a task ID's form runs with none the TUI knows."""
+    command, id = _with_id(ctx, command)
+    why = tui_child.start_run(state, ctx, command, int(monotonic() * 1000), task_id = id)
+    if why != None:
+        say(state["prompt"], "cannot run it: " + why, 4000, warns = True)
+        return False
+    state["mode"] = "run"
+    state["app"]["switched_from"] = None
+    tui_pane.start_block(state, command, line = line, again = again)
+
+    # Its record written as it starts: History reads anew, now and once
+    # its task has started (`take_message`).
+    state["browser"]["records"] = None
+    state["browser"]["census"] = None
+    return True
+
+def mouse_wanted(env) -> bool:
+    """Whether the TUI takes the mouse (the wheel, a drag's selection,
+    clicks on input lines, rows, tabs and links; the terminal still selects
+    with a modifier held): unless
+    `ASPECT_TUI_MOUSE` says `0` (or `false`, `off`, `no`)."""
+    return (env.var("ASPECT_TUI_MOUSE") or "").lower() not in ("0", "false", "off", "no")
+
+def _drop_run_dir(state: dict) -> None:
+    """The run folder of the run the TUI started last, if it is still
+    there (`child.axl`'s `drop_run_dir`)."""
+    if state.get("child") != None:
+        tui_child.drop_run_dir(state, state["child"])
+
+def _show_screen(state: dict, mode: str, came_from) -> None:
+    """Show a view in the pane's place: the run view (`run`) or History
+    (`history`); `came_from` is where its Esc goes back to (`pane`, `run`,
+    `history`, or `open` for a run the TUI was opened for alone). A text
+    selection made on the screen left goes with it."""
+    state["on_pane"] = False
+    state["drawn"] = None
+    state["select"] = None
+    if mode == "history":
+        state["history_from"] = came_from
+        tui_runs_list.open_history(state)
+    else:
+        state["run_from"] = came_from
+        if state.get("mode") == "history":
+            state["mode"] = "run"
+
+def _show_pane(state: dict) -> None:
+    """Back to the pane, as it was left (its scroll, its selection); the
+    run going in the state again, if another run was shown. A text
+    selection made on the screen left goes with it."""
+    if state["on_pane"]:
+        return
+    state["on_pane"] = True
+    state["help"] = False
+    state["drawn"] = None
+    state["select"] = None
+    if tui_runs.take_aside(state):
+        state["past"] = None
+    state["mode"] = "run"
+
+def _back(state: dict) -> None:
+    """Esc (or q) on a full-screen view: back where it was opened from;
+    from a run the TUI was opened for alone, out of the TUI (`leave`)."""
+    if state.get("mode") in ("history", "workspaces"):
+        _show_pane(state)
+        return
+    came = state.get("run_from")
+    if came == "open":
+        # Opened alone (`aspect history open`): leaving it leaves the TUI.
+        state["app"]["leave"] = True
+        return
+    if came == "history":
+        _show_screen(state, "history", state.get("history_from"))
+        return
+    _show_pane(state)
+
+def _release(state: dict) -> None:
+    """The screen given up (the runtime puts the pointer's shape back with
+    the rest of the terminal's modes), the next take's pointer the
+    terminal's own."""
+    state["pointer_shape"] = "default"
+    state["screen"].release()
+
+def _leave_screen(state: dict, ctx) -> None:
+    """The terminal given back, and a recap of the session's commands
+    printed to its own scrollback (`pane.exit_recap`): each one's input line
+    and its line."""
+    screen = state["screen"]
+    if not screen.held:
+        return
+    tui_pane.end_block(state)
+    _release(state)
+    lines = tui_pane.exit_recap(state)
+    if lines:
+        ctx.std.io.stderr.write("".join([l + "\n" for l in lines]))
+
+def _alt_key(state: dict, key: str, page: int, ctx) -> None:
+    """A key on a full-screen view: Ctrl+C stops the run going (again for
+    Bazel's own escalation), else acts as Esc; in History, it goes to the
+    pane; the rest are the view's own (`keys.axl`), whose Esc and q go
+    back (a run going goes on, in its block in the pane)."""
+    if state.get("mode") == "history" and key == "ctrl-c" and not state.get("help") and not state["browser"]["typing"]:
+        _show_pane(state)
+        return
+    if tui_workspaces.workspaces_open(state):
+        what = tui_workspaces.workspaces_key(state, key, page)
+        if what == "back":
+            _show_screen(state, "history", state.get("history_from"))
+        elif what == "pane":
+            _show_pane(state)
+        return
+    if key == "ctrl-c":
+        if tui_child.child_running(state) and state.get("aside") == None and state.get("mode") == "run" and not state.get("ended"):
+            tui_child.interrupt_child(state)
+            state["prompt"]["stopped_ms"] = int(monotonic() * 1000)
+            return
+        stopped = state["prompt"].get("stopped_ms")
+        if stopped != None and int(monotonic() * 1000) - stopped <= AFTER_STOP_MS:
+            # A second press just after the stop is the stop's own, not Esc.
+            return
+        key = "esc"
+    if not dispatch(state, key, page):
+        return
+    _back(state)
+
+def _pane_key(state: dict, key: str, page: int) -> bool:
+    """A key on the main screen that is the pane's, not the prompt's (the
+    pane's own while it has the keys, `_focused_key`). The mouse selects
+    and copies (`mouse_key`), a click on a block's input line opening its
+    view (`_pane_click`); the wheel scrolls. At the prompt, PgUp and PgDn
+    scroll half the window (but while Ctrl+R searches), Ctrl+Home goes to
+    the top and Ctrl+End to the foot, following again; ⌥↑ gives the pane
+    the keys, the run of the command recalled on the line selected
+    (`recalled_block`), else the newest, or says `no runs yet` with none
+    to select. A key that changes the prompt's line goes there too (`_loop`);
+    Home and End are the line's. Whether the key was the pane's."""
+    pane = state["main_pane"]
+    prompt = state["prompt"]
+    if prompt["help"]:
+        # The keys' list on the whole screen takes every key, the wheel
+        # scrolling it (`prompt_key`); the mouse selects and copies its
+        # text, its clicks opening nothing, as nothing under them is the
+        # pane's.
+        if key.startswith("mouse-"):
+            tui_pointer.mouse_key(state, key, click = None)
+            return True
+        return False
+    if key.startswith("wheel-"):
+        if key in ("wheel-up", "wheel-down"):
+            tui_pane.scroll(state, tui_pane.WHEEL if key == "wheel-down" else -tui_pane.WHEEL)
+        return True
+    if key.startswith("mouse-"):
+        tui_pointer.mouse_key(state, key, click = _pane_click)
+        return True
+    if pane["focused"]:
+        return _focused_key(state, key)
+    if key in ("pageup", "pagedown") and prompt["search"] == None:
+        tui_pane.scroll(state, tui_pane.half(state) * (1 if key == "pagedown" else -1))
+        return True
+    if key == "ctrl-home":
+        tui_pane.scroll_top(state)
+        return True
+    if key == "ctrl-end":
+        tui_pane.follow(state)
+        return True
+    if key == "alt-up" and not prompt["help"]:
+        if not tui_pane.focus(state, tui_prompt.recalled_block(state)):
+            tui_prompt.say(prompt, "no runs yet", warns = True)
+        return True
+    if key == "alt-down":
+        return True
+    return False
+
+def _focused_key(state: dict, key: str) -> bool:
+    """A key while the pane has the keys (⌥↑): ↑↓ and ⌥↑⌥↓ the previous or
+    next run, kept in view; Enter opens the one selected, or first scrolls
+    it into the window where it is out of it (`in_view`); ⇧↑⇧↓ scroll a
+    line, PgUp and PgDn half the window, Home (Ctrl+Home) goes to the top,
+    End (Ctrl+End) to the foot, following again (Fn with the arrows sends
+    PgUp, PgDn, Home and End on a Mac); ← History, as from an empty
+    prompt; Ctrl+L redraws, as at the prompt (False: the prompt takes it,
+    the pane keeping the keys); Esc gives the keys back to the prompt, and
+    so does typing, the key typed there (False). Any other key does
+    nothing."""
+    pane = state["main_pane"]
+    if key in ("up", "down", "alt-up", "alt-down"):
+        tui_pane.select(state, -1 if key in ("up", "alt-up") else 1)
+    elif key == "enter" and pane["selected"] != None:
+        if tui_pane.in_view(state, pane["selected"]):
+            _open_block(state, pane["selected"])
+        else:
+            tui_pane.show_block(state, pane["selected"])
+    elif key in ("shift-up", "shift-down"):
+        tui_pane.scroll(state, -1 if key == "shift-up" else 1)
+    elif key in ("pageup", "pagedown"):
+        tui_pane.scroll(state, tui_pane.half(state) * (1 if key == "pagedown" else -1))
+    elif key in ("home", "ctrl-home"):
+        tui_pane.scroll_top(state)
+    elif key in ("end", "ctrl-end"):
+        tui_pane.follow(state)
+    elif key == "ctrl-l":
+        return False
+    elif key == "left":
+        _show_screen(state, "history", "pane")
+    elif key == "esc":
+        tui_pane.unfocus(state)
+    elif (len(key) == 1 and key >= " ") or key.startswith("paste:") or key in ("backspace", "ctrl-c", "ctrl-d"):
+        tui_pane.unfocus(state)
+        return False
+    return True
+
+def _pane_click(state: dict, col: int, row: int) -> bool:
+    """A click on the pane (`mouse_key`'s `click`): on a block's input
+    line, its view opened (`_open_block`, which says why where it has none
+    to open). Whether it was on one."""
+    at = tui_pane.input_at(state, row)
+    if at == None:
+        return False
+    _open_block(state, at)
+    return True
+
+def _line_changed(state: dict, before: str) -> None:
+    """After a key at the prompt: where it changed the line (`before`, what
+    it held), the pane back at its foot."""
+    if "".join(state["prompt"]["line"]["chars"]) != before:
+        tui_pane.follow(state)
+
+def _open_run(state: dict, id: str, only: bool) -> str | None:
+    """Open the run `id` names (`history_query.resolve`: its task ID or the
+    start of one, in any workspace) in its run view, as History opens one,
+    to view only: its Esc back to the pane as it was, the TUI still in the
+    workspace it was in, or, with `only` (the TUI opened for it alone,
+    `aspect history open`), out of the TUI. Why it could not, else
+    None."""
+    found = history_query.resolve(state["browser"]["history"], id)
+    if found["found"] != "record":
+        return found["error"]
+    record = found["record"]
+    if not tui_runs_list.show_past(state, record):
+        return state.get("note") or "run %s cannot be read" % id
+    _show_screen(state, "run", "open" if only else "pane")
+    return None
+
+def _open_block(state: dict, at: int) -> None:
+    """Open block `at`'s view, its Esc back to the pane as it was: the run
+    going's; one ended, from its record as History opens it (`show_past`),
+    or from what it was (a task that keeps no history). One with nothing
+    to open says why in the prompt's foot: a line that ran nothing, its
+    run let go for newer ones (`view_dropped`), it never ran (a task that
+    needs the terminal and could not start), or none kept."""
+    if not tui_pane.openable(state, at):
+        block = state["main_pane"]["blocks"][at]
+        if block["kind"] == "no_run":
+            say(state["prompt"], "nothing to open: it ran nothing", 4000, warns = True)
+        elif block.get("view_dropped"):
+            say(state["prompt"], "not kept: only the %d newest runs without a history record can be opened" % tui_pane.OPENABLE_UNRECORDED, 4000, warns = True)
+        elif block.get("never_ran"):
+            say(state["prompt"], "nothing to open: it never ran", 4000, warns = True)
+        else:
+            say(state["prompt"], "nothing to open: it kept no history", 4000, warns = True)
+        return
+    block = state["main_pane"]["blocks"][at]
+    record = block.get("record")
+    if block.get("live"):
+        tui_runs_list.show_live(state)
+    elif record != None:
+        if not tui_runs_list.show_past(state, record):
+            # It could not be read; History's note says why.
+            say(state["prompt"], state.get("note") or "cannot open it", 4000, warns = True)
+            return
+    else:
+        tui_runs.put_aside(state)
+        tui_runs.show_run(state, block["run"])
+        tui_runs.fresh_view(state)
+        state["mode"] = "run"
+    _show_screen(state, "run", "pane")
+
+def _loop(ctx, state: dict) -> int:
+    """The frames until the TUI is left; its exit code."""
+    for _ in range(1 << 30):
+        if ctx.cancellation.root.cancelled:
+            return _stop(ctx, state)
+        now = int(monotonic() * 1000)
+
+        # The clock the runs list and the headers tell a run's age by.
+        state["browser"]["now_ms"] = now_ms()
+        tui_child.pump_child(state, now)
+        tui_pane.keep_head(state)
+        _note_ended(state)
+        prompt_frame(state)
+        child = state.get("child")
+        if child != None and child["done"] and child.get("terminal") and not child.get("lent_terminal"):
+            child["lent_terminal"] = True
+            _run_on_terminal(ctx, state, child["command"])
+        elif child != None and child["done"]:
+            tui_pane.end_block(state)
+
+        # A run that starts a build (or asks for its run view) gets its
+        # view, from the pane; its block keeps its line.
+        if child != None and child.get("has_view") and not child.get("view_opened"):
+            child["view_opened"] = True
+            if state["on_pane"]:
+                _show_screen(state, "run", "pane")
+        if state["on_pane"] and state["app"].pop("just_switched", None) != None:
+            # Switched into another workspace (Workspaces' Enter): its
+            # earlier runs, under a line naming it.
+            tui_pane.add_history(state, switched = True)
+        cols, rows = state["screen"].size()
+        if _changed(state, now, (cols, rows)):
+            frame = render(state, cols, rows)
+            if frame != state.get("drawn"):
+                state["screen"].write(frame)
+                state["drawn"] = frame
+            state["drawn_ms"] = now
+            state["frames"] = state.get("frames", 0) + 1
+        page = page_of(state, cols, rows)
+
+        # The keys typed since the last frame, the first waited for: a
+        # moment until a run's first line of Bazel's, so it shows at once,
+        # for its first few seconds at most.
+        starting = tui_child.child_running(state) and not child.get("bazel_seen") and now_ms() - child["started_ms"] < _FAST_WAIT_MS
+        wait = 20 if starting else 100
+        for i in range(_KEYS_PER_FRAME):
+            key = state["screen"].key(timeout_ms = wait if i == 0 else 0)
+            if key == None:
+                break
+
+            # A key lets a selection go (it was copied as the drag ended),
+            # so Ctrl+C always does what it does, and ends a click's guard
+            # (`clicked_ms`): a press after it is a click of its own. The
+            # mouse does neither.
+            if not key.startswith("mouse-") and not key.startswith("wheel-"):
+                state["select"] = None
+                state["clicked_ms"] = None
+            if not state["on_pane"]:
+                state["keyed"] = True
+                _alt_key(state, key, page, ctx)
+                if state["app"].pop("leave", False):
+                    return 0
+                continue
+            state["keyed"] = True
+
+            # Any key ends a screen's note (a copy's), as the prompt's own;
+            # the mouse moving does not.
+            if not key.startswith("mouse-") and not key.startswith("wheel-"):
+                state["note"] = ""
+            if _pane_key(state, key, page):
+                continue
+            before = "".join(state["prompt"]["line"]["chars"])
+            what = prompt_key(state, key)
+            _line_changed(state, before)
+            if what == None:
+                continue
+            action, record = what
+            line = (state["prompt"].get("submitted") or {}).get("line", "")
+            if action == "leave":
+                return _run_code(state, first = True) if state.get("exit_with_run") else 0
+            if action == "no_run":
+                tui_pane.no_run_block(state, line, record)
+            elif action == "history":
+                if record == "typed":
+                    tui_pane.no_run_block(state, line, "History opened")
+                _show_screen(state, "history", "pane")
+            elif action == "view":
+                tui_runs_list.show_live(state)
+                _show_screen(state, "run", "pane")
+            elif action == "open":
+                why = _open_run(state, record, False)
+                tui_pane.no_run_block(state, line, why or "opened in its run view")
+            elif action == "run":
+                _start(ctx, state, record, line = line, again = state["prompt"]["submitted"]["again"])
+            break
+    return 0
+
+def _changed(state: dict, now: int, size: tuple) -> bool:
+    """Whether a frame is drawn: anything may have changed since the last
+    one (a key, a run going or just ended, the screen's size, a note said
+    or gone, a redraw asked for with `drawn` None), or `_IDLE_REDRAW_MS`
+    went by, for what tells time (a run's age). An idle TUI draws nothing
+    else."""
+    running = tui_child.child_running(state)
+    state["was_running"], was = running, state.get("was_running", False)
+    shown = (size, state["prompt"]["note"], tui_runs.screen_name(state))
+    changed = state.pop("keyed", False) or running or was or state.get("drawn") == None or shown != state.get("shown")
+    state["shown"] = shown
+    return changed or now - state.get("drawn_ms", 0) >= _IDLE_REDRAW_MS
+
+def _run_code(state: dict, first = False) -> int:
+    """The exit code of the run the TUI started last, or with `first` the
+    one it was opened for (1 where that one could not start): 128 + its
+    signal for one a signal ended, as a shell gives; 0 for none."""
+    if first and state["app"].get("first_code") != None:
+        return state["app"]["first_code"]
+    ended = state.get("ended_runs") or []
+    if not ended:
+        return 0
+    run = ended[0] if first else ended[-1]
+    if type(run["code"]) == "int":
+        return run["code"]
+    return 128 + run["signal"] if type(run.get("signal")) == "int" else 1
+
+def _stop(ctx, state: dict) -> int:
+    """Told to stop (SIGINT, SIGTERM, a hangup): the screen given back, the
+    run going asked to stop once, by the same signal (a hangup as SIGTERM,
+    as the CLI reads one), and waited for, its summary printed. The run's
+    own code when the TUI was opened for it and it ended, as a plain run
+    told to stop exits with its own; else the signal's."""
+
+    tui_child.stopping_child(state, terminate = ctx.cancellation.exit_code == 143)
+    for _ in range(1 << 30):
+        if not tui_child.child_running(state):
+            break
+        tui_child.pump_child(state, int(monotonic() * 1000))
+        sleep(50)
+    _note_ended(state)
+    if state["screen"].held:
+        _show_pane(state)
+        catch(_leave_screen, state, ctx)
+    if state.get("exit_with_run") and state.get("ended_runs"):
+        return _run_code(state, first = True)
+    return ctx.cancellation.exit_code or 130
+
+def _note_ended(state: dict) -> None:
+    """Keep each run the TUI started, once it ended (`ended_runs`): how it
+    ended (`✔ ok`, `✗ exit 1`, `■ cancelled`, for its line), its exit code
+    or signal (the TUI's own exit code, `_run_code`), and the raw log of a
+    build that failed before it handed over; and point its failures at the
+    history's copies of their logs (`keep_logs`). The foot's notes that
+    only a run going made true (`RUNNING_ONLY_NOTES`, Workspaces'
+    `CANNOT_SWITCH_NOTE`) go with it."""
+    child = state.get("child")
+    if child == None or not child["done"] or child.get("noted"):
+        return
+    child["noted"] = True
+
+    # Stopped, its end starts the time a second Ctrl+C is the stop's own
+    # (`AFTER_STOP_MS`), never one toward leaving; the foot no longer
+    # says what only a run going made true (stopping, a key refused).
+    prompt = state.get("prompt")
+    if prompt != None and child.get("asked", 0) > 0:
+        prompt["stopped_ms"] = int(monotonic() * 1000)
+    if prompt != None and prompt.get("note") in tui_prompt.RUNNING_ONLY_NOTES:
+        prompt["note"] = ""
+    if state.get("note") == tui_workspaces.CANNOT_SWITCH_NOTE:
+        state["note"] = ""
+    if child.get("terminal"):
+        return
+    run = state["aside"] if state.get("aside") != None else state
+
+    # Its failures read from the history's copies of their logs, as the
+    # run reads once reopened.
+    tui_runs_list.keep_logs(dict(run, read = state["read"], fs = state.get("fs")), child.get("record"))
+    run.update(excerpts = {}, entries_cache = None, ties_cache = None)
+    code = run.get("exit_code")
+    signal = run.get("signal") if type(run.get("signal")) == "int" else None
+    if signal != None and code == None:
+        # Its record has no word for it: the list and the header say so
+        # from here, for this session.
+        tui_runs_list.note_signalled(state, child.get("task_id") or "", signal)
+    kept = child.get("record")
+    if child.get("asked", 0) > 0 and kept != None and history_query.outcome(kept) in ("running", "abandoned"):
+        # Asked to stop, it ended before its record said how (a stop
+        # forced): cancelled, here and in History, for this session.
+        run["cancelled"] = True
+        tui_runs_list.note_stopped(state, child.get("task_id") or "")
+    words, role = tui_runs_list.ended_status(dict(run, signal = signal))
+
+    # A run that handed over after a build of its failed gets no failure
+    # summary (the program's exit is what it ended with): its line names
+    # the failed build's raw log, where one is kept.
+    raw_log = ""
+    if run.get("replaced") and [b for b in run.get("builds", []) if not b.get("ok", True)]:
+        raw_log = run.get("log_path", "") or (run.get("log_named", "") if run.get("log_kept", True) else "")
+    state.setdefault("ended_runs", []).append({
+        "words": words,
+        "role": role,
+        "code": code,
+        "signal": signal,
+        "raw_log": raw_log,
+    })
+
+def _run_on_terminal(ctx, state: dict, command: dict) -> None:
+    """A run that said it needs the terminal (`aspect run`, `init`, ...):
+    the screen given up, its command echoed on the terminal's own screen
+    as its block shows it until it ends (`typed_echo`: no flag's value,
+    which may be a secret), run there with the terminal (`child.axl`'s
+    `run_with_terminal`), the screen taken again and its block closed from
+    the record the run wrote (`_terminal_record`), else from how it ended;
+    its exit code a TUI opened for it ends with. One that cannot start says
+    why in the prompt's foot."""
+    _release(state)
+    ctx.std.io.stderr.write(tui_pane.typed_echo(state, command) + "\n")
+    command, id = _with_id(ctx, command)
+    started = int(monotonic() * 1000)
+    since = now_ms()
+    why, ended = tui_child.run_with_terminal(state, command)
+    _take_screen(ctx, state)
+    took_ms = int(monotonic() * 1000) - started
+    if why != None:
+        say(state["prompt"], "cannot run it: " + why, 4000, warns = True)
+        words, code, signal = ("✗ could not start", "error"), 1, None
+    else:
+        code, signal = ended.code, ended.signal
+        if code == 0:
+            words = ("✔ ok", "success")
+        elif code != None:
+            words = ("✗ exit %d" % code, "error")
+        else:
+            words = ("✗ ended by signal %d" % signal, "error")
+    kept = _terminal_record(state, command, id, since) if why == None else None
+    tui_pane.end_terminal_block(state, words, took_ms, kept, never_ran = why != None)
+    state.setdefault("ended_runs", []).append({"words": words[0], "role": words[1], "code": code, "signal": signal, "raw_log": ""})
+
+def _new_task_id(ctx) -> str:
+    """A task ID of the TUI's own, a random UUID's form."""
+    h = random_hex(ctx, 16)
+    return "-".join([h[0:8], h[8:12], "4" + h[13:16], "8" + h[17:20], h[20:32]])
+
+def _with_id(ctx, command: dict) -> tuple:
+    """`(command, id)`: a command typed at the prompt with an ID of the
+    TUI's own (`--task:id`, after its words before the first flag, so never
+    past a `--`), by which the TUI knows its run and the record it writes
+    (a bridged child's `task_id`, `_terminal_record`); one that has an ID
+    already before any `--` (its own, or the TUI's from a first start: a
+    task that turned out to need the terminal; one after `--` is the
+    program's) as it is, with that ID where it is a whole
+    task ID (`task_id_form`), else with none; a past run's command (the
+    history's, its own ID left out) with an ID of the TUI's for the run
+    again (`again_id`, which child.axl's `run_command` passes on to
+    `history.command(task_id = ...)`), so the TUI knows that run as it
+    knows a typed one's."""
+    typed = command.get("run_argv")
+    if typed == None:
+        id = _new_task_id(ctx)
+        return dict(command, again_id = id), id
+
+    # The CLI's own flags come before `--`; what follows is the program's.
+    own = typed[:typed.index("--")] if "--" in typed else typed
+    given = [w.removeprefix("--task:id=") for w in own if w.startswith("--task:id=")]
+    if given:
+        return command, (given[0] if tui_child.task_id_form(given[0]) else None)
+    if [w for w in own if w.startswith("--task:id")]:
+        return command, None
+    id = _new_task_id(ctx)
+    at = len(typed)
+    for i in range(1, len(typed)):
+        if typed[i].startswith("-"):
+            at = i
+            break
+    words = command.get("typed_argv") or typed
+    words = words[:at] + ["--task:id=" + id] + words[at:]
+    return dict(command, run_argv = typed[:at] + ["--task:id=" + id] + typed[at:], typed_argv = words), id
+
+def _terminal_record(state: dict, command: dict, id, since_ms: int):
+    """The record a run on the terminal wrote, or None (a task that keeps
+    no history): by its ID (`_with_id`: the TUI's, or one typed with it),
+    for every command but one typed with an ID not of a task ID's form;
+    for that one, the newest of the workspace's runs of its task started
+    since the terminal was lent (`since_ms`, wall-clock), which only
+    another terminal running the same task at that moment could take."""
+    b = state["browser"]
+    history = b["history"]
+    if id != None:
+        return tui_child.run_record(history, id, since_ms)
+    err, listed = catch(lambda: history.list(**history_query.query(history, b["default"], workspace = b["workspace"] or None, all_tasks = True, limit = 5)))
+    task = history_query.task_name(command)
+    for r in ([] if err else listed):
+        if (history_query.stamp_ms(r.get("started") or "") or 0) >= since_ms - 1000 and history_query.task_name(r) == task:
+            return r
+    return None
+
+def _draw_now(state: dict) -> None:
+    """`draw_now` for the TUI: its frame drawn at once."""
+    screen = state.get("screen")
+    if screen == None:
+        return
+    cols, rows = screen.size()
+    state["drawn"] = render(state, cols, rows)
+    screen.write(state["drawn"])
+
+tui_app = namespace(
+    mouse_wanted = mouse_wanted,
+    new_tui_state = new_tui_state,
+    refusal_reason = refusal_reason,
+    run_app = run_app,
+    testonly_alt_key = _alt_key,
+    testonly_line_changed = _line_changed,
+    testonly_note_ended = _note_ended,
+    testonly_open_block = _open_block,
+    testonly_pane_key = _pane_key,
+    testonly_stop = _stop,
+    testonly_with_id = _with_id,
+)

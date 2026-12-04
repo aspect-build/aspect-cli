@@ -249,7 +249,9 @@ fn stream_write_bounded(fd: RawFd) -> Option<axl_types::terminal::Turn> {
 /// Write `bytes` to stdout (or, with `stderr`, stderr) as one unit, for a
 /// child's output passed on: a forwarder's, or what a child still writes into
 /// a stopped capture. Whether it went into a screen's capture, which copies
-/// it, so the caller copies it only when not.
+/// it, so the caller copies it only when not. In a bridged child it goes
+/// into the bridge's feed instead, as the CLI's own output does
+/// ([`crate::engine::std::bridge::route`]), for the caller to copy.
 ///
 /// The target is held for the whole, waited on for as long as it takes (a
 /// capture's replay holds it, and gives up on its own after
@@ -265,6 +267,9 @@ pub(crate) fn write_std_unit(stderr: bool, bytes: &[u8]) -> std::io::Result<bool
     let _turn = axl_types::terminal::turn(fd);
     if !stderr {
         std::io::stdout().lock().flush()?;
+    }
+    if crate::engine::std::bridge::route(fd, bytes) {
+        return Ok(false);
     }
     let into_capture = crate::out::capture_copies();
     // SAFETY: F_DUPFD_CLOEXEC on fd 1 or 2 returns a new descriptor this
@@ -369,8 +374,10 @@ pub(crate) fn feed_screen(stderr: bool, bytes: &[u8], shown: usize) -> bool {
 /// console's feed, and what its captures keep for the replay.
 struct Sink {
     capture: Arc<Feed>,
-    stdout: Arc<Mutex<Vec<u8>>>,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    /// Each stream's replay; None for one not captured, whose writes go to
+    /// its descriptor as they would.
+    stdout: Option<Arc<Mutex<Vec<u8>>>>,
+    stderr: Option<Arc<Mutex<Vec<u8>>>>,
 }
 
 /// The way the CLI's own output takes: to a screen's [`Sink`] while one is
@@ -393,15 +400,25 @@ impl Router {
     /// Route the CLI's writes to `capture` and the replays `out` and `err`
     /// keep, or (None) to fds 1 and 2 again.
     pub(super) fn set(&self, sink: Option<(&Arc<Feed>, &Redirect, &Redirect)>) {
+        self.set_some(sink.map(|(capture, out, err)| (capture, Some(out), Some(err))));
+    }
+
+    /// [`Router::set`] for captures of one stream or both: the writes to
+    /// one not captured (None) go to its descriptor as they would.
+    pub(super) fn set_some(
+        &self,
+        sink: Option<(&Arc<Feed>, Option<&Redirect>, Option<&Redirect>)>,
+    ) {
         *self.sink() = sink.map(|(capture, out, err)| Sink {
             capture: capture.clone(),
-            stdout: out.written.clone(),
-            stderr: err.written.clone(),
+            stdout: out.map(|r| r.written.clone()),
+            stderr: err.map(|r| r.written.clone()),
         });
     }
 
     /// Whether the CLI's writes go to a screen now.
-    pub(super) fn is_set(&self) -> bool {
+    #[cfg(test)]
+    fn is_set(&self) -> bool {
         self.sink().is_some()
     }
 
@@ -419,6 +436,9 @@ impl Router {
         } else {
             (Source::Stdout, &s.stdout)
         };
+        let Some(kept) = kept else {
+            return false;
+        };
         s.capture.write(source, bytes);
         keep(&mut kept.lock().unwrap_or_else(|p| p.into_inner()), bytes);
         true
@@ -429,9 +449,10 @@ impl Router {
 pub(super) static ROUTER: Router = Router::new();
 
 /// The route the CLI's own writes are offered ([`axl_types::terminal`]):
-/// [`ROUTER`]'s.
+/// [`ROUTER`]'s, else, in a bridged child, the bridge's feed
+/// ([`crate::engine::std::bridge::route`]).
 fn route(fd: i32, bytes: &[u8]) -> bool {
-    ROUTER.route(fd, bytes)
+    ROUTER.route(fd, bytes) || crate::engine::std::bridge::route(fd, bytes)
 }
 
 /// Install the route the CLI's own output is offered first, the process's

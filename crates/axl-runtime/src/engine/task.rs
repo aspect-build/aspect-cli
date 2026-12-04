@@ -36,6 +36,51 @@ use super::task_context::TaskContext;
 
 pub const MAX_TASK_GROUPS: usize = 5;
 
+/// The long flag no task or feature arg may take: `--tui` is the CLI's
+/// own, taken off the command line before Clap sees it, so such an arg
+/// could never be set there.
+pub const TUI_LONG: &str = "tui";
+
+/// How the TUI shows a task's runs (the `display=` kwarg).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Allocative)]
+pub enum TaskDisplay {
+    /// In the TUI's pane, until the run starts a Bazel build, which moves it
+    /// to its run view (`"pane"`, the default).
+    #[default]
+    Pane,
+    /// In its run view from its start (`"view"`).
+    View,
+    /// With the terminal to itself (`"terminal"`): it prompts its user, or
+    /// hands the terminal to a program it runs (`aspect run`), so it never
+    /// runs as a child of a screen that holds the terminal (the TUI); the
+    /// TUI gives it the terminal instead.
+    Terminal,
+}
+
+impl TaskDisplay {
+    /// The `display=` value `text` names; an error listing the three
+    /// otherwise.
+    pub fn parse(text: &str) -> anyhow::Result<TaskDisplay> {
+        match text {
+            "pane" => Ok(TaskDisplay::Pane),
+            "view" => Ok(TaskDisplay::View),
+            "terminal" => Ok(TaskDisplay::Terminal),
+            other => Err(anyhow::anyhow!(
+                "task display must be \"pane\", \"view\" or \"terminal\", got {other:?}"
+            )),
+        }
+    }
+
+    /// The `display=` value for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskDisplay::Pane => "pane",
+            TaskDisplay::View => "view",
+            TaskDisplay::Terminal => "terminal",
+        }
+    }
+}
+
 pub trait TaskLike<'v> {
     /// Full arg map (CLI-exposed + Custom).
     fn args(&self) -> &SmallMap<String, Arg>;
@@ -57,6 +102,15 @@ pub trait TaskLike<'v> {
     /// Whether a run keeps an entry in the task history (the
     /// `keep_history=` kwarg).
     fn keep_history(&self) -> bool;
+    /// How the TUI shows its runs (the `display=` kwarg): in its pane, in
+    /// their run view from their start, or with the terminal to
+    /// themselves ([`TaskDisplay`]).
+    fn display(&self) -> TaskDisplay;
+    /// Whether it is one of the CLI's internal tasks, as registered
+    /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
+    fn internal(&self) -> bool {
+        false
+    }
     fn group(&self) -> &Vec<String>;
     /// The task kind — the command being run (e.g. `build`, `test`, `lint`),
     /// derived from the snake_case export variable (or the `kind=` kwarg).
@@ -145,15 +199,24 @@ pub struct Task<'v> {
     pub(super) friendly_kind: RefCell<String>,
     pub(super) show_task_options: bool,
     pub(super) keep_history: bool,
+    #[trace(static)]
+    pub(super) display: TaskDisplay,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
     /// Mutable override store for `ctx.tasks["k"].args.foo = ...`.
     /// Always points to an `Arguments` value on the same heap.
     pub(super) overrides: Value<'v>,
+    /// Registered as one of the CLI's internal tasks ([`TaskLike::internal`]).
+    #[allocative(skip)]
+    pub(super) internal: std::cell::Cell<bool>,
 }
 
 impl<'v> Task<'v> {
+    /// Mark it one of the CLI's internal tasks ([`TaskLike::internal`]).
+    pub fn mark_internal(&self) {
+        self.internal.set(true);
+    }
     pub fn implementation(&self) -> values::Value<'v> {
         self.r#impl
     }
@@ -203,15 +266,20 @@ impl<'v> Task<'v> {
             friendly_kind: RefCell::new(frozen.friendly_kind.clone()),
             show_task_options: frozen.show_task_options,
             keep_history: frozen.keep_history,
+            display: frozen.display,
             group: frozen.group.clone(),
             kind: RefCell::new(frozen.kind.clone()),
             path: frozen.path.clone(),
             overrides,
+            internal: std::cell::Cell::new(false),
         }
     }
 }
 
 impl<'v> TaskLike<'v> for Task<'v> {
+    fn internal(&self) -> bool {
+        self.internal.get()
+    }
     fn args(&self) -> &SmallMap<String, Arg> {
         &self.args
     }
@@ -232,6 +300,9 @@ impl<'v> TaskLike<'v> for Task<'v> {
     }
     fn keep_history(&self) -> bool {
         self.keep_history
+    }
+    fn display(&self) -> TaskDisplay {
+        self.display
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -314,6 +385,7 @@ impl<'v> values::Freeze for Task<'v> {
             friendly_kind: self.friendly_kind.into_inner(),
             show_task_options: self.show_task_options,
             keep_history: self.keep_history,
+            display: self.display,
             group: self.group,
             kind: self.kind.into_inner(),
             path: self.path,
@@ -334,6 +406,8 @@ pub struct FrozenTask {
     pub(super) friendly_kind: String,
     pub(super) show_task_options: bool,
     pub(super) keep_history: bool,
+    #[trace(static)]
+    pub(super) display: TaskDisplay,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -388,6 +462,9 @@ impl<'v> TaskLike<'v> for FrozenTask {
     }
     fn keep_history(&self) -> bool {
         self.keep_history
+    }
+    fn display(&self) -> TaskDisplay {
+        self.display
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -468,12 +545,12 @@ fn resolve_task_metadata(
 }
 
 /// Build a fresh `Task<'v>` that aliases `base`. The alias shares the base's
-/// `implementation` callable and `show_task_options` setting
-/// (all properties of the shared implementation), and its `category` unless
-/// `category` is given (`Some("")` makes it uncategorised). It inherits
-/// nothing else: `kind`, `group`, `summary`, `description` and
-/// `friendly_kind` come from the alias's own kwargs. An empty `kind` defers
-/// naming to `export_as`.
+/// `implementation` callable and its `show_task_options`, `keep_history` and
+/// `display` settings (all properties of the shared implementation), and its
+/// `category` unless `category` is given (`Some("")` makes it
+/// uncategorised). It inherits nothing else: `kind`, `group`, `summary`,
+/// `description` and `friendly_kind` come from the alias's own kwargs. An
+/// empty `kind` defers naming to `export_as`.
 ///
 /// `defaults` may overlay new defaults onto any arg present on `base`; see
 /// `Arg::with_default` for the per-variant validation rules.
@@ -528,10 +605,12 @@ fn build_alias<'v>(
         friendly_kind: RefCell::new(friendly_kind),
         show_task_options: base.show_task_options(),
         keep_history: base.keep_history(),
+        display: base.display(),
         group,
         kind: RefCell::new(kind),
         path: Env::current_script_path(eval)?,
         overrides,
+        internal: std::cell::Cell::new(false),
     })
 }
 
@@ -661,6 +740,13 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   history`): its record, output and builds' files; default `True`. With `False` the
     ///   run writes nothing there, its builds' logs going to the temp dir. A task that
     ///   only reads the history sets it `False`, as the `aspect history` tasks do.
+    /// - `display`: how the TUI (`aspect --tui`, a bare `aspect`) shows the task's runs.
+    ///   `"pane"` (the default): in the TUI's pane, a run moving to its run view
+    ///   once it starts a Bazel build. `"view"`: in its run view from its start.
+    ///   `"terminal"`: the task needs the terminal to itself: it prompts its user, or hands
+    ///   the terminal to a program it runs (`aspect run`). Such a task never runs as a
+    ///   child of a screen that holds the terminal (the TUI): the TUI gives it the
+    ///   terminal instead. Any other value fails at load.
     ///
     /// ## Traits
     ///
@@ -710,10 +796,12 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named)] traits: Option<Value<'v>>,
         #[starlark(require = named, default = false)] show_task_options: bool,
         #[starlark(require = named, default = true)] keep_history: bool,
+        #[starlark(require = named, default = "pane")] display: &str,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let (friendly_kind, category) =
             resolve_task_metadata("task", &kind, &group.items, &category, friendly_kind)?;
+        let display = TaskDisplay::parse(display)?;
 
         // Parse and validate args.
         let mut args_ = SmallMap::new();
@@ -732,6 +820,14 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
                 return Err(anyhow::anyhow!(
                     "task arg {:?}: `long` override may not contain ':'; \
                      namespaced overrides (e.g. \"feature:flag\") are only valid for feature args",
+                    arg_name,
+                ));
+            }
+            if cli_arg.cli_long(&arg_name).as_deref() == Some(TUI_LONG) {
+                return Err(anyhow::anyhow!(
+                    "task arg {:?}: `--{TUI_LONG}` is the CLI's own flag, taken off \
+                     the command line before any task sees it; name the arg otherwise \
+                     or give it another `long`",
                     arg_name,
                 ));
             }
@@ -765,10 +861,12 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             friendly_kind: RefCell::new(friendly_kind),
             show_task_options,
             keep_history,
+            display,
             group: group.items,
             kind: RefCell::new(kind),
             path: Env::current_script_path(eval)?,
             overrides,
+            internal: std::cell::Cell::new(false),
         })
     }
 }
@@ -890,6 +988,44 @@ declined_alias = declined.alias()
         assert!(!kept("declined"));
         assert!(kept("plain_alias"));
         assert!(!kept("declined_alias"));
+    }
+
+    #[test]
+    fn display_defaults_to_the_pane_and_is_inherited_by_aliases() {
+        let display = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+shown = task(implementation = _impl, display = "view")
+prompts = task(implementation = _impl, display = "terminal")
+paned = task(implementation = _impl, display = "pane")
+plain_alias = plain.alias()
+shown_alias = shown.alias()
+prompts_alias = prompts.alias()
+"#,
+            )
+            .with_value(symbol, |v| super::try_as_task(v).expect("a task").display())
+        };
+        use super::TaskDisplay::*;
+        for (symbol, want) in [
+            ("plain", Pane),
+            ("shown", View),
+            ("prompts", Terminal),
+            ("paned", Pane),
+            ("plain_alias", Pane),
+            ("shown_alias", View),
+            ("prompts_alias", Terminal),
+        ] {
+            assert_eq!(display(symbol), want, "{symbol}");
+        }
+    }
+
+    #[test]
+    fn a_display_of_another_value_is_rejected_at_load() {
+        assert_eval_err_contains(
+            r#"t = task(implementation = _impl, display = "full")"#,
+            r#"task display must be "pane", "view" or "terminal", got "full""#,
+        );
     }
 
     #[test]
@@ -1203,6 +1339,34 @@ aliased = base.alias(group = ["a", "b", "c", "d", "e", "f"])
 "#,
             "group levels",
         );
+    }
+
+    /// An arg the command line would set as `--tui` fails at load, by
+    /// its name or its `long`; one set only from config, or positional,
+    /// loads.
+    #[test]
+    fn a_task_arg_on_the_tui_flag_fails() {
+        for args in [
+            "{\"tui\": args.boolean()}",
+            "{\"tui\": args.string()}",
+            "{\"watch\": args.boolean(long = \"tui\")}",
+        ] {
+            assert_eval_err_contains(
+                &format!("base = task(implementation = _impl, args = {args})\n"),
+                "`--tui` is the CLI's own flag",
+            );
+        }
+        for args in [
+            "{\"tui\": args.boolean(config_only = True)}",
+            "{\"tui\": args.positional()}",
+            "{\"tui_mode\": args.string()}",
+        ] {
+            eval_snippet(&format!(
+                "base = task(implementation = _impl, args = {args})\n"
+            ))
+            .check()
+            .unwrap_or_else(|e| panic!("{args}: {e}"));
+        }
     }
 
     /// Any `traits` value fails, an empty list included.

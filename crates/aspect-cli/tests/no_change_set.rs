@@ -26,7 +26,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 
 /// A commit no scratch repository holds.
 const MISSING_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -127,7 +127,7 @@ fn aspect(args: &[&str], git_repo: bool) -> Run {
         root.join("bin").display(),
         env.get("PATH").cloned().unwrap_or_default()
     );
-    let out = Command::new(aspect_cli())
+    let out = common::aspect_command()
         .args(args)
         .current_dir(&repo)
         .env_clear()

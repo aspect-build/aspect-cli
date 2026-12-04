@@ -44,7 +44,7 @@ exit 1
 ✗ //cc4:ph  CppCompile · exit 1 · cc4/BUILD.bazel:3:11
 
 ✗ //cc:lib  CppCompile · exit 1 · cc/BUILD.bazel:2:11
-… and 3 more failures · aspect history show t-replay
+… and 3 more failures · aspect history info t-replay
 1 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.noall.console
 --- Failures tab
 ✗ //cc2:stems  CppCompile · exit 1 · cc2/BUILD.bazel:2:11

@@ -65,6 +65,16 @@ pub struct FileSink {
     /// Write the stream through a [`Trim`], as it would have been without the
     /// actions the CLI asked Bazel for, instead of every event.
     pub trim: bool,
+    /// Flush after every event, for a reader following the file as it is
+    /// written; otherwise it is written a buffer at a time.
+    pub flush_each: bool,
+    /// Values this copy keeps nowhere, replaced in every event that holds
+    /// one, an event that cannot be rid of one left out
+    /// ([`super::redact::scrub_encoded`]): the run's secrets, for the copy
+    /// a screen shows (the task history's). The stream itself, and every
+    /// other sink, is unscrubbed of them; the CLI's flag redaction still
+    /// applies there.
+    pub scrub_secrets: Vec<String>,
 }
 
 impl FileSink {
@@ -74,6 +84,8 @@ impl FileSink {
             path,
             signal,
             trim: false,
+            flush_each: false,
+            scrub_secrets: vec![],
         }
     }
 }
@@ -98,6 +110,10 @@ struct Mirror {
     /// Set for a trimmed sink, which is written the frames it lets through
     /// instead of the raw bytes.
     trim: Option<Trim>,
+    /// [`FileSink::flush_each`].
+    flush_each: bool,
+    /// [`FileSink::scrub_secrets`], each with its search built once.
+    scrubber: super::redact::Scrubber,
 }
 
 impl Mirror {
@@ -113,8 +129,16 @@ impl Mirror {
         self.signal.is_complete()
     }
 
+    /// Write one event's `bytes`, flushed with it for a sink that is
+    /// followed ([`FileSink::flush_each`]), so its reader has each event as
+    /// it comes, not a buffer's worth later.
     fn write(&mut self, bytes: &[u8]) {
-        if let Some(Err(e)) = self.out.as_mut().map(|out| out.write_all(bytes)) {
+        let flush = self.flush_each;
+        let wrote = self.out.as_mut().map(|out| {
+            out.write_all(bytes)
+                .and_then(|()| if flush { out.flush() } else { Ok(()) })
+        });
+        if let Some(Err(e)) = wrote {
             self.fail(format!("write failed: {e}"));
         }
     }
@@ -131,9 +155,17 @@ impl Mirror {
             return;
         };
         let mut frame = Vec::new();
+        let scrubber = &self.scrubber;
         push(&mut trim, &mut |envelope| {
-            prost::encoding::encode_varint(envelope.encoded.len() as u64, &mut frame);
-            frame.extend_from_slice(&envelope.encoded);
+            use super::redact::Scrubbed;
+            let scrubbed = super::redact::scrub_encoded(&envelope.encoded, scrubber);
+            let encoded = match &scrubbed {
+                Scrubbed::Kept => &envelope.encoded[..],
+                Scrubbed::Rewritten(bytes) => &bytes[..],
+                Scrubbed::Dropped => return,
+            };
+            prost::encoding::encode_varint(encoded.len() as u64, &mut frame);
+            frame.extend_from_slice(encoded);
         });
         self.trim = Some(trim);
         if !frame.is_empty() {
@@ -152,6 +184,8 @@ impl Mirrors {
                     signal: sink.signal,
                     out: None,
                     trim: sink.trim.then(Trim::new),
+                    flush_each: sink.flush_each,
+                    scrubber: super::redact::Scrubber::new(sink.scrub_secrets),
                 })
                 .collect(),
         };
@@ -186,7 +220,17 @@ impl Mirrors {
             if m.trim.is_some() {
                 m.write_trimmed(|trim, out| trim.push(envelope.clone(), &mut |e| out(e)));
             } else {
-                m.write(bytes);
+                use super::redact::Scrubbed;
+                match super::redact::scrub_encoded(&envelope.encoded, &m.scrubber) {
+                    Scrubbed::Kept => m.write(bytes),
+                    Scrubbed::Rewritten(scrubbed) => {
+                        let mut frame = Vec::with_capacity(scrubbed.len() + 5);
+                        prost::encoding::encode_varint(scrubbed.len() as u64, &mut frame);
+                        frame.extend_from_slice(&scrubbed);
+                        m.write(&frame);
+                    }
+                    Scrubbed::Dropped => {}
+                }
             }
         }
     }
@@ -1004,6 +1048,37 @@ mod tests {
         Rig::of(BuildEventStream::new(), client, client, sinks)
     }
 
+    /// A followed sink has each event on disk once the reader has passed
+    /// it on; any other is written a buffer at a time.
+    #[test]
+    fn only_a_followed_file_sink_is_flushed_per_event() {
+        let events = [started(), plain(false)];
+        let client = sleeper();
+        let (followed, (path, signal)) = file_sink();
+        let (buffered, (plain_path, plain_signal)) = file_sink();
+        let rig = sinks_rig(
+            client.id(),
+            vec![
+                FileSink {
+                    flush_each: true,
+                    ..FileSink::new(path, signal)
+                },
+                FileSink::new(plain_path, plain_signal),
+            ],
+        );
+        rig.attempt(&events);
+        rig.recv(events.len());
+        assert_eq!(std::fs::read(&followed).unwrap(), encoded_all(&events));
+        assert!(std::fs::read(&buffered).unwrap().is_empty());
+        rig.append(&encoded(&plain(true)));
+        let (joined, _, _) = rig.finish();
+        stop(client);
+        assert_eq!(joined, Ok(()));
+        let all = [started(), plain(false), plain(true)];
+        assert_eq!(take_sink(&followed), encoded_all(&all));
+        assert_eq!(take_sink(&buffered), encoded_all(&all));
+    }
+
     #[test]
     fn a_trimmed_file_sink_loses_only_the_successful_actions() {
         let events = [
@@ -1022,6 +1097,8 @@ mod tests {
                     path,
                     signal,
                     trim: true,
+                    flush_each: false,
+                    scrub_secrets: vec![],
                 },
                 FileSink::new(whole_path, whole_signal),
             ],
@@ -1055,6 +1132,8 @@ mod tests {
                 path,
                 signal,
                 trim: true,
+                flush_each: false,
+                scrub_secrets: vec![],
             }],
         );
         rig.attempt(&first);

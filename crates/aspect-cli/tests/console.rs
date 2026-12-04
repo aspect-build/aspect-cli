@@ -16,8 +16,8 @@
 mod common;
 
 use axl_runtime::console::PRESETS;
-use common::{aspect_cli, base_env};
-use std::process::{Command, Output};
+use common::base_env;
+use std::process::Output;
 
 const TASKS: &str = r#"
 load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_section", "warn")
@@ -195,7 +195,7 @@ fn run_with_files(
             .collect::<String>()
     );
     std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.args(args)
         .current_dir(dir.path())
         .env_clear()
@@ -575,7 +575,7 @@ fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
 /// A group command goes to the CI log only: the task's recorded output keeps
 /// the task's lines, and a group's title as a plain line for the heading it
 /// stands in for, but no `::group::` or `::endgroup::`, so a history replayed
-/// in a later step (`aspect history show`) does not fold its log.
+/// in a later step (`aspect history info`) does not fold its log.
 #[test]
 fn group_commands_stay_out_of_the_tasks_history() {
     let history = tempfile::tempdir().expect("history dir");
@@ -843,7 +843,7 @@ fn plain_is_refused_naming_full_and_emoji() {
 /// own; its help names each preset, in the runtime's order, and no other.
 #[test]
 fn the_feature_offers_exactly_the_runtimes_presets() {
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(["feature", "console"])
         .env_clear()
         .envs(base_env())

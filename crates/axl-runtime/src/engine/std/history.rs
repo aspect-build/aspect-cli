@@ -2,10 +2,12 @@
 //! `task.json`; see `engine::task_record`), newest first (`list`, `get`),
 //! how many it keeps (`census`, which reads them all once for `list` to
 //! answer from), the workspaces it keeps runs of and their git repositories
-//! (`workspaces`), which runs a list shows when nothing else is asked for
+//! (`workspaces`), the git checkout a directory is in (`git`), which runs
+//! a list shows when nothing else is asked for
 //! (`default_filter`), a run's
-//! kept output read back (`read_output`), how many of a task's newest
-//! builds it keeps (`builds_kept`), and the current run's entry
+//! kept output read back (`read_output`), a run as a command to run it
+//! again (`command`, its arguments never handed back), how many of a task's
+//! newest builds it keeps (`builds_kept`), and the current run's entry
 //! (`entry`, None for a task that keeps no history) and links. `aspect gc`
 //! removes the folders of workspaces since removed (`dead_workspaces`,
 //! `remove_workspace`).
@@ -432,28 +434,38 @@ fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_j
 
 /// Whether a record saying `running` is of a run no longer going (a crash's).
 fn abandoned(dir: &std::path::Path, record: &TaskRecord) -> bool {
+    if record.status != "running" || record.pid == std::process::id() {
+        return false;
+    }
     let written = std::fs::metadata(dir.join(crate::engine::task_record::FILE_NAME))
         .and_then(|m| m.modified())
         .ok();
-    record.status == "running"
-        && record.pid != std::process::id()
-        && !crate::engine::task_record::still_running(record, written)
+    !crate::engine::task_record::still_running(record, written)
 }
 
 /// How a run ended, in a word: `ok`, `failed` (a non-zero exit, not
 /// cancelled), `error` (an error ended it), `cancelled` (a non-zero exit once
 /// the run was cancelled, by the verdict's rule; a cancelled run that exits 0
-/// is `ok`), `running` or `abandoned` (`abandoned`, read by the caller). The
-/// record stores the raw cancel reading, so this applies its own copy of the
-/// rule (`Outcome::cancelled` applies the runtime's); `aspect history` shows
-/// this one.
+/// is `ok`), `replaced` (it became another command, `Command.exec()`, and
+/// was not stopped with a non-zero exit, whatever that command's code, or
+/// it never saw one), `running` or `abandoned` (`abandoned`, read by the
+/// caller). The record stores the raw cancel reading, so this applies its
+/// own copy of the rule (`Outcome::cancelled` applies the runtime's);
+/// `aspect history` shows this one.
 fn outcome_of(record: &TaskRecord, abandoned: bool) -> &'static str {
     if record.status == "running" {
         return if abandoned { "abandoned" } else { "running" };
     }
+    let failed = record.exit_code.unwrap_or(0) != 0;
     if !record.error.is_empty() {
         "error"
-    } else if record.exit_code.unwrap_or(0) == 0 {
+    } else if record.handed_over {
+        if record.cancelled && failed {
+            "cancelled"
+        } else {
+            "replaced"
+        }
+    } else if !failed {
         "ok"
     } else if record.cancelled {
         "cancelled"
@@ -464,6 +476,9 @@ fn outcome_of(record: &TaskRecord, abandoned: bool) -> &'static str {
 
 /// The most of a run's output `read_output` reads: its end.
 const OUTPUT_READ_MAX: u64 = 16 << 20;
+
+/// The lines `read_output` gives without a `limit` or `head`.
+const READ_OUTPUT_LIMIT: u32 = 5000;
 
 /// The end of `file`, from the start of the first whole line in its last
 /// `max` bytes, and how many bytes came before that; all of it when that
@@ -489,8 +504,220 @@ fn output_tail(mut file: std::fs::File, max: u64) -> std::io::Result<(Vec<u8>, u
     Ok((bytes, from + start as u64))
 }
 
+/// The most of one line `read_output` keeps of a file read with `head`:
+/// a line longer is cut there.
+const OUTPUT_LINE_MAX: usize = 256 << 10;
+
+/// Each line `reader` reads from where it is, its newline left out and cut
+/// at [`OUTPUT_LINE_MAX`] bytes, an unended last one too, handed to `keep`
+/// until it says to stop (false).
+fn each_line(
+    reader: impl std::io::Read,
+    mut keep: impl FnMut(Vec<u8>) -> bool,
+) -> std::io::Result<()> {
+    let mut reader = std::io::BufReader::with_capacity(256 << 10, reader);
+    let mut line = vec![];
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let mut chunk = &buf[..n];
+        while let Some(i) = chunk.iter().position(|&b| b == b'\n') {
+            let room = OUTPUT_LINE_MAX.saturating_sub(line.len());
+            line.extend_from_slice(&chunk[..i.min(room)]);
+            if !keep(std::mem::take(&mut line)) {
+                return Ok(());
+            }
+            chunk = &chunk[i + 1..];
+        }
+        let room = OUTPUT_LINE_MAX.saturating_sub(line.len());
+        line.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    if !line.is_empty() {
+        keep(line);
+    }
+    Ok(())
+}
+
+/// An output's first lines, its last after them, and how many lines came
+/// between ([`output_ends`]).
+type OutputEnds = (Vec<Vec<u8>>, Vec<Vec<u8>>, u64);
+
+/// `file`'s first `head` lines and the last `tail` lines after them, each
+/// cut at [`OUTPUT_LINE_MAX`] bytes, and how many lines came between: the
+/// file read once, start to end, keeping only those, so the count is exact
+/// whatever its length and what is held stays bounded.
+fn output_ends(file: std::fs::File, head: usize, tail: usize) -> std::io::Result<OutputEnds> {
+    let mut first: Vec<Vec<u8>> = vec![];
+    let mut last: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut between = 0u64;
+    each_line(file, |line| {
+        if first.len() < head {
+            first.push(line);
+            return true;
+        }
+        last.push_back(line);
+        if last.len() > tail {
+            last.pop_front();
+            between += 1;
+        }
+        true
+    })?;
+    Ok((first, last.into(), between))
+}
+
+/// The newlines in `file` from byte `from` to byte `to`, read in chunks:
+/// no further than `to` though the file grows meanwhile, as a running
+/// task's output does.
+fn line_ends_between(file: &mut std::fs::File, from: u64, to: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(from))?;
+    let mut bounded = file.take(to.saturating_sub(from));
+    let mut ends = 0u64;
+    let mut buf = vec![0u8; 256 << 10];
+    loop {
+        let n = bounded.read(&mut buf)?;
+        if n == 0 {
+            return Ok(ends);
+        }
+        ends += buf[..n].iter().filter(|&&b| b == b'\n').count() as u64;
+    }
+}
+
+/// Where in `file`'s first `before` bytes the line starts that has `lines`
+/// newlines after it: just past the `lines`th newline back from `before`,
+/// read backwards in chunks; None when there are fewer.
+fn start_of_last_lines(
+    file: &mut std::fs::File,
+    before: u64,
+    lines: u64,
+) -> std::io::Result<Option<u64>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut end = before;
+    let mut seen = 0u64;
+    let mut buf = vec![0u8; 64 << 10];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let chunk = &mut buf[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(chunk)?;
+        for (i, &b) in chunk.iter().enumerate().rev() {
+            if b == b'\n' {
+                seen += 1;
+                if seen == lines {
+                    return Ok(Some(start + i as u64 + 1));
+                }
+            }
+        }
+        end = start;
+    }
+    Ok(None)
+}
+
+/// [`output_ends`] read from the file's two ends alone, the lines between
+/// counted from what its record keeps (`counted`: its first `bytes` hold
+/// `line_ends` newlines, [`TaskRecord::output_count`]) and what follows
+/// those bytes. None where that cannot hold (the file is shorter than the
+/// count says) or the head and the tail would meet, for the caller to read
+/// the whole file instead.
+fn output_ends_counted(
+    mut file: std::fs::File,
+    head: usize,
+    tail: usize,
+    counted: crate::engine::task_record::OutputCount,
+) -> std::io::Result<Option<OutputEnds>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = file.metadata()?.len();
+    if len < counted.bytes || len == 0 {
+        return Ok(None);
+    }
+    let ends = counted.line_ends + line_ends_between(&mut file, counted.bytes, len)?;
+    let mut last = [0u8; 1];
+    file.seek(SeekFrom::Start(len - 1))?;
+    file.read_exact(&mut last)?;
+    let ended = last[0] == b'\n';
+    let total = ends + u64::from(!ended);
+    let (head_n, tail_n) = (head as u64, tail as u64);
+    if total <= head_n + tail_n {
+        return Ok(None);
+    }
+    let mut first = vec![];
+    file.seek(SeekFrom::Start(0))?;
+    each_line(&mut file, |line| {
+        first.push(line);
+        first.len() < head
+    })?;
+    let mut lasts = vec![];
+    if tail > 0 {
+        // The newline that ends the last line, if it has one, starts none.
+        let before = if ended { len - 1 } else { len };
+        let Some(from) = start_of_last_lines(&mut file, before, tail_n)? else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(from))?;
+        each_line(&mut file, |line| {
+            lasts.push(line);
+            lasts.len() < tail
+        })?;
+    }
+    Ok(Some((first, lasts, total - head_n - tail_n)))
+}
+
+/// A run's command line as typed (`argv`, the program first) as arguments to
+/// run it again, by their indices in it: without the program; before a
+/// `--`, without the flags `drop` names, each a flag that takes a value:
+/// `--x=…`, and `--x` with the argument after it.
+fn again_indices(argv: &[String], drop: &[String]) -> Vec<usize> {
+    let end = argv
+        .iter()
+        .skip(1)
+        .position(|a| a == "--")
+        .map_or(argv.len(), |p| p + 1);
+    let mut out = vec![];
+    let mut skip = false;
+    for (i, arg) in argv.iter().enumerate().take(end).skip(1) {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if drop.iter().any(|d| arg == d) {
+            skip = true;
+            continue;
+        }
+        let with_value = drop.iter().any(|d| {
+            arg.strip_prefix(d.as_str())
+                .is_some_and(|rest| rest.starts_with('='))
+        });
+        if !with_value {
+            out.push(i);
+        }
+    }
+    out.extend(end..argv.len());
+    out
+}
+
+/// A checkout ([`engine_history::checkout_of`]) as `git` gives it.
+fn shown_checkout(
+    (repo, origin, branch): (std::path::PathBuf, Option<String>, Option<String>),
+) -> serde_json::Value {
+    serde_json::json!({
+        "repo": repo.to_string_lossy(),
+        "origin": origin,
+        "branch": branch,
+    })
+}
+
 /// The outcomes `list` filters by.
-const OUTCOMES: &[&str] = &["ok", "failed", "error", "cancelled", "running", "abandoned"];
+const OUTCOMES: &[&str] = &[
+    "ok",
+    "failed",
+    "error",
+    "cancelled",
+    "replaced",
+    "running",
+    "abandoned",
+];
 
 #[starlark_module]
 fn history_methods(registry: &mut MethodsBuilder) {
@@ -531,7 +758,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// itself, as the CLI files a run there; every workspace's for `workspace = "*"`; an empty
     /// one is an error. Only those of task `kind` (its kind, or as typed
     /// after `aspect`: `build`, `worktree add`), those that ended `outcome` (`ok`, `failed`, `error`,
-    /// `cancelled`, `running`, `abandoned`), those run on git `branch` and
+    /// `cancelled`, `replaced`, `running`, `abandoned`), those run on git `branch` and
     /// those of `tasks` (each as typed after `aspect`: `build`, `history
     /// list`), when given, and with `builds`, only those that started Bazel;
     /// `default_filter()` gives the ones a list shows when nothing else is
@@ -591,7 +818,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// The `list` keyword arguments for the runs a list shows when nothing
     /// else is asked for, as a dict: `{"tasks": tasks}` when `tasks` (each
     /// as typed after `aspect`) names any, as the History feature's
-    /// `default_tasks` does when `config.axl` sets it, else `{"builds":
+    /// `main_tasks` does when `config.axl` sets it, else `{"builds":
     /// True}`, the runs that started Bazel. Used so:
     /// `history.list(**history.default_filter(tasks = names))`.
     fn default_filter<'v>(
@@ -687,6 +914,24 @@ fn history_methods(registry: &mut MethodsBuilder) {
             .collect())
     }
 
+    /// The git checkout directory `dir` is in, as a dict: `repo`, its
+    /// common git directory, resolved (the same for a clone and each of its
+    /// worktrees, as `workspaces` names a workspace's); `origin`, its
+    /// `remote.origin.url` with any login left out, as `workspaces` gives it
+    /// (None without one); and `branch`, the branch checked out (None when
+    /// `HEAD` is detached). None outside a checkout, or where git does not
+    /// answer. Runs git.
+    fn git<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] dir: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<Value<'v>>> {
+        Ok(NoneOr::from_option(
+            engine_history::checkout_of(std::path::Path::new(dir))
+                .map(|checkout| eval.heap().alloc(shown_checkout(checkout))),
+        ))
+    }
+
     /// The folders of workspaces since removed, which `aspect gc` removes,
     /// as a dict: `max_age_days`, how long a run is kept (the records' age,
     /// which a dead workspace's newest run is past), and `workspaces`, each
@@ -737,24 +982,44 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// `build.output_feed()` gives lines; None when it kept none (no such
     /// file), an error when it is there but cannot be opened or read
     /// (`cannot read <path>: <why>`). Only the file's last 16 MiB is read,
-    /// from its first whole line. A dict: `lines`, its last `limit` lines,
-    /// oldest first, each a dict of `text` (escape sequences stripped),
-    /// `links` (`[start, end, url]` by character of `text`) and `colour`
-    /// (the same text, its colour kept); `dropped`, how many lines of what
-    /// was read came before those; and `dropped_bytes`, how much of the file
-    /// before what was read.
+    /// from its first whole line. A dict: `lines`, its last `limit` lines
+    /// (5000 when not given), oldest first, each a dict of `text` (escape
+    /// sequences stripped), `links` (`[start, end, url]` by character of
+    /// `text`) and `colour` (the same text, its colour kept); `dropped`,
+    /// how many lines of what was read came before those; `dropped_bytes`,
+    /// how much of the file before what was read; and `head`, empty. With
+    /// `head`, the whole file is read instead, holding only its first
+    /// `head` lines (`head`, as `lines` are) and the last `limit` lines
+    /// after them (`lines`, `head` of them when `limit` is not given), each
+    /// cut at 256 KiB: `dropped` is then exactly how many lines came
+    /// between, and `dropped_bytes` 0. Where the record says how much of
+    /// the file was counted as its run ended (`output_count`), only the
+    /// file's two ends and what was written after that count are read.
     fn read_output<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] record: Value<'v>,
-        #[starlark(require = named, default = 5000)] limit: u32,
+        #[starlark(require = named, default = NoneOr::None)] limit: NoneOr<u32>,
+        #[starlark(require = named, default = 0)] head: u32,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneOr<Value<'v>>> {
-        let dir = starlark::values::dict::DictRef::from_value(record)
+        let limit = match limit {
+            NoneOr::Other(limit) => limit,
+            NoneOr::None if head > 0 => head,
+            NoneOr::None => READ_OUTPUT_LIMIT,
+        };
+        let dict = starlark::values::dict::DictRef::from_value(record);
+        let dir = dict
+            .as_ref()
             .and_then(|d| d.get_str("dir"))
             .and_then(|v| v.unpack_str().map(str::to_owned))
             .ok_or_else(|| {
                 anyhow::anyhow!("read_output: expected a record from list() or get()")
             })?;
+        let record_value = dict
+            .and_then(|d| d.get_str("output_count"))
+            .and_then(|v| v.to_json_value().ok())
+            .map(|counted| serde_json::json!({"output_count": counted}))
+            .unwrap_or_default();
         let path = std::path::Path::new(&dir).join(crate::out::OUTPUT_ANSI);
         if !unlinked(std::path::Path::new(&dir), crate::out::OUTPUT_ANSI) {
             return Ok(NoneOr::None);
@@ -765,6 +1030,41 @@ fn history_methods(registry: &mut MethodsBuilder) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(NoneOr::None),
             Err(e) => return Err(fail(e)),
         };
+        let shown = |raw: &[u8]| {
+            let (text, links, colour) = bazel::console::feed::line_of(raw);
+            serde_json::json!({"text": text, "links": links, "colour": colour})
+        };
+        if head > 0 {
+            let counted = record_value["output_count"].as_object().and_then(|c| {
+                Some(crate::engine::task_record::OutputCount {
+                    bytes: c.get("bytes")?.as_u64()?,
+                    line_ends: c.get("line_ends")?.as_u64()?,
+                })
+            });
+            let read = match counted {
+                Some(counted) => {
+                    let copy = file.try_clone().map_err(fail)?;
+                    output_ends_counted(copy, head as usize, limit as usize, counted)
+                        .map_err(fail)?
+                }
+                None => None,
+            };
+            let (first, last, between) = match read {
+                Some(read) => read,
+                None => {
+                    use std::io::Seek;
+                    let mut file = file;
+                    file.rewind().map_err(fail)?;
+                    output_ends(file, head as usize, limit as usize).map_err(fail)?
+                }
+            };
+            return Ok(NoneOr::Other(eval.heap().alloc(serde_json::json!({
+                "head": first.iter().map(|l| shown(l)).collect::<Vec<_>>(),
+                "lines": last.iter().map(|l| shown(l)).collect::<Vec<_>>(),
+                "dropped": between,
+                "dropped_bytes": 0,
+            }))));
+        }
         let (bytes, dropped_bytes) = output_tail(file, OUTPUT_READ_MAX).map_err(fail)?;
         let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         let all: Vec<&[u8]> = if text.is_empty() {
@@ -773,14 +1073,9 @@ fn history_methods(registry: &mut MethodsBuilder) {
             text.split(|&b| b == b'\n').collect()
         };
         let skip = all.len().saturating_sub(limit as usize);
-        let lines: Vec<serde_json::Value> = all[skip..]
-            .iter()
-            .map(|raw| {
-                let (text, links, colour) = bazel::console::feed::line_of(raw);
-                serde_json::json!({"text": text, "links": links, "colour": colour})
-            })
-            .collect();
+        let lines: Vec<serde_json::Value> = all[skip..].iter().map(|raw| shown(raw)).collect();
         Ok(NoneOr::Other(eval.heap().alloc(serde_json::json!({
+            "head": [],
             "lines": lines,
             "dropped": skip,
             "dropped_bytes": dropped_bytes,
@@ -855,7 +1150,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// The folder of this run's entry in the history, as a record's `dir`
     /// names it; None when it keeps none: its task sets
     /// `task(keep_history = False)`, or the history could not be written.
-    /// What points a reader at `aspect history show` checks it first.
+    /// What points a reader at `aspect history info` or `open` checks it first.
     fn entry<'v>(
         #[allow(unused)] this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -865,6 +1160,100 @@ fn history_methods(registry: &mut MethodsBuilder) {
                 .history
                 .entry()
                 .map(|dir| dir.to_string_lossy().into_owned()),
+        ))
+    }
+
+    /// The error `aspect history open <id>` prints where the terminal UI
+    /// could not open for it, as the CLI judged it at its start (the whole
+    /// reason: `--tui=false`, then the terminal's, which
+    /// `std.term.tui_can_open` says alone); None where it could.
+    fn open_refusal<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] id: &str,
+    ) -> anyhow::Result<NoneOr<String>> {
+        Ok(NoneOr::from_option(
+            engine_history::tui_refusal_reason().map(|why| engine_history::open_refusal(id, &why)),
+        ))
+    }
+
+    /// The run with task ID `id` (or whose entry's folder is named `id`)
+    /// as a command to run it again: this CLI's own binary with the run's
+    /// arguments as typed, not redacted, which the command never hands back
+    /// (`std.process.Command`, ready for `current_dir`, streams and
+    /// `spawn`). Before a `--` (the CLI's flags, not Bazel's arguments), the
+    /// flags `drop` names, each a flag that takes a value, are left out with
+    /// it: `--x=…`, and `--x` with the argument after it. A run the TUI
+    /// typed with variables (`$TOKEN`, its record's `typed_argv`) has them
+    /// expanded anew from this process's environment, as its record keeps
+    /// none of their values, and the command tells the run its words as
+    /// typed and the new values (`ASPECT_TUI_TYPED`), its secrets; an error
+    /// names a variable that is unset now. With
+    /// `task_id`, the run again is given that ID: `--task:id=<task_id>`
+    /// before its first flag (before any `--`), as the TUI gives a command
+    /// typed at its prompt one, and in its typed words at the same place.
+    /// None when the run is not kept, or its record's command line was
+    /// redacted on disk (once its files were pruned, or from the start,
+    /// where its typed words could not be matched), as running that would
+    /// pass the redactions on.
+    fn command<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] id: &str,
+        #[starlark(require = named, default = UnpackList::default())] drop: UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] task_id: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<crate::engine::std::process::Command>> {
+        let history = RuntimeEnv::from_eval(eval)?.history.clone();
+        let Some((_, record)) = history.record(id).filter(|(_, r)| !r.argv_redacted) else {
+            return Ok(NoneOr::None);
+        };
+        use crate::engine::task_record::{TYPED_VAR, TypedLine, expand_typed, names_variable};
+        let mut argv = record.argv.clone();
+        let mut values = vec![];
+        let typed = record.typed_argv.len() == argv.len()
+            && record.typed_argv.iter().any(|t| names_variable(t));
+        if typed {
+            for (word, typed) in argv.iter_mut().zip(&record.typed_argv) {
+                if names_variable(typed) {
+                    let (expanded, gave) = expand_typed(typed, |name| std::env::var(name).ok())?;
+                    *word = expanded;
+                    values.extend(gave);
+                }
+            }
+        }
+        let kept = again_indices(&argv, &drop.items);
+        let mut args: Vec<String> = kept.iter().map(|&i| argv[i].clone()).collect();
+        let mut typed_words: Vec<String> = if typed {
+            kept.iter().map(|&i| record.typed_argv[i].clone()).collect()
+        } else {
+            vec![]
+        };
+        if let NoneOr::Other(task_id) = task_id {
+            // Before its first flag: its words, the task's name, come first.
+            let at = args
+                .iter()
+                .position(|a| a.starts_with('-'))
+                .unwrap_or(args.len());
+            let flag = format!("--task:id={task_id}");
+            if typed {
+                typed_words.insert(at, crate::engine::task_record::typed_form(&flag));
+            }
+            args.insert(at, flag);
+        }
+        let exe = std::env::current_exe()?;
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(&args);
+        if typed {
+            // The run again records its words as typed, and its variables'
+            // values as its secrets, as the run the TUI typed did.
+            let words = std::iter::once(crate::engine::task_record::typed_form(
+                &exe.to_string_lossy(),
+            ))
+            .chain(typed_words)
+            .collect();
+            cmd.env(TYPED_VAR, TypedLine { words, values }.to_json());
+        }
+        Ok(NoneOr::Other(
+            crate::engine::std::process::Command::from_std(cmd),
         ))
     }
 
@@ -896,7 +1285,9 @@ mod tests {
     }
 
     /// A cancel names the outcome only of a run that failed, as the verdict
-    /// reads it: a cancelled run that exits 0 is `ok`.
+    /// reads it: a cancelled run that exits 0 is `ok`. A run that handed
+    /// over is `replaced` unless it was stopped and its program's code is
+    /// not 0.
     #[test]
     fn a_cancel_names_only_a_failed_run() {
         for (record, want) in [
@@ -905,6 +1296,41 @@ mod tests {
             (ended(Some(8), "", true), "cancelled"),
             (ended(Some(0), "", true), "ok"),
             (ended(None, "boom", true), "error"),
+            (
+                TaskRecord {
+                    handed_over: true,
+                    ..ended(None, "", false)
+                },
+                "replaced",
+            ),
+            (
+                TaskRecord {
+                    handed_over: true,
+                    ..ended(Some(3), "", false)
+                },
+                "replaced",
+            ),
+            (
+                TaskRecord {
+                    handed_over: true,
+                    ..ended(Some(0), "", true)
+                },
+                "replaced",
+            ),
+            (
+                TaskRecord {
+                    handed_over: true,
+                    ..ended(Some(130), "", true)
+                },
+                "cancelled",
+            ),
+            (
+                TaskRecord {
+                    handed_over: true,
+                    ..ended(None, "boom", true)
+                },
+                "error",
+            ),
         ] {
             assert_eq!(outcome_of(&record, false), want, "{record:?}");
         }
@@ -1211,6 +1637,100 @@ mod tests {
         assert_eq!(shown(&format!("{}/e/out.log", above.display())), want);
     }
 
+    /// A dropped flag goes with its value, written with `=` or as the next
+    /// argument; a flag it starts (`--task:idle`), and a word after a `--`,
+    /// stay.
+    #[test]
+    fn a_dropped_flag_goes_with_its_value() {
+        let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let drop = v(&["--task:id"]);
+        let again = |argv: &[String], drop: &[String]| -> Vec<String> {
+            super::again_indices(argv, drop)
+                .into_iter()
+                .map(|i| argv[i].clone())
+                .collect()
+        };
+        assert_eq!(
+            again(
+                &v(&[
+                    "/bin/aspect",
+                    "build",
+                    "--task:id",
+                    "abc",
+                    "//x",
+                    "--task:id=def",
+                    "--task:idle=1",
+                    "--task:name",
+                    "n",
+                    "//y"
+                ]),
+                &drop,
+            ),
+            v(&["build", "//x", "--task:idle=1", "--task:name", "n", "//y"])
+        );
+    }
+
+    /// A run's arguments to run it again: the program and the dropped
+    /// flags left out before a `--`, Bazel's arguments after it as they
+    /// were.
+    #[test]
+    fn a_runs_arguments_again() {
+        let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let drop = v(&["--task:id"]);
+        let again = |argv: &[String], drop: &[String]| -> Vec<String> {
+            super::again_indices(argv, drop)
+                .into_iter()
+                .map(|i| argv[i].clone())
+                .collect()
+        };
+        assert_eq!(
+            again(
+                &v(&[
+                    "/bin/aspect",
+                    "test",
+                    "--task:id=abc",
+                    "//a",
+                    "--",
+                    "--task:id",
+                    "x"
+                ]),
+                &drop,
+            ),
+            v(&["test", "//a", "--", "--task:id", "x"])
+        );
+        assert_eq!(
+            again(&v(&["/bin/aspect", "test", "--task:id"]), &drop),
+            v(&["test"]),
+            "a flag with no value left is dropped alone"
+        );
+        assert_eq!(again(&[], &drop), Vec::<String>::new());
+    }
+
+    /// `git` gives a checkout as a dict of its repo, origin and branch, and
+    /// None for a directory in no checkout.
+    #[test]
+    fn git_gives_a_checkout_or_none() {
+        assert_eq!(
+            shown_checkout((
+                std::path::PathBuf::from("/w/.git"),
+                None,
+                Some("main".into())
+            )),
+            serde_json::json!({"repo": "/w/.git", "origin": null, "branch": "main"})
+        );
+        let plain = tempfile::tempdir().unwrap();
+        let code = format!(
+            r#"
+def _impl(ctx):
+    return 0 if ctx.std.history.git("{}") == None else 1
+
+t = task(implementation = _impl)
+"#,
+            plain.path().display()
+        );
+        assert_eq!(crate::test::eval(&code).run_task(0).unwrap(), Some(0));
+    }
+
     /// A long output is read from its first whole line in the limit, a line
     /// that starts right at the cut included, with how much came before.
     #[test]
@@ -1227,5 +1747,95 @@ mod tests {
         assert_eq!(tail("one\ntwo\nsix\n", 9), ("two\nsix\n".into(), 4));
         assert_eq!(tail("one\ntwo\nsix\n", 7), ("six\n".into(), 8));
         assert_eq!(tail("abcdefghijkl", 4), ("".into(), 12));
+    }
+
+    /// Read with a head, an output gives its first lines, its last after
+    /// them and exactly how many came between, however long; a short one
+    /// is all head and tail; a line past the cap is cut.
+    #[test]
+    fn an_outputs_ends_count_what_is_between() {
+        let ends = |text: &[u8], head, tail| {
+            let mut f = tempfile::tempfile().unwrap();
+            std::io::Write::write_all(&mut f, text).unwrap();
+            std::io::Seek::rewind(&mut f).unwrap();
+            let (first, last, between) = super::output_ends(f, head, tail).unwrap();
+            let text = |v: Vec<Vec<u8>>| {
+                v.into_iter()
+                    .map(|l| String::from_utf8(l).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            (text(first), text(last), between)
+        };
+        let lines: String = (1..=600).map(|i| format!("line {i}\n")).collect();
+        let (first, last, between) = ends(lines.as_bytes(), 40, 3);
+        assert_eq!(
+            (first.len(), first[0].as_str(), first[39].as_str()),
+            (40, "line 1", "line 40")
+        );
+        assert_eq!(last, ["line 598", "line 599", "line 600"]);
+        assert_eq!(between, 557);
+        assert_eq!(
+            ends(b"a\nb\n\nc", 2, 3),
+            (vec!["a".into(), "b".into()], vec!["".into(), "c".into()], 0)
+        );
+        assert_eq!(ends(b"", 2, 3), (vec![], vec![], 0));
+        let long = [vec![b'x'; super::OUTPUT_LINE_MAX + 10], b"\nend\n".to_vec()].concat();
+        let (first, last, between) = ends(&long, 1, 1);
+        assert_eq!(
+            (first[0].len(), last, between),
+            (super::OUTPUT_LINE_MAX, vec!["end".to_owned()], 0)
+        );
+    }
+
+    /// Read from its ends with a kept count, an output gives what the whole
+    /// read gives, the count only of what its record counted (a prefix,
+    /// what was written after it counted anew), ended or not, a line past
+    /// the cap included; a count the file is shorter than, or ends that
+    /// would meet, is left to the whole read.
+    #[test]
+    fn an_outputs_ends_read_with_a_kept_count_agree_with_the_whole_read() {
+        use crate::engine::task_record::OutputCount;
+        let file = |text: &[u8]| {
+            let mut f = tempfile::tempfile().unwrap();
+            std::io::Write::write_all(&mut f, text).unwrap();
+            std::io::Seek::rewind(&mut f).unwrap();
+            f
+        };
+        let count = |text: &[u8], bytes: usize| OutputCount {
+            bytes: bytes as u64,
+            line_ends: text[..bytes].iter().filter(|&&b| b == b'\n').count() as u64,
+        };
+        let long = [vec![b'x'; super::OUTPUT_LINE_MAX + 10], b"\n".to_vec()].concat();
+        let many: Vec<u8> = (1..=600)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
+        let unended = [many.clone(), b"last".to_vec()].concat();
+        let with_long = [many.clone(), long.clone(), many.clone()].concat();
+        for text in [&many, &unended, &with_long] {
+            for (head, tail) in [(40, 3), (1, 1), (40, 0), (5, 200)] {
+                let whole = super::output_ends(file(text), head, tail).unwrap();
+                for at in [text.len(), text.len() / 2, 0] {
+                    let counted =
+                        super::output_ends_counted(file(text), head, tail, count(text, at))
+                            .unwrap();
+                    assert_eq!(counted.as_ref(), Some(&whole), "{head} {tail} at {at}");
+                }
+            }
+        }
+        let short = b"a\nb\nc\n";
+        assert_eq!(
+            super::output_ends_counted(file(short), 2, 1, count(short, 6)).unwrap(),
+            None,
+            "the ends meet"
+        );
+        let past = OutputCount {
+            bytes: 1 << 20,
+            line_ends: 3,
+        };
+        assert_eq!(
+            super::output_ends_counted(file(&many), 2, 1, past).unwrap(),
+            None,
+            "a count the file is shorter than"
+        );
     }
 }

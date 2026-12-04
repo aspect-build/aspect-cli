@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
+use common::base_env;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -37,7 +37,7 @@ fn isolated(mut cmd: Command, dir: &Path) -> Command {
 /// The CLI with `args`, under [`base_env`] minus any color variable but
 /// `vars`; asserts it succeeded.
 fn aspect(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> Output {
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.env_clear().envs(base_env());
     let output = isolated(cmd, dir)
         .env("ASPECT_CLI_CACHE", dir.join("cache"))
