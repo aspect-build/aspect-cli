@@ -29,8 +29,10 @@ def _go_list(values: list[str]) -> str:
     return "[" + " ".join(values) + "]"
 
 def attr_strings(rule: orion.Rule, key: str) -> list[str]:
-    """Gazelle's `AttrStrings`: the strings of a literal list, or nothing."""
-    value = rule.attr(key)
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or nothing."""
+    value = rule.expr(key)
+    if type(value) == "orion.Expr":
+        value = value.list
     if type(value) != "list":
         return []
     return [v for v in value if type(v) == "string"]

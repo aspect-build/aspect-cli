@@ -682,7 +682,10 @@ def _is_empty(r: struct) -> bool:
     return True
 
 def _attr_strings(rule: orion.Rule, key: str) -> list[str]:
-    value = rule.attr(key)
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or none."""
+    value = rule.expr(key)
+    if type(value) == "orion.Expr":
+        value = value.list
     if type(value) != "list":
         return []
     return [v for v in value if type(v) == "string"]

@@ -381,6 +381,15 @@ def _expand_srcs(files: list[str], value: typing.Any) -> list[str] | None:
             out.append(s)
     return out
 
+def _attr_strings(rule: orion.Rule, key: str) -> list[str] | None:
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or None for any other value."""
+    value = rule.expr(key)
+    if type(value) == "orion.Expr":
+        value = value.list
+    if type(value) != "list":
+        return None
+    return [v for v in value if type(v) == "string"]
+
 def _srcs_pinned(r: orion.Rule) -> bool:
     """`srcsArePinned`: `srcs` is not a list expression, or its assignment is marked `# keep`. Stricter than the merge, which replaces a name such as `SRCS` and merges platform `select()`s."""
     o = r.ownership("srcs")
@@ -819,8 +828,7 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
         project = pnpm.project_of(state, ctx.rel)
         if project != None:
             attrs["node_modules"] = _relative_label(ctx.rel, project, cfg["npm_link_all_name"])
-        srcs = p.attr("srcs")
-        srcs = [s for s in srcs if type(s) == "string"] if type(srcs) == "list" else []
+        srcs = _attr_strings(p, "srcs") or []
         attrs["proto_srcs"] = srcs
         imports = {}
         for src in srcs:
@@ -896,8 +904,8 @@ def _proto_provides(rel: str, proto_srcs: list[str], r: orion.Rule | None) -> li
 
 def _imports(ctx: orion.RuleContext, rule: orion.Rule):
     if rule.kind == "ts_proto_library":
-        srcs = rule.attr("proto_srcs")
-        if type(srcs) != "list":
+        srcs = _attr_strings(rule, "proto_srcs")
+        if srcs == None:
             return None
         return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in _proto_provides(ctx.rel, srcs, rule)])
     if rule.kind == "ts_config":

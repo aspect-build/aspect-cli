@@ -182,8 +182,10 @@ def _import_prefix_of(ctx: orion.GenerateContext) -> str:
     return prefix
 
 def _attr_strings(rule: orion.Rule, key: str) -> list[str] | None:
-    """Gazelle's `AttrStrings`: the strings of a literal list, or None for anything else."""
-    value = rule.attr(key)
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or None for any other value."""
+    value = rule.expr(key)
+    if type(value) == "orion.Expr":
+        value = value.list
     if type(value) != "list":
         return None
     return [v for v in value if type(v) == "string"]

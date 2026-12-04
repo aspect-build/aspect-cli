@@ -76,8 +76,10 @@ def _kind_matches(ctx: orion.GenerateContext, kind: str, expected: str) -> bool:
     return kind == ctx.map_kind(expected) or ctx.alias_kind(kind) == expected
 
 def _attr_strings(rule: orion.Rule, key: str) -> list[str]:
-    """`AttrStrings`: the strings of a literal list, or none."""
-    value = rule.attr(key)
+    """`AttrStrings`: the strings of a list expression, whatever else it holds, or none."""
+    value = rule.expr(key)
+    if type(value) == "orion.Expr":
+        value = value.list
     if type(value) != "list":
         return []
     return [v for v in value if type(v) == "string"]
