@@ -477,7 +477,12 @@ CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
 for output worth keeping, `"null"`, or `"inherit"`) and leads its own group
 with `process_group(0)`, so a Ctrl+C on the CLI does not reach it. One
 backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
-waits a bounded time for it, and then it dies when it next writes.
+waits a bounded time for it, and then it dies when it next writes. A file
+given to `stdout(...)` or `stderr(...)` is the next spawned child's alone:
+the command closes its own handle on it once the child has it, so a task can
+spawn any number of commands with files of their own, and spawning the same
+command again writes that stream to `/dev/null` unless it is given another
+file first.
 
 **§18 Commands and their help.** What you type is a command. Every command
 is a task you can program, except the built-in commands (`describe`,
