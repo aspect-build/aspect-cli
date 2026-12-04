@@ -176,6 +176,7 @@ It writes nothing and exits 1 when an argument has no equivalent, or when the la
 )
 
 configure = task(
+    category = "code",
     summary = "Generate and update BUILD files with Orion",
     description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`; they run in the order the modules are declared. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default.
 
