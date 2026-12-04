@@ -757,8 +757,12 @@ def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_la
         elif "*" not in e:
             _add_import(imports, _new_import(paths.join(ctx.rel, e), e, pkg_path, optional = True))
     _add_package_json_files(ctx, cfg, pkg_path, files, data_files, sources, imports)
+
+    # A package is not publishable without its package.json: a source when this rule owns it, else a dep on the rule that does, such as one of a `js_files` group.
     if PACKAGE_JSON in data_files:
         sources[PACKAGE_JSON] = True
+    else:
+        _add_import(imports, _new_import(pkg_path, PACKAGE_JSON, pkg_path, optional = True))
     kind = "js_library" if cfg["package_target_kind"] == "js_library" else "npm_package"
     name = render_npm_package_name(cfg, package_name)
     info = {

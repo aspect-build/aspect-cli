@@ -83,7 +83,7 @@
     "aspect-gazelle-js/npm_package_files": "pass",
     "aspect-gazelle-js/npm_package_files_lib": "pass",
     "aspect-gazelle-js/npm_package_lib_target_name": "pass",
-    "aspect-gazelle-js/npm_package_owned_package_json": "fail",
+    "aspect-gazelle-js/npm_package_owned_package_json": "pass",
     "aspect-gazelle-js/npm_package_target_enabled": "pass",
     "aspect-gazelle-js/npm_package_target_name": "pass",
     "aspect-gazelle-js/npm_package_target_referenced": "pass",
