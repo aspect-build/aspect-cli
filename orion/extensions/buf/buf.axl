@@ -67,9 +67,12 @@ def _parse_bool(s: str) -> bool | None:
 # The non-ASCII runes Go's `encoding/json` folds onto an ASCII letter when it matches a key to a field name.
 _JSON_FOLD = {0x17f: "S", 0x212a: "K"}
 
-_EMPTY_MODULE_CONFIG = {"path": "", "excludes": []}
+# A Go slice as the decoders hold it: its first `len` elements of the backing `array`.
+_NIL_SLICE = {"len": 0, "array": []}
 
-_EMPTY_BUF_MODULE = {"version": "", "name": "", "build": {"excludes": []}, "modules": []}
+_EMPTY_MODULE_CONFIG = {"path": "", "excludes": _NIL_SLICE}
+
+_EMPTY_BUF_MODULE = {"version": "", "name": "", "build": {"excludes": _NIL_SLICE}, "modules": _NIL_SLICE}
 
 def _unmarshal_error(value: typing.Any, go_type: str) -> str:
     """yaml.v3's error for a value that does not decode into `go_type`, without its line number."""
@@ -107,21 +110,39 @@ def _string(dec: dict[str, typing.Any], value: typing.Any, have: str) -> tuple:
         return (value, None)
     return _mismatch(dec, value, "string", have)
 
-def _list(dec: dict[str, typing.Any], value: typing.Any, have: list, go_type: str, item: typing.Callable, empty: typing.Any) -> tuple:
-    """A value decoded into a Go slice field holding `have`, as `(items, error)`: JSON decodes each element into the one `have` has at its index and keeps a null one, YAML decodes into new elements and drops null ones."""
+def _list(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any], go_type: str, item: typing.Callable, empty: typing.Any) -> tuple:
+    """A value decoded into a Go slice field holding the slice `have`, as `(slice, error)`; a null or an empty list makes a new, empty one.
+
+    JSON decodes element `i` into element `i` of `have`'s backing array, past its length
+    too, and appends past the array's end, as Go's decoder reslices within the capacity:
+    an element an earlier key's longer list left there reappears, and a null element
+    keeps it. YAML decodes into new elements and drops null ones."""
     if value == None:
-        return ([], None)
+        return (_NIL_SLICE, None)
     if type(value) != "list":
         return _mismatch(dec, value, go_type, have)
-    out = []
+    if not value:
+        return (_NIL_SLICE, None)
+    if not dec["json"]:
+        array = []
+        for v in value:
+            if v == None:
+                continue
+            decoded, err = item(dec, v, empty)
+            if err != None:
+                return (None, err)
+            array.append(decoded)
+        return ({"len": len(array), "array": array}, None)
+    array = list(have["array"])
     for i, v in enumerate(value):
-        if v == None and not dec["json"]:
-            continue
-        decoded, err = item(dec, v, have[i] if dec["json"] and i < len(have) else empty)
-        if err != None:
-            return (None, err)
-        out.append(decoded)
-    return (out, None)
+        if i == len(array):
+            array.append(empty)
+        array[i], _ = item(dec, v, array[i])
+    return ({"len": len(value), "array": array}, None)
+
+def _items(slice: dict[str, typing.Any]) -> list:
+    """A Go slice's elements."""
+    return slice["array"][:slice["len"]]
 
 def _entries(dec: dict[str, typing.Any], value: typing.Any) -> list | None:
     """A mapping's `(key, value)` entries in file order, every occurrence of a repeated key for JSON and its last for YAML, or None when `value` is not a mapping."""
@@ -147,7 +168,7 @@ def _struct(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typin
         out[name] = decoded
     return (out, None)
 
-def _strings(dec: dict[str, typing.Any], value: typing.Any, have: list[str]) -> tuple:
+def _strings(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
     """A value decoded into a Go `[]string` field."""
     return _list(dec, value, have, "[]string", _string, "")
 
@@ -159,7 +180,7 @@ def _module_config(dec: dict[str, typing.Any], value: typing.Any, have: dict[str
     """A value decoded into rules_buf's `ModuleConfig`."""
     return _struct(dec, value, have, "buf.ModuleConfig", {"path": _string, "excludes": _strings})
 
-def _module_configs(dec: dict[str, typing.Any], value: typing.Any, have: list) -> tuple:
+def _module_configs(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
     """A value decoded into a `[]ModuleConfig` field."""
     return _list(dec, value, have, "[]buf.ModuleConfig", _module_config, _EMPTY_MODULE_CONFIG)
 
@@ -233,7 +254,8 @@ def _load_module(ctx: orion.ConfigureContext) -> tuple:
         module, err = parsed
         if err != None:
             return (None, "", "buf: unable to parse buf config file at %s, err: %s" % (name, err))
-        return ({"version": module["version"], "excludes": module["build"]["excludes"], "modules": module["modules"]}, name, None)
+        modules = [{"path": m["path"], "excludes": _items(m["excludes"])} for m in _items(module["modules"])]
+        return ({"version": module["version"], "excludes": _items(module["build"]["excludes"]), "modules": modules}, name, None)
     return (None, "", None)
 
 def _set_strip_import_prefix(ctx: orion.ConfigureContext) -> None:

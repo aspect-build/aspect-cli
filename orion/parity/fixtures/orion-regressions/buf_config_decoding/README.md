@@ -18,7 +18,12 @@ field, with yaml.v3 over what JSON set:
 - `d`'s second `build` decodes into what the first set, so `d/skip` stays excluded;
 - `r`'s first `version` is the wrong type for JSON, so YAML decodes the file and
   refuses its repeated `version`: the config is logged and ignored, and `r/m` is no
-  module root.
+  module root;
+- `s`'s `Modules` shortens the list `modules` set, and `MODULES` lengthens it again
+  over the array Go's decoder kept, so its second module is `b` again: `s/c` and `s/b`
+  are module roots, `s/a` is not;
+- `g`'s `BUILD` nulls keep the elements the earlier lists left, so its excludes are
+  `x` and `q`, and only `g/q1` is excluded.
 
 The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
 v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned
