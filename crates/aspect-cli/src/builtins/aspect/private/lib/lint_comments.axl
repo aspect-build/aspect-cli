@@ -82,9 +82,9 @@ def parse_marker(marker):
 def suggestion_block(replacement, current, start_line, end_line, vcs):
     """Render a fenced suggestion block.
 
-    GitHub: a bare ```suggestion fence — GitHub always replaces exactly
-    the commented-on line (the range is implicit in the comment anchor),
-    so start/end/current are ignored.
+    GitHub: a bare ```suggestion fence. GitHub replaces exactly the lines
+    the comment covers (`start_line` through `line`), so start/end/current
+    are ignored.
 
     GitLab: ```suggestion:-X+Y where the comment is anchored on
     `current` (the new-side line the discussion sits on), and the block
@@ -189,9 +189,9 @@ def can_attempt_comment(window: DiffWindow, path: str, line: int, start_line = N
 
 def patch_suggestions(fs, path: str) -> list:
     """Each edit the fix patch at `path` suggests, as `(file, block)` with
-    `block` from `hunk_edit_blocks`. Empty for a patch larger than
-    `PATCH_CAP` (its last hunk would be cut short) or one that can't be
-    read, and no block that changes nothing or whose replacement holds
+    `block` from `hunk_edit_blocks`, in the work-tree lines it replaces.
+    Empty for a patch larger than `PATCH_CAP` (its last hunk would be cut
+    short) or one that can't be read, and no block whose replacement holds
     U+FFFD: the patch's bytes there aren't UTF-8, and committing the
     suggestion would write U+FFFD in their place."""
     err, meta = catch(fs.metadata, path, types = [std.io.Error])
@@ -201,6 +201,6 @@ def patch_suggestions(fs, path: str) -> list:
     for f in parse(fs.try_read_to_string_capped(path, PATCH_CAP)):
         for hunk in f["hunks"]:
             for block in hunk_edit_blocks(hunk):
-                if (block["adds"] or block["removes"]) and "\ufffd" not in block["replacement"]:
+                if "\ufffd" not in block["replacement"]:
                     out.append((f["file"], block))
     return out
