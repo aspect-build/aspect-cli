@@ -1,0 +1,13 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:defs.bzl", "json_group")
+
+json_group(name = "jsons")
+
+ts_project(
+    name = "lib",
+    # keep
+    srcs = [
+        "index.ts",
+        ":jsons_files",
+    ],
+)

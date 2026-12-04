@@ -3470,7 +3470,7 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
         };
         (f, KindState::of(c))
     };
-    let rules: HashSet<String> = file.rules.iter().map(Rule::name).collect();
+    let regular: HashSet<&str> = v.regular_files.iter().map(String::as_str).collect();
     for r in &file.rules {
         index_rule(
             run,
@@ -3478,7 +3478,7 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
             &v.rel,
             &files,
             r,
-            &rules,
+            &regular,
             &state,
             worker,
             &mut records,
@@ -3489,10 +3489,10 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
     (records, events)
 }
 
-/// Adds `r`, a rule of directory `rel` whose rules are named `rules`, to the
-/// index when its language says how it is imported: a generated rule by the
-/// `provides` it still backs as merged, with those it lacks
-/// ([`provides::backing`]), else through the
+/// Adds `r`, a rule of directory `rel`, whose package's regular files, by
+/// path from the package, are `files` and, as a set, `regular`, to the index
+/// when its language says how it is imported: a generated rule by the `provides` it still backs as
+/// merged, with those it lacks ([`provides::backing`]), else through the
 /// `imports` hook of the language that generated it or, for a rule of a kind
 /// another language declares, of that language, as Gazelle indexes a rule
 /// by its kind.
@@ -3503,7 +3503,7 @@ fn index_rule(
     rel: &str,
     files: &Arc<Vec<String>>,
     r: &Rule,
-    rules: &HashSet<String>,
+    regular: &HashSet<&str>,
     state: &KindState,
     worker: &mut Worker,
     records: &mut Vec<Record>,
@@ -3532,7 +3532,7 @@ fn index_rule(
     let mut lacking = Vec::new();
     let (imported_as, embeds) = if r.private.lang == Some(li) && !r.private.provides.is_empty() {
         let info = state.kind_info(&run.langs.kinds, r).unwrap_or_default();
-        let b = provides::backing(r, rel, &info, rules);
+        let b = provides::backing(r, rel, &info, regular);
         lacking = b
             .lacking
             .into_iter()

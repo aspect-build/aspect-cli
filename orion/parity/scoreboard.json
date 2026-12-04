@@ -591,6 +591,7 @@
     "orion-regressions/js_index_pinned_srcs_data_file": "pass",
     "orion-regressions/js_index_pinned_srcs_data_file_warn": "pass",
     "orion-regressions/js_index_pinned_srcs_filegroup": "pass",
+    "orion-regressions/js_index_pinned_srcs_macro_target": "pass",
     "orion-regressions/js_keep_positions": "pass",
     "orion-regressions/js_keep_values": "pass",
     "orion-regressions/js_kind_change_alias_kind": "pass",

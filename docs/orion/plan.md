@@ -505,14 +505,15 @@ rule's `provides` to the same standard (`orion_core::provides`):
   owns (the ownership query's `resolve` state is owned or partial), ends up the
   generated value, so it holds every file listed in it.
 - Otherwise the merged value decides. A string or a list holds the files its
-  strings name in the package: a plain path, `:name`, or `//pkg:name` and `//pkg`
-  of this package in the main repository, through `+` of lists, parentheses and the
-  branches of a `select()`. A `glob()` of string lists holds the files its patterns
-  match and its excludes do not. Any other value may hold any file, so its symbols
-  stay: a string naming a rule of the package (a `filegroup` or `js_library` may
-  hold the file) or a label of another package or repository, a `+` with a string
-  operand (`"da" + "ta.json"`), a name (`SRCS`), another call, or a list entry that
-  is not a string.
+  strings name in the package that are regular files the walk lists there: a plain
+  path, `:name`, or `//pkg:name` and `//pkg` of this package in the main
+  repository, through `+` of lists, parentheses and the branches of a `select()`.
+  A `glob()` of string lists holds the files its patterns match and its excludes do
+  not. Any other value may hold any file, so its symbols stay: a string naming no
+  regular file of the package (a `filegroup` or `js_library`, or a target a macro
+  creates under a name of its own, any of which may hold the file) or a label of
+  another package or repository, a `+` with a string operand (`"da" + "ta.json"`),
+  a name (`SRCS`), another call, or a list entry that is not a string.
 - A symbol of no file (a Go import path, a Kotlin package, an orion symbol), or of
   a file the generated rule lists in no attribute, is always indexed. A rule
   marked `# keep` takes no private data from the generated rule, as in Gazelle, so
@@ -545,16 +546,19 @@ JS names the file of each import path, `declare module` name, `ts_config` source
   `glob()` is read, its patterns matched with the core's doublestar matcher, unless
   one holds `[`, `{` or `\`, which doublestar reads as a class, alternatives or an
   escape where Bazel matches it literally.
-- **An entry naming a rule may hold any file.** `:more` in a pinned `srcs` may be
-  a `filegroup` holding the file, so an entry naming a rule of the package, by the
-  names of the merged BUILD file's rules, keeps the generator's symbols, as does a
-  label of another package or repository. Reading it as a file would drop an
-  import the rule does satisfy (`orion-regressions/js_index_pinned_srcs_filegroup`,
-  which agrees with the reference).
+- **Only an entry naming a regular file is a file.** `:more` in a pinned `srcs`
+  may be a `filegroup` holding the file, and `:jsons_files` a target a macro
+  creates under a name no rule of the BUILD file has, so an entry naming no regular
+  file the walk lists in the package keeps the generator's symbols, as does a label
+  of another package or repository. Reading it as a file would drop an import the
+  rule does satisfy (`orion-regressions/js_index_pinned_srcs_filegroup` and
+  `orion-regressions/js_index_pinned_srcs_macro_target`, which agree with the
+  reference).
 - **Watch mode and lazy indexing need nothing new.** Which symbols a rule backs is
-  a function of the merged rule and its kind, both part of what the index stage
-  reuses a directory's records by, so an edit of a kept `srcs` merges and indexes
-  the directory again; a directory only indexed has no generated rules.
+  a function of the merged rule, its kind and the package's files, all part of what
+  the index stage reuses a directory's records by, so an edit of a kept `srcs`, or
+  a file added or removed, merges and indexes the directory again; a directory only
+  indexed has no generated rules.
 
 **Default resolution chain** for an import placeholder: `resolution` of
 `@orion//resolve.axl`, AXL over Rust's index lookup. Each step is a function a
@@ -2180,7 +2184,8 @@ whose reference output varies between runs.
   attribute not pinned, where `lib` lists the file and `app` depends on `//lib`.
   The same rule pinned in other ways agrees with the references:
   `orion-regressions/js_index_pinned_srcs_filegroup` (a pinned `srcs` listing a
-  `filegroup` of the file), `orion-regressions/js_index_pinned_js_library_asset_files`
+  `filegroup` of the file), `orion-regressions/js_index_pinned_srcs_macro_target`
+  (one listing a target a macro creates), `orion-regressions/js_index_pinned_js_library_asset_files`
   (a `js_library` with pinned `srcs` and a `js_asset_files` match, which both fail
   on, the shape aspect-gazelle #491 refuses), `orion-regressions/go_index_pinned_srcs`
   (a Go rule is found by its `importpath` whatever `srcs` holds) and

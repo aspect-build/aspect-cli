@@ -17,12 +17,13 @@
 //! - otherwise, its value as merged may hold the file ([`Held`]): a string or
 //!   a list holds the files its strings name in the rule's package (a plain
 //!   path, `:name`, `//pkg:name` or `//pkg` of this package, in the main
-//!   repository), through `+` of lists, parentheses and the branches of a
-//!   `select()`; a `glob()` holds the files its patterns match and its
-//!   excludes do not. Any other value may hold any file: a string naming a
-//!   rule of the package (a `filegroup` may hold the file) or a label of
-//!   another package or repository, a `+` of strings, a name, another call,
-//!   or a list entry that is not a string.
+//!   repository) that are regular files the walk lists there, through `+` of
+//!   lists, parentheses and the branches of a `select()`; a `glob()` holds
+//!   the files its patterns match and its excludes do not. Any other value
+//!   may hold any file: a string naming no regular file of the package (a
+//!   `filegroup`, a target a macro creates under a name of its own, such as
+//!   `:jsons_files`) or a label of another package or repository, a `+` of
+//!   strings, a name, another call, or a list entry that is not a string.
 //!
 //! A symbol of no file, or of a file the generated rule lists in no
 //! attribute, is always indexed. An import whose every symbol names a file
@@ -43,8 +44,8 @@ use crate::merge::ownership;
 use crate::rule::{KindInfo, Rule};
 
 /// For each file a symbol of `r`'s `provides` names, the attributes of `r`,
-/// a generated rule of package `rel`, that name it; files no attribute names
-/// are left out.
+/// a generated rule of package `rel`, that name it, every entry read as the
+/// file it names; files no attribute names are left out.
 pub fn file_attrs(r: &Rule, rel: &str) -> BTreeMap<String, Vec<String>> {
     let files: BTreeSet<&str> = r
         .private
@@ -55,13 +56,12 @@ pub fn file_attrs(r: &Rule, rel: &str) -> BTreeMap<String, Vec<String>> {
     if files.is_empty() {
         return BTreeMap::new();
     }
-    let no_rules = HashSet::new();
     let held: Vec<(String, Held)> = r
         .attr_names()
         .into_iter()
         .filter_map(|k| {
             let value = r.attr(&k)?;
-            Some((k, Held::of(value, rel, &no_rules)))
+            Some((k, Held::of(value, rel, &|_| true)))
         })
         .collect();
     let mut out = BTreeMap::new();
@@ -90,16 +90,11 @@ pub struct Backing<'a> {
 }
 
 /// What `r`, a merged rule of package `rel` whose kind `info` describes and
-/// whose package has the rules named `rules`, backs of its `provides`: a
-/// symbol of a file `r` lacks is left out, so another symbol of its import
-/// naming a file `r` holds is what keeps the import, and an import with no
-/// such symbol is lacking.
-pub fn backing<'a>(
-    r: &'a Rule,
-    rel: &str,
-    info: &KindInfo,
-    rules: &HashSet<String>,
-) -> Backing<'a> {
+/// whose package has the regular files `files`, by path from the package,
+/// backs of its `provides`: a symbol of a file `r` lacks is left out, so
+/// another symbol of its import naming a file `r` holds is what keeps the
+/// import, and an import with no such symbol is lacking.
+pub fn backing<'a>(r: &'a Rule, rel: &str, info: &KindInfo, files: &HashSet<&str>) -> Backing<'a> {
     let p = &r.private;
     let mut attrs: BTreeMap<&str, Option<Held>> = BTreeMap::new();
     let mut seen = HashSet::new();
@@ -111,7 +106,7 @@ pub fn backing<'a>(
                 !names.iter().any(|k| {
                     attrs
                         .entry(k)
-                        .or_insert_with(|| merged_value(r, k, rel, info, rules))
+                        .or_insert_with(|| merged_value(r, k, rel, info, files))
                         .as_ref()
                         .is_none_or(|h| h.may_hold(f))
                 })
@@ -134,19 +129,19 @@ pub fn backing<'a>(
 /// What attribute `key` of merged rule `r` holds once the merges are done:
 /// `None` when it ends up the generated value, which lists every file
 /// [`file_attrs`] found in it, else its value as merged, in a package with
-/// the rules named `rules`.
+/// the regular files `files`.
 fn merged_value<'a>(
     r: &'a Rule,
     key: &str,
     rel: &str,
     info: &KindInfo,
-    rules: &HashSet<String>,
+    files: &HashSet<&str>,
 ) -> Option<Held<'a>> {
     let value = r.attr(key)?;
     let resolved = info.resolve.iter().any(|a| a == key)
         && ownership(r, key, info)
             .is_some_and(|o| matches!(o.resolve, State::Owned | State::Partial));
-    (!resolved).then(|| Held::of(value, rel, rules))
+    (!resolved).then(|| Held::of(value, rel, &|f| files.contains(f)))
 }
 
 /// The files of a package an attribute value may hold, as its syntax tells.
@@ -161,27 +156,28 @@ struct Held<'a> {
 }
 
 impl<'a> Held<'a> {
-    /// What `e`, a value of an attribute of a rule of package `rel`, whose
-    /// rules are named `rules`, holds.
-    fn of(e: &'a Expr, rel: &str, rules: &HashSet<String>) -> Self {
+    /// What `e`, a value of an attribute of a rule of package `rel`, holds,
+    /// an entry naming a target of the package a file when `is_file` says
+    /// the name is one.
+    fn of(e: &'a Expr, rel: &str, is_file: &dyn Fn(&str) -> bool) -> Self {
         let mut h = Held::default();
-        h.add(e, rel, rules);
+        h.add(e, rel, is_file);
         h
     }
 
-    fn add(&mut self, e: &'a Expr, rel: &str, rules: &HashSet<String>) {
+    fn add(&mut self, e: &'a Expr, rel: &str, is_file: &dyn Fn(&str) -> bool) {
         match e {
             Expr::String(_) => match e.as_str().and_then(|s| package_file(rel, s)) {
-                Some(f) if !rules.contains(f) => {
+                Some(f) if is_file(f) => {
                     self.files.insert(f);
                 }
                 _ => self.any = true,
             },
-            Expr::List(l) => l.list.iter().for_each(|x| self.add(x, rel, rules)),
-            Expr::Paren(p) => self.add(&p.x, rel, rules),
+            Expr::List(l) => l.list.iter().for_each(|x| self.add(x, rel, is_file)),
+            Expr::Paren(p) => self.add(&p.x, rel, is_file),
             Expr::Binary(b) if b.op == "+" && !is_string(&b.x) && !is_string(&b.y) => {
-                self.add(&b.x, rel, rules);
-                self.add(&b.y, rel, rules);
+                self.add(&b.x, rel, is_file);
+                self.add(&b.y, rel, is_file);
             }
             Expr::Call(c) if c.x.as_ident() == Some("select") => {
                 for arg in &c.list {
@@ -189,7 +185,7 @@ impl<'a> Held<'a> {
                         Expr::Dict(d) => {
                             for kv in &d.list {
                                 match kv {
-                                    Expr::KeyValue(kv) => self.add(&kv.value, rel, rules),
+                                    Expr::KeyValue(kv) => self.add(&kv.value, rel, is_file),
                                     _ => self.any = true,
                                 }
                             }
@@ -266,9 +262,8 @@ fn glob_patterns(c: &CallExpr) -> Option<(Vec<&str>, Vec<&str>)> {
 /// The name in package `rel` of the target that `s`, an entry of a rule's
 /// attribute, names, read by its structure: a path (`@icons/logo.svg`, with
 /// no `//`, is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` the
-/// package, in the main repository (no repository, or `@//` and `@@//`); a
-/// file unless a rule has the name. `None` for a label of another package or
-/// repository.
+/// package, in the main repository (no repository, or `@//` and `@@//`).
+/// `None` for a label of another package or repository.
 fn package_file<'s>(rel: &str, s: &'s str) -> Option<&'s str> {
     let rest = match s.strip_prefix('@') {
         None => s,
@@ -321,11 +316,17 @@ mod tests {
         }
     }
 
+    /// The regular files of the package the tests' rules are in.
+    fn package_files() -> HashSet<&'static str> {
+        HashSet::from(["a.js", "a.ts", "b.json", "c.ts", "logo.svg", "other.ts"])
+    }
+
     /// What `generated`, providing a symbol for each of `files` and the
     /// symbol `sym` of no file, backs once merged into the rule named `lib`
     /// of `existing`, the package's rules (or alone, when it is empty), as a
-    /// rule of package `pkg` of a kind `info` describes: the imports it holds,
-    /// and each it lacks with the attributes it lacks the file in.
+    /// rule of package `pkg`, with the regular files [`package_files`], of a
+    /// kind `info` describes: the imports it holds, and each it lacks with
+    /// the attributes it lacks the file in.
     fn backs(
         pkg: &str,
         generated: &str,
@@ -337,11 +338,10 @@ mod tests {
         g.private.provides = files.iter().map(|f| sym(f, Some(f))).collect();
         g.private.provides.push(sym("sym", None));
         g.private.file_attrs = file_attrs(&g, pkg);
-        let (merged, names) = if existing.is_empty() {
-            (g, HashSet::new())
+        let merged = if existing.is_empty() {
+            g
         } else {
             let package = rules(existing);
-            let names = package.iter().map(Rule::name).collect();
             let mut dst = package.into_iter().find(|r| r.name() == "lib").unwrap();
             let mut log = Vec::new();
             merge_rules(
@@ -353,9 +353,9 @@ mod tests {
                 MergeOptions::default(),
                 &mut log,
             );
-            (dst, names)
+            dst
         };
-        let b = backing(&merged, pkg, info, &names);
+        let b = backing(&merged, pkg, info, &package_files());
         (
             b.held.iter().map(|s| s.imp.clone()).collect(),
             b.lacking
@@ -446,10 +446,11 @@ mod tests {
         }
     }
 
-    /// A `filegroup` or other rule of the package an entry names may hold
-    /// any file, as may a string the value builds with `+`.
+    /// An entry naming no regular file of the package, such as a
+    /// `filegroup` or a target a macro creates under a name of its own, may
+    /// hold any file, as may a string the value builds with `+`.
     #[test]
-    fn an_entry_naming_a_rule_or_a_built_string_may_hold_any_file() {
+    fn an_entry_naming_no_file_or_a_built_string_may_hold_any_file() {
         let i = info(&["srcs"], &[]);
         for (existing, want) in [
             (
@@ -472,6 +473,22 @@ x(name = "lib", srcs = ["a.ts", "more"],  # keep
             ),
             (
                 r#"x(name = "lib", srcs = ["a.ts", ":more"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"json_group(name = "jsons")
+x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", "sub/b.json"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", "c.ts"],  # keep
 )"#,
                 &["a.ts", "sym"][..],
             ),
@@ -551,7 +568,7 @@ x(name = "lib", srcs = ["a.ts", "more"],  # keep
             MergeOptions::default(),
             &mut Vec::new(),
         );
-        let b = backing(&dst, "p", &i, &HashSet::new());
+        let b = backing(&dst, "p", &i, &package_files());
         assert!(b.lacking.is_empty(), "{:?}", b.lacking);
         let mut none = rules(
             r#"x(name = "lib", srcs = [],  # keep
@@ -567,7 +584,7 @@ x(name = "lib", srcs = ["a.ts", "more"],  # keep
             MergeOptions::default(),
             &mut Vec::new(),
         );
-        let lacking: Vec<String> = backing(&none, "p", &i, &HashSet::new())
+        let lacking: Vec<String> = backing(&none, "p", &i, &package_files())
             .lacking
             .iter()
             .map(|(s, _)| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
@@ -717,7 +734,7 @@ x(name = "lib", srcs = ["a.ts", "more"],  # keep
                 MergeOptions::default(),
                 &mut Vec::new(),
             );
-            backing(&dst, "p", &i, &HashSet::new())
+            backing(&dst, "p", &i, &package_files())
                 .held
                 .into_iter()
                 .map(|s| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
