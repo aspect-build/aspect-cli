@@ -4,8 +4,8 @@
 //! query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `ctx.report`, `fix`, the lifecycle callbacks,
 //! `map_kind` and `alias_kind`, resolution through the index, lazy indexing,
-//! drivers of their own, and a parallel run giving exactly what a serial run
-//! gives.
+//! drivers of their own, a parallel run giving exactly what a serial run
+//! gives, and messages quoting as their references' Go releases do.
 //!
 //! Each test builds its own repository in a temporary directory and passes
 //! the repository root explicitly, so nothing on the machine answers.
@@ -213,6 +213,86 @@ fn kotlin_fails_on_a_bad_lock_file_or_an_invalid_directive_and_writes_nothing() 
         assert_eq!(out.exit_code, 1, "{}", out.stderr);
         assert!(out.stderr.contains(want), "{}", out.stderr);
         assert!(!root.join("a/BUILD.bazel").exists());
+    }
+}
+
+/// Messages quote what they refuse as their reference's `%q` does, keeping
+/// the printable non-ASCII characters Starlark's `%r` escapes: JS with the
+/// Unicode 17.0.0 tables of Go 1.27, which aspect-gazelle is built with (it
+/// keeps U+1C89, U+2427 and U+20C1), Go with Gazelle v2's Unicode 15.0.0
+/// (which escapes U+20C1). bzl logs a load it cannot resolve as the skylib
+/// plugin's `log.Printf` does, after the log prefix.
+#[test]
+fn messages_quote_as_their_references_go_does() {
+    let js = repo_languages(&[("extensions/js", "js.axl", "js")]);
+    let go = repo_languages(&[("extensions/go", "go.axl", "go")]);
+    let bzl = repo_languages(&[("extensions/bzl", "bzl.axl", "bzl")]);
+    let ts = ("x.ts", "export const x = 1;\n");
+    let cases: [(&[LanguageSpec], Vec<(&str, &str)>, i32, &str); 6] = [
+        (
+            &js,
+            vec![
+                ts,
+                (
+                    "BUILD.bazel",
+                    "# gazelle:js_visibility //a:b\u{1c89}\u{2427}\u{20c1}\n",
+                ),
+            ],
+            1,
+            "Invalid js_visibility: invalid label \"//a:b\u{1c89}\u{2427}\u{20c1}\" for visibility: label parse error: name has invalid characters: \"//a:b\u{1c89}\u{2427}\u{20c1}\"",
+        ),
+        (
+            &js,
+            vec![ts, ("BUILD.bazel", "# gazelle:js_proto \u{e9}x\u{ad}\n")],
+            1,
+            "Invalid js_proto value: \"\u{e9}x\\u00ad\" (expected enabled, disabled, or aspect)",
+        ),
+        (
+            &js,
+            vec![
+                ts,
+                (
+                    "BUILD.bazel",
+                    "# gazelle:js_tsconfig_ignore \u{e9}t\u{e9}\n",
+                ),
+            ],
+            0,
+            "Unknown ts_project attribute to ignore: \"\u{e9}t\u{e9}\"\n",
+        ),
+        (
+            &js,
+            vec![("caf\u{e9}.ts", "import \"./n\u{e9}e\";\n")],
+            1,
+            "Import \"./n\u{e9}e\" from \"caf\u{e9}.ts\" is an unknown js dependency",
+        ),
+        (
+            &go,
+            vec![
+                ("g.go", "package g\n"),
+                (
+                    "BUILD.bazel",
+                    "# gazelle:go_naming_convention \u{e9}\u{20c1}\n",
+                ),
+            ],
+            0,
+            "\norion: unknown naming convention \"\u{e9}\\u20c1\"\n",
+        ),
+        (
+            &bzl,
+            vec![("a/a.bzl", "load(\":missing.bzl\", \"x\")\n")],
+            0,
+            "\norion: //a: \":missing.bzl\" (//a:missing.bzl) was not found in dependency index.",
+        ),
+    ];
+    for (specs, files, code, want) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("MODULE.bazel", "")]);
+        write_tree(&root, &files);
+        let out = run(specs, &options(&root));
+        let stderr = format!("\n{}", out.stderr);
+        assert_eq!(out.exit_code, code, "{stderr}");
+        assert!(stderr.contains(want), "want {want:?} in:{stderr}");
     }
 }
 

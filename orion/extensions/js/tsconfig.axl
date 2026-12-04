@@ -1,6 +1,7 @@
 """tsconfig.json files as aspect-gazelle's JS language reads them (`language/js/typescript`, Apache 2.0): parsing with `extends`, merging and `paths` expansion."""
 
 load("@orion//paths.axl", "paths")
+load("./config.axl", "go_quote")
 
 _BOOLS = {
     "allowJs": "allow_js",
@@ -238,7 +239,7 @@ def _load(extract: typing.Callable, resolver: typing.Callable, start: str) -> tu
             child, child_err, child_ext = done
             done = None
             if child == None:
-                print("Failed to load base tsconfig file %r from %r: %s" % (child_ext, f["path"], child_err))
+                print("Failed to load base tsconfig file %s from %s: %s" % (go_quote(child_ext), go_quote(f["path"]), child_err))
                 f["ci"] += 1
             else:
                 f["bases"].append(child)
@@ -263,7 +264,7 @@ def _load(extract: typing.Callable, resolver: typing.Callable, start: str) -> tu
             continue
         cand = f["cands"][f["ci"]]
         if parsed.get(cand) == False:
-            print("Recursive tsconfig file extension: %r" % cand)
+            print("Recursive tsconfig file extension: %s" % go_quote(cand))
             f["ci"] += 1
             continue
         if parsed.get(cand) != None:

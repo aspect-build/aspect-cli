@@ -112,13 +112,13 @@ def _root(gc: dict[str, typing.Any], imp: str, static: bool) -> tuple:
             rest = paths.trim_prefix(imp, p)
             components = rest.split("/") if rest != "" else []
             if len(components) < missing:
-                return "", "", "", "import path %r is shorter than the known prefix %r" % (imp, p)
+                return "", "", "", "import path %s is shorter than the known prefix %s" % (orion.go_quote(imp), orion.go_quote(p))
             root = paths.join(p, *components[:missing])
             return root, config.repo_name(root), "", None
     root = _gopkg_in_root(imp)
     if root != None:
         return root, config.repo_name(root), "", None
-    return "", "", "", "unrecognized import path %r" % imp
+    return "", "", "", "unrecognized import path %s" % orion.go_quote(imp)
 
 def _mod(gc: dict[str, typing.Any], imp: str) -> tuple:
     """`RemoteCache.Mod`: the known module providing an import path. Where Gazelle runs `go list` for an unknown one, the longest module the repository's `go.mod` requires that holds it answers, which is what `go list` finds for a required module; an import of no required module is an error."""
@@ -210,7 +210,7 @@ def _resolve_with_index_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], im
         elif (not vendored and best_vendored) or (vendored and len(root) < len(best_root)) or (repository_mode and best_protos and not protos):
             pass
         else:
-            error = "rule %s imports %r which matches multiple rules: %s and %s. # gazelle:resolve may be used to disambiguate" % (ctx.label, imp, best.label, m.label)
+            error = "rule %s imports %s which matches multiple rules: %s and %s. # gazelle:resolve may be used to disambiguate" % (ctx.label, orion.go_quote(imp), best.label, m.label)
     if error != None:
         return None, error
     if best == None:
@@ -225,7 +225,7 @@ def _resolve_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) -> 
     if paths.is_local_import(imp):
         clean = paths.clean(paths.join(from_pkg, imp))
         if paths.is_local_import(clean):
-            return None, "relative import path %r from %r points outside of repository" % (imp, from_pkg)
+            return None, "relative import path %s from %s points outside of repository" % (orion.go_quote(imp), orion.go_quote(from_pkg))
         imp = paths.join(gc["prefix"], clean)
     if imp in STD_PACKAGES:
         return _SKIP, None
@@ -256,7 +256,7 @@ def _resolve_proto(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) 
         return override, None
     found = ctx.find("proto", imp)
     if len(found) > 1:
-        return None, "multiple rules (%s and %s) may be imported with %r from %s" % (found[0].label, found[1].label, imp, ctx.label)
+        return None, "multiple rules (%s and %s) may be imported with %s from %s" % (found[0].label, found[1].label, orion.go_quote(imp), ctx.label)
     if len(found) == 1:
         return (_SKIP if found[0].self_import else found[0].label), None
     rel = paths.dir(imp)

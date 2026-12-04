@@ -98,7 +98,7 @@ def _require_bool(ctx: orion.ConfigureContext, value: str) -> bool:
     """A boolean directive the plugin reads with `log.Fatal` on a bad value."""
     v = _parse_bool(value)
     if v == None:
-        fatal(ctx, 'strconv.ParseBool: parsing "%s": invalid syntax' % value)
+        fatal(ctx, "strconv.ParseBool: parsing %s: invalid syntax" % orion.go_quote(value))
     return v
 
 def configure(ctx: orion.ConfigureContext) -> None:

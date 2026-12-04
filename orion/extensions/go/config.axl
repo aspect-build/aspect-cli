@@ -51,7 +51,7 @@ def _new_config(ctx: orion.ConfigureContext) -> dict[str, typing.Any]:
             if value in NAMING_CONVENTIONS:
                 gc[key] = value
             else:
-                ctx.report("info", "unknown naming convention %r" % value)
+                ctx.report("info", "unknown naming convention %s" % orion.go_quote(value))
     for key, flag in [("proto_compilers", "go_proto_compilers"), ("grpc_compilers", "go_grpc_compilers")]:
         value = getattr(c, flag)
         if value != None and _no_directive(ctx, flag):
@@ -123,7 +123,7 @@ def _add_repos(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) -> None:
         elif attr in NAMING_CONVENTIONS:
             repo_nc[name] = attr
         else:
-            ctx.report("info", "in go_repository named %r: unknown naming convention %r" % (name, attr))
+            ctx.report("info", "in go_repository named %s: unknown naming convention %s" % (orion.go_quote(name), orion.go_quote(attr)))
         if importpath.startswith(gc["prefix"] + "/"):
             submodules.append([r.name, importpath])
         known.append({"prefix": importpath, "name": name, "prefix_dir": _attr_string(r, "prefix_dir")})
@@ -208,9 +208,9 @@ def _append_compiler_flags(ctx: orion.ConfigureContext, flags: list[str] | None,
     """Gazelle's `appendCompilerFlags`: an empty value resets the flags."""
     if value == "":
         return []
-    fields = fileinfo.split_quoted(value)
-    if fields == None:
-        ctx.report("info", "unclosed quote or unfinished escaping in %r" % value)
+    fields, err = fileinfo.split_quoted(value)
+    if err != None:
+        ctx.report("info", err)
         return flags
     return list(flags or []) + fields
 
@@ -360,7 +360,7 @@ def configure(ctx: orion.ConfigureContext) -> None:
 
 def _set_prefix(ctx: orion.ConfigureContext, gc: dict[str, typing.Any], rel: str, prefix: str) -> None:
     if not _check_prefix(prefix):
-        ctx.report("info", "invalid prefix: %r" % prefix)
+        ctx.report("info", "invalid prefix: %s" % orion.go_quote(prefix))
         return
     gc["prefix"] = prefix
     gc["prefix_set"] = True
@@ -384,7 +384,7 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
         elif k == "go_generate_proto":
             b = {"1": True, "t": True, "T": True, "TRUE": True, "true": True, "True": True, "0": False, "f": False, "F": False, "FALSE": False, "false": False, "False": False}.get(v)
             if b == None:
-                ctx.report("info", "parsing go_generate_proto: strconv.ParseBool: parsing %r: invalid syntax" % v)
+                ctx.report("info", "parsing go_generate_proto: strconv.ParseBool: parsing %s: invalid syntax" % orion.go_quote(v))
             else:
                 gc["generate_proto"] = b
         elif k == "go_naming_convention" or k == "go_naming_convention_external":
@@ -394,7 +394,7 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
             elif v in NAMING_CONVENTIONS:
                 gc[key] = v
             else:
-                ctx.report("info", "unknown naming convention %r" % v)
+                ctx.report("info", "unknown naming convention %s" % orion.go_quote(v))
         elif k == "go_grpc_compilers" or k == "go_proto_compilers":
             key = "grpc_compilers" if k == "go_grpc_compilers" else "proto_compilers"
             gc[key] = None if v == "" else _split_value(v)
@@ -402,9 +402,9 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
             if v == "":
                 gc["search"] = []
                 continue
-            args = fileinfo.split_quoted(v)
-            if args == None:
-                ctx.report("info", "unclosed quote or unfinished escaping in %r" % v)
+            args, err = fileinfo.split_quoted(v)
+            if err != None:
+                ctx.report("info", err)
                 continue
             if len(args) == 0 or len(args) > 2:
                 ctx.report("info", "# gazelle:go_search: got %d arguments, expected 1 or 2, a relative directory path and a go prefix" % len(args))
@@ -417,7 +417,7 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
             if v in ["default", "file"]:
                 gc["test_mode"] = v
             else:
-                ctx.report("info", "unrecognized go_test mode: %r" % v)
+                ctx.report("info", "unrecognized go_test mode: %s" % orion.go_quote(v))
         elif k == "go_visibility":
             gc["visibility"] = list(gc["visibility"]) + [v.strip()]
         elif k == "importmap_prefix":

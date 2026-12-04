@@ -30,6 +30,7 @@ load(
     "ROOT_DIR_VAR",
     "asset_globs",
     "child",
+    "go_quote",
     "is_import_ignored",
     "render_npm_package_name",
     "render_source_target_name",
@@ -166,9 +167,9 @@ def _configure(ctx: orion.ConfigureContext) -> None:
         lockfile = paths.join(cfg["lock_rel"], cfg["lock_path"])
         lock = ctx.extract("lock", lockfile)
         if lock == None:
-            fail("failed to read lockfile %r: no such file" % lockfile)
+            fail("failed to read lockfile %s: no such file" % go_quote(lockfile))
         if lock.error:
-            fail("failed to read lockfile %r: %s" % (lockfile, lock.error))
+            fail("failed to read lockfile %s: %s" % (go_quote(lockfile), lock.error))
         state = dict(ctx.data.get("pnpm", {}))
         pnpm.add_lockfile(state, lockfile, lock.projects, "", cfg["npm_link_all_name"])
         ctx.data["pnpm"] = state
@@ -327,7 +328,7 @@ def _provide_files(ctx: orion.GenerateContext) -> None:
             existing = owner.get(imp)
             if existing != None and _is_declaration(existing):
                 if _is_declaration(f) and existing != f:
-                    fail("Duplicate file label %r from %s and %s" % (imp, existing, f))
+                    fail("Duplicate file label %s from %s and %s" % (go_quote(imp), existing, f))
                 continue
             owner[imp] = f
     by_file = {}
@@ -471,12 +472,12 @@ def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
     existing = _existing(ctx, name)
     if existing == None or existing.kind in [ctx.map_kind(k) for k in ["ts_project"] + SOURCE_KINDS]:
         return
-    fail(("failed to generate target %r of kind %r: a target of kind %r with the same name already exists. " +
+    fail(("failed to generate target %s of kind %s: a target of kind %s with the same name already exists. " +
           "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +
           "For example:\n\t# aspect:js_project_naming_convention {dirname}_js\n\t# aspect:js_tests_naming_convention {dirname}_js_tests") % (
-        "//%s:%s" % (ctx.rel, name),
-        ctx.map_kind("ts_project"),
-        existing.kind,
+        go_quote("//%s:%s" % (ctx.rel, name)),
+        go_quote(ctx.map_kind("ts_project")),
+        go_quote(existing.kind),
     ))
 
 def _source_provides(rel: str, sources: list[str], out_dir: str, decl_dir: str, root_dir: str) -> list[typing.Any]:
@@ -551,9 +552,9 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
             attrs["assets"] = asset_files
     else:
         if custom_assets:
-            fail("Source rule generation error: target %r has no transpiled sources and resolves to js_library, which does not support asset files; remove the %r directive matching: %s" % (
-                name,
-                "js_asset_files",
+            fail("Source rule generation error: target %s has no transpiled sources and resolves to js_library, which does not support asset files; remove the %s directive matching: %s" % (
+                go_quote(name),
+                go_quote("js_asset_files"),
                 ", ".join(sorted(custom_assets.keys())),
             ))
         attrs["srcs"] = all_sources
@@ -633,12 +634,12 @@ def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_la
     if pkg != None and pkg["rel"] == ctx.rel:
         parsed = pkg["json"]
         if parsed["error"]:
-            fail("Failed to parse %r: %s" % (pkg_path, parsed["error"]))
+            fail("Failed to parse %s: %s" % (go_quote(pkg_path), parsed["error"]))
         if "entries" in parsed:
             entries = parsed["entries"]
             files = parsed["files"]
     elif PACKAGE_JSON not in ctx.files.generated:
-        print("No package.json found for pnpm project %r" % ctx.rel)
+        print("No package.json found for pnpm project %s" % go_quote(ctx.rel))
     for e in entries:
         if is_import_ignored(cfg, e):
             continue
@@ -822,7 +823,7 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
         for src in srcs:
             info = proto_files.get(src)
             if info == None:
-                fail("Proto import collection error: Error parsing .proto file %r: no such file" % src)
+                fail("Proto import collection error: Error parsing .proto file %s: no such file" % go_quote(src))
             for imp in info.imports:
                 if imp.startswith("google/protobuf/") or is_import_ignored(cfg, imp):
                     continue
@@ -997,9 +998,9 @@ def _explicit(ctx: orion.RuleContext, i: dict[str, typing.Any]) -> tuple:
         if self_import:
             return "none", []
     if len(matches) > 1 and not node.is_subpath_import(i["imp"]):
-        fail("Resolution Error: Import %r from %r resolved to multiple targets (%s) - this must be fixed using the \"aspect:resolve\" directive" % (
-            i["path"],
-            i["src"],
+        fail("Resolution Error: Import %s from %s resolved to multiple targets (%s) - this must be fixed using the \"aspect:resolve\" directive" % (
+            go_quote(i["path"]),
+            go_quote(i["src"]),
             ", ".join([m[0] for m in matches]),
         ))
     return "label", [m[0] for m in matches]
@@ -1083,12 +1084,12 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
             if i["optional"]:
                 continue
             if cfg["validate"] != "off":
-                errors.append("Import %r from %r is an unknown %s dependency" % (i["path"], i["src"], LANG))
+                errors.append("Import %s from %s is an unknown %s dependency" % (go_quote(i["path"]), go_quote(i["src"]), LANG))
     if errors:
         joined = "".join(["\n\n" + e for e in errors])
         if cfg["validate"] == "error":
-            fail("Failed to validate dependencies for target %r:%s\n" % (ctx.label, joined))
-        print("Warning: Failed to validate dependencies for target %r:%s" % (ctx.label, joined))
+            fail("Failed to validate dependencies for target %s:%s\n" % (go_quote(ctx.label), joined))
+        print("Warning: Failed to validate dependencies for target %s:%s" % (go_quote(ctx.label), joined))
     for d in info["static_deps"]:
         add(deps, d)
     if rule.kind == "ts_project":

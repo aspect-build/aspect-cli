@@ -88,7 +88,7 @@ def _bool(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], field: str, k
     """`parseBoolDirective`."""
     v = parse_bool(value)
     if v == None:
-        ctx.report("info", 'gazelle_cc: parsing %s: strconv.ParseBool: parsing "%s": invalid syntax' % (key, value))
+        ctx.report("info", "gazelle_cc: parsing %s: strconv.ParseBool: parsing %s: invalid syntax" % (key, orion.go_quote(value)))
     else:
         cfg[field] = v
 
@@ -98,10 +98,10 @@ def _patterns(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], field: st
         cfg[field] = None
         return
     if not orion.glob.valid(value):
-        ctx.report("info", "gazelle_cc: %s: invalid glob pattern: %r" % (key, value))
+        ctx.report("info", "gazelle_cc: %s: invalid glob pattern: %s" % (key, orion.go_quote(value)))
         return
     if "/" in value or "**" in value:
-        ctx.report("info", "gazelle_cc: %s: glob pattern may not match nested subdirectories with / or **: %r" % (key, value))
+        ctx.report("info", "gazelle_cc: %s: glob pattern may not match nested subdirectories with / or **: %s" % (key, orion.go_quote(value)))
         return
     cfg[field] = list(cfg[field] or []) + [value]
 
@@ -156,18 +156,18 @@ def _search(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], value: str)
     strip = args[0]
     if strip != "":
         if paths.clean(strip) != strip:
-            ctx.report("info", "# gazelle:cc_search: strip_include_prefix path %r is not clean" % strip)
+            ctx.report("info", "# gazelle:cc_search: strip_include_prefix path %s is not clean" % orion.go_quote(strip))
             return
         if strip.startswith("/"):
-            ctx.report("info", "# gazelle:cc_search: strip_include_prefix path %r must be relative" % strip)
+            ctx.report("info", "# gazelle:cc_search: strip_include_prefix path %s must be relative" % orion.go_quote(strip))
             return
     prefix = args[1] if len(args) > 1 else ""
     if prefix != "":
         if paths.clean(prefix) != prefix:
-            ctx.report("info", "# gazelle:cc_search: include_prefix path %r is not clean" % prefix)
+            ctx.report("info", "# gazelle:cc_search: include_prefix path %s is not clean" % orion.go_quote(prefix))
             return
         if prefix.startswith("/"):
-            ctx.report("info", "# gazelle:cc_search: include_prefix path %r must be relative" % prefix)
+            ctx.report("info", "# gazelle:cc_search: include_prefix path %s must be relative" % orion.go_quote(prefix))
             return
     cfg["search"] = list(cfg["search"]) + [[strip, prefix]]
 
@@ -218,14 +218,14 @@ def _parse_macros(definitions: list[str]) -> tuple:
     for d in definitions:
         name, _, value = d.partition("=")
         if not _is_ident(name):
-            errors.append("failed to parse: %s: invalid macro name %r" % (d, name))
+            errors.append("failed to parse: %s: invalid macro name %s" % (d, orion.go_quote(name)))
             continue
         if value == "":
             out[name] = 1
             continue
         v = _parse_int(value)
         if v == None:
-            errors.append('failed to parse: %s: failed to parse macro value %s: strconv.ParseInt: parsing "%s": invalid syntax' % (d, d, value))
+            errors.append("failed to parse: %s: failed to parse macro value %s: strconv.ParseInt: parsing %s: invalid syntax" % (d, d, orion.go_quote(value)))
             continue
         out[name] = v
     return out, errors
@@ -289,7 +289,8 @@ def _indexfile(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], key: str
         for t in targets:
             l = labels.parse(t) if type(t) == "string" else None
             if l == None:
-                ctx.report("info", "gazelle_cc: failed to load cc dependencies index: %s, it would be ignored. Reason: invalid label %r" % (path, t))
+                reason = labels.parse_error(t) if type(t) == "string" else "invalid label %r" % (t,)
+                ctx.report("info", "gazelle_cc: failed to load cc dependencies index: %s, it would be ignored. Reason: %s" % (path, reason))
                 return
             found.append(labels.format(l))
         index[header] = found

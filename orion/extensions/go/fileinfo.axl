@@ -156,8 +156,8 @@ def _how_to_add(tags: dict[str, bool], name_info: dict[str, typing.Any], constra
     ps = [os + "_" + arch for os, arch in platforms.KNOWN_PLATFORMS if os + "_" + arch not in skip and _check_constraints(tags, os, arch, name_info, constraint, cgo_constraint)]
     return ("platform", ps) if ps else None
 
-def _split_quoted(s: str) -> list[str] | None:
-    """Go's `splitQuoted`, or None for an unclosed quote or a trailing backslash."""
+def _split_quoted(s: str) -> tuple:
+    """Gazelle's `splitQuoted`: the arguments, and the error for an unclosed quote or a trailing backslash, or None."""
     args = []
     arg = []
     escaped = False
@@ -186,9 +186,11 @@ def _split_quoted(s: str) -> list[str] | None:
         arg.append(c)
     if quoted or arg:
         args.append("".join(arg))
-    if quote != "" or escaped:
-        return None
-    return args
+    if quote != "":
+        return args, "unclosed quote"
+    if escaped:
+        return args, "unfinished escaping"
+    return args, None
 
 def _path_without_semver(p: str) -> str:
     """Gazelle's `pathWithoutSemver`: `p` without its first `/vN` component for N of 2 or more, or `""`."""

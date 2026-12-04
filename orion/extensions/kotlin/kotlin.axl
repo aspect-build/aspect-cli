@@ -38,6 +38,10 @@ MAVEN_REPOSITORY = "maven"
 DIRECTIVE_ENABLED = "kotlin"
 DIRECTIVE_MAVEN_INSTALL_FILE = "java_maven_install_file"
 
+def _go_quote(s: str) -> str:
+    """Go's `%q` of `s` as aspect-gazelle prints it, under the Unicode version of Go 1.27, which it is built with."""
+    return orion.go_quote(s, unicode = "17.0.0")
+
 def _configure(ctx: orion.ConfigureContext) -> None:
     """`Configure`: the parent's configuration with the directory's `kotlin` directives applied; at the root also the lock file, which fails the run when a coordinate in it does not parse, as the reference's resolver does when it is built."""
     parent = ctx.data.get("cfg")
@@ -84,10 +88,10 @@ def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
     if existing == None or existing.kind == mapped:
         return
     target = labels.format(labels.Label(pkg = ctx.rel, name = name))
-    fail("Source rule generation error: failed to generate target %r of kind %r: a target of kind %r with the same name already exists." % (
-        target,
-        mapped,
-        existing.kind,
+    fail("Source rule generation error: failed to generate target %s of kind %s: a target of kind %s with the same name already exists." % (
+        _go_quote(target),
+        _go_quote(mapped),
+        _go_quote(existing.kind),
     ))
 
 def _generate(ctx: orion.GenerateContext) -> None:
@@ -166,11 +170,10 @@ def _resolve_import(ctx: orion.RuleContext, state: dict[str, typing.Any], imp: s
         if found:
             others = [f.label for f in found if not f.self_import]
             if len(others) > 1:
-                fail(("Resolution error Import %r from %r resolved to multiple targets (%s) - this must be fixed using the %r directive") % (
-                    imp,
-                    src,
+                fail("Resolution error Import %s from %s resolved to multiple targets (%s) - this must be fixed using the \"gazelle:resolve\" directive" % (
+                    _go_quote(imp),
+                    _go_quote(src),
                     ", ".join([_display(l, state["repo"]) for l in others]),
-                    "gazelle:resolve",
                 ))
             return others[0] if others else ""
         if jvm.is_native(imp):
@@ -208,7 +211,7 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
     for imp, src in info["imports"]:
         label = _resolve_import(ctx, state, imp, src)
         if label == None:
-            errors.append("Import %r from %r is an unknown %s dependency" % (imp, src, LANG))
+            errors.append("Import %s from %s is an unknown %s dependency" % (_go_quote(imp), _go_quote(src), LANG))
         elif label != "" and not ctx.is_self(label):
             deps[ctx.relative(label)] = True
     if errors:
