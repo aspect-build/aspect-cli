@@ -1,0 +1,2 @@
+gazelle: strip_import_prefix at a/b should be /a/b but is /a
+gazelle: strip_import_prefix at a/c should be /a/c but is /a

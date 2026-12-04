@@ -1,0 +1,6 @@
+version: v2
+modules:
+  - path: a
+  - path: a/b
+    excludes:
+      - a/b/skip

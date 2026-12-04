@@ -1,0 +1,1 @@
+gazelle: %WORKSPACEPATH%/api/mixed: directory contains multiple proto packages. Gazelle can only generate a proto_library for one package.
