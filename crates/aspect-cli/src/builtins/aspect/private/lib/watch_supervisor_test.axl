@@ -776,7 +776,7 @@ def _test_exited_child_reruns_on_relevant_changes(ctx):
         ("unknown runfiles", watch_result.result(True, runfiles = None, sources = None)),
         ("output change", watch_result.result(True, outputs_changed = True, runfiles = {}, sources = {})),
         ("launch change", watch_result.result(True, restart_required = True, runfiles = {}, sources = {})),
-        ("build after a failure", watch_result.result(True, changes_unknown = True, runfiles = {}, sources = {})),
+        ("unknown changes", watch_result.result(True, changes_unknown = True, runfiles = {}, sources = {})),
     ]:
         supervisor, spawner, _ = _exited(ctx)
         _eq(label + " status", supervisor.build_finished(result), None)
