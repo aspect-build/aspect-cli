@@ -432,7 +432,9 @@ mod tests {
     fn the_task_catalog_is_what_the_builtin_tree_evaluates_to() {
         let evaluated = evaluated_catalog();
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(TASK_CATALOG_PATH);
+            let manifest =
+                std::env::var("CARGO_MANIFEST_DIR").expect("UPDATE_GOLDEN runs under cargo");
+            let path = Path::new(&manifest).join(TASK_CATALOG_PATH);
             fs::write(&path, evaluated.to_json()).expect("write the task catalog");
             return;
         }
