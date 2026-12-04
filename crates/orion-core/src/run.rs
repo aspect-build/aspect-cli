@@ -119,8 +119,8 @@ pub enum Severity {
 enum Event {
     /// A log line.
     Log(String),
-    /// A line for stdout.
-    Stdout(String),
+    /// A line for stdout that is also logged.
+    StdoutAndLog(String),
     /// A line a callback printed.
     Print(String),
     /// An error, from a language when `lang` is set.
@@ -137,7 +137,7 @@ impl From<walk::Logged> for Event {
     fn from(l: walk::Logged) -> Event {
         match l {
             walk::Logged::Log(t) => Event::Log(t),
-            walk::Logged::Stdout(t) => Event::Stdout(t),
+            walk::Logged::StdoutAndLog(t) => Event::StdoutAndLog(t),
         }
     }
 }
@@ -233,9 +233,10 @@ impl Reporter {
     fn report(&mut self, e: Event) {
         match e {
             Event::Log(t) => self.line(&t),
-            Event::Stdout(t) => {
+            Event::StdoutAndLog(t) => {
                 self.stdout.extend_from_slice(t.as_bytes());
                 self.stdout.push(b'\n');
+                self.line(&t);
             }
             Event::Print(t) => {
                 self.stderr.push_str(&t);

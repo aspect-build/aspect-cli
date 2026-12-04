@@ -452,7 +452,7 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
 }
 
 #[test]
-fn a_gitignore_file_that_cannot_be_read_is_printed_as_aspect_gazelle_prints_it() {
+fn a_gitignore_file_that_cannot_be_read_is_printed_and_logged_as_aspect_gazelle_reports_it() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(
@@ -468,14 +468,21 @@ fn a_gitignore_file_that_cannot_be_read_is_printed_as_aspect_gazelle_prints_it()
         },
     );
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        format!(
-            "Failed to read sub/.gitignore: read {}/sub/.gitignore: is a directory\n",
-            root.display()
-        )
+    let line = format!(
+        "Failed to read sub/.gitignore: read {}/sub/.gitignore: is a directory\n",
+        root.display()
     );
-    assert!(!out.stderr.contains(".gitignore"), "{}", out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), line);
+    let logged: Vec<_> = out
+        .stderr
+        .lines()
+        .filter(|l| l.contains(".gitignore"))
+        .collect();
+    assert!(
+        matches!(logged[..], [l] if l.ends_with(line.trim_end())),
+        "{}",
+        out.stderr
+    );
 }
 
 #[test]

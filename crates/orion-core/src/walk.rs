@@ -343,9 +343,9 @@ pub struct DirInfo {
 pub enum Logged {
     /// A line logged, as Gazelle's `log.Printf` writes one to stderr.
     Log(String),
-    /// A line printed to stdout, as aspect-gazelle's runner prints a
-    /// `.gitignore` it cannot read.
-    Stdout(String),
+    /// A line printed to stdout and also logged, as aspect-gazelle's runner
+    /// reports a `.gitignore` it cannot read.
+    StdoutAndLog(String),
 }
 
 /// Each listed directory's information and the errors listing it gave, by
@@ -771,7 +771,7 @@ impl DirCache {
                 Ok(text) => {
                     walk.gitignore = Some(g.with_file(rel, &String::from_utf8_lossy(&text)));
                 }
-                Err(line) => log.push(Logged::Stdout(line)),
+                Err(line) => log.push(Logged::StdoutAndLog(line)),
             }
             deps.push(path);
         }
@@ -891,7 +891,7 @@ fn go_io_error(e: &std::io::Error) -> String {
 
 /// Reads the `.gitignore` file `abs`, `rel` relative to the repository root,
 /// opening and then reading it as aspect-gazelle's runner does; when either
-/// fails, the line the runner prints, such as `Failed to read
+/// fails, the line the runner prints and logs, such as `Failed to read
 /// sub/.gitignore: read /repo/sub/.gitignore: is a directory`.
 fn read_gitignore(abs: &Path, rel: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
@@ -1516,7 +1516,7 @@ mod tests {
             .into_iter()
             .flat_map(|v| v.4)
             .map(|l| match l {
-                Logged::Log(t) | Logged::Stdout(t) => t,
+                Logged::Log(t) | Logged::StdoutAndLog(t) => t,
             })
             .collect();
         assert!(
