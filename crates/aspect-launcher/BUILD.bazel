@@ -11,18 +11,18 @@ rust_binary(
     visibility = ["//:__pkg__"],
     deps = [
         "//crates/aspect-telemetry",
-        "@crates//:clap",
-        "@crates//:dirs",
-        "@crates//:fork",
-        "@crates//:futures-util",
-        "@crates//:miette",
-        "@crates//:reqwest",
-        "@crates//:rustix",
-        "@crates//:serde",
-        "@crates//:sha2",
-        "@crates//:starlark_syntax",
-        "@crates//:tempfile",
-        "@crates//:tokio",
+        "@crates//clap",
+        "@crates//dirs",
+        "@crates//fork",
+        "@crates//futures-util",
+        "@crates//miette",
+        "@crates//reqwest",
+        "@crates//rustix",
+        "@crates//serde",
+        "@crates//sha2",
+        "@crates//starlark_syntax",
+        "@crates//tempfile",
+        "@crates//tokio",
     ],
 )
 
@@ -31,7 +31,7 @@ rust_test(
     size = "small",
     crate = ":aspect-launcher",
     deps = [
-        "@crates//:serde_json",
+        "@crates//serde_json",
     ],
 )
 

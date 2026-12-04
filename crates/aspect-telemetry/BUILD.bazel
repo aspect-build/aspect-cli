@@ -17,10 +17,10 @@ rust_library(
     ],
     deps = [
         ":build_rs",
-        "@crates//:chrono",
-        "@crates//:reqwest",
-        "@crates//:serde_json",
-        "@crates//:sha1",
+        "@crates//chrono",
+        "@crates//reqwest",
+        "@crates//serde_json",
+        "@crates//sha1",
     ],
 )
 
@@ -28,6 +28,6 @@ rust_test(
     name = "test",
     crate = ":aspect-telemetry",
     deps = [
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )

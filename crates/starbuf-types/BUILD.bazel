@@ -10,11 +10,11 @@ rust_library(
     ],
     deps = [
         "//crates/axl-types",
-        "@crates//:allocative",
-        "@crates//:anyhow",
-        "@crates//:derive_more",
-        "@crates//:prost",
-        "@crates//:prost-types",
-        "@crates//:starlark",
+        "@crates//allocative",
+        "@crates//anyhow",
+        "@crates//derive_more",
+        "@crates//prost",
+        "@crates//prost-types",
+        "@crates//starlark",
     ],
 )

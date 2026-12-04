@@ -7,14 +7,14 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     visibility = ["//:__pkg__"],
     deps = [
-        "@crates//:bytes",
-        "@crates//:crossterm",
-        "@crates//:portable-pty",
-        "@crates//:ratatui",
-        "@crates//:tokio",
-        "@crates//:tracing",
-        "@crates//:tracing-subscriber",
-        "@crates//:tui-term",
+        "@crates//bytes",
+        "@crates//crossterm",
+        "@crates//portable-pty",
+        "@crates//ratatui",
+        "@crates//tokio",
+        "@crates//tracing",
+        "@crates//tracing-subscriber",
+        "@crates//tui-term",
     ],
 )
 

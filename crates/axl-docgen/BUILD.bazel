@@ -8,14 +8,14 @@ rust_binary(
     visibility = ["//:__pkg__"],
     deps = [
         "//crates/axl-runtime",
-        "@crates//:anyhow",
-        "@crates//:clap",
-        "@crates//:markdown",
-        "@crates//:mdast_util_to_markdown",
-        "@crates//:regex",
-        "@crates//:starlark",
-        "@crates//:syntect",
-        "@crates//:tokio",
+        "@crates//anyhow",
+        "@crates//clap",
+        "@crates//markdown",
+        "@crates//mdast_util_to_markdown",
+        "@crates//regex",
+        "@crates//starlark",
+        "@crates//syntect",
+        "@crates//tokio",
     ],
 )
 
