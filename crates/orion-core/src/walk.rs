@@ -603,9 +603,12 @@ impl DirCache {
     /// change time (`ctime`, which no tool sets back) alone: each listed
     /// directory that is gone, or that did not exist when listed and does
     /// now; in each listed directory changed since, the
-    /// entries the walk would list now that it does not, and those it lists
-    /// that are gone; and each listed file, and each `directive_file` a
-    /// listed BUILD file reads, changed since. Reads no file; directories
+    /// entries the walk would list now that it does not, those it lists
+    /// that are gone, and, when the walk honours `.gitignore` files, a
+    /// `.gitignore` it has not read, which it reads even when a `.gitignore`
+    /// above leaves it out; and each listed file, and each `directive_file`
+    /// a listed BUILD file reads or `.gitignore` the walk read, changed
+    /// since. Reads no file; directories
     /// not listed (excluded, or not visited yet) are not looked at. Lists on
     /// the cache's threads.
     pub fn changed_since(&self, since: std::time::SystemTime) -> Vec<String> {
@@ -668,6 +671,12 @@ impl DirCache {
                         continue;
                     };
                     let entry_rel = join(rel, &name);
+                    if name == ".gitignore"
+                        && info.walk.gitignore.is_some()
+                        && !info.deps.contains(&entry_rel)
+                    {
+                        found.push(entry_rel.clone());
+                    }
                     let is_dir = if ty.is_symlink() && info.walk.should_follow(&entry_rel) {
                         std::fs::metadata(dir.join(&name)).is_ok_and(|m| m.is_dir())
                     } else {

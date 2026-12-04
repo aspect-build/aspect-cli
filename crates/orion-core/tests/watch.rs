@@ -9,7 +9,8 @@
 //! editing generated BUILD files by hand, renaming packages, paths only
 //! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
 //! above, a failing cycle, a batch of only the session's own writes, a
-//! rescan, a driver of the repository's own that skips resolution, and an
+//! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
+//! out), a driver of the repository's own that skips resolution, and an
 //! extension's data file (`orion.data_file`) changing. Some
 //! steps also pin which directories were generated again, so the cycles stay
 //! incremental.
@@ -632,4 +633,55 @@ fn a_rescan_catches_up_with_changes_no_event_reported() {
     let after = read_tree(&s.root);
     assert_eq!(rescan_until_quiet(&mut s), Vec::<String>::new());
     assert_eq!(read_tree(&s.root), after, "a quiet rescan writes nothing");
+}
+
+fn index_all_gitignore(root: &Path) -> Options {
+    Options {
+        gitignore: true,
+        ..index_all(root)
+    }
+}
+
+#[test]
+fn a_rescan_reads_a_new_gitignore_file_a_gitignore_file_leaves_out() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            (".gitignore", ".*\n"),
+            ("sub/a.src", ""),
+            ("sub/gen/g.src", ""),
+        ],
+        index_all_gitignore,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("BUILD.bazel").contains("\"gen\""));
+    assert_eq!(rescan_until_quiet(&mut s), Vec::<String>::new());
+
+    // `.*` leaves the new `sub/.gitignore` out of the listing, yet the walk
+    // reads it, as aspect-gazelle reads every `.gitignore` it visits.
+    s.write("sub/.gitignore", "gen/\n");
+    let fresh = s
+        .tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("rescan")
+        .join("repo");
+    copy_tree(&s.root, &fresh);
+    let c = s
+        .watch
+        .rescan()
+        .expect("the rescan finds the new .gitignore");
+    assert!(c.ran, "{c:?}");
+    let want = run(&s.specs, &(s.options)(&fresh));
+    assert_eq!(want.exit_code, 0, "{}", want.stderr);
+    assert_eq!(
+        read_tree(&s.root),
+        read_tree(&fresh),
+        "the rescan leaves what a fresh run does"
+    );
+    assert!(!s.read("BUILD.bazel").contains("\"gen\""));
 }
