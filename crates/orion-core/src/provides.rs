@@ -25,7 +25,10 @@
 //!   or a list entry that is not a string.
 //!
 //! A symbol of no file, or of a file the generated rule lists in no
-//! attribute, is always indexed. A rule marked `# keep` takes no private data
+//! attribute, is always indexed. An import whose every symbol names a file
+//! the rule lacks is recorded as lacking ([`Backing::lacking`]), so that a
+//! language can tell an importer which rule lacks the file rather than
+//! resolve the import elsewhere. A rule marked `# keep` takes no private data
 //! from the generated rule, so it has no `provides` and is indexed through
 //! its language's `imports` hook, as Gazelle indexes it.
 
@@ -75,38 +78,57 @@ pub fn file_attrs(r: &Rule, rel: &str) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-/// The symbols of `r`'s `provides` that `r`, a merged rule of package `rel`
-/// whose kind `info` describes and whose package has the rules named
-/// `rules`, backs, in order, each import once: a symbol of a file `r` lacks
-/// is left out, and so another symbol of its import naming a file `r` holds
-/// is what keeps the import.
-pub fn backed<'a>(
+/// What a merged rule's `provides` gives the index.
+#[derive(Debug, Default)]
+pub struct Backing<'a> {
+    /// The symbols the rule backs, in order, each import once.
+    pub held: Vec<&'a Symbol>,
+    /// The imports none of whose symbols the rule backs, in order, each
+    /// once: the first symbol of each, and the attributes of the generated
+    /// rule that list its file, all of which the merged rule lacks it in.
+    pub lacking: Vec<(&'a Symbol, &'a [String])>,
+}
+
+/// What `r`, a merged rule of package `rel` whose kind `info` describes and
+/// whose package has the rules named `rules`, backs of its `provides`: a
+/// symbol of a file `r` lacks is left out, so another symbol of its import
+/// naming a file `r` holds is what keeps the import, and an import with no
+/// such symbol is lacking.
+pub fn backing<'a>(
     r: &'a Rule,
     rel: &str,
     info: &KindInfo,
     rules: &HashSet<String>,
-) -> Vec<&'a Symbol> {
+) -> Backing<'a> {
     let p = &r.private;
     let mut attrs: BTreeMap<&str, Option<Held>> = BTreeMap::new();
     let mut seen = HashSet::new();
-    p.provides
-        .iter()
-        .filter(|s| {
-            let held = match s.file.as_deref() {
-                Some(f) => p.file_attrs.get(f).is_none_or(|names| {
-                    names.iter().any(|k| {
-                        attrs
-                            .entry(k)
-                            .or_insert_with(|| merged_value(r, k, rel, info, rules))
-                            .as_ref()
-                            .is_none_or(|h| h.may_hold(f))
-                    })
-                }),
-                None => true,
-            };
-            held && seen.insert((&s.lang, &s.imp))
-        })
-        .collect()
+    let mut out = Backing::default();
+    let mut dropped = Vec::new();
+    for s in &p.provides {
+        let lacks = s.file.as_deref().and_then(|f| {
+            p.file_attrs.get(f).filter(|names| {
+                !names.iter().any(|k| {
+                    attrs
+                        .entry(k)
+                        .or_insert_with(|| merged_value(r, k, rel, info, rules))
+                        .as_ref()
+                        .is_none_or(|h| h.may_hold(f))
+                })
+            })
+        });
+        match lacks {
+            Some(names) => dropped.push((s, names.as_slice())),
+            None if seen.insert((&s.lang, &s.imp)) => out.held.push(s),
+            None => {}
+        }
+    }
+    for (s, names) in dropped {
+        if seen.insert((&s.lang, &s.imp)) {
+            out.lacking.push((s, names));
+        }
+    }
+    out
 }
 
 /// What attribute `key` of merged rule `r` holds once the merges are done:
@@ -299,17 +321,18 @@ mod tests {
         }
     }
 
-    /// The imports `generated`, providing a symbol for each of `files` and
-    /// the symbol `sym` of no file, still provides once merged into the rule
-    /// named `lib` of `existing`, the package's rules (or alone, when it is
-    /// empty), as a rule of package `pkg` of a kind `info` describes.
-    fn provided(
+    /// What `generated`, providing a symbol for each of `files` and the
+    /// symbol `sym` of no file, backs once merged into the rule named `lib`
+    /// of `existing`, the package's rules (or alone, when it is empty), as a
+    /// rule of package `pkg` of a kind `info` describes: the imports it holds,
+    /// and each it lacks with the attributes it lacks the file in.
+    fn backs(
         pkg: &str,
         generated: &str,
         files: &[&str],
         existing: &str,
         info: &KindInfo,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<String>) {
         let mut g = rules(generated).remove(0);
         g.private.provides = files.iter().map(|f| sym(f, Some(f))).collect();
         g.private.provides.push(sym("sym", None));
@@ -332,10 +355,25 @@ mod tests {
             );
             (dst, names)
         };
-        backed(&merged, pkg, info, &names)
-            .into_iter()
-            .map(|s| s.imp.clone())
-            .collect()
+        let b = backing(&merged, pkg, info, &names);
+        (
+            b.held.iter().map(|s| s.imp.clone()).collect(),
+            b.lacking
+                .iter()
+                .map(|(s, attrs)| format!("{} {}", s.imp, attrs.join(",")))
+                .collect(),
+        )
+    }
+
+    /// The imports [`backs`] finds held.
+    fn provided(
+        pkg: &str,
+        generated: &str,
+        files: &[&str],
+        existing: &str,
+        info: &KindInfo,
+    ) -> Vec<String> {
+        backs(pkg, generated, files, existing, info).0
     }
 
     const GEN: &str = r#"x(name = "lib", srcs = ["a.ts", "b.json"])"#;
@@ -459,6 +497,86 @@ x(name = "lib", srcs = ["a.ts", "more"],  # keep
                 "{existing}"
             );
         }
+    }
+
+    /// An import the rule backs no symbol of is lacking, with the
+    /// attributes of the generated rule that list its file; one another
+    /// symbol keeps, or of a file listed nowhere, is not.
+    #[test]
+    fn an_import_of_only_files_the_rule_lacks_is_lacking() {
+        let i = info(&["srcs", "assets"], &[]);
+        let kept = r#"x(name = "lib", srcs = ["a.ts"],  # keep
+)"#;
+        assert_eq!(
+            backs("p", GEN, &["a.ts", "b.json"], kept, &i),
+            (
+                vec!["a.ts".to_owned(), "sym".to_owned()],
+                vec!["b.json srcs".to_owned()]
+            )
+        );
+        let generated = r#"x(name = "lib", srcs = ["a.ts", "b.json"], assets = ["b.json"])"#;
+        let both_kept = r#"x(name = "lib", srcs = ["a.ts"],  # keep
+    assets = [],  # keep
+)"#;
+        assert_eq!(
+            backs(
+                "p",
+                generated,
+                &["a.ts", "b.json", "out/b.js"],
+                both_kept,
+                &i
+            )
+            .1,
+            ["b.json assets,srcs"]
+        );
+        let mut g = rules(r#"x(name = "lib", srcs = ["a.js", "a.ts"])"#).remove(0);
+        g.private.provides = vec![
+            sym("a", Some("a.ts")),
+            sym("a", Some("a.js")),
+            sym("b", Some("a.ts")),
+            sym("b", Some("a.js")),
+        ];
+        g.private.file_attrs = file_attrs(&g, "p");
+        let mut dst = rules(
+            r#"x(name = "lib", srcs = ["a.js"],  # keep
+)"#,
+        )
+        .remove(0);
+        merge_rules(
+            &g,
+            &mut dst,
+            &i.mergeable,
+            SelectMerge::Platforms,
+            "BUILD",
+            MergeOptions::default(),
+            &mut Vec::new(),
+        );
+        let b = backing(&dst, "p", &i, &HashSet::new());
+        assert!(b.lacking.is_empty(), "{:?}", b.lacking);
+        let mut none = rules(
+            r#"x(name = "lib", srcs = [],  # keep
+)"#,
+        )
+        .remove(0);
+        merge_rules(
+            &g,
+            &mut none,
+            &i.mergeable,
+            SelectMerge::Platforms,
+            "BUILD",
+            MergeOptions::default(),
+            &mut Vec::new(),
+        );
+        let lacking: Vec<String> = backing(&none, "p", &i, &HashSet::new())
+            .lacking
+            .iter()
+            .map(|(s, _)| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            lacking,
+            ["a a.ts", "b a.ts"],
+            "each import once, its first file"
+        );
     }
 
     #[test]
@@ -599,7 +717,8 @@ x(name = "lib", srcs = ["a.ts", "more"],  # keep
                 MergeOptions::default(),
                 &mut Vec::new(),
             );
-            backed(&dst, "p", &i, &HashSet::new())
+            backing(&dst, "p", &i, &HashSet::new())
+                .held
                 .into_iter()
                 .map(|s| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
                 .collect()

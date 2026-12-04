@@ -10,6 +10,7 @@
 //! | `ctx.match(kind, name, attrs)` | `generate` | the rule of `ctx.build_file` a generated rule would merge into |
 //! | `ctx.override(lang, imp)` | `imports`, `resolve`, `find` | the label a `resolve` or `resolve_regexp` directive gives an import |
 //! | `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import, deferred providers resolved |
+//! | `ctx.find_lacking(lang, imp, provider = None)` | `resolve`, `find` | the generated rules of the calling language, or of `provider`, declared to provide an import through a file they lack once merged |
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
 //! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to, or None |
 //! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
@@ -47,17 +48,27 @@ pub struct Found {
     pub embeds: Vec<String>,
     /// Whether the rule is the one being resolved, or embeds it.
     pub self_import: bool,
+    /// For a lookup of the rules lacking an import, the file the rule lacks,
+    /// relative to its package; None otherwise.
+    pub lacks: Option<String>,
+    /// For a lookup of the rules lacking an import, the attributes of the
+    /// generated rule that list the file.
+    pub lacks_in: Vec<String>,
 }
 
 /// An index lookup of `ctx.find`: the providers language `provider`, or
 /// the calling language when None, indexed for import `imp` of language
-/// `lang`, for an import of several rules (`multiple`) or of one.
+/// `lang`, for an import of several rules (`multiple`) or of one; or, with
+/// `lacking`, as `ctx.find_lacking` asks, the generated rules of that
+/// language declared to provide the import through a file they lack, each
+/// with what it lacks, for which `multiple` does not matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FindQuery<'a> {
     pub lang: &'a str,
     pub imp: &'a str,
     pub provider: Option<&'a str>,
     pub multiple: bool,
+    pub lacking: bool,
 }
 
 /// What the index answers a [`FindQuery`]: the rules found, each deferred

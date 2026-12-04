@@ -51,11 +51,17 @@ impl Host for TestHost {
     }
 
     fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        let (lacks, lacks_in) = match q.lacking {
+            true => (Some(format!("{}.json", q.imp)), vec!["srcs".to_owned()]),
+            false => (None, vec![]),
+        };
         Ok(FindAnswer {
             found: vec![Found {
                 label: format!("//found:{}", q.imp),
                 embeds: vec![],
                 self_import: q.imp == "me",
+                lacks,
+                lacks_in,
             }],
             unresolved: vec![],
         })
@@ -100,6 +106,8 @@ def _resolve(ctx, rule):
         ctx.override("x", "o"),
         ctx.relative(found[0].label),
         str(ctx.find("x", "me")[0].self_import),
+        str(found[0].lacks),
+        " ".join([f.label + " " + f.lacks + " " + ",".join(f.lacks_in) for f in ctx.find_lacking("x", "data")]),
         rule.private("tag"),
         ctx.label,
     ])
@@ -234,6 +242,8 @@ fn configure_and_resolve_read_the_host() {
                     s("//over:ride"),
                     s(":dep"),
                     s("True"),
+                    s("None"),
+                    s("//found:data data.json srcs"),
                     s("mine"),
                     s("//pkg:new")
                 ])
@@ -291,6 +301,8 @@ impl Host for FilesHost {
                 label: format!("//{provider}:{}", q.imp),
                 embeds: vec![],
                 self_import: false,
+                lacks: None,
+                lacks_in: vec![],
             }],
             unresolved: vec![],
         })

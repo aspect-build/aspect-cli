@@ -434,6 +434,7 @@ mod tests {
             embeds: Vec::new(),
             lang: lang.into(),
             origin,
+            lacking: Vec::new(),
         }
     }
 

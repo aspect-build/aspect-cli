@@ -11,7 +11,8 @@ State that aspect-gazelle keeps for the whole run lives here in four places:
 - The index: each source rule provides its files' import paths and its
   `declare module` names (`js_module_types`), each symbol naming its file,
   so a rule that the merge leaves without the file does not provide it
-  (`orion.Symbol(..., file = ...)`); every file of a directory
+  (`orion.Symbol(..., file = ...)`), and an import of the file fails
+  validation naming that rule (`ctx.find_lacking`); every file of a directory
   provides its own import paths (`js_files`), so a raw file reference
   resolves to the file's label, and each `package_json` library provides its
   file's (`js_package_json`).
@@ -1475,7 +1476,9 @@ def _emitted(i: list) -> tuple:
     return imp[:len(imp) - len(ext)] + js, path[:len(path) - len(paths.ext(path))] + js
 
 def _resolve_file(ctx: orion.RuleContext, i: list, group: str) -> tuple:
-    """`resolveImport` for a `FILE` import: the rules that provide the path (`_find_file`), then those at the paths the tsconfig maps the spelling to, then the raw file. A path is never read as an npm package, a Node.js builtin or an ambient module, as aspect-gazelle reads one when nothing provides it (docs/orion/plan.md, Known differences).
+    """`resolveImport` for a `FILE` import: the rules that provide the path (`_find_file`), then those at the paths the tsconfig maps the spelling to, then the rules generated to provide it that lack its file once merged (`_find_lacking`), then the raw file. A path is never read as an npm package, a Node.js builtin or an ambient module, as aspect-gazelle reads one when nothing provides it (docs/orion/plan.md, Known differences).
+
+    A rule generated to provide the file whose kept `srcs` or `assets` lack it makes the import `("lacking", results)`, for `_resolve` to report: not the raw file, which a `deps` taking no files rejects, nor the rule, as aspect-gazelle resolves it, which does not hold the file (docs/orion/plan.md, Known differences).
 
     A relative import of a transpiled source, such as `./x.ts`, is also looked up by the spelling of the file it emits (`_emitted`), as tsc falls back from `x.ts` to `x.d.ts` and `x.js`: each step tries the spelling written and then the emitted one, and the first match wins. So a rule that lists `x.ts` names the target with it alone, a rule beside the importer beats one `rootDirs` finds in another root, and a raw `x.ts` no rule lists is the answer only when no rule provides `x.js` either.
     """
@@ -1493,10 +1496,30 @@ def _resolve_file(ctx: orion.RuleContext, i: list, group: str) -> tuple:
             if kind != "not_found":
                 return kind, labels
     for imp, _ in spellings:
+        lacking = _find_lacking(ctx, imp)
+        if lacking:
+            return "lacking", lacking
+    for imp, _ in spellings:
         f = _file_label(ctx, imp)
         if f != None:
             return "file", [f]
     return "not_found", []
+
+def _find_lacking(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
+    """The generated rules declared to provide the file at workspace path `path` that lack it once merged, under `LANG` and else under `PACKAGE_JSON_LANG`, as `_find_indexed` looks them up."""
+    return ctx.find_lacking(LANG, path) or ctx.find_lacking(PACKAGE_JSON_LANG, path)
+
+def _lacking_error(i: list, f: orion.FindResult) -> str:
+    """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its kept attributes lack."""
+    return "Import %s from %s: %s's kept %s don't hold %s; add it to %s's %s" % (
+        go_quote(i[_PATH]),
+        go_quote(i[_SRC]),
+        f.label,
+        " and ".join(f.lacks_in),
+        f.lacks,
+        f.label,
+        f.lacks_in[0],
+    )
 
 def _find_file(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
     """`FindRulesByImportWithConfig` for the file at workspace path `path`: the index, else what the `find` callbacks of the languages enabled here report, the `proto_library` this language finds for a generated module among them, less what this language's reads `path` as when it is a specifier (`_find_named`): a path is never an npm package."""
@@ -1538,7 +1561,7 @@ def _resolve_nearest(ctx: orion.RuleContext, i: list) -> tuple:
     return "not_found", []
 
 def _resolve_import(ctx: orion.RuleContext, i: list, group: str) -> tuple:
-    """Import `i` resolved by the chain of its class and mode: `("label", labels)`, `("file", [label])` for a raw file, `("native", [])` for a Node.js builtin, `("none", [])` for the rule itself, or `("not_found", [])`. Only a `nearest` import's chain checks overrides, once per candidate; the caller checks every other import's first."""
+    """Import `i` resolved by the chain of its class and mode: `("label", labels)`, `("file", [label])` for a raw file, `("native", [])` for a Node.js builtin, `("none", [])` for the rule itself, `("lacking", results)` for a `FILE` import whose generated providers lack its file (`_resolve_file`), or `("not_found", [])`. Only a `nearest` import's chain checks overrides, once per candidate; the caller checks every other import's first."""
     if i[_TAG] & _NEAREST:
         return _resolve_nearest(ctx, i)
     if _class_of(i) == FILE:
@@ -1594,6 +1617,10 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
                 add(deps, l)
             continue
         kind, labels = _resolve_import(ctx, i, info["group"])
+        if kind == "lacking":
+            if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off":
+                errors.extend([_lacking_error(i, f) for f in labels])
+            continue
         types = [] if nearest else _resolve_types(ctx, kind, i)
         for t in types:
             add(deps, t)

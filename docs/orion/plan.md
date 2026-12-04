@@ -517,14 +517,28 @@ rule's `provides` to the same standard (`orion_core::provides`):
   a file the generated rule lists in no attribute, is always indexed. A rule
   marked `# keep` takes no private data from the generated rule, as in Gazelle, so
   it has no `provides` and its `imports` hook indexes it.
+- An import none of whose symbols the merged rule backs is recorded as the rule's
+  lacking import, with the file and the attributes of the generated rule that list
+  it. It is not indexed; `ctx.find_lacking` finds it, so a language can say which
+  rule lacks the file rather than resolve the import elsewhere.
 
 JS names the file of each import path, `declare module` name, `ts_config` source,
 `package.json` library and `ts_proto_library` output it declares. Decisions:
 
 - **Index from the merged rule, not the generator.** Where aspect-gazelle's JS
-  over-claims, Orion indexes only what the rule holds, and an import of a file a
-  pinned rule lacks resolves as any other file no rule provides, to the raw file;
-  known differences.
+  over-claims, Orion indexes only what the rule holds; known differences.
+- **A file only a lacking rule was generated to provide fails validation.** JS
+  never falls back to the raw file for it: a `ts_project` or `js_library` `deps`
+  is a label list that takes no files, so `//lib:data.json` there fails analysis
+  (and loading, when no rule of `lib` references the file), where aspect-gazelle's
+  `//lib` at least loads. The import is reported at the importer's
+  `js_validate_import_statements` severity, naming the rule and the file:
+  `Import "../lib/data.json" from "app/main.ts": //lib's kept srcs don't hold
+  data.json; add it to //lib's srcs`. Under `error`, the default, the run fails and
+  writes nothing; under `warn` or `off` the import gets no dep. The rule's own
+  import of the file is reported the same way, as its source does not build
+  without it either. The raw-file fallback for a file no rule was generated to
+  provide is the reference's and unchanged.
 - **A value the core cannot read keeps the generator's symbols.** Dropping them
   for a name or a macro call would leave an import the rule does satisfy
   unresolved, a false negative; keeping them is what the reference does. A
@@ -1407,6 +1421,13 @@ expression inside parentheses) and `.keep`
     whatever the importer does with several rules. The default chain's
     index step passes the import's `multiple` and the caller's `unresolved`, or
     `"ignore"` for an optional import;
+  - `ctx.find_lacking(lang, imp, provider = None)`: the generated rules of this
+    language, or of `provider`, declared to provide the import through a file
+    (`orion.Symbol(..., file = ...)`) that the rule, as merged, lacks in every
+    attribute the generated rule lists it in (see
+    [Index and resolve](#index-and-resolve)), as `orion.FindResult`s with `.lacks`,
+    the file, and `.lacks_in`, those attributes. JS reports an import of such a file
+    rather than resolving it to the raw file;
   - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the
     languages enabled in the directory report, in run order, with `.self_import` set
     the same way, each told this language, or `provider`, is asking, as Gazelle's
@@ -2130,18 +2151,28 @@ whose reference output varies between runs.
   `srcs` or `assets` is pinned is indexed as providing files it does not hold, and
   an importer depends on a target without the file. Orion indexes it by the files
   the merged rule holds (see [Index and resolve](#index-and-resolve)), as Gazelle's
-  own languages do. Repros, against the prebuilt-v0.0.30 binary:
+  own languages do, and reports an import of a file only such a rule was generated
+  to provide at the importer's `js_validate_import_statements` severity, naming the
+  rule and the file, rather than depending on the raw file, which a `deps` does not
+  take. Repros, against the prebuilt-v0.0.30 binary:
   - a `ts_project` whose `srcs` is marked `# keep` and lists only `index.ts`, which
     imports `./data.json`, and `app/main.ts` importing `../lib/data.json`
     (`orion-regressions/js_index_pinned_srcs_data_file`): aspect-gazelle writes
     `deps = ["//lib"]` for `//app` and nothing for `//lib`, whose import counts as a
-    self-import; Orion writes `deps = ["//lib:data.json"]` for `//app` and `deps =
-    [":data.json"]` for `//lib`.
+    self-import, and exits 0; Orion fails the run, writing nothing, with
+    `Import "../lib/data.json" from "app/main.ts": //lib's kept srcs don't hold
+    data.json; add it to //lib's srcs`. Under `js_validate_import_statements warn`
+    (`orion-regressions/js_index_pinned_srcs_data_file_warn`) Orion warns for both
+    imports and writes no dep.
   - a `ts_project` whose `assets` is marked `# keep` and lists only `other.svg`,
     with `# gazelle:js_asset_files *.svg` matching `lib/logo.svg`, and
     `app/main.ts` importing `../lib/logo.svg`
     (`orion-regressions/js_index_kept_assets_asset_files`): aspect-gazelle writes
-    `deps = ["//lib"]` for `//app`; Orion writes `deps = ["//lib:logo.svg"]`.
+    `deps = ["//lib"]` for `//app`; Orion fails the run with `Import
+    "../lib/logo.svg" from "app/main.ts": //lib's kept assets don't hold logo.svg;
+    add it to //lib's assets`, and under `warn`
+    (`orion-regressions/js_index_kept_assets_asset_files_warn`) warns and writes no
+    dep.
 
   The boundaries, settled by the reference, where both index the generated files:
   `orion-regressions/js_index_owned_srcs_data_file` and

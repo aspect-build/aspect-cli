@@ -744,6 +744,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 imp,
                 provider: provider.as_deref(),
                 multiple,
+                lacking: false,
             })
             .map_err(anyhow::Error::msg)?;
         match unresolved {
@@ -757,15 +758,36 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 }
             }
         }
-        Ok(answer
-            .found
-            .into_iter()
-            .map(|f| FindResult {
-                label: f.label,
-                embeds: f.embeds,
-                self_import: f.self_import,
+        Ok(answer.found.into_iter().map(found_result).collect())
+    }
+
+    /// The generated rules of this language, or of language `provider`,
+    /// whose language declared they provide import `imp` of language `lang`
+    /// through a file (`orion.Symbol(..., file = ...)`) that the rule, as
+    /// merged, lacks in every attribute the generated rule lists it in, so
+    /// that the index leaves the import out of the rule's. They are
+    /// `orion.FindResult`s with absolute labels, in index order, each with
+    /// `lacks`, the file, relative to the rule's package, and `lacks_in`,
+    /// those attributes; `self_import` is set as `ctx.find` sets it. An
+    /// import another symbol of the rule keeps is not lacking.
+    fn find_lacking<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] lang: &str,
+        #[starlark(require = pos)] imp: &str,
+        #[starlark(require = named, default = NoneOr::None)] provider: NoneOr<String>,
+    ) -> anyhow::Result<Vec<FindResult>> {
+        let host = &RuleContext::of(this).host.0;
+        let provider = provider.into_option();
+        let answer = host
+            .find(&FindQuery {
+                lang,
+                imp,
+                provider: provider.as_deref(),
+                multiple: true,
+                lacking: true,
             })
-            .collect())
+            .map_err(anyhow::Error::msg)?;
+        Ok(answer.found.into_iter().map(found_result).collect())
     }
 
     /// What the `find` callbacks of the languages enabled in this directory
@@ -934,6 +956,17 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         report_method(eval, severity, message, path)
+    }
+}
+
+/// The `orion.FindResult` of a rule the index found.
+fn found_result(f: crate::host::Found) -> FindResult {
+    FindResult {
+        label: f.label,
+        embeds: f.embeds,
+        self_import: f.self_import,
+        lacks: f.lacks,
+        lacks_in: f.lacks_in,
     }
 }
 

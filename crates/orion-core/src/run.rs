@@ -81,7 +81,7 @@ use crate::config::{
 use crate::diff;
 use crate::directive::{Directive, Prefix};
 use crate::glob;
-use crate::index::{Deferred, Origin, Record, RuleIndex};
+use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
 use crate::kind_change;
 use crate::label::Label;
 use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
@@ -1235,13 +1235,16 @@ impl Host for RuleHost {
             return Err("ctx.find is available only in resolve".to_owned());
         };
         let provider = q.provider.unwrap_or(&self.lang);
-        let answer = find_in(index, q.lang, q.imp, provider, &self.from, q.multiple);
+        let answer = find_in(
+            index, q.lang, q.imp, provider, &self.from, q.multiple, q.lacking,
+        );
         memo::note_lookup(&self.rec, || memo::Lookup {
             lang: q.lang.to_owned(),
             imp: q.imp.to_owned(),
             provider: provider.to_owned(),
             from: self.from.clone(),
             multiple: q.multiple,
+            lacking: q.lacking,
             answer: answer.clone(),
         });
         answer.map(|(a, _)| a)
@@ -1278,7 +1281,8 @@ impl Host for RuleHost {
 /// What `ctx.find` answers a callback resolving `from` for the rules of
 /// `index` language `provider` indexed that provide `imp` of language
 /// `lang` (see [`lookup::find`]), with the imports the deferred providers
-/// it met looked up.
+/// it met looked up; with `lacking`, the rules of `provider` lacking `imp`
+/// instead ([`RuleIndex::lacking`]), which meet no deferred provider.
 fn find_in(
     index: &RuleIndex,
     lang: &str,
@@ -1286,17 +1290,38 @@ fn find_in(
     provider: &str,
     from: &Label,
     multiple: bool,
+    lacking: bool,
 ) -> Result<(FindAnswer, Vec<ImportSpec>), String> {
+    let found = |r: &FindResult| Found {
+        self_import: r.is_self_import(from),
+        label: r.label.to_string(),
+        embeds: r.embeds.iter().map(Label::to_string).collect(),
+        lacks: None,
+        lacks_in: Vec::new(),
+    };
+    if lacking {
+        let spec = ImportSpec {
+            lang: lang.to_owned(),
+            imp: imp.to_owned(),
+        };
+        let found = index
+            .lacking(&spec, provider)
+            .map(|(r, l)| Found {
+                lacks: Some(l.file.clone()),
+                lacks_in: l.attrs.clone(),
+                ..found(&r)
+            })
+            .collect();
+        return Ok((
+            FindAnswer {
+                found,
+                unresolved: Vec::new(),
+            },
+            Vec::new(),
+        ));
+    }
     let a = lookup::find(index, lang, imp, provider, from, multiple)?;
-    let found = a
-        .found
-        .into_iter()
-        .map(|r| Found {
-            self_import: r.is_self_import(from),
-            label: r.label.to_string(),
-            embeds: r.embeds.iter().map(Label::to_string).collect(),
-        })
-        .collect();
+    let found = a.found.iter().map(found).collect();
     Ok((
         FindAnswer {
             found,
@@ -3200,6 +3225,7 @@ fn generate_dir(
                 embeds: Vec::new(),
                 lang,
                 origin,
+                lacking: Vec::new(),
             });
         }
     }
@@ -3464,8 +3490,9 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
 }
 
 /// Adds `r`, a rule of directory `rel` whose rules are named `rules`, to the
-/// index when its language says how it is imported: a generated rule by the `provides` it still backs as
-/// merged ([`provides::backed`]), else through the
+/// index when its language says how it is imported: a generated rule by the
+/// `provides` it still backs as merged, with those it lacks
+/// ([`provides::backing`]), else through the
 /// `imports` hook of the language that generated it or, for a rule of a kind
 /// another language declares, of that language, as Gazelle indexes a rule
 /// by its kind.
@@ -3498,16 +3525,24 @@ fn index_rule(
         return;
     }
     let label = Label::new(&c.repo_name, rel, &r.name());
+    let spec = |s: &Symbol| ImportSpec {
+        lang: s.lang.clone(),
+        imp: s.imp.clone(),
+    };
+    let mut lacking = Vec::new();
     let (imported_as, embeds) = if r.private.lang == Some(li) && !r.private.provides.is_empty() {
         let info = state.kind_info(&run.langs.kinds, r).unwrap_or_default();
-        let imps = provides::backed(r, rel, &info, rules)
+        let b = provides::backing(r, rel, &info, rules);
+        lacking = b
+            .lacking
             .into_iter()
-            .map(|s| ImportSpec {
-                lang: s.lang.clone(),
-                imp: s.imp.clone(),
+            .map(|(s, attrs)| Lacking {
+                import: spec(s),
+                file: s.file.clone().unwrap_or_default(),
+                attrs: attrs.to_vec(),
             })
             .collect();
-        (imps, Vec::new())
+        (b.held.into_iter().map(spec).collect(), Vec::new())
     } else {
         let request = RuleRequest {
             rel: rel.to_owned(),
@@ -3562,6 +3597,7 @@ fn index_rule(
         embeds,
         lang: lang.spec.name.clone(),
         origin: Origin::Rule,
+        lacking,
     });
 }
 

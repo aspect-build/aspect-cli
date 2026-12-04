@@ -303,6 +303,8 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             label,
             embeds: strings(embeds),
             self_import: false,
+            lacks: None,
+            lacks_in: Vec::new(),
         })
     }
 

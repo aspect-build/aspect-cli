@@ -325,11 +325,15 @@ impl Host for ChainHost {
                 label: "//ix:a".into(),
                 embeds: vec![],
                 self_import: false,
+                lacks: None,
+                lacks_in: vec![],
             }],
             "mine" => vec![Found {
                 label: "//me:me".into(),
                 embeds: vec![],
                 self_import: true,
+                lacks: None,
+                lacks_in: vec![],
             }],
             _ => vec![],
         };
@@ -495,6 +499,8 @@ impl Host for AncestorHost {
             label: label.into(),
             embeds: vec![],
             self_import: false,
+            lacks: None,
+            lacks_in: vec![],
         };
         let found = match q.imp {
             "a/cfg" => vec![found("//a:cfg")],

@@ -4,5 +4,4 @@ ts_project(
     name = "lib",
     # keep
     srcs = ["index.ts"],
-    deps = [":data.json"],
 )

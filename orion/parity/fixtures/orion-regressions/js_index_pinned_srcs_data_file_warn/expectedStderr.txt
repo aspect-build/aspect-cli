@@ -1,0 +1,6 @@
+Warning: Failed to validate dependencies for target "//app":
+
+Import "../lib/data.json" from "app/main.ts": //lib's kept srcs don't hold data.json; add it to //lib's srcs
+Warning: Failed to validate dependencies for target "//lib":
+
+Import "./data.json" from "lib/index.ts": //lib's kept srcs don't hold data.json; add it to //lib's srcs

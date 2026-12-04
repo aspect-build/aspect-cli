@@ -17,6 +17,12 @@
 //! one rule takes the rules that provide it before any other provider
 //! ([`crate::lookup`]).
 //!
+//! A generated rule's record also carries the imports its language declared
+//! it provides through files it lacks once merged ([`Lacking`],
+//! [`crate::provides`]). They are not among the imports the rule is indexed
+//! by; [`RuleIndex::lacking`] finds them, so a language can tell an importer
+//! which rule lacks the file.
+//!
 //! Resolution policy is not here: the default chain is AXL, `resolution` of
 //! `@orion//resolve.axl`, and reaches the index through `ctx.find`, which
 //! resolves the deferred providers it meets ([`crate::lookup`]).
@@ -73,6 +79,20 @@ pub struct Record {
     /// The language that indexed it.
     pub lang: String,
     pub origin: Origin,
+    /// The imports its language declared it provides through files it lacks
+    /// (a generated rule's only).
+    pub lacking: Vec<Lacking>,
+}
+
+/// An import a generated rule's language declared it provides through a
+/// file (`orion.Symbol(..., file = ...)`) that the rule, as merged, lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Lacking {
+    pub import: ImportSpec,
+    /// The file, relative to the rule's package.
+    pub file: String,
+    /// The attributes of the generated rule that list the file.
+    pub attrs: Vec<String>,
 }
 
 /// A provider of an import in the index.
@@ -110,6 +130,9 @@ pub struct RuleIndex {
     imports: BTreeMap<Label, Vec<ImportSpec>>,
     embedded: BTreeSet<Label>,
     by_import: BTreeMap<ImportSpec, Vec<usize>>,
+    /// For each import, the rules lacking it: the record's and the
+    /// [`Lacking`]'s positions.
+    by_lacking: BTreeMap<ImportSpec, Vec<(usize, usize)>>,
     /// The deferred providers resolved so far.
     pub(crate) resolved: lookup::Cache,
 }
@@ -126,9 +149,10 @@ impl RuleIndex {
     }
 
     /// Builds the lookup tables. A second rule with a label already indexed
-    /// is dropped with a message in `log`. A provider named by label
-    /// provides an import once with a rule or another provider of its label
-    /// and language, as the rule when there is one.
+    /// is dropped with a message in `log`, its lacking imports with it. A
+    /// provider named by label provides an import once with a rule or
+    /// another provider of its label and language, as the rule when there is
+    /// one.
     pub fn finish(&mut self, log: &mut Vec<String>) {
         let mut kept = Vec::with_capacity(self.records.len());
         for r in std::mem::take(&mut self.records) {
@@ -182,6 +206,14 @@ impl RuleIndex {
                     Some(_) => {}
                 }
             }
+            if r.origin == Origin::Rule && self.by_label.get(&r.label) == Some(&i) {
+                for (j, l) in r.lacking.iter().enumerate() {
+                    self.by_lacking
+                        .entry(l.import.clone())
+                        .or_default()
+                        .push((i, j));
+                }
+            }
         }
     }
 
@@ -232,6 +264,29 @@ impl RuleIndex {
             })
     }
 
+    /// The rules of language `lang` lacking `imp`, in index order, each with
+    /// what it lacks.
+    pub fn lacking<'a>(
+        &'a self,
+        imp: &ImportSpec,
+        lang: &str,
+    ) -> impl Iterator<Item = (FindResult, &'a Lacking)> + 'a {
+        let lang = lang.to_owned();
+        self.by_lacking
+            .get(imp)
+            .into_iter()
+            .flatten()
+            .map(|&(i, j)| (&self.records[i], j))
+            .filter(move |(r, _)| r.lang == lang)
+            .map(|(r, j)| {
+                let found = FindResult {
+                    label: r.label.clone(),
+                    embeds: self.embeds.get(&r.label).cloned().unwrap_or_default(),
+                };
+                (found, &r.lacking[j])
+            })
+    }
+
     /// The rules and providers named by label of language `lang` that
     /// provide `imp`, deferred providers left out.
     pub fn find(&self, imp: &ImportSpec, lang: &str) -> Vec<FindResult> {
@@ -263,6 +318,7 @@ mod tests {
             embeds: embeds.iter().map(|e| Label::parse(e).unwrap()).collect(),
             lang: "x".into(),
             origin: Origin::Rule,
+            lacking: Vec::new(),
         }
     }
 
@@ -353,5 +409,39 @@ mod tests {
             assert_eq!(kinds("ra"), ["rule //a:lib"], "named_first: {named_first}");
             assert_eq!(kinds("rb"), ["named //a:lib"], "named_first: {named_first}");
         }
+    }
+
+    #[test]
+    fn a_rule_lacking_an_import_is_found_apart_from_its_providers() {
+        let mut ix = RuleIndex::default();
+        let lacking = |pkg: &str, imp: &str| Record {
+            lacking: vec![Lacking {
+                import: spec("x", imp),
+                file: "f.json".into(),
+                attrs: vec!["srcs".into()],
+            }],
+            ..record(pkg, pkg, &["held"], &[])
+        };
+        ix.add(lacking("a", "a/f.json"));
+        ix.add(lacking("a", "dup"));
+        ix.add(record("b", "b", &["a/f.json"], &[]));
+        let mut log = Vec::new();
+        ix.finish(&mut log);
+        assert_eq!(log, ["multiple rules found with label //a"]);
+        let found: Vec<String> = ix
+            .lacking(&spec("x", "a/f.json"), "x")
+            .map(|(f, l)| format!("{} {} {:?}", f.label, l.file, l.attrs))
+            .collect();
+        assert_eq!(found, [r#"//a f.json ["srcs"]"#]);
+        assert_eq!(
+            ix.find(&spec("x", "a/f.json"), "x")[0].label.to_string(),
+            "//b"
+        );
+        assert_eq!(ix.lacking(&spec("x", "a/f.json"), "y").count(), 0);
+        assert_eq!(
+            ix.lacking(&spec("x", "dup"), "x").count(),
+            0,
+            "a dropped rule's"
+        );
     }
 }

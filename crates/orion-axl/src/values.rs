@@ -314,15 +314,22 @@ starlark_simple_value!(Indexed);
 impl<'v> StarlarkValue<'v> for Indexed {}
 
 /// One provider of an import: what a `find` callback reports,
-/// `orion.FindResult(label, embeds)`, and what `ctx.find` returns.
+/// `orion.FindResult(label, embeds)`, and what `ctx.find` and
+/// `ctx.find_lacking` return.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("orion.FindResult({label:?})")]
 pub struct FindResult {
     pub label: String,
     pub embeds: Vec<String>,
     /// Whether the provider is the rule being resolved, or embeds it. Set by
-    /// `ctx.find`; False in what a `find` callback builds.
+    /// `ctx.find` and `ctx.find_lacking`; False in what a `find` callback
+    /// builds.
     pub self_import: bool,
+    /// The file the rule lacks, relative to its package, and the attributes
+    /// of the generated rule that list it: set by `ctx.find_lacking`, None
+    /// and empty otherwise.
+    pub lacks: Option<String>,
+    pub lacks_in: Vec<String>,
 }
 
 starlark_simple_value!(FindResult);
@@ -336,6 +343,13 @@ impl<'v> StarlarkValue<'v> for FindResult {
                 Some(heap.alloc(self.embeds.iter().map(String::as_str).collect::<Vec<_>>()))
             }
             "self_import" => Some(Value::new_bool(self.self_import)),
+            "lacks" => Some(match &self.lacks {
+                Some(f) => heap.alloc(f.as_str()),
+                None => Value::new_none(),
+            }),
+            "lacks_in" => {
+                Some(heap.alloc(self.lacks_in.iter().map(String::as_str).collect::<Vec<_>>()))
+            }
             _ => None,
         }
     }
@@ -345,6 +359,8 @@ impl<'v> StarlarkValue<'v> for FindResult {
             "label".to_owned(),
             "embeds".to_owned(),
             "self_import".to_owned(),
+            "lacks".to_owned(),
+            "lacks_in".to_owned(),
         ]
     }
 }

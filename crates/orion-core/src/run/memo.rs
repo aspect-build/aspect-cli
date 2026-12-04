@@ -63,6 +63,7 @@ pub(super) struct Lookup {
     pub provider: String,
     pub from: Label,
     pub multiple: bool,
+    pub lacking: bool,
     pub answer: Result<(FindAnswer, Vec<ImportSpec>), String>,
 }
 
@@ -135,7 +136,16 @@ impl Reads {
                     }) && !nested.iter().any(|s| specs.contains(s))
                 }
             };
-            clean || find_in(ix, &l.lang, &l.imp, &l.provider, &l.from, l.multiple) == l.answer
+            clean
+                || find_in(
+                    ix,
+                    &l.lang,
+                    &l.imp,
+                    &l.provider,
+                    &l.from,
+                    l.multiple,
+                    l.lacking,
+                ) == l.answer
         })
     }
 }
@@ -251,7 +261,7 @@ enum Dirty {
 
 impl Dirty {
     /// The imports an index of `now` may answer differently than one of
-    /// `prev`: those of the records only one has. An index answers an import
+    /// `prev`: those the records only one has provide or lack. An index answers an import
     /// with the records providing it, in order, and their embeds, and a rule
     /// of a label already indexed is dropped; so a changed rule that embeds
     /// or is embedded, that shares its label with another rule, or a change
@@ -294,7 +304,10 @@ impl Dirty {
         Dirty::Specs(
             changed
                 .iter()
-                .flat_map(|r| r.imported_as.iter().cloned())
+                .flat_map(|r| {
+                    let lacking = r.lacking.iter().map(|l| &l.import);
+                    r.imported_as.iter().chain(lacking).cloned()
+                })
                 .collect(),
         )
     }
@@ -683,6 +696,7 @@ mod tests {
                 .collect(),
             lang: "l".into(),
             origin: Origin::Rule,
+            lacking: Vec::new(),
         }
     }
 
@@ -777,9 +791,25 @@ mod tests {
             "deferred providers of one package share its label"
         );
         assert_eq!(
-            specs(Dirty::between(&prev, &[a, b, named_a])),
+            specs(Dirty::between(&prev, &[a.clone(), b.clone(), named_a])),
             Some(vec!["u".into()]),
             "a provider named by a rule's label"
+        );
+        let lacking = Record {
+            lacking: vec![crate::index::Lacking {
+                import: ImportSpec {
+                    lang: "l".into(),
+                    imp: "f".into(),
+                },
+                file: "f.json".into(),
+                attrs: vec!["srcs".into()],
+            }],
+            ..b.clone()
+        };
+        assert_eq!(
+            specs(Dirty::between(&prev, &[a, lacking])),
+            Some(vec!["f".into(), "y".into()]),
+            "an import a rule lacks"
         );
     }
 }
