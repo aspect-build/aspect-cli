@@ -8,10 +8,13 @@ module's root when its own config declares no `modules` (any v1 config), or when
 repository root, the proto language's `proto_strip_import_prefix` becomes the
 directory (`/<rel>`) unless it already has a value, which is logged when it differs,
 so the module's protos import as buf compiles them. The value reaches the module root
-and the directories below it only: when buf runs before proto (aspect-gazelle's
-runner order), rules_buf under Gazelle also writes it into the parent directory's
-configuration, so the parent and its later subdirectories get it too, which Orion
-does not reproduce (see `ctx.set_other_config`).
+and the directories below it only, as under Gazelle when proto runs before buf (the
+order rules_buf's own binary uses), whatever the order here. When buf runs before
+proto, Gazelle's rules_buf writes it into the configuration of the module root's
+parent instead, so the parent, the module root, every later sibling (module root or
+not) and their subtrees get the first module root's value, and each later sibling
+module root keeps that value and logs the mismatch. Orion does not reproduce that
+(see `ctx.set_other_config`).
 
 Generation. For each `proto_library` a language before this one generated in the
 directory, a `<name>_lint` `buf_lint_test`; in `package` breaking mode with a

@@ -889,7 +889,8 @@ when it changes.
   BUILD file set it before its own lines of `lang`, so they still win. Unlike
   Gazelle, where a language running before the one it sets writes into the parent
   directory's configuration (and so reaches the parent and its later
-  subdirectories), a write never leaves the directory's subtree.
+  subdirectories), a write never leaves the directory's subtree (see
+  [Known differences](#known-differences)).
 - A directory's data is a frozen layer over its parent's: the core freezes it once
   after `configure`, and every callback of the directory and every directory below it
   shares the values it did not replace, so a large table set at the root exists once
@@ -1548,6 +1549,39 @@ under the `gazelle-v1` reference, which no binary settles. The
 `orion-regressions/buf_*` cases are recorded the same way: from a Gazelle 0.54
 binary with proto and rules_buf v0.6.1, the binary rules_buf's own suite runs.
 `aspect-gazelle-runner/buf` gives the same output under either version.
+
+### Known differences
+
+Deliberate departures from a reference, each decided rather than left to parity:
+
+- **buf before proto.** At a buf module root, rules_buf sets proto's
+  `strip_import_prefix` to the root. In Gazelle a directory's proto settings are its
+  parent's, shared, until proto's own configure copies them for the directory; with
+  proto before buf (rules_buf's own binary), buf writes the module root's copy, so
+  the value reaches the module root's subtree. With buf before proto, buf writes
+  the parent directory's settings: the parent, the module root,
+  every later sibling (module root or not) and their subtrees get the first module
+  root's value, and each later sibling module root keeps it and logs
+  `strip_import_prefix at <dir> should be /<dir> but is /<first>`. Orion gives every
+  order the proto-before-buf result: `ctx.set_other_config` never leaves the
+  directory's subtree. Two repros, against a Gazelle 0.54 binary with rules_buf
+  v0.6.1 built in each order:
+  - rules_buf's `workspace` fixture (`rules_buf/workspace`) with buf before proto:
+    `barapis` is walked first, so `fooapis/foo/v1` and `petapis/pets/v1` get
+    `strip_import_prefix = "/barapis"`, the `fooapis` and `petapis` mismatches are
+    logged, and their imports and module breaking `targets` resolve to
+    `@buf_deps_<module>` labels instead of the `proto_library` rules; no
+    `buf_lint_test` is written, as buf sees no `proto_library` yet.
+  - A root v2 `buf.yaml` with `modules` `a` and `b`, and protos in `r.proto`, `a/`,
+    `b/` and `c/`: with buf before proto, `r_proto`, `b_proto` and `c_proto` all get
+    `strip_import_prefix = "/a"` and `at b should be /b but is /a` is logged; with
+    proto before buf, and in Orion in either order, only `a` gets `/a` and `b` gets
+    `/b`.
+
+  Every tier-1 buf case runs proto before buf except `aspect-gazelle-runner/buf`,
+  whose runner order puts buf first. It passes because the leak has nothing to
+  show there: its one module root, `petapis`, has no sibling and its parent, the
+  root, has no protos.
 
 ### Scoreboard and ratchet
 
