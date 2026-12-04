@@ -24,7 +24,9 @@ Each import records its class, decided from its spelling before any lookup
 import), and its origin: parsed from the target's own sources, declared by a
 directive, or read from a configuration file. Its identity is its mode,
 origin and name (`_import_key`), and only an import parsed from the target's
-own sources makes a file of the package one of the target's sources.
+own sources makes a file of the package one of the target's sources. A
+`js_import ... nearest` import is a path relative to each directory from the
+rule's package up to the root, and resolves to the nearest provider.
 
 Each rule asks for the directories its imports may live in with
 `ctx.index_dirs`, as aspect-gazelle's `RelsToIndex`, so lazy indexing reaches
@@ -176,6 +178,9 @@ SOURCE = "source"
 DECLARED = "declared"
 CONFIG = "config"
 _ORIGIN_ORDER = {SOURCE: 0, CONFIG: 1, DECLARED: 2}
+
+# What a `js_import` declaration names as its importer in messages.
+DECLARED_SOURCE = "# gazelle:js_import"
 
 def _specifier_class(written: str, absolute_base: str = "") -> str:
     """The class of an import written as `written` and read as `_import_spec_path` reads it with `absolute_base`: `FILE` for a path, relative (`./x`, `../x`, `.x`), absolute (`/x`), or any reference read relative to the importer (`absolute_base` `"."`); `SUBPATH` for a `package.json` subpath import (`#x`); `PACKAGE` for anything else, a bare specifier naming an npm package, a module a tsconfig maps or an ambient module, and a URL, which aspect-gazelle also looks up as a bare specifier."""
@@ -588,7 +593,7 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
     return src
 
 def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, then those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -619,6 +624,10 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
             sources[d] = True
             if d in data_files:
                 data_files.remove(d)
+    for d in group["imports"]:
+        if not is_import_ignored(cfg, d["spec"]):
+            cls = FILE if d["nearest"] else _specifier_class(d["spec"])
+            _add_import(imports, _new_import(d["id"], d["id"], DECLARED_SOURCE, cls, DECLARED, optional = True, nearest = d["nearest"]))
     kind = "ts_project" if [s for s in sources if _is_transpiled_file(s)] else "js_library"
     attrs = {}
     all_sources = sorted(sources.keys())
@@ -1189,7 +1198,7 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
             _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
 
 def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], info: dict[str, typing.Any]) -> list[str]:
-    """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in: the workspace references of its pnpm project, each import as a path, its tsconfig `paths` expansions, and the targets of `package.json` subpath imports and self-references."""
+    """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in: the workspace references of its pnpm project, each import as a path, or each path a `nearest` import tries, its tsconfig `paths` expansions, and the targets of `package.json` subpath imports and self-references."""
     rels = []
     project = pnpm.project_of(state, ctx.data["cfg"]["rel"])
     if project != None:
@@ -1199,6 +1208,9 @@ def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], inf
         pkg = None
     for i in info["imports"]:
         imp = i["imp"]
+        if i["nearest"]:
+            rels.extend(_nearest_candidates(ctx.data["cfg"]["rel"], imp))
+            continue
         rels.append(imp)
         rels.extend(_expand_paths(ctx.data, info["group"], imp))
         if pkg == None:
@@ -1395,8 +1407,40 @@ def _resolve_named(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str)
         return "native", []
     return "not_found", []
 
+def _find_file(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
+    """The rules that provide the file at workspace path `path`: the index, else the `proto_library` it is generated from (`_find_proto`). The path is never read as an npm package."""
+    return _find_indexed(ctx, path) or _find_proto(ctx, path)
+
+def _ancestor_rels(rel: str) -> list[str]:
+    """`ancestorRels`: `rel` and each directory above it, ending with the root, `""`."""
+    out = [rel]
+    for _ in range(rel.count("/") + 1 if rel else 0):
+        rel = _rel_dir(rel)
+        out.append(rel)
+    return out
+
+def _nearest_candidates(rel: str, imp: str) -> list[str]:
+    """The paths a `nearest` import of `imp` tries from package `rel`: `imp` in each directory from `rel` up to the root."""
+    return [paths.join_pkg(d, imp) for d in _ancestor_rels(rel)]
+
+def _resolve_nearest(ctx: orion.RuleContext, i: dict[str, typing.Any]) -> tuple:
+    """`resolveNearestImport`: the nearest provider of a `nearest` import, trying `_nearest_candidates` in order. As node_modules lookup does, the walk tries directories, not only packages. In each, an override of the candidate (`_override`), checked per candidate, else the rules that provide it (`_find_file`), else the raw file. The rule itself satisfies the import and ends the walk."""
+    for candidate in _nearest_candidates(ctx.rel, i["imp"]):
+        override = _override(ctx, candidate)
+        if override != None:
+            return "label", override
+        kind, labels = _matches(ctx, _find_file(ctx, candidate), dict(i, imp = candidate, path = candidate))
+        if kind != "not_found":
+            return kind, labels
+        f = _file_label(ctx, candidate)
+        if f != None:
+            return "file", [f]
+    return "not_found", []
+
 def _resolve_import(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) -> tuple:
-    """Import `i`, with no override, resolved by the chain of its class: `("label", labels)`, `("file", [label])` for a raw file, `("native", [])` for a Node.js builtin, `("none", [])` for the rule itself, or `("not_found", [])`."""
+    """Import `i` resolved by the chain of its class and mode: `("label", labels)`, `("file", [label])` for a raw file, `("native", [])` for a Node.js builtin, `("none", [])` for the rule itself, or `("not_found", [])`. Only a `nearest` import's chain checks overrides, once per candidate; the caller checks every other import's first."""
+    if i["nearest"]:
+        return _resolve_nearest(ctx, i)
     return _resolve_named(ctx, i, group)
 
 def _resolve_types(ctx: orion.RuleContext, kind: str, i: dict[str, typing.Any]) -> list[str]:
@@ -1434,13 +1478,13 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
             target[rel] = True
 
     for i in info["imports"]:
-        override = _override(ctx, i["imp"])
+        override = None if i["nearest"] else _override(ctx, i["imp"])
         if override != None:
             for l in override:
                 add(deps, l)
             continue
         kind, labels = _resolve_import(ctx, i, info["group"])
-        types = _resolve_types(ctx, kind, i)
+        types = [] if i["nearest"] else _resolve_types(ctx, kind, i)
         for t in types:
             add(deps, t)
         if not i["types_only"] or not types:

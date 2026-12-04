@@ -46,6 +46,7 @@ def _group(name: str, sources: list[str], testonly: bool) -> dict[str, typing.An
         "custom_assets": [],
         "inherited_assets": [],
         "visibility": [],
+        "imports": [],
         "testonly": testonly,
     }
 
@@ -96,6 +97,7 @@ def child(parent: dict[str, typing.Any], rel: str) -> dict[str, typing.Any]:
             "custom_assets": [],
             "inherited_assets": asset_globs(g),
             "visibility": g["visibility"],
+            "imports": list(g["imports"]),
             "testonly": g["testonly"],
         }
         for g in parent["targets"]
@@ -211,8 +213,50 @@ def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str,
         "custom_assets": [],
         "inherited_assets": [],
         "visibility": [],
+        "imports": [],
         "testonly": testonly,
     }]
+
+IMPORT_MODE_NEAREST = "nearest"
+
+def _is_relative_specifier(spec: str) -> bool:
+    return spec == "." or spec == ".." or spec.startswith("./") or spec.startswith("../")
+
+def _declared_import_id(c: dict[str, typing.Any], spec: str, nearest: bool) -> tuple:
+    """`declaredImportId`: `(id, None)`, what a `js_import` specifier names, or `(None, error)`. It follows JS import rules with the declaring package as the importer: a `./` or `../` path is a file relative to that package, a bare specifier a package. A `nearest` import's path is relative to each directory its walk tries instead, so it must stay within one."""
+    if spec.startswith("/"):
+        return None, "%s is an absolute path; use a relative path such as %s" % (go_quote(spec), go_quote("." + spec))
+    if not _is_relative_specifier(spec):
+        if nearest:
+            return None, "%s is a package; %s needs a relative path such as %s" % (go_quote(spec), go_quote(IMPORT_MODE_NEAREST), go_quote("./" + spec))
+        return spec, None
+    id = paths.join("" if nearest else c["rel"], spec)
+    if id == "." or id == ".." or id.startswith("../"):
+        if nearest:
+            return None, "%s must name a file within each directory to be imported with %s" % (go_quote(spec), go_quote(IMPORT_MODE_NEAREST))
+        return None, "%s from %s does not name a file in the workspace" % (go_quote(spec), go_quote(c["rel"]))
+    return id, None
+
+def _parse_import_directive(c: dict[str, typing.Any], value: str) -> tuple:
+    """`parseImportDirective`: `(group, import, None)` for `[group] <specifier> [nearest]`, or `(None, None, error)`. A trailing `nearest` is always the mode word."""
+    fields = value.split()
+    nearest = len(fields) > 0 and fields[-1] == IMPORT_MODE_NEAREST
+    if nearest:
+        fields = fields[:-1]
+    group = LIBRARY
+    if len(fields) == 0:
+        return None, None, "missing specifier to import"
+    if len(fields) == 1:
+        spec = fields[0]
+    elif len(fields) == 2:
+        group = reverse_map_target_name(c, fields[0])
+        spec = fields[1]
+    else:
+        return None, None, "expected an optional target name, a specifier, and an optional %s" % go_quote(IMPORT_MODE_NEAREST)
+    id, err = _declared_import_id(c, spec, nearest)
+    if err != None:
+        return None, None, err
+    return group, {"spec": spec, "id": id, "nearest": nearest}, None
 
 def _parse_label(value: str, refused: str) -> str:
     """A label as Gazelle's `label.Parse` and `String` print it, or fail with `refused` followed by the error `label.Parse` gives when it refuses it."""
@@ -317,6 +361,15 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             if g == None:
                 fail("directive %s: Target %s not found in %s" % (go_quote(key), go_quote(group), go_quote(c["rel"])))
             g["custom_assets"] = g["custom_assets"] + [glob]
+        elif key == "js_import":
+            group, imp, err = _parse_import_directive(c, value)
+            if err != None:
+                fail("invalid value for directive %s: %s: %s" % (go_quote(key), d.value, err))
+            g = find_group(c, group)
+            if g == None:
+                fail("directive %s: Target %s not found in %s" % (go_quote(key), go_quote(group), go_quote(c["rel"])))
+            if not [i for i in g["imports"] if i["id"] == imp["id"] and i["nearest"] == imp["nearest"]]:
+                g["imports"] = g["imports"] + [imp]
         elif key == "js_assets":
             if value == "":
                 fail("invalid value for directive %s: %s" % (go_quote(key), d.value))
@@ -359,6 +412,7 @@ DIRECTIVES = [
     "js_test_files",
     "js_assets",
     "js_asset_files",
+    "js_import",
     "js_custom_files",
     "js_custom_test_files",
     "js_generation_mode",
