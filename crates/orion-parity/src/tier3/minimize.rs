@@ -11,12 +11,16 @@
 //!    of its traced edit script against the checkout's content (all of a new file's
 //!    lines are insertions).
 //!
+//! The arguments an op appends to the invocation (a partial run's) go with
+//! the op at level 1 and are kept through levels 2 and 3.
+//!
 //! The ops a minimised input keeps are the ops whose edits survive all three
 //! levels: an op that made a line insertion or deletion still in the input,
-//! or created or deleted a file the input still creates or deletes. Level 1
-//! keeps an op whose file a later op built on, since the later op applies
-//! only on that file as it left it; levels 2 and 3 may still strip its
-//! lines, and then it is not one of them. Each line edit's op is traced
+//! or created or deleted a file the input still creates or deletes, and the
+//! op whose arguments the input keeps. Level 1 keeps an op whose file a
+//! later op built on, since the later op applies only on that file as it
+//! left it; levels 2 and 3 may still strip its lines, and then it is not one
+//! of them. Each line edit's op is traced
 //! through the ops' edit scripts ([`Owned`]).
 //!
 //! Every trial runs both engines, so the whole minimisation is held to a
@@ -26,7 +30,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::mutations::{self, Op};
+use super::mutations::{self, Applied, Op};
 use super::view::Source;
 use crate::tier2::patch::{self, Op as Edit};
 
@@ -37,6 +41,8 @@ pub type Changes = BTreeMap<String, Option<String>>;
 /// What minimisation kept.
 pub struct Minimised {
     pub changes: Changes,
+    /// The arguments the minimised input appends to the invocation.
+    pub args: Vec<String>,
     /// The labels of the ops whose edits the minimised input keeps, in
     /// order.
     pub ops: Vec<String>,
@@ -46,12 +52,13 @@ pub struct Minimised {
     pub cut_short: bool,
 }
 
-/// Minimises `ops` while `still` holds, in at most `budget` trials.
+/// Minimises `ops` while `still` holds for a tree's changes and the
+/// arguments appended to the invocation, in at most `budget` trials.
 pub fn minimise(
     src: &Source,
     ops: &[Op],
     budget: usize,
-    still: &mut dyn FnMut(&Changes) -> bool,
+    still: &mut dyn FnMut(&Changes, &[String]) -> bool,
 ) -> Minimised {
     let mut remaining = Budget {
         left: budget,
@@ -66,8 +73,8 @@ pub fn minimise(
                 .filter(|(_, k)| **k)
                 .map(|(o, _)| o)
                 .collect();
-            let (changes, applied) = mutations::apply(src, &kept);
-            applied.contains(&true) && spend() && still(&changes)
+            let a = mutations::apply(src, &kept);
+            a.applied.contains(&true) && spend() && still(&a.changes, &a.args)
         },
         &mut remaining,
     );
@@ -77,7 +84,11 @@ pub fn minimise(
         .filter(|(_, k)| **k)
         .map(|(o, _)| o)
         .collect();
-    let (mut changes, applied) = mutations::apply(src, &kept);
+    let Applied {
+        mut changes,
+        args,
+        applied,
+    } = mutations::apply(src, &kept);
     let kept: Vec<&Op> = kept
         .into_iter()
         .zip(applied)
@@ -85,7 +96,11 @@ pub fn minimise(
         .map(|(o, _)| o)
         .collect();
     let owned = Owned::trace(src, &kept);
-    let mut survivors = BTreeSet::new();
+    let mut survivors: BTreeSet<usize> = kept
+        .iter()
+        .rposition(|o| !o.args.is_empty())
+        .into_iter()
+        .collect();
 
     let paths: Vec<String> = changes.keys().cloned().collect();
     let keep = reduce(
@@ -97,7 +112,7 @@ pub fn minimise(
                 .filter(|(_, k)| **k)
                 .map(|(p, _)| (p.clone(), changes[p].clone()))
                 .collect();
-            !trial.is_empty() && spend() && still(&trial)
+            (!trial.is_empty() || !args.is_empty()) && spend() && still(&trial, &args)
         },
         &mut remaining,
     );
@@ -157,7 +172,7 @@ pub fn minimise(
                 } else {
                     trial.insert(path.clone(), Some(text));
                 }
-                !trial.is_empty() && spend() && still(&trial)
+                (!trial.is_empty() || !args.is_empty()) && spend() && still(&trial, &args)
             },
             &mut remaining,
         );
@@ -182,6 +197,7 @@ pub fn minimise(
     }
     Minimised {
         changes,
+        args,
         ops: kept
             .iter()
             .enumerate()
@@ -435,8 +451,9 @@ mod tests {
             label: "add-file".into(),
             edits: vec![("n.go".into(), Some("package n\n".into()))],
             bases: vec![("n.go".into(), None)],
+            args: vec![],
         }];
-        let mut still = |c: &Changes| c.contains_key("n.go");
+        let mut still = |c: &Changes, _: &[String]| c.contains_key("n.go");
         let needed = minimise(&src, &ops, 500, &mut still).trials;
         // Only dropping the file's one line runs the engines: dropping the op
         // applies nothing and dropping the file changes nothing.
@@ -457,8 +474,9 @@ mod tests {
             label: "remove-file".into(),
             edits: vec![("a.go".into(), None)],
             bases: vec![("a.go".into(), Some("package a\n".into()))],
+            args: vec![],
         }];
-        let mut still = |c: &Changes| c.get("a.go") == Some(&None);
+        let mut still = |c: &Changes, _: &[String]| c.get("a.go") == Some(&None);
         let m = minimise(&src, &ops, 1, &mut still);
         assert_eq!((m.trials, m.cut_short), (0, false));
         assert_eq!(m.ops, ["remove-file"]);
@@ -476,6 +494,7 @@ mod tests {
                 label: "noise".into(),
                 edits: vec![("n.go".into(), Some("package n\n".into()))],
                 bases: vec![("n.go".into(), None)],
+                args: vec![],
             },
             Op {
                 label: "cause".into(),
@@ -490,9 +509,10 @@ mod tests {
                     ("a.go".into(), Some("package a\n\nfunc A() {}\n".into())),
                     ("b.go".into(), None),
                 ],
+                args: vec![],
             },
         ];
-        let mut still = |c: &Changes| {
+        let mut still = |c: &Changes, _: &[String]| {
             c.get("a.go")
                 .and_then(|x| x.as_deref())
                 .is_some_and(|t| t.contains("\"bad\""))
@@ -523,14 +543,16 @@ mod tests {
                 label: "add-directive".into(),
                 edits: vec![("BUILD.bazel".into(), Some(directive.clone()))],
                 bases: vec![("BUILD.bazel".into(), Some(build.into()))],
+                args: vec![],
             },
             Op {
                 label: "edit-attr".into(),
                 edits: vec![("BUILD.bazel".into(), Some(edited))],
                 bases: vec![("BUILD.bazel".into(), Some(directive))],
+                args: vec![],
             },
         ];
-        let mut still = |c: &Changes| {
+        let mut still = |c: &Changes, _: &[String]| {
             c.get("BUILD.bazel")
                 .and_then(|x| x.as_deref())
                 .is_some_and(|t| t.contains("\"bad\"") && !t.contains("\"a\""))
@@ -557,21 +579,53 @@ mod tests {
                 label: "add-file".into(),
                 edits: vec![("n.go".into(), Some(made.into()))],
                 bases: vec![("n.go".into(), None)],
+                args: vec![],
             },
             Op {
                 label: "edit-imports".into(),
                 edits: vec![("n.go".into(), Some("package n\n\nimport \"bad\"\n".into()))],
                 bases: vec![("n.go".into(), Some(made.into()))],
+                args: vec![],
             },
         ];
-        let (changes, applied) = mutations::apply(&src, &[&ops[1]]);
-        assert!(changes.is_empty() && applied == [false]);
-        let mut still = |c: &Changes| {
+        let a = mutations::apply(&src, &[&ops[1]]);
+        assert!(a.changes.is_empty() && a.applied == [false]);
+        let mut still = |c: &Changes, _: &[String]| {
             c.get("n.go")
                 .and_then(|x| x.as_deref())
                 .is_some_and(|t| t.contains("\"bad\""))
         };
         let m = minimise(&src, &ops, 500, &mut still);
         assert_eq!(m.ops, ["add-file", "edit-imports"]);
+    }
+
+    #[test]
+    fn a_partial_run_goes_with_its_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src =
+            Source::load(tmp.path().to_path_buf(), &["go".into()], "gazelle-v2", &[]).unwrap();
+        let partial = vec!["-index=lazy".to_string(), "-r=false".into(), "a".into()];
+        let ops = vec![
+            Op {
+                label: "add-file".into(),
+                edits: vec![("n.go".into(), Some("package n\n".into()))],
+                bases: vec![("n.go".into(), None)],
+                args: vec![],
+            },
+            Op {
+                label: "partial-run".into(),
+                edits: vec![],
+                bases: vec![],
+                args: partial.clone(),
+            },
+        ];
+        let m = minimise(&src, &ops, 500, &mut |_, a: &[String]| !a.is_empty());
+        assert_eq!(m.ops, ["partial-run"]);
+        assert_eq!((m.changes, m.args), (Changes::new(), partial.clone()));
+        let m = minimise(&src, &ops, 500, &mut |c: &Changes, _: &[String]| {
+            c.contains_key("n.go")
+        });
+        assert_eq!(m.ops, ["add-file"]);
+        assert!(m.args.is_empty());
     }
 }

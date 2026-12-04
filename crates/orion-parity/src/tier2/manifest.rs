@@ -38,7 +38,8 @@
 //!   `exit_code` is the reference's, when not 0.
 //! - A tier-3 case ([`crate::tier3`]) has the mutation `fuzz`, and its `path` is
 //!   the case's name: its input is the patch [`fuzz_input_path`] names, applied
-//!   to the checkout. It also records `signature`, the triage signature of the
+//!   to the checkout, and `extra_arguments`, when present, are appended to the
+//!   repository's `arguments` (a partial run's). It also records `signature`, the triage signature of the
 //!   finding it was minimised from; `origin`, the `orion-parity fuzz` command that
 //!   replays that finding; optionally `accepted`, why the reference's output
 //!   varies between runs, which makes `tier2 run` skip the case and which
@@ -97,6 +98,8 @@ pub struct CaseRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub input: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_arguments: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]

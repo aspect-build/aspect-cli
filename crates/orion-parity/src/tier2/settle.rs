@@ -219,7 +219,7 @@ fn settle_one(
         bail!("the recipe no longer produces its recorded input; re-run `tier2 cases`");
     }
     let m = case::materialize(tree, &changes)?;
-    let out = case::run_engine(engine, rc, &m.root);
+    let out = case::run_engine(engine, rc, &cr.extra_arguments, &m.root);
     let got = super::tree::build_files(&m.root)?;
     if out.exit_code == 0 && got == tree.build_files {
         return Ok(Settled {

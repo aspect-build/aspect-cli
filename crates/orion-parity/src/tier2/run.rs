@@ -271,7 +271,7 @@ fn run_case(
             names.into_iter().cloned().collect()
         };
         let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            case::run_engine(engine, rc, &m.root)
+            case::run_engine(engine, rc, &cr.extra_arguments, &m.root)
         })) {
             Ok(out) => out,
             Err(_) => {

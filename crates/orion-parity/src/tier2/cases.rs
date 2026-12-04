@@ -204,6 +204,7 @@ fn build(
             mutation,
             path,
             input,
+            extra_arguments: vec![],
             expected: kept.and_then(|c| c.expected.clone()),
             exit_code: kept.map_or(0, |c| c.exit_code),
             signature: None,
@@ -238,7 +239,7 @@ fn probe_hand_written(
     }
     let changes = tree.mutate(Mutation::Regenerate, None)?;
     let m = case::materialize(tree, &changes)?;
-    let out = case::run_engine(engine, rc, &m.root);
+    let out = case::run_engine(engine, rc, &[], &m.root);
     if out.exit_code != 0 {
         eprintln!(
             "{}: the probe run exited {}: {}",

@@ -1824,6 +1824,9 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   | hand edits | `# keep` on a rule, attribute or list entry; a hand-written `filegroup`, rule of a generated kind, `genrule` with a source-like output or macro call; an extra or removed list entry |
   | ignore files | a `.bazelignore` or `.gitignore` entry |
   | garbage | a source or BUILD file that does not parse |
+  | JS rule shapes | where aspect-gazelle runs JS, the shapes its merge of a target into an existing rule reads, each behind a bug the aspect-gazelle JS reviews found (#488, #491, #493): every transpiled source of a `ts_project` with `assets` deleted, so it becomes a `js_library`; `# keep` above the rule, after `)` or `x(`, above `srcs` or `assets`, after its value, between `=` and the value, after `[` or on one entry, as `# keep` or `# keep: reason`; a list value replaced with a glob (with a variable `exclude`, `{}` or dotfiles), a select, a list plus a glob or select, a name or parentheses; `map_kind` of `ts_project`, `js_library` or both, to another kind, to itself, through a chain or both to one kind, and `alias_kind`, with rules renamed to the mapped kind or not; `srcs` pinned while a source imports an asset or `js_asset_files` matches one, with another package importing it; relative imports whose first segment names an npm package or builtin (`../jquery/x`) or that normalise to a root-level name (`../fs`); a `repo_name` on the module with an entry written as a label of it |
+  | JS seeds | a new package with a `ts_project` or `js_library` listing `srcs` and `assets`, the asset a path, a label of each main-repository form, non-ASCII, under `@icons/`, a dotfile or a name with braces; the JS rule ops edit one where the repository has none, or by chance |
+  | partial run | where aspect-gazelle is the reference, `-index=lazy -r=false <dir>` appended to the invocation, on a directory with a BUILD file or sources |
 
   New names are sometimes edge cases: non-ASCII, spaces and punctuation, names
   generators treat specially (`testdata`, `vendor`, `internal`, `node_modules`,
@@ -1851,7 +1854,8 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
 - **Recording.** With `--record`, each minimised finding whose key no recorded case
   has becomes a tier-2 case of the mutation `fuzz`, `<repo>/fuzz/s<seed>-<step>`, in
   `orion/parity/tier2/cases.json`: its input is a patch against the pinned checkout,
-  `orion/parity/tier3/<repo>/s<seed>-<step>.patch`, and `tier2 settle` records the
+  `orion/parity/tier3/<repo>/s<seed>-<step>.patch`, with the arguments a partial run
+  appends to the invocation as `extra_arguments`, and `tier2 settle` records the
   reference's output on it like any tier-2 case's. It then runs in `tier2 run`, and so
   in the PR job, with no reference run, under the tier-2 scoreboard and ratchet.
   Its `signature` is the finding's key, so later sessions count it as known, and
@@ -1866,6 +1870,13 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   boundary. A deliberate difference a finding shows, where the reference's output is
   reproducible, becomes a tier-1 known difference with matching cases instead. An
   open finding stays a failing case, with a `note` on what is known of its cause.
+- **JS shapes and partial runs.** The JS rule ops and seeds run only where
+  aspect-gazelle is the reference with JS enabled, and partial runs only where
+  aspect-gazelle is the reference, as its tier-1 suites are the ones that pin
+  `-index=lazy -r=false`. Most tier-2 JS repositories have no rule with `assets`,
+  `map_kind` or a pinned `srcs`, so a JS rule op writes a new package to edit when
+  the tree has no JS rule, or by chance; the package and the edit are one op, so
+  minimisation keeps them together.
 - **Nightly.** `orion/fuzz.sh` runs a time-boxed session (`ORION_FUZZ_TIME`, 30
   minutes by default) on the repositories that are not held out, seeded with the
   UTC date so each night explores new steps, last in `orion/nightly.sh`. It exits 1

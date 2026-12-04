@@ -3,7 +3,8 @@
 //! Each step picks a repository of the selection, generates its ops
 //! ([`super::mutations`]), and runs the pinned reference and the engine under test
 //! on two copies of the mutated tree, with the repository's own invocation and
-//! inputs, as tier 2 settles and runs a case ([`crate::tier2::case`]). The BUILD
+//! inputs, as tier 2 settles and runs a case ([`crate::tier2::case`]), and the
+//! arguments a partial run's op appends to the invocation. The BUILD
 //! files of the two trees and the exit codes must be equal; a difference is a
 //! finding, described by tier 2's mismatches.
 //!
@@ -133,6 +134,9 @@ pub struct Finding {
     pub cut_short: bool,
     /// The minimised input, as a patch against the checkout.
     pub input: String,
+    /// The arguments the minimised input appends to the invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_arguments: Vec<String>,
     /// The patch from the reference's BUILD files to the engine's.
     pub diff: String,
     pub reference_exit: i32,
@@ -489,15 +493,20 @@ impl Session<'_> {
             self.opts.max_ops,
         );
         let all: Vec<&Op> = ops.iter().collect();
-        let (changes, _) = mutations::apply(&t.src, &all);
+        let applied = mutations::apply(&t.src, &all);
+        let (changes, args) = (applied.changes, applied.args);
         let replay = replay_command(self.opts, &t.repo.id, step);
         if self.opts.step.is_some() {
             println!("{replay}:");
             for op in &ops {
-                println!("  {}", op.label);
+                if op.args.is_empty() {
+                    println!("  {}", op.label);
+                } else {
+                    println!("  {} {}", op.label, op.args.join(" "));
+                }
             }
         }
-        let outcome = match self.evaluate(t, &changes) {
+        let outcome = match self.evaluate(t, &changes, &args) {
             Ok(o) => o,
             Err(e) => {
                 let mut r = self.report.lock().expect("report");
@@ -534,7 +543,7 @@ impl Session<'_> {
         if !claimed && self.opts.step.is_none() {
             return;
         }
-        let result = self.minimise_step(t, step, &replay, &raw, &ops, &changes, &outcome);
+        let result = self.minimise_step(t, step, &replay, &raw, &ops, (&changes, &args), &outcome);
         let mut r = self.report.lock().expect("report");
         if claimed {
             let g = r.groups.get_mut(&raw).expect("grouped");
@@ -552,8 +561,9 @@ impl Session<'_> {
         }
     }
 
-    /// Confirms the difference `outcome` that step `step` showed on `changes`
-    /// and minimises it: the finding, or why there is none.
+    /// Confirms the difference `outcome` that step `step` showed on its
+    /// `input`, the tree's changes and the arguments appended to the
+    /// invocation, and minimises it: the finding, or why there is none.
     #[allow(clippy::too_many_arguments)]
     fn minimise_step(
         &self,
@@ -562,12 +572,12 @@ impl Session<'_> {
         replay: &str,
         raw: &str,
         ops: &[Op],
-        changes: &Changes,
+        (changes, args): (&Changes, &[String]),
         outcome: &Outcome,
     ) -> std::result::Result<Finding, Unconfirmed> {
         let primary = outcome.mismatches[0].clone();
         let shows = |o: &Outcome| o.mismatches.iter().any(|m| same(m, &primary));
-        match self.evaluate(t, changes) {
+        match self.evaluate(t, changes, args) {
             Ok(again) if again.want != outcome.want || again.want_exit != outcome.want_exit => {
                 return Err(Unconfirmed::Reference(
                     "the reference's output differs between two runs".into(),
@@ -583,12 +593,12 @@ impl Session<'_> {
         }
         let timed_out = std::cell::Cell::new(false);
         let reference_seen = std::cell::RefCell::new((outcome.want.clone(), outcome.want_exit));
-        let m = minimize::minimise(&t.src, ops, self.opts.trials, &mut |c| {
+        let m = minimize::minimise(&t.src, ops, self.opts.trials, &mut |c, a| {
             if self.minimise_until.is_some_and(|u| Instant::now() >= u) {
                 timed_out.set(true);
                 return false;
             }
-            match self.evaluate(t, c) {
+            match self.evaluate(t, c, a) {
                 Ok(o) if shows(&o) => {
                     *reference_seen.borrow_mut() = (o.want, o.want_exit);
                     true
@@ -596,7 +606,7 @@ impl Session<'_> {
                 _ => false,
             }
         });
-        let last = match self.evaluate(t, &m.changes) {
+        let last = match self.evaluate(t, &m.changes, &m.args) {
             Ok(last) if !last.mismatches.is_empty() => last,
             Ok(last) => {
                 let seen = reference_seen.borrow();
@@ -626,6 +636,7 @@ impl Session<'_> {
             trials: m.trials,
             cut_short,
             input: String::from_utf8_lossy(&patch::diff(&from, &to)).into_owned(),
+            extra_arguments: m.args,
             diff: String::from_utf8_lossy(&patch::diff(&last.want, &last.got)).into_owned(),
             reference_exit: last.want_exit,
             engine_exit: last.got_exit,
@@ -647,7 +658,8 @@ impl Session<'_> {
     /// Leaves a finding's minimised input under `dest`: `input/` as mutated,
     /// `reference/` and `engine/` as each engine left it, each with the
     /// engine's `stdout.txt`, `stderr.txt` and `exit_code.txt` beside it, and
-    /// `input.patch` and `diff.patch`.
+    /// `input.patch`, `diff.patch` and, when the input appends any to the
+    /// invocation, `arguments.txt`.
     fn keep(&self, t: &Target, f: &Finding, dest: &Path) -> Result<()> {
         if dest.exists() {
             fs::remove_dir_all(dest)?;
@@ -661,7 +673,7 @@ impl Session<'_> {
             fs::create_dir_all(&base)?;
             let root = case::materialize_in(&t.tree, &f.changes, &base)?;
             if let Some(engine) = engine {
-                let out = case::run_engine(engine, &t.rc, &root);
+                let out = case::run_engine(engine, &t.rc, &f.extra_arguments, &root);
                 fs::write(base.join("stdout.txt"), &out.stdout)?;
                 fs::write(base.join("stderr.txt"), &out.stderr)?;
                 fs::write(base.join("exit_code.txt"), format!("{}\n", out.exit_code))?;
@@ -669,20 +681,27 @@ impl Session<'_> {
         }
         fs::write(dest.join("input.patch"), &f.input)?;
         fs::write(dest.join("diff.patch"), &f.diff)?;
+        if !f.extra_arguments.is_empty() {
+            fs::write(
+                dest.join("arguments.txt"),
+                f.extra_arguments.join("\n") + "\n",
+            )?;
+        }
         Ok(())
     }
 
-    /// Runs both engines on the checkout with `changes`.
-    fn evaluate(&self, t: &Target, changes: &Changes) -> Result<Outcome> {
+    /// Runs both engines on the checkout with `changes`, with `args`
+    /// appended to the invocation.
+    fn evaluate(&self, t: &Target, changes: &Changes, args: &[String]) -> Result<Outcome> {
         let a = case::materialize(&t.tree, changes)?;
-        let want_out = case::run_engine(self.reference, &t.rc, &a.root);
+        let want_out = case::run_engine(self.reference, &t.rc, args, &a.root);
         if want_out.exit_code < 0 {
             bail!("the reference failed: {}", tail(&want_out.stderr, 3));
         }
         let want = crate::tier2::tree::build_files(&a.root)?;
         let b = case::materialize(&t.tree, changes)?;
         let got_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            case::run_engine(self.engine, &t.rc, &b.root)
+            case::run_engine(self.engine, &t.rc, args, &b.root)
         }));
         let got = crate::tier2::tree::build_files(&b.root)?;
         let (mismatches, got_exit, engine_stderr) = match got_out {
@@ -815,7 +834,10 @@ fn record(
     let mut seen = recorded_keys(&manifest);
     let mut touched = BTreeSet::new();
     for f in findings.iter_mut() {
-        if f.known || seen.contains(&f.signature) || f.input.is_empty() {
+        if f.known
+            || seen.contains(&f.signature)
+            || (f.input.is_empty() && f.extra_arguments.is_empty())
+        {
             continue;
         }
         if f.cut_short {
@@ -847,6 +869,7 @@ fn record(
             mutation: Mutation::Fuzz,
             path: Some(name),
             input: case::digest(&changes),
+            extra_arguments: f.extra_arguments.clone(),
             expected: None,
             exit_code: 0,
             signature: Some(f.signature.clone()),
@@ -947,6 +970,9 @@ fn print_report(r: &Report, path: &Path) {
             f.reference_exit,
             f.engine_exit
         );
+        if !f.extra_arguments.is_empty() {
+            println!("-- arguments appended\n{}", f.extra_arguments.join(" "));
+        }
         println!("-- input\n{}-- reference -> engine\n{}", f.input, f.diff);
         for (who, text) in [
             ("reference", &f.reference_stderr),
@@ -1055,6 +1081,7 @@ mod tests {
             trials: 0,
             cut_short: false,
             input,
+            extra_arguments: vec![],
             diff: String::new(),
             reference_exit: 0,
             engine_exit: 0,

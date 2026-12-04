@@ -20,7 +20,12 @@
 //!   generated rules, `# keep` on a rule, attribute or list entry, a
 //!   hand-written rule (a `filegroup`, a rule of a generated kind, a `genrule`
 //!   whose output looks like a source, a macro), an extra or removed list entry;
-//! - `.bazelignore` and `.gitignore` entries.
+//! - `.bazelignore` and `.gitignore` entries;
+//! - where aspect-gazelle is the reference with JS enabled, the shapes its
+//!   JS language reads when it merges a target into an existing rule
+//!   ([`js`]);
+//! - where aspect-gazelle is the reference, a partial run: lazy indexing, no
+//!   recursion, on one directory, as arguments appended to the invocation.
 //!
 //! New file and directory names are sometimes edge cases: non-ASCII, spaces
 //! and punctuation, names generators treat specially (`testdata`, `vendor`,
@@ -28,7 +33,7 @@
 //! Names never clash with an existing entry on a case-insensitive file system.
 //!
 //! Each op records its edits as whole file contents, with what each path it
-//! edits held before it. Any subset of a step's ops applies in order (what the
+//! edits held before it, and the arguments it appends to the invocation. Any subset of a step's ops applies in order (what the
 //! minimiser needs): an op applies only where every path it edits holds what
 //! it held when the op was generated, so an op that builds on a dropped op's
 //! file (an import added to a file another op created) is dropped with it,
@@ -38,13 +43,16 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
+mod js;
+
 use super::rng::Rng;
 use super::view::{Lang, Source, View, base, dir, go_package, is_build_name, join};
 use crate::tier2::kinds::KindInfo;
 use crate::tier2::mutate::{self, BuildFile, Context, RuleRef};
 
-/// One mutation: a label naming its kind (and language or directive), and its
-/// edits, each a path and its new content or `None` for a deletion.
+/// One mutation: a label naming its kind (and language or directive), its
+/// edits, each a path and its new content or `None` for a deletion, and the
+/// arguments it appends to the repository's invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Op {
     pub label: String,
@@ -52,6 +60,21 @@ pub struct Op {
     /// Each path the op edits, once, with the content it held before the op,
     /// `None` when it did not exist or could not be read as text.
     pub bases: Vec<(String, Option<String>)>,
+    /// Arguments appended to the invocation, such as a partial run's; a later
+    /// op's replace an earlier one's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+/// What applying a subset of a step's ops gives.
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// The tree's changes against the checkout.
+    pub changes: std::collections::BTreeMap<String, Option<String>>,
+    /// The arguments the last applied op with any appends to the invocation.
+    pub args: Vec<String>,
+    /// Whether each op applied.
+    pub applied: Vec<bool>,
 }
 
 /// The op kinds and their weights.
@@ -72,6 +95,15 @@ pub const OP_KINDS: &[(&str, u32)] = &[
     ("edit-attr", 5),
     ("ignore-entry", 2),
     ("garbage", 2),
+    ("js-package", 5),
+    ("js-drop-transpiled", 8),
+    ("js-keep", 8),
+    ("js-attr-value", 6),
+    ("js-map-kind", 5),
+    ("js-pin-srcs", 5),
+    ("js-import-spec", 6),
+    ("js-repo-name", 2),
+    ("partial-run", 4),
 ];
 
 /// What the generators need about the repository besides its files.
@@ -97,11 +129,13 @@ pub fn generate(rng: &mut Rng, repo: &Repo<'_>, max_ops: usize) -> Vec<Op> {
             view: &view,
             repo,
             edits: Vec::new(),
+            args: Vec::new(),
             n: ops.len(),
+            partial: ops.iter().any(|o: &Op| !o.args.is_empty()),
         };
         let Some(label) = g.op(kind) else { continue };
-        let edits = g.edits;
-        if edits.is_empty() {
+        let (edits, args) = (g.edits, g.args);
+        if edits.is_empty() && args.is_empty() {
             continue;
         }
         let mut bases: Vec<(String, Option<String>)> = Vec::new();
@@ -117,33 +151,31 @@ pub fn generate(rng: &mut Rng, repo: &Repo<'_>, max_ops: usize) -> Vec<Op> {
             label,
             edits,
             bases,
+            args,
         });
     }
     ops
 }
 
 /// Applies `ops` in order to the checkout, each only where every path it
-/// edits holds its base, and returns the changes and whether each op
-/// applied.
-pub fn apply(
-    src: &Source,
-    ops: &[&Op],
-) -> (
-    std::collections::BTreeMap<String, Option<String>>,
-    Vec<bool>,
-) {
+/// edits holds its base.
+pub fn apply(src: &Source, ops: &[&Op]) -> Applied {
     let mut view = View::new(src);
-    let mut applied = Vec::with_capacity(ops.len());
+    let mut out = Applied::default();
     for op in ops {
         let fits = op.bases.iter().all(|(path, base)| view.read(path) == *base);
         if fits {
             for (path, content) in &op.edits {
                 view.set(path, content.clone());
             }
+            if !op.args.is_empty() {
+                out.args = op.args.clone();
+            }
         }
-        applied.push(fits);
+        out.applied.push(fits);
     }
-    (view.changes, applied)
+    out.changes = view.changes;
+    out
 }
 
 struct Gen<'r, 'v, 'a> {
@@ -151,8 +183,12 @@ struct Gen<'r, 'v, 'a> {
     view: &'v View<'a>,
     repo: &'v Repo<'a>,
     edits: Vec<(String, Option<String>)>,
+    /// The arguments the op appends to the invocation.
+    args: Vec<String>,
     /// The op's index in its step, for unique identifiers.
     n: usize,
+    /// Whether an earlier op of the step makes the run partial.
+    partial: bool,
 }
 
 const WORDS: &[&str] = &[
@@ -210,6 +246,15 @@ impl Gen<'_, '_, '_> {
             "edit-attr" => self.edit_attr(),
             "ignore-entry" => self.ignore_entry(),
             "garbage" => self.garbage(),
+            "js-package" => self.js_package_op(),
+            "js-drop-transpiled" => self.js_drop_transpiled(),
+            "js-keep" => self.js_keep(),
+            "js-attr-value" => self.js_attr_value(),
+            "js-map-kind" => self.js_map_kind(),
+            "js-pin-srcs" => self.js_pin_srcs(),
+            "js-import-spec" => self.js_import_spec(),
+            "js-repo-name" => self.js_repo_name(),
+            "partial-run" => self.partial_run(),
             _ => unreachable!("unknown op kind {kind}"),
         }
     }
@@ -1131,6 +1176,7 @@ impl Gen<'_, '_, '_> {
                 "js_npm_package_target_name",
                 "js_package_rule_kind",
                 "js_proto",
+                "js_asset_files",
             ]);
         }
         let key = *self.rng.pick(&keys)?;
@@ -1294,6 +1340,7 @@ impl Gen<'_, '_, '_> {
             "js_npm_package_target_name" => "{dirname}_pkg".into(),
             "js_package_rule_kind" => choose(self.rng, &["js_library", "npm_package"]),
             "js_proto" => choose(self.rng, &["enabled", "disabled"]),
+            "js_asset_files" => choose(self.rng, &["*.svg", "**/*.css", "*.json", "*.{svg,png}"]),
             _ => word.into(),
         };
         Some((key.to_string(), value))
@@ -1525,6 +1572,34 @@ impl Gen<'_, '_, '_> {
         self.set(path, Some(content.into()));
         Some(format!("garbage:{}", lang.name()))
     }
+
+    /// Makes the run partial, as `aspect configure <dir>` runs it: lazy
+    /// indexing, no recursion, on a directory below the root that holds a
+    /// BUILD file or a source of an enabled language. Only where aspect-gazelle
+    /// is the reference, once per step.
+    fn partial_run(&mut self) -> Option<String> {
+        if self.partial || self.repo.src.reference != "aspect-gazelle" {
+            return None;
+        }
+        let dirs: BTreeSet<String> = self
+            .view
+            .files()
+            .iter()
+            .filter(|f| {
+                let name = base(f);
+                is_build_name(name)
+                    || Lang::of_file(name).is_some_and(|l| self.repo.src.langs.contains(&l))
+            })
+            .map(|f| dir(f).to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let d = self
+            .rng
+            .pick(&dirs.into_iter().collect::<Vec<_>>())?
+            .clone();
+        self.args = vec!["-index=lazy".into(), "-r=false".into(), d];
+        Some("partial-run".into())
+    }
 }
 
 /// Whether a line opens a rule call at the top level, such as `go_library(`.
@@ -1696,12 +1771,13 @@ mod tests {
                 labels.insert(op.label.split(':').next().unwrap().to_string());
             }
             let all: Vec<&Op> = a.iter().collect();
-            let (changes, applied) = apply(&src, &all);
+            let applied = apply(&src, &all);
             assert!(
-                applied.iter().all(|a| *a),
+                applied.applied.iter().all(|a| *a),
                 "step {step}: the whole step applies"
             );
-            for (path, content) in &changes {
+            assert!(applied.args.is_empty(), "no partial run under gazelle-v2");
+            for (path, content) in &applied.changes {
                 assert!(!path.starts_with('/') && !path.contains("//"), "{path}");
                 if content.is_none() {
                     assert!(src.files.contains(path));
@@ -1710,8 +1786,159 @@ mod tests {
             let _ = apply(&src, &all[1..]);
         }
         for kind in OP_KINDS.iter().map(|(k, _)| *k) {
-            assert!(labels.contains(kind), "{kind} never generated: {labels:?}");
+            let aspect_gazelle_only = kind.starts_with("js-") || kind == "partial-run";
+            assert_eq!(
+                labels.contains(kind),
+                !aspect_gazelle_only,
+                "{kind}: {labels:?}"
+            );
         }
+    }
+
+    fn js_fixture() -> (tempfile::TempDir, Source) {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = |p: &str, s: &str| {
+            let p = tmp.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, s).unwrap();
+        };
+        w("MODULE.bazel", "module(name = \"m\")\n");
+        w(
+            "package.json",
+            r#"{"dependencies": {"jquery": "3", "@types/jquery": "3"}}"#,
+        );
+        w("BUILD.bazel", "");
+        w(
+            "lib/BUILD.bazel",
+            "load(\"@aspect_rules_ts//ts:defs.bzl\", \"ts_project\")\n\nts_project(\n    name = \"lib\",\n    srcs = [\"index.ts\"],\n    assets = [\"logo.svg\"],\n)\n",
+        );
+        w(
+            "lib/index.ts",
+            "import \"./logo.svg\";\n\nexport const a = 1;\n",
+        );
+        w("lib/logo.svg", "<svg/>\n");
+        w("app/main.ts", "import { a } from \"../lib\";\n");
+        let src = Source::load(
+            tmp.path().to_path_buf(),
+            &["js".into()],
+            "aspect-gazelle",
+            &mutate::scan(tmp.path()).unwrap(),
+        )
+        .unwrap();
+        (tmp, src)
+    }
+
+    #[test]
+    fn js_ops_apply_where_aspect_gazelle_runs_js() {
+        let (_tmp, src) = js_fixture();
+        let kinds = BTreeMap::new();
+        let hand = BTreeSet::new();
+        let repo = Repo {
+            src: &src,
+            kinds: &kinds,
+            hand_written: &hand,
+        };
+        let mut labels = BTreeSet::new();
+        for step in 0..1500 {
+            let ops = generate(&mut Rng::for_step(11, step, "js"), &repo, 4);
+            assert_eq!(ops, generate(&mut Rng::for_step(11, step, "js"), &repo, 4));
+            let all: Vec<&Op> = ops.iter().collect();
+            let applied = apply(&src, &all);
+            assert!(applied.applied.iter().all(|a| *a), "step {step}");
+            assert!(
+                ops.iter().filter(|o| !o.args.is_empty()).count() <= 1,
+                "step {step}: one partial run at most"
+            );
+            for op in &ops {
+                labels.insert(op.label.clone());
+                if !op.label.starts_with("js-") {
+                    continue;
+                }
+                for (path, content) in &op.edits {
+                    let Some(text) = content else { continue };
+                    let base_parses = op.bases.iter().any(|(p, b)| {
+                        p == path
+                            && b.as_ref()
+                                .is_none_or(|b| bazel_starlark::parse(p, b).is_ok())
+                    });
+                    if is_build_name(base(path)) && base_parses {
+                        assert!(
+                            bazel_starlark::parse(path, text).is_ok(),
+                            "step {step}: {} wrote a {path} that does not parse:\n{text}",
+                            op.label
+                        );
+                    }
+                }
+            }
+            if let Some(op) = ops.iter().find(|o| !o.args.is_empty()) {
+                assert_eq!(op.args[..2], ["-index=lazy", "-r=false"]);
+                assert_eq!(applied.args, op.args);
+            }
+        }
+        let kinds: BTreeSet<&str> = labels
+            .iter()
+            .map(|l| l.split(':').next().unwrap())
+            .collect();
+        for kind in OP_KINDS
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| k.starts_with("js-") || *k == "partial-run")
+        {
+            assert!(kinds.contains(kind), "{kind} never generated: {kinds:?}");
+        }
+        for pos in [
+            "rule:rule-above",
+            "rule:rule-close",
+            "rule:rule-open",
+            "srcs:attr-above",
+            "assets:attr-suffix",
+            "srcs:value-line",
+            "assets:list-open",
+            "srcs:entry",
+        ] {
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.starts_with(&format!("js-keep:{pos}"))),
+                "no js-keep:{pos}: {labels:?}"
+            );
+        }
+        for shape in [
+            "glob-exclude-var",
+            "list-select",
+            "name",
+            "parens",
+            "glob-dotfiles",
+        ] {
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.starts_with("js-attr-value:") && l.ends_with(shape)),
+                "no js-attr-value {shape}"
+            );
+        }
+        for variant in ["identity-js", "chained", "same", "alias"] {
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.starts_with(&format!("js-map-kind:{variant}"))),
+                "no js-map-kind:{variant}"
+            );
+        }
+        for shape in ["label", "non-ascii", "at-path", "dotfile", "braces"] {
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.starts_with("js-package:") && l.ends_with(shape)),
+                "no js-package {shape}"
+            );
+        }
+        assert!(labels.contains("js-repo-name:labels"), "{labels:?}");
+        assert!(labels.contains("js-import-spec:npm-dir:data"), "{labels:?}");
+        assert!(
+            labels.contains("js-import-spec:root-name:provided"),
+            "{labels:?}"
+        );
     }
 
     #[test]

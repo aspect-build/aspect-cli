@@ -248,10 +248,18 @@ pub fn materialize_in(
 }
 
 /// Runs `engine` on a materialized case.
-pub fn run_engine(engine: &dyn Engine, rc: &RepoCases, root: &Path) -> EngineOutput {
+/// Runs `engine` on the tree at `root` with the repository's invocation,
+/// `extra` appended to its arguments.
+pub fn run_engine(
+    engine: &dyn Engine,
+    rc: &RepoCases,
+    extra: &[String],
+    root: &Path,
+) -> EngineOutput {
+    let arguments: Vec<String> = rc.arguments.iter().chain(extra).cloned().collect();
     let input = EngineInput {
         root,
-        arguments: &rc.arguments,
+        arguments: &arguments,
         env: &rc.env,
         languages: &rc.languages,
         module: None,
@@ -389,7 +397,7 @@ mod tests {
         assert!(m.root.join(REPO_CONFIG_ARG).is_file());
         assert!(pristine.join("a/BUILD.bazel").exists());
 
-        let out = run_engine(&StubEngine, &repo_cases(), &m.root);
+        let out = run_engine(&StubEngine, &repo_cases(), &[], &m.root);
         let got = tree::build_files(&m.root).unwrap();
         let mismatches = compare(&tree.build_files, &got, 0, out.exit_code);
         assert_eq!(mismatches[0].shape, Shape::FileMissing);
@@ -442,6 +450,7 @@ mod tests {
             mutation: Mutation::Fuzz,
             path: Some("s1-2".into()),
             input: String::new(),
+            extra_arguments: vec![],
             expected: None,
             exit_code: 0,
             signature: None,
