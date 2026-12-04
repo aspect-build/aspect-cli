@@ -16,6 +16,12 @@ ENGINE_VERSION = "1"
 # `parse` value for a tool that prints a SARIF document on stdout.
 SARIF = "sarif"
 
+# A linter's `scope`: FILE runs on batches and caches each file's findings;
+# PROJECT runs once over every file its `srcs` match in the repository, for
+# tools whose findings on a file depend on other files (type checkers).
+FILE = "file"
+PROJECT = "project"
+
 Binary = record(
     # Tool name in the tools lockfiles (`@aspect//tools.axl`).
     name = str,
@@ -36,8 +42,7 @@ Linter = record(
     exit_codes = dict[int, str],
     version = str,
     batch_size = int,
-    # FILE or PROJECT.
-    scope = field(str, default = "file"),
+    scope = field(str, default = FILE),
     # Bazel targets built before the linter runs (generated sources it reads).
     build = field(list[str], default = []),
 )
@@ -58,12 +63,6 @@ Formatter = record(
 DEFAULT_BATCH_SIZE = 64
 
 _OUTCOMES = ("clean", "findings")
-
-# A linter's `scope`: FILE runs on batches and caches each file's findings;
-# PROJECT runs once over every file its `srcs` match in the repository, for
-# tools whose findings on a file depend on other files (type checkers).
-FILE = "file"
-PROJECT = "project"
 
 def _binary(name: str) -> Binary:
     """A tool pinned in the tools lockfiles, downloaded on first use."""

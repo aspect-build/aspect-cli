@@ -333,15 +333,48 @@ fn a_whole_tree_strategy_or_verify_runs_it_whatever_changed() {
     assert!(!text(&verify).contains("not run"), "{}", text(&verify));
 }
 
+/// The `build` targets build as any build of the task does: the features'
+/// `rc_flags` (where a deployment adds the remote cache's credentials) reach
+/// Bazel, `build_start` and `build_end` fire around it, and its events reach
+/// the BES sinks and the `build_event` hooks, so the console's summary counts
+/// the target.
 #[test]
-fn a_build_target_counts_as_built() {
+fn a_build_target_builds_with_the_tasks_build_hooks() {
     let repo = repo();
-    let output = repo.lint(&["--bazel-flag=--scenario=one_target_built"], false);
+    let bep = repo.root.parent().unwrap().join("bep.binpb");
+    std::fs::write(
+        repo.root.join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+load("./fakelint.axl", "fakelint")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [fakelint]
+    t = ctx.traits[BazelTrait]
+    t.rc_flags.append(lambda _ctx, _rc, _command: ["--scenario=one_target_built"])
+    t.build_start.append(lambda _ctx: print("build_start hook"))
+    t.build_end.append(lambda _ctx, code: print("build_end hook: %d" % code))
+    t.build_event_sinks.append(bazel.build_events.file(path = "{}"))
+"#,
+            bep.display()
+        ),
+    )
+    .unwrap();
+    let output = repo.lint(&[], false);
     assert_exit(&output, 1);
+    let out = text(&output);
+    assert!(out.contains("1 built, 0 failed"), "{out}");
+    let start = out
+        .find("build_start hook")
+        .unwrap_or_else(|| panic!("{out}"));
+    let end = out
+        .find("build_end hook: 0")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(start < end, "{out}");
     assert!(
-        text(&output).contains("1 built, 0 failed"),
-        "{}",
-        text(&output)
+        std::fs::metadata(&bep).map(|m| m.len()).unwrap_or(0) > 0,
+        "no build events in {}",
+        bep.display()
     );
 }
 

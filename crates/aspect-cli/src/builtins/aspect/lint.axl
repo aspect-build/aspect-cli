@@ -868,7 +868,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     for label, why in tool_errors.items():
         error(ctx.std, "The lint tool %s can't run: %s" % (label, why))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [], built = built)
-    build_first = targets.builder(ctx, ctx.traits[BazelTrait].build_event)
+    build_first = targets.builder(ctx)
     mismatches = []
     for linter in native:
         strategy = strategy_for(linter.name)
@@ -898,7 +898,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             failed_linters[linter.name] = True
             failed = True
         mismatches.extend(["%s: %s" % (linter.name, p) for p in result.mismatches])
-    if [l for l in native if l.build]:
+    if any([l.build for l in native]):
         # Bazel flags are for `build` targets, which a cached run skips.
         bazel_flags.disclaim_passthrough(ctx)
     if mismatches:

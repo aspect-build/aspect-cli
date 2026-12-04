@@ -10,13 +10,15 @@ target that built, and a message for each that didn't.
 bazelrc, returning `(built, errors)`: `built` maps each label that built to
 `struct(runnable, identity)`, the shape `runner.new(built = ...)` takes.
 
-`targets.builder(ctx, build_event)` returns `build(labels) -> bool`, which
-builds a linter's `build` targets under the task's bazelrc, in one Bazel
-invocation per call, and says whether they built. Each build event goes to
-the `build_event` hooks (`BazelTrait.build_event`), as in any task's build,
-so the console's summary counts the targets. A label that built once isn't
-built again; one whose build failed is, since a failed build doesn't say
-which of its labels failed.
+`targets.builder(ctx)` returns `build(labels) -> bool`, which builds a
+linter's `build` targets in one Bazel invocation per call and says whether
+they built. Each build is one of the task's builds to the features that hook
+`BazelTrait`: it takes the task's bazelrc with the `rc_flags` hooks' flags
+(a deployment's endpoint credentials), fires `build_start`, `build_end` and
+`bazel_attempt_end`, streams its events to the BES sinks, and hands them to
+the `build_event` hooks, so the console's summary counts the targets. A label
+that built once isn't built again; one whose build failed is, since a failed
+build doesn't say which of its labels failed.
 
 `targets.identity(ctx, git_root, runnable)` is the target's identity in the
 result cache: a digest of its label, `args`, environment, and the git object
@@ -28,7 +30,8 @@ tree costs one git process per few thousand files. A file that can't be
 read leaves no identity (None), and the caller doesn't cache that tool.
 """
 
-load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
+load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel.axl", "BazelTrait", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//hash.axl", "sha256")
 load("@std//time.axl", "sleep_iter")
 load("../argv.axl", "chunk_args")
@@ -182,7 +185,8 @@ def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
         built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
     return (built, result.errors)
 
-def _builder(ctx: TaskContext, build_event: list = []):
+def _builder(ctx: TaskContext):
+    trait = ctx.traits[BazelTrait]
     state = {"rc": None, "built": {}}
 
     def build(labels: list[str]) -> bool:
@@ -190,19 +194,41 @@ def _builder(ctx: TaskContext, build_event: list = []):
         if not todo:
             return True
         if state["rc"] == None:
-            state["rc"] = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])[0]
+            rc = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])[0]
+            state["rc"] = bazel_rc.with_flags(ctx, rc, bazel_rc.hook_flags(ctx, rc, "build"))
+        rc = state["rc"]
+        sinks = collect_bes_sinks(ctx, trait, rc)
+        for hook in trait.build_start:
+            hook(ctx)
+        announce_bes_sinks(ctx, sinks)
+        xl = bazel_exec_log.open(trait)
         events = bazel.build_events.iterator()
-        b = ctx.bazel.build(build_events = [events], rc = state["rc"], directory = ctx.std.env.bazel_root_dir(), *todo)
+        handle = ctx.bazel.build(
+            build_events = [events] + sinks,
+            execution_log = xl.sinks or False,
+            rc = rc,
+            directory = ctx.std.env.bazel_root_dir(),
+            *todo
+        )
         for _tick in sleep_iter(BES_DRAIN_TICK_MS):
+            bazel_exec_log.pump(ctx, xl)
             for _ in range(10000):
                 event = events.try_pop()
                 if event == None:
                     break
-                for hook in build_event:
+                for hook in trait.build_event:
                     hook(ctx, event)
             if events.done:
                 break
-        if not b.wait().success:
+        bazel_exec_log.close(ctx, xl)
+        status = handle.wait()
+        code = exit_code_of(status)
+        for sink in sinks:
+            sink.wait()
+        summarize_bes_upload(ctx, sinks)
+        dispatch_bazel_attempt_end(ctx, trait, code)
+        dispatch_bazel_build_end(ctx, trait, code)
+        if not status.success:
             return False
         for l in todo:
             state["built"][l] = True

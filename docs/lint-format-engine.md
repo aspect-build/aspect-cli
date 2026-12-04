@@ -173,8 +173,11 @@ project's files, as `ty.axl` does.
 
 `build` names Bazel targets built just before the linter runs, such as code
 generators whose outputs the tool reads (`bazel-bin` on a search path), and
-not at all when its results all come from the cache. The outputs aren't
-tracked by git, so list the generators' sources in `inputs`. The Bazel flags
+not at all when its results all come from the cache. That build is one of
+the task's builds: it takes the task's bazelrc and `--bazel-flag`s and what
+features add to every build (a deployment's credentials, BES streams,
+`build_start` and `build_end` hooks). The outputs aren't tracked by git, so
+list the generators' sources in `inputs`. The Bazel flags
 the targets build with aren't part of the cache key either: a flag that
 changes what they generate reuses the result recorded without it. A `build`
 target that fails to build fails that linter, and the run.
@@ -203,8 +206,8 @@ subdirectory (`--project`), such as `python` for `python/pyproject.toml`: ty
 reads its configuration and checks only its files, and `srcs` defaults to
 those. `python` is the environment ty resolves third-party imports from, such
 as a `.venv` that `uv sync` builds from `uv.lock` (ty finds the project's
-`.venv` on its own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`, `.pyw` and
-`.ipynb`), and `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
+`.venv` on its own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`,
+`.pyw` and `.ipynb`), and `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
 requirements files, `.python-version`, and the `.gitignore` and `.ignore`
 files that decide what ty checks. ty walks every directory those files don't
 exclude, so Bazel's `bazel-*` convenience symlinks must be gitignored, or ty
