@@ -482,7 +482,7 @@ def _fail_on_errors(ctx: orion.GenerateContext, errors: list[tuple]) -> None:
     ctx.report("info", "Found %d error(s):" % len(errors))
     for path, e in errors:
         ctx.report("info", "  " + e, path = path)
-    fail("gazelle_cc found %d error(s)" % len(errors))
+    fail("gazelle_cc found %d error(s)" % len(errors), code = "source-parse-error")
 
 def generate(ctx: orion.GenerateContext) -> None:
     """gazelle_cc's `GenerateRules`."""

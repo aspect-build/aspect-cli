@@ -55,7 +55,8 @@
 //! end). Errors follow Gazelle's severities: an error fails the run under
 //! `strict` (a walk error also under `aspect_gazelle`), a critical
 //! error (a callback that fails) always does, and a failed run writes
-//! nothing.
+//! nothing. Each error carries the failure codes of its causes
+//! ([`crate::failure`]), which the output collects.
 //!
 //! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
 //! end, and the extraction stage notes the cache's counts
@@ -81,6 +82,7 @@ use crate::config::{
 };
 use crate::diff;
 use crate::directive::{Directive, Prefix};
+use crate::failure::{self, Coded};
 use crate::glob;
 use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
 use crate::kind_change;
@@ -105,6 +107,9 @@ pub struct Output {
     pub exit_code: i32,
     pub stdout: Vec<u8>,
     pub stderr: String,
+    /// The failure codes ([`crate::failure`]) of the errors of severity
+    /// error or critical the run reported, and of whatever else failed it.
+    pub failure_codes: BTreeSet<String>,
 }
 
 /// How serious an error is, as Gazelle's severities.
@@ -127,13 +132,15 @@ enum Event {
     StdoutAndLog(String),
     /// A line a callback printed.
     Print(String),
-    /// An error, from a language when `lang` is set.
+    /// An error, from a language when `lang` is set, with the failure
+    /// codes of its causes.
     Error {
         severity: Severity,
         lang: Option<String>,
         text: String,
+        codes: Vec<String>,
     },
-    /// The run fails without a message.
+    /// The run fails without a message: diff mode found a file to change.
     Fail,
 }
 
@@ -147,11 +154,12 @@ impl From<walk::Logged> for Event {
 }
 
 impl Event {
-    fn error(text: impl Into<String>) -> Event {
+    fn error(e: Coded) -> Event {
         Event::Error {
             severity: Severity::Error,
             lang: None,
-            text: text.into(),
+            text: e.text,
+            codes: e.codes,
         }
     }
 
@@ -165,11 +173,12 @@ impl Event {
         )
     }
 
-    fn critical(lang: &str, text: impl Into<String>) -> Event {
+    fn critical(lang: &str, code: &str, text: impl Into<String>) -> Event {
         Event::Error {
             severity: Severity::Critical,
             lang: Some(lang.to_owned()),
             text: text.into(),
+            codes: vec![code.to_owned()],
         }
     }
 }
@@ -177,7 +186,8 @@ impl Event {
 /// The events of what a callback of language `lang` (None for the driver)
 /// said: prints as they are, `info` reports as log lines and warnings and
 /// errors with their severity, each after the absolute path of the file or
-/// directory it is about (`""` is the repository root).
+/// directory it is about (`""` is the repository root). A report's code is
+/// qualified with the language, `driver` for the driver.
 fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
     messages
         .into_iter()
@@ -187,7 +197,12 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                 severity,
                 message,
                 path,
+                code,
             } => {
+                let codes: Vec<String> = code
+                    .iter()
+                    .map(|c| failure::qualified(lang.unwrap_or("driver"), c))
+                    .collect();
                 let text = match path {
                     Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
                     Some(p) => format!("{}: {message}", root.join(p).display()),
@@ -199,11 +214,13 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                         severity: Severity::Warning,
                         lang: lang.map(str::to_owned),
                         text,
+                        codes,
                     },
                     orion_axl::Severity::Error => Event::Error {
                         severity: Severity::Error,
                         lang: lang.map(str::to_owned),
                         text,
+                        codes,
                     },
                 }
             }
@@ -211,10 +228,25 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
         .collect()
 }
 
-/// The events of a callback that failed: what it said, then the failure.
+/// The events of a callback that failed: what it said, then the failure,
+/// with the codes its `fail()` gave, else [`failure::CALLBACK_ERROR`], each
+/// qualified with the language.
 fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
     let mut events = said(root, Some(&e.language), e.messages.clone());
-    events.push(Event::critical(&e.language, e.to_string()));
+    let codes = if e.codes.is_empty() {
+        vec![failure::qualified(&e.language, failure::CALLBACK_ERROR)]
+    } else {
+        e.codes
+            .iter()
+            .map(|c| failure::qualified(&e.language, c))
+            .collect()
+    };
+    events.push(Event::Error {
+        severity: Severity::Critical,
+        lang: Some(e.language.clone()),
+        text: e.to_string(),
+        codes,
+    });
     events
 }
 
@@ -230,6 +262,7 @@ struct Reporter {
     failed: bool,
     stdout: Vec<u8>,
     stderr: String,
+    codes: BTreeSet<String>,
 }
 
 impl Reporter {
@@ -241,6 +274,7 @@ impl Reporter {
             failed: false,
             stdout: Vec::new(),
             stderr: String::new(),
+            codes: BTreeSet::new(),
         }
     }
 
@@ -256,14 +290,21 @@ impl Reporter {
                 self.stderr.push_str(&t);
                 self.stderr.push('\n');
             }
-            Event::Fail => self.failed = true,
+            Event::Fail => {
+                self.failed = true;
+                self.codes.insert(failure::DIFF.to_owned());
+            }
             Event::Error {
                 severity,
                 lang,
                 text,
+                codes,
             } => {
                 if severity == Severity::Critical || (severity == Severity::Error && self.strict) {
                     self.failed = true;
+                }
+                if severity != Severity::Warning {
+                    self.codes.extend(codes);
                 }
                 let sev = match severity {
                     Severity::Error => "",
@@ -274,6 +315,13 @@ impl Reporter {
                 self.line(&format!("{sev}{lang}{text}"));
             }
         }
+    }
+
+    /// Logs `e` and fails the run for it.
+    fn fail(&mut self, e: Coded) {
+        self.line(&e.text);
+        self.failed = true;
+        self.codes.extend(e.codes);
     }
 
     fn line(&mut self, text: &str) {
@@ -289,6 +337,7 @@ impl Reporter {
             exit_code: i32::from(self.failed),
             stdout: self.stdout,
             stderr: self.stderr,
+            failure_codes: self.codes,
         }
     }
 }
@@ -306,8 +355,7 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
     let session = match session {
         Ok(s) => Arc::new(s),
         Err((mut rep, message)) => {
-            rep.line(&message);
-            rep.failed = true;
+            rep.fail(Coded::new(failure::SETUP, message));
             return rep.output();
         }
     };
@@ -439,8 +487,7 @@ pub fn generate_rules(
     let session = match Session::new(specs, options, true) {
         Ok(s) => s,
         Err((mut rep, message)) => {
-            rep.line(&message);
-            rep.failed = true;
+            rep.fail(Coded::new(failure::SETUP, message));
             return (BTreeMap::new(), rep.output());
         }
     };
@@ -456,8 +503,11 @@ pub fn generate_rules(
     match walked {
         Err(_) if state.stopped => {}
         Err(message) => {
-            state.rep.line(&message);
-            state.rep.failed = true;
+            let e = state
+                .fatal
+                .take()
+                .unwrap_or_else(|| Coded::new(failure::DRIVER, message));
+            state.rep.fail(e);
         }
         Ok(ids) => {
             for (events, errs) in std::mem::take(&mut state.config_events) {
@@ -487,8 +537,7 @@ pub(crate) fn setup(specs: &[LanguageSpec], options: &Options) -> Result<Arc<Bas
     match Base::new(specs, options, false) {
         Ok(base) => Ok(Arc::new(base)),
         Err((mut rep, message)) => {
-            rep.line(&message);
-            rep.failed = true;
+            rep.fail(Coded::new(failure::SETUP, message));
             Err(rep.output())
         }
     }
@@ -882,7 +931,7 @@ struct Dir {
     /// Messages to report when the walk's are.
     events: Vec<Event>,
     /// `map_kind` lookup errors, reported with the walk's.
-    walk_errors: Vec<String>,
+    walk_errors: Vec<Coded>,
     /// The index records of what languages provided here, indexed before
     /// the directory's rules.
     provided: Vec<Record>,
@@ -1175,9 +1224,12 @@ impl Host for GenerateHost {
                     Some(Outcome::Error(e)) => {
                         let mut errs = self.extract_errors.lock().unwrap();
                         if errs.reported.insert((rel_path.clone(), *c.key())) {
-                            errs.events.push(Event::error(format!(
-                                "{rel_path}: extract {key:?} of language {}: {e}",
-                                self.lang_name
+                            errs.events.push(Event::error(Coded::new(
+                                failure::EXTRACT,
+                                format!(
+                                    "{rel_path}: extract {key:?} of language {}: {e}",
+                                    self.lang_name
+                                ),
                             )));
                         }
                         None
@@ -1419,9 +1471,9 @@ struct State {
     lang_of: BTreeMap<String, Vec<Arc<LangConfig>>>,
     /// What configuring languages said, and its directive errors, in
     /// configuration order, until reported.
-    config_events: Vec<(Vec<Event>, Vec<String>)>,
+    config_events: Vec<(Vec<Event>, Vec<Coded>)>,
     /// Errors listing and configuring directories.
-    walk_errors: Vec<String>,
+    walk_errors: Vec<Coded>,
     /// What the walks logged after their last visits.
     walk_log: Vec<walk::Logged>,
     /// How many directories' messages were reported.
@@ -1430,7 +1482,7 @@ struct State {
     finished: Option<Arc<RuleIndex>>,
     patch: String,
     /// Why the run could not go on.
-    fatal: Option<String>,
+    fatal: Option<Coded>,
     /// Whether the run stopped on a failure it has reported, as a language
     /// whose `configure` failed stops it.
     stopped: bool,
@@ -1847,9 +1899,11 @@ impl Session {
         self.state.lock().unwrap()
     }
 
-    /// Records why the run cannot go on, and returns it for the driver.
-    fn fatal(&self, message: String) -> String {
-        self.state().fatal = Some(message.clone());
+    /// Records why the run cannot go on, and returns its message for the
+    /// driver.
+    fn fatal(&self, e: Coded) -> String {
+        let message = e.text.clone();
+        self.state().fatal = Some(e);
         message
     }
 
@@ -1867,7 +1921,7 @@ impl Session {
         rel: &str,
         f: Option<&File>,
         wc: &Arc<WalkConfig>,
-    ) -> Result<(Config, Vec<String>, Vec<String>), String> {
+    ) -> Result<(Config, Vec<Coded>, Vec<String>), Coded> {
         let mut c = parent.clone();
         c.walk = wc.clone();
         c.valid_build_file_names = wc.valid_build_file_names.clone();
@@ -1877,19 +1931,29 @@ impl Session {
             if self.options.aspect_gazelle
                 && f.directives.iter().any(|d| d.key == REMOVED_GITIGNORE)
             {
-                return Err(format!(
-                    "the # gazelle:{REMOVED_GITIGNORE} directive has been removed (found in //{rel}). Use the --gitignore[=true|false] command-line flag instead (default: true)."
+                return Err(Coded::new(
+                    failure::REMOVED_DIRECTIVE,
+                    format!(
+                        "the # gazelle:{REMOVED_GITIGNORE} directive has been removed (found in //{rel}). Use the --gitignore[=true|false] command-line flag instead (default: true)."
+                    ),
                 ));
             }
             let unknown = crate::language::directive_errors(f, &self.known);
             if self.options.aspect_gazelle && !self.options.strict {
                 log.extend(unknown);
             } else {
-                errs.extend(unknown);
+                errs.extend(
+                    unknown
+                        .into_iter()
+                        .map(|e| Coded::new(failure::UNKNOWN_DIRECTIVE, e)),
+                );
             }
             let (core, logged) =
                 configure_core(&mut c, rel, &f.directives, self.options.aspect_gazelle);
-            errs.extend(core);
+            errs.extend(
+                core.into_iter()
+                    .map(|e| Coded::new(failure::INVALID_DIRECTIVE, e)),
+            );
             log.extend(logged);
         }
         Ok((c, errs, log))
@@ -2001,16 +2065,17 @@ impl Session {
     /// and why the run could not go on or the driver failed.
     fn finish(&self, result: Result<(), String>) -> Output {
         let mut st = self.state();
-        if let Some(message) = st.fatal.take() {
-            st.rep.line(&message);
-            st.rep.failed = true;
+        if let Some(e) = st.fatal.take() {
+            st.rep.fail(e);
         } else {
             Session::flush(&mut st);
             if let Err(e) = result
                 && !st.stopped
             {
-                st.rep.line(&format!("the driver failed: {e}"));
-                st.rep.failed = true;
+                st.rep.fail(Coded::new(
+                    failure::DRIVER,
+                    format!("the driver failed: {e}"),
+                ));
             }
         }
         std::mem::replace(&mut st.rep, Reporter::new(&self.options)).output()
@@ -2097,11 +2162,15 @@ impl Pipeline for Session {
             .collect();
         let mut files = Vec::with_capacity(batch.len());
         for rel in &batch {
-            let (info, _) = st.walker.cache().get(rel, &mut Vec::new())?;
+            let (info, _) = st
+                .walker
+                .cache()
+                .get(rel, &mut Vec::new())
+                .map_err(|e| e.text)?;
             files.push(info);
         }
         drop(st);
-        type LangOut = (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>);
+        type LangOut = (Vec<Arc<LangConfig>>, Vec<Event>, Vec<Coded>);
         let outs: Vec<LangOut> = pool::run(
             batch.len(),
             &deps,
@@ -2720,8 +2789,10 @@ impl Pipeline for Session {
         if let Some(p) = &self.options.patch
             && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())
         {
-            st.rep
-                .report(Event::error(format!("open {}: {e}", p.display())));
+            st.rep.report(Event::error(Coded::new(
+                failure::EMIT,
+                format!("open {}: {e}", p.display()),
+            )));
         }
         Ok(())
     }
@@ -2887,7 +2958,7 @@ fn configure_languages(
     parent: &[Arc<LangConfig>],
     worker: &mut Worker,
     rec: &Rec,
-) -> (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>) {
+) -> (Vec<Arc<LangConfig>>, Vec<Event>, Vec<Coded>) {
     let mut events = Vec::new();
     let mut errs = Vec::new();
     let directives = file.map(|f| f.directives.as_slice()).unwrap_or(&[]);
@@ -2909,7 +2980,10 @@ fn configure_languages(
             bases[li].clone()
         } else {
             let (values, e) = typed_values(&lang.spec.directives, &bases[li], &own);
-            errs.extend(e);
+            errs.extend(
+                e.into_iter()
+                    .map(|e| Coded::new(failure::INVALID_DIRECTIVE, e)),
+            );
             Arc::new(values)
         };
         let others = OtherConfigs {
@@ -3019,7 +3093,7 @@ fn fix_langs(
                 let applied = apply_fix(file, o.edits, &mut log);
                 events.extend(log.into_iter().map(Event::Log));
                 if let Err(e) = applied {
-                    events.push(Event::critical(&lang.spec.name, e));
+                    events.push(Event::critical(&lang.spec.name, failure::FIX_EDIT, e));
                 }
             }
         }
@@ -3160,6 +3234,7 @@ fn generate_langs(
                         {
                             events.push(Event::critical(
                                 &lang.spec.name,
+                                failure::UNDECLARED_GLOB,
                                 format!(
                                     ": rule {:?} of kind {:?}: attribute {k:?}, which the kind merges, is an orion.Glob; declare the language with generates_globs = True",
                                     t.name, t.kind
@@ -3214,7 +3289,7 @@ fn generate_langs(
 struct GenOut {
     events: Vec<Event>,
     /// Errors reported with the walk's.
-    walk_errors: Vec<String>,
+    walk_errors: Vec<Coded>,
     /// None when the directory has no BUILD file and nothing was generated.
     generated: Option<Generated>,
     index_dirs: Vec<String>,
@@ -3288,6 +3363,7 @@ fn generate_dir(
                         Err(e) => {
                             out.events.push(Event::critical(
                                 &lang,
+                                failure::INVALID_LABEL,
                                 format!("language `{lang}`: ctx.targets.provide: {e}"),
                             ));
                             continue;
@@ -3348,7 +3424,10 @@ fn generate_dir(
         let existing = file.iter_mut().flat_map(|f| f.rules.iter_mut());
         for r in rules_gen.iter_mut().chain(existing) {
             match record(r.kind(), &mut mapped_kinds) {
-                Err(e) => out.walk_errors.push(format!("looking up mapped kind: {e}")),
+                Err(e) => out.walk_errors.push(Coded::new(
+                    failure::MAP_KIND,
+                    format!("looking up mapped kind: {e}"),
+                )),
                 Ok(Some(name)) => r.set_kind(&name),
                 Ok(None) => {}
             }
@@ -3361,7 +3440,10 @@ fn generate_dir(
                 && langs.kinds.contains_key(&ident)
             {
                 match record(&ident, &mut mapped_kinds) {
-                    Err(e) => out.walk_errors.push(format!("looking up mapped kind: {e}")),
+                    Err(e) => out.walk_errors.push(Coded::new(
+                        failure::MAP_KIND,
+                        format!("looking up mapped kind: {e}"),
+                    )),
                     Ok(Some(name)) => r.update_arg(0, starlark_cst::Expr::ident(name)),
                     Ok(None) => {}
                 }
@@ -3383,7 +3465,7 @@ fn generate_dir(
     let (aliased, errs) = resolve_alias_map(&c.alias_map, &c.kind_map);
     out.walk_errors.extend(
         errs.into_iter()
-            .map(|e| format!("looking up mapped kind: {e}")),
+            .map(|e| Coded::new(failure::MAP_KIND, format!("looking up mapped kind: {e}"))),
     );
     out.generated = Some(Generated {
         rules_gen,
@@ -3454,7 +3536,11 @@ fn change_kinds(
                     changes_kind,
                     &refusals,
                 );
-                events.push(Event::critical(&lang, format!(": {message}")));
+                events.push(Event::critical(
+                    &lang,
+                    failure::KIND_CHANGE_REFUSED,
+                    format!(": {message}"),
+                ));
             }
         }
     }
@@ -3695,9 +3781,10 @@ fn index_rule(
                 for e in &ix.embeds {
                     match Label::parse(e) {
                         Ok(l) => embeds.push(l.abs(&label.repo, &label.pkg)),
-                        Err(err) => {
-                            events.push(Event::error(format!("language {}: {err}", lang.spec.name)))
-                        }
+                        Err(err) => events.push(Event::error(Coded::new(
+                            failure::INVALID_LABEL,
+                            format!("language {}: {err}", lang.spec.name),
+                        ))),
                     }
                 }
                 (ix.imports, embeds)
@@ -3861,7 +3948,7 @@ impl State {
     /// Reports what emitting a file printed, or why it failed.
     fn apply(&mut self, emitted: Result<Emission, String>) {
         match emitted {
-            Err(e) => self.rep.report(Event::error(e)),
+            Err(e) => self.rep.report(Event::error(Coded::new(failure::EMIT, e))),
             Ok(e) => {
                 self.rep.stdout.extend_from_slice(&e.stdout);
                 self.patch.push_str(&e.patch);

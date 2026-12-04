@@ -182,7 +182,7 @@ def _read_enabled(key: str, value: str) -> bool:
         return True
     if v == "disabled":
         return False
-    fail("Invalid directive %s enabled/disabled value: %s" % (key, value))
+    fail("Invalid directive %s enabled/disabled value: %s" % (key, value), code = "invalid-directive")
 
 def _split_group(c: dict[str, typing.Any], value: str, default: str) -> tuple:
     """A `[group] value` directive split at its first space, the group name reverse-mapped."""
@@ -194,7 +194,7 @@ def _split_group(c: dict[str, typing.Any], value: str, default: str) -> tuple:
 def _check_glob(target: str, adjective: str, glob: str) -> str:
     glob = glob.removeprefix("./")
     if not orion.glob.valid(glob):
-        fail("Invalid target (%s) %sglob %s: invalid glob pattern: %s" % (target, adjective, go_quote(glob), glob))
+        fail("Invalid target (%s) %sglob %s: invalid glob pattern: %s" % (target, adjective, go_quote(glob), glob), code = "invalid-directive")
     return glob
 
 def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str, testonly: bool) -> None:
@@ -203,7 +203,7 @@ def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str,
         if g["name"] == target:
             if g["testonly"] != testonly:
                 words = ("test", "non-test") if g["testonly"] else ("non-test", "test")
-                fail("directive %s: Custom %s target %s:%s can not override %s target" % (go_quote(key), words[0], c["rel"], target, words[1]))
+                fail("directive %s: Custom %s target %s:%s can not override %s target" % (go_quote(key), words[0], c["rel"], target, words[1]), code = "testonly-group-clash")
             g["custom_sources"] = g["custom_sources"] + [glob]
             return
     c["targets"] = c["targets"] + [{
@@ -263,7 +263,7 @@ def _parse_label(value: str, refused: str) -> str:
     v = value.strip()
     err = labels.parse_error(v, unicode = UNICODE)
     if err != None:
-        fail(refused + err)
+        fail(refused + err, code = "invalid-directive")
     return labels.format(labels.parse(v))
 
 def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
@@ -278,7 +278,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             _group_tsconfig(c, group)["enabled"] = v.strip() == "enabled"
         elif key == "js_proto":
             if value not in ["enabled", "disabled", "aspect"]:
-                fail("Invalid js_proto value: %s (expected enabled, disabled, or aspect)" % go_quote(d.value))
+                fail("Invalid js_proto value: %s (expected enabled, disabled, or aspect)" % go_quote(d.value), code = "invalid-directive")
             c["proto_mode"] = value
         elif key == "js_npm_package":
             if value == "referenced":
@@ -295,7 +295,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
                 labels = labels[1:]
             g = find_group(c, group)
             if g == None:
-                fail("Invalid js_visibility: Target %s not found in %s" % (go_quote(group), go_quote(c["rel"])))
+                fail("Invalid js_visibility: Target %s not found in %s" % (go_quote(group), go_quote(c["rel"])), code = "unknown-group")
             g["visibility"] = [_parse_label(l, "Invalid js_visibility: invalid label %s for visibility: " % go_quote(l)) for l in labels]
         elif key == "js_pnpm_lockfile":
             c["lock_rel"] = c["rel"]
@@ -322,7 +322,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
         elif key == "js_resolve":
             parts = value.split(" ")
             if len(parts) != 2:
-                fail("invalid value for directive %s: %s: value must be filename/glob + label" % (go_quote(key), d.value))
+                fail("invalid value for directive %s: %s: value must be filename/glob + label" % (go_quote(key), d.value), code = "invalid-directive")
 
             # aspect-gazelle prints the empty label `label.Parse` returns with its error as `//:`.
             label = _parse_label(parts[1], "invalid label for directive \"js_resolve\": //: - ")
@@ -332,7 +332,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
                 c["resolves"] = c["resolves"] + [[parts[0].strip(), label]]
         elif key == "js_validate_import_statements":
             if value not in ["error", "warn", "off"]:
-                fail("invalid value for directive %s: %s" % (go_quote(key), d.value))
+                fail("invalid value for directive %s: %s" % (go_quote(key), d.value), code = "invalid-directive")
             c["validate"] = value
         elif key == "js_proto_naming_convention":
             c["ts_proto_name"] = value
@@ -344,7 +344,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             c["npm_package_naming"] = value
         elif key == "js_package_rule_kind":
             if value not in ["js_library", "npm_package"]:
-                fail("invalid value for directive %s: %s" % (go_quote(key), d.value))
+                fail("invalid value for directive %s: %s" % (go_quote(key), d.value), code = "invalid-directive")
             c["package_target_kind"] = value
         elif key == "js_files":
             group, glob = _split_group(c, value, LIBRARY)
@@ -356,23 +356,23 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             group, glob = _split_group(c, value, LIBRARY)
             glob = _check_glob(group, "asset ", glob)
             if glob == "":
-                fail("directive %s: Empty asset glob for target (%s)" % (go_quote(key), group))
+                fail("directive %s: Empty asset glob for target (%s)" % (go_quote(key), group), code = "invalid-directive")
             g = find_group(c, group)
             if g == None:
-                fail("directive %s: Target %s not found in %s" % (go_quote(key), go_quote(group), go_quote(c["rel"])))
+                fail("directive %s: Target %s not found in %s" % (go_quote(key), go_quote(group), go_quote(c["rel"])), code = "unknown-group")
             g["custom_assets"] = g["custom_assets"] + [glob]
         elif key == "js_import":
             group, imp, err = _parse_import_directive(c, value)
             if err != None:
-                fail("invalid value for directive %s: %s: %s" % (go_quote(key), d.value, err))
+                fail("invalid value for directive %s: %s: %s" % (go_quote(key), d.value, err), code = "invalid-directive")
             g = find_group(c, group)
             if g == None:
-                fail("directive %s: Target %s not found in %s" % (go_quote(key), go_quote(group), go_quote(c["rel"])))
+                fail("directive %s: Target %s not found in %s" % (go_quote(key), go_quote(group), go_quote(c["rel"])), code = "unknown-group")
             if not [i for i in g["imports"] if i["id"] == imp["id"] and i["nearest"] == imp["nearest"]]:
                 g["imports"] = g["imports"] + [imp]
         elif key == "js_assets":
             if value == "":
-                fail("invalid value for directive %s: %s" % (go_quote(key), d.value))
+                fail("invalid value for directive %s: %s" % (go_quote(key), d.value), code = "invalid-directive")
             kinds = {"import": False, "jsx": False, "url": False}
             for token in value.split():
                 for part in token.split(","):
@@ -380,15 +380,15 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
                     if part == "":
                         continue
                     if part not in kinds:
-                        fail("invalid value for directive %s: %s" % (go_quote(key), d.value))
+                        fail("invalid value for directive %s: %s" % (go_quote(key), d.value), code = "invalid-directive")
                     kinds[part] = True
             c["assets"] = kinds
         elif key == "js_custom_files":
-            fail("DEPRECATED: js_custom_files is deprecated, use js_files")
+            fail("DEPRECATED: js_custom_files is deprecated, use js_files", code = "deprecated-directive")
         elif key == "js_custom_test_files":
-            fail("DEPRECATED: js_custom_test_files is deprecated, use js_test_files")
+            fail("DEPRECATED: js_custom_test_files is deprecated, use js_test_files", code = "deprecated-directive")
         elif key == "js_generation_mode":
-            fail("DEPRECATED: js_generation_mode is deprecated, use standard gazelle generation_mode update_only|create_and_update")
+            fail("DEPRECATED: js_generation_mode is deprecated, use standard gazelle generation_mode update_only|create_and_update", code = "deprecated-directive")
 
 DIRECTIVES = [
     "js",

@@ -112,7 +112,7 @@ def _annotations(ctx: orion.GenerateContext, comments: list[str]) -> struct:
             continue
         parts = uncommented.removeprefix("gazelle:").split(" ", 1)
         if len(parts) < 2:
-            fatal(ctx, "ERROR: failed to parse annotations: `%s` requires a value\n" % c)
+            fatal(ctx, "invalid-annotation", "ERROR: failed to parse annotations: `%s` requires a value\n" % c)
         kind, value = parts[0], parts[1]
         if kind == "ignore":
             for m in value.split(","):
@@ -137,7 +137,7 @@ def _module_info(ctx: orion.GenerateContext, own: dict[str, typing.Any], src: st
     if info == None:
         info = ctx.extract("module", paths.join(ctx.rel, src))
     if info == None:
-        fatal(ctx, "ERROR: open %s: no such file or directory\n" % paths.join(ctx.rel, src))
+        fatal(ctx, "source-missing", "ERROR: open %s: no such file or directory\n" % paths.join(ctx.rel, src))
     if info.has_error:
         ctx.report("info", 'WARNING: failed to parse "%s". The resulting BUILD target may be incorrect.' % paths.join(ctx.rel, src))
     return info
@@ -533,7 +533,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
     if collisions:
         for c in collisions[:-1]:
             ctx.report("info", "ERROR: %s\n" % c)
-        fatal(ctx, "ERROR: %s\n" % collisions[-1])
+        fatal(ctx, "name-clash", "ERROR: %s\n" % collisions[-1])
 
 def _conftest_packages(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> list[str]:
     """`findConftestPaths`: the packages holding a `conftest.py`, from this one up to the repository root, or this one alone."""
@@ -628,7 +628,7 @@ def _manifest(ctx: orion.RuleContext, cache: dict[str, typing.Any], path: str) -
         section = None
         if found != None:
             if found.error:
-                fatal(ctx, 'failed to load Gazelle manifest at "%s": failed to decode manifest file: %s' % (path, found.error))
+                fatal(ctx, "manifest-unparsable", 'failed to load Gazelle manifest at "%s": failed to decode manifest file: %s' % (path, found.error))
             if type(found.value) == "dict":
                 section = found.value.get("manifest")
         cache[path] = section if type(section) == "dict" else None
@@ -722,13 +722,14 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
                     done = True
                     break
                 if cfg["validate"]:
-                    errs.append(
+                    errs.append((
+                        "unknown-dependency",
                         ('"%s", line %d: "%s" is an invalid dependency: possible solutions:\n' +
                          "\t1. Add it as a dependency in the requirements.txt file.\n" +
                          "\t2. Use the '# gazelle:resolve py %s TARGET_LABEL' BUILD file directive to resolve to a known dependency.\n" +
                          "\t3. Ignore it with a comment '# gazelle:ignore %s' in the Python file.\n") %
                         (mod["filepath"], mod["lineno"], cand, cand, cand),
-                    )
+                    ))
                     continue
             if any([m.self_import for m in matches]):
                 done = True
@@ -738,23 +739,24 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
             if len(matches) > 1:
                 same_root = [m for m in matches if labels.parse(m.label).pkg.startswith(project_root)]
                 if len(same_root) != 1:
-                    errs.append(
+                    errs.append((
+                        "ambiguous-import",
                         ('"%s", line %d: multiple targets (%s) may be imported with "%s": possible solutions:\n' +
                          "\t1. Disambiguate the above multiple targets by removing duplicate srcs entries.\n" +
                          "\t2. Use the '# gazelle:resolve py %s TARGET_LABEL' BUILD file directive to resolve to one of the above targets.\n") %
                         (mod["filepath"], mod["lineno"], ", ".join([m.label for m in matches]), cand, cand),
-                    )
+                    ))
                     continue
                 matches = same_root
             _add_dep(ctx.relative(matches[0].label), mod["tc"], deps, pyi)
             done = True
             break
         if not done and errs:
-            failed.append('ERROR: failed to validate dependencies for target "%s":\n\n%s' % (ctx.label, "".join([e + "\n" for e in errs])))
+            failed.append(([c for c, _ in errs], 'ERROR: failed to validate dependencies for target "%s":\n\n%s' % (ctx.label, "".join([e + "\n" for _, e in errs]))))
     if failed:
-        for f in failed[:-1]:
+        for _, f in failed[:-1]:
             ctx.report("info", f)
-        fatal(ctx, failed[-1])
+        fatal(ctx, sorted({c: True for codes, _ in failed for c in codes}.keys()), failed[-1][1])
     for d in rule.private(RESOLVED_KEY) or []:
         deps[d] = True
     if cfg["pyi_deps"]:

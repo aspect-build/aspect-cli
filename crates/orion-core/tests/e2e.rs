@@ -13,7 +13,7 @@
 //! Each test builds its own repository in a temporary directory and passes
 //! the repository root explicitly, so nothing on the machine answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use orion_axl::{Driver, ExtensionRef, LanguageSpec};
@@ -65,6 +65,10 @@ fn inline_language(src: &str) -> (tempfile::TempDir, Vec<LanguageSpec>) {
     .map(|l| l.spec)
     .collect();
     (dir, specs)
+}
+
+fn codes(codes: &[&str]) -> BTreeSet<String> {
+    codes.iter().map(|c| c.to_string()).collect()
 }
 
 fn write_tree(root: &Path, files: &[(&str, &str)]) {
@@ -250,17 +254,19 @@ fn kotlin_testdata() {
 #[test]
 fn kotlin_fails_on_a_bad_lock_file_or_an_invalid_directive_and_writes_nothing() {
     let specs = repo_languages(&[("extensions/kotlin", "kotlin.axl", "kotlin")]);
-    for (files, want) in [
+    for (files, want, code) in [
         (
             vec![(
                 "maven_install.json",
                 r#"{"version": "2", "artifacts": {"short": {"version": "1"}}, "packages": {"short": ["a"]}}"#,
             )],
             r#"invalid Maven coordinate "short:1""#,
+            "kotlin/maven-lockfile-unparsable",
         ),
         (
             vec![("BUILD.bazel", "# gazelle:kotlin maybe\n")],
             "Invalid directive kotlin enabled/disabled value: maybe",
+            "kotlin/invalid-directive",
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -270,6 +276,7 @@ fn kotlin_fails_on_a_bad_lock_file_or_an_invalid_directive_and_writes_nothing() 
         let out = run(&specs, &options(&root));
         assert_eq!(out.exit_code, 1, "{}", out.stderr);
         assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert_eq!(out.failure_codes, codes(&[code]));
         assert!(!root.join("a/BUILD.bazel").exists());
     }
 }
@@ -286,7 +293,7 @@ fn messages_quote_as_their_references_go_does() {
     let go = repo_languages(&[("extensions/go", "go.axl", "go")]);
     let bzl = repo_languages(&[("extensions/bzl", "bzl.axl", "bzl")]);
     let ts = ("x.ts", "export const x = 1;\n");
-    let cases: [(&[LanguageSpec], Vec<(&str, &str)>, i32, &str); 6] = [
+    let cases: [(&[LanguageSpec], Vec<(&str, &str)>, i32, &str, &[&str]); 6] = [
         (
             &js,
             vec![
@@ -298,12 +305,14 @@ fn messages_quote_as_their_references_go_does() {
             ],
             1,
             "Invalid js_visibility: invalid label \"//a:b\u{1c89}\u{2427}\u{20c1}\" for visibility: label parse error: name has invalid characters: \"//a:b\u{1c89}\u{2427}\u{20c1}\"",
+            &["js/invalid-directive"],
         ),
         (
             &js,
             vec![ts, ("BUILD.bazel", "# gazelle:js_proto \u{e9}x\u{ad}\n")],
             1,
             "Invalid js_proto value: \"\u{e9}x\\u00ad\" (expected enabled, disabled, or aspect)",
+            &["js/invalid-directive"],
         ),
         (
             &js,
@@ -316,12 +325,14 @@ fn messages_quote_as_their_references_go_does() {
             ],
             0,
             "Unknown ts_project attribute to ignore: \"\u{e9}t\u{e9}\"\n",
+            &[],
         ),
         (
             &js,
             vec![("caf\u{e9}.ts", "import \"./n\u{e9}e\";\n")],
             1,
             "Import \"./n\u{e9}e\" from \"caf\u{e9}.ts\" is an unknown js dependency",
+            &["js/unknown-dependency"],
         ),
         (
             &go,
@@ -334,15 +345,17 @@ fn messages_quote_as_their_references_go_does() {
             ],
             0,
             "\norion: unknown naming convention \"\u{e9}\\u20c1\"\n",
+            &[],
         ),
         (
             &bzl,
             vec![("a/a.bzl", "load(\":missing.bzl\", \"x\")\n")],
             0,
             "\norion: //a: \":missing.bzl\" (//a:missing.bzl) was not found in dependency index.",
+            &[],
         ),
     ];
-    for (specs, files, code, want) in cases {
+    for (specs, files, code, want, failure_codes) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         write_tree(&root, &[("MODULE.bazel", "")]);
@@ -351,6 +364,7 @@ fn messages_quote_as_their_references_go_does() {
         let stderr = format!("\n{}", out.stderr);
         assert_eq!(out.exit_code, code, "{stderr}");
         assert!(stderr.contains(want), "want {want:?} in:{stderr}");
+        assert_eq!(out.failure_codes, codes(failure_codes), "{stderr}");
     }
 }
 
@@ -520,6 +534,7 @@ fn diff_mode_prints_and_exits_1_and_print_mode_prints_everything() {
         },
     );
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert_eq!(out.failure_codes, codes(&["core/diff"]));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.starts_with("--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ a/BUILD.bazel"),
@@ -597,6 +612,7 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
         "{}",
         out.stderr
     );
+    assert_eq!(out.failure_codes, codes(&["core/unknown-directive"]));
     std::fs::remove_file(root.join("a/BUILD.bazel")).unwrap();
     let out = run(
         &filegroup(),
@@ -627,6 +643,7 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
     std::fs::write(root.join("c/BUILD.bazel"), "filegroup(\n").unwrap();
     let out = run(&filegroup(), &aspect_gazelle);
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert_eq!(out.failure_codes, codes(&["core/build-file"]));
     assert!(!root.join("a/BUILD.bazel").exists());
     std::fs::remove_dir_all(root.join("c")).unwrap();
     std::fs::write(root.join("BUILD.bazel"), "# gazelle:gitignore enabled\n").unwrap();
@@ -638,6 +655,7 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
         "{}",
         out.stderr
     );
+    assert_eq!(out.failure_codes, codes(&["core/removed-directive"]));
     assert!(!root.join("a/BUILD.bazel").exists());
 }
 
@@ -693,6 +711,71 @@ lang = orion.language(name = "lang", api = 0, generate = _generate)
     assert!(out.stderr.contains("about to fail in \n"), "{}", out.stderr);
     assert!(out.stderr.contains(": critical: lang"), "{}", out.stderr);
     assert!(out.stderr.contains("boom"), "{}", out.stderr);
+    assert_eq!(out.failure_codes, codes(&["lang/callback-error"]));
+}
+
+/// A failure's codes name its causes: `fail()`'s `code`, one or a list,
+/// and `ctx.report`'s on an error, each qualified with the language; a
+/// warning's code is no failure's. The message reads as without codes, and
+/// a code that is not lowercase words joined by `-` is refused.
+#[test]
+fn failure_codes_name_the_causes_a_language_gives() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+def _generate(ctx):
+    if ctx.rel == "warn":
+        ctx.report("warning", "just a warning", code = "harmless")
+    if ctx.rel == "error":
+        ctx.report("error", "an error", code = "bad-input")
+    if ctx.rel == "one":
+        fail("one cause", code = "first-cause")
+    if ctx.rel == "two":
+        fail("two causes", code = ["second-cause", "first-cause"])
+    if ctx.rel == "invalid":
+        fail("no", code = "Not_A_Code")
+lang = orion.language(name = "lang", api = 0, generate = _generate)
+"#,
+    );
+    for (dir, strict, exit, want, message) in [
+        ("warn", true, 0, &[][..], "just a warning"),
+        ("error", false, 0, &["lang/bad-input"][..], "an error"),
+        ("error", true, 1, &["lang/bad-input"][..], "an error"),
+        (
+            "one",
+            false,
+            1,
+            &["lang/first-cause"][..],
+            "fail: one cause",
+        ),
+        (
+            "two",
+            false,
+            1,
+            &["lang/first-cause", "lang/second-cause"][..],
+            "fail: two causes",
+        ),
+        (
+            "invalid",
+            false,
+            1,
+            &["lang/callback-error"][..],
+            "invalid failure code \"Not_A_Code\"",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("WORKSPACE", ""), (&format!("{dir}/x"), "")]);
+        let out = run(
+            &specs,
+            &Options {
+                strict,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, exit, "{dir}: {}", out.stderr);
+        assert_eq!(out.failure_codes, codes(want), "{dir}: {}", out.stderr);
+        assert!(out.stderr.contains(message), "{dir}: {}", out.stderr);
+    }
 }
 
 #[test]

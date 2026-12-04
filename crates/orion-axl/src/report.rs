@@ -1,6 +1,6 @@
 //! What a callback says while it runs: the lines it prints and the messages
-//! it reports with `ctx.report(severity, message, path = None)`, in the order
-//! it said them.
+//! it reports with `ctx.report(severity, message, path = None, code = None)`,
+//! in the order it said them, and how it fails: `fail(*args, code = None)`.
 //!
 //! A [`Log`] is a worker's print handler and its evaluator's `extra`, so
 //! `print()` and `ctx.report` land in one list and keep their relative order.
@@ -15,12 +15,32 @@
 //! | `error` | an error of severity Error | best-effort output; the run fails under `--strict` |
 //!
 //! A critical error is `fail()`, never a report.
+//!
+//! `code` names the cause of an error with a failure code, lowercase words
+//! joined by `-` (`unknown-dependency`), which the core qualifies with the
+//! language and returns with the run's output (`orion_core::failure`), so
+//! a caller tells causes apart without reading messages. Extension files get
+//! this `fail` in place of Starlark's ([`register_fail`]): it fails as
+//! Starlark's does, with the same message, and carries the codes, one or a
+//! list for a failure that joins several errors, in the error
+//! ([`failure_codes`]).
 
 use std::cell::RefCell;
 
 use starlark::PrintHandler;
 use starlark::any::ProvidesStaticType;
+use starlark::environment::GlobalsBuilder;
 use starlark::eval::Evaluator;
+use starlark::starlark_module;
+use starlark::values::list::ListRef;
+use starlark::values::none::NoneOr;
+use starlark::values::tuple::UnpackTuple;
+use starlark::values::typing::StarlarkNever;
+use starlark::values::{Value, ValueLike};
+
+/// The failure code of an import nothing provides, as `ctx.find` reports
+/// a deferred provider's and the resolution chain an unresolved import.
+pub const UNRESOLVED_IMPORT: &str = "unresolved-import";
 
 /// How serious a reported message is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,11 +71,13 @@ pub enum Message {
     Print(String),
     /// A message `ctx.report` reported. `path` is relative to the
     /// repository root; the core prints it absolute before the message, as
-    /// Gazelle prints a file's path.
+    /// Gazelle prints a file's path. `code` is the failure code of its
+    /// cause, unqualified.
     Report {
         severity: Severity,
         message: String,
         path: Option<String>,
+        code: Option<String>,
     },
 }
 
@@ -81,15 +103,19 @@ impl PrintHandler for Log {
     }
 }
 
-/// `ctx.report` on any ctx: checks the severity and appends the message to
-/// the log of the worker running the call.
+/// `ctx.report` on any ctx: checks the severity and the code and appends
+/// the message to the log of the worker running the call.
 pub(crate) fn report(
     eval: &Evaluator,
     severity: &str,
     message: &str,
     path: Option<String>,
+    code: Option<String>,
 ) -> anyhow::Result<()> {
     let severity = Severity::parse(severity)?;
+    if let Some(c) = &code {
+        check_code(c)?;
+    }
     let log = eval
         .extra
         .and_then(|e| e.downcast_ref::<Log>())
@@ -98,8 +124,109 @@ pub(crate) fn report(
         severity,
         message: message.to_owned(),
         path,
+        code,
     });
     Ok(())
+}
+
+/// A failure with the codes of its causes, as `fail(..., code = ...)` or
+/// a method that fails for its caller raises it. It reads as its message
+/// alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodedFailure {
+    pub message: String,
+    pub codes: Vec<String>,
+}
+
+impl std::fmt::Display for CodedFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CodedFailure {}
+
+/// The failure codes `e` carries: those of a [`CodedFailure`], or none.
+pub fn failure_codes(e: &starlark::Error) -> Vec<String> {
+    let cause = match e.kind() {
+        starlark::ErrorKind::Fail(a)
+        | starlark::ErrorKind::Native(a)
+        | starlark::ErrorKind::Other(a) => a,
+        _ => return Vec::new(),
+    };
+    cause
+        .downcast_ref::<CodedFailure>()
+        .map(|f| f.codes.clone())
+        .unwrap_or_default()
+}
+
+/// Refuses a failure code that is not lowercase words joined by `-`.
+fn check_code(code: &str) -> anyhow::Result<()> {
+    let words_ok = code.split('-').all(|w| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    });
+    if !words_ok || !code.starts_with(|c: char| c.is_ascii_lowercase()) {
+        anyhow::bail!("invalid failure code {code:?}: use lowercase words joined by \"-\"");
+    }
+    Ok(())
+}
+
+/// The codes `fail`'s `code` names: a string, or a non-empty list of them.
+fn unpack_codes(code: Value) -> anyhow::Result<Vec<String>> {
+    let codes: Vec<String> = if let Some(c) = code.unpack_str() {
+        vec![c.to_owned()]
+    } else if let Some(list) = ListRef::from_value(code) {
+        list.content()
+            .iter()
+            .map(|v| {
+                v.unpack_str().map(str::to_owned).ok_or_else(|| {
+                    anyhow::anyhow!("fail: code must be a string or a list of strings")
+                })
+            })
+            .collect::<anyhow::Result<_>>()?
+    } else {
+        anyhow::bail!("fail: code must be a string or a list of strings");
+    };
+    if codes.is_empty() {
+        anyhow::bail!("fail: code is an empty list");
+    }
+    for c in &codes {
+        check_code(c)?;
+    }
+    Ok(codes)
+}
+
+/// Adds the extension files' `fail` to `builder`, in place of Starlark's.
+#[starlark_module]
+pub fn register_fail(builder: &mut GlobalsBuilder) {
+    /// Fails the call, as Starlark's `fail`: its message is the arguments,
+    /// each a string as it is or another value's repr, after a space each.
+    /// `code` names the failure's cause with a failure code, lowercase
+    /// words joined by `-`, or with a list of them for a failure that joins
+    /// several errors; the core qualifies each with the language.
+    fn fail(
+        #[starlark(args)] args: UnpackTuple<Value>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<Value>,
+    ) -> starlark::Result<StarlarkNever> {
+        let mut message = String::new();
+        for x in args.items {
+            message.push(' ');
+            match x.unpack_str() {
+                Some(x) => message.push_str(x),
+                None => x.collect_repr(&mut message),
+            }
+        }
+        let cause = match code.into_option() {
+            None => anyhow::Error::msg(message),
+            Some(code) => anyhow::Error::new(CodedFailure {
+                message,
+                codes: unpack_codes(code).map_err(starlark::Error::from)?,
+            }),
+        };
+        Err(starlark::Error::new_kind(starlark::ErrorKind::Fail(cause)))
+    }
 }
 
 /// The lines among `messages` that `print()` wrote.

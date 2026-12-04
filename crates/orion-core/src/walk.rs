@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::directive;
+use crate::failure::{self, Coded};
 use crate::gitignore::GitIgnore;
 use crate::glob;
 use crate::rule::{File, match_build_file};
@@ -256,7 +257,7 @@ impl WalkConfig {
         rel: &str,
         f: Option<&File>,
         log: &mut Vec<String>,
-    ) -> Result<WalkConfig, String> {
+    ) -> Result<WalkConfig, Coded> {
         let mut wc = self.clone();
         wc.ignore = false;
         let Some(f) = f else { return Ok(wc) };
@@ -269,9 +270,9 @@ impl WalkConfig {
                     "update_only" => wc.update_only = true,
                     "create_and_update" => wc.update_only = false,
                     _ => {
-                        return Err(format!(
-                            "unknown generation_mode {:?} in //{}",
-                            d.value, f.pkg
+                        return Err(Coded::new(
+                            failure::INVALID_DIRECTIVE,
+                            format!("unknown generation_mode {:?} in //{}", d.value, f.pkg),
                         ));
                     }
                 },
@@ -362,7 +363,7 @@ pub enum Logged {
 
 /// Each listed directory's information and the errors listing it gave, by
 /// repository-relative path.
-type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<String>)>;
+type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<Coded>)>;
 
 /// Each directory's [`DirInfo`], listed once. Clones share their listings,
 /// so callbacks on worker threads can list directories the walk has not
@@ -519,7 +520,7 @@ impl DirCache {
         &self,
         rel: &str,
         log: &mut Vec<Logged>,
-    ) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+    ) -> Result<(Arc<DirInfo>, Vec<Coded>), Coded> {
         let parent_walk = {
             let entries = self.entries.lock().unwrap();
             if let Some((info, errs)) = entries.get(rel) {
@@ -736,7 +737,7 @@ impl DirCache {
         rel: &str,
         parent_walk: &WalkConfig,
         log: &mut Vec<Logged>,
-    ) -> Result<(DirInfo, Vec<String>), String> {
+    ) -> Result<(DirInfo, Vec<Coded>), Coded> {
         let mut errs = Vec::new();
         let dir = self.root.join(rel);
         let mut entries: Vec<(String, std::fs::FileType)> = Vec::new();
@@ -750,7 +751,10 @@ impl DirCache {
                     }
                 }
             }
-            Err(e) => errs.push(format!("open {}: {}", dir.display(), go_io_error(&e))),
+            Err(e) => errs.push(Coded::new(
+                failure::UNREADABLE_DIR,
+                format!("open {}: {}", dir.display(), go_io_error(&e)),
+            )),
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -767,14 +771,14 @@ impl DirCache {
         if let Some(path) = found {
             match File::load(&path, rel, &self.profile) {
                 Ok(f) => file = Some(f),
-                Err(e) => errs.push(e.to_string()),
+                Err(e) => errs.push(Coded::new(failure::BUILD_FILE, e.to_string())),
             }
         }
         let mut deps = Vec::new();
         if let Some(f) = &mut file
             && let Err(e) = expand_directive_files(f, &self.root, &mut deps)
         {
-            errs.push(e);
+            errs.push(Coded::new(failure::DIRECTIVE_FILE, e));
         }
         let mut child_log = Vec::new();
         let child = parent_walk.child(rel, file.as_ref(), &mut child_log);
@@ -1038,7 +1042,7 @@ pub struct WalkResult<C> {
     /// Errors in listing and configuring directories, reported after
     /// generation, as Gazelle reports them: one entry for each directory's
     /// listing and one for its configuration, each joined with newlines.
-    pub errors: Vec<String>,
+    pub errors: Vec<Coded>,
     /// Messages logged after the last visit.
     pub log: Vec<Logged>,
     /// The directories configured, in the order they were (parents first).
@@ -1049,12 +1053,7 @@ pub struct WalkResult<C> {
 /// the root), its path, its BUILD file and walk configuration, returns its
 /// configuration, its errors and the messages to log as it is configured, or
 /// a fatal error.
-pub type Configure<'a, C> = dyn FnMut(
-        &C,
-        &str,
-        Option<&File>,
-        &Arc<WalkConfig>,
-    ) -> Result<(C, Vec<String>, Vec<String>), String>
+pub type Configure<'a, C> = dyn FnMut(&C, &str, Option<&File>, &Arc<WalkConfig>) -> Result<(C, Vec<Coded>, Vec<String>), Coded>
     + 'a;
 
 /// The walk of one run: the directory cache and what was visited, which
@@ -1071,7 +1070,7 @@ pub struct Walker<C> {
     logged: BTreeSet<String>,
     configured: Vec<String>,
     out: Vec<Visit<C>>,
-    errors: Vec<String>,
+    errors: Vec<Coded>,
     log: Vec<Logged>,
 }
 
@@ -1083,7 +1082,7 @@ pub fn walk<C: Clone>(
     rels: &[String],
     mode: WalkMode,
     configure: &mut Configure<'_, C>,
-) -> Result<WalkResult<C>, String> {
+) -> Result<WalkResult<C>, Coded> {
     Walker::new(cache, rels).walk(root_config, mode, configure)
 }
 
@@ -1156,7 +1155,7 @@ impl<C: Clone> Walker<C> {
         root_config: &C,
         mode: WalkMode,
         configure: &mut Configure<'_, C>,
-    ) -> Result<WalkResult<C>, String> {
+    ) -> Result<WalkResult<C>, Coded> {
         let roots: Vec<String> = match mode {
             WalkMode::VisitAllUpdateSubdirs | WalkMode::VisitAllUpdateDirs => vec![String::new()],
             WalkMode::UpdateSubdirs => self
@@ -1182,7 +1181,7 @@ impl<C: Clone> Walker<C> {
         &mut self,
         rels: &[String],
         configure: &mut Configure<'_, C>,
-    ) -> Result<WalkResult<C>, String> {
+    ) -> Result<WalkResult<C>, Coded> {
         for rel in rels {
             let rel = clean(rel);
             let rel = if rel == "." { String::new() } else { rel };
@@ -1233,7 +1232,7 @@ impl<C: Clone> Walker<C> {
 
     /// Directory `rel` from the cache, logging what listing it logged the
     /// first time the walker gets it.
-    fn get(&mut self, rel: &str) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+    fn get(&mut self, rel: &str) -> Result<(Arc<DirInfo>, Vec<Coded>), Coded> {
         let mut log = Vec::new();
         let got = self.cache.get(rel, &mut log)?;
         if self.logged.insert(rel.to_owned()) {
@@ -1269,12 +1268,10 @@ impl<C: Clone> Walker<C> {
         rel: &str,
         update_parent: bool,
         configure: &mut Configure<'_, C>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Coded> {
         let (info, errs) = self.get(rel)?;
         let has_build_file_error = !errs.is_empty();
-        if has_build_file_error {
-            self.errors.push(errs.join("\n"));
-        }
+        self.errors.extend(Coded::joined(errs));
         let wc = info.walk.clone();
         if wc.is_excluded_dir(rel) {
             return Ok(());
@@ -1282,9 +1279,7 @@ impl<C: Clone> Walker<C> {
         let contained_by_parent = info.file.is_none() && wc.update_only;
         let config = if !contained_by_parent && !self.visits.contains_key(rel) {
             let (c, errs, log) = configure(parent, rel, info.file.as_ref(), &wc)?;
-            if !errs.is_empty() {
-                self.errors.push(errs.join("\n"));
-            }
+            self.errors.extend(Coded::joined(errs));
             self.log.extend(log.into_iter().map(Logged::Log));
             self.configured.push(rel.to_owned());
             c

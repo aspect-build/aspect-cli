@@ -78,7 +78,7 @@ use crate::generate::{
 };
 use crate::host::{FindQuery, HostRef};
 use crate::language::{Callback, Hook, LanguageSpec};
-use crate::report::Message;
+use crate::report::{Message, UNRESOLVED_IMPORT};
 use crate::values::{FindResult, ImportSpec, Indexed};
 use crate::view::{BuildFile, BuildFileView, FileEdit, Rule, RuleEdit, RuleView, alloc_value};
 
@@ -239,8 +239,15 @@ fn report_method<'v>(
     severity: &str,
     message: &str,
     path: NoneOr<String>,
+    code: NoneOr<String>,
 ) -> anyhow::Result<NoneType> {
-    crate::report::report(eval, severity, message, path.into_option())?;
+    crate::report::report(
+        eval,
+        severity,
+        message,
+        path.into_option(),
+        code.into_option(),
+    )?;
     Ok(NoneType)
 }
 
@@ -455,15 +462,17 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given.
+    /// the file at `path` (relative to the repository root) when given;
+    /// `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        report_method(eval, severity, message, path)
+        report_method(eval, severity, message, path, code)
     }
 
     /// The directory at `rel`, relative to the repository root, as the file
@@ -552,15 +561,17 @@ fn fix_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given.
+    /// the file at `path` (relative to the repository root) when given;
+    /// `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        report_method(eval, severity, message, path)
+        report_method(eval, severity, message, path, code)
     }
 }
 
@@ -609,15 +620,17 @@ fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given.
+    /// the file at `path` (relative to the repository root) when given;
+    /// `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        report_method(eval, severity, message, path)
+        report_method(eval, severity, message, path, code)
     }
 }
 
@@ -721,9 +734,9 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// any rule gives the result. A deferred provider's import that nothing
     /// provides is reported with severity `unresolved` (`"ignore"`,
     /// `"info"`, `"warning"`, `"error"` or `"critical"`, which fails the
-    /// call); an import cycle through deferred providers, or a deferred
-    /// provider's import of one rule that several rules provide, fails the
-    /// call.
+    /// call) and the failure code `unresolved-import`; an import cycle
+    /// through deferred providers, or a deferred provider's import of one
+    /// rule that several rules provide, fails the call.
     fn find<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
@@ -750,11 +763,20 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         match unresolved {
             "ignore" => {}
             "critical" if !answer.unresolved.is_empty() => {
-                anyhow::bail!("{}", answer.unresolved.join("\n"))
+                return Err(anyhow::Error::new(crate::report::CodedFailure {
+                    message: answer.unresolved.join("\n"),
+                    codes: vec![UNRESOLVED_IMPORT.to_owned()],
+                }));
             }
             _ => {
                 for message in &answer.unresolved {
-                    crate::report::report(eval, unresolved, message, None)?;
+                    crate::report::report(
+                        eval,
+                        unresolved,
+                        message,
+                        None,
+                        Some(UNRESOLVED_IMPORT.to_owned()),
+                    )?;
                 }
             }
         }
@@ -952,15 +974,17 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given.
+    /// the file at `path` (relative to the repository root) when given;
+    /// `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        report_method(eval, severity, message, path)
+        report_method(eval, severity, message, path, code)
     }
 }
 
@@ -1023,6 +1047,16 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             hook,
             message,
             messages: self.log.take(),
+            codes: Vec::new(),
+        }
+    }
+
+    /// The error of a callback that raised `e`, with the failure codes it
+    /// carries.
+    fn failed(&self, language: &LanguageSpec, hook: Hook, e: &starlark::Error) -> CallbackError {
+        CallbackError {
+            codes: crate::report::failure_codes(e),
+            ..self.error(language, hook, e.to_string())
         }
     }
 
@@ -1082,7 +1116,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             host: request.host.clone(),
         });
         match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
-            Err(e) => Err(self.error(language, Hook::Configure, e.to_string())),
+            Err(e) => Err(self.failed(language, Hook::Configure, &e)),
             Ok(v) if !v.is_none() => Err(self.error(
                 language,
                 Hook::Configure,
@@ -1133,7 +1167,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             host: request.host.clone(),
         });
         match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
-            Err(e) => Err(self.error(language, Hook::Fix, e.to_string())),
+            Err(e) => Err(self.failed(language, Hook::Fix, &e)),
             Ok(v) if !v.is_none() => Err(self.error(
                 language,
                 Hook::Fix,
@@ -1171,7 +1205,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             host: request.host.clone(),
         });
         match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
-            Err(e) => Err(self.error(language, hook, e.to_string())),
+            Err(e) => Err(self.failed(language, hook, &e)),
             Ok(v) if !v.is_none() => Err(self.error(
                 language,
                 hook,
@@ -1201,7 +1235,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             .eval
             .eval_function(callback.on(heap), &[ctx, rule], &[])
         {
-            Err(e) => Err(self.error(language, Hook::Imports, e.to_string())),
+            Err(e) => Err(self.failed(language, Hook::Imports, &e)),
             Ok(v) if v.is_none() => Ok(ImportsOutput {
                 indexed: None,
                 messages: self.log.take(),
@@ -1245,7 +1279,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             .eval
             .eval_function(callback.on(heap), &[ctx, rule], &[])
         {
-            Err(e) => return Err(self.error(language, Hook::Resolve, e.to_string())),
+            Err(e) => return Err(self.failed(language, Hook::Resolve, &e)),
             Ok(v) if !v.is_none() => {
                 return Err(self.error(
                     language,

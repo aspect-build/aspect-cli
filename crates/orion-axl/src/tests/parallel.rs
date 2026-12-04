@@ -379,6 +379,12 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
         )
         .unwrap_err();
         assert!(err.message.contains(want), "{rel}: {err}");
+        let codes: &[&str] = if rel == "twice" {
+            &["duplicate-rule"]
+        } else {
+            &[]
+        };
+        assert_eq!(err.codes, codes, "{rel}");
     }
 }
 

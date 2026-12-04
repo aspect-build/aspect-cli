@@ -57,6 +57,7 @@ use std::sync::{Arc, Mutex};
 
 use bazel_starlark::{Buildtools, IntoProfile};
 use orion_axl::ExtensionRef;
+use orion_core::failure;
 use orion_core::gazelle::{self, Arity, Flag};
 use orion_core::{Index, Loaded, Mode, Options, Recursive};
 
@@ -405,15 +406,19 @@ impl OrionEngine {
     /// The languages and options the case `input` runs with, or the output
     /// of a case that cannot run.
     pub fn prepare(&self, input: &EngineInput<'_>) -> Result<(Arc<Loaded>, Options), EngineOutput> {
-        let failure = |message: String| EngineOutput {
+        let failure = |code: &str, message: String| EngineOutput {
             exit_code: 1,
             stderr: format!("gazelle: {message}\n"),
+            failure_codes: vec![code.to_owned()],
             ..EngineOutput::default()
         };
         let options = match options(input) {
             Ok(o) => o,
             Err(ArgError(e)) => {
-                return Err(failure(format!("{e}\nTry -help for more information.")));
+                return Err(failure(
+                    failure::INVALID_FLAG,
+                    format!("{e}\nTry -help for more information."),
+                ));
             }
         };
         let mut options = Options {
@@ -451,7 +456,7 @@ impl OrionEngine {
         drop(loading);
         let loaded = match loaded {
             Ok(s) => s,
-            Err(e) => return Err(failure(format!("{e:#}"))),
+            Err(e) => return Err(failure(failure::LOAD, format!("{e:#}"))),
         };
         if input.reference == "gazelle-v2" {
             let loaded: Vec<(&str, &str)> = names
@@ -512,6 +517,7 @@ impl Engine for OrionEngine {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: out.stderr,
             generated,
+            failure_codes: out.failure_codes.into_iter().collect(),
         }
     }
 }

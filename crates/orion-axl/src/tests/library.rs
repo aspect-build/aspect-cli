@@ -107,7 +107,7 @@ fn library_files_load_only_the_library() {
 const REPORTING: &str = r#"
 def _generate(ctx):
     print("first")
-    ctx.report("warning", "second", path = "a/BUILD.bazel")
+    ctx.report("warning", "second", path = "a/BUILD.bazel", code = "second-cause")
     print("third")
     ctx.index_dirs(["x/y", ""])
 "#;
@@ -133,6 +133,7 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
                 severity: Severity::Warning,
                 message: "second".into(),
                 path: Some("a/BUILD.bazel".into()),
+                code: Some("second-cause".into()),
             },
             Message::Print("third".into()),
         ]
@@ -141,8 +142,14 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
 }
 
 #[test]
-fn an_unknown_severity_and_an_absolute_index_dir_fail() {
-    for body in [r#"ctx.report("fatal", "x")"#, r#"ctx.index_dirs(["/abs"])"#] {
+fn an_unknown_severity_an_invalid_code_and_an_absolute_index_dir_fail() {
+    for body in [
+        r#"ctx.report("fatal", "x")"#,
+        r#"ctx.report("error", "x", code = "Bad")"#,
+        r#"fail("x", code = [])"#,
+        r#"fail("x", code = "a--b")"#,
+        r#"ctx.index_dirs(["/abs"])"#,
+    ] {
         let src = language_file(
             &format!("def _generate(ctx):\n    {body}\n"),
             "api = 0, generate = _generate",
@@ -158,6 +165,37 @@ fn an_unknown_severity_and_an_absolute_index_dir_fail() {
             generate(&spec, &GenerateRequest::default()).is_err(),
             "{body}"
         );
+    }
+}
+
+/// `fail` reads as Starlark's, and carries the codes `code` gives.
+#[test]
+fn a_failure_carries_its_codes() {
+    for (body, codes) in [
+        (r#"fail("went", "wrong")"#, &[][..]),
+        (
+            r#"fail("went", "wrong", code = "one-cause")"#,
+            &["one-cause"][..],
+        ),
+        (
+            r#"fail("went", "wrong", code = ["b-cause", "a-cause"])"#,
+            &["b-cause", "a-cause"][..],
+        ),
+    ] {
+        let src = language_file(
+            &format!("def _generate(ctx):\n    {body}\n"),
+            "api = 0, generate = _generate",
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        let err = generate(&spec, &GenerateRequest::default()).unwrap_err();
+        assert_eq!(err.codes, codes, "{body}");
+        assert!(err.message.contains("fail: went wrong"), "{}", err.message);
     }
 }
 
@@ -262,7 +300,8 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
             vec![Message::Report {
                 severity: Severity::Info,
                 message: s("fixed p"),
-                path: None
+                path: None,
+                code: None,
             }]
         );
         let started = w
@@ -479,6 +518,7 @@ def _resolve(ctx, rule):
             severity: Severity::Error,
             message: "//me:me: no rule provides import \"gone\" of language lang".into(),
             path: Some("me/a.x".into()),
+            code: Some("unresolved-import".into()),
         }]
     );
 }
@@ -603,6 +643,7 @@ fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_the
         severity: Severity::Warning,
         message: message.into(),
         path: None,
+        code: Some("unresolved-import".into()),
     };
     assert_eq!(
         out.messages,
@@ -618,6 +659,7 @@ fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_the
     .unwrap_err();
     assert!(err.message.contains("deferred lost"), "{}", err.message);
     assert!(!err.message.contains("no rule provides"), "{}", err.message);
+    assert_eq!(err.codes, ["unresolved-import"]);
 }
 
 #[test]
@@ -664,6 +706,7 @@ fn critical_imports_fail_the_callback() {
         "{}",
         err.message
     );
+    assert_eq!(err.codes, ["unresolved-import"]);
     let err = resolve_in_a_b(
         r#"{"deps": [orion.Import("lang", "two")]}"#,
         r#"ambiguous = "critical""#,
@@ -674,6 +717,7 @@ fn critical_imports_fail_the_callback() {
         "{}",
         err.message
     );
+    assert_eq!(err.codes, ["ambiguous-import"]);
     let optional = resolve_in_a_b(
         r#"{"deps": [orion.Import("lang", "gone", optional = True)]}"#,
         r#"unresolved = "critical""#,

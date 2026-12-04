@@ -20,12 +20,15 @@
 //!   [`diff`] prints unified diffs.
 //! - [`gazelle`] reads what a repository's Gazelle target runs and migrates
 //!   its arguments to directives.
+//! - [`failure`] names the cause of each error a run reports with a
+//!   failure code.
 //! - [`watch`] runs the pipeline again after each batch of file changes,
 //!   redoing only what the changes reach.
 
 pub mod config;
 pub mod diff;
 pub mod directive;
+pub mod failure;
 pub mod gazelle;
 pub mod gitignore;
 pub mod go_deps;

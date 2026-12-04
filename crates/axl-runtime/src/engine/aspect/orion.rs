@@ -521,6 +521,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 exit_code: 1,
                 stdout: Vec::new(),
                 stderr: format!("{e:#}\n"),
+                failure_codes: [orion_core::failure::LOAD.to_owned()].into(),
             })
         });
         Ok(OrionWatch {

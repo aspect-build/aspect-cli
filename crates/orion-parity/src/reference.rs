@@ -249,7 +249,7 @@ fn run_bounded(mut cmd: Command, timeout: Duration) -> EngineOutput {
         exit_code,
         stdout,
         stderr,
-        generated: BTreeMap::new(),
+        ..EngineOutput::default()
     }
 }
 

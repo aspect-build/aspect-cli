@@ -47,6 +47,9 @@ pub struct EngineOutput {
     /// path, `""` for the root), rendered alone into an empty BUILD file with loads
     /// fixed and formatted. Ignored for `tree` runs.
     pub generated: BTreeMap<String, String>,
+    /// The failure codes of the engine's errors (`orion_core::failure`),
+    /// sorted; none for an engine that has no codes, such as a reference.
+    pub failure_codes: Vec<String>,
 }
 
 /// A BUILD file generator the harness can score. Engines are called from several

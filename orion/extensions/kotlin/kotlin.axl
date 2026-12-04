@@ -54,7 +54,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
             elif value == "disabled":
                 cfg["enabled"] = False
             else:
-                fail("Invalid directive %s enabled/disabled value: %s" % (d.key, d.value))
+                fail("Invalid directive %s enabled/disabled value: %s" % (d.key, d.value), code = "invalid-directive")
         elif d.key == DIRECTIVE_MAVEN_INSTALL_FILE and parent == None:
             cfg["maven_install"] = paths.clean(d.value.lstrip("/"))
     ctx.data["cfg"] = cfg
@@ -92,7 +92,7 @@ def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
         _go_quote(target),
         _go_quote(mapped),
         _go_quote(existing.kind),
-    ))
+    ), code = "name-clash")
 
 def _generate(ctx: orion.GenerateContext) -> None:
     """`GenerateRules`: the library of the directory's files without a `main`, and a binary per file with one."""
@@ -174,7 +174,7 @@ def _resolve_import(ctx: orion.RuleContext, state: dict[str, typing.Any], imp: s
                     _go_quote(imp),
                     _go_quote(src),
                     ", ".join([_display(l, state["repo"]) for l in others]),
-                ))
+                ), code = "ambiguous-import")
             return others[0] if others else ""
         if jvm.is_native(imp):
             return ""
@@ -197,7 +197,7 @@ def _maven_packages(ctx, path: str) -> dict[str, typing.Any]:
         return {}
     packages, err = maven.packages(found.value)
     if packages == None:
-        fail(err)
+        fail(err, code = "maven-lockfile-unparsable")
     return packages
 
 def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
@@ -215,7 +215,7 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
         elif label != "" and not ctx.is_self(label):
             deps[ctx.relative(label)] = True
     if errors:
-        fail("Resolution error " + "\n".join(errors))
+        fail("Resolution error " + "\n".join(errors), code = "unknown-dependency")
     if deps:
         rule.set_attr("deps", sorted(deps.keys()))
 

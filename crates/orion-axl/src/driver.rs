@@ -331,15 +331,23 @@ fn run_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given.
+    /// the file at `path` (relative to the repository root) when given;
+    /// `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        crate::report::report(eval, severity, message, path.into_option())?;
+        crate::report::report(
+            eval,
+            severity,
+            message,
+            path.into_option(),
+            code.into_option(),
+        )?;
         Ok(NoneType)
     }
 }

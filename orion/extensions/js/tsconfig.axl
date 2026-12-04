@@ -277,7 +277,7 @@ def _load(extract: typing.Callable, resolver: typing.Callable, start: str) -> tu
             done = (None, child_err, ext)
             continue
         stack.append(child)
-    fail("tsconfig extends chain of %s is too long" % start)
+    fail("tsconfig extends chain of %s is too long" % start, code = "tsconfig-extends-too-long")
 
 def _expand_paths(c: dict[str, typing.Any], from_path: str, p: str) -> list[str]:
     """`TsConfig.ExpandPaths`: every workspace path `p`, the specifier as written in the file `from_path`, may map to, in priority order: `paths`, `baseUrl`, then `rootDirs` (`_expand_root_dirs`)."""

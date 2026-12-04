@@ -19,7 +19,8 @@
 //! - [`ownership`] holds the types of the ownership query (who manages an
 //!   existing rule's attribute) and the `# keep` marks it reads.
 //! - [`go_quote`] is orion-extract's Go `strconv.Quote`, behind `orion.go_quote`.
-//! - [`report`] collects what callbacks print and report.
+//! - [`report`] collects what callbacks print and report, and holds the
+//!   `fail` that names a failure's cause with a failure code.
 //! - [`host`] is how a callback asks the core questions about the whole run;
 //!   [`fs`] holds the ctx methods that read the file system through it.
 //! - [`stdlib`] is Orion's AXL standard library under `@orion//`: path,

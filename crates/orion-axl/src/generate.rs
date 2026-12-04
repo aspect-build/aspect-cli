@@ -269,6 +269,9 @@ pub struct CallbackError {
     pub message: String,
     /// What the callback printed and reported before it failed, in order.
     pub messages: Vec<Message>,
+    /// The failure codes its `fail()` gave, unqualified; none for any
+    /// other error.
+    pub codes: Vec<String>,
 }
 
 /// Runs callbacks on the current thread; see the module docs for the calling
@@ -318,6 +321,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             hook: Hook::Generate,
             message,
             messages,
+            codes: Vec::new(),
         };
         let Some(callback) = language.callback(Hook::Generate) else {
             return Ok(GenerateOutput::default());
@@ -366,7 +370,12 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
         let messages = self.log.take();
         match result {
-            Err(e) => return Err(fail(e.to_string(), messages)),
+            Err(e) => {
+                return Err(CallbackError {
+                    codes: crate::report::failure_codes(&e),
+                    ..fail(e.to_string(), messages)
+                });
+            }
             Ok(v) if !v.is_none() => {
                 return Err(fail(
                     format!(
@@ -788,15 +797,23 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// Report `message` with `severity`: "info" (a logged line), "warning"
     /// (never fails the run) or "error" (fails it under `--strict`). `path`,
     /// relative to the repository root, names the file the message is
-    /// about. A critical error is `fail()`.
+    /// about; `code` names an error's cause with a failure code. A critical
+    /// error is `fail()`.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
-        crate::report::report(eval, severity, message, path.into_option())?;
+        crate::report::report(
+            eval,
+            severity,
+            message,
+            path.into_option(),
+            code.into_option(),
+        )?;
         Ok(starlark::values::none::NoneType)
     }
 }
@@ -983,7 +1000,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                 .iter()
                 .any(|t| t.name == name)
         {
-            anyhow::bail!("rule `{name}` is emitted twice");
+            return Err(anyhow::Error::new(crate::report::CodedFailure {
+                message: format!("rule `{name}` is emitted twice"),
+                codes: vec!["duplicate-rule".to_owned()],
+            }));
         }
         let convert = |what: &str, entries: Vec<(String, Value<'v>)>| {
             entries

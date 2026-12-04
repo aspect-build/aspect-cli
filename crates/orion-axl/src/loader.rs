@@ -89,9 +89,10 @@ pub fn dialect() -> Dialect {
     }
 }
 
-/// The globals of extension files: the standard library and AXL's value
-/// types. The `orion` namespace is not among them; a file loads it. Built once
-/// per process.
+/// The globals of extension files: the standard library, with a `fail`
+/// that takes failure codes ([`crate::report`]), and AXL's value types. The
+/// `orion` namespace is not among them; a file loads it. Built once per
+/// process.
 pub fn globals() -> Globals {
     static GLOBALS: OnceLock<Globals> = OnceLock::new();
     GLOBALS.get_or_init(build_globals).clone()
@@ -111,6 +112,7 @@ fn build_globals() -> Globals {
         LibraryExtension::StructType,
         LibraryExtension::Typing,
     ])
+    .with(crate::report::register_fail)
     .build()
 }
 

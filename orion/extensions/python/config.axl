@@ -89,16 +89,16 @@ def _parse_bool(value: str) -> bool | None:
         return False
     return None
 
-def fatal(ctx: typing.Any, message: str) -> None:
-    """The plugin's `log.Fatal`: reports `message` as the line it logs, then fails the run."""
+def fatal(ctx: typing.Any, code: str | list[str], message: str) -> None:
+    """The plugin's `log.Fatal`: reports `message` as the line it logs, then fails the run with the failure code `code`, or the codes of the errors it joins."""
     ctx.report("info", message)
-    fail("rules_python's plugin exits after: " + message)
+    fail("rules_python's plugin exits after: " + message, code = code)
 
 def _require_bool(ctx: orion.ConfigureContext, value: str) -> bool:
     """A boolean directive the plugin reads with `log.Fatal` on a bad value."""
     v = _parse_bool(value)
     if v == None:
-        fatal(ctx, "strconv.ParseBool: parsing %s: invalid syntax" % orion.go_quote(value))
+        fatal(ctx, "invalid-directive", "strconv.ParseBool: parsing %s: invalid syntax" % orion.go_quote(value))
     return v
 
 def configure(ctx: orion.ConfigureContext) -> None:
@@ -123,7 +123,7 @@ def configure(ctx: orion.ConfigureContext) -> None:
             elif value == "disabled":
                 cfg["enabled"] = False
             else:
-                fatal(ctx, 'invalid value for directive "python_extension": %s: possible values are enabled/disabled' % value)
+                fatal(ctx, "invalid-directive", 'invalid value for directive "python_extension": %s: possible values are enabled/disabled' % value)
         elif key == "python_root":
             cfg["project_root"] = ctx.rel
             cfg["default_visibility"] = ["//%s:__subpackages__" % ctx.rel]
@@ -148,7 +148,7 @@ def configure(ctx: orion.ConfigureContext) -> None:
                 cfg["coarse"] = True
                 cfg["per_file"] = False
             else:
-                fatal(ctx, 'invalid value for directive "python_generation_mode": %s' % value)
+                fatal(ctx, "invalid-directive", 'invalid value for directive "python_generation_mode": %s' % value)
         elif key == "python_generation_mode_per_file_include_init":
             cfg["per_file_include_init"] = _require_bool(ctx, trimmed)
         elif key == "python_generation_mode_per_package_require_test_entry_point":
@@ -176,15 +176,15 @@ def configure(ctx: orion.ConfigureContext) -> None:
             cfg["visibility"].append(trimmed.replace(PYTHON_ROOT, cfg["project_root"]))
         elif key == "python_test_file_pattern":
             if trimmed == "":
-                fatal(ctx, "directive 'python_test_file_pattern' requires a value")
+                fatal(ctx, "invalid-directive", "directive 'python_test_file_pattern' requires a value")
             patterns = trimmed.split(",")
             for g in patterns:
                 if not orion.glob.valid(g):
-                    fatal(ctx, "invalid glob pattern '%s'" % g)
+                    fatal(ctx, "invalid-directive", "invalid glob pattern '%s'" % g)
             cfg["test_patterns"] = patterns
         elif key == "python_label_convention":
             if trimmed == "":
-                fatal(ctx, "directive '%s' requires a value" % key)
+                fatal(ctx, "invalid-directive", "directive '%s' requires a value" % key)
             cfg["label_convention"] = trimmed
         elif key == "python_label_normalization":
             norm = trimmed.lower()

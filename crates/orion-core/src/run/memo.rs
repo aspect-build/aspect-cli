@@ -38,6 +38,7 @@ use orion_axl::values::ImportSpec;
 use orion_axl::{Contribution, FindAnswer};
 
 use crate::config::{Config, LangConfig};
+use crate::failure::Coded;
 use crate::index::{Origin, Record, RuleIndex};
 use crate::label::Label;
 use crate::walk::{self, DirInfo};
@@ -188,7 +189,7 @@ pub(super) struct ConfigureEntry {
     info: Arc<DirInfo>,
     parent: Vec<Arc<LangConfig>>,
     reads: Reads,
-    pub out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>),
+    pub out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<Coded>),
 }
 
 /// A directory's sources.
@@ -207,7 +208,7 @@ pub(super) struct GenerateEntry {
     contributions: Vec<Arc<Vec<Contribution>>>,
     reads: Reads,
     pub events: Vec<Event>,
-    pub walk_errors: Vec<String>,
+    pub walk_errors: Vec<Coded>,
     pub generated: Option<Generated>,
     pub index_dirs: Vec<String>,
     pub provided: Vec<Record>,
@@ -401,7 +402,7 @@ impl Memo {
         info: &Arc<DirInfo>,
         parent: &[Arc<LangConfig>],
         rec: &Rec,
-        mut out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>),
+        mut out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<Coded>),
     ) -> Arc<ConfigureEntry> {
         if let Some(prev) = self.prev.configure.get(rel) {
             for (new, old) in out.0.iter_mut().zip(&prev.out.0) {

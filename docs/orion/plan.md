@@ -1345,10 +1345,11 @@ moves `library = ":x",  # keep` to `embed` all the same.
   file `path`, listing the directories on the way when the walk has not (as
   aspect-gazelle's `WalkHasPath`), so a file the walk leaves out does not count,
   nor one below a directory whose listing failed (a BUILD file that does not parse).
-- `ctx.report(severity, message, path = None)` reports a message (see Errors).
-  `path`, relative to the repository root (`""` for the root), names the file or
-  directory it is about; the message is printed after that path made absolute, as
-  Gazelle prints a file's path. What a callback prints and reports keeps its order.
+- `ctx.report(severity, message, path = None, code = None)` reports a message (see
+  Errors). `path`, relative to the repository root (`""` for the root), names the
+  file or directory it is about; the message is printed after that path made
+  absolute, as Gazelle prints a file's path. `code` names an error's cause with a
+  failure code. What a callback prints and reports keeps its order.
 - In `configure` and `generate`, `ctx.list_dir(rel)` (a directory's `files` and
   `dirs`, sorted, a symbolic link counting as a file, or `None`) and
   `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
@@ -1683,6 +1684,59 @@ Severity follows v2:
 
 The prefixes are the Gazelle error handler's, byte for byte; the log prefix is the
 run's (`gazelle: ` in the parity harness).
+
+**Failure codes.** Every error names its cause with a stable failure code,
+`<owner>/<name>`, so a caller tells two causes of one failed run apart without
+reading its messages, whose wording follows the reference's. The owner is `core`
+for the core's own errors and the language's name for an extension's; the name is
+lowercase words joined by `-`. An extension gives the name: `fail(*args, code =
+"unknown-dependency")`, or a list of names for a failure that joins several errors,
+and `ctx.report(..., code = ...)` for an error it reports; the core prefixes the
+language (`js/unknown-dependency`). Extension files get this `fail` in place of
+Starlark's; it reads the same. A callback that fails without a code, or with a
+Starlark error, is `<lang>/callback-error`. A run's output carries the codes of the
+errors of severity error or critical it reported and of whatever else failed it
+(`orion_core::Output::failure_codes`, `crates/orion-core/src/failure.rs`); the parity
+harness reads them from the run, never from its messages, and a tier-3 finding's key
+names them (see Tier 3).
+
+| Code | Cause |
+| --- | --- |
+| `core/setup` | an option, `MODULE.bazel` or a directory to update is invalid |
+| `core/load` | an extension does not load |
+| `core/invalid-flag` | a command-line flag is unknown or malformed |
+| `core/unreadable-dir` | a directory cannot be listed |
+| `core/build-file` | a BUILD file cannot be read or parsed |
+| `core/directive-file` | a `directive_file` cannot be read or parsed, or names another |
+| `core/unknown-directive` | a directive no language reads |
+| `core/invalid-directive` | a core or typed language directive's value is refused, or it is set where it does not apply |
+| `core/removed-directive` | `# gazelle:gitignore`, which aspect-gazelle's runner removed |
+| `core/map-kind` | a `map_kind` or `alias_kind` chain cannot be followed |
+| `core/extract` | an extraction fails on a file |
+| `core/fix-edit` | a `fix` callback's edit cannot be applied |
+| `core/undeclared-glob` | an `orion.Glob` value from a language not declared with `generates_globs` |
+| `core/invalid-label` | a callback names an invalid label |
+| `core/kind-change-refused` | an existing rule cannot take a generated rule's kind (see Kind change) |
+| `core/emit` | a file cannot be written |
+| `core/diff` | diff mode found a BUILD file to change |
+| `core/driver` | the driver failed |
+| `<lang>/callback-error` | a callback failed without a code |
+| `<lang>/duplicate-rule` | `generate` emitted two rules of one name |
+| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error or critical |
+| `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
+| `js/provider-lacks-file` | an import's provider, as merged, lacks the imported file |
+| `js/ambiguous-import` | an import resolves to several rules |
+| `js/name-clash` | a target of another kind has the generated target's name |
+| `js/package-library-name-clash` | a source group's target has the name of the `package.json` library a package below depends on |
+| `js/asset-files-not-addable`, `js/assets-not-removable`, `js/pinned-srcs-lack-assets` | a `ts_project` becoming a `js_library` cannot take its `js_asset_files` matches, lose its `assets`, or keep the assets its pinned `srcs` omit |
+| `js/invalid-directive`, `js/unknown-group`, `js/testonly-group-clash`, `js/deprecated-directive` | a JS directive's value is refused, names a group that does not exist, mixes test and non-test sources in one group, or is deprecated |
+| `js/lockfile-unreadable`, `js/package-json-unparsable`, `js/proto-file-missing`, `js/tsconfig-extends-too-long` | the pnpm lockfile, a `package.json`, a `proto_library`'s source or a `tsconfig.json` chain cannot be read |
+| `js/duplicate-file-label` | two declaration files can be imported by one path |
+| `js/no-package`, `js/too-many-directories` | a directory belongs to no package; a package's subtree has more than a million directories |
+| `kotlin/unknown-dependency`, `kotlin/ambiguous-import`, `kotlin/name-clash`, `kotlin/invalid-directive`, `kotlin/maven-lockfile-unparsable` | as JS's; a Maven coordinate of the lock file does not parse |
+| `py/unknown-dependency`, `py/ambiguous-import`, `py/name-clash`, `py/invalid-directive` | as JS's, under `python_validate_import_statements` |
+| `py/invalid-annotation`, `py/source-missing`, `py/manifest-unparsable` | a `# gazelle:` annotation lacks its value; a source cannot be read; `gazelle_python.yaml` does not parse |
+| `cc/source-parse-error`, `cc/unresolved-include` | a source does not parse, or an include resolves to nothing, as `cc_parsing_errors` and `cc_unresolved_deps` make errors |
 
 ### Relationship to aspect-gazelle's orion
 
