@@ -114,7 +114,7 @@ def _dts_ext(ext: str) -> str:
     return ".d.ts"
 
 def _import_paths(p: str) -> list[str]:
-    """`toImportPaths`: every path a file at `p` can be imported as."""
+    """`toImportPaths`: every path the file `p` can be imported as. A transpiled source `x.ts` is importable by its own path, as TypeScript's `allowImportingTsExtensions`, Node.js type stripping and bundlers accept, and by the paths of the files it emits: `x.js`, `x.d.ts` and, where the extension is implicit, `x`. A declaration file `x.d.ts` is importable by its own path and by those of the JavaScript it declares. An index file is also importable by its directory."""
     ext = paths.ext(p)
     no_ext = p[:len(p) - len(ext)]
     out = []
@@ -127,6 +127,7 @@ def _import_paths(p: str) -> list[str]:
         if no_ext.endswith("/index"):
             out.append(no_ext[:len(no_ext) - len("/index")])
     elif _is_transpiled_ext(ext):
+        out.append(p)
         out.append(no_ext + _js_ext(ext))
         out.append(no_ext + _dts_ext(ext))
         if _is_implicit_ext(ext):
@@ -578,8 +579,11 @@ def _source_provides(rel: str, sources: list[str], out_dir: str, decl_dir: str, 
             d = _out_dir_path(root_dir, decl_dir, src)
             if d != src:
                 src_paths.append(paths.join_pkg(rel, d))
-        for s in src_paths:
+        for n, s in enumerate(src_paths):
             for imp in _import_paths(s):
+                # out_dir, root_dir and declaration_dir paths hold what a source emits, never the source itself.
+                if n > 0 and imp == s and _is_transpiled_file(s):
+                    continue
                 if imp not in seen:
                     seen[imp] = True
                     out.append(orion.Symbol(LANG, imp))
@@ -1360,20 +1364,28 @@ def _find_package(ctx: orion.RuleContext, name: str) -> str | None:
         return None
     return pnpm.package_label(state, project, name)
 
-def _matches(ctx: orion.RuleContext, found: list[orion.FindResult], i: dict[str, typing.Any]) -> tuple:
-    """`resolveIndexMatches`: `("label", labels)` for the rules `found` for import `i`, `("none", [])` when one is the rule itself, or `("not_found", [])` for none. Several rules for an import other than a subpath import fail the run."""
+def _matches(ctx: orion.RuleContext, found: list[orion.FindResult], i: dict[str, typing.Any], override_imp: str) -> tuple:
+    """`resolveIndexMatches`: `("label", labels)` for the rules `found` for import `i`, `("none", [])` when one is the rule itself, or `("not_found", [])` for none. Several rules for an import other than a subpath import fail the run, advising a `gazelle:resolve` directive for `override_imp`, the name an override of the import is looked up by, which differs from `i["imp"]` for a tsconfig mapping or the emitted spelling of it."""
     if not found:
         return "not_found", []
     for f in found:
         if f.self_import:
             return "none", []
     if len(found) > 1 and not node.is_subpath_import(i["imp"]):
-        fail("Resolution Error: Import %s from %s resolved to multiple targets (%s) - this must be fixed using the \"aspect:resolve\" directive" % (
+        fail("Resolution Error: Import %s from %s resolved to multiple targets (%s) - %s" % (
             go_quote(i["path"]),
             go_quote(i["src"]),
             ", ".join([f.label for f in found]),
+            _override_advice(i, override_imp),
         ))
     return "label", [f.label for f in found]
+
+def _override_advice(i: dict[str, typing.Any], override_imp: str) -> str:
+    """`overrideAdvice`: how to choose among the rules an import resolved to. A directive for an emitted file such as `pkg/x.js` also applies to a relative import of the source that emits it (`_emitted`), so the advice says so for a relative import of one."""
+    advice = "choose one with a \"# gazelle:resolve %s %s <target>\" directive" % (LANG, override_imp)
+    if paths.ext(override_imp) in [".js", ".mjs", ".cjs"] and tsconfig.is_relative(i["path"]):
+        advice += ", which also applies to relative imports of the source file that emits " + override_imp + " unless they have a directive of their own"
+    return advice
 
 def _file_label(ctx: orion.RuleContext, imp: str) -> str | None:
     """The file a raw reference names, as `collectFileLabels` recorded it."""
@@ -1393,11 +1405,11 @@ def _override(ctx: orion.RuleContext, imp: str) -> list[str] | None:
 
 def _resolve_named(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) -> tuple:
     """`resolveImportSpecifier`: the index, else what the `find` callbacks report (`_find`: npm packages, self-references, subpath imports, proto modules), then the rules at the paths the tsconfig maps the import to, then a raw file of that name, then a Node.js builtin."""
-    kind, labels = _matches(ctx, _find(ctx, i["imp"]), i)
+    kind, labels = _matches(ctx, _find(ctx, i["imp"]), i, i["imp"])
     if kind != "not_found":
         return kind, labels
     for p in _expand_paths(ctx.data, group, i["path"]):
-        kind, labels = _matches(ctx, _find(ctx, _import_spec_path("", i["src"], p)), i)
+        kind, labels = _matches(ctx, _find(ctx, _import_spec_path("", i["src"], p)), i, i["imp"])
         if kind != "not_found":
             return kind, labels
     f = _file_label(ctx, i["imp"])
@@ -1405,6 +1417,35 @@ def _resolve_named(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str)
         return "file", [f]
     if node.is_builtin(i["imp"]):
         return "native", []
+    return "not_found", []
+
+def _emitted(i: dict[str, typing.Any]) -> tuple:
+    """`toEmittedImportSpec`: `(imp, path)` of the file a relative import of a transpiled source, such as `./x.ts`, emits (`pkg/x.js`, `./x.js`), or `(None, None)` for any other import. Only a relative spelling is mapped, as tsc's `rewriteRelativeImportExtensions` maps only those."""
+    if i["nearest"] or not tsconfig.is_relative(i["path"]) or not _is_transpiled_file(i["imp"]):
+        return None, None
+    ext = paths.ext(i["imp"])
+    js = _js_ext(ext)
+    return i["imp"][:len(i["imp"]) - len(ext)] + js, i["path"][:len(i["path"]) - len(paths.ext(i["path"]))] + js
+
+def _resolve_file(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) -> tuple:
+    """`resolveImport` for a `FILE` import. A relative import of a transpiled source, such as `./x.ts`, is also looked up by the spelling of the file it emits (`_emitted`), as tsc falls back from `x.ts` to `x.d.ts` and `x.js`. The lookups run in this order, each with the spelling written and then the emitted one, and the first match wins: the rules at the path, those at the paths the tsconfig maps it to, then the raw file. So a rule that lists `x.ts` names the target with it alone, a rule beside the importer beats one `rootDirs` finds in another root, and a raw `x.ts` no rule lists is the answer only when no rule provides `x.js` either. Any other `FILE` import resolves as `_resolve_named` resolves it."""
+    emitted_imp, emitted_path = _emitted(i)
+    if emitted_imp == None:
+        return _resolve_named(ctx, i, group)
+    spellings = [(i["imp"], i["path"]), (emitted_imp, emitted_path)]
+    for imp, _ in spellings:
+        kind, labels = _matches(ctx, _find(ctx, imp), i, i["imp"])
+        if kind != "not_found":
+            return kind, labels
+    for _, written in spellings:
+        for p in _expand_paths(ctx.data, group, written):
+            kind, labels = _matches(ctx, _find(ctx, _import_spec_path("", i["src"], p)), i, i["imp"])
+            if kind != "not_found":
+                return kind, labels
+    for imp, _ in spellings:
+        f = _file_label(ctx, imp)
+        if f != None:
+            return "file", [f]
     return "not_found", []
 
 def _find_file(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
@@ -1429,7 +1470,7 @@ def _resolve_nearest(ctx: orion.RuleContext, i: dict[str, typing.Any]) -> tuple:
         override = _override(ctx, candidate)
         if override != None:
             return "label", override
-        kind, labels = _matches(ctx, _find_file(ctx, candidate), dict(i, imp = candidate, path = candidate))
+        kind, labels = _matches(ctx, _find_file(ctx, candidate), dict(i, imp = candidate, path = candidate), candidate)
         if kind != "not_found":
             return kind, labels
         f = _file_label(ctx, candidate)
@@ -1441,6 +1482,8 @@ def _resolve_import(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str
     """Import `i` resolved by the chain of its class and mode: `("label", labels)`, `("file", [label])` for a raw file, `("native", [])` for a Node.js builtin, `("none", [])` for the rule itself, or `("not_found", [])`. Only a `nearest` import's chain checks overrides, once per candidate; the caller checks every other import's first."""
     if i["nearest"]:
         return _resolve_nearest(ctx, i)
+    if i["class"] == FILE:
+        return _resolve_file(ctx, i, group)
     return _resolve_named(ctx, i, group)
 
 def _resolve_types(ctx: orion.RuleContext, kind: str, i: dict[str, typing.Any]) -> list[str]:
@@ -1478,7 +1521,12 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
             target[rel] = True
 
     for i in info["imports"]:
-        override = None if i["nearest"] else _override(ctx, i["imp"])
+        override = None
+        if not i["nearest"]:
+            override = _override(ctx, i["imp"])
+            emitted, _ = _emitted(i)
+            if override == None and emitted != None:
+                override = _override(ctx, emitted)
         if override != None:
             for l in override:
                 add(deps, l)
