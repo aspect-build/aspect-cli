@@ -1396,19 +1396,21 @@ def _format_overflow_note(overflow, noun_singular, noun_plural):
 _MAX_COMMENT_BODY_CHARS = 65536
 
 def _fit_by_trimming(render_prefix, candidate_count, max_body_chars):
-    """Render the largest removal first, then double the prefix until it fits or all candidates are gone.
+    """Find a fitting comment by measuring progressively larger removals.
+
     Try smaller prefixes in the last interval to retain more detail.
     """
     too_large = 0
     removed = 1
+    body = render_prefix(removed)
     for _ in range(candidate_count):
-        body = render_prefix(removed)
         if len(body) <= max_body_chars:
             break
         if removed == candidate_count:
             return body
         too_large = removed
         removed = min(removed * 2, candidate_count)
+        body = render_prefix(removed)
 
     for _ in range(removed - too_large - 1):
         if removed - too_large <= 1:
@@ -1432,6 +1434,7 @@ def _without_metadata(row, keys):
 
 def _budget_delivery_comment(render_once, entries, state, body, max_body_chars, select_entries):
     """Trim metadata before rows and preserve delivery counts while they fit.
+
     Use the same delivery data for the template and its persisted state.
     """
     source_entries = state.get("entries", []) if state != None else entries
