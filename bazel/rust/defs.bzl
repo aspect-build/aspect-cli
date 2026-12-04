@@ -3,7 +3,7 @@
 Release (`-c opt`) builds compile every first-party crate at opt-level 3 with one
 codegen unit and `panic=abort`, except proc macros: they run inside rustc, which
 reports a proc macro's panic as a compile error only if it unwinds, and the exec
-configuration that builds them is always `-c opt`. Other modes take the
+configuration that builds them is `-c opt` by default. Other modes take the
 compilation mode's defaults, as the external `@crates` do, so test builds don't
 optimize a large crate such as `axl-runtime` on a single LLVM thread.
 
