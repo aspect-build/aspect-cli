@@ -3,6 +3,8 @@
 //! command reads the same with it as without it. A damaged index is no
 //! index; one that does not match the files it describes is removed as soon
 //! as a run finds out, and that run falls back to evaluating every file.
+//! The builtin files a config needed are kept for the next run to evaluate
+//! in phase 1.
 //!
 //! Spawns the real CLI, each test with a cache of its own.
 
@@ -192,6 +194,16 @@ fn every_command_reads_the_same_with_the_index_as_without() {
             args.join(" ")
         );
     }
+    // The file the config needed is evaluated in phase 1 from now on.
+    let deps = ws.dir.path().join("cache/axl/deps");
+    let kept: Vec<String> = std::fs::read_dir(deps)
+        .expect("deps")
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join(".eager-task-files")).ok())
+        .collect();
+    assert!(
+        matches!(kept.as_slice(), [one] if one.lines().any(|l| l == "history.axl")),
+        "{kept:?}"
+    );
 }
 
 #[test]
