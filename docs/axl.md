@@ -423,8 +423,9 @@ the processes it spawned have ended on the stop (at most about 2s, their
 SIGTERM rung), so its waits on them return how they ended. The task
 history keeps the run as stopped (`cancelled`, exit 130 or 143), started
 when the CLI did, with the start-up stage the stop came in (`stopped_in`:
-`load`, `configs` or `features`); a second Ctrl+C gives start-up a moment
-to write it. A command that runs no task (`version`, `help`) exits with the
+`load`, `configs` or `features`); a second Ctrl+C ends what start-up is
+running at once, but start-up still writes the record within the first
+Ctrl+C's exit window. A command that runs no task (`version`, `help`) exits with the
 stop's code too. A run stopped before the CLI knows its task keeps no
 record: a command line that names no task (`--help`, a typo), one naming a
 task a config that never ran would have added, or a start-up still loading

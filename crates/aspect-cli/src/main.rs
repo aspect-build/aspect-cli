@@ -1501,12 +1501,6 @@ const PROMPT_GRACE: Duration = Duration::from_secs(1);
 const START_UP_CHILD_WAIT: Duration =
     Duration::from_millis(axl_runtime::engine::children::CHILD_GRACE.as_millis() as u64 + 500);
 
-/// How long the backstop waits for a start-up a stop reached before its
-/// task began to record the run ([`START_UP_STOPPED`]), on a second stop
-/// that came before it could: long enough for start-up to reach its next
-/// step, as the first stop ended what it was running.
-const STOPPED_START_UP_WAIT: Duration = Duration::from_millis(300);
-
 /// How long a stop waits for a run starting the program it hands itself
 /// over to (`exec()`) to have it running, or to fail to: a spawn takes
 /// far less.
@@ -1588,8 +1582,8 @@ static STOP_STAGE: AtomicU8 = AtomicU8::new(0);
 
 /// Set once start-up has ended a run a stop reached before its task began:
 /// its record written, when it has one ([`record_stopped`]), or its stop
-/// reported ([`report_stop`]). The backstop waits for it
-/// ([`STOPPED_START_UP_WAIT`]).
+/// reported ([`report_stop`]). The backstop waits for it, within the first
+/// stop's exit window.
 static START_UP_STOPPED: AtomicBool = AtomicBool::new(false);
 
 fn enter_stage(stage: StartupStage) {
@@ -1742,8 +1736,9 @@ fn set_command_line(mpe: &MultiPhaseEval<'_, '_, '_>, cmd: &Cmd<'_, '_>, task_id
 /// has passed since it was asked to stop ([`bridged_until`]). Past it the
 /// body is ended at its next blocking call with 128 + the signal, hooks and
 /// defers still running. Then, or on a second signal at any point, the
-/// backstop: give a start-up a stop reached before its task began
-/// [`STOPPED_START_UP_WAIT`] to record the run ([`START_UP_STOPPED`]), pass
+/// backstop: end a start-up a stop reached before its task began at once,
+/// and give it what is left of the first stop's [`exit_drain`] to record
+/// the run ([`START_UP_STOPPED`]); pass
 /// the signal on to the runs the TUI shows (bridged children) and give them
 /// [`BRIDGED_END_WAIT`] to end their records, kill every child still alive,
 /// end the task's record as a stopped run (bounded,
@@ -1833,7 +1828,11 @@ fn install_signal_watcher() {
             }
         };
         if before_task {
-            let until = tokio::time::Instant::now() + STOPPED_START_UP_WAIT;
+            // A second stop before the task began ends start-up at once, but
+            // does not cut short the first stop's exit window, in which
+            // start-up records the run.
+            signals.force();
+            let until = signalled + exit_drain();
             while !START_UP_STOPPED.load(Ordering::SeqCst) && tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

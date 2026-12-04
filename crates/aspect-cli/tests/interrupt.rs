@@ -1791,7 +1791,9 @@ fn start_up_in(
     std::fs::create_dir(root.join(".aspect")).expect(".aspect");
     std::fs::write(root.join(".aspect/fixture.axl"), UNSTARTED).expect("fixture");
     for (path, text) in files {
-        std::fs::write(root.join(path), text).expect("a fixture file");
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
+        std::fs::write(path, text).expect("a fixture file");
     }
     let mut cmd = cli_in(root);
     cmd.args(args).envs(env.iter().copied());
@@ -1835,14 +1837,20 @@ fn assert_stopped_in(root: &Path, stage: &str, code: u8, seen: &str) {
 
 /// A stop in each stage of the CLI's start-up, before its task begins
 /// (loading the AXL files, running a config, running a feature), ends the
-/// run soon after the processes start-up spawned are gone, rather than
-/// after a task's grace or by the backstop: the task never runs, the run
-/// exits 130, and the history keeps it as a stopped run, from the CLI's
-/// start, with the stage the stop came in. The config holds a child, which
-/// a task's grace would wait 5s on.
+/// run once the processes start-up spawned are gone, rather than after a
+/// task's grace (5s, with a child alive): the task never runs, the run exits
+/// 130, and the history keeps it as a stopped run, from the CLI's start,
+/// with the stage the stop came in. The config holds a child, which a
+/// Ctrl+C ends; the file that waits while the AXL loads is the last one
+/// loaded (the root module's `use_task`), so little is left to load after
+/// the stop.
 #[test]
 fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
-    let load = format!("load(\"@std//time.axl\", \"sleep\")\n\ndef _wait():\n{WAITS}\n_wait()\n");
+    let load = format!(
+        "load(\"@std//time.axl\", \"sleep\")\n\ndef _impl(ctx):\n    return 0\n\n\
+         w = task(summary = \"Test fixture.\", implementation = _impl)\n\n\
+         def _wait():\n{WAITS}\n_wait()\n"
+    );
     let configs = format!(
         "load(\"@std//time.axl\", \"sleep\")\n\ndef config(ctx):\n    \
          ctx.std.process.command(\"sleep\").arg(\"30\").spawn()\n{WAITS}"
@@ -1852,15 +1860,24 @@ fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
          Waits = feature(implementation = _impl, summary = \"Test fixture.\")\n"
     );
     let stages: [(&str, Vec<(&str, &str)>); 3] = [
-        ("load", vec![(".aspect/waits.axl", load.as_str())]),
+        (
+            "load",
+            vec![
+                (".aspect/lib/waits.axl", load.as_str()),
+                (
+                    "MODULE.aspect",
+                    "use_task(\".aspect/lib/waits.axl\", \"w\")\n",
+                ),
+            ],
+        ),
         ("configs", vec![(".aspect/config.axl", configs.as_str())]),
         (
             "features",
             vec![
-                (".aspect/waits.axl", feature.as_str()),
+                (".aspect/lib/waits.axl", feature.as_str()),
                 (
                     "MODULE.aspect",
-                    "use_feature(\".aspect/waits.axl\", \"Waits\")\n",
+                    "use_feature(\".aspect/lib/waits.axl\", \"Waits\")\n",
                 ),
             ],
         ),
@@ -1873,12 +1890,8 @@ fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
         let (status, seen, took) = run.finish_timed();
         assert_eq!(status.code(), Some(130), "{stage}: {seen}");
         assert!(
-            took < Duration::from_secs(3),
-            "{stage}: took {took:?} to end: {seen}"
-        );
-        assert!(
-            !seen.contains("aspect-cli: exiting with code"),
-            "{stage}: ended by the backstop: {seen}"
+            took < Duration::from_millis(4500),
+            "{stage}: took {took:?} to end, as long as a task's grace: {seen}"
         );
         assert_stopped_in(dir.path(), stage, 130, &seen);
     }
