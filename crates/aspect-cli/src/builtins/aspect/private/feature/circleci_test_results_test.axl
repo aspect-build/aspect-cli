@@ -1,10 +1,12 @@
 """Unit tests for `feature/circleci_test_results.axl`: `collect_test_xml` keys
 each run and shard of a target separately, and each attempt too when
-`upload_failed_attempts` is set. Run with:
+`upload_failed_attempts` is set, and finds a downloaded test.xml under the
+exec root, else the workspace. Run with:
   aspect dev test-circleci-test-results
 """
 
 load("@aspect//feature/circleci_test_results.axl", "collect_test_xml")
+load("../lib/artifacts.axl", "new_output_roots")
 
 def _eq(label, got, want):
     if got != want:
@@ -23,9 +25,48 @@ def _event(label, shard, attempt, status, src):
 
 def _collect(ctx, events, strategy, upload_failed_attempts):
     entries = {}
+    roots = new_output_roots()
     for e in events:
-        collect_test_xml(ctx, e, strategy, entries, upload_failed_attempts)
+        collect_test_xml(ctx, e, strategy, entries, upload_failed_attempts, roots)
     return {dest: info["src"] for dest, info in entries.items()}
+
+def _test_downloaded_xml(ctx):
+    """A test.xml Bazel downloaded (a `bytestream://` URI with its
+    `path_prefix`, no bb_clientd mount) is collected from under the exec root
+    workspace_config names, else under the workspace build_started names,
+    never relative to where the CLI started."""
+    rel = "bazel-out/k8-fastbuild/testlogs/p/t/test.xml"
+
+    def _tree(root):
+        ctx.std.fs.create_dir_all(root + "/" + rel.rsplit("/", 1)[0])
+        ctx.std.fs.write(root + "/" + rel, "<testsuites/>")
+        return root
+
+    output_base = ctx.std.fs.mkdtemp(prefix = "circleci-tr-ob-", parent = ctx.std.env.temp_dir())
+    exec_root = _tree(output_base + "/execroot/_main")
+    workspace = _tree(ctx.std.fs.mkdtemp(prefix = "circleci-tr-ws-", parent = ctx.std.env.temp_dir()))
+    started = struct(kind = "build_started", id = struct(), payload = struct(workspace_directory = workspace))
+    config = struct(kind = "workspace_config", id = struct(), payload = struct(local_exec_root = exec_root))
+    result = struct(
+        kind = "test_result",
+        id = struct(label = "//p:t", run = 1, shard = 1, attempt = 1),
+        payload = struct(
+            status = "failed",
+            cached_locally = False,
+            test_action_output = [struct(
+                name = "test.xml",
+                file = "bytestream://cache.example/blobs/h/13",
+                path_prefix = ["bazel-out", "k8-fastbuild", "testlogs", "p", "t"],
+            )],
+        ),
+    )
+    _eq("under the exec root", _collect(ctx, [started, config, result], "all", False), {"p/t/test.xml": exec_root + "/" + rel})
+    _eq("under the workspace without one", _collect(ctx, [started, result], "all", False), {"p/t/test.xml": workspace + "/" + rel})
+    ctx.std.fs.remove_dir_all(workspace + "/bazel-out")
+    _eq("the exec root without a bazel-out in the workspace", _collect(ctx, [started, config, result], "all", False), {"p/t/test.xml": exec_root + "/" + rel})
+    _eq("not on disk", _collect(ctx, [started, result], "all", False), {})
+    ctx.std.fs.remove_dir_all(output_base)
+    ctx.std.fs.remove_dir_all(workspace)
 
 def _test_impl(ctx):
     tmp = ctx.std.fs.mkdtemp(prefix = "circleci-tr-test-", parent = ctx.std.env.temp_dir())
@@ -63,6 +104,7 @@ def _test_impl(ctx):
     })
 
     ctx.std.fs.remove_dir_all(tmp)
+    _test_downloaded_xml(ctx)
     print("circleci_test_results.axl: OK")
     return 0
 

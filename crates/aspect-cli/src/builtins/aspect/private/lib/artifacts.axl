@@ -554,23 +554,39 @@ def testlog_dest_dir(label, run, shard, attempt):
         return label_path
     return label_path + "/" + "_".join(parts)
 
+def new_output_roots(bb_root: str | None = None) -> dict:
+    """Where a test output a BES `File` names is on disk, for
+    `local_output_path`: the bb_clientd mount `bb_root` a `bytestream://` URI
+    resolves through (`usable_bb_clientd_root`, None for none), and the exec
+    root and workspace a downloaded output's `path_prefix` is taken under
+    without one, which `note_output_roots` fills in from the stream."""
+    return {"bb_root": bb_root, "exec_root": "", "workspace": ""}
+
+def note_output_roots(roots: dict, event) -> bool:
+    """Record a build_started's workspace and a workspace_config's exec root
+    in `roots` (`new_output_roots`). True when `event` was one of them."""
+    if event.kind == "build_started":
+        roots["workspace"] = bes_get(event.payload, "workspace_directory", "") or ""
+        return True
+    if event.kind == "workspace_config":
+        roots["exec_root"] = bes_get(event.payload, "local_exec_root", "") or ""
+        return True
+    return False
+
 def new_testlog_state(bb_root: str | None = None) -> dict:
     """Per-invocation state `collect_test_files` keeps across events to find
-    test outputs on disk: the bb_clientd mount `bb_root` a `bytestream://`
-    URI resolves through (`usable_bb_clientd_root`, None for none), the exec
-    root and workspace a downloaded output's `path_prefix` is taken under
-    without one (`local_output_path`), and what places an output Bazel
-    reported only as a remote URI (see `pending_testlogs`)."""
-    return {
-        "bb_root": bb_root,
-        "exec_root": "",
-        "workspace": "",
+    test outputs on disk: the output roots (`new_output_roots`), and what
+    places an output Bazel reported only as a remote URI (see
+    `pending_testlogs`)."""
+    state = new_output_roots(bb_root)
+    state.update({
         "output_dirs": {},
         # label -> [(run, shard, attempt)] for every test_result seen.
         "attempts": {},
         # label -> [{run, shard, attempt, logs_dir, name, dest}] awaiting counts.
         "pending": {},
-    }
+    })
+    return state
 
 def pending_testlogs(state, label, run_count, shard_count):
     """Resolve a label's pending outputs once its TestSummary gives the counts.
@@ -617,13 +633,9 @@ def collect_test_files(ctx, event, strategy, test_entries, skipped_files, state)
     `status` / `cached_locally` / `test_action_output`); all field reads
     go through `bes_get` so a schema mismatch no-ops instead of raising.
     """
+    if note_output_roots(state, event):
+        return
     kind = event.kind
-    if kind == "build_started":
-        state["workspace"] = bes_get(event.payload, "workspace_directory", "") or ""
-        return
-    if kind == "workspace_config":
-        state["exec_root"] = bes_get(event.payload, "local_exec_root", "") or ""
-        return
     if kind == "configuration":
         config_id = bes_get(event.id, "id", "") or ""
         output_dir = bes_get(event.payload, "mnemonic", "") or ""
