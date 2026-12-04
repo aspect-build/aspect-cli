@@ -910,7 +910,7 @@ impl RecordFile {
         record: TaskRecord,
         git_root: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
-        let file = Self::unsaved(dir, record, git_beside(git_root));
+        let file = Self::unsaved(dir, record, spawn_git_read(git_root));
         file.save()?;
         Ok(file)
     }
@@ -923,7 +923,7 @@ impl RecordFile {
         record: TaskRecord,
         git_root: Option<PathBuf>,
     ) -> io::Result<()> {
-        let file = Self::unsaved(dir, record, git_beside(git_root));
+        let file = Self::unsaved(dir, record, spawn_git_read(git_root));
         let git = file.git_details();
         file.record.lock().unwrap().git = git;
         file.save()
@@ -1198,7 +1198,7 @@ enum GitPart {
 
 /// [`read_git`] of `git_root` on a thread of its own, its answers on the
 /// returned channel; None without a root.
-fn git_beside(git_root: Option<PathBuf>) -> Option<Receiver<GitPart>> {
+fn spawn_git_read(git_root: Option<PathBuf>) -> Option<Receiver<GitPart>> {
     git_root.map(|root| {
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new()

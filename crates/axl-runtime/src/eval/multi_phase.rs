@@ -377,7 +377,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 
             // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
             for mode in modules.iter().chain(vec![root_mod]) {
-                for (abs_path, (label, symbols)) in mode.tasks.iter() {
+                // In path order, so which file a stop or a failure reaches
+                // first does not change from run to run.
+                let mut tasks: Vec<_> = mode.tasks.iter().collect();
+                tasks.sort_by(|a, b| a.0.cmp(b.0));
+                for (abs_path, (label, symbols)) in tasks {
                     if self.skips(mode, label) {
                         continue;
                     }
@@ -1035,7 +1039,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// with the start-up stage it came in (`stopped_in`), and for a bridged
     /// run whose TUI was gone before it began, so nothing would watch it.
     /// The record is written once, already ended
-    /// ([`History::keep_stopped_run`](crate::engine::history::History::keep_stopped_run)),
+    /// ([`History::keep_unstarted_run`](crate::engine::history::History::keep_unstarted_run)),
     /// as started when this process did ([`crate::startup::process_start`])
     /// and lasting until now.
     /// Nothing for a task that keeps no history, nor for an explicit task ID
@@ -1058,7 +1062,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         }
         let ran = crate::startup::process_start().elapsed();
         let now = std::time::SystemTime::now();
-        env.history.keep_stopped_run(
+        env.history.keep_unstarted_run(
             &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
             HistoryTaskStart {
                 name: task_name,

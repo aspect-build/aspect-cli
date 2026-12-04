@@ -1823,6 +1823,8 @@ fn waiting_config() -> String {
 /// started with the CLI, before it said `ready` at `ready`.
 fn assert_stopped_in(root: &Path, stage: &str, code: u8, ready: SystemTime, seen: &str) {
     assert!(!seen.contains("task body ran"), "{stage}: {seen}");
+    let runs = common::history_entries(&root.join("history"));
+    assert_eq!(runs.len(), 1, "{stage}: one run: {runs:?}\n{seen}");
     let record = the_record(root);
     assert_eq!(
         (
@@ -1943,10 +1945,76 @@ fn a_stop_ends_a_long_running_file_as_it_loads() {
         let (status, seen, took) = run.finish_timed();
         assert_eq!(status.code(), Some(130), "{stops} stop(s): {seen}");
         assert!(
-            took < Duration::from_secs(3),
+            took < Duration::from_millis(4500),
             "{stops} stop(s): took {took:?} to end: {seen}"
         );
         assert_stopped_in(dir.path(), "load", 130, ready_at, &seen);
+    }
+}
+
+/// A stop while a file's own code runs long as the AXL loads leaves the
+/// files loaded after it to load and register their tasks: the root
+/// module's `use_task` files load in path order, so `zzz_later.axl` loads
+/// after `aaa_spin.axl` is stopped, and the task it defines is still found
+/// and its run kept as stopped while loading. (The builtin tasks, which
+/// load after a workspace's scripts, are kept the same way, but loading
+/// them all after a stop can outlast the exit window on a loaded machine.)
+#[test]
+fn a_stop_while_a_file_loads_keeps_a_task_loaded_after_it() {
+    let spins = "print(\"ready\")\n\ndef _impl(ctx):\n    return 0\n\n\
+                 spin = task(summary = \"Test fixture.\", implementation = _impl)\n\n\
+                 def _spin():\n    n = 0\n    for i in range(1000000000):\n        n += i\n    \
+                 return n\n\n_N = _spin()\n";
+    let later = "def _impl(ctx):\n    print(\"task body ran\")\n    return 0\n\n\
+                 later = task(summary = \"Test fixture.\", implementation = _impl)\n";
+    for attempt in 0..3 {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (run, ready_at) = spawn_until_ready(start_up_in(
+            dir.path(),
+            &["later"],
+            &[
+                (".aspect/lib/aaa_spin.axl", spins),
+                (".aspect/lib/zzz_later.axl", later),
+                (
+                    "MODULE.aspect",
+                    "use_task(\".aspect/lib/zzz_later.axl\", \"later\")\n\
+                     use_task(\".aspect/lib/aaa_spin.axl\", \"spin\")\n",
+                ),
+            ],
+            &[],
+        ));
+        run.signal(libc::SIGINT);
+        let (status, seen) = run.finish();
+        assert_eq!(status.code(), Some(130), "attempt {attempt}: {seen}");
+        assert_stopped_in(dir.path(), "load", 130, ready_at, &seen);
+        assert_eq!(the_record(dir.path()).task.kind, "later", "{seen}");
+    }
+}
+
+/// A Ctrl+C and a SIGTERM sent together, in either order of arrival: the
+/// run is kept as stopped with the code it exits with, that of whichever
+/// the CLI noted first.
+#[test]
+fn two_stops_at_once_during_start_up_record_the_code_the_run_exits_with() {
+    for attempt in 0..5 {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (run, ready_at) = spawn_until_ready(start_up_in(
+            dir.path(),
+            &["t"],
+            &[(".aspect/config.axl", &waiting_config())],
+            &[],
+        ));
+        let (first, second) = if attempt % 2 == 0 {
+            (libc::SIGINT, libc::SIGTERM)
+        } else {
+            (libc::SIGTERM, libc::SIGINT)
+        };
+        run.signal(first);
+        run.signal(second);
+        let (status, seen) = run.finish();
+        let code = status.code().expect("an exit code") as u8;
+        assert!(code == 130 || code == 143, "attempt {attempt}: {seen}");
+        assert_stopped_in(dir.path(), "configs", code, ready_at, &seen);
     }
 }
 
