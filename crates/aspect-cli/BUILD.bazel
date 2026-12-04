@@ -266,6 +266,25 @@ rust_test(
     ],
 )
 
+# The embedded task catalog is what the builtin tree evaluates to. Its own
+# target, so the release workflow runs this check alone.
+rust_test(
+    name = "task_catalog_golden_test",
+    srcs = ["tests/task_catalog_golden.rs"],
+    compile_data = glob([
+        "src/builtins/**/*.axl",
+        "src/builtins/**/*.aspect",
+    ]) + ["src/builtins/task_catalog.json"],
+    crate_root = "tests/task_catalog_golden.rs",
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//anyhow",
+        "@crates//include_dir",
+        "@crates//tempfile",
+        "@crates//tokio",
+    ],
+)
+
 rust_test(
     name = "task_catalog_test",
     srcs = ["tests/task_catalog.rs"] + INTEGRATION_TEST_COMMON_SRCS,

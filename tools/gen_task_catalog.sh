@@ -10,7 +10,5 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
-UPDATE_GOLDEN=1 cargo test -p aspect-cli --bin aspect-cli -- \
-    builtins::tests::the_task_catalog_is_what_the_builtin_tree_evaluates_to
-cargo test -p aspect-cli --bin aspect-cli -- \
-    builtins::tests::the_task_catalog_is_what_the_builtin_tree_evaluates_to
+UPDATE_GOLDEN=1 cargo test -p aspect-cli --test task_catalog_golden
+cargo test -p aspect-cli --test task_catalog_golden

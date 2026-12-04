@@ -143,8 +143,12 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         spawn_telemetry();
     }
 
-    // Parsed beside the steps below, which do not need it.
-    let task_catalog = std::thread::spawn(builtins::task_catalog);
+    // Parsed beside the steps below, which do not need it, or in turn when
+    // no thread can be had.
+    let task_catalog = std::thread::Builder::new()
+        .name("task-catalog".into())
+        .spawn(builtins::task_catalog)
+        .ok();
 
     let mut _tracing = time("tracing", trace::init);
     // Debug lines from config.axl and other start-up AXL print before the
@@ -195,7 +199,10 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     // of phase 1 and evaluated only when needed (`MultiPhaseEval::defer_tasks`),
     // except those the repository's configs needed last time.
     let (task_catalog, eager_task_files) = step("read_task_catalog", || {
-        let catalog = task_catalog.join().ok().flatten();
+        let catalog = match task_catalog {
+            Some(parsing) => parsing.join().ok().flatten(),
+            None => builtins::task_catalog(),
+        };
         let path = disk_store.deps_path().join(".eager-task-files");
         let eager = match &catalog {
             Some(_) => builtins::read_eager_task_files(&path, &cargo_pkg_short_version()),
@@ -270,7 +277,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             let deferring = task_catalog.is_some();
             if let Some(catalog) = task_catalog {
                 step("defer_task_files", || {
-                    mpe.defer_tasks(catalog, &eager_task_files.1)
+                    mpe.defer_tasks(catalog, &eager_task_files.1, builtins::READS_LIVE_TREE)
                 });
             }
 
@@ -305,7 +312,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     .reporting(anyhow::Error::from(error))
                     .context(ConfigError));
             }
-            if deferring {
+            // A config that failed may have evaluated files it would not
+            // have needed, so only a clean phase 2 is kept.
+            if deferring && unloadable.configs.is_empty() {
                 step("keep_eager_task_files", || {
                     let (path, eager) = &eager_task_files;
                     let wanted: Vec<String> = mpe

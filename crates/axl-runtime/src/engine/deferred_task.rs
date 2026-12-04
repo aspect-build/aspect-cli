@@ -118,8 +118,9 @@ pub trait DeferredFileLoader {
     /// `heap`, in the order its stand-ins were inserted.
     fn load<'v>(&self, file: usize, heap: Heap<'v>) -> anyhow::Result<Vec<Value<'v>>>;
 
-    /// How a user would name deferred file `file` (`@aspect//history.axl`).
-    fn label(&self, file: usize) -> String;
+    /// The internal error for deferred file `file` defining other tasks
+    /// than its stand-ins said, worded for a user.
+    fn mismatch(&self, file: usize) -> String;
 }
 
 thread_local! {

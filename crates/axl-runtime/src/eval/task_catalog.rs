@@ -58,13 +58,13 @@ struct StoredCatalog {
 
 /// An [`Arg`] as the catalog stores it.
 #[derive(Clone, Serialize, Deserialize)]
-struct StoredArg(#[serde(with = "ArgFields")] Arg);
+struct StoredArg(#[serde(with = "ArgDef")] Arg);
 
 /// [`Arg`]'s fields, spelled out for [`StoredArg`]. A custom arg holds
 /// Starlark values and is never recorded ([`TaskDescriptor::of`]).
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Arg")]
-enum ArgFields {
+enum ArgDef {
     String {
         required: bool,
         default: String,
@@ -246,6 +246,44 @@ impl TaskCatalog {
         json
     }
 
+    /// Where `self` and `other` first differ, named for a developer:
+    /// `history.axl / history_list / args / limit / UInt / default: 20 -> 7`,
+    /// each task's args inlined rather than by their stored keys. `None`
+    /// when they are the same.
+    pub fn difference(&self, other: &TaskCatalog) -> Option<String> {
+        first_difference(&self.resolved(), &other.resolved(), &mut vec![])
+    }
+
+    /// The catalog as JSON with each arg in place: files by label, tasks by
+    /// symbol, args by name.
+    fn resolved(&self) -> serde_json::Value {
+        use serde_json::{Map, Value};
+        let mut files = Map::new();
+        for file in &self.files {
+            let mut tasks = Map::new();
+            for (symbol, task) in file.symbols.iter().zip(&file.tasks) {
+                let args: Map<String, Value> = task
+                    .args
+                    .iter()
+                    .map(|(name, arg)| {
+                        let stored = StoredArg(arg.clone());
+                        let json =
+                            serde_json::to_value(&stored).expect("a recorded arg serializes");
+                        (name.clone(), json)
+                    })
+                    .collect();
+                let Ok(fields) = task
+                    .clone()
+                    .try_map_args(|_| Ok::<_, std::convert::Infallible>(()));
+                let mut fields = serde_json::to_value(fields).expect("a descriptor serializes");
+                fields["args"] = Value::Object(args);
+                tasks.insert(symbol.clone(), fields);
+            }
+            files.insert(file.label.clone(), Value::Object(tasks));
+        }
+        Value::Object(files)
+    }
+
     /// The recorded file `use_task(label, *symbols)` names, when it was
     /// recorded with exactly those symbols.
     #[cfg(test)]
@@ -264,6 +302,44 @@ impl TaskCatalog {
         self.files.iter().position(|f| {
             f.label == label && f.symbols == symbols && f.tasks.len() == symbols.len()
         })
+    }
+}
+
+/// Where `a` and `b` first differ below `path`, keys in `a`'s order, then
+/// `b`'s; see [`TaskCatalog::difference`].
+fn first_difference(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    path: &mut Vec<String>,
+) -> Option<String> {
+    use serde_json::Value;
+    let at = |path: &[String], what: String| format!("{}: {what}", path.join(" / "));
+    let short = |v: &Value| {
+        let text = v.to_string();
+        if text.chars().count() > 80 {
+            format!("{}...", text.chars().take(77).collect::<String>())
+        } else {
+            text
+        }
+    };
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for key in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
+                path.push(key.clone());
+                let found = match (x.get(key), y.get(key)) {
+                    (Some(u), Some(v)) => first_difference(u, v, path),
+                    (Some(_), None) => Some(at(path, "only in the first".to_owned())),
+                    _ => Some(at(path, "only in the second".to_owned())),
+                };
+                path.pop();
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        _ if a == b => None,
+        _ => Some(at(path, format!("{} -> {}", short(a), short(b)))),
     }
 }
 
@@ -342,6 +418,32 @@ mod tests {
             r#"{"TrailingVarArgs":{"description":null}}"#
         );
         assert_eq!(arg_key(&arg), "386bf509225c2937");
+    }
+
+    #[test]
+    fn a_difference_names_the_file_task_arg_and_field() {
+        assert_eq!(catalog().difference(&catalog()), None);
+        let mut changed = catalog();
+        changed.files[0].tasks[0].args[0].1 = Arg::StringList {
+            required: false,
+            default: vec!["--a".to_string()],
+            short: None,
+            long: None,
+            description: None,
+            config_only: true,
+        };
+        assert_eq!(
+            catalog().difference(&changed).as_deref(),
+            Some(
+                r#"build.axl / build / args / flags / StringList / default: ["--a","--b"] -> ["--a"]"#
+            )
+        );
+        let mut retitled = catalog();
+        retitled.files[1].tasks[0].summary = "Other.".into();
+        assert_eq!(
+            catalog().difference(&retitled).as_deref(),
+            Some(r#"test.axl / test / summary: "Summary." -> "Other.""#)
+        );
     }
 
     #[test]

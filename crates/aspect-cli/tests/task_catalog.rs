@@ -25,7 +25,7 @@ mine = task(
 "#;
 
 const CONFIG: &str = r#"
-load("./extra.axl", "extra")
+load("./lib/extra.axl", "extra")
 
 def config(ctx):
     ctx.tasks["history/list"].args.limit = 7
@@ -52,7 +52,9 @@ impl Workspace {
         let ws = Workspace::without_config();
         let aspect = ws.dir.path().join(".aspect");
         std::fs::write(aspect.join("config.axl"), CONFIG).expect("config.axl");
-        std::fs::write(aspect.join("extra.axl"), EXTRA).expect("extra.axl");
+        // Out of `.aspect/` itself, whose files are discovered as task files.
+        std::fs::create_dir(aspect.join("lib")).expect(".aspect/lib");
+        std::fs::write(aspect.join("lib/extra.axl"), EXTRA).expect("extra.axl");
         ws
     }
 
@@ -145,7 +147,7 @@ fn every_command_reads_the_same_with_the_catalog_as_without() {
         assert_eq!(
             shown(&ws.run(false, args)),
             shown(&ws.run(true, args)),
-            "aspect {}",
+            "aspect {}: if you changed builtin AXL, run tools/gen_task_catalog.sh",
             args.join(" ")
         );
     }
@@ -162,7 +164,8 @@ fn a_dispatched_task_file_is_evaluated_only_when_deferred() {
     };
     assert!(
         traced(true),
-        "the catalog matches the tree, so history.axl waits"
+        "the catalog matches the tree, so history.axl waits; if you changed builtin AXL, \
+         run tools/gen_task_catalog.sh"
     );
     assert!(!traced(false), "nothing is deferred without the catalog");
 }
@@ -178,6 +181,32 @@ fn the_files_a_config_needs_are_kept_for_the_next_run() {
     );
 
     let ws = Workspace::new();
-    ws.run(true, &["version"]);
+    let output = ws.run(true, &["version"]);
+    assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(ws.eager_task_files(), Some(vec!["history.axl".to_owned()]));
+}
+
+/// A config whose lookup fails keeps no list: one typo would otherwise make
+/// the files it touched on the way eager for the rest of the CLI version.
+/// Fixed, the config's run defers as before.
+#[test]
+fn a_config_that_fails_keeps_no_list() {
+    let ws = Workspace::without_config();
+    let config = ws.dir.path().join(".aspect/config.axl");
+    std::fs::write(
+        &config,
+        "def config(ctx):\n    ctx.tasks[\"history/lisst\"]\n",
+    )
+    .unwrap();
+    ws.run(true, &["version"]);
+    assert_eq!(ws.eager_task_files(), None);
+
+    std::fs::write(&config, "def config(ctx):\n    pass\n").unwrap();
+    let output = ws.run_with(true, &[("ASPECT_DEBUG", "1")], &["history", "list"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("evaluating deferred task file @aspect//history.axl"),
+        "{output:?}"
+    );
 }

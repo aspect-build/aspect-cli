@@ -91,9 +91,8 @@ jobs:
         # catalog. Main does not require a pull request to be up to date
         # before it merges, so two that each passed CI can leave the catalog
         # stale together; this refuses to build a release from such a commit.
-        run: |
-          bazel test --config=ci //crates/aspect-cli:test \
-            --test_filter=builtins::tests::the_task_catalog_is_what_the_builtin_tree_evaluates_to
+        # The target holds that one test and nothing else.
+        run: bazel test --config=ci //crates/aspect-cli:task_catalog_golden_test
       - name: Build release artifacts
         # `release.sh` (genrule output of //bazel/release:release.bzl) cps
         # bazel-out paths directly without declaring the binaries / .sha256

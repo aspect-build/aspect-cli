@@ -1000,18 +1000,6 @@ Tests: `aspect dev test-tui` (the run view, golden frames in `crates/aspect-cli/
 
 ## Testing
 
-### The task catalog
-
-`crates/aspect-cli/src/builtins/task_catalog.json` records what every builtin task file defines: each task's command path, help text and args. A release or Bazel build reads help, `aspect describe` and the command line from it, and evaluates a task file only when a run needs one of its tasks. It is generated; after changing what a task shows the CLI (a task, its summary, category or display, an arg or its default), or the runtime code that reads them, regenerate it:
-
-```sh
-tools/gen_task_catalog.sh
-```
-
-`cargo test -p aspect-cli` fails until you do, showing the first line that differs. A change that moves nothing a task shows leaves the file as it is.
-
-A cargo debug build reads this tree live, so it evaluates every task file unless `ASPECT_TASK_CATALOG=on`. `ASPECT_TASK_CATALOG=off` makes any build evaluate them all up front; either accepts `on`/`off`, `true`/`false` or `1`/`0`, in any case.
-
 Three layers, listed in increasing fidelity:
 
 ### Snapshot tests (per-kind result libraries)
@@ -1041,6 +1029,18 @@ Each task is exercised live on GitHub Actions and Buildkite via the per-task pip
 On self-hosted CircleCI, artifact uploads use the runner API host provided by the runner's token socket. If the installation's output service serves `/output/job/<job-id>/artifacts/0/<name>`, set `ASPECT_CIRCLECI_OUTPUT_URL` to that service's origin (for example, `https://output.ci.example.test`) to include direct per-file links in Aspect reports. Without it, uploads still work but Aspect omits direct file links rather than pointing to the public CircleCI service; the artifacts-page link uses `CIRCLE_BUILD_URL`.
 
 When a task you change works in snapshots but fails live (artifact URL malformed, BK section missing, etc.), capture the `ASPECT_DEBUG=1` step's stdout from the BK / GHA UI — every helper logs enough state to pin down the failure mode without re-running locally.
+
+### The task catalog
+
+`crates/aspect-cli/src/builtins/task_catalog.json` records what every builtin task file defines: each task's command path, help text and args. A release or Bazel build reads help, `aspect describe` and the command line from it, and evaluates a task file only when a run needs one of its tasks. It is generated; after changing what a task shows the CLI (a task, its summary, category or display, an arg or its default), or the runtime code that reads them, regenerate it:
+
+```sh
+tools/gen_task_catalog.sh
+```
+
+`cargo test -p aspect-cli --test task_catalog_golden` (`//crates/aspect-cli:task_catalog_golden_test`) fails until you do, naming the first file, task, arg and field that differs. The release workflow runs it too. A change that moves nothing a task shows leaves the file as it is.
+
+A cargo debug build reads this tree live, so it evaluates every task file unless `ASPECT_TASK_CATALOG=on`. `ASPECT_TASK_CATALOG=off` makes any build evaluate them all up front; either accepts `on`/`off`, `true`/`false` or `1`/`0`, in any case.
 
 ---
 
@@ -1072,3 +1072,4 @@ When writing a new task, feature, or library, sanity-check:
 **Testing**
 
 - [ ] Run the relevant snapshot suite (`./target/debug/aspect-cli dev test-<kind>-template-snapshots`) and `tests axl` before pushing.
+- [ ] If the change alters what a task shows the CLI (a task, its summary, category or display, an arg or its default), regenerate the task catalog: `tools/gen_task_catalog.sh`.

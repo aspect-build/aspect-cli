@@ -14,9 +14,9 @@
 //! An entry may be a [`DeferredTask`], standing in for a task whose file has
 //! not been evaluated ([`TaskMap::set_deferred_loader`]). Starlark never sees one:
 //! looking a deferred task up evaluates its file first and puts the real
-//! tasks in their stand-ins' places, a key no entry has evaluates every
-//! deferred file before failing, and iterating the map evaluates every
-//! deferred file. A real task that does not match its stand-in is an
+//! tasks in their stand-ins' places, and iterating the map evaluates every
+//! deferred file. A stand-in answers to its key, so a lookup that fails
+//! fails as it would with every file evaluated. A real task that does not match its stand-in is an
 //! internal error ([`TaskMap::evaluate_deferred`]).
 
 use std::cell::{Cell, RefCell};
@@ -109,20 +109,12 @@ impl<'v> TaskMap<'v> {
         self.deferred_loader.set(Some(loader));
     }
 
-    /// Whether any entry is still a [`DeferredTask`].
-    pub fn has_deferred(&self) -> bool {
-        self.entries
-            .borrow()
-            .iter()
-            .any(|v| v.downcast_ref::<DeferredTask>().is_some())
-    }
-
     /// Evaluate deferred file `file` and put each of its tasks in its
     /// stand-in's place, so no entry moves. A no-op once the file has been
     /// evaluated. Tasks that do not match their stand-ins one for one fail
     /// it, with an internal error: the task catalog the stand-ins came from
     /// says otherwise, which its test keeps from shipping.
-    pub fn evaluate_deferred(&self, file: usize, heap: Heap<'v>) -> anyhow::Result<()> {
+    pub(crate) fn evaluate_deferred(&self, file: usize, heap: Heap<'v>) -> anyhow::Result<()> {
         let at_stand_ins = |entries: &[Value<'v>]| -> Vec<usize> {
             entries
                 .iter()
@@ -154,13 +146,7 @@ impl<'v> TaskMap<'v> {
                     .is_some_and(|task| stand_in.describes(task))
             });
         if !matched {
-            return Err(anyhow!(
-                "internal error: {} defines other tasks than the CLI's task catalog \
-                 records for it. Please report this at \
-                 https://github.com/aspect-build/aspect-cli/issues; meanwhile \
-                 ASPECT_TASK_CATALOG=off works around it",
-                loader.label(file)
-            ));
+            return Err(anyhow!(loader.mismatch(file)));
         }
         for (slot, task) in slots.into_iter().zip(real) {
             entries[slot] = task;
@@ -169,7 +155,7 @@ impl<'v> TaskMap<'v> {
     }
 
     /// Evaluate every deferred file ([`Self::evaluate_deferred`]).
-    pub fn evaluate_all_deferred(&self, heap: Heap<'v>) -> anyhow::Result<()> {
+    pub(crate) fn evaluate_all_deferred(&self, heap: Heap<'v>) -> anyhow::Result<()> {
         loop {
             let next = self
                 .entries
@@ -184,31 +170,15 @@ impl<'v> TaskMap<'v> {
     }
 
     /// `ctx.tasks[key]`: the first entry at `key`, its file evaluated first
-    /// when it is deferred. A key no entry has evaluates every deferred file
-    /// before failing, so the failure is the one a run that deferred nothing
-    /// reports.
+    /// when it is deferred. A stand-in answers to its key, so a key no entry
+    /// has fails, with the same suggestion, without evaluating anything.
     fn lookup_key(&self, key: &str, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
-        loop {
-            let hit = self
-                .entries
-                .borrow()
-                .iter()
-                .copied()
-                .find(|v| task_key_of(*v).as_deref() == Some(key));
-            match hit {
-                Some(v) => match v.downcast_ref::<DeferredTask>() {
-                    Some(deferred) => self
-                        .evaluate_deferred(deferred.file, heap)
-                        .map_err(starlark::Error::new_other)?,
-                    None => return Ok(v),
-                },
-                None => break,
-            }
-        }
-        if self.has_deferred() {
-            self.evaluate_all_deferred(heap)
-                .map_err(starlark::Error::new_other)?;
-        }
+        let found = lookup(key, self.entries.borrow().iter().copied())?;
+        let Some(deferred) = found.downcast_ref::<DeferredTask>() else {
+            return Ok(found);
+        };
+        self.evaluate_deferred(deferred.file, heap)
+            .map_err(starlark::Error::new_other)?;
         lookup(key, self.entries.borrow().iter().copied())
     }
 

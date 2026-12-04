@@ -289,6 +289,9 @@ struct DeferredFile {
 struct BuiltinFileLoader {
     loader: &'static AxlLoader<'static>,
     files: Vec<DeferredFile>,
+    /// Whether the run reads the builtin tree from a source checkout, which
+    /// may have changed since the catalog was generated.
+    live_tree: bool,
 }
 
 impl DeferredFileLoader for BuiltinFileLoader {
@@ -315,9 +318,22 @@ impl DeferredFileLoader for BuiltinFileLoader {
         Ok(tasks)
     }
 
-    fn label(&self, file: usize) -> String {
+    fn mismatch(&self, file: usize) -> String {
         let f = &self.files[file];
-        format!("@{}//{}", f.scope.name, f.label)
+        let mut message = format!(
+            "internal error: @{}//{} defines other tasks than the CLI's task catalog \
+             records for it. Please report this at \
+             https://github.com/aspect-build/aspect-cli/issues; meanwhile \
+             ASPECT_TASK_CATALOG=off works around it.",
+            f.scope.name, f.label
+        );
+        if self.live_tree {
+            message.push_str(
+                " This build reads the builtin tree from the checkout: if you changed \
+                 builtin AXL, run tools/gen_task_catalog.sh.",
+            );
+        }
+        message
     }
 }
 
@@ -382,12 +398,13 @@ impl<'v, 'e> MultiPhaseEval<'v, 'e, 'static, 'static> {
     /// Leave out of phase 1 the builtin task files `catalog` records, and
     /// put a [`DeferredTask`] stand-in where each of their tasks would be. A
     /// file is evaluated, and its tasks take their stand-ins' places, when
-    /// a config looks one of its tasks up, looks up a key no task has or
-    /// iterates `ctx.tasks` ([`TaskMap`]), or when one of its tasks is
-    /// dispatched ([`Self::evaluate_deferred_task`]). Until then help,
-    /// `describe` and parsing see the stand-ins, which show the CLI what the
-    /// tasks would. The caller vouches that `catalog` was made from the
-    /// builtin tree being run.
+    /// a config looks one of its tasks up or iterates `ctx.tasks`
+    /// ([`TaskMap`]), or when one of its tasks is dispatched
+    /// ([`Self::evaluate_deferred_task`]). Until then help, `describe` and
+    /// parsing see the stand-ins, which show the CLI what the tasks would.
+    /// The caller vouches that `catalog` was made from the builtin tree being
+    /// run; `live_tree` says it is read from a source checkout, which a
+    /// mismatch's error then tells the developer to regenerate it for.
     ///
     /// Only a `use_task` of the builtin module recorded with the same symbols
     /// is deferred, never an internal task file, nor one whose label is in
@@ -397,7 +414,12 @@ impl<'v, 'e> MultiPhaseEval<'v, 'e, 'static, 'static> {
     /// deferring moves its evaluation after configs that may write files. Set
     /// before [`Self::eval`]. The loader lives as long as the process because
     /// the task map keeps evaluating files through it in every later phase.
-    pub fn defer_tasks(&mut self, mut catalog: TaskCatalog, eager: &HashSet<String>) {
+    pub fn defer_tasks(
+        &mut self,
+        mut catalog: TaskCatalog,
+        eager: &HashSet<String>,
+        live_tree: bool,
+    ) {
         let loader = self.loader;
         let mut files = vec![];
         for scope in loader.modules().iter().filter(|m| is_builtin_module(m)) {
@@ -425,7 +447,11 @@ impl<'v, 'e> MultiPhaseEval<'v, 'e, 'static, 'static> {
             .enumerate()
             .map(|(i, f)| (f.path.clone(), i))
             .collect();
-        let files = Rc::new(BuiltinFileLoader { loader, files });
+        let files = Rc::new(BuiltinFileLoader {
+            loader,
+            files,
+            live_tree,
+        });
         self.task_map()
             .set_deferred_loader(DeferredLoaderId::register(files.clone()));
         self.deferred = Some((files, at));
@@ -2857,7 +2883,7 @@ beta = task(summary = "Beta.", implementation = _impl)
                     let mut mpe = MultiPhaseEval::new(env, loader);
                     if let Some(catalog) = catalog {
                         let eager = eager.iter().map(|s| s.to_string()).collect();
-                        mpe.defer_tasks(catalog.clone(), &eager);
+                        mpe.defer_tasks(catalog.clone(), &eager, false);
                     }
                     let phase1 = mpe.eval(&[], self.root, self.modules);
                     let config = self.config();
@@ -2991,13 +3017,17 @@ beta = task(summary = "Beta.", implementation = _impl)
             });
         }
 
+        /// A typo in a key costs no evaluation: the stand-ins answer to
+        /// their keys, and suggest the same near miss.
         #[test]
-        fn a_lookup_miss_evaluates_every_file() {
-            let fx = Fixture::new("def config(ctx):\n    ctx.tasks[\"nope\"]\n");
+        fn a_lookup_miss_evaluates_nothing() {
+            let fx = Fixture::new("def config(ctx):\n    ctx.tasks[\"g/alpah\"]\n");
             let catalog = fx.catalog();
             fx.run(Some(&catalog), |mpe, _, p2| {
-                assert_eq!(p2.files.len(), 1, "{p2:?}");
-                assert_eq!(deferred(mpe), [false, false]);
+                let errors: Vec<String> = p2.files.iter().map(|f| f.error.to_string()).collect();
+                assert!(errors.iter().any(|e| e.contains("g/alpha")), "{errors:?}");
+                assert_eq!(deferred(mpe), [true, true]);
+                assert!(mpe.evaluated_deferred_files().is_empty());
             });
         }
 
