@@ -1,0 +1,7 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# keep
+js_library(
+    name = "to_ts",
+    srcs = ["index.d.ts"],
+)

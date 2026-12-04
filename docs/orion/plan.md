@@ -1975,6 +1975,11 @@ finding that shows one of the differences below.
   srcs = ["index.ts"])` under the `# keep`, with the `js_library` load in place of
   the `ts_project` one; Orion leaves the file as it is. With `declaration = True` on
   the rule too, aspect-gazelle also deletes it; Orion leaves it, refusing nothing.
+  The other way, a kept `js_library` beside a new `.ts` file becomes a `ts_project`
+  in aspect-gazelle and stays in Orion. Both rules are
+  `orion-regressions/js_kind_change_kept_rule_keeps_kind`; the boundary, settled by
+  the reference, is the same tree without the keeps,
+  `orion-regressions/js_kind_change_unkept_rule_kind`, where both change the kinds.
   Upstream: none filed yet.
 - **Attributes a `js_library` lacks are removed or refused, as `assets` is.** When a
   `ts_project` becomes a `js_library`, aspect-gazelle deletes its tsconfig attributes
