@@ -501,6 +501,7 @@
     "orion-regressions/js_resolve_invalid_label_and_glob": "pass",
     "orion-regressions/js_visibility_invalid_label": "pass",
     "orion-regressions/kotlin_existing_rules": "pass",
+    "orion-regressions/literal_none_attrs": "pass",
     "orion-regressions/load_for_disabled_language": "pass",
     "orion-regressions/proto_fix_rules_proto_loads": "pass",
     "orion-regressions/proto_search_lazy": "pass",

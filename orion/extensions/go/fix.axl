@@ -22,7 +22,7 @@ def _migrate_library_embed(f: orion.BuildFile) -> None:
     for r in f.rules:
         if r.kind not in _GO_RULES:
             continue
-        if r.attr("library") == None or r.attr_keep("library") or r.attr("embed") != None:
+        if "library" not in r.attrs or r.attr_keep("library") or "embed" in r.attrs:
             continue
         library = r.expr("library")
         r.del_attr("library")
@@ -31,7 +31,7 @@ def _migrate_library_embed(f: orion.BuildFile) -> None:
 def _flatten_srcs(f: orion.BuildFile) -> None:
     """Gazelle's `flattenSrcs`: a Go rule's `srcs` of lists and platform selects becomes one sorted list, comments merged."""
     for r in f.rules:
-        if r.kind in _GO_RULES and r.attr("srcs") != None:
+        if r.kind in _GO_RULES and "srcs" in r.attrs:
             r.flatten_attr("srcs")
 
 def _squash_xtest(ctx: orion.FixContext, f: orion.BuildFile) -> None:

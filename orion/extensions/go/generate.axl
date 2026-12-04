@@ -691,7 +691,7 @@ def _should_set_visibility(ctx: orion.GenerateContext) -> bool:
     """Gazelle's `shouldSetVisibility`: not when the file or a rule generated before sets a default visibility."""
     rules = list(ctx.build_file.rules if ctx.build_file != None else []) + list(ctx.other_gen)
     for r in rules:
-        if r.kind == "package" and r.attr("default_visibility") != None:
+        if r.kind == "package" and "default_visibility" in r.attrs:
             return False
     return True
 

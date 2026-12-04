@@ -233,7 +233,7 @@ def _empty_rules(build_file: orion.BuildFile | None, known: list[str]) -> list[s
         if rule.kind != "proto_library":
             continue
         srcs = _attr_strings(rule, "srcs")
-        if not srcs and rule.attr("srcs") != None:
+        if not srcs and "srcs" in rule.attrs:
             continue
         if not [s for s in srcs or [] if s in known]:
             empty.append(rule.name)

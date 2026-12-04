@@ -913,7 +913,7 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
             return paths.clean(v) if type(v) == "string" else "."
 
         out_dir = string_attr("out_dir")
-        decl_dir = string_attr("declaration_dir") if rule.attr("declaration_dir") != None else out_dir
+        decl_dir = string_attr("declaration_dir") if "declaration_dir" in rule.attrs else out_dir
         provides = _source_provides(ctx.rel, srcs, out_dir, decl_dir, string_attr("root_dir"))
         if not provides:
             return None
