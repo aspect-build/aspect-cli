@@ -491,6 +491,7 @@
     "orion-regressions/aspect_gazelle_bad_common_directive": "pass",
     "orion-regressions/aspect_gazelle_bad_resolve_directive": "pass",
     "orion-regressions/aspect_gazelle_unknown_directive": "pass",
+    "orion-regressions/bzl_load_messages": "pass",
     "orion-regressions/bzl_non_ascii_name": "pass",
     "orion-regressions/cc_select_merge_any": "pass",
     "orion-regressions/go_embed_generated_dir": "pass",

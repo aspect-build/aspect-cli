@@ -103,10 +103,10 @@ def _loads(ctx: orion.GenerateContext, extracted: dict[str, typing.Any], f: str)
     if info == None:
         info = ctx.extract("loads", path)
     if info == None:
-        print("%s: contains syntax errors: the file does not exist" % path)
+        ctx.report("info", "contains syntax errors: the file does not exist", path = path)
         return []
     if info.error:
-        print("%s: contains syntax errors: %s" % (path, info.error))
+        ctx.report("info", "contains syntax errors: %s" % info.error, path = path)
         return []
     return sorted([l.module for l in info.loads])
 
@@ -138,7 +138,7 @@ def _dep(ctx: orion.RuleContext, origin: tuple, imp: str) -> list[str]:
     """The plugin's labels for loaded module `imp` of the rule in repository and package `origin`."""
     err = labels.parse_error(imp)
     if err != None:
-        print("%s: import of %s is invalid: %s" % (ctx.label, orion.go_quote(imp), err))
+        ctx.report("info", "%s: import of %s is invalid: %s" % (ctx.label, orion.go_quote(imp), err))
         return []
     label = labels.parse(imp)
     if label.relative:
@@ -150,7 +150,7 @@ def _dep(ctx: orion.RuleContext, origin: tuple, imp: str) -> list[str]:
     key = labels.format(label)
     found = ctx.find(LANG, key)
     if not found:
-        print("%s: %s (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, orion.go_quote(imp), key))
+        ctx.report("info", "%s: %s (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, orion.go_quote(imp), key))
     return [ctx.relative(m.label) for m in found]
 
 def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
