@@ -1029,24 +1029,32 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .clear();
     }
 
-    /// Record the task `task_index` as stopped before it started, as a stop
-    /// would end it (ended, cancelled, exit 130), without running anything of
-    /// it: no hook, no body, no Bazel. For a bridged run whose TUI was
-    /// gone before it began, so nothing would watch it. Nothing for a task
-    /// that keeps no history.
+    /// Record the task `task_index` as stopped before it started (ended,
+    /// cancelled, `exit_code`), without running anything of it: no hook, no
+    /// body, no Bazel. For a run a stop reached during the CLI's start-up,
+    /// with the start-up stage it came in (`stopped_in`), and for a bridged
+    /// run whose TUI was gone before it began, so nothing would watch it.
+    /// Nothing for a task that keeps no history, nor for an explicit task ID
+    /// an earlier run used, which the task would have been refused.
     pub fn record_unstarted(
         &mut self,
         task_index: usize,
         task_name: String,
         task_id: Option<String>,
+        exit_code: u8,
+        stopped_in: Option<&str>,
     ) -> Result<(), EvalError> {
         let task = *self.tasks().get(task_index).ok_or_else(|| {
             EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
         })?;
-        if !task.keep_history() {
+        let env = &self.loader.env;
+        if !task.keep_history()
+            || task_id
+                .as_deref()
+                .is_some_and(|id| env.history.earlier_run(id).is_some())
+        {
             return Ok(());
         }
-        let env = &self.loader.env;
         env.history.begin_task(
             &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
             HistoryTaskStart {
@@ -1058,9 +1066,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 git_root: env.git_root_dir.clone(),
             },
         );
+        if let Some(stage) = stopped_in {
+            env.history.note_stopped_in(stage);
+        }
         env.history.end_task(
             std::time::Duration::ZERO,
-            Some(130),
+            Some(exit_code),
             String::new(),
             String::new(),
             true,

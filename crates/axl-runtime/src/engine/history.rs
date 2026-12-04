@@ -23,8 +23,9 @@
 //! A task ID names one run, so an explicit one already here, in any
 //! workspace's folder, is refused to a task that keeps a history (see
 //! [`History::earlier_run`]). A task that keeps a history (every task but one
-//! that sets `task(keep_history = False)`) has its entry made when it starts,
-//! holding its record, `task.json` (see [`task_record`]): what ran, where,
+//! that sets `task(keep_history = False)`) has its entry made when it starts
+//! (or, for a run a stop ended before its task began, as it ends), holding
+//! its record, `task.json` (see [`task_record`]): what ran, where,
 //! how it ended, and each of its Bazel invocations, with a summary of each
 //! one's build event stream; and its output, `output.log` and `output.ansi`
 //! (see [`crate::out::keep_output`]). A subfolder per Bazel invocation that
@@ -1670,6 +1671,14 @@ impl History {
                     r.links.push(link);
                 }
             });
+        }
+    }
+
+    /// A stop came in the CLI's start-up `stage`, before the task began: its
+    /// record says so (`stopped_in`). Nothing without a record.
+    pub fn note_stopped_in(&self, stage: &str) {
+        if let Some(file) = self.task_record.lock().unwrap().as_ref() {
+            file.update(|r| r.stopped_in = Some(stage.to_owned()));
         }
     }
 

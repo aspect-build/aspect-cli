@@ -34,8 +34,9 @@
 //! `Cancellation.exit_code`, the run's verdict
 //! (`TaskInfo::cancelled_reading`), `run_with_terminal()` before its
 //! program starts and after it ends, a failed server or flag probe read as
-//! the stop, no client spawned after a stop, the Bazel version probe, and
-//! the bridge's last message (`bridge::finish`).
+//! the stop, no client spawned after a stop, the Bazel version probe, the
+//! bridge's last message (`bridge::finish`), and the CLI's start-up after
+//! each of its steps before the task begins (a stop ends it there).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

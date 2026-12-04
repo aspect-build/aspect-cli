@@ -162,6 +162,14 @@ pub struct TaskRecord {
     /// it also exited non-zero.
     #[serde(default)]
     pub cancelled: bool,
+    /// For a run a stop (Ctrl+C, SIGTERM, a hangup) ended before its task
+    /// began, the CLI's start-up stage the stop came in: `load` (reading the
+    /// AXL files and discovering the tasks), `configs` (running the
+    /// `config.axl` files) or `features` (from then until the task began:
+    /// reading the command line and running the features). Its task never
+    /// ran: no hook, no body. Absent for every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_in: Option<String>,
     /// Results pages and the like (`ctx.std.history.link`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
