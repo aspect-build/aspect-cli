@@ -757,7 +757,7 @@ def config(ctx: ConfigContext):
 
 **`entry.id` does not identify a spawn.** Bazel numbers only the entries something else refers to by id, so every `spawn` arrives with `id = 0`. Name or deduplicate one with the resolver's `spawn_key(spawn)` — its primary output path — not with the id.
 
-**Hooks fire during the build only when the task has a drain loop to pump from.** The tasks with a `sleep_iter` tick loop (`lint`, `format`, `gazelle`, `warming`, `delivery`, `run`) call `pump` every tick. `build` and `test` pump from `bazel/invocation.axl`'s `on_event`, whose loop exists only when something created a BES event iterator — an `exec_log_event` hook does not, deliberately: a BEP file and a parsed event stream are a real cost to impose on a feature that reads no build events. With no iterator every hook fires in `close` instead, still before `wait()` and still with every entry. The contract is completeness, not timeliness. `cache diff`'s wired spawn is the one site that pumps nothing at all for that reason — it asks for no event stream, so every one of its hooks fires from `close`.
+**Hooks fire during the build only when the task has a drain loop to pump from.** The tasks with a `sleep_iter` tick loop (`lint`, `format`, `gazelle`, `warming`, `delivery`, `run`) call `pump` every tick. `build` and `test` pump from `bazel/invocation.axl`'s `on_event`, whose loop exists only when something created a BES event iterator — an `exec_log_event` hook does not, deliberately: turning every build event into a value for AXL is a real cost to impose on a feature that reads no build events (the stream the runtime reads for itself, in a run the history keeps a record of, is read in Rust and drives no loop). With no iterator every hook fires in `close` instead, still before `wait()` and still with every entry. The contract is completeness, not timeliness. `cache diff`'s wired spawn is the one site that pumps nothing at all for that reason — it asks for no event stream (`build_events = False`), so every one of its hooks fires from `close`.
 
 **Which invocation is this?** A task can drive Bazel more than once — `aspect delivery` does it three times (phases 1 and 3 dispatch; the phase-2 checksum re-run deliberately does not, see [`exec_log_wiring.rs`](../exec_log_wiring.rs)), `cache diff` also three (only `--mode=precise`'s pre-pass dispatches), a retry loop opens a fresh handle per attempt, and `run`, `build` and `test --watch` one per rerun — and an entry carries nothing identifying which invocation produced it. The hook's `TaskContext` does:
 
@@ -836,7 +836,8 @@ The flow of a task that drives one Bazel invocation itself, condensed from [`war
 ```python
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "now_ms", "process_event", "usable_bb_clientd_root")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "now_ms", "process_event")
+load("./private/lib/bb_clientd.axl", "usable_bb_clientd_root")
 load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/<kind>_results.axl", "conclusion", "init_data")
 

@@ -9,7 +9,8 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "redact_flags", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "strip_url_creds", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
+load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "redact_flags", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "strip_url_creds", "summary_title_state", "testlog_path", "testlogs_dir", "truncate_label")
+load("./bb_clientd.axl", "testonly_usable_root_of")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -2180,6 +2181,7 @@ def _make_multi_bucket_failure():
         {"label": "//pkg/c:test", "kind": "cc_test", "status": "timeout"},
     ]
     r["bazel"]["failed_test_total"] = 3
+    r["bazel"]["stream"] = "finished"
     return r
 
 def _test_invocation_state_counts_names_every_failure_bucket(ctx):
@@ -2215,9 +2217,12 @@ def _test_invocation_state_counts_empty_while_running_or_aborted(ctx):
 
 def _test_invocation_state_counts_singular(ctx):
     r = init_data()
+    r["bazel"]["stream"] = "finished"
     r["bazel"]["targets_total"] = 1
     r["bazel"]["failed_targets"] = [{"label": "//a:b", "kind": "cc_library"}]
     _eq("one target, singular noun", invocation_state_counts(r, "failed"), "1 target failed to build")
+    r["bazel"]["stream"] = ""
+    _eq("no BuildFinished: no counts", invocation_state_counts(r, "failed"), "")
 
 def _test_cached_tests_sentence_all_cached(ctx):
     r = init_data()
@@ -2259,6 +2264,12 @@ def _test_report_is_json_encodable(ctx):
     encoded = json.encode(report)
     _eq("encodes to a non-empty string", len(encoded) > 0, True)
     _eq("round-trips", json.decode(encoded)["schema_version"], SCHEMA_VERSION)
+
+    # Its counts say what the build did once Bazel sent BuildFinished, or the
+    # task was cancelled; not for a stream cut short, or none.
+    for stream, status, cancelled, known in [("finished", "failed", False, True), ("started", "failed", False, False), ("", "failed", False, False), ("started", "failed", True, True), ("", "aborted", True, True)]:
+        cut = dict(data, bazel = dict(data["bazel"], stream = stream))
+        _eq("counts known, stream %r, %s, cancelled %s" % (stream, status, cancelled), build_report(cut, status, cancelled = cancelled)["task"]["counts_known"], known)
 
 def _test_report_encodes_lint_comment_urls_without_mutating_data(ctx: TaskContext) -> None:
     data = init_data()

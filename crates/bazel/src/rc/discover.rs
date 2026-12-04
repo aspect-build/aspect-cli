@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 
 use super::BazelrcError;
 
-/// Discover the ordered list of bazelrc files to load.
+/// Discover the ordered list of bazelrc files to load, `bazelrc_env` the
+/// value of `$BAZELRC` (comma-separated files) to read them with.
 pub(crate) fn discover_rc_files(
     workspace_root: &Path,
     startup_flags: &[impl AsRef<str>],
+    bazelrc_env: Option<&str>,
 ) -> Result<Vec<PathBuf>, BazelrcError> {
     let mut no_system_rc = false;
     let mut no_workspace_rc = false;
@@ -58,7 +60,7 @@ pub(crate) fn discover_rc_files(
         }
 
         // BAZELRC env var (comma-separated)
-        if let Ok(env_val) = std::env::var("BAZELRC") {
+        if let Some(env_val) = bazelrc_env {
             for part in env_val.split(',') {
                 let p = PathBuf::from(part.trim());
                 if !p.as_os_str().is_empty() {

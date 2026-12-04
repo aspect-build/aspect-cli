@@ -284,7 +284,10 @@ impl SourcePolicy {
 
     /// `(stream on, export its telemetry)` for a build that asked for the
     /// stream as `requested`, while `exporting` says an exporter takes that
-    /// telemetry. `Always` turns the stream on only when one does.
+    /// telemetry. `Always` turns the stream on only when one does. A build
+    /// whose caller turned its stream off (`build_events = False`) is
+    /// resolved here only when it keeps logs, which read the stream;
+    /// otherwise off wins (`Build::spawn`).
     pub fn resolve(self, requested: bool, exporting: bool) -> (bool, bool) {
         match self {
             SourcePolicy::Auto => (requested, requested && exporting),

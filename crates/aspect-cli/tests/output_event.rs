@@ -11,6 +11,11 @@
 //! * A cancelled build still forwards what Bazel prints while it winds down.
 //! * A console nothing shows gives Bazel a PTY only where there is a size
 //!   for it.
+//! * A repo task's own builds are counted as the built-in tasks' are, in the
+//!   failure summary, the record and `aspect history info`, from a stream
+//!   that uploads nothing and writes a build event file Bazel's own rc names;
+//!   a build with no stream (`build_events = False`, or no history) shows no
+//!   counts.
 
 #![cfg(unix)]
 
@@ -19,7 +24,7 @@ mod common;
 use common::{base_env, basil_bin};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The `intercept` stage's `timeout_ms`. A held line answered by a hook is
@@ -1076,4 +1081,328 @@ fn a_bridged_runs_record_has_its_console_and_no_bridge_messages() {
 fn a_bridged_childs_bazel_has_the_screens_size() {
     let (_, _, ansi) = bridged_build("stderr_kind");
     assert!(ansi.contains("stderr: a terminal of 91x17"), "{ansi}");
+}
+
+/// A repo task of two builds that fail, `//pkg:bin` by itself and then
+/// `//pkg:broken` blocking `//pkg:bin`, as `twobuilds`.
+const TWO_FAILED_BUILDS: &str = r#"def _impl(ctx):
+    first = ctx.bazel.build("//pkg:bin", flags = ["--scenario=bin_fails_itself"]).wait().success
+    second = ctx.bazel.build("//pkg:all", flags = ["--scenario=bin_blocked_by_broken"]).wait().success
+    return 0 if first and second else 1
+
+twobuilds = task(implementation = _impl, summary = "x")
+"#;
+
+/// The one run's record in `root`'s history, and its entry folder.
+fn the_record(root: &Path) -> (PathBuf, serde_json::Value) {
+    let entries = common::history_entries(&root.join("history"));
+    assert_eq!(entries.len(), 1, "one run kept: {entries:?}");
+    let text = std::fs::read_to_string(entries[0].join("task.json")).expect("task.json");
+    (
+        entries[0].clone(),
+        serde_json::from_str(&text).expect("a record"),
+    )
+}
+
+/// A repo task's own `ctx.bazel.build` calls, which pass no build events
+/// of their own, are counted as the built-in tasks' are: each build's
+/// failure summary counts what failed and what was blocked, the run's record
+/// keeps each build's summary, and `aspect history info` says what failed
+/// over the run and in each build.
+#[test]
+fn a_repo_tasks_failed_builds_are_counted() {
+    let dir = workspace("twobuilds.axl", |_| TWO_FAILED_BUILDS.to_string());
+    let out = aspect(dir.path(), "twobuilds")
+        .output()
+        .expect("running aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("✗ //pkg:bin"), "{stderr}");
+    assert!(stderr.contains("✗ //pkg:broken"), "{stderr}");
+    assert!(
+        stderr.contains("\n0 built, 1 failed · 0 tests passed, 0 failed"),
+        "the first build's counts: {stderr}"
+    );
+    assert!(
+        stderr.contains("\n0 built, 1 failed, 1 blocked · 0 tests passed, 0 failed"),
+        "the second build's counts: {stderr}"
+    );
+    assert!(!stderr.contains("Bazel exited 1"), "{stderr}");
+
+    let (_, record) = the_record(dir.path());
+    let summaries: Vec<_> = record["bazel"]
+        .as_array()
+        .expect("its builds")
+        .iter()
+        .map(|b| {
+            let s = &b["summary"];
+            (
+                s["targets_failed_own"].as_u64(),
+                s["targets_blocked"].as_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        [(Some(1), Some(0)), (Some(1), Some(1))],
+        "{record:#}"
+    );
+
+    let id = record["task"]["id"].as_str().expect("its id").to_owned();
+    let shown = aspect(dir.path(), "history")
+        .args(["info", &id])
+        .output()
+        .expect("running aspect history info");
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.status.success(), "{text}");
+    assert!(text.contains(" · exit 1 · 2 failed · "), "{text}");
+    assert!(
+        text.contains("targets 0 built, 1 failed, 1 blocked, 0 skipped"),
+        "{text}"
+    );
+}
+
+/// A repo task of one build that fails, `//pkg:broken` blocking
+/// `//pkg:bin` (basil's `scenario`, unless `flags` name another), as
+/// `onebuild`, and as `nohistory`, which keeps no history: `flags` (an AXL
+/// list) added to its flags, and `args`, unless empty, more arguments of its
+/// `ctx.bazel.build` (`build_events = False`).
+fn one_failed_build(flags: &str, args: &str) -> String {
+    format!(
+        r#"def _impl(ctx):
+    build = ctx.bazel.build("//pkg:all", flags = ["--scenario=bin_blocked_by_broken"] + {flags}{args})
+    return 0 if build.wait().success else 1
+
+onebuild = task(implementation = _impl, summary = "x")
+nohistory = task(implementation = _impl, summary = "x", keep_history = False)
+"#,
+        args = if args.is_empty() {
+            String::new()
+        } else {
+            format!(", {args}")
+        },
+    )
+}
+
+/// Run `task` in `root` with basil logging its command lines, off a
+/// bb_clientd runner; the run's output and the Bazel `build` command lines.
+fn run_logged(root: &Path, task: &str) -> (Output, Vec<String>) {
+    let argv = root.join("argv.log");
+    let out = aspect(root, task)
+        .env("BASIL_ARGV_LOG", &argv)
+        .env("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD", "1")
+        .output()
+        .expect("running aspect");
+    let builds = std::fs::read_to_string(&argv)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.split_whitespace().any(|w| w == "build"))
+        .map(str::to_owned)
+        .collect();
+    (out, builds)
+}
+
+/// Whether the one run's record in `root` has a summary for each build.
+fn summarized(root: &Path) -> bool {
+    let (_, record) = the_record(root);
+    record["bazel"]
+        .as_array()
+        .expect("its builds")
+        .iter()
+        .all(|b| b.get("summary").is_some())
+}
+
+const NO_PATH_CONVERSION: &str = "--nobuild_event_binary_file_path_conversion";
+
+/// A stream the runtime owns, on for itself or for kept action logs, has
+/// Bazel name the files its events name where it wrote them, uploading none,
+/// off a bb_clientd runner; a caller's stream (`build_events = True`, an
+/// iterator, a file sink) keeps Bazel's default, and a build whose flags or
+/// own `.bazelrc` set it is left to that. Either way the build is counted.
+#[test]
+fn a_stream_read_only_here_turns_off_path_conversion() {
+    for (rc, flags, args, local) in [
+        ("", "[]", "", true),
+        ("", "[]", r#"keep_action_logs = "failed""#, true),
+        ("", "[]", "build_events = True", false),
+        (
+            "",
+            "[]",
+            "build_events = [bazel.build_events.iterator()]",
+            false,
+        ),
+        (
+            "",
+            "[]",
+            r#"build_events = [bazel.build_events.file(path = "mine.bin")]"#,
+            false,
+        ),
+        (
+            "",
+            r#"["--build_event_binary_file_path_conversion"]"#,
+            "",
+            false,
+        ),
+        (
+            "build --build_event_binary_file_path_conversion\n",
+            "[]",
+            "",
+            false,
+        ),
+    ] {
+        let dir = workspace("onebuild.axl", |_| one_failed_build(flags, args));
+        std::fs::write(dir.path().join(".bazelrc"), rc).expect(".bazelrc");
+        let (out, builds) = run_logged(dir.path(), "onebuild");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args}: {stderr}");
+        assert_eq!(builds.len(), 1, "{builds:?}");
+        assert_eq!(
+            builds[0].contains(NO_PATH_CONVERSION),
+            local,
+            "{rc} {flags} {args}: {}",
+            builds[0]
+        );
+        assert!(
+            stderr.contains("\n0 built, 1 failed, 1 blocked · "),
+            "{args}: {stderr}"
+        );
+        assert!(summarized(dir.path()), "{rc} {flags} {args}");
+    }
+}
+
+/// The builtin `build` task, whose events go to no BES backend, has them
+/// name local files off a bb_clientd runner, which this machine is not
+/// (`local_event_paths_flags` covers a runner with a mount).
+#[test]
+fn a_builtin_build_off_bb_clientd_turns_off_path_conversion() {
+    let dir = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=bin_blocked_by_broken")
+"#
+        .to_string()
+    });
+    let argv = dir.path().join("argv.log");
+    let out = aspect(dir.path(), "build")
+        .arg("//pkg:all")
+        .env("BASIL_ARGV_LOG", &argv)
+        .env("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD", "1")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let log = std::fs::read_to_string(&argv).expect("argv.log");
+    let build = log
+        .lines()
+        .find(|l| l.split_whitespace().any(|w| w == "build"))
+        .expect("a build");
+    assert_eq!(build.matches(NO_PATH_CONVERSION).count(), 1, "{build}");
+}
+
+/// A build Bazel refuses (`--config=nosuch`), which sends no `BuildFinished`,
+/// shows no counts that would say it built nothing: not in its failure
+/// summary, not in `aspect history info`, whose record marks its summary
+/// `unfinished`.
+#[test]
+fn a_refused_config_shows_no_counts() {
+    let dir = workspace("onebuild.axl", |_| {
+        one_failed_build(
+            r#"["--config=nosuch", "--scenario=rejects_command_line"]"#,
+            "",
+        )
+    });
+    let (out, _) = run_logged(dir.path(), "onebuild");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Bazel's raw log: "), "{stderr}");
+    assert!(!stderr.contains(" built, "), "{stderr}");
+    let (_, record) = the_record(dir.path());
+    assert_eq!(
+        record["bazel"][0]["summary"]["unfinished"], true,
+        "{record:#}"
+    );
+    let id = record["task"]["id"].as_str().expect("its id").to_owned();
+    let shown = aspect(dir.path(), "history")
+        .args(["info", &id])
+        .output()
+        .expect("running aspect history info");
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.status.success(), "{text}");
+    assert!(text.contains("Bazel 1 "), "{text}");
+    assert!(!text.contains(" built, "), "{text}");
+}
+
+/// A `--build_event_binary_file` Bazel's own rc names, for a build the CLI
+/// renders no rc for, is read as Bazel reads it: a `--config` section the
+/// caller does not select names none, and one it selects names the file the
+/// CLI's stream then writes as a copy. Either way the build is counted.
+#[test]
+fn a_build_event_file_bazels_own_rc_names_is_written_when_selected() {
+    for (flags, written) in [("[]", false), (r#"["--config=ci"]"#, true)] {
+        let dir = workspace("onebuild.axl", |_| one_failed_build(flags, ""));
+        std::fs::write(
+            dir.path().join(".bazelrc"),
+            "build:ci --build_event_binary_file=ci.bin\n",
+        )
+        .expect(".bazelrc");
+        let (out, _) = run_logged(dir.path(), "onebuild");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("\n0 built, 1 failed, 1 blocked · "),
+            "{flags}: {stderr}"
+        );
+        assert!(summarized(dir.path()), "{flags}");
+        let ci = dir.path().join("ci.bin");
+        assert_eq!(ci.is_file(), written, "{flags}: {}", ci.display());
+        if written {
+            assert!(
+                std::fs::metadata(&ci).expect("ci.bin").len() > 0,
+                "the stream, copied"
+            );
+        }
+    }
+}
+
+/// `build_events = False` turns the stream off, even in a run the history
+/// keeps a record of: no file on Bazel's command line, no summary in the
+/// record, and no counts in the failure summary, which would say it built
+/// nothing.
+#[test]
+fn build_events_false_streams_nothing() {
+    let dir = workspace("onebuild.axl", |_| {
+        one_failed_build("[]", "build_events = False")
+    });
+    let (out, builds) = run_logged(dir.path(), "onebuild");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(builds.len(), 1, "{builds:?}");
+    assert!(
+        !builds[0].contains("--build_event_binary_file"),
+        "{}",
+        builds[0]
+    );
+    let (_, record) = the_record(dir.path());
+    assert!(record["bazel"][0].get("summary").is_none(), "{record:#}");
+    assert!(stderr.contains("✗ Bazel exited 1"), "{stderr}");
+    assert!(!stderr.contains(" built, "), "{stderr}");
+}
+
+/// A task that keeps no history, outside the TUI, has no stream: its failure
+/// summary names Bazel's exit and raw log and leaves out the counts.
+#[test]
+fn a_build_with_no_stream_prints_no_counts() {
+    let dir = workspace("onebuild.axl", |_| one_failed_build("[]", ""));
+    let (out, builds) = run_logged(dir.path(), "nohistory");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        !builds[0].contains("--build_event_binary_file"),
+        "{}",
+        builds[0]
+    );
+    assert!(stderr.contains("✗ Bazel exited 1"), "{stderr}");
+    assert!(stderr.contains("Bazel's raw log: "), "{stderr}");
+    assert!(!stderr.contains(" built, "), "{stderr}");
 }

@@ -15,7 +15,9 @@
 //! failures of their own ([`Summary::unlisted_failed`]) and targets blocked
 //! by others' failures ([`Summary::unlisted_blocked`]), so a count over
 //! several builds takes each label once. A retry of the build in one stream
-//! starts again at its `Started`, so the summary is the last attempt's.
+//! starts again at its `Started`, so the summary is the last attempt's. One
+//! whose stream ended without Bazel's `BuildFinished` is marked
+//! ([`Summary::unfinished`]): its tallies are not what the build did.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -80,6 +82,12 @@ pub struct Summary {
     /// each once, in order, as [`Summary::unlisted_failed`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unlisted_blocked: Vec<String>,
+    /// The stream ended without Bazel's `BuildFinished` (a command line or
+    /// `--config` Bazel refused, a crash, a stream cut short): its tallies
+    /// are what came, not what the build did. False in an older CLI's
+    /// summary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
 }
 
 /// One failure.
@@ -134,6 +142,7 @@ pub fn filter() -> SubscriberFilter<Arc<BuildEventEnvelope>> {
         |envelope: &Arc<BuildEventEnvelope>| match envelope.event.payload.as_ref() {
             Some(
                 Payload::Started(_)
+                | Payload::Finished(_)
                 | Payload::Configured(_)
                 | Payload::Completed(_)
                 | Payload::Aborted(_)
@@ -201,6 +210,8 @@ pub struct Tally {
     /// that failed analysis or loading, or a target that failed with no
     /// action of its own (a missing source file).
     own_failures: indexmap::IndexMap<String, OwnFailure>,
+    /// Whether Bazel's `BuildFinished` came ([`Summary::unfinished`]).
+    finished: bool,
 }
 
 /// Whether a failed `TargetCompleted` of `label` (`event`, `message` whether
@@ -247,6 +258,7 @@ impl Tally {
     pub fn event(&mut self, event: &BuildEvent) {
         let id = event.id.as_ref().and_then(|id| id.id.as_ref());
         match (event.payload.as_ref(), id) {
+            (Some(Payload::Finished(_)), _) => self.finished = true,
             (Some(Payload::Started(started)), _) => {
                 *self = Tally::default();
                 self.summary.invocation_id = started.uuid.clone();
@@ -570,6 +582,7 @@ impl Tally {
         unlisted.extend(std::mem::take(&mut self.unlisted_tests));
         self.summary.unlisted_failed = unlisted.into_iter().collect();
         self.summary.tests_failed_to_build = Some(self.tests_failed_to_build);
+        self.summary.unfinished = !self.finished;
         let mut spread: std::collections::HashMap<&str, (i32, i32)> = Default::default();
         for f in &self.summary.failures {
             if let Some((run, shard, _)) = f.attempt {
@@ -723,6 +736,29 @@ mod tests {
             tally.event(e);
         }
         tally.finish()
+    }
+
+    /// A stream with Bazel's `BuildFinished` is finished, one that ended
+    /// without it (none at all, or cut short) is not, and a retry's
+    /// `Started` takes back the earlier attempt's.
+    #[test]
+    fn a_stream_without_build_finished_is_unfinished() {
+        let started = || {
+            ev(
+                Id::Started(BuildStartedId {}),
+                Payload::Started(BuildStarted::default()),
+            )
+        };
+        let finished = || {
+            ev(
+                Id::BuildFinished(Default::default()),
+                Payload::Finished(Default::default()),
+            )
+        };
+        assert!(summarize(&[]).unfinished);
+        assert!(summarize(&[started()]).unfinished);
+        assert!(!summarize(&[started(), finished()]).unfinished);
+        assert!(summarize(&[started(), finished(), started()]).unfinished);
     }
 
     #[test]

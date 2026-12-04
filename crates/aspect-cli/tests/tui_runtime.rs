@@ -353,9 +353,9 @@ builds = task(implementation = _impl, summary = "x", args = {"flags": args.strin
 /// A build event stream the runtime turns on for its own readers alone
 /// (here, for the TUI to follow a run) has no paths turned into remote URIs
 /// (`--nobuild_event_binary_file_path_conversion`), so a remote cache that
-/// does not answer holds up no upload, nor the next command; a caller's
-/// own setting of it, after, outranks it. Bazel's default stays for a
-/// stream the task asked for, one a caller named a file for, and on a
+/// does not answer holds up no upload, nor the next command. A caller's
+/// own setting of it is left to the caller, and Bazel's default stays for
+/// a stream the task asked for, one a caller named a file for, and on a
 /// bb_clientd runner, which reads the stream's `bytestream://` URIs
 /// through its mount.
 #[test]
@@ -369,14 +369,7 @@ fn the_runtimes_own_build_events_turn_no_paths_into_uris() {
         false,
         &no_runner,
     );
-    let (ours, after) = (
-        theirs.find(OFF),
-        theirs.rfind(" --build_event_binary_file_path_conversion"),
-    );
-    assert!(
-        ours.is_some() && after > ours,
-        "the caller's after the runtime's: {theirs}"
-    );
+    assert!(!theirs.contains(OFF), "the caller's own setting: {theirs}");
     let asked = task_build_argv("", true, &no_runner);
     assert!(!asked.contains(OFF), "asked for by the task: {asked}");
     let asked_dir = tempfile::tempdir().expect("temp dir");

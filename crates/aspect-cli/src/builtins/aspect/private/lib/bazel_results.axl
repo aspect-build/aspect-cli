@@ -51,6 +51,7 @@ surface still shows the failing label + action mnemonics + the CI link.
 
 load("@aspect//bazel/trait.axl", "exit_code_of", "exit_codes")
 load("@std//time.axl", "time")
+load("./bb_clientd.axl", "bb_clientd_root", "usable_bb_clientd_root")
 load("./ci.axl", "detect_ci_host", "resolve_build_url")
 load(
     "./environment.axl",
@@ -60,6 +61,7 @@ load(
     "feature_logger",
     "is_aspect_workflows_runner",
 )
+load("./history_query.axl", "history_query")
 load("./lifecycle.axl", "Phases", "phases")
 load("./log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_action_snippet", "extract_junit_failure", "extract_snippet", "has_snippet")
 load("./path_glob.axl", "match_path")
@@ -99,11 +101,6 @@ MIN_HEARTBEAT_INTERVAL_MS = 5000
 # events.done). 250ms = 4 wake-ups/sec; short enough that event-quiet stretches
 # don't stall the loop.
 BES_DRAIN_TICK_MS = 250
-
-# Default bb_clientd FUSE mount root on Aspect Workflows runners, used for
-# runners that predate the ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT platform env
-# (see bb_clientd_root).
-_DEFAULT_BB_CLIENTD_ROOT = "/mnt/ephemeral/buildbarn/bb_clientd"
 
 # TestSummary overall_status values from BlazeTestStatus proto enum. starbuf_derive
 # lowercases CamelCase to snake_case: Failed → "failed", FailedToBuild → "failed_to_build".
@@ -224,29 +221,6 @@ def test_result_cached(payload) -> bool:
         bes_get(bes_get(payload, "execution_info", None), "cached_remotely", False),
     )
 
-def bb_clientd_root(env: std.Env) -> str | None:
-    """Resolve the bb_clientd mount root for bytestream:// URI resolution.
-
-    None when the runner declares it has no bb_clientd
-    (ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD=1) — bytestream URIs cannot be
-    resolved locally at all, so callers should skip remote-blob reads.
-    Otherwise the runner-exported ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT, falling
-    back to the legacy hard-coded root for runners predating the env vars,
-    a trailing `/` left out.
-
-    An implementation detail of the runner platform, deliberately absent from
-    the public `@aspect//helpers.axl` facade: user code resolves URIs through
-    `file_uri_to_path(env, uri)`, which reads the same configuration.
-    """
-    return _root_of(env.var)
-
-def _root_of(var) -> str | None:
-    """`bb_clientd_root` by `var`, a reader of the environment."""
-    if var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD"):
-        return None
-    root = var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT") or _DEFAULT_BB_CLIENTD_ROOT
-    return root.rstrip("/") or "/"
-
 def file_uri_to_path(env: std.Env, uri) -> str:
     """Convert a Bazel output `file://` or `bytestream://` URI to a local path.
 
@@ -296,51 +270,6 @@ def uri_to_path_under_root(uri, bb_root) -> str:
             blob_size = parts[3] if len(parts) > 3 else ""
         return bb_root + "/cas/" + host + "/blobs/" + digest_fn + "/file/" + blob_hash + "-" + blob_size
     return uri
-
-def bb_clientd_mounted(std, root) -> bool:
-    """True when a bb_clientd virtual filesystem is mounted at `root`.
-
-    Read from /proc/self/mounts: procfs never blocks, while stat()ing the
-    mount root would be served by the (possibly wedged) bb_clientd daemon
-    itself; a line's mount point, its spaces, tabs, newlines and
-    backslashes octal-escaped as procfs writes them. Without procfs (macOS)
-    fall back to a direct existence check. The runtime's own
-    (`build.rs`'s `usable_bb_clientd_root`) is held to the same cases
-    (`bb_clientd_cases.json`).
-    """
-    return _mounted_in(root, std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
-
-def _mounted_in(root: str, mounts, exists) -> bool:
-    """`bb_clientd_mounted` by `mounts` (`/proc/self/mounts`, None without
-    procfs) and `exists`, a check of a path."""
-    if mounts:
-        escaped = root.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
-        for line in mounts.split("\n"):
-            fields = line.split(" ")
-            if len(fields) > 1 and fields[1] == escaped:
-                return True
-        return False
-    return exists(root)
-
-def usable_bb_clientd_root(std) -> str | None:
-    """The bb_clientd root `bytestream://` URIs should resolve through, or None.
-
-    `bb_clientd_root` narrowed to a mount that is actually present: a runner
-    can declare (or default to) a root nothing is mounted at, and resolving
-    through it yields paths that never exist. None routes bytestream URIs to
-    the output-tree fallback in `local_output_path`. Resolve once per task and
-    pass the result to `process_event`.
-    """
-    return testonly_usable_root_of(std.env.var, lambda: std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
-
-def testonly_usable_root_of(var, read_mounts, exists) -> str | None:
-    """`usable_bb_clientd_root` by `var` (the environment), `read_mounts`
-    (`/proc/self/mounts`, read only for a root to look for; None without
-    procfs) and `exists`, for a test to give each its own."""
-    root = _root_of(var)
-    if root != None and not _mounted_in(root, read_mounts(), exists):
-        return None
-    return root
 
 def local_output_path(file, bb_root, base_dir = "") -> str:
     """Best local path for a BES `File`, or "".
@@ -3947,14 +3876,14 @@ def invocation_state_counts(data, status):
     counts have to be in the title to be seen at all.
 
     A failure lists only failure buckets; everything else omits them. Returns ""
-    while running, aborted, or failed with a stream that never reached its
-    BuildFinished, where partial counts would mislead: callers fall back to
-    `compute_invocation_state`.
+    while running, aborted, or failed with no BuildFinished (no stream, or
+    one cut short: `history_query.counts_known`), where partial counts would
+    mislead: callers fall back to `compute_invocation_state`.
     """
     bz = data["bazel"]
     if bz.get("aborted", False) or status in ("running", "failing"):
         return ""
-    if status == "failed" and bz.get("stream") == "started":
+    if status == "failed" and not history_query.counts_known(bz.get("stream") == "finished", False):
         return ""
     counts = _compute_bucket_counts(data)
 
@@ -5489,7 +5418,7 @@ def _results_new(ctx, command, report_uploader = None):
         ph = ph,
         data = data,
         # Emit BES events only when a status surface is listening (no
-        # surfaces → bazel runs with no BEP file).
+        # surfaces → no event iterator).
         live = bool(ctx.traits[Phases].task_update),
         setup = setup,
         attempt = attempt,

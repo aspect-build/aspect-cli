@@ -46,6 +46,7 @@ _screen = tui_testing.screen
 _role = tui_testing.role
 _REUSED = tui_testing.REUSED
 _SUCCESS = tui_testing.SUCCESS
+_FAILED = struct(exit_code = struct(name = "BUILD_FAILURE", code = 1))
 ANSI = term_text.ANSI
 CONTROLS = term_text.CONTROLS
 elapsed = term_text.elapsed
@@ -74,7 +75,20 @@ progress_counts = failure_records.progress_counts
 repaired = bazel.build_events.repaired
 excerpt_rows = failures.excerpt_rows
 failure_detail = failures.failure_detail
-failure_summary = failures.failure_summary
+
+def _finished(state: dict) -> dict:
+    """`state` as a build Bazel finished, its `BuildFinished` in where the
+    fixture has none, so its failure summary counts it
+    (`failures.counts_known_in`); a cancelled one as it is."""
+    inv = state.get("inv") or {}
+    if "build_finished" in inv or state.get("cancelling") or state.get("cancelled"):
+        return state
+    return dict(state, inv = dict(inv, build_finished = struct(exit_code = struct(name = "", code = state.get("bazel_exit") or 0))))
+
+def failure_summary(state, *args, **kwargs):
+    """`failures.failure_summary` of a build Bazel finished (`_finished`)."""
+    return failures.failure_summary(_finished(state), *args, **kwargs)
+
 quoted_rows = failures.testonly_quoted_rows
 test_group = failures.testonly_test_group
 action_counts = tui_actions.action_counts
@@ -103,7 +117,7 @@ paste_text = tui_log.testonly_paste_text
 def _summary(state, task_id, tty, max_entries = None):
     """The run's failure summary as the Failures tab and the console have
     it (`failures.failure_summary`), over the state's own log and exit."""
-    return failures.failure_summary(state, task_id, tty, state.get("log_path", "") or state.get("log_named", ""), None, None, state.get("cols", 100), state.get("bazel_exit"), max_entries = max_entries, log_named = state.get("log_kept", True))
+    return failure_summary(state, task_id, tty, state.get("log_path", "") or state.get("log_named", ""), None, None, state.get("cols", 100), state.get("bazel_exit"), max_entries = max_entries, log_named = state.get("log_kept", True))
 
 say_note = tui_log.say_note
 _shows = tui_log.testonly_shows
@@ -842,7 +856,7 @@ def _goldens(ctx, view_state, act, update):
         {"id": "remote-miss", "severity": "suggestion", "title": "41% of actions missed the cache", "body": "Use a remote cache."},
         {"id": "disk-full", "severity": "warning", "title": "the disk is 98% full", "body": ""},
     ], tab = "tips", ended = True, building = False)
-    viewed = dict(_screen(ctx, ["console line"], fails = [act], ended = True, building = False, succeeded = False), **{k: view_state[k] for k in ["read", "ansi", "controls", "env"] if k in view_state})
+    viewed = dict(_screen(ctx, ["console line"], fails = [act], ended = True, building = False, succeeded = False, inv = {"build_finished": _FAILED}), **{k: view_state[k] for k in ["read", "ansi", "controls", "env"] if k in view_state})
     for k in view_state:
         if k not in viewed:
             viewed[k] = view_state[k]
@@ -860,7 +874,7 @@ def _goldens(ctx, view_state, act, update):
         ("final-140", finished, 140, 30),
         ("final-80", finished, 80, 30),
         ("success", _screen(ctx, log + ["INFO: Build completed successfully, 9 total actions"], ended = True, succeeded = True, building = False), 100, 30),
-        ("failure", _screen(ctx, log + ["ERROR: Build did NOT complete successfully"], fails = [act], ended = True, succeeded = False, building = False), 100, 30),
+        ("failure", _screen(ctx, log + ["ERROR: Build did NOT complete successfully"], fails = [act], ended = True, succeeded = False, building = False, inv = {"build_finished": _FAILED}), 100, 30),
         ("failures-log", viewed, 100, 30),
         ("tips", tipped, 100, 30),
         ("narrow", _screen(ctx, log, **running), 40, 12),
@@ -1727,6 +1741,21 @@ def _impl(ctx: TaskContext) -> int:
     many["counts"]["log_kinds"] = {"ran": 1394, "disk": 58, "remote": 0}
     shown = _visible(render(many, 140, 30))
     _eq("counts with thousands separators", ["12,345 analyzed" in shown, "12,000 built" in shown], [True, True])
+
+    # A build that ended with no `BuildFinished` (no stream, a refused
+    # flag) shows no counts, which would read as having built nothing;
+    # with one, or cancelled, its counts.
+    for name, fields, counted in [
+        ("no BuildFinished", {}, False),
+        ("finished", {"inv": {"build_finished": struct(exit_code = struct(name = "BUILD_FAILURE", code = 1))}}, True),
+        ("cancelled", {"cancelled": True}, True),
+    ]:
+        st = _screen(ctx, ["x"], building = False, ended = True, panes = True, **fields)
+        st["counts"].update(configured = 1)
+        ended = _visible(render(st, 140, 30))
+        _eq("ended, %s: counted" % name, ("1 built" in ended or "0 built" in ended, "Counts   none: Bazel sent no build result" in ended, "1 analyzed" in ended), (counted, not counted, True))
+        metrics = "\n".join(metrics_lines(st))
+        _eq("Metrics, %s: counted" % name, ("built" in metrics, "none: Bazel sent no build result" in metrics, "analyzed" in metrics), (counted, not counted, True))
     _eq("whole counts, what runs and is pending too", ["3,830 of 8,563 evaluated" in shown, "1,394 ran · 58 cache hits" in shown, "58 disk cache" in shown, "16 running" in shown and "4,717 pending" in shown, "unclassified" in shown], [True, True, True, True, False])
     many["counts"].update(test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 9, tests_failed = 6)
     _eq("the Tests row's cached count", "Tests    9 passed, 6 failed (9 cached)" in _visible(render(many, 140, 30)), True)

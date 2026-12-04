@@ -218,8 +218,20 @@ impl Bazelrc {
         startup_flags: &[S1],
         flags: &[RcOption],
     ) -> Result<Self, BazelrcError> {
+        let bazelrc = std::env::var("BAZELRC").ok();
+        Self::new_with_bazelrc_env(root, startup_flags, flags, bazelrc.as_deref())
+    }
+
+    /// [`Bazelrc::new`], `$BAZELRC` read as `bazelrc_env` says rather than
+    /// from this process's environment.
+    pub fn new_with_bazelrc_env<S1: AsRef<str>>(
+        root: impl AsRef<Path>,
+        startup_flags: &[S1],
+        flags: &[RcOption],
+        bazelrc_env: Option<&str>,
+    ) -> Result<Self, BazelrcError> {
         let root = root.as_ref();
-        let rc_files = discover::discover_rc_files(root, startup_flags)?;
+        let rc_files = discover::discover_rc_files(root, startup_flags, bazelrc_env)?;
 
         let mut sources: Vec<PathBuf> = Vec::new();
         let mut options: HashMap<String, Vec<RcOption>> = HashMap::new();

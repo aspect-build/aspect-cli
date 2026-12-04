@@ -148,6 +148,7 @@ def _invalidate_action_nodes(ctx: TaskContext, rc, endpoint_auth_flags: list, an
     ctx.bazel.build(
         rc = rc,
         flags = flags,
+        build_events = False,
         stdout = None,
         stderr = ctx.std.fs.create(err_path),
         announce_version = False,
@@ -196,6 +197,7 @@ def _run_probe(ctx: TaskContext, patterns: list, anchor: str, rc, endpoint_auth_
     status = ctx.bazel.test(
         rc = rc,
         flags = flags,
+        build_events = False,
         stdout = None,
         stderr = ctx.std.fs.create(err_path),
         announce_version = announce_version,
@@ -252,9 +254,11 @@ def _build_missing_non_test(ctx: TaskContext, bazel_trait, patterns: list, rc, e
     anything not already cached — so it is also the only one that produces an
     execution log worth dispatching. `exec_log_event` hooks therefore fire here.
 
-    There is no `pump`: this spawn has no event stream and no drain loop to put
-    one in, so every hook fires from `close`, before `wait()`. That is the
-    documented fallback rather than a gap — see `@aspect//bazel/exec_log.axl`."""
+    There is no `pump`: this spawn asks for no event stream (`build_events =
+    False`, as the probe passes do, so none of `cache diff`'s Bazel traffic
+    is a stream's) and has no drain loop to put one in, so every hook fires
+    from `close`, before `wait()`. That is the documented fallback rather
+    than a gap; see `@aspect//bazel/exec_log.axl`."""
     err_path = "/tmp/aspect-cache-diff-build-{}.log".format(ctx.task.name)
     _t = time.monotonic()
     pattern_file = rc.flag_value("--target_pattern_file", command = "test")
@@ -263,6 +267,7 @@ def _build_missing_non_test(ctx: TaskContext, bazel_trait, patterns: list, rc, e
     build = ctx.bazel.build(
         rc = rc,
         flags = endpoint_auth_flags + pattern_flags + ["--remote_upload_local_results", "--keep_going"],
+        build_events = False,
         execution_log = xl.sinks or False,
         stdout = None,
         stderr = ctx.std.fs.create(err_path),

@@ -32,9 +32,10 @@ its builds as they ran:
   first message of a burst);
 - `events`, with `path`: the task history's copy of a build's event
   stream (`build.build_events_file`; every build of a bridged child has
-  one, asked for or not, so a `--build_event_binary_file` from the user's
-  own `.bazelrc`, which the CLI's flag outranks, is not written under the
-  TUI), or for a task that keeps no history
+  one unless its task passes `build_events = False`, and a
+  `--build_event_binary_file` the flags or an rc name, the user's own
+  `.bazelrc` included, is written as a copy of it), or for a task that
+  keeps no history
   the one in the run folder the TUI gave this run (`aspect-tui-*`, removed
   once the TUI has read the run), which the TUI follows itself, as the
   events have no JSON form;

@@ -5,6 +5,6 @@ exit 33
   │ Server terminated abruptly (error code: 14, error message: 'Socket closed', log file:
   │   '${OUTPUT_BASE}/server/jvm.out')
   log ${FIXTURE}/9.3.3.console
-0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
+Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
 ✗ Bazel exited 33

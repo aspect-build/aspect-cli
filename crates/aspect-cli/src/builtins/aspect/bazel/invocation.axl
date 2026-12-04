@@ -44,6 +44,7 @@ load(
     "build_events_iterator",
     "collect_bes_sinks",
     "dropped_bes_backends",
+    "local_event_paths_flags",
     "summarize_bes_upload",
 )
 load("@aspect//bazel/console.axl", "bazel_console")
@@ -51,6 +52,7 @@ load("@aspect//bazel/exec_log.axl", "bazel_exec_log")
 load("@aspect//bazel/flags.axl", "bazel_flags")
 load("@aspect//bazel/rc.axl", "bazel_rc")
 load("@aspect//bazel/trait.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "exit_code_of", "may_retry", "retry_attempts")
+load("../private/lib/bb_clientd.axl", "usable_bb_clientd_root")
 load("../private/lib/text.axl", "join_url")
 
 # Raised by a spawn that failed because the task was cancelled while Bazel
@@ -302,15 +304,19 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
         iterator = build_events_iterator(kinds = kinds, tick_ms = _FRAME_TICK_MS if framed else _TICK_MS)
 
     # `[]` would ENABLE BES with no consumer (the runtime treats an empty list as
-    # "stream on"); collapse to False so a local build with no sinks/iterator runs
-    # with no BEP file at all.
+    # "stream on"); collapse to None so a local build with no sinks/iterator asks
+    # for none and leaves it to the runtime, whose own readers want one in a run
+    # the history keeps a record of and under the TUI.
     be = ([iterator] if iterator else []) + list(inv.sinks)
-    build_events = be if be else False
+    build_events = be if be else None
 
     # Read the trait after `build_start`, which is a hook that may register an
     # `exec_log_event` subscription of its own, and freshly per attempt, since a
     # handle binds to exactly one build.
     xl = bazel_exec_log.open(inv.trait)
+
+    # Events only this process reads name local files, off a bb_clientd runner.
+    local_paths = local_event_paths_flags(inv.rc, inv.command, inv.sinks, usable_bb_clientd_root(inv.ctx.std))
 
     def start():
         if inv.command == "test":
@@ -322,7 +328,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 announce_version = inv.announce_version,
                 announce_command = inv.announce_command,
                 output = inv.output_processor,
-                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                flags = inv.rc_flags + _capture_flags(inv.output_processor) + local_paths + extra_flags,
                 *inv.patterns
             )
         else:
@@ -334,7 +340,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 announce_version = inv.announce_version,
                 announce_command = inv.announce_command,
                 output = inv.output_processor,
-                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                flags = inv.rc_flags + _capture_flags(inv.output_processor) + local_paths + extra_flags,
                 aspects = aspects,
                 *inv.patterns
             )

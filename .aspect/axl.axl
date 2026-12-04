@@ -35,7 +35,8 @@ load(
     lint_filter_suggestions_by_strategy = "testonly_filter_suggestions_by_strategy",
 )
 load("@aspect//private/lib/artifacts.axl", "artifact_name", "build_log_header", "build_log_relpath", "collect_build_action_logs", "dedup_path", "testlog_dest_dir")
-load("@aspect//private/lib/bazel_results.axl", "bb_clientd_root", "compute_reproducer_command", "file_uri_to_path", "init_data", "render_check_output", "resolve_aspect_url", "summary_title", "uri_to_path_under_root")
+load("@aspect//private/lib/bazel_results.axl", "compute_reproducer_command", "file_uri_to_path", "init_data", "render_check_output", "resolve_aspect_url", "summary_title", "uri_to_path_under_root")
+load("@aspect//private/lib/bb_clientd.axl", "bb_clientd_root")
 load("@aspect//private/lib/change_detection.axl", "no_change_set_message")
 load("@aspect//private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "SURFACE_STATUS_CHECK", "TEMPLATE_SCOPE_KEYS", "resolve_templates", "snippet_budget_for")
 load("@aspect//private/lib/ci.axl", "detect_build_url")
@@ -2793,7 +2794,7 @@ def test_file_uri_to_path(ctx: TaskContext, tc: int) -> int:
     return tc
 
 def test_bb_clientd_root(ctx: TaskContext, tc: int) -> int:
-    """Coverage for bazel_results.bb_clientd_root env precedence."""
+    """Coverage for bb_clientd.bb_clientd_root env precedence."""
     env = ctx.std.env
 
     prior = _with_bb_clientd_env(ctx, None, None)

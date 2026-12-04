@@ -23,8 +23,10 @@ loop (`lint`, `format`, `gazelle`, `warming`, `delivery`, `run`) call it on ever
 tick regardless of what Bazel is doing. `bazel/invocation.axl` — `build` and
 `test` — instead pumps from `on_event`, so its loop runs only when a BES event
 iterator exists, and an `exec_log_event` hook does not by itself create one
-(deliberately: a BEP file and a parsed event stream are a real cost to impose on
-a feature that does not read build events).
+(deliberately: turning every build event into a value for AXL is a real cost to
+impose on a feature that does not read build events). The stream the runtime
+reads for itself, in a run the history keeps a record of, is read in Rust and
+drives no loop.
 
 With no event iterator, every hook fires in `close` instead, still before
 `wait()` and still with every entry. So the guarantee is completeness, not

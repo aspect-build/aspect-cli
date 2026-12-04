@@ -331,6 +331,31 @@ def _test_last_words(ctx):
     got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 2)
     _eq("the exit code's entry quotes Bazel's last errors", [l for l in got if "first" in l or "the last one" in l], ["  │ first", "  │ the last one"])
 
+def _test_no_events_no_counts(ctx):
+    # A failed build with no build event stream: its exit code's entry and
+    # Bazel's raw log, and no counts, which would say it built nothing.
+    log = "ERROR: the last one\n"
+    state = failure_records.new_state(lambda path, n: (log, 0) if path == "/log" else None, None, ctx.std.re.compile(term_text.ANSI))
+    state.update(building = False)
+    got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 1)
+    _eq("no counts, the raw log", ([l for l in got if " built, " in l], got[-1]), ([], "Bazel's raw log: /log"))
+    got = failures.failure_summary(state, "t-1", False, bazel_exit = 1)
+    _eq("no counts, no log", [l for l in got if " built, " in l or "raw log" in l], [])
+
+    # Events that stop before Bazel's `BuildFinished` (a `--config` Bazel
+    # refused, a crash): no counts either. With it, the counts and the log
+    # on one line; cancelled, the counts it got to.
+    started = _event("build_started", struct(), struct())
+    finished = _event("build_finished", struct(), struct(exit_code = struct(name = "BUILD_FAILURE", code = 1)))
+    got = failures.failure_summary(_ended(ctx, [started], ""), "t-1", False, log_path = "/log", bazel_exit = 2)
+    _eq("no BuildFinished: no counts", got[-1], "Bazel's raw log: /log")
+    got = failures.failure_summary(_ended(ctx, [started, finished], ""), "t-1", False, log_path = "/log", bazel_exit = 1)
+    _eq("the counts, then the log", got[-1], "0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /log")
+    cancelled = _ended(ctx, [started], "")
+    cancelled["cancelling"] = True
+    got = failures.failure_summary(cancelled, "t-1", False, log_path = "/log", bazel_exit = 8)
+    _eq("cancelled: the counts it got to", got[-1], "interrupted · 0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /log")
+
 def _test_interrupted(ctx):
     # A build Bazel was interrupted in (Ctrl+C), nothing else to list: its
     # `BuildFinished` says `INTERRUPTED`, by name, so the exit code's entry
@@ -436,6 +461,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_referenced_by(ctx)
     _test_target_counts(ctx)
     _test_last_words(ctx)
+    _test_no_events_no_counts(ctx)
     _test_interrupted(ctx)
     _test_history_command(ctx)
     print("failures_test.axl: OK")

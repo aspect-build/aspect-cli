@@ -47,6 +47,28 @@ def build_events_iterator(kinds = None, tick_ms = None):
     invocation — the runtime rejects rebinding a used handle."""
     return bazel.build_events.iterator(kinds = kinds, tick_ms = tick_ms)
 
+# Has Bazel name the files a build's events name where it wrote them,
+# uploading none (`local_event_paths_flags`).
+NO_PATH_CONVERSION = "--nobuild_event_binary_file_path_conversion"
+
+def local_event_paths_flags(rc, command: str, sinks: list, bb_root: str | None) -> list:
+    """`[NO_PATH_CONVERSION]` for a builtin task's build whose events only
+    this process reads, else `[]`. With a remote cache, Bazel uploads every
+    file a build's events name and names it by its `bytestream://` URI; a
+    slow or unreachable cache then cuts the stream short, and the next
+    command can wait on the uploads. Local paths are only as good as what is
+    on disk, though: a remote-only output (`--remote_download_outputs=minimal`)
+    is read through a bb_clientd mount (`bb_root`, `usable_bb_clientd_root`)
+    by its `bytestream://` URI, so a runner with one keeps Bazel's URIs. So
+    does a build whose stream goes to `sinks` (a BES backend needs the remote
+    URIs), and one whose `rc` sets the conversion itself or names a
+    `--build_event_binary_file` of the user's (`rc` None for none)."""
+    if sinks or bb_root != None:
+        return []
+    if rc != None and (rc.bool_flag("--build_event_binary_file_path_conversion", command = command) != None or rc.flag_value("--build_event_binary_file", command = command)):
+        return []
+    return [NO_PATH_CONVERSION]
+
 def bes_args() -> dict:
     """The `bes_backends` / `bes_headers` CLI args every BES-capable task
     declares, with one canonical description each. Splat into a task's

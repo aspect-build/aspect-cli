@@ -7,5 +7,10 @@
   {"why": "a space, as procfs escapes it", "env": {"ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT": "/my bb"}, "mounts": "bb_clientd /my\\040bb fuse rw 0 0\n", "exists": [], "root": "/my bb"},
   {"why": "a mount it starts", "env": {"ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT": "/bb"}, "mounts": "bb_clientd /bb/inner fuse rw 0 0\n", "exists": [], "root": null},
   {"why": "no procfs, the mount there", "env": {"ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT": "/bb"}, "mounts": null, "exists": ["/bb"], "root": "/bb"},
-  {"why": "the runner says none", "env": {"ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD": "1"}, "mounts": "bb_clientd /mnt/ephemeral/buildbarn/bb_clientd fuse rw 0 0\n", "exists": ["/mnt/ephemeral/buildbarn/bb_clientd"], "root": null}
+  {"why": "the runner says none", "env": {"ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD": "1"}, "mounts": "bb_clientd /mnt/ephemeral/buildbarn/bb_clientd fuse rw 0 0\n", "exists": ["/mnt/ephemeral/buildbarn/bb_clientd"], "root": null},
+  {"why": "the runner says none, empty", "env": {"ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD": ""}, "mounts": "bb_clientd /mnt/ephemeral/buildbarn/bb_clientd fuse rw 0 0\n", "exists": [], "root": "/mnt/ephemeral/buildbarn/bb_clientd"},
+  {"why": "an empty mount, the default", "env": {"ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT": ""}, "mounts": "bb_clientd /mnt/ephemeral/buildbarn/bb_clientd fuse rw 0 0\n", "exists": [], "root": "/mnt/ephemeral/buildbarn/bb_clientd"},
+  {"why": "the root mount", "env": {"ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT": "/"}, "mounts": "rootfs / rootfs rw 0 0\n", "exists": [], "root": "/"},
+  {"why": "empty mounts, read as no procfs", "env": {}, "mounts": "", "exists": ["/mnt/ephemeral/buildbarn/bb_clientd"], "root": "/mnt/ephemeral/buildbarn/bb_clientd"},
+  {"why": "empty mounts, nothing there", "env": {}, "mounts": "", "exists": [], "root": null}
 ]
