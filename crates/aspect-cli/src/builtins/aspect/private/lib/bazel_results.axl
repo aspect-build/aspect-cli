@@ -10,7 +10,7 @@ Event kinds consumed:
   "build_metadata"           — captures --build_metadata / --bes_metadata key=value pairs
   "workspace_status"         — captures workspace_status key=value pairs (BUILD_USER, etc.)
   "configuration"            — captures cpu arch and compilation_mode (target config only), and each config's output directory
-  "workspace_config"         — captures the exec root, which with the output directory locates testlogs on disk
+  "workspace_config"         — captures the exec root, which downloaded outputs' path_prefix is relative to, and which with the output directory locates testlogs on disk
   "action_completed"         — accumulates failed build actions (up to MAX_FAILED_ACTIONS)
   "target_configured"        — caches rule kind and (target events only) tags per label; counts configured targets (incl. test targets, the live progress denominator)
   "target_completed"         — accumulates failed build targets
@@ -20,7 +20,7 @@ Event kinds consumed:
   "build_finished"           — captures the finish time, and the exit code that decides whether the build was aborted; marks the stream finished
 
 Payload fields used:
-  BuildStarted.uuid, .build_tool_version, .command, .start_time_millis
+  BuildStarted.uuid, .build_tool_version, .command, .start_time_millis, .workspace_directory
   CommandLine.command_line_label, .sections[].section_type (ChunkList|OptionList oneof)
   BuildMetadata.metadata             — dict[str,str] of --build_metadata/--bes_metadata pairs
   WorkspaceStatus.item               — repeated list of {key, value} structs (proto field is "item")
@@ -317,16 +317,21 @@ def usable_bb_clientd_root(std) -> str | None:
         return None
     return root
 
-def local_output_path(file, bb_root, base_dir = "") -> str:
+def local_output_path(file, bb_root, exec_root: str = "", workspace_dir: str = "") -> str:
     """Best local path for a BES `File`, or "".
 
     With a bb_clientd mount (`bb_root` set), bytestream:// URIs resolve
-    through it. Without one, fall back to the file's output-tree path
-    (path_prefix/name, under `base_dir` when given, else relative to the
-    working directory), which exists when Bazel downloaded the output. file://
-    URIs are local paths either way. "" when nothing can serve the file (e.g.
-    inlined contents, or a bytestream URI with no path_prefix). The returned
-    path may still not exist; readers degrade on a missing file.
+    through it. Without one, fall back to the file's output-tree path,
+    `path_prefix` (`bazel-out/...`) and `name`, which exists when Bazel
+    downloaded the output. The prefix is relative to the exec root, so it is
+    taken under `exec_root` (`WorkspaceConfig.local_exec_root`) when the
+    stream named one, else under `workspace_dir` through its `bazel-out`
+    symlink, which `--symlink_prefix` can rename or remove. With neither,
+    the path is relative, so read in the directory the CLI started in, which
+    can be anywhere in the workspace. file:// URIs are local paths either
+    way. "" when nothing can serve the file (e.g. inlined contents, or a
+    bytestream URI with no path_prefix). The returned path may still not
+    exist; readers degrade on a missing file.
     """
     if file == None:
         return ""
@@ -337,7 +342,8 @@ def local_output_path(file, bb_root, base_dir = "") -> str:
         if not prefix or not name:
             return ""
         rel = "/".join(prefix) + "/" + name
-        return (base_dir + "/" + rel) if base_dir else rel
+        base = exec_root or workspace_dir
+        return (base.rstrip("/") + "/" + rel) if base else rel
     return uri_to_path_under_root(uri, bb_root)
 
 def testlogs_rel(label) -> str:
@@ -603,8 +609,12 @@ def init_data():
             # `local_exec_root` (workspace_config), locates a test's testlogs
             # when BES reports them only as remote URIs.
             "config_output_dirs": {},
+            # From workspace_config: the directory `bazel-out/` is in, which a
+            # downloaded output's `path_prefix` is relative to.
             "local_exec_root": "",
-            # From build_started; display-only, skip empty rows.
+            # From build_started. `workspace_directory` stands in for
+            # `local_exec_root` (through its `bazel-out` symlink) when the
+            # stream names none; skip empty rows when displayed.
             "workspace_directory": "",
             "working_directory": "",
             "server_pid": 0,
@@ -790,8 +800,9 @@ def process_event(data, event, bb_root, std = None):
 
             # Resolve the stdout and stderr Files to local paths only (never .contents):
             # read on demand for the inline snippet, kept off the Starlark heap.
-            stdout_path = local_output_path(bes_get(payload, "stdout", None), bb_root, data["bazel"]["workspace_directory"])
-            stderr_path = local_output_path(bes_get(payload, "stderr", None), bb_root, data["bazel"]["workspace_directory"])
+            exec_root, ws = data["bazel"]["local_exec_root"], data["bazel"]["workspace_directory"]
+            stdout_path = local_output_path(bes_get(payload, "stdout", None), bb_root, exec_root, ws)
+            stderr_path = local_output_path(bes_get(payload, "stderr", None), bb_root, exec_root, ws)
 
             # One entry per label, deduped mnemonics (a target can fail multiple
             # actions, e.g. CppCompile + CppLink). First action's stdout_path and
@@ -901,10 +912,10 @@ def process_event(data, event, bb_root, std = None):
                     log_file = output
                 elif name == "test.xml":
                     xml_file = output
-        ws = data["bazel"]["workspace_directory"]
+        exec_root, ws = data["bazel"]["local_exec_root"], data["bazel"]["workspace_directory"]
         config_id = bes_get(bes_get(event.id, "configuration", None), "id", "") or ""
         logs_dir = testlogs_dir(
-            data["bazel"]["local_exec_root"],
+            exec_root,
             data["bazel"]["config_output_dirs"].get(config_id, ""),
             label,
         )
@@ -915,8 +926,8 @@ def process_event(data, event, bb_root, std = None):
             "status": (bes_get(payload, "status", "") or "") if payload else "",
             "duration_ms": (bes_get(payload, "test_attempt_duration_millis", 0) or 0) if payload else 0,
             "logs_dir": logs_dir,
-            "log_path": local_output_path(log_file, bb_root, ws),
-            "xml_path": local_output_path(xml_file, bb_root, ws),
+            "log_path": local_output_path(log_file, bb_root, exec_root, ws),
+            "xml_path": local_output_path(xml_file, bb_root, exec_root, ws),
             "has_log": log_file != None,
             "has_xml": xml_file != None,
         })
