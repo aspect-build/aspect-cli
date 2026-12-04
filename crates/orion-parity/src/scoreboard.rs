@@ -137,6 +137,7 @@ mod tests {
             stderr_match: None,
             directives: vec![],
             error: None,
+            failure_codes: Vec::new(),
             millis: 0,
         }
     }

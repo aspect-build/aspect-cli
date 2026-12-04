@@ -67,6 +67,10 @@ pub struct CaseResult {
     /// Why the case errored or was skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The engine's failure codes (`orion_core::failure`), when it exited
+    /// non-zero.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failure_codes: Vec<String>,
     pub millis: u64,
 }
 
@@ -163,6 +167,7 @@ pub fn run_case_keeping(
         stderr_match: None,
         directives: Vec::new(),
         error: None,
+        failure_codes: Vec::new(),
         millis: 0,
     };
     match try_run_case(engine, parity_dir, case, &mut result, keep) {
@@ -240,6 +245,9 @@ fn try_run_case(
     if let Some(keep) = keep {
         keep_output(&keep.join(&case.id), case, &fixture, &root, &out)
             .with_context(|| format!("keeping the output under {}", keep.display()))?;
+    }
+    if out.exit_code != 0 {
+        result.failure_codes = out.failure_codes.clone();
     }
     let cmp = compare::compare(case, &fixture, &root, &out);
     result.status = if cmp.mismatches.is_empty() {

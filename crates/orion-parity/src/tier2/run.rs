@@ -22,9 +22,11 @@
 //! recorded input patches, and the summary counts them apart from the tier-2
 //! cases. One with an `accepted` difference is skipped, with the reason; one
 //! with a `reference_skew` runs against its settled output, the engine
-//! under test's; and `run` fails unless `docs/orion/plan.md` names each such
-//! case among the known differences ([`Manifest::check_documented`]) and
-//! each `reference_skew` names a tier-1 case of a known difference
+//! under test's, and is an error when the failure codes its signature names
+//! are not the engine's ([`crate::tier3::fuzz::check_key_failure`]); and
+//! `run` fails unless `docs/orion/plan.md` names each such case among the
+//! known differences ([`Manifest::check_documented`]) and each
+//! `reference_skew` names a tier-1 case of a known difference
 //! ([`Manifest::check_reference_skews`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,6 +245,7 @@ fn run_case(
         stderr_match: None,
         directives: Vec::new(),
         error: None,
+        failure_codes: Vec::new(),
         millis: 0,
     };
     let outcome = (|| -> Result<()> {
@@ -294,10 +297,19 @@ fn run_case(
             }
         };
         let got = super::tree::build_files(&m.root)?;
+        if out.exit_code != 0 {
+            result.failure_codes = out.failure_codes.clone();
+        }
         result.mismatches = case::compare(&want, &got, cr.exit_code, out.exit_code);
         if let Some(keep) = keep {
             keep_output(&keep.join(&cr.id), &result.mismatches, &want, &got, &out)
                 .with_context(|| format!("keeping the output under {}", keep.display()))?;
+        }
+        if result.mismatches.is_empty()
+            && cr.reference_skew.is_some()
+            && let Some(key) = &cr.signature
+        {
+            crate::tier3::fuzz::check_key_failure(key, out.exit_code, &out.failure_codes)?;
         }
         result.status = if result.mismatches.is_empty() {
             Status::Pass

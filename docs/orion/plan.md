@@ -1997,7 +1997,10 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   `__tests__`), hidden and underscore names, never clashing on a case-insensitive
   file system.
 - **Triage.** Steps are grouped by signature: the reference, then each mismatch's
-  shape, rule kind and attribute, without paths. A step is run again to confirm it,
+  shape, rule kind and attribute, without paths, and when Orion exits non-zero,
+  `failure` with its sorted failure codes (see Errors), so two causes of one failed
+  run stay apart, such as an unknown dependency and a file the provider lacks behind
+  one `js-pin-srcs` op. A step is run again to confirm it,
   then minimised, until `--per-signature` steps of its signature are; a step that
   does not confirm leaves its place to a later one. The second run must give the
   same reference output: a reference whose output varies between runs (Go map
@@ -2006,7 +2009,8 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   session.
   `--keep DIR` leaves each minimised finding's input tree and both engines' output
   trees and messages under `DIR`.
-- **Minimisation.** Greedy delta reduction, held to the step's primary mismatch: drop
+- **Minimisation.** Greedy delta reduction, held to the step's primary mismatch and,
+  when Orion exited non-zero, to its failure codes: drop
   whole ops, then revert whole files, then drop single line insertions and deletions
   of each written file's edit script against the checkout, within `--trials` runs of
   both engines. An op applies only to a tree whose paths hold what they held when it
@@ -2014,7 +2018,8 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   finding's key is the signature of its minimised input and the labels of the ops it
   kept, so two causes of one difference stay apart. A minimisation cut short by the
   trial budget or the session's grace period is marked: it is known when its key
-  holds a recorded case's mismatches and ops, and it is never recorded.
+  holds a recorded case's mismatches and ops and names the same failure codes, and
+  it is never recorded.
 - **Recording.** With `--record`, each minimised finding whose key no recorded case
   has becomes a tier-2 case of the mutation `fuzz`, `<repo>/fuzz/s<seed>-<step>`, in
   `orion/parity/tier2/cases.json`: its input is a patch against the pinned checkout,
@@ -2042,10 +2047,12 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   in [Known differences](#known-differences) names the case and its
   `reference_skew` names a tier-1 case that records a known difference. Its key
   makes later sessions count the same finding as known, as any recorded case's
-  does. A known difference is matched by the exact key, not by its ops alone: the
-  same difference reached through another shape of output is recorded again,
-  since a key of ops alone would count a new cause behind a common op, such as
-  `add-file`, as known.
+  does. A known difference is matched by the exact key, failure codes included,
+  not by its ops alone: the same difference reached through another shape of
+  output or another failure is recorded again, since a key of ops alone, or of an
+  exit code without its cause, would count a new cause behind a common op, such as
+  `add-file`, as known. `tier2 run` holds such a case's key to Orion's run: a key
+  whose failure codes are not the ones Orion gives is an error, to be re-keyed.
 - **JS shapes and partial runs.** The JS rule ops and seeds run only where
   aspect-gazelle is the reference with JS enabled, and partial runs only where
   aspect-gazelle is the reference, as its tier-1 suites are the ones that pin

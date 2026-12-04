@@ -293,6 +293,7 @@ mod tests {
             stderr_match: None,
             directives: directives.iter().map(|d| d.to_string()).collect(),
             error: None,
+            failure_codes: Vec::new(),
             millis: 0,
         }
     }

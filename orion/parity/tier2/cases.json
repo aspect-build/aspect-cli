@@ -354,7 +354,7 @@
           "input": "6e975d84410f0205",
           "expected": "baselines/aspect-build-rules_terser/fuzz/s9101-54.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:*.ts",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:*.ts",
           "origin": "orion-parity fuzz --seed 9101 --repo aspect-build-rules_terser --step 54",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -365,7 +365,7 @@
           "input": "fdf717a6d77d33e0",
           "expected": "baselines/aspect-build-rules_terser/fuzz/s9102-158.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_js//js:defs.bzl; rule-missing js_library <- js-pin-srcs:imported",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; file-missing; load-missing @aspect_rules_js//js:defs.bzl; rule-missing js_library <- js-pin-srcs:imported",
           "origin": "orion-parity fuzz --seed 9102 --repo aspect-build-rules_terser --step 158",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -376,7 +376,7 @@
           "input": "c5d113e4ef967354",
           "expected": "baselines/aspect-build-rules_terser/fuzz/s9103-101.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-missing ts_project srcs; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-attr-value:assets:glob, js-attr-value:srcs:glob-exclude-var",
+          "signature": "aspect-gazelle: attr-missing ts_project srcs; exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_ts//ts:defs.bzl <- js-attr-value:assets:glob, js-attr-value:srcs:glob-exclude-var",
           "origin": "orion-parity fuzz --seed 9103 --repo aspect-build-rules_terser --step 101",
           "reference_skew": "orion-regressions/js_index_glob_srcs_data_file"
         },
@@ -387,7 +387,7 @@
           "input": "a9991373b37f69f5",
           "expected": "baselines/aspect-build-rules_terser/fuzz/s9103-200.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:imported:importer",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:imported:importer",
           "origin": "orion-parity fuzz --seed 9103 --repo aspect-build-rules_terser --step 200",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         },
@@ -398,7 +398,7 @@
           "input": "1f6c925e9b7b8187",
           "expected": "baselines/aspect-build-rules_terser/fuzz/s9103-231.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-package:js",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-package:js",
           "origin": "orion-parity fuzz --seed 9103 --repo aspect-build-rules_terser --step 231",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -409,7 +409,7 @@
           "input": "7af06066f6af089b",
           "expected": "baselines/aspect-build-rules_terser/fuzz/s9104-96.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:index.ts",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:index.ts",
           "origin": "orion-parity fuzz --seed 9104 --repo aspect-build-rules_terser --step 96",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         }
@@ -604,7 +604,7 @@
           "input": "1009a45f1dfdc6d1",
           "expected": "baselines/aspect-starters-js/fuzz/s9101-2.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_js//js:defs.bzl; rule-extra ts_project; rule-missing js_library <- js-pin-srcs:imported",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_js//js:defs.bzl; rule-extra ts_project; rule-missing js_library <- js-pin-srcs:imported",
           "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 2",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         },
@@ -615,7 +615,7 @@
           "input": "9df4182ebe90cf43",
           "expected": "baselines/aspect-starters-js/fuzz/s9101-5.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1 <- js-import-spec:npm-dir:missing",
+          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1; failure js/unknown-dependency <- js-import-spec:npm-dir:missing",
           "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 5",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -626,7 +626,7 @@
           "input": "b1777dcbf85e7158",
           "expected": "baselines/aspect-starters-js/fuzz/s9101-48.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:root-name:missing",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:root-name:missing",
           "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 48",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -637,7 +637,7 @@
           "input": "2a582052a6ee0b97",
           "expected": "baselines/aspect-starters-js/fuzz/s9101-68.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1 <- js-import-spec:npm-dir:missing",
+          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1; failure js/unknown-dependency <- js-import-spec:npm-dir:missing",
           "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 68",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -648,7 +648,7 @@
           "input": "2c9b9d86a54bd073",
           "expected": "baselines/aspect-starters-js/fuzz/s9102-23.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:missing",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:missing",
           "origin": "orion-parity fuzz --seed 9102 --repo aspect-starters-js --step 23",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -669,7 +669,7 @@
           "input": "2aa0a7f44b6623b8",
           "expected": "baselines/aspect-starters-js/fuzz/s9103-170.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1 <- js-import-spec:root-name:missing",
+          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1; failure js/unknown-dependency <- js-import-spec:root-name:missing",
           "origin": "orion-parity fuzz --seed 9103 --repo aspect-starters-js --step 170",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -680,7 +680,7 @@
           "input": "6fcb84220340efeb",
           "expected": "baselines/aspect-starters-js/fuzz/s9103-245.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-extra ts_project assets; attr-missing ts_project declaration; attr-missing ts_project tsconfig; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:asset-files:importer",
+          "signature": "aspect-gazelle: attr-extra ts_project assets; attr-missing ts_project declaration; attr-missing ts_project tsconfig; exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:asset-files:importer",
           "origin": "orion-parity fuzz --seed 9103 --repo aspect-starters-js --step 245",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         }
@@ -896,7 +896,7 @@
           "path": "s101-51",
           "input": "bcd74b7275abdaa0",
           "expected": "baselines/atoms-co-splitter/fuzz/s101-51.patch",
-          "signature": "gazelle-v2: exit-code 0->1 <- garbage:proto",
+          "signature": "gazelle-v2: exit-code 0->1; failure proto/duplicate-rule <- garbage:proto",
           "origin": "orion-parity fuzz --seed 101 --repo atoms-co-splitter --step 51",
           "accepted": "the reference's output varies between runs: under proto package mode, the empty util0.proto forms a second proto package whose rule name, private_proto, is the existing package's, and Gazelle builds the package list by Go map iteration, so either package's rule wins; Orion refuses to emit a rule twice"
         },
@@ -906,7 +906,7 @@
           "path": "s7103-1133",
           "input": "0f196a965add4f57",
           "expected": "baselines/atoms-co-splitter/fuzz/s7103-1133.patch",
-          "signature": "gazelle-v2: attr-differs go_library deps; attr-differs go_proto_library deps; attr-differs go_proto_library importpath; attr-differs go_test deps; attr-differs proto_library deps; attr-differs proto_library srcs; attr-extra go_proto_library compilers; attr-extra go_proto_library deps; attr-extra proto_library deps; exit-code 0->1 <- garbage:proto",
+          "signature": "gazelle-v2: attr-differs go_library deps; attr-differs go_proto_library deps; attr-differs go_proto_library importpath; attr-differs go_test deps; attr-differs proto_library deps; attr-differs proto_library srcs; attr-extra go_proto_library compilers; attr-extra go_proto_library deps; attr-extra proto_library deps; exit-code 0->1; failure proto/duplicate-rule <- garbage:proto",
           "origin": "orion-parity fuzz --seed 7103 --repo atoms-co-splitter --step 1133",
           "accepted": "same cause as atoms-co-splitter/fuzz/s101-51: two proto packages in package mode get one rule name, and the reference's output depends on Go map iteration"
         }
@@ -1106,7 +1106,7 @@
           "input": "148cba9380f41bdf",
           "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9101-36.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1 <- js-import-spec:root-name:missing",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency <- js-import-spec:root-name:missing",
           "origin": "orion-parity fuzz --seed 9101 --repo bazel-contrib-publish-to-bcr --step 36",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -1117,7 +1117,7 @@
           "input": "85ff7345e38f4bdf",
           "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9102-22.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1 <- js-import-spec:root-name:missing",
+          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1; failure js/unknown-dependency <- js-import-spec:root-name:missing",
           "origin": "orion-parity fuzz --seed 9102 --repo bazel-contrib-publish-to-bcr --step 22",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -1128,7 +1128,7 @@
           "input": "51f9a1f9dbe86c2b",
           "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9102-74.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-missing ts_project allow_js; attr-missing ts_project source_map; attr-missing ts_project tsconfig; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:imported",
+          "signature": "aspect-gazelle: attr-missing ts_project allow_js; attr-missing ts_project source_map; attr-missing ts_project tsconfig; exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:imported",
           "origin": "orion-parity fuzz --seed 9102 --repo bazel-contrib-publish-to-bcr --step 74",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         },
@@ -1139,7 +1139,7 @@
           "input": "bc6cbe7797ed57f3",
           "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9103-17.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: attr-differs ts_project srcs; attr-missing ts_project allow_js; attr-missing ts_project source_map; attr-missing ts_project tsconfig; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-attr-value:assets:glob-dotfiles",
+          "signature": "aspect-gazelle: attr-differs ts_project srcs; attr-missing ts_project allow_js; attr-missing ts_project source_map; attr-missing ts_project tsconfig; exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_ts//ts:defs.bzl <- js-attr-value:assets:glob-dotfiles",
           "origin": "orion-parity fuzz --seed 9103 --repo bazel-contrib-publish-to-bcr --step 17",
           "reference_skew": "orion-regressions/js_index_glob_srcs_data_file"
         },
@@ -1150,7 +1150,7 @@
           "input": "8d2e2991f9ed3876",
           "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9104-128.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1 <- js-pin-srcs:imported",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/provider-lacks-file <- js-pin-srcs:imported",
           "origin": "orion-parity fuzz --seed 9104 --repo bazel-contrib-publish-to-bcr --step 128",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         }
@@ -3436,7 +3436,7 @@
           "input": "d0ee55245b9833ed",
           "expected": "baselines/elide-dev-vscode/fuzz/s9102-20.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_js//js:defs.bzl; rule-extra ts_project; rule-missing js_library <- js-pin-srcs:imported:importer",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_js//js:defs.bzl; rule-extra ts_project; rule-missing js_library <- js-pin-srcs:imported:importer",
           "origin": "orion-parity fuzz --seed 9102 --repo elide-dev-vscode --step 20",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         },
@@ -3447,7 +3447,7 @@
           "input": "3acc0d8f15cc2571",
           "expected": "baselines/elide-dev-vscode/fuzz/s9102-219.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-differs @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:missing",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; load-differs @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:missing",
           "origin": "orion-parity fuzz --seed 9102 --repo elide-dev-vscode --step 219",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -3468,7 +3468,7 @@
           "input": "21699c6dca4593b8",
           "expected": "baselines/elide-dev-vscode/fuzz/s9103-158.patch",
           "exit_code": 1,
-          "signature": "aspect-gazelle: exit-code 0->1; load-differs @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:root-name:missing",
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; load-differs @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:root-name:missing",
           "origin": "orion-parity fuzz --seed 9103 --repo elide-dev-vscode --step 158",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         }
@@ -3830,7 +3830,7 @@
           "input": "b8ee12582806e655",
           "expected": "baselines/geligeli-cpp_formatting/fuzz/s101-48.patch",
           "exit_code": 1,
-          "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps <- edit-imports:add:cc",
+          "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; failure cc/unresolved-include <- edit-imports:add:cc",
           "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 48",
           "note": "open, cause known: gazelle_cc collects unresolved-include errors (cc_unresolved_deps error) during resolution and reports them in its AfterResolvingDeps hook with os.Exit(1), after Gazelle v2 has written every BUILD file, so the reference writes its full output and exits 1. Orion's cc extension fail()s in resolve, a critical error, so the run writes nothing. Matching needs an API way for a language to fail the run after resolution without suppressing output (an after-resolve hook, or an error severity that exits non-zero but writes)"
         },
@@ -3841,7 +3841,7 @@
           "input": "f820aaa6de3af765",
           "expected": "baselines/geligeli-cpp_formatting/fuzz/s101-14.patch",
           "exit_code": 1,
-          "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; load-missing @rules_cc//cc:defs.bzl; rule-missing cc_library <- rename-file:cc:*.cpp->*.cpp",
+          "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; failure cc/unresolved-include; load-missing @rules_cc//cc:defs.bzl; rule-missing cc_library <- rename-file:cc:*.cpp->*.cpp",
           "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 14",
           "note": "open: same cause as s101-48"
         }

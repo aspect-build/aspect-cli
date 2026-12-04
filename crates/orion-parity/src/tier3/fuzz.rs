@@ -11,11 +11,14 @@
 //! A timed session stops starting steps at `--time`, and its minimisations
 //! stop shrinking [`MINIMISE_GRACE`] later, each keeping what it has.
 //!
-//! Steps are grouped by [`signature`]. Steps of a signature are confirmed by a
-//! second run, which must show the difference again with the reference's
-//! output unchanged, and minimised ([`super::minimize`]), held to the primary
-//! mismatch, the first of the step's sorted mismatches, until
-//! `--per-signature` of them are minimised; the rest are counted. A step whose
+//! Steps are grouped by [`signature`], which names the failure codes of an
+//! engine that exited non-zero (`orion_core::failure`), so two causes of one
+//! failed run stay apart. Steps of a signature are confirmed by a second
+//! run, which must show the difference again with the reference's output
+//! unchanged, and minimised ([`super::minimize`]), held to the primary
+//! mismatch, the first of the step's sorted mismatches, and to the engine's
+//! failure codes when it exited non-zero, until `--per-signature` of them
+//! are minimised; the rest are counted. A step whose
 //! confirmation or minimisation fails leaves its place to a later step of the
 //! signature. A reference whose output varies between runs is reported, not
 //! minimised; an engine whose output varies is reported too, and fails the
@@ -23,8 +26,8 @@
 //! and the labels of the ops that input kept ([`finding_key`]); a key some
 //! recorded tier-3 case has is known. A minimisation cut short by its trial
 //! budget or by the grace period may keep more than the cause: its finding is
-//! marked, is known when it holds a recorded case's key ([`covers`]), and is
-//! never recorded.
+//! marked, is known when it holds a recorded case's key with the same
+//! failure codes ([`covers`]), and is never recorded.
 //!
 //! The session writes `findings.json` to its output directory and prints the
 //! signatures, each with its count and the command that replays its first
@@ -109,8 +112,17 @@ struct Outcome {
     got: Files,
     want_exit: i32,
     got_exit: i32,
+    /// The engine's failure codes, sorted.
+    got_codes: Vec<String>,
     reference_stderr: String,
     engine_stderr: String,
+}
+
+impl Outcome {
+    /// The signature of this difference on a repository with `reference`.
+    fn signature(&self, reference: &str) -> String {
+        signature(reference, &self.mismatches, self.got_exit, &self.got_codes)
+    }
 }
 
 /// A minimised finding, as `findings.json` records it.
@@ -213,13 +225,40 @@ struct Report {
 }
 
 /// The signature of a difference: the reference, then each distinct
-/// mismatch's shape, kind and attribute, sorted, without paths.
-pub fn signature(reference: &str, mismatches: &[Mismatch]) -> String {
-    let parts: BTreeSet<String> = mismatches.iter().map(part).collect();
+/// mismatch's shape, kind and attribute and, when the engine exited
+/// non-zero, `failure` with its failure `codes` ([`failure_part`]), sorted,
+/// without paths. The reference's exit code is the `exit-code` mismatch's;
+/// without one, it is the engine's.
+pub fn signature(
+    reference: &str,
+    mismatches: &[Mismatch],
+    engine_exit: i32,
+    codes: &[String],
+) -> String {
+    let mut parts: BTreeSet<String> = mismatches.iter().map(part).collect();
+    if engine_exit != 0 {
+        parts.insert(failure_part(codes));
+    }
     format!(
         "{reference}: {}",
         parts.into_iter().collect::<Vec<_>>().join("; ")
     )
+}
+
+/// The word that starts a signature's part naming the engine's failure
+/// codes.
+const FAILURE: &str = "failure";
+
+/// The part of a signature that names an engine's failure `codes`, sorted
+/// and unique.
+fn failure_part(codes: &[String]) -> String {
+    let codes: BTreeSet<&String> = codes.iter().collect();
+    let mut s = FAILURE.to_string();
+    for c in codes {
+        s.push(' ');
+        s.push_str(c);
+    }
+    s
 }
 
 /// A minimised finding's key: its signature, then the labels of the ops its
@@ -233,26 +272,62 @@ pub fn finding_key(signature: &str, ops: &[String]) -> String {
     )
 }
 
+/// A finding key's parts: its reference, its failure part, its other
+/// mismatch parts and its ops.
+type KeyParts<'a> = (
+    &'a str,
+    Option<&'a str>,
+    BTreeSet<&'a str>,
+    BTreeSet<&'a str>,
+);
+
+/// Finding key `key` split into its [`KeyParts`].
+fn split_key(key: &str) -> Option<KeyParts<'_>> {
+    let (sig, ops) = key.split_once(" <- ")?;
+    let (reference, parts) = sig.split_once(": ")?;
+    let (failure, parts): (Vec<&str>, Vec<&str>) = parts
+        .split("; ")
+        .filter(|p| !p.is_empty())
+        .partition(|p| *p == FAILURE || p.starts_with(&format!("{FAILURE} ")));
+    Some((
+        reference,
+        failure.first().copied(),
+        parts.into_iter().collect(),
+        ops.split(", ").filter(|o| !o.is_empty()).collect(),
+    ))
+}
+
 /// Whether the finding key `key` holds `known`, another key: the same
-/// reference, and every mismatch and op of `known` among its own. A
-/// minimisation cut short keeps extra ops and mismatches around a recorded
-/// case's.
+/// reference, the same failure codes, or neither naming any, and every
+/// other mismatch and op of `known` among its own. A minimisation cut short
+/// keeps extra ops and mismatches around a recorded case's; a failure code
+/// `known` lacks is another cause, whatever the ops.
 pub fn covers(key: &str, known: &str) -> bool {
-    fn split(key: &str) -> Option<(&str, BTreeSet<&str>, BTreeSet<&str>)> {
-        let (sig, ops) = key.split_once(" <- ")?;
-        let (reference, parts) = sig.split_once(": ")?;
-        Some((
-            reference,
-            parts.split("; ").filter(|p| !p.is_empty()).collect(),
-            ops.split(", ").filter(|o| !o.is_empty()).collect(),
-        ))
-    }
-    match (split(key), split(known)) {
-        (Some((r, parts, ops)), Some((kr, kparts, kops))) => {
-            r == kr && kparts.is_subset(&parts) && kops.is_subset(&ops)
+    match (split_key(key), split_key(known)) {
+        (Some((r, failure, parts, ops)), Some((kr, kfailure, kparts, kops))) => {
+            r == kr && failure == kfailure && kparts.is_subset(&parts) && kops.is_subset(&ops)
         }
         _ => false,
     }
+}
+
+/// Checks that the failure codes the key `key` names are those of an engine
+/// that exited `exit` with `codes`, as a recorded case whose expected output
+/// is the engine's (`reference_skew`) must: a key whose codes went stale
+/// would count the same finding as new.
+pub fn check_key_failure(key: &str, exit: i32, codes: &[String]) -> Result<()> {
+    let Some((_, recorded, ..)) = split_key(key) else {
+        bail!("its signature {key:?} is not a finding key");
+    };
+    let engine = (exit != 0).then(|| failure_part(codes));
+    if recorded != engine.as_deref() {
+        bail!(
+            "its signature names {} but the engine's run names {}; re-key it",
+            recorded.map_or_else(|| "no failure".to_string(), |r| format!("{r:?}")),
+            engine.map_or_else(|| "no failure".to_string(), |e| format!("{e:?}")),
+        );
+    }
+    Ok(())
 }
 
 /// The finding keys of the recorded tier-3 cases.
@@ -524,7 +599,7 @@ impl Session<'_> {
             r.agreed += 1;
             return;
         }
-        let raw = signature(&t.rc.reference, &outcome.mismatches);
+        let raw = outcome.signature(&t.rc.reference);
         let claimed = {
             let mut r = self.report.lock().expect("report");
             r.steps += 1;
@@ -563,7 +638,9 @@ impl Session<'_> {
 
     /// Confirms the difference `outcome` that step `step` showed on its
     /// `input`, the tree's changes and the arguments appended to the
-    /// invocation, and minimises it: the finding, or why there is none.
+    /// invocation, and minimises it, held to its primary mismatch and, when
+    /// the engine exited non-zero, its failure codes: the finding, or why
+    /// there is none.
     #[allow(clippy::too_many_arguments)]
     fn minimise_step(
         &self,
@@ -576,7 +653,13 @@ impl Session<'_> {
         outcome: &Outcome,
     ) -> std::result::Result<Finding, Unconfirmed> {
         let primary = outcome.mismatches[0].clone();
-        let shows = |o: &Outcome| o.mismatches.iter().any(|m| same(m, &primary));
+        let codes = (outcome.got_exit != 0).then(|| outcome.got_codes.clone());
+        let shows = |o: &Outcome| {
+            o.mismatches.iter().any(|m| same(m, &primary))
+                && codes
+                    .as_ref()
+                    .is_none_or(|c| o.got_exit != 0 && &o.got_codes == c)
+        };
         match self.evaluate(t, changes, args) {
             Ok(again) if again.want != outcome.want || again.want_exit != outcome.want_exit => {
                 return Err(Unconfirmed::Reference(
@@ -623,7 +706,7 @@ impl Session<'_> {
         };
         let cut_short = m.cut_short || timed_out.get();
         let (from, to) = input_files(&t.src, &m.changes);
-        let key = finding_key(&signature(&t.rc.reference, &last.mismatches), &m.ops);
+        let key = finding_key(&last.signature(&t.rc.reference), &m.ops);
         let known = is_known(self.known, &key, cut_short);
         let finding = Finding {
             repo: t.repo.id.clone(),
@@ -704,10 +787,11 @@ impl Session<'_> {
             case::run_engine(self.engine, &t.rc, args, &b.root)
         }));
         let got = crate::tier2::tree::build_files(&b.root)?;
-        let (mismatches, got_exit, engine_stderr) = match got_out {
+        let (mismatches, got_exit, got_codes, engine_stderr) = match got_out {
             Ok(out) => (
                 case::compare(&want, &got, want_out.exit_code, out.exit_code),
                 out.exit_code,
+                out.failure_codes,
                 out.stderr,
             ),
             Err(_) => (
@@ -718,6 +802,7 @@ impl Session<'_> {
                     attr: None,
                 }],
                 -1,
+                Vec::new(),
                 "panicked".to_string(),
             ),
         };
@@ -727,6 +812,7 @@ impl Session<'_> {
             got,
             want_exit: want_out.exit_code,
             got_exit,
+            got_codes,
             reference_stderr: want_out.stderr,
             engine_stderr,
         })
@@ -1024,8 +1110,13 @@ mod tests {
             m(Shape::RuleMissing, Some("go_test"), None, "a/BUILD.bazel"),
         ];
         assert_eq!(
-            signature("gazelle-v2", &a),
+            signature("gazelle-v2", &a, 0, &[]),
             "gazelle-v2: attr-differs go_library deps; rule-missing go_test"
+        );
+        assert_eq!(
+            signature("gazelle-v2", &a, 0, &["go/x".into()]),
+            "gazelle-v2: attr-differs go_library deps; rule-missing go_test",
+            "an engine that exited 0 names no failure"
         );
         assert!(same(&a[0], &a[1]) && !same(&a[0], &a[2]));
         assert_eq!(tail("a\nb\nc", 2), "b\nc");
@@ -1058,6 +1149,110 @@ mod tests {
             "gazelle-v2: attr-differs go_library deps <- edit-imports:add:go",
             known
         ));
+    }
+
+    fn exit_mismatch() -> Mismatch {
+        Mismatch {
+            shape: Shape::ExitCode,
+            path: None,
+            kind: Some("0->1".into()),
+            attr: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_engine_names_its_failure_codes_sorted_and_unique() {
+        let codes = [
+            "js/unknown-dependency".to_string(),
+            "js/ambiguous-import".to_string(),
+            "js/unknown-dependency".to_string(),
+        ];
+        assert_eq!(
+            signature("aspect-gazelle", &[exit_mismatch()], 1, &codes),
+            "aspect-gazelle: exit-code 0->1; failure js/ambiguous-import js/unknown-dependency"
+        );
+        assert_eq!(
+            signature("aspect-gazelle", &[], 1, &[]),
+            "aspect-gazelle: failure",
+            "an engine that failed without a code still says so"
+        );
+    }
+
+    #[test]
+    fn two_causes_behind_one_op_get_different_keys() {
+        let ops = ["js-pin-srcs:imported".to_string()];
+        let key = |code: &str| {
+            finding_key(
+                &signature("aspect-gazelle", &[exit_mismatch()], 1, &[code.into()]),
+                &ops,
+            )
+        };
+        let unknown = key("js/unknown-dependency");
+        let lacking = key("js/provider-lacks-file");
+        assert_eq!(
+            unknown,
+            "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency <- js-pin-srcs:imported"
+        );
+        assert_ne!(unknown, lacking);
+        assert!(!covers(&unknown, &lacking) && !covers(&lacking, &unknown));
+    }
+
+    #[test]
+    fn a_new_failure_code_behind_a_known_op_is_new() {
+        let ops = ["add-file:js:*.ts".to_string()];
+        let key = |codes: &[&str]| {
+            let codes: Vec<String> = codes.iter().map(|c| c.to_string()).collect();
+            finding_key(
+                &signature("aspect-gazelle", &[exit_mismatch()], 1, &codes),
+                &ops,
+            )
+        };
+        let known = BTreeSet::from([key(&["js/unknown-dependency"])]);
+        assert!(is_known(&known, &key(&["js/unknown-dependency"]), false));
+        assert!(is_known(&known, &key(&["js/unknown-dependency"]), true));
+        for codes in [
+            &["js/ambiguous-import"][..],
+            &["js/ambiguous-import", "js/unknown-dependency"],
+        ] {
+            assert!(!is_known(&known, &key(codes), false), "{codes:?}");
+            assert!(
+                !is_known(&known, &key(codes), true),
+                "a cut-short key needs the same codes: {codes:?}"
+            );
+        }
+        let wider = format!("{}, edit-attr", key(&["js/unknown-dependency"]));
+        assert!(
+            is_known(&known, &wider, true),
+            "extra ops around the same codes"
+        );
+        let without = "aspect-gazelle: exit-code 0->1 <- add-file:js:*.ts";
+        assert!(!covers(without, known.first().unwrap()));
+        assert!(!covers(known.first().unwrap(), without));
+    }
+
+    #[test]
+    fn a_recorded_key_must_name_the_engines_failure_codes() {
+        let key =
+            "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency <- add-file:js:*.ts";
+        let codes = |c: &str| vec![c.to_string()];
+        assert!(check_key_failure(key, 1, &codes("js/unknown-dependency")).is_ok());
+        let stale = check_key_failure(key, 1, &codes("js/ambiguous-import")).unwrap_err();
+        assert_eq!(
+            stale.to_string(),
+            "its signature names \"failure js/unknown-dependency\" but the engine's run names \"failure js/ambiguous-import\"; re-key it"
+        );
+        assert!(check_key_failure(key, 0, &[]).is_err());
+        assert!(
+            check_key_failure("aspect-gazelle: attr-differs ts_project deps <- x", 0, &[]).is_ok()
+        );
+        assert!(
+            check_key_failure(
+                "aspect-gazelle: attr-differs ts_project deps <- x",
+                1,
+                &codes("js/x")
+            )
+            .is_err()
+        );
     }
 
     #[test]
