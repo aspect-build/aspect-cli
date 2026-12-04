@@ -251,6 +251,22 @@ pub fn covers(key: &str, known: &str) -> bool {
     }
 }
 
+/// The finding keys of the recorded tier-3 cases.
+fn recorded_keys(manifest: &Manifest) -> BTreeSet<String> {
+    manifest
+        .repos
+        .iter()
+        .flat_map(|r| &r.cases)
+        .filter_map(|c| c.signature.clone())
+        .collect()
+}
+
+/// Whether a finding with key `key` is known: a recorded case has its key,
+/// or, when its minimisation was `cut_short`, its key [`covers`] one.
+fn is_known(known: &BTreeSet<String>, key: &str, cut_short: bool) -> bool {
+    known.contains(key) || (cut_short && known.iter().any(|k| covers(key, k)))
+}
+
 fn part(m: &Mismatch) -> String {
     let mut s = m.shape.as_str().to_string();
     for x in [&m.kind, &m.attr].into_iter().flatten() {
@@ -278,12 +294,7 @@ pub fn command(
     let reference = engine::by_name("reference", parity_dir)?;
     let engine = engine::by_name(&opts.engine, parity_dir)?;
     let cache = fetch::cache_root()?;
-    let known: BTreeSet<String> = manifest
-        .repos
-        .iter()
-        .flat_map(|r| &r.cases)
-        .filter_map(|c| c.signature.clone())
-        .collect();
+    let known = recorded_keys(&manifest);
 
     let mut targets = Vec::new();
     for repo in &selected {
@@ -603,8 +614,7 @@ impl Session<'_> {
         let cut_short = m.cut_short || timed_out.get();
         let (from, to) = input_files(&t.src, &m.changes);
         let key = finding_key(&signature(&t.rc.reference, &last.mismatches), &m.ops);
-        let known =
-            self.known.contains(&key) || (cut_short && self.known.iter().any(|k| covers(&key, k)));
+        let known = is_known(self.known, &key, cut_short);
         let finding = Finding {
             repo: t.repo.id.clone(),
             step,
@@ -733,7 +743,10 @@ fn tail(text: &str, n: usize) -> String {
 
 /// Records the findings of an earlier session's `findings.json` on `targets`'
 /// repositories, those of `opts.step` if given, as [`record`] does: so a
-/// finding Orion no longer shows can still become a case.
+/// finding Orion no longer shows can still become a case. Whether each is
+/// known is decided again against the cases recorded now, as the session
+/// decides it. A finding that cannot be recorded is reported and the others
+/// still are; the command then exits 1.
 fn record_from(
     parity_dir: &Path,
     repos: &Repos,
@@ -744,16 +757,15 @@ fn record_from(
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let report: Report =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let known = recorded_keys(&Manifest::load(&tier2_dir(parity_dir).join("cases.json"))?);
     let mut findings = Vec::new();
     for mut f in report.findings {
-        let Some(t) = targets.iter().find(|t| t.repo.id == f.repo) else {
-            continue;
-        };
-        if opts.step.is_some_and(|s| s != f.step) {
+        if !targets.iter().any(|t| t.repo.id == f.repo) || opts.step.is_some_and(|s| s != f.step) {
             continue;
         }
-        f.changes = t.tree.apply_input(f.input.as_bytes())?;
-        f.known = false;
+        f.known = is_known(&known, &f.signature, f.cut_short);
+        f.recorded = None;
+        f.record_error = None;
         findings.push(f);
     }
     if findings.is_empty() {
@@ -773,6 +785,9 @@ fn record_from(
                 println!("{at}: not recorded: {why}");
                 code = ExitCode::FAILURE;
             }
+            (None, None) if f.cut_short => {
+                println!("{at}: not recorded: its key holds a recorded case's key")
+            }
             (None, None) => println!("{at}: not recorded: a recorded case has its key"),
         }
     }
@@ -785,8 +800,8 @@ fn record_from(
 /// `tier2/cases.json`, then the repositories' unsettled cases settled
 /// (`tier2 settle`) and run with the engine under test into the scoreboard
 /// (`tier2 run --update-scoreboard`). A finding whose minimisation was cut
-/// short, or whose patch does not reproduce its input, gets a
-/// `record_error` and is skipped.
+/// short, or whose patch does not reproduce its input ([`reproduce`]), gets
+/// a `record_error` and is skipped.
 fn record(
     parity_dir: &Path,
     repos: &Repos,
@@ -797,15 +812,10 @@ fn record(
     let dir = tier2_dir(parity_dir);
     let manifest_path = dir.join("cases.json");
     let mut manifest = Manifest::load(&manifest_path)?;
-    let mut seen: BTreeSet<String> = manifest
-        .repos
-        .iter()
-        .flat_map(|r| &r.cases)
-        .filter_map(|c| c.signature.clone())
-        .collect();
+    let mut seen = recorded_keys(&manifest);
     let mut touched = BTreeSet::new();
     for f in findings.iter_mut() {
-        if f.known || seen.contains(&f.signature) || f.changes.is_empty() {
+        if f.known || seen.contains(&f.signature) || f.input.is_empty() {
             continue;
         }
         if f.cut_short {
@@ -819,15 +829,10 @@ fn record(
         let name = format!("s{}-{}", opts.seed, f.step);
         let id = format!("{}/{}/{name}", f.repo, Mutation::Fuzz.as_str());
         let rel = fuzz_input_path(&f.repo, &name);
-        let changes = match t.tree.apply_input(f.input.as_bytes()) {
-            Ok(changes) if changes == f.changes => changes,
-            Ok(_) => {
-                f.record_error =
-                    Some("its input patch does not reproduce the minimised input".into());
-                continue;
-            }
-            Err(e) => {
-                f.record_error = Some(format!("its input patch does not apply: {e:#}"));
+        let changes = match reproduce(&t.src, &t.tree, f) {
+            Ok(changes) => changes,
+            Err(why) => {
+                f.record_error = Some(why);
                 continue;
             }
         };
@@ -882,6 +887,23 @@ fn record(
         },
     )?;
     Ok(())
+}
+
+/// The changes finding `f`'s input patch makes to the checkout, or why it
+/// does not reproduce the minimised input: the patch must apply, write the
+/// same patch again from what it applied, and, for a finding of this session
+/// (whose minimised input is known), apply exactly that input.
+fn reproduce(src: &Source, tree: &RepoTree, f: &Finding) -> std::result::Result<Changes, String> {
+    let changes = tree
+        .apply_input(f.input.as_bytes())
+        .map_err(|e| format!("its input patch does not apply: {e:#}"))?;
+    let (from, to) = input_files(src, &changes);
+    if String::from_utf8_lossy(&patch::diff(&from, &to)) != f.input
+        || (!f.changes.is_empty() && changes != f.changes)
+    {
+        return Err("its input patch does not reproduce the minimised input".into());
+    }
+    Ok(changes)
 }
 
 fn print_report(r: &Report, path: &Path) {
@@ -1011,6 +1033,86 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_cut_short_finding_is_known_when_its_key_covers_a_recorded_one() {
+        let recorded = "gazelle-v2: attr-differs go_library deps <- edit-attr";
+        let known = BTreeSet::from([recorded.to_string()]);
+        let wider = "gazelle-v2: attr-differs go_library deps <- add-directive, edit-attr";
+        assert!(is_known(&known, recorded, false));
+        assert!(is_known(&known, wider, true));
+        assert!(!is_known(&known, wider, false));
+    }
+
+    fn finding(input: String, changes: Changes) -> Finding {
+        Finding {
+            repo: "r".into(),
+            step: 0,
+            replay: String::new(),
+            raw_signature: String::new(),
+            signature: String::new(),
+            known: false,
+            ops: vec![],
+            trials: 0,
+            cut_short: false,
+            input,
+            diff: String::new(),
+            reference_exit: 0,
+            engine_exit: 0,
+            reference_stderr: String::new(),
+            engine_stderr: String::new(),
+            recorded: None,
+            record_error: None,
+            changes,
+        }
+    }
+
+    #[test]
+    fn an_input_patch_reproduces_its_input_or_says_why_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pristine = tmp.path().to_path_buf();
+        fs::write(pristine.join("a.go"), "package a\n").unwrap();
+        let tree = RepoTree::load(
+            pristine.clone(),
+            "https://github.com/o/r.git",
+            BTreeMap::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        let src = Source::load(pristine, &["go".into()], "gazelle-v2", &tree.scan).unwrap();
+        let changes = Changes::from([
+            (
+                "a.go".to_string(),
+                Some("package a\n\nimport \"b\"\n".to_string()),
+            ),
+            ("n/n.go".to_string(), Some("package n\n".to_string())),
+        ]);
+        let (from, to) = input_files(&src, &changes);
+        let input = String::from_utf8(patch::diff(&from, &to)).unwrap();
+
+        assert_eq!(
+            reproduce(&src, &tree, &finding(input.clone(), changes.clone())),
+            Ok(changes.clone())
+        );
+        assert_eq!(
+            reproduce(&src, &tree, &finding(input.clone(), Changes::new())),
+            Ok(changes.clone()),
+            "a finding read back from findings.json, its minimised input unknown"
+        );
+        let mut other = changes.clone();
+        other.insert("n/n.go".into(), Some("package m\n".into()));
+        assert_eq!(
+            reproduce(&src, &tree, &finding(input.clone(), other)),
+            Err("its input patch does not reproduce the minimised input".into())
+        );
+        let stale = input.replace("package a", "package z");
+        assert!(
+            reproduce(&src, &tree, &finding(stale, Changes::new()))
+                .unwrap_err()
+                .starts_with("its input patch does not apply")
+        );
+    }
+
     fn options() -> Options {
         Options {
             seed: 7,
@@ -1052,26 +1154,7 @@ mod tests {
             steps,
             errors,
             findings: if unknown {
-                vec![Finding {
-                    repo: "r".into(),
-                    step: 0,
-                    replay: String::new(),
-                    raw_signature: String::new(),
-                    signature: String::new(),
-                    known: false,
-                    ops: vec![],
-                    trials: 0,
-                    cut_short: false,
-                    input: String::new(),
-                    diff: String::new(),
-                    reference_exit: 0,
-                    engine_exit: 0,
-                    reference_stderr: String::new(),
-                    engine_stderr: String::new(),
-                    recorded: None,
-                    record_error: None,
-                    changes: Changes::new(),
-                }]
+                vec![finding(String::new(), Changes::new())]
             } else {
                 vec![]
             },
