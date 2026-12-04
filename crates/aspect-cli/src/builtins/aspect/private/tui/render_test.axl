@@ -3544,13 +3544,17 @@ def _impl(ctx: TaskContext) -> int:
     # A build that crashed without a result, or was interrupted, folds as
     # not ok, saying so; only BuildFinished's SUCCESS folds as ✔, as a
     # run's line marks it. In a cancelled run, the interrupted one reads
-    # cancelled, as the run does.
+    # cancelled, as the run does, its ■ in `verdict.cancelled` as the
+    # console's is.
     for name, mark, said, cancelled in [(None, "✗", "ended without a result", False), ("INTERRUPTED", "✗", "interrupted", False), ("INTERRUPTED", "■", "cancelled", True), (None, "✗", "ended without a result", True), ("SUCCESS", "✔", "", False)]:
         inv = {} if name == None else {"build_finished": struct(exit_code = struct(name = name, code = 0))}
         crashed = _screen(ctx, ["x"], inv = inv)
         fold_build(crashed, 0)
-        row = _visible(build_row(crashed["builds"][0], 100, cancelled))
+        drawn = build_row(crashed["builds"][0], 100, cancelled)
+        row = _visible(drawn)
         _eq("folded %s, cancelled %s" % (name, cancelled), (row.startswith(" " + mark), (said in row) if said else True, "interrupted" in row), (True, True, name == "INTERRUPTED" and not cancelled))
+        if mark == "■":
+            _eq("its ■ in the console's cancelled verdict colour", (theme.sgr("verdict.cancelled", stream = True) + "■") in drawn, True)
 
     # A header too narrow for the status leaves it out, never cut to a number.
     narrow = _screen(ctx, ["x"], progress = ["[1,204 / 9,000] 1 action running"])

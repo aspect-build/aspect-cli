@@ -870,7 +870,7 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
                    `phase.description` falls back to the resolved (ANSI-stripped)
                    surface text. See `Phase`.
         final:     `True` on the terminal emit; returns the `TaskConclusion`
-                   the runtime renders as `✓/✗ ... · <conclusion>`.
+                   the runtime renders as `✓/✗/■ ... · <conclusion>`.
         conclusion: One-line terminal summary, appended as ` · <conclusion>`.
                    Read only when `final=True`. Use each `*_results.axl`'s
                    `conclusion(status, data)`, which reads as the check-run

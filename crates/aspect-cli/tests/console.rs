@@ -92,6 +92,8 @@ def _groups(ctx):
     ph.update("running", "wrap progress", phase = Phase(name = "wrap", display_name = "Wrap up", expanded = True))
     if ctx.args.boom:
         fail("boom")
+    if ctx.args.cancel:
+        ctx.cancellation.root.cancel()
     return ph.update(
         "failed" if ctx.args.code else ("warning" if ctx.args.flag else "passed"),
         "final progress",
@@ -120,6 +122,7 @@ groups = task(
         "end_early": args.boolean(default = False),
         "prepare": args.boolean(default = False),
         "boom": args.boolean(default = False),
+        "cancel": args.boolean(default = False),
     },
 )
 
@@ -302,7 +305,7 @@ fn github_groups(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
     let lines = err
         .lines()
         .filter(|l| {
-            ["::", "▸ ", "▹ ", "✓ ", "✗ "]
+            ["::", "▸ ", "▹ ", "✓ ", "✗ ", "■ "]
                 .iter()
                 .any(|p| l.starts_with(p))
         })
@@ -326,9 +329,9 @@ fn github_groups(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
 /// shows expanded (`Phase.expanded`) ends the open group and prints in view,
 /// as Buildkite's `+++` section is. The Setup group opens as the task asks
 /// (`ph.open_setup_group()`), so what prints before the `setup` phase lands
-/// in it. The runtime ends the last group as the task ends (passed, flagged
-/// or failed, with a final update or without one), so nothing the step runs
-/// next lands in it.
+/// in it. The runtime ends the last group as the task ends (passed, flagged,
+/// failed or cancelled, with a final update or without one), so nothing the
+/// step runs next lands in it.
 #[test]
 fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
     let github = &[("GITHUB_ACTIONS", "true")][..];
@@ -355,6 +358,12 @@ fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
         (&[], 0, &finished, &["✓ Passed"]),
         (&["--code", "3"], 3, &finished, &["✗ Failed (exit 3)"]),
         (&["--flag"], 0, &finished, &["✓ Flagged"]),
+        (
+            &["--code", "3", "--cancel"],
+            3,
+            &finished,
+            &["■ Cancelled (exit 3)"],
+        ),
         (&["--early"], 0, &["::endgroup::"], &["✓ Passed"]),
         (
             &["--early", "--code", "3"],
@@ -449,6 +458,11 @@ fn a_failed_task_expands_its_last_group_where_asked() {
     assert!(
         err.contains("\n^^^ +++\n+++ ✗ Failed\n"),
         "the outcome's section opens after the marker: {err}"
+    );
+    let err = buildkite(&["--code", "3", "--cancel"]);
+    assert!(
+        err.contains("\n^^^ +++\n+++ ■ Cancelled\n"),
+        "a cancelled run's outcome reads as the TUI does: {err}"
     );
     let err = buildkite(&["--boom"]);
     assert!(reopened(&err), "a hard error is a failure too: {err}");

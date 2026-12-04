@@ -373,7 +373,7 @@ ignores = task(summary = "Test fixture.", implementation = _impl)
     assert!(stderr.contains("ERROR: terminated"), "{stderr}");
     assert_default_ending(&stderr, 143);
     assert!(
-        stderr.contains("\n✗ Cancelled ignores task (exit 143) "),
+        stderr.contains("\n■ Cancelled ignores task (exit 143) "),
         "{stderr}"
     );
 }
@@ -703,7 +703,7 @@ quits = task(summary = "Test fixture.", implementation = _impl)
     std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
     std::fs::write(dir.path().join(".aspect").join("fixture.axl"), QUITS).expect("fixture");
     for (preset, want) in [
-        ("full", "\n✗ Cancelled quits task (exit 8) "),
+        ("full", "\n■ Cancelled quits task (exit 8) "),
         ("emoji", "\n→ ⛔ Cancelled quits task (exit 8) "),
         ("compact", "→ ⛔ Cancelled quits task (exit 8) "),
         ("agent", "→ Cancelled quits task (exit 8) "),
@@ -839,7 +839,7 @@ early = task(summary = "Test fixture.", implementation = _impl)
     );
     assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
     assert!(
-        stderr.contains("\n✗ Cancelled early task (exit 8) "),
+        stderr.contains("\n■ Cancelled early task (exit 8) "),
         "{stderr}"
     );
     assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
@@ -880,7 +880,7 @@ two = task(summary = "Test fixture.", implementation = _impl)
     );
     assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
     assert!(
-        stderr.contains("\n✗ Cancelled two task (exit 8) "),
+        stderr.contains("\n■ Cancelled two task (exit 8) "),
         "{stderr}"
     );
     assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
@@ -948,9 +948,13 @@ fn a_delivery_refusal_concludes_its_surface_and_manifest() {
                 if cancel { "True" } else { "False" }
             );
             assert_eq!(finals, [want.as_str()], "{case}: {stderr}");
-            let verb = if cancel { "Cancelled" } else { "Failed" };
+            let verdict = if cancel {
+                "■ Cancelled"
+            } else {
+                "✗ Failed"
+            };
             assert!(
-                stderr.contains(&format!("\n✗ {verb} delivery")),
+                stderr.contains(&format!("\n{verdict} delivery")),
                 "{case}: {stderr}"
             );
             assert_eq!(
@@ -998,7 +1002,7 @@ again = task(summary = "Test fixture.", implementation = _impl)
     );
     assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
     assert!(
-        stderr.contains("\n✗ Cancelled again task (exit 8) "),
+        stderr.contains("\n■ Cancelled again task (exit 8) "),
         "{stderr}"
     );
     assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
@@ -1055,7 +1059,7 @@ oneopen = task(summary = "Test fixture.", implementation = _impl)
     );
     assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
     assert!(
-        stderr.contains("\n✗ Cancelled twoopen task (exit 8) "),
+        stderr.contains("\n■ Cancelled twoopen task (exit 8) "),
         "{stderr}"
     );
     assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
@@ -1069,7 +1073,7 @@ oneopen = task(summary = "Test fixture.", implementation = _impl)
     assert_eq!(finals, ["surface final=failed cancelled=True"], "{stderr}");
     assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
     assert!(
-        stderr.contains("\n✗ Cancelled oneopen task (exit 8) "),
+        stderr.contains("\n■ Cancelled oneopen task (exit 8) "),
         "{stderr}"
     );
     assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
@@ -1411,7 +1415,7 @@ fn a_build_ctrl_c_stops_is_recorded_as_interrupted() {
     let (status, seen) = run.finish();
     assert_eq!(status.code(), Some(8), "{seen}");
     assert!(
-        seen.contains("\n✗ Cancelled build task (exit 8) "),
+        seen.contains("\n■ Cancelled build task (exit 8) "),
         "{seen}"
     );
     let record = the_record(dir.path());

@@ -782,12 +782,12 @@ def _status_text(row: dict, state: dict | None = None) -> tuple:
         if signal != None:
             return "✗ ended by signal %d" % signal, "error"
         if b.get("stopped", {}).get(row["id"]):
-            return "■ cancelled", "warning"
+            return "■ cancelled", "verdict.cancelled"
     glyph, role = {
         "ok": ("✔", "success"),
         "replaced": ("↪", "muted"),
-        "cancelled": ("■", "warning"),
-        "abandoned": ("■", "warning"),
+        "cancelled": ("■", "verdict.cancelled"),
+        "abandoned": ("■", "verdict.cancelled"),
         "running": ("◌", "accent"),
     }.get(ended, ("✗", "error"))
     if ended == "replaced" and row.get("exit_code") not in (0, None):

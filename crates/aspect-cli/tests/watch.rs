@@ -493,7 +493,7 @@ fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
             assert!(
                 stderr
                     .lines()
-                    .any(|l| l.starts_with(&format!("✗ Cancelled {verb} task"))),
+                    .any(|l| l.starts_with(&format!("■ Cancelled {verb} task"))),
                 "{verb} watch={watch}: the verdict:\n{stderr}"
             );
             assert!(
@@ -512,10 +512,10 @@ fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
     }
 }
 
-/// Ctrl-C after a failed run ends the session failed, read as cancelled,
-/// with the failed run's exit code, for both tasks.
+/// Ctrl-C after a failed run ends the session cancelled, `■ Cancelled`, with
+/// the failed run's exit code, for both tasks.
 #[test]
-fn ctrl_c_after_a_failed_run_ends_the_session_failed() {
+fn ctrl_c_after_a_failed_run_ends_the_session_cancelled_with_its_code() {
     for verb in ["build", "test"] {
         let mut session = Session::start(verb, "nonzero_exit");
         session.wait_for_runs(1);
@@ -524,7 +524,7 @@ fn ctrl_c_after_a_failed_run_ends_the_session_failed() {
         assert!(
             stderr
                 .lines()
-                .any(|l| l.starts_with(&format!("✗ Cancelled {verb} task (exit 2)"))),
+                .any(|l| l.starts_with(&format!("■ Cancelled {verb} task (exit 2)"))),
             "{verb}: the verdict:\n{stderr}"
         );
     }

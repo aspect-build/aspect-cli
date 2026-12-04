@@ -357,7 +357,7 @@ def build_row(build: dict, cols: int, cancelled: bool = False) -> str:
         # A past run's build still going when its record was read: neither.
         mark = _c("muted") + "◌"
     elif stopped:
-        mark = _c("warning") + "■"
+        mark = _c("verdict.cancelled") + "■"
     else:
         mark = (_c("verdict.success") + "✔") if build["ok"] else (_c("verdict.failure") + "✗")
     rest = []
