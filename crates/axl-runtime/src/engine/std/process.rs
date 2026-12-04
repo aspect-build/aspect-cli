@@ -8,7 +8,10 @@
 //! line before and after it in the task's output. A process that should
 //! outlive the CLI sets its own stdout and stderr and leads its own group
 //! (`process_group(0)`); one backgrounded by an unmarked child keeps its pipe,
-//! and dies when it writes once the CLI, after a bounded wait, has gone.
+//! and dies when it writes once the CLI, after a bounded wait, has gone. A
+//! file the task gives a stream is the next spawned child's alone: the
+//! command closes its own handle on it then, and a spawn after that needs a
+//! new one.
 
 use std::cell::{Cell, RefCell};
 use std::process;
@@ -79,15 +82,7 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] program: values::StringValue,
     ) -> anyhow::Result<Command> {
-        Ok(Command {
-            inner: RefCell::new(process::Command::new(program.as_str())),
-            process_group: Cell::new(None),
-            interactive: Cell::new(false),
-            chosen: Cell::new(Chosen::default()),
-            added_env: RefCell::new(vec![]),
-            no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pre_exec_set: Cell::new(false),
-        })
+        Ok(Command::from_std(process::Command::new(program.as_str())))
     }
 
     /// Return the current (aspect-cli) process's ID. Stable for the
@@ -196,7 +191,15 @@ pub struct Command {
     interactive: Cell<bool>,
     /// Which of its streams the task chose itself.
     #[allocative(skip)]
-    chosen: Cell<Chosen>,
+    chosen: Cell<StreamSet>,
+    /// Which of them hold a file the task gave, the next spawned child's
+    /// alone ([`Command::choose`]).
+    #[allocative(skip)]
+    files: Cell<StreamSet>,
+    /// Which of them gave their file to a child already: a spawn refuses
+    /// them until the task sets them again ([`Command::try_spawn`]).
+    #[allocative(skip)]
+    spent: Cell<StreamSet>,
     /// The colour variables a spawn added, for the next to take back.
     #[allocative(skip)]
     added_env: RefCell<Vec<String>>,
@@ -216,29 +219,77 @@ enum Forward {
     Each(bool, bool),
 }
 
-/// Which of a command's streams the task set (`stdin()`, `stdout()`,
-/// `stderr()`); the others are the runtime's to choose.
+/// A set of a command's standard streams.
 #[derive(Debug, Clone, Copy, Default)]
-struct Chosen {
+struct StreamSet {
     stdin: bool,
     stdout: bool,
     stderr: bool,
 }
 
+/// One of a command's standard streams.
+#[derive(Debug, Clone, Copy)]
+enum Stream {
+    Stdin,
+    Stdout,
+    Stderr,
+}
+
+impl StreamSet {
+    /// This set with `stream` in it, or out of it.
+    fn with(self, stream: Stream, on: bool) -> Self {
+        match stream {
+            Stream::Stdin => Self { stdin: on, ..self },
+            Stream::Stdout => Self { stdout: on, ..self },
+            Stream::Stderr => Self { stderr: on, ..self },
+        }
+    }
+
+    /// The names of the streams in this set, in order.
+    fn names(self) -> Vec<&'static str> {
+        [
+            (self.stdin, "stdin"),
+            (self.stdout, "stdout"),
+            (self.stderr, "stderr"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
+    }
+}
+
 impl Command {
-    /// Wrap a command the runtime assembled (a runnable's), spawned by the
-    /// same rules as any other: in the CLI's process group unless the task
-    /// calls `process_group(...)`.
+    /// Wrap `inner`, a program to run or a command the runtime assembled (a
+    /// runnable's), spawned by the same rules as any other: in the CLI's
+    /// process group unless the task calls `process_group(...)`.
     pub(crate) fn from_std(inner: process::Command) -> Self {
         Self {
             inner: RefCell::new(inner),
             process_group: Cell::new(None),
             interactive: Cell::new(false),
-            chosen: Cell::new(Chosen::default()),
+            chosen: Cell::new(StreamSet::default()),
+            files: Cell::new(StreamSet::default()),
+            spent: Cell::new(StreamSet::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         }
+    }
+
+    /// Set `stream` to `stdio`, the task's choice, replacing whatever it
+    /// held. `file` says `stdio` holds a file stream the task gave: the next
+    /// child to spawn takes it, and [`Command::try_spawn`] then closes the
+    /// command's own handle on it.
+    fn choose(&self, stream: Stream, stdio: Stdio, file: bool) {
+        self.chosen.set(self.chosen.get().with(stream, true));
+        self.files.set(self.files.get().with(stream, file));
+        self.spent.set(self.spent.get().with(stream, false));
+        let mut cmd = self.inner.borrow_mut();
+        match stream {
+            Stream::Stdin => cmd.stdin(stdio),
+            Stream::Stdout => cmd.stdout(stdio),
+            Stream::Stderr => cmd.stderr(stdio),
+        };
     }
 
     /// Set, for this spawn, what the task left to the runtime: every stream
@@ -355,6 +406,16 @@ impl Command {
 
     /// Spawn, bound to `cancellation` (the root unless given): cancelling
     /// that token interrupts, terminates and then kills the child.
+    ///
+    /// The command then closes its own handles on what the child holds, so a
+    /// task spawning many children keeps no descriptor open per child: the
+    /// merged pipe's write end, whether or not the child started, so its
+    /// reader ends with the child's; and any file the task gave a stream
+    /// ([`Command::choose`]), once the child has it. `spawn` returns once
+    /// the child holds its own copies, so closing ours cannot race it. A
+    /// stream whose file went to a child is spent: a later spawn fails,
+    /// naming it, until the task sets it again. A spawn that fails keeps the
+    /// files for the next.
     fn try_spawn(
         &self,
         signals: &Arc<Signals>,
@@ -372,6 +433,20 @@ impl Command {
         if self.interactive.get() && self.process_group.get().is_some() {
             return Err(anyhow!(
                 "command {}: `interactive(True)` runs the child in the CLI's own process group, so it cannot take `process_group(...)`; a process meant to outlive the CLI sets its own stdout and stderr instead",
+                self.describe()
+            ));
+        }
+        let spent = self.spent.get().names();
+        if !spent.is_empty() {
+            let (what, give) = match spent.as_slice() {
+                [one] => (format!("its {one} file"), format!("give {one} a new file")),
+                many => (
+                    format!("its {} files", many.join(" and ")),
+                    "give each a new file".to_string(),
+                ),
+            };
+            return Err(anyhow!(
+                "command {}: {what} went to the child it spawned before; {give} from fs.create(...), or another value, to spawn it again",
                 self.describe()
             ));
         }
@@ -400,13 +475,24 @@ impl Command {
             self.process_group.get(),
             children::Kind::Process,
         );
-        if let Forward::Merged(_) = plan {
-            // The command's own copies of the pipe's write end, closed so its
-            // reader ends with the child's.
-            let mut cmd = self.inner.borrow_mut();
+        let merged = matches!(plan, Forward::Merged(_));
+        let files = if spawned.is_ok() {
+            self.files.take()
+        } else {
+            StreamSet::default()
+        };
+        self.spent.set(files);
+        let mut cmd = self.inner.borrow_mut();
+        if files.stdin {
+            cmd.stdin(Stdio::null());
+        }
+        if merged || files.stdout {
             cmd.stdout(Stdio::null());
+        }
+        if merged || files.stderr {
             cmd.stderr(Stdio::null());
         }
+        drop(cmd);
         let (mut child, bound) = match spawned {
             Ok(spawned) => spawned,
             Err(e) => {
@@ -811,16 +897,13 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] io: values::StringValue,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        cmd.chosen.set(Chosen {
-            stdin: true,
-            ..cmd.chosen.get()
-        });
-        match io.as_str() {
-            "null" => cmd.inner.borrow_mut().stdin(Stdio::null()),
-            "piped" => cmd.inner.borrow_mut().stdin(Stdio::piped()),
-            "inherit" => cmd.inner.borrow_mut().stdin(Stdio::inherit()),
+        let stdio = match io.as_str() {
+            "null" => Stdio::null(),
+            "piped" => Stdio::piped(),
+            "inherit" => Stdio::inherit(),
             v => return Err(anyhow::anyhow!("invalid stdin type {v}")),
         };
+        cmd.choose(Stream::Stdin, stdio, false);
         Ok(this)
     }
 
@@ -833,19 +916,23 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// once the CLI has gone.
     ///
     /// Accepts the strings `"null"`, `"piped"`, `"inherit"`, or a writable file
-    /// stream from `fs.create(...)` to redirect output straight to that file —
+    /// stream from `fs.create(...)` to redirect output straight to that file -
     /// letting a caller poll the child's liveness with `try_wait` and read the
     /// file afterwards instead of draining a pipe with `wait_with_output`.
+    ///
+    /// A file is the next spawned child's alone: once a child has started
+    /// with it, the command closes its own handle on the file (the child
+    /// keeps its own until it exits), so a task can spawn any number of
+    /// commands with files of their own without running out of descriptors.
+    /// Spawning the command again fails, naming the stream, until it is
+    /// given a new file or another value; a spawn that fails keeps the file.
     fn stdout<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Writable>,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        cmd.chosen.set(Chosen {
-            stdout: true,
-            ..cmd.chosen.get()
-        });
-        cmd.inner.borrow_mut().stdout(stdio_from(io, "stdout")?);
+        let file = io.is_right();
+        cmd.choose(Stream::Stdout, stdio_from(io, "stdout")?, file);
         Ok(this)
     }
 
@@ -857,17 +944,15 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// it (a file, `"null"` or `"inherit"`): a piped one dies when it writes
     /// once the CLI has gone.
     ///
-    /// Accepts the same values as [`stdout`].
+    /// Accepts the same values as [`stdout`]; a file is the next spawned
+    /// child's alone, as there.
     fn stderr<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Writable>,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        cmd.chosen.set(Chosen {
-            stderr: true,
-            ..cmd.chosen.get()
-        });
-        cmd.inner.borrow_mut().stderr(stdio_from(io, "stderr")?);
+        let file = io.is_right();
+        cmd.choose(Stream::Stderr, stdio_from(io, "stderr")?, file);
         Ok(this)
     }
 
@@ -1621,6 +1706,200 @@ t = task(implementation = _impl)
         assert_eq!(got, "x\nx\n");
     }
 
+    /// Set in the child [`many_commands_with_files_keep_no_descriptor_each`]
+    /// spawns, which runs [`commands_with_files_under_a_descriptor_limit`].
+    const LOW_LIMIT_CHILD_ENV: &str = "ASPECT_TEST_PROCESS_LOW_LIMIT_CHILD";
+
+    /// A task spawning many more commands with files of their own than the
+    /// process may hold descriptors open runs them all: the test binary's
+    /// child, under a lowered limit (macOS's default) the rest of the suite
+    /// is spared.
+    #[cfg(unix)]
+    #[test]
+    fn many_commands_with_files_keep_no_descriptor_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
+        let mut child = process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "engine::std::process::tests::commands_with_files_under_a_descriptor_limit",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(LOW_LIMIT_CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let said = std::fs::read_to_string(dir.path().join("child.log")).unwrap_or_default();
+        assert!(status.is_some_and(|s| s.success()), "{status:?}\n{said}");
+        assert!(said.contains("1 passed"), "the child ran no test:\n{said}");
+    }
+
+    /// The child's part of [`many_commands_with_files_keep_no_descriptor_each`]:
+    /// 300 commands, each with its own stdout and stderr files and all kept
+    /// alive in a list, under a limit of 256 descriptors.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by many_commands_with_files_keep_no_descriptor_each"]
+    fn commands_with_files_under_a_descriptor_limit() {
+        if std::env::var_os(LOW_LIMIT_CHILD_ENV).is_none() {
+            return;
+        }
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: plain syscalls on a local struct.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = limit.rlim_cur.min(256);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display();
+        let result = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    commands = []
+    for i in range(300):
+        cmd = ctx.std.process.command("sh").args(["-c", "echo out $1; echo err $1 >&2", "sh", str(i)]) \
+            .stdout(ctx.std.fs.create("{path}/%d.out" % i)).stderr(ctx.std.fs.create("{path}/%d.err" % i))
+        if not cmd.spawn().wait().success:
+            return 1
+        commands.append(cmd)
+    return 0
+
+t = task(implementation = _impl)
+"#
+        ))
+        .run_task(0);
+        assert_eq!(result.expect("run_task"), Some(0));
+        for i in 0..300 {
+            let read = |ext| std::fs::read_to_string(dir.path().join(format!("{i}.{ext}")));
+            assert_eq!(read("out").unwrap(), format!("out {i}\n"));
+            assert_eq!(read("err").unwrap(), format!("err {i}\n"));
+        }
+    }
+
+    /// The command's handle on a file closed at the spawn, the child still
+    /// writes all its output there, begun after the spawn and outlasting it.
+    #[test]
+    fn a_child_writes_all_its_output_to_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display();
+        let result = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    cmd = ctx.std.process.command("sh").args(["-c", "sleep 0.2; seq 1 20000; seq 1 10000 >&2"]) \
+        .stdout(ctx.std.fs.create("{path}/out")).stderr(ctx.std.fs.create("{path}/err"))
+    child = cmd.spawn()
+    return 0 if child.wait().success else 1
+
+t = task(implementation = _impl)
+"#
+        ))
+        .run_task(0);
+        assert_eq!(result.expect("run_task"), Some(0));
+        let seq = |n: u32| (1..=n).map(|i| format!("{i}\n")).collect::<String>();
+        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("out"), seq(20000));
+        assert_eq!(read("err"), seq(10000));
+    }
+
+    /// A file is one child's: spawning the command again fails, naming the
+    /// spent streams, until each is set again, to a new file or another
+    /// value.
+    #[test]
+    fn a_file_is_the_next_childs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display();
+        let result = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    cmd = ctx.std.process.command("sh").args(["-c", "echo out; echo err >&2"]) \
+        .stdout(ctx.std.fs.create("{path}/out1")).stderr(ctx.std.fs.create("{path}/err1"))
+    cmd.spawn().wait()
+    both, _ = catch(cmd.spawn)
+    cmd.stdout(ctx.std.fs.create("{path}/out2"))
+    one, _ = catch(cmd.spawn)
+    if not both or not one:
+        return 1
+    if "its stdout and stderr files went to the child it spawned before" not in both.message:
+        return 2
+    if "its stderr file went to the child it spawned before; give stderr a new file" not in one.message:
+        return 3
+    if not cmd.stderr("null").spawn().wait().success:
+        return 4
+    return 0
+
+t = task(implementation = _impl)
+"#
+        ))
+        .run_task(0);
+        assert_eq!(result.expect("run_task"), Some(0));
+        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("out1"), "out\n");
+        assert_eq!(read("err1"), "err\n");
+        assert_eq!(read("out2"), "out\n");
+    }
+
+    /// Any stream holding a file is closed at the spawn, stdin too: the
+    /// read end of a pipe given as stdin, once the child is gone, leaves its
+    /// writer nothing to write to.
+    #[cfg(unix)]
+    #[test]
+    fn a_stdin_file_is_closed_at_the_spawn() {
+        let (read, mut write) = std::io::pipe().unwrap();
+        let cmd = Command::from_std(process::Command::new("true"));
+        cmd.choose(Stream::Stdin, Stdio::from(read), true);
+        let child = cmd.try_spawn(&Signals::new(), NoneOr::None).unwrap();
+        let mut inner = child.inner.borrow_mut().take().unwrap();
+        assert!(inner.wait().unwrap().success());
+        let err = std::io::Write::write_all(&mut write, b"x").expect_err("no reader left");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    /// A spawn that fails leaves the command its files: one that succeeds
+    /// after it writes to them.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_spawn_keeps_its_files_for_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display();
+        let result = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    cmd = ctx.std.process.command("{path}/prog").stdout(ctx.std.fs.create("{path}/out"))
+    err, _ = catch(cmd.spawn)
+    if not err:
+        return 1
+    ctx.std.process.command("sh").args(["-c", "printf '#!/bin/sh\\necho ran\\n' > $1 && chmod +x $1", "sh", "{path}/prog"]).spawn().wait()
+    return 0 if cmd.spawn().wait().success else 2
+
+t = task(implementation = _impl)
+"#
+        ))
+        .run_task(0);
+        assert_eq!(result.expect("run_task"), Some(0));
+        let got = std::fs::read_to_string(dir.path().join("out")).unwrap();
+        assert_eq!(got, "ran\n");
+    }
+
     /// Colour forced, taken back, then forced again on one command: the
     /// runtime's own removal is no task's choice. A task's own setting
     /// after it is kept.
@@ -1670,15 +1949,7 @@ t = task(implementation = _impl)
     #[test]
     fn spawn_error_excludes_sensitive_args() {
         let program = "/nonexistent/program___axl_test";
-        let cmd = Command {
-            inner: RefCell::new(process::Command::new(program)),
-            process_group: Cell::new(None),
-            interactive: Cell::new(false),
-            chosen: Cell::new(Chosen::default()),
-            added_env: RefCell::new(vec![]),
-            no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pre_exec_set: Cell::new(false),
-        };
+        let cmd = Command::from_std(process::Command::new(program));
         cmd.inner.borrow_mut().args([
             "--aws-sigv4",
             "aws:amz:us-gov-west-1:s3",
@@ -1701,15 +1972,7 @@ t = task(implementation = _impl)
     #[test]
     fn status_error_excludes_sensitive_args() {
         let program = "/nonexistent/program___axl_test";
-        let cmd = Command {
-            inner: RefCell::new(process::Command::new(program)),
-            process_group: Cell::new(None),
-            interactive: Cell::new(false),
-            chosen: Cell::new(Chosen::default()),
-            added_env: RefCell::new(vec![]),
-            no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pre_exec_set: Cell::new(false),
-        };
+        let cmd = Command::from_std(process::Command::new(program));
         cmd.inner
             .borrow_mut()
             .args(["--user", "ASIAFAKE:fake-secret-key"]);
@@ -1724,15 +1987,7 @@ t = task(implementation = _impl)
 
     #[test]
     fn describe_excludes_args_and_env_vars() {
-        let cmd = Command {
-            inner: RefCell::new(process::Command::new("program")),
-            process_group: Cell::new(None),
-            interactive: Cell::new(false),
-            chosen: Cell::new(Chosen::default()),
-            added_env: RefCell::new(vec![]),
-            no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pre_exec_set: Cell::new(false),
-        };
+        let cmd = Command::from_std(process::Command::new("program"));
         cmd.inner
             .borrow_mut()
             .args(["--flag1", "--flag2", "with spaces"])
