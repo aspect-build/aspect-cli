@@ -525,6 +525,20 @@ A language that needs full control supplies `resolve`, and can still call the
 library's steps it wants to keep; placeholders left in what its `resolve` sets are
 replaced by `resolve_value`.
 
+**A provider that yields to the package's other rules.** With
+`js_tsconfig_package_deps`, a package generates a `js_library` named `package_json`
+(or `<dir>_package_json`) carrying a `package.json` for the `ts_config` rules of the
+packages below it. aspect-gazelle's `Imports` leaves such a library out of the index
+when another `ts_project` or `js_library` of its BUILD file lists the same file, so
+that `import pkg from "../package.json"` is not ambiguous, and indexes it otherwise.
+An `imports` hook sees no other rule of the file, and in a package the run only
+indexes, the library is an existing rule indexed through that hook. So JS indexes
+every such library under a lookup namespace of its own, `js_package_json`, and its
+index lookups try that namespace only when no rule provides the import under `js`.
+Only rules of the package list its files, so the answer is aspect-gazelle's
+(`orion-regressions/js_package_json_library_partial`, a run that updates only the
+packages below).
+
 ### `starlark-cst` and `bazel-starlark`
 
 A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust, split in two
@@ -1813,6 +1827,20 @@ Deliberate departures from a reference, each decided rather than left to parity:
 
   aspect-gazelle could adopt the same check, counting the kept entries of a marked
   list in `dropJsLibraryAssets`, a small follow-up there.
+- **No warning for a `package_json` library the run leaves missing.** With
+  `js_tsconfig_package_deps`, a `ts_config` in a package without its own
+  `package.json` depends on the `package_json` library of the package holding the
+  nearest one above. When the run does not update that package and its BUILD file
+  lacks the library, aspect-gazelle's `DoneGeneratingRules` warns, after generation,
+  `@<repo>//:package_json is missing (needed by //child); run gazelle on // to create
+  it`, one line per library naming every package that needs it. Orion writes the
+  same BUILD files and prints no warning: whether a package above is updated in the
+  run is known to the walk, and no callback can ask it, and a contribution to a
+  package that does not generate goes nowhere. Repro, against the prebuilt-v0.0.30
+  binary: `aspect-gazelle-js/tsconfig_package_deps_partial`, a run on `child` only,
+  whose stderr has that line (`orion-parity run --engine reference`). Closing it needs the
+  generate ctx to say whether a directory is updated in the run, or the core to
+  hand a language the contributions no directory generated to read.
 
 ### Scoreboard and ratchet
 

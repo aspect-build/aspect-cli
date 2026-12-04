@@ -1,15 +1,22 @@
 """Generates `ts_project`, `js_library`, `ts_config`, `npm_package`, `npm_link_all_packages` and `ts_proto_library` rules and resolves their imports: a port of aspect-gazelle's JS language (Apache 2.0).
 
-State that aspect-gazelle keeps for the whole run lives here in three places:
+State that aspect-gazelle keeps for the whole run lives here in four places:
 
 - `ctx.data`, inherited top-down: the directory's configuration (`cfg`), the
-  pnpm projects of the lockfiles read so far (`pnpm`), the tsconfig files
-  registered in the directory and above it (`tsconfigs`), the nearest
-  `package.json` (`pkg`) and every directory above with one (`pkg_dirs`).
+  configurations of its package and every package above it, root first
+  (`package_cfgs`), the pnpm projects of the lockfiles read so far (`pnpm`),
+  the tsconfig files registered in the directory and above it (`tsconfigs`),
+  the nearest `package.json` (`pkg`) and every directory above with one
+  (`pkg_dirs`).
 - The index: each source rule provides its files' import paths and its
-  `declare module` names (`js_module_types`), and every file of a directory
+  `declare module` names (`js_module_types`), every file of a directory
   provides its own import paths (`js_files`), so a raw file reference
-  resolves to the file's label.
+  resolves to the file's label, and each `package_json` library provides its
+  file's (`js_package_json`).
+- Contributions to the package above: the `package.json` libraries a
+  package's `ts_config` rules need (`package_json_request`), and the
+  directories this run regenerates (`tsconfig_regenerated`), where aspect-gazelle
+  keeps `usedPackageJsonDirs` and `tsConfigRegeneratedRels`.
 - Private rule data (`_js`): what `resolve` needs of a generated rule.
 
 Each rule asks for the directories its imports may live in with
@@ -18,6 +25,7 @@ pnpm workspace references, `package.json` subpath and self-reference targets
 and tsconfig `paths`.
 """
 
+load("@orion//labels.axl", "labels")
 load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", _chain = "resolution")
@@ -49,6 +57,9 @@ load("./tsconfig.axl", "tsconfig")
 LANG = "js"
 FILES_LANG = "js_files"
 MODULE_TYPES_LANG = "js_module_types"
+PACKAGE_JSON_LANG = "js_package_json"
+PACKAGE_JSON_REQUEST = "package_json_request"
+TSCONFIG_REGENERATED = "tsconfig_regenerated"
 INFO_KEY = "_js"
 PACKAGE_JSON = "package.json"
 SOURCE_KINDS = ["ts_project", "js_library", "ts_proto_library"]
@@ -163,6 +174,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     _apply_directives(cfg, ctx.directives)
     cfg["build_file_names"] = list(ctx.build_file_names)
     ctx.data["cfg"] = cfg
+    ctx.data["package_cfgs"] = ctx.data.get("package_cfgs", []) + [cfg]
     rel = ctx.rel
     if rel == cfg["lock_rel"] and ctx.has_file(paths.join(cfg["lock_rel"], cfg["lock_path"])):
         lockfile = paths.join(cfg["lock_rel"], cfg["lock_path"])
@@ -803,20 +815,23 @@ def _add_package_json_files(ctx, cfg, pkg_path, patterns, data_files, sources, i
             add_file_import(f)
 
 def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> None:
-    """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`."""
+    """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`.
+
+    With `js_tsconfig_package_deps`, each depends on the `package.json` files of the package, and, when the directory has none of its own, on the `package_json` `js_library` of the package that holds the nearest one above (`_package_scope_label`), which it asks that package for. Before them come the libraries this package generates for packages below (`_add_package_json_libraries`). A directory without its own `package.json` tells the package holding the nearest one above that this run regenerates it (`TSCONFIG_REGENERATED`), as aspect-gazelle's `tsConfigRegeneratedRels` records it, so that package's walk below reads only the BUILD files this run leaves as they are.
+    """
+    _add_package_json_libraries(ctx, cfg)
+    has_base = PACKAGE_JSON in ctx.files.regular
+    scope = None if has_base else _package_json_scope(ctx)
+    if scope != None:
+        pkg_cfg = _package_cfg(ctx, scope)
+        if pkg_cfg["enabled"] and pkg_cfg["tsconfig_package_deps"]:
+            ctx.contribute(pkg_cfg["rel"], TSCONFIG_REGENERATED, True)
     package_json_deps = []
-    has_local_package_json = False
     if cfg["tsconfig_package_deps"]:
-        has_base = False
-        for f in ctx.files.regular:
-            if paths.base(f) == PACKAGE_JSON:
-                package_json_deps.append(_relative_label(ctx.rel, ctx.rel, f))
-                has_local_package_json = True
-                has_base = has_base or f == PACKAGE_JSON
-        pkg = ctx.data.get("pkg")
-        if not has_base and pkg != None:
-            package_json_deps.append("//%s:%s" % (pkg["rel"], PACKAGE_JSON))
+        package_json_deps = [_relative_label(ctx.rel, ctx.rel, f) for f in ctx.files.regular if paths.base(f) == PACKAGE_JSON]
+    has_local_package_json = len(package_json_deps) > 0
     tsconfigs = ctx.data.get("tsconfigs", [])
+    pending = []
     emitted = {}
     for group in sorted(cfg["group_tsconfigs"].keys()):
         if not tsconfig_enabled(cfg, group):
@@ -857,9 +872,167 @@ def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) 
             "package": False,
             "source": None,
         }
+        pending.append((name, attrs, info))
+
+    # Ask only once a ts_config is emitted, so the package above generates no library that nothing uses.
+    if cfg["tsconfig_package_deps"] and not has_base and pending and scope != None:
+        label, err = _package_scope_label(ctx, scope)
+        if label != None:
+            for _, _, info in pending:
+                info["static_deps"] = info["static_deps"] + [label]
+        else:
+            print("//%s cannot include %s in its ts_config: %s" % (ctx.rel, paths.join(scope, PACKAGE_JSON), err))
+    for name, attrs, info in pending:
         provides = [orion.Symbol(LANG, paths.join(ctx.rel, attrs["src"]))]
         ctx.targets.add("ts_config", name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
         _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
+
+def _package_json_scope(ctx: orion.GenerateContext) -> str | None:
+    """`tsPackageJsonDir`: the directory of the nearest `package.json` strictly above this one, the one tsc consults for its files, including one in a directory without a BUILD file that a package above holds; None when none is above, or no package of the chain enables `js_tsconfig_package_deps`, so nothing above asks."""
+    if ctx.rel == "" or not any([c["tsconfig_package_deps"] for c in ctx.data["package_cfgs"]]):
+        return None
+    d = ctx.rel
+    for _ in range(d.count("/") + 1):
+        d = _rel_dir(d)
+        if ctx.has_file(paths.join(d, PACKAGE_JSON)):
+            return d
+    return None
+
+def _rel_dir(p: str) -> str:
+    """`relDir`: Go's `path.Dir`, `""` rather than `"."` for a path at the top."""
+    d = paths.dir(p)
+    return "" if d == "." else d
+
+def _package_json_target_name(dir: str) -> str:
+    """`packageJsonTargetName`: the `js_library` of the `package.json` in `dir`, relative to its package (`""` for the package's own directory)."""
+    if dir == "":
+        return "package_json"
+    return dir.replace("/", "_") + "_package_json"
+
+def _package_cfg(ctx: orion.GenerateContext, dir: str) -> dict[str, typing.Any]:
+    """The configuration of the package that holds `dir`, this directory or one above it: the nearest configured directory at or above it, since under `generation_mode update_only` a directory without a BUILD file belongs to its parent's package."""
+    for c in reversed(ctx.data["package_cfgs"]):
+        if _within(c["rel"], dir):
+            return c
+    fail("no package holds %s" % go_quote(dir))
+
+def _package_json_library_src(r: orion.Rule, library_kinds: list[str]) -> str | None:
+    """`packageJsonLibrarySrc`: the `package.json` `r` carries when it is a rule of one of `library_kinds` whose only src is a `package.json`."""
+    if r.kind not in library_kinds:
+        return None
+    srcs = _attr_strings(r, "srcs")
+    if srcs == None or len(srcs) != 1 or paths.base(srcs[0]) != PACKAGE_JSON:
+        return None
+    return srcs[0]
+
+def _is_package_json_library(r: orion.Rule, library_kinds: list[str]) -> bool:
+    """`isPackageJsonLibrary`: whether `r` has the shape and name of a library `_add_package_json_libraries` generates."""
+    src = _package_json_library_src(r, library_kinds)
+    return src != None and r.name == _package_json_target_name(_rel_dir(src))
+
+def _library_kinds(ctx: orion.GenerateContext) -> list[str]:
+    """`js_library` and the kind a `map_kind` maps it to: aspect-gazelle's `isKind` of a rule of a BUILD file, which carries its mapped kind."""
+    return ["js_library", _mapped_kind(ctx, "js_library")]
+
+def _package_build_file(ctx: orion.GenerateContext, pkg_cfg: dict[str, typing.Any], rel: str) -> orion.BuildFile | None:
+    """The BUILD file of directory `rel` as the walk finds it, by the names `pkg_cfg` allows, or None when it has none or the directory or its file can't be read."""
+    d = ctx.dir(rel)
+    if d == None:
+        return None
+    for name in pkg_cfg["build_file_names"]:
+        if name in d.regular:
+            return ctx.read_build_file(paths.join(rel, name))
+    return None
+
+def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
+    """`packageScopeLabel`: `(label, None)` for the `js_library` carrying the `package.json` of directory `scope` in the package that holds it, or `(None, reason)` when that package has none.
+
+    A package that generates its libraries is asked for this one with a `PACKAGE_JSON_REQUEST` contribution. One that disables JS or `js_tsconfig_package_deps` manages none, but a hand-written `js_library` of the file serves just as well.
+    """
+    pkg_cfg = _package_cfg(ctx, scope)
+    pkg_rel = pkg_cfg["rel"]
+    dir = scope.removeprefix(pkg_rel).removeprefix("/")
+    reason = None
+    if not pkg_cfg["enabled"]:
+        reason = "js generation is disabled there"
+    elif not pkg_cfg["tsconfig_package_deps"]:
+        reason = "enable '# gazelle:js_tsconfig_package_deps' there"
+    if reason != None:
+        src = paths.join(dir, PACKAGE_JSON)
+        f = _package_build_file(ctx, pkg_cfg, pkg_rel)
+        for r in f.rules if f != None else []:
+            if _package_json_library_src(r, _library_kinds(ctx)) == src:
+                return "//%s:%s" % (pkg_rel, r.name), None
+        return None, "//%s does not provide it; %s" % (pkg_rel, reason)
+    ctx.contribute(pkg_rel, PACKAGE_JSON_REQUEST, scope)
+    return "//%s:%s" % (pkg_rel, _package_json_target_name(dir)), None
+
+def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> None:
+    """`addPackageJsonLibraries`: a `js_library` for each `package.json` of the package that a package below needs, and the removal of those no longer needed.
+
+    A `ts_config` may only copy source files of its own package into the output tree, so a package below depends on this library, whose file is already there. One is needed when a package below asked for it in this run (`PACKAGE_JSON_REQUEST`), or when a BUILD file below that this run does not regenerate already depends on it (`_unregenerated_descendant_uses`). The library is indexed under `PACKAGE_JSON_LANG` (see `_find_indexed`). Without the directive a rule of this shape is hand-written, not stale, and stays.
+    """
+    if not cfg["tsconfig_package_deps"]:
+        return
+    requested = {c.value: True for c in ctx.contributions(PACKAGE_JSON_REQUEST)}
+    regenerated = {c.rel: True for c in ctx.contributions(TSCONFIG_REGENERATED)}
+    emitted = {}
+    for f in ctx.files.regular:
+        if paths.base(f) != PACKAGE_JSON:
+            continue
+        dir = _rel_dir(f)
+        scope = paths.join(ctx.rel, dir)
+        name = _package_json_target_name(dir)
+        if scope not in requested and not _unregenerated_descendant_uses(ctx, cfg, scope, name, regenerated):
+            continue
+        provides = [orion.Symbol(PACKAGE_JSON_LANG, imp) for imp in _import_paths(paths.join_pkg(ctx.rel, f))]
+        ctx.targets.add("js_library", name, attrs = {"srcs": [f], "visibility": [":__subpackages__"]}, provides = provides)
+        emitted[name] = True
+    for r in ctx.build_file.rules if ctx.build_file != None else []:
+        if r.name not in emitted and _is_package_json_library(r, _library_kinds(ctx)):
+            ctx.targets.empty("js_library", r.name)
+
+def _unregenerated_descendant_uses(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], rel: str, name: str, regenerated: dict[str, bool]) -> bool:
+    """`unregeneratedDescendantUses`: whether a BUILD file below `rel` that this run does not regenerate already lists this package's target `name` in a `deps` attribute, as when only an ancestor is generated.
+
+    Directories with their own `package.json` are skipped with what is below them, since tsc resolves everything there to that file, and so is `node_modules`, which holds no BUILD files of the repository but may be large. The walk can't stop at `regenerated` directories: a run that does not recurse may regenerate a directory but not its subdirectories.
+    """
+    work = [rel]
+    for _ in range(1000000):
+        if not work:
+            return False
+        d_rel = work.pop()
+        d = ctx.dir(d_rel)
+        if d == None:
+            continue
+        for sub in d.subdirs:
+            if sub == "node_modules":
+                continue
+            sub_rel = paths.join(d_rel, sub)
+            sd = ctx.dir(sub_rel)
+            if sd == None or PACKAGE_JSON in sd.regular:
+                continue
+            if sub_rel not in regenerated and _build_file_depends_on(ctx, cfg, sub_rel, name):
+                return True
+            work.append(sub_rel)
+    fail("more than 1000000 directories below %s" % go_quote(rel))
+
+def _build_file_depends_on(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], rel: str, name: str) -> bool:
+    """`fileDependsOn`: whether a rule of the BUILD file of directory `rel` lists this package's target `name` in its `deps`, written in any form that names it in the main repository."""
+    f = _package_build_file(ctx, cfg, rel)
+    if f == None:
+        return False
+    for r in f.rules:
+        for dep in _attr_strings(r, "deps") or []:
+            if not dep.endswith(name):
+                continue
+            l = labels.parse(dep)
+            if l == None:
+                continue
+            pkg = rel if l.relative else l.pkg
+            if pkg == ctx.rel and l.name == name and l.repo in ["", "@", ctx.repo_name]:
+                return True
+    return False
 
 def _tsconfig_imports(ctx, cfg, tsc) -> list[typing.Any]:
     """`collectTsConfigImports`: a tsconfig's `extends`, `types` and `references`."""
@@ -988,6 +1161,7 @@ def _proto_provides(rel: str, proto_srcs: list[str], r: orion.Rule | None) -> li
 # Indexing existing rules
 
 def _imports(ctx: orion.RuleContext, rule: orion.Rule):
+    """`Imports`: what an existing rule can be imported as. A `package_json` library of a package with `js_tsconfig_package_deps` provides its file under `PACKAGE_JSON_LANG` (see `_find_indexed`)."""
     if rule.kind == "ts_proto_library":
         srcs = _attr_strings(rule, "proto_srcs")
         if srcs == None:
@@ -1010,17 +1184,27 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
         provides = _source_provides(ctx.rel, srcs, out_dir, decl_dir, string_attr("root_dir"))
         if not provides:
             return None
-        return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in provides])
+        lang = LANG
+        if ctx.data["cfg"]["tsconfig_package_deps"] and _is_package_json_library(rule, ["js_library"]):
+            lang = PACKAGE_JSON_LANG
+        return orion.Indexed(imports = [orion.ImportSpec(lang, s.imp) for s in provides])
     return None
 
 # Resolution
 
 def _find(ctx: orion.RuleContext, imp: str) -> list[typing.Any]:
     """`FindRulesByImportWithConfig`: the index, else what the `find` callbacks of the languages enabled here report, this language's `_find_for` among them, in run order."""
-    found = ctx.find(LANG, imp)
+    found = _find_indexed(ctx, imp)
     if not found:
         found = ctx.finders(LANG, imp)
     return [(f.label, f.self_import) for f in found]
+
+def _find_indexed(ctx: orion.RuleContext, imp: str, provider: str | None = None) -> list[orion.FindResult]:
+    """The index's rules that provide `imp`, else the `package_json` libraries that do.
+
+    aspect-gazelle leaves a library `_add_package_json_libraries` generates out of the index when another source rule of its package lists its file, since an import of the file would otherwise be ambiguous, and indexes it otherwise, as the only rule that can satisfy a `require('../package.json')`. Indexing it under `PACKAGE_JSON_LANG` and looking there only when no rule provides the import under `LANG` gives the same answer: the rules that list a package's file in their sources are its package's.
+    """
+    return ctx.find(LANG, imp, provider = provider) or ctx.find(PACKAGE_JSON_LANG, imp, provider = provider)
 
 def _find_for(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
     """`CrossResolve`: a `js` import of any language through `_cross_resolve`, and for another language also the rules this language indexed under it."""
@@ -1028,7 +1212,7 @@ def _find_for(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[
         return []
     results = [orion.FindResult(l) for l in _cross_resolve(ctx, imp.imp)]
     if lang != LANG:
-        results.extend([orion.FindResult(f.label, embeds = f.embeds) for f in ctx.find(LANG, imp.imp, provider = LANG)])
+        results.extend([orion.FindResult(f.label, embeds = f.embeds) for f in _find_indexed(ctx, imp.imp, provider = LANG)])
     return results
 
 def _cross_resolve(ctx: orion.RuleContext, imp: str) -> list[str]:
@@ -1060,7 +1244,7 @@ def _find_subpath_import(ctx: orion.RuleContext, imp: str) -> list[str]:
     results = []
     for target in node.resolve_import(pkg["json"], imp):
         if target.startswith("./"):
-            results.extend([f.label for f in ctx.find(LANG, paths.join(pkg["rel"], target), provider = LANG)])
+            results.extend([f.label for f in _find_indexed(ctx, paths.join(pkg["rel"], target), provider = LANG)])
         else:
             name, sub = node.parse_import_path(target)
             if name != "":
@@ -1072,7 +1256,7 @@ def _find_package_import(ctx: orion.RuleContext, name: str, sub: str) -> list[st
     if pkg != None and pkg["json"]["name"] == name:
         results = []
         for f in node.resolve_export(pkg["json"], sub):
-            results.extend([r.label for r in ctx.find(LANG, paths.join(pkg["rel"], f), provider = LANG)])
+            results.extend([r.label for r in _find_indexed(ctx, paths.join(pkg["rel"], f), provider = LANG)])
         if results:
             return results
     label = _find_package(ctx, name)
