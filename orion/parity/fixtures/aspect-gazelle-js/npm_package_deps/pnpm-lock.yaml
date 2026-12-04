@@ -30,6 +30,8 @@ importers:
 
   exports-ts: {}
 
+  exports-ts-source: {}
+
   main-custom_ts: {}
 
   main-js: {}
@@ -37,6 +39,8 @@ importers:
   main-js-gen: {}
 
   main-ts: {}
+
+  main-ts-source: {}
 
   mixed-refs: {}
 

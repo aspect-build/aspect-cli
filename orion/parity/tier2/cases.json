@@ -4004,8 +4004,7 @@
           "input": "534fffcc0a43c40e",
           "expected": "baselines/hofbi-bazel-ide/fuzz/s101-1451.patch",
           "signature": "aspect-gazelle: load-missing //tools/pytest:defs.bzl; rule-missing py_test <- remove-file:python:test_*.py",
-          "origin": "orion-parity fuzz --seed 101 --repo hofbi-bazel-ide --step 1451",
-          "note": "open: aspect-gazelle's prebuilt vendors a rules_python plugin whose py_binary, py_library and py_test count imports as non-empty (kinds.json), so a py_test left with only imports stays; the python extension declares the Gazelle v2 plugin's non-empty attributes, without imports, and deletes it"
+          "origin": "orion-parity fuzz --seed 101 --repo hofbi-bazel-ide --step 1451"
         },
         {
           "id": "hofbi-bazel-ide/fuzz/s7103-4172",
@@ -4014,8 +4013,7 @@
           "input": "984a5650bdf973bb",
           "expected": "baselines/hofbi-bazel-ide/fuzz/s7103-4172.patch",
           "signature": "aspect-gazelle: load-missing @aspect_rules_py//py:defs.bzl; rule-missing py_library <- edit-imports:remove:python, remove-file:python:*.py",
-          "origin": "orion-parity fuzz --seed 7103 --repo hofbi-bazel-ide --step 4172",
-          "note": "open: same cause as hofbi-bazel-ide/fuzz/s101-1451, for a py_library left with only imports"
+          "origin": "orion-parity fuzz --seed 7103 --repo hofbi-bazel-ide --step 4172"
         }
       ]
     },
@@ -7589,8 +7587,7 @@
           "input": "636dadf0bebcbd3a",
           "expected": "baselines/temporal-community-temporal-agent-kit/fuzz/s7104-13.patch",
           "signature": "aspect-gazelle: rule-missing py_library <- remove-file:python:*.py",
-          "origin": "orion-parity fuzz --seed 7104 --repo temporal-community-temporal-agent-kit --step 13",
-          "note": "open: same cause as hofbi-bazel-ide/fuzz/s101-1451 (aspect-gazelle's rules_python plugin counts imports as non-empty)"
+          "origin": "orion-parity fuzz --seed 7104 --repo temporal-community-temporal-agent-kit --step 13"
         }
       ]
     },

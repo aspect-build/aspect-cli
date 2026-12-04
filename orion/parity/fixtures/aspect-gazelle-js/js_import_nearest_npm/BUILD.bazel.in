@@ -1,0 +1,6 @@
+# A nearest import names a file, so its path is never read as the jquery npm
+# package, and no @types package is looked up for it.
+# gazelle:js_import ./jquery/l10n.json nearest
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
+npm_link_all_packages(name = "node_modules")

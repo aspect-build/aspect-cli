@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:js_files src/*.ts
+
+ts_project(
+    name = "types",
+    srcs = ["src/x.ts"],
+)

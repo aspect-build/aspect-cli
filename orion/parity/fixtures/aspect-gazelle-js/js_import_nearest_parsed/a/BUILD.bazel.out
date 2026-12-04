@@ -1,0 +1,20 @@
+# a.ts imports the root l10n.yml, whose import path matches the nearest
+# import's. The source import resolves to //:l10n_yaml and the nearest
+# import still resolves to a's own l10n.yml.
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+js_library(
+    name = "l10n_yaml",
+    srcs = ["l10n.yml"],
+    visibility = ["//visibility:public"],
+)
+
+ts_project(
+    name = "a",
+    srcs = ["a.ts"],
+    deps = [
+        ":l10n_yaml",
+        "//:l10n_yaml",
+    ],
+)

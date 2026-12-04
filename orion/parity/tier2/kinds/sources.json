@@ -57,7 +57,7 @@
         "version": "0.54.0",
         "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
         "package": "language/go",
-        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.30 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
       },
       "proto": {
         "binary_language": "proto",
@@ -65,7 +65,7 @@
         "version": "0.54.0",
         "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
         "package": "language/proto",
-        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.30 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
       },
       "visibility": {
         "binary_language": "visibility_extension",
@@ -73,23 +73,23 @@
         "version": "0.54.0",
         "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
         "package": "language/bazel/visibility",
-        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.30 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
       },
       "bzl": {
         "binary_language": "starlark",
         "repo": "https://github.com/aspect-build/aspect-gazelle",
-        "version": "prebuilt-v0.0.29",
-        "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+        "version": "prebuilt-v0.0.30",
+        "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
         "package": "runner/vendored/bzl",
         "pinned_by": "orion/parity/reference/versions.json: aspect_gazelle; runner/runner.go links the vendored copy"
       },
       "python": {
         "binary_language": "python",
         "repo": "https://github.com/bazel-contrib/rules_python",
-        "version": "2.2.0",
-        "commit": "be0ae538b68e1a393c529ef80ddcc5129aa240d8",
+        "version": "2.5.2",
+        "commit": "0efa53f123715ab68cab13ad4435966f863a5cd9",
         "package": "gazelle/python",
-        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep rules_python_gazelle_plugin 2.2.0 (tag 2.2.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.30 runner/MODULE.bazel: bazel_dep rules_python_gazelle_plugin 2.5.2 (tag 2.5.2), linked through the resolve_regexp directives in runner/BUILD.bazel"
       },
       "cc": {
         "binary_language": "cc",
@@ -97,31 +97,31 @@
         "version": "0.6.0",
         "commit": "50dbcbcfd9199c19a50522695c568b9380caabe5",
         "package": "language/cc",
-        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle_cc 0.6.0 (tag v0.6.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.30 runner/MODULE.bazel: bazel_dep gazelle_cc 0.6.0 (tag v0.6.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
       },
       "js": {
         "binary_language": "js",
         "repo": "https://github.com/aspect-build/aspect-gazelle",
-        "version": "prebuilt-v0.0.29",
-        "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+        "version": "prebuilt-v0.0.30",
+        "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
         "package": "language/js",
         "pinned_by": "orion/parity/reference/versions.json: aspect_gazelle; runner/MODULE.bazel local_path_override ../language/js"
       },
       "kotlin": {
         "binary_language": "kotlin",
         "repo": "https://github.com/aspect-build/aspect-gazelle",
-        "version": "prebuilt-v0.0.29",
-        "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+        "version": "prebuilt-v0.0.30",
+        "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
         "package": "language/kotlin",
         "pinned_by": "orion/parity/reference/versions.json: aspect_gazelle; runner/MODULE.bazel local_path_override ../language/kotlin"
       },
       "buf": {
         "binary_language": "buf",
         "repo": "https://github.com/bufbuild/rules_buf",
-        "version": "0.5.4",
-        "commit": "ceeb12c9cc2212cc3be308171e8d1c4f64fd7f8a",
+        "version": "0.6.1",
+        "commit": "6837348be0acaad594ce841960dc58c102caa3a9",
         "package": "gazelle/buf",
-        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep rules_buf 0.5.4 (tag v0.5.4), linked through the resolve_regexp directives in runner/BUILD.bazel"
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.30 runner/MODULE.bazel: bazel_dep rules_buf 0.6.1 (tag v0.6.1), linked through the resolve_regexp directives in runner/BUILD.bazel"
       }
     }
   },

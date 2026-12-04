@@ -7,8 +7,8 @@
         "binary_language": "buf",
         "source": {
           "repo": "https://github.com/bufbuild/rules_buf",
-          "version": "0.5.4",
-          "commit": "ceeb12c9cc2212cc3be308171e8d1c4f64fd7f8a",
+          "version": "0.6.1",
+          "commit": "6837348be0acaad594ce841960dc58c102caa3a9",
           "files": [
             "gazelle/buf/kinds.go"
           ]
@@ -66,8 +66,8 @@
         "binary_language": "starlark",
         "source": {
           "repo": "https://github.com/aspect-build/aspect-gazelle",
-          "version": "prebuilt-v0.0.29",
-          "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+          "version": "prebuilt-v0.0.30",
+          "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
           "files": [
             "runner/vendored/bzl/gazelle.go"
           ]
@@ -428,8 +428,8 @@
         "binary_language": "js",
         "source": {
           "repo": "https://github.com/aspect-build/aspect-gazelle",
-          "version": "prebuilt-v0.0.29",
-          "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+          "version": "prebuilt-v0.0.30",
+          "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
           "files": [
             "language/js/kinds.go"
           ]
@@ -561,8 +561,8 @@
         "binary_language": "kotlin",
         "source": {
           "repo": "https://github.com/aspect-build/aspect-gazelle",
-          "version": "prebuilt-v0.0.29",
-          "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+          "version": "prebuilt-v0.0.30",
+          "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
           "files": [
             "language/kotlin/language.go"
           ]
@@ -630,8 +630,8 @@
         "binary_language": "python",
         "source": {
           "repo": "https://github.com/bazel-contrib/rules_python",
-          "version": "2.2.0",
-          "commit": "be0ae538b68e1a393c529ef80ddcc5129aa240d8",
+          "version": "2.5.2",
+          "commit": "0efa53f123715ab68cab13ad4435966f863a5cd9",
           "files": [
             "gazelle/python/kinds.go"
           ]
@@ -644,7 +644,6 @@
             ],
             "non_empty": [
               "deps",
-              "imports",
               "main",
               "srcs"
             ],
@@ -666,7 +665,6 @@
             ],
             "non_empty": [
               "deps",
-              "imports",
               "srcs"
             ],
             "substitute": [],
@@ -696,7 +694,6 @@
             "match_attrs": [],
             "non_empty": [
               "deps",
-              "imports",
               "main",
               "srcs"
             ],

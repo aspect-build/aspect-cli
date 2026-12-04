@@ -1,0 +1,12 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# index.ts was removed, so this target becomes a js_library, which has no
+# assets attribute: the generated assets are removed and logo.svg is a src.
+
+js_library(
+    name = "stale",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],
+)

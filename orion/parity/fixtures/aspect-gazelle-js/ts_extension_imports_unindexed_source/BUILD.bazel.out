@@ -1,0 +1,10 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "ts_extension_imports_unindexed_source",
+    srcs = ["main.ts"],
+    deps = [
+        "//lib:legacy",
+        "//lib:y.ts",
+    ],
+)

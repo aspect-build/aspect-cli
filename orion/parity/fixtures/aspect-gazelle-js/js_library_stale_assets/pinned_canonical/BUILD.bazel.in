@@ -1,0 +1,13 @@
+# Pinned srcs that list logo.svg as a canonical label can take it.
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "pinned_canonical",
+    srcs = [
+        "index.d.ts",
+        "@@//pinned_canonical:logo.svg",
+    ],  # keep
+    assets = ["logo.svg"],
+)

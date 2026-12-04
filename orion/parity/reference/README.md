@@ -8,7 +8,7 @@ this directory, so the CLI's own build never sees it.
 | Binary | What it is | Languages |
 | --- | --- | --- |
 | `gazelle` | `gazelle_binary(version = 2)` from Gazelle 2.0.0-beta.2, built from source | Go, proto, visibility (Gazelle); `bzl_library` (bazel-skylib plugin 1.9.2); Python (rules_python plugin 2.5.1); C/C++ (gazelle_cc 0.6.0) |
-| `aspect_gazelle` | the aspect-gazelle `prebuilt-v0.0.29` release binary, pinned by sha256 | JS/TS, Kotlin, orion |
+| `aspect_gazelle` | the aspect-gazelle `prebuilt-v0.0.30` release binary, pinned by sha256 | JS/TS, Kotlin, orion |
 
 [`versions.json`](versions.json) is the pinned-versions table: version, source, commit
 and archive integrity of every component, the languages each covers, and the

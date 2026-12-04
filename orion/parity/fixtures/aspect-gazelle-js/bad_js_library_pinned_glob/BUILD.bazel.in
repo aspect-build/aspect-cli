@@ -1,0 +1,19 @@
+# A glob can't be evaluated exactly as Bazel does (here its exclude is a
+# variable), so pinned glob srcs don't count as listing logo.svg.
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+EXCLUDED = ["logo.svg"]
+
+ts_project(
+    name = "bad_js_library_pinned_glob",
+    srcs = glob(
+        [
+            "*.d.ts",
+            "*.svg",
+        ],
+        exclude = EXCLUDED,
+    ),
+    assets = ["logo.svg"],
+)

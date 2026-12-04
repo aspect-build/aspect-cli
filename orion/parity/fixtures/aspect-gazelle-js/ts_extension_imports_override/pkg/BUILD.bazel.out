@@ -1,0 +1,17 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# An override of the emitted spelling applies to the source spelling too.
+# gazelle:generation_mode update_only
+# gazelle:js_files main main.ts
+# gazelle:resolve js pkg/lib.js //other:js_override
+
+ts_project(
+    name = "pkg",
+    srcs = ["lib.ts"],
+)
+
+ts_project(
+    name = "main",
+    srcs = ["main.ts"],
+    deps = ["//other:js_override"],
+)

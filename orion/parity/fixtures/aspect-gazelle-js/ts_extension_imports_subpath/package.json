@@ -1,0 +1,8 @@
+{
+  "name": "app",
+  "type": "module",
+  "imports": {
+    "#lib/*": "./lib/*.ts",
+    "#emitted/*": "./emitted/*.js"
+  }
+}

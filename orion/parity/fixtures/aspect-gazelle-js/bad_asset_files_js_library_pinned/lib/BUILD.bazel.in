@@ -1,0 +1,7 @@
+# Pinned srcs can't receive the js_asset_files match logo.svg.
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "lib",
+    srcs = glob(["*.d.ts"]),
+)

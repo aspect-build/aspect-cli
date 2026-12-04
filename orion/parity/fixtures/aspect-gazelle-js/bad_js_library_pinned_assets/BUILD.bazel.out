@@ -1,0 +1,10 @@
+# index.ts was removed; index.d.ts still imports logo.svg, which the pinned
+# srcs don't list.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "bad_js_library_pinned_assets",
+    srcs = ["index.d.ts"],  # keep
+    assets = ["logo.svg"],
+)

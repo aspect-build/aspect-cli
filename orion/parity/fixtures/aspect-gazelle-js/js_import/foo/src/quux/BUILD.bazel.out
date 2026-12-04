@@ -1,0 +1,9 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# js_ignore_imports drops an inherited declared import.
+# gazelle:js_ignore_imports ./l10n.yml
+
+ts_project(
+    name = "quux",
+    srcs = ["x.ts"],
+)

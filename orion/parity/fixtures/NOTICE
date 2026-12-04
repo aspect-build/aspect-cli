@@ -103,17 +103,17 @@ gazelle_cc/
 
 aspect-gazelle-js/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       language/js/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
-  cases:      170
+  cases:      231
 
 aspect-gazelle-orion/starzelle/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       language/orion/tests/starzelle
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -208,8 +208,8 @@ aspect-gazelle-orion/starzelle/
 
 aspect-gazelle-orion/kotlin/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       language/orion/tests/kotlin
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -223,12 +223,12 @@ aspect-gazelle-orion/kotlin/
 
 aspect-gazelle-runner/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       runner/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
-  cases:      28
+  cases:      30
   notes:      Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is ".".
   retired:    cli-fix-cgo_library: Tests Gazelle v1's Go language, which the runner builds in from bazel-gazelle 0.54: its fix that squashes a `cgo_library` into the `go_library`, and its load list naming `cgo_library`, which rules_go no longer has. Orion's Go extension ports Gazelle v2's Go language, which has neither, as the plan's Go reference.
   retired:    rule-kinds-duplicate: Tests that the runner refuses an orion extension declaring a kind a built-in language declares, as its resolver maps each kind to one language; Orion follows Gazelle v2, where languages may share a kind and each rule is merged, indexed and resolved by the language that generated it (gazelle-tests/same_kind).
@@ -250,8 +250,8 @@ aspect-gazelle-runner/
 
 aspect-gazelle-runner/vendored-bzl/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       runner/vendored/bzl/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -260,8 +260,8 @@ aspect-gazelle-runner/vendored-bzl/
 
 aspect-gazelle-runner/git/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       runner/pkg/git/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -269,8 +269,8 @@ aspect-gazelle-runner/git/
 
 aspect-gazelle-kotlin/
   repository: https://github.com/aspect-build/aspect-gazelle
-  version:    prebuilt-v0.0.29
-  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  version:    prebuilt-v0.0.30
+  commit:     310e3c8456fed827fb99b7e4b10e969c9d0f70ca
   path:       language/kotlin/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -304,5 +304,5 @@ rules_buf/v2/
 Not imported:
 
 - https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ 160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5: Go table-driven unit tests; the agent loop converts them to fixtures.
-- https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ c554c647597c5a31f20a934de4a1344a2954bde8: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
-- https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ c554c647597c5a31f20a934de4a1344a2954bde8: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ 310e3c8456fed827fb99b7e4b10e969c9d0f70ca: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ 310e3c8456fed827fb99b7e4b10e969c9d0f70ca: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.

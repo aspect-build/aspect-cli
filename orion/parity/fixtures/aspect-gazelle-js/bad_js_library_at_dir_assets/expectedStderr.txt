@@ -1,0 +1,1 @@
+Source rule generation error: target "bad_js_library_at_dir_assets" in "//" has no transpiled sources and resolves to a js_library, which has no "assets" attribute, and its pinned "srcs" don't list its assets @icons/logo.svg; add them to "srcs", or remove the imports that need them

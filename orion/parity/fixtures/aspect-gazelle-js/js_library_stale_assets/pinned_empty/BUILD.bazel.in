@@ -1,0 +1,9 @@
+# Pinned srcs with nothing to take: the empty assets is dropped.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "pinned_empty",
+    srcs = ["index.d.ts"],  # keep
+    assets = [],
+)

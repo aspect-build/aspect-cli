@@ -1,0 +1,5 @@
+{
+  "name": "pkg-with-main-ts-source",
+  "private": true,
+  "main": "./src/index.ts"
+}

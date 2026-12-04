@@ -1,0 +1,10 @@
+# A js_library left with generated assets is cleaned up.
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "recover",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],
+)

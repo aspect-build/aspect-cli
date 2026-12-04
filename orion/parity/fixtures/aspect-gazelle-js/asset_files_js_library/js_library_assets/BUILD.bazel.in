@@ -1,0 +1,9 @@
+# An unmapped js_library can't have assets: they are removed and the
+# js_asset_files match logo.svg is a src.
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "js_library_assets",
+    srcs = ["index.d.ts"],
+    assets = ["logo.svg"],
+)
