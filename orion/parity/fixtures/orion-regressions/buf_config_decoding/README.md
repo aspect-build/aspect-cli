@@ -23,7 +23,9 @@ field, with yaml.v3 over what JSON set:
   over the array Go's decoder kept, so its second module is `b` again: `s/c` and `s/b`
   are module roots, `s/a` is not;
 - `g`'s `BUILD` nulls keep the elements the earlier lists left, so its excludes are
-  `x` and `q`, and only `g/q1` is excluded.
+  `x` and `q`, and only `g/q1` is excluded;
+- `u`'s lone surrogate escape `\ud800` is U+FFFD to Go, so the file is JSON and
+  `u/skip` is excluded.
 
 The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
 v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned

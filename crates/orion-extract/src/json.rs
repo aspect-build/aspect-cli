@@ -10,7 +10,9 @@
 //! remains must be one JSON value.
 //!
 //! `json_document`: a strict JSON document, as Go's `encoding/json` accepts
-//! one: no comments or trailing commas, and invalid UTF-8 read as U+FFFD.
+//! one: no comments or trailing commas, and in a string each byte of invalid
+//! UTF-8 and each `\u` escape of a UTF-16 surrogate that does not pair with
+//! the escape after it read as U+FFFD.
 //! An object is a record whose one field, `entries`, lists its `[key, value]`
 //! pairs in file order, every occurrence of a repeated key included: Go's
 //! decoder decodes each occurrence in turn into the field its key folds onto,
@@ -92,8 +94,7 @@ impl Kind for JsonDocument {
 
 impl Run for JsonDocument {
     fn run(&self, source: &Source) -> Result<Value, String> {
-        let text = String::from_utf8_lossy(source.content());
-        let (value, error) = match serde_json::from_str::<Ordered>(&text) {
+        let (value, error) = match serde_json::from_str::<Ordered>(&go_strings(source.content())) {
             Ok(Ordered(v)) => (v, String::new()),
             Err(e) => (Value::None, e.to_string()),
         };
@@ -102,6 +103,80 @@ impl Run for JsonDocument {
             ("error", Value::String(error)),
         ]))
     }
+}
+
+/// The JSON text `b` with its strings as Go's `encoding/json` reads them: each
+/// byte of invalid UTF-8 is U+FFFD, and so is each `\u` escape of a surrogate
+/// that is not a high one followed by a `\u` escape of a low one, which
+/// serde_json refuses. Outside strings an invalid byte is U+FFFD too, which no
+/// JSON value accepts, as Go refuses the byte.
+fn go_strings(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c >= 0x80 {
+            let width = match c {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => 0,
+            };
+            match b
+                .get(i..i + width)
+                .and_then(|r| std::str::from_utf8(r).ok())
+            {
+                Some(r) if width > 0 => {
+                    out.push_str(r);
+                    i += width;
+                }
+                _ => {
+                    out.push('\u{fffd}');
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if in_string && c == b'\\' {
+            match escaped_unit(b, i) {
+                Some(0xd800..=0xdbff)
+                    if matches!(escaped_unit(b, i + 6), Some(0xdc00..=0xdfff)) =>
+                {
+                    out.push_str(std::str::from_utf8(&b[i..i + 12]).unwrap());
+                    i += 12;
+                }
+                Some(0xd800..=0xdfff) => {
+                    out.push_str("\\ufffd");
+                    i += 6;
+                }
+                _ => {
+                    out.push('\\');
+                    i += 1;
+                    if i < b.len() && b[i] < 0x80 {
+                        out.push(b[i] as char);
+                        i += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == b'"' {
+            in_string = !in_string;
+        }
+        out.push(c as char);
+        i += 1;
+    }
+    out
+}
+
+/// The UTF-16 code unit of the `\uXXXX` escape at `b[i..]`, if there is one.
+fn escaped_unit(b: &[u8], i: usize) -> Option<u32> {
+    let e = b.get(i..i + 6)?;
+    if !e.starts_with(b"\\u") || !e[2..].iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u32::from_str_radix(std::str::from_utf8(&e[2..]).ok()?, 16).ok()
 }
 
 /// A JSON value whose objects are records of their `[key, value]` entries in
@@ -338,6 +413,61 @@ mod tests {
             ]))
         );
         assert_eq!(strict("{}").get("value"), Some(&object(vec![])));
+    }
+
+    fn strict_bytes(b: &[u8]) -> Value {
+        JsonDocument.run(&Source::new(b)).unwrap()
+    }
+
+    fn name(v: &Value) -> Option<&str> {
+        match v.get("value")?.get("entries")? {
+            Value::List(entries) => match entries.first()? {
+                Value::List(pair) => pair.get(1)?.as_str(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn json_document_reads_unpaired_surrogates_as_go_does() {
+        for (escaped, want) in [
+            (r"\ud800", "\u{fffd}"),
+            (r"\udc00", "\u{fffd}"),
+            (r"\ud800\udc00", "\u{10000}"),
+            (r"\uDBFF\uDFFF", "\u{10ffff}"),
+            (r"\udc00\ud800", "\u{fffd}\u{fffd}"),
+            (r"\ud800\u0041", "\u{fffd}A"),
+            (r"\ud800x", "\u{fffd}x"),
+            (r"\ud800\ud800\udc00", "\u{fffd}\u{10000}"),
+            (r"\ud800\\", "\u{fffd}\\"),
+            (r"\\ud800", "\\ud800"),
+            (r"a\u00e9\n", "a\u{e9}\n"),
+        ] {
+            let v = strict(&format!("{{\"name\": \"{escaped}\"}}"));
+            assert_eq!(name(&v), Some(want), "{escaped}");
+        }
+    }
+
+    #[test]
+    fn json_document_reads_each_invalid_utf8_byte_as_go_does() {
+        let v =
+            strict_bytes(b"{\"name\": \"a\xe2\x82b\xffc\xed\xa0\x80d\xc0\xaf\xf0\x9f\x98\x80\"}");
+        assert_eq!(
+            name(&v),
+            Some("a\u{fffd}\u{fffd}b\u{fffd}c\u{fffd}\u{fffd}\u{fffd}d\u{fffd}\u{fffd}\u{1f600}")
+        );
+        for bad in [
+            &b"{\"name\": 1}\xff"[..],
+            b"{\"name\": \xff}",
+            b"\xef\xbb\xbf{}",
+        ] {
+            let v = strict_bytes(bad);
+            assert_eq!(v.get("value"), Some(&Value::None), "{bad:?}");
+        }
+        for bad in [r#"{"name": "\ud800\uZZZZ"}"#, r#"{"name": "\q"}"#] {
+            assert_eq!(strict(bad).get("value"), Some(&Value::None), "{bad}");
+        }
     }
 
     #[test]
