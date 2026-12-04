@@ -12,12 +12,11 @@
 //! `json_document`: a strict JSON document, as Go's `encoding/json` accepts
 //! one: no comments or trailing commas, and in a string each byte of invalid
 //! UTF-8 and each `\u` escape of a UTF-16 surrogate that does not pair with
-//! the escape after it read as U+FFFD.
-//! An object is a record whose one field, `entries`, lists its `[key, value]`
-//! pairs in file order, every occurrence of a repeated key included: Go's
-//! decoder decodes each occurrence in turn into the field its key folds onto,
-//! so an earlier one can merge into what a later one leaves, or fail on its
-//! type.
+//! the escape after it read as U+FFFD. An object is a record whose one field,
+//! `entries`, lists its `[key, value]` pairs in file order, every occurrence
+//! of a repeated key included: Go's decoder decodes each occurrence in turn
+//! into the field its key folds onto, so a later one merges into what an
+//! earlier one set, and an earlier one can fail on its type.
 //!
 //! The result of either is a record, schema version 1 for `jsonc` and 2 for
 //! `json_document`:

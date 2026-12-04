@@ -208,7 +208,7 @@ def _repeats(value: typing.Any) -> list[str]:
     ]
 
 def _repeated_keys(doc: typing.Any) -> list[str]:
-    """yaml.v3's errors for the keys repeated in the mappings of the JSON document `doc` that it decodes into rules_buf's `BufModule`: the root, else its `build` and each of its `modules`, as yaml.v3 refuses such a mapping before decoding it."""
+    """yaml.v3's errors for the keys repeated in the mappings of the JSON document `doc` that it decodes into rules_buf's `BufModule`: the root and, when the root repeats none, its `build` and each of its `modules`, as yaml.v3 refuses such a mapping before decoding it."""
     errors = _repeats(doc)
     if errors or type(doc) != "struct":
         return errors
@@ -225,9 +225,9 @@ def _parse_config(ctx: orion.ConfigureContext, path: str) -> tuple | None:
 
     The file decodes as JSON when it is a JSON document. When it is not, or when a JSON
     value has the wrong type for its field, the YAML decoding of the file goes over
-    whatever JSON decoded, as Go decodes both into one struct. YAML refuses a JSON
-    document that repeats a key in a mapping it decodes, which `yaml_document`, keeping
-    the key's last value, does not tell, so the JSON document's keys tell it."""
+    whatever JSON decoded, as Go decodes both into one struct. yaml.v3 refuses a mapping
+    that repeats a key; `yaml_document` keeps the key's last value, so for a JSON
+    document the repeats come from its JSON entries."""
     as_json = ctx.extract("json", path)
     if as_json == None:
         return None
