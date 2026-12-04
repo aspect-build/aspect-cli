@@ -201,8 +201,9 @@ pub struct RuleView {
     pub args: Vec<AttrValue>,
     /// The private data the rule was generated with.
     pub private: Vec<(String, AttrValue)>,
-    /// The answer of the ownership query for each attribute; an attribute
-    /// missing here is unmanaged, with no kept entries.
+    /// The answer of the ownership query for each attribute some merge
+    /// manages, marked `# keep` or with kept entries; an attribute missing
+    /// here is unmanaged, with no kept entries.
     pub ownership: Vec<(String, Ownership)>,
     /// Whether the rule itself is marked `# keep`.
     pub keep: bool,
