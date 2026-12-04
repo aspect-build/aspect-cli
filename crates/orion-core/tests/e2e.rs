@@ -505,6 +505,38 @@ lang = orion.language(name = "lang", api = 0, generate = _generate)
     assert!(out.stderr.contains("boom"), "{}", out.stderr);
 }
 
+#[test]
+fn a_failing_configure_stops_the_run_before_generate() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+def _configure(ctx):
+    print("configuring " + ctx.rel)
+    if ctx.rel == "b":
+        fail("boom")
+def _generate(ctx):
+    print("generating " + ctx.rel)
+lang = orion.language(name = "lang", api = 0, configure = _configure, generate = _generate)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("a/x", ""), ("b/x", "")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1);
+    assert!(out.stderr.contains("configuring b\n"), "{}", out.stderr);
+    assert_eq!(
+        out.stderr.matches(": critical: lang").count(),
+        1,
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("configure failed"), "{}", out.stderr);
+    assert!(out.stderr.contains("boom"), "{}", out.stderr);
+    assert!(!out.stderr.contains("generating"), "{}", out.stderr);
+    assert!(!out.stderr.contains("the driver failed"), "{}", out.stderr);
+    assert!(!root.join("BUILD.bazel").exists());
+}
+
 const LIBRARY: &str = r#"load("@orion//orion.axl", "orion")
 
 def _generate(ctx):

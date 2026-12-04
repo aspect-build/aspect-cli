@@ -16,7 +16,7 @@
 //! | --- | --- |
 //! | `run.on_start()` | every language's `on_start` |
 //! | `run.walk()` | walk the repository and configure the core's directives; the directories visited, in post-order |
-//! | `run.configure(dirs)` | each language's directives and `configure`, parents first |
+//! | `run.configure(dirs)` | each language's directives and `configure`, parents first; a `configure` that fails stops the run |
 //! | `run.extract(dirs)` | the updated directories' sources; each is extracted, through the cache, when `generate` first reads it |
 //! | `run.generate(dirs)` | `fix` then `generate` in each updated directory, children first, and `map_kind`; the directories languages asked to index |
 //! | `run.merge(dirs)` | merge the generated rules into the BUILD files, before resolution |
@@ -205,7 +205,8 @@ fn run_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Apply each language's directives and `configure` callback in `dirs`,
-    /// each directory after its parent.
+    /// each directory after its parent. A `configure` that fails stops the
+    /// run once what was configured so far is reported.
     fn configure<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] dirs: UnpackList<&'v Dir>,

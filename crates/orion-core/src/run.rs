@@ -151,6 +151,16 @@ impl Event {
         }
     }
 
+    fn is_critical(&self) -> bool {
+        matches!(
+            self,
+            Event::Error {
+                severity: Severity::Critical,
+                ..
+            }
+        )
+    }
+
     fn critical(lang: &str, text: impl Into<String>) -> Event {
         Event::Error {
             severity: Severity::Critical,
@@ -440,6 +450,7 @@ pub fn generate_rules(
     let Session { base, state, .. } = session;
     let mut state = state.into_inner().unwrap();
     match walked {
+        Err(_) if state.stopped => {}
         Err(message) => {
             state.rep.line(&message);
             state.rep.failed = true;
@@ -1256,6 +1267,9 @@ struct State {
     patch: String,
     /// Why the run could not go on.
     fatal: Option<String>,
+    /// Whether the run stopped on a failure it has reported, as a language
+    /// whose `configure` failed stops it.
+    stopped: bool,
     /// The updated directories generated anew rather than carried over from
     /// the previous cycle.
     regenerated: Vec<String>,
@@ -1393,6 +1407,7 @@ impl Session {
                 finished: None,
                 patch: String::new(),
                 fatal: None,
+                stopped: false,
                 regenerated: Vec::new(),
                 written: Vec::new(),
             }),
@@ -1799,7 +1814,9 @@ impl Session {
             st.rep.failed = true;
         } else {
             Session::flush(&mut st);
-            if let Err(e) = result {
+            if let Err(e) = result
+                && !st.stopped
+            {
                 st.rep.line(&format!("the driver failed: {e}"));
                 st.rep.failed = true;
             }
@@ -1936,8 +1953,14 @@ impl Pipeline for Session {
         );
         let mut st = self.state();
         for (rel, (configs, events, errs)) in batch.iter().zip(outs) {
+            let failed = events.iter().any(Event::is_critical);
             st.lang_of.insert(rel.clone(), configs);
             st.config_events.push((events, errs));
+            if failed {
+                Session::flush(&mut st);
+                st.stopped = true;
+                return Err(format!("a language could not configure {rel:?}"));
+            }
         }
         for &i in dirs {
             let mut r = st.dirs[i].visit.rel.clone();
