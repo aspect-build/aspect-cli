@@ -99,12 +99,13 @@ fn consume<T: Tracer>(
                 );
             }
             (Payload::OptionsParsed(opt), Id::OptionsParsed(_)) => {
+                let command_line =
+                    crate::bes::redact::redact_shown_args(opt.cmd_line.iter().map(String::as_str));
                 tracing::event!(
                     name: "options_parsed",
                     Level::INFO,
                     build_tool = opt.tool_tag,
-                    command_line =
-                        ?crate::bes::redact::redact_shown_args(opt.cmd_line.iter().map(String::as_str))
+                    command_line = ?command_line
                 );
             }
             (Payload::Action(action), Id::ActionCompleted(id)) => match action_span(action, id) {

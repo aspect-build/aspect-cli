@@ -1711,7 +1711,7 @@ impl Build {
             build_events = build_events,
             workspace_events = workspace_events,
             execution_log = execlog_enabled,
-            flags = ?flags
+            flags = ?bazel::bes::redact::redact_shown_args(flags.iter().map(String::as_str))
         );
         let _enter = span.enter();
 
@@ -1720,7 +1720,7 @@ impl Build {
         let (recorded_targets, recorded_flags) = (targets.clone(), flags.clone());
         // Read before both move into the command, for the history's copy of
         // the stream (below).
-        let hidden_flag_values = bazel::bes::redact::scrubbed_values(
+        let flag_values_to_scrub = bazel::bes::redact::values_to_scrub(
             startup_flags.iter().chain(&flags).map(String::as_str),
         );
 
@@ -1828,11 +1828,11 @@ impl Build {
         // as any shown command line is), scrubbed of the run's secrets that
         // reached Bazel's command line (a typed variable's value, a secret
         // flag's) and of the secrets a shown command line hides of Bazel's
-        // (`hidden_flag_values`: a header's value, a URL's credentials, a
-        // secret-named setting's value, an rc entry's alike),
-        // as the TUI shows it live and reopened from this copy; every other
-        // sink gets the stream as Bazel sent it. Bazel's
-        // own file is a temp file the reader moves away at each attempt and
+        // (`flag_values_to_scrub`: a header's value, a URL's credentials, a
+        // secret-named setting's value, an rc entry's alike, those that read
+        // as credentials), as the TUI shows it live and reopened from this
+        // copy; every other sink gets the stream as Bazel sent it. Bazel's own
+        // file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
         // A bridged child that keeps no history writes it to the run folder
         // its parent gave it instead ([`bridge_build_dir`]), for its parent
@@ -1851,7 +1851,7 @@ impl Build {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),
                 scrub_secrets: crate::out::secrets()
                     .into_iter()
-                    .chain(hidden_flag_values)
+                    .chain(flag_values_to_scrub)
                     .collect(),
                 redact_as_shown: true,
                 ..FileSink::new(
@@ -1943,7 +1943,7 @@ impl Build {
         cmd.arg("--"); // separate flags from target patterns (not strictly necessary for build & test verbs but good form)
         cmd.args(targets);
 
-        crate::trace!("exec: {:?}", cmd.get_args());
+        crate::trace!("exec: {}", bazel::command::render(&cmd));
         announce_spawn(announce, version.as_ref(), &cmd);
 
         let console = match console {

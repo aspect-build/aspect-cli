@@ -4,7 +4,8 @@
 # uses to collect `-c opt` as one flag-plus-value pair instead of leaving `opt`
 # behind as a target pattern, and the list of the flags that take none
 # (`no_value_flags.axl`), which keeps a feature's bare `--<name>` flag off any
-# spelling Bazel owns. Run after a Bazel release:
+# spelling Bazel owns and which the `bazel` crate's redaction reads too
+# (`crates/bazel/src/bes/redact.rs`). Run after a Bazel release:
 #
 #   tools/gen_bazel_value_flags.sh
 #
@@ -297,6 +298,11 @@ Consumed by \`bazel/flags.axl\`, which gives them to the \`args.passthrough()\`
 buckets as \`known_flags_from\`: flags the bucket forwards that take no value.
 A feature's bare \`--<name>\` flag is left off wherever a bucket forwards that
 spelling, so a feature never takes a flag from Bazel.
+
+Also read by the Rust crate \`bazel\` (\`bes/redact.rs\`, \`NO_VALUE_FLAGS\`,
+through \`include_str!\`), so a shown command line never reads the word after
+a boolean flag as its value. It reads every line that is a quoted flag
+and a comma, so keep that shape.
 """
 
 BAZEL_NO_VALUE_FLAGS = [

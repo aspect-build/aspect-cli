@@ -245,7 +245,8 @@ def redact_kv(kv):
     shows it may: each value as `bazel.redact_flags` shows the setting
     `key=value`, hidden when the key reads as a secret's (`SECRET`,
     `STABLE_API_TOKEN`) or the value holds a URL's credentials. The check
-    runs and annotations (`bazel_results.axl`) show them so too."""
+    runs and annotations (`bazel_results.axl`) and the TUI's Details tab
+    show them so too."""
     keys = [k for k in sorted(kv or {}) if kv[k] != None]
     shown = bazel.redact_flags([str(k) + "=" + str(kv[k]) for k in keys])
     return {k: s[len(str(k)) + 1:] for k, s in zip(keys, shown)}

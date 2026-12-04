@@ -39,8 +39,9 @@
 //! stream a screen shows (the task history's) gets those rules too, by
 //! structure ([`redact_event_shown`]: command lines, parsed options, action
 //! command lines, build metadata, workspace status, make variables), and is
-//! scrubbed by value of the secrets they hide that are long enough to find
-//! elsewhere in it ([`scrubbed_values`], [`scrub_encoded`]).
+//! scrubbed by value of the secrets they hide that read as credentials,
+//! wherever else in it they are ([`values_to_scrub`], [`scrubbable`],
+//! [`scrub_encoded`]).
 
 use axl_proto::build_event_stream::BuildEvent;
 use axl_proto::build_event_stream::build_event::Payload;
@@ -50,7 +51,7 @@ use std::borrow::Cow;
 
 pub const REDACTED: &str = "<REDACTED>";
 
-/// Bazel flag names whose values carry gRPC/HTTP headers — always redacted
+/// Bazel flag names whose values carry gRPC/HTTP headers - always redacted
 /// since headers routinely carry bearer tokens, API keys, cookies, etc.
 const HEADER_OPTION_NAMES: &[&str] = &[
     "remote_header",
@@ -59,6 +60,19 @@ const HEADER_OPTION_NAMES: &[&str] = &[
     "remote_downloader_header",
     "bes_header",
 ];
+
+/// Whether `name` (a flag's, no leading `--`) is a header flag's: one of
+/// [`HEADER_OPTION_NAMES`], spelled with `_` or `-` (the CLI's own
+/// `--bes-header`). Only those: a tool's `--header-filter` or
+/// `--header_out` in an action's command line holds no header.
+fn header_option(name: &str) -> bool {
+    HEADER_OPTION_NAMES.iter().any(|h| {
+        h.len() == name.len()
+            && h.bytes()
+                .zip(name.bytes())
+                .all(|(a, b)| a == b || (a == b'_' && b == b'-'))
+    })
+}
 
 /// Bazel flag names of the `--foo=KEY=VALUE` env-passthrough form. The VALUE
 /// portion is redacted unless the KEY matches the ALLOW_ENV allowlist.
@@ -85,13 +99,13 @@ const KNOWN_GIT_REPO_URL_KEYS: &[&str] = &[
 
 /// Metadata key used by some CI runners to store the original command line
 /// as a JSON-encoded list of strings. When present, we decode, redact each
-/// flag, and re-encode — otherwise any secrets nested inside
+/// flag, and re-encode - otherwise any secrets nested inside
 /// (`--remote_header=...`, `--action_env=TOKEN=...`) slip through on the
 /// BuildMetadata event untouched.
 const EXPLICIT_COMMAND_LINE_KEY: &str = "EXPLICIT_COMMAND_LINE";
 
 /// Curated CI/VCS identifiers that are publicly safe to surface (commit SHA,
-/// branch, PR number, run ID, repo URL — the kind of info that typically ends
+/// branch, PR number, run ID, repo URL - the kind of info that typically ends
 /// up in the commit message or CI job name anyway). Values of env vars we
 /// don't recognize are redacted by default.
 const DEFAULT_ALLOW_ENV: &[&str] = &[
@@ -254,7 +268,7 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
                 // default options, including quoted values with embedded spaces
                 // (`--repo_env='JAVA_HOME=../bazel_tools/jdk'`). Token-level
                 // redaction here would need a real shell-quote-aware tokenizer,
-                // which is brittle and error-prone — a miss leaks a secret.
+                // which is brittle and error-prone - a miss leaks a secret.
                 //
                 // StructuredCommandLine and OptionsParsed carry the same flags in
                 // structured form, which we do redact precisely. No consumer in
@@ -300,7 +314,7 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
             Payload::WorkspaceStatus(ws) => {
                 // Workspace status is user-provided via the workspace_status_command.
                 // Keys (usually BUILD_*, STABLE_*) aren't secrets; values typically
-                // carry git info. Strip URL credentials but leave values intact —
+                // carry git info. Strip URL credentials but leave values intact -
                 // redacting them entirely would break the Aspect Web UI which reads
                 // these for display.
                 let mut modified = false;
@@ -320,7 +334,7 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
                 //      metadata values that happen to contain `://...@`.
                 //   2. Special-case EXPLICIT_COMMAND_LINE: some CI runners stuff
                 //      the original command line into metadata as a JSON-encoded
-                //      list of strings. Decode, redact each flag, re-encode —
+                //      list of strings. Decode, redact each flag, re-encode -
                 //      otherwise nested secrets (--remote_header=, --action_env=)
                 //      slip through untouched.
                 //
@@ -404,7 +418,7 @@ pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
                         changed |= replace_all(&mut chunks.chunk, new);
                     }
                     Some(SectionType::OptionList(list)) => {
-                        let new = redact_options(&list.option, |args| {
+                        let new = redact_combined_forms(&list.option, |args| {
                             redact_shown_args(args.iter().copied())
                         });
                         for (opt, combined) in list.option.iter_mut().zip(new) {
@@ -484,8 +498,9 @@ pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
     changed.then_some(event)
 }
 
-/// Hide `value`, a workspace status or build metadata entry's, as
-/// [`redact_shown_args`] hides the setting `key=value`. True if it changed.
+/// Hide `value`, a workspace status, build metadata or make variable
+/// entry's, as [`redact_shown_args`] hides the setting `key=value`. True if
+/// it changed.
 fn hide_entry(key: &str, value: &mut String) -> bool {
     let setting = format!("{key}={value}");
     let shown = redact_shown_args([setting.as_str()]).remove(0);
@@ -571,7 +586,8 @@ fn redact_command_line(cl: &mut CommandLine, allow_env: &[&str]) -> bool {
                 modified |= redact_string_vec(&mut cl.chunk, allow_env);
             }
             SectionType::OptionList(ol) => {
-                let new = redact_options(&ol.option, |args| redact_command_args(args, allow_env));
+                let new =
+                    redact_combined_forms(&ol.option, |args| redact_command_args(args, allow_env));
                 for (opt, combined) in ol.option.iter_mut().zip(new) {
                     let value = redact_option_value(&opt.option_name, &opt.option_value, allow_env);
                     if let Cow::Owned(value) = value {
@@ -586,34 +602,47 @@ fn redact_command_line(cl: &mut CommandLine, allow_env: &[&str]) -> bool {
     modified
 }
 
-/// The combined forms of `options` redacted by `redact`, one per option,
-/// read as the arguments Bazel was given: an option given as two
-/// (`--test_arg x`, `--remote_header x-api-key=…`) is written as one string
-/// with a space, which is split into its two for `redact` and joined back.
-fn redact_options(
+/// The combined forms of `options` redacted by `redact`, one per option.
+/// An option given as two arguments (`--test_arg x`,
+/// `--remote_header x-api-key=…`) is written as one string with a space;
+/// it is redacted as the one argument `--name=value`, so its value is read
+/// as its flag's and never as a flag of its own (`--test_arg
+/// --remote_header`), and written back with its space.
+fn redact_combined_forms(
     options: &[CmdOption],
     redact: impl FnOnce(&[&str]) -> Vec<String>,
 ) -> Vec<String> {
-    let mut args: Vec<&str> = vec![];
-    let mut counts = vec![];
-    for opt in options {
-        let combined = opt.combined_form.as_str();
-        let flag_len = opt.option_name.len() + 2;
-        let split = combined.starts_with("--")
-            && combined.get(2..flag_len) == Some(opt.option_name.as_str())
-            && combined.as_bytes().get(flag_len) == Some(&b' ');
-        if split {
-            args.extend([&combined[..flag_len], &combined[flag_len + 1..]]);
-            counts.push(2);
-        } else {
-            args.push(combined);
-            counts.push(1);
-        }
-    }
-    let mut redacted = redact(&args).into_iter();
-    counts
+    let spaced: Vec<Option<&str>> = options
+        .iter()
+        .map(|opt| {
+            opt.combined_form
+                .strip_prefix("--")?
+                .strip_prefix(opt.option_name.as_str())?
+                .strip_prefix(' ')
+        })
+        .collect();
+    let joined: Vec<String> = options
+        .iter()
+        .zip(&spaced)
+        .map(|(opt, value)| match value {
+            Some(value) => format!("--{}={value}", opt.option_name),
+            None => opt.combined_form.clone(),
+        })
+        .collect();
+    let args: Vec<&str> = joined.iter().map(String::as_str).collect();
+    redact(&args)
         .into_iter()
-        .map(|n| redacted.by_ref().take(n).collect::<Vec<_>>().join(" "))
+        .zip(options.iter().zip(&spaced))
+        .map(|(redacted, (opt, value))| match value {
+            None => redacted,
+            Some(_) => {
+                let flag = format!("--{}", opt.option_name);
+                match redacted.strip_prefix(&format!("{flag}=")) {
+                    Some(v) => format!("{flag} {v}"),
+                    None => format!("{flag} {REDACTED}"),
+                }
+            }
+        })
         .collect()
 }
 
@@ -675,13 +704,12 @@ fn redact_command_args(args: &[&str], allow_env: &[&str]) -> Vec<String> {
 /// Whether the stream's rules read the next argument after `--<name>` (a
 /// header or env-passthrough flag given with no `=`) as its value.
 fn stream_takes_value(name: &str) -> bool {
-    HEADER_OPTION_NAMES.contains(&name) || ENV_VAR_OPTION_NAMES.contains(&name)
+    header_option(name) || ENV_VAR_OPTION_NAMES.contains(&name)
 }
 
 /// Words that mark a setting's name as one that may hold a secret when one
 /// of the name's words ends with one ([`secret_name`]).
 const SECRET_WORDS: &[&str] = &[
-    "header",
     "token",
     "password",
     "passwd",
@@ -717,8 +745,11 @@ const WHOLE_SECRET_WORDS: &[&str] = &["pass", "pat", "jwt", "keyfile"];
 /// variables (`PWD`).
 const NOT_SECRET_NAMES: &[&str] = &["pwd", "oldpwd"];
 
-/// The Bazel flags that take no value (booleans, expansions), generated from
-/// `bazel help` for the CLI's flag passthrough.
+/// The Bazel flags that take no value (booleans, expansions, startup flags
+/// too), from the table `tools/gen_bazel_value_flags.sh` generates from
+/// `bazel help` for the CLI's flag passthrough: every line of it that is a
+/// quoted flag and a comma. A test holds it to the table's size, so a
+/// change of the table's shape fails it rather than emptying this.
 static NO_VALUE_FLAGS: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
     std::sync::LazyLock::new(|| {
         include_str!("../../../aspect-cli/src/builtins/aspect/bazel/no_value_flags.axl")
@@ -761,6 +792,7 @@ fn secret_name(name: &str) -> bool {
         let single = word.strip_suffix('s').unwrap_or(word);
         !word.is_empty()
             && (WHOLE_SECRET_WORDS.contains(&word)
+                || WHOLE_SECRET_WORDS.contains(&single)
                 || STRONG_SECRET_WORDS.iter().any(|w| word.contains(w))
                 || SECRET_WORDS
                     .iter()
@@ -790,11 +822,12 @@ pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Str
 /// positional `API_TOKEN=x` (a workspace status or build metadata entry,
 /// given as `key=value`). A value may come as the next arg too:
 ///
-/// - a flag whose value is a secret-named flag with none of its own
-///   (`--test_arg=--password`, or `--test_arg` `--password`) hides the
+/// - a flag whose value is a secret-named or header flag with none of its
+///   own (`--test_arg=--password`, or `--test_arg` `--password`,
+///   [`secret_flag`]) hides the
 ///   value of the next arg that is the same flag again (`--test_arg=x`,
 ///   or `--test_arg` `x`);
-/// - a bare secret-named flag (`--password`, `--bes-header`) hides the next
+/// - a bare secret-named flag (`--password`, `--api-token`) hides the next
 ///   arg when that is a word, not a flag, a label (`//pkg`, `@repo`) nor a
 ///   value always safe to show (`true`), unless Bazel takes no value for it
 ///   ([`NO_VALUE_FLAGS`]: `--google_default_credentials foo:bar` hides
@@ -815,8 +848,8 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                 let flag_like = option.starts_with('-');
                 if flag_like && !option.contains(['=', ' ']) {
                     if let Some(flag) = &after
-                        && !secret_name(flag)
-                        && secret_name(option)
+                        && !secret_flag(flag)
+                        && secret_flag(option)
                     {
                         owner = Some(flag.clone());
                     } else if owned_by.as_deref() == Some(option) {
@@ -844,7 +877,7 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                 if option.contains('=')
                     && !value.contains(['=', ' '])
                     && value.starts_with('-')
-                    && secret_name(value)
+                    && secret_flag(value)
                 {
                     owner = Some(name.to_string());
                 }
@@ -855,39 +888,64 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The shortest value [`scrubbed_values`] gives: a shorter one would match
+/// Whether `flag` (`--password`, `--remote_header`), given as another
+/// flag's value (`--test_arg=--password`), makes the next value of that
+/// flag a secret: its name reads as a secret's, or it is a header flag.
+fn secret_flag(flag: &str) -> bool {
+    secret_name(flag) || header_option(flag.trim_start_matches('-'))
+}
+
+/// The shortest value [`values_to_scrub`] gives: a shorter one would match
 /// too much of a scrubbed copy that is not it.
-const MIN_SCRUBBED_VALUE: usize = 8;
+const MIN_SCRUBBED_LEN: usize = 8;
 
 /// The values [`redact_shown_args`] hides in `args` that are secrets
 /// whatever else holds them, for a copy of what Bazel was given that is
 /// scrubbed by value ([`Scrubber`]), such as the task history's copy of the
 /// build event stream, where they may also be in an action's command line
 /// or Bazel's own output: a header's value, a URL's credentials, a
-/// secret-named setting's value. Not an env var's hidden only for being off
-/// the allowlist (`--action_env=CC=clang`), none shorter than
-/// [`MIN_SCRUBBED_VALUE`], none that starts with `-` (a flag taken as a
-/// value, `--test_arg=--verbose`), and no whole argument taken as a value
-/// that reads as a target pattern (`foo/bar:baz`, `//pkg/...`): scrubbed
-/// wherever they are, those would rewrite text that is no secret.
-pub fn scrubbed_values<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+/// secret-named setting's value, each as [`scrubbable`] reads it (of a
+/// value with whitespace in it, `Bearer abc…`, its last word). Not an env
+/// var's hidden only for being off the allowlist (`--action_env=CC=clang`),
+/// nor a whole argument that is a flag taken as a value.
+pub fn values_to_scrub<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let args: Vec<&str> = args.into_iter().collect();
     let shown = redact_shown_with(&args, &["*"]);
     let mut out: Vec<String> = vec![];
     for (arg, shown) in args.iter().zip(&shown) {
         let option = crate::rc::override_payload(arg).unwrap_or(arg);
         for value in replaced_texts(arg, shown) {
-            let pattern = value == option && (value.contains(':') || value.contains("..."));
-            if value.len() >= MIN_SCRUBBED_VALUE
-                && !value.starts_with('-')
-                && !pattern
-                && !out.iter().any(|v| v == value)
-            {
+            let whole = value == option;
+            if whole && value.starts_with('-') {
+                continue;
+            }
+            let value = value.split_whitespace().last().unwrap_or_default();
+            if scrubbable(value, whole) && !out.iter().any(|v| v == value) {
                 out.push(value.to_owned());
             }
         }
     }
     out
+}
+
+/// Whether `value`, a secret a shown command line hides (`whole`: all of
+/// an argument), may be scrubbed wherever else it is in a copy: it is
+/// [`MIN_SCRUBBED_LEN`] long or more, no flag (`--verbose_failures`), reads
+/// as no label or target pattern (`//pkg:x`, `@repo`, `:x`, `pkg/...`, an
+/// argument `foo/bar:baz`), and is no plain word of lowercase letters
+/// (`distributed`), which other text holds too often. A secret-named
+/// setting's value that is none of those rewrites the same text wherever
+/// it is in the copy.
+fn scrubbable(value: &str, whole: bool) -> bool {
+    value.len() >= MIN_SCRUBBED_LEN
+        && !value.starts_with("--")
+        && !value.starts_with("//")
+        && !value.starts_with(['@', ':'])
+        && !value.contains("...")
+        && !(whole && value.contains(':'))
+        && !value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
 }
 
 /// The text of `original` that each [`REDACTED`] in `redacted` stands for,
@@ -947,7 +1005,8 @@ fn map_override_payload<'a>(
 /// secret's; else, when its value is a flag (`--bazel-flag=--define=…`,
 /// `--copt=-DKEY=x`), that flag as itself; else, when its value is a
 /// setting (`API_TOKEN=x`) or a flag and its value (`--token x`) whose name
-/// reads as one, that setting's value. A header flag keeps the name
+/// reads as one, that setting's value, up to the first whitespace after it
+/// (`--run_under=env TOKEN=x sh` keeps ` sh`). A header flag keeps the name
 /// [`redact_flag`] leaves it, and a flag whose name ends in `_env` takes
 /// the env-passthrough rule, `allow_env` included, but for a variable whose
 /// name reads as a secret's, hidden whatever `allow_env` lets through; a URL
@@ -958,7 +1017,7 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         return Cow::Borrowed(arg);
     };
     let bare = name.strip_prefix("--").unwrap_or(name);
-    if HEADER_OPTION_NAMES.contains(&bare) {
+    if header_option(bare) {
         return Cow::Borrowed(arg);
     }
     let safe = |v: &str| SAFE_ENV_VALUES.contains(&v);
@@ -989,9 +1048,11 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     if let Some((inner, val)) = value.split_once('=')
         && !inner.contains("://")
         && secret_name(inner)
-        && !safe(val)
     {
-        return Cow::Owned(format!("{name}={inner}={REDACTED}"));
+        let end = val.find(char::is_whitespace).unwrap_or(val.len());
+        if !safe(&val[..end]) {
+            return Cow::Owned(format!("{name}={inner}={REDACTED}{}", &val[end..]));
+        }
     }
     if let Some((head, _)) = value.split_once(' ')
         && !head.contains("://")
@@ -1037,13 +1098,13 @@ fn redact_one_flag<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         return redact_url_creds(arg);
     }
     let Some(eq) = arg.find('=') else {
-        // `--flag` with no value — nothing to redact.
+        // `--flag` with no value - nothing to redact.
         return Cow::Borrowed(arg);
     };
     let name = &arg[2..eq];
     let value = &arg[eq + 1..];
 
-    if HEADER_OPTION_NAMES.contains(&name) {
+    if header_option(name) {
         return Cow::Owned(format!("--{}={}", name, redact_header_value(value)));
     }
     if ENV_VAR_OPTION_NAMES.contains(&name) {
@@ -1079,7 +1140,7 @@ fn redact_option_value<'a>(name: &str, value: &'a str, allow_env: &[&str]) -> Co
             Cow::Borrowed(_) => Cow::Borrowed(value),
         };
     }
-    if HEADER_OPTION_NAMES.contains(&name) {
+    if header_option(name) {
         return Cow::Owned(redact_header_value(value));
     }
     if ENV_VAR_OPTION_NAMES.contains(&name) {
@@ -1093,7 +1154,7 @@ fn redact_option_value<'a>(name: &str, value: &'a str, allow_env: &[&str]) -> Co
 /// var (in which case we just strip URL creds).
 fn redact_env_value<'a>(value: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     let Some(eq) = value.find('=') else {
-        // No KEY=VALUE shape — just strip URL creds from the whole thing.
+        // No KEY=VALUE shape - just strip URL creds from the whole thing.
         return redact_url_creds(value);
     };
     let key = &value[..eq];
@@ -1103,7 +1164,7 @@ fn redact_env_value<'a>(value: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         return Cow::Borrowed(value);
     }
     if is_allowed_env(key, allow_env) {
-        // Allowlisted — keep the value, but still scrub URL creds from it.
+        // Allowlisted - keep the value, but still scrub URL creds from it.
         return match redact_url_creds(val) {
             Cow::Owned(v) => Cow::Owned(format!("{}={}", key, v)),
             Cow::Borrowed(_) => Cow::Borrowed(value),
@@ -1372,7 +1433,7 @@ pub enum Scrubbed {
 /// `encoded`, one build event's bytes, scrubbed of `scrubber`'s secrets: the
 /// values a run must show nowhere (a typed variable's, a secret flag's, and
 /// those a shown command line hides as secrets whatever holds them,
-/// [`scrubbed_values`]) wherever in the event they are, for a copy of the
+/// [`values_to_scrub`]) wherever in the event they are, for a copy of the
 /// stream a screen shows (the task history's), after
 /// [`redact_event_shown`]. Found by its bytes first, so an event
 /// without one costs a scan alone; one with is decoded by its descriptors
@@ -1678,7 +1739,7 @@ mod tests {
             "REPO_URL".to_string(),
             "https://ci:token@github.com/acme/repo".to_string(),
         );
-        // Non-git-URL key with a value that looks URL-ish — should be left
+        // Non-git-URL key with a value that looks URL-ish - should be left
         // alone so we don't mangle unrelated metadata.
         bm_map.insert(
             "WEIRD_KEY".to_string(),
@@ -1766,7 +1827,7 @@ mod tests {
 
     #[test]
     fn event_started_clears_options_description() {
-        // options_description contains a quoted-value flag — we don't even try
+        // options_description contains a quoted-value flag - we don't even try
         // to tokenize, we just clear. The structured command-line events carry
         // the same info in redacted form.
         let mut ev = ProtoBuildEvent {
@@ -1835,7 +1896,7 @@ mod tests {
 
     #[test]
     fn redacts_header_flag_keeping_name() {
-        // `Name: Value` form — split on the colon, keep the header name.
+        // `Name: Value` form - split on the colon, keep the header name.
         assert_eq!(
             redact_flag(
                 "--remote_header=Authorization: Bearer abc",
@@ -1843,12 +1904,12 @@ mod tests {
             ),
             "--remote_header=Authorization:<REDACTED>"
         );
-        // `Name=Value` form — split on the equals.
+        // `Name=Value` form - split on the equals.
         assert_eq!(
             redact_flag("--bes_header=X-Aspect=tok123", &default_allow()),
             "--bes_header=X-Aspect=<REDACTED>"
         );
-        // No separator — nothing to keep, redact whole value.
+        // No separator - nothing to keep, redact whole value.
         assert_eq!(
             redact_flag("--remote_header=opaque", &default_allow()),
             "--remote_header=<REDACTED>"
@@ -1941,7 +2002,7 @@ mod tests {
         let baseline = redact_flag("--action_env=DEPLOY_ENV=staging", &default_allow());
         assert_eq!(baseline, "--action_env=DEPLOY_ENV=<REDACTED>");
 
-        // Event is self-describing — we redact using the ALLOW_ENV from the
+        // Event is self-describing - we redact using the ALLOW_ENV from the
         // same event. Simulate what redact_event does with UnstructuredCommandLine.
         let mut args = vec![
             "--build_metadata=ALLOW_ENV=DEPLOY_ENV,MY_*".to_string(),
@@ -2362,11 +2423,11 @@ mod tests {
     /// setting's value, each 8 characters or more; not an env var's hidden
     /// only for being off the allowlist, nor anything it keeps.
     #[test]
-    fn scrubbed_values_are_the_secrets_a_shown_command_line_hides() {
-        let got = scrubbed_values([
+    fn values_to_scrub_are_the_secrets_a_shown_command_line_hides() {
+        let got = values_to_scrub([
             "--default_override=0:build=--define=API_TOKEN=rcToken1",
             "--build_metadata=SECRET=metaVal2",
-            "--remote_header=Authorization: Bearer hdr3",
+            "--remote_header=Authorization: Bearer hdrVal33",
             "--bes_results_url=https://u:pwd4pwd4@r.example/i?token=urlVal05&x=1&key=urlVal06",
             "--define=USE_AUTH=true",
             "--define=SESSION_TIMEOUT=3600",
@@ -2384,7 +2445,7 @@ mod tests {
             [
                 "rcToken1",
                 "metaVal2",
-                " Bearer hdr3",
+                "hdrVal33",
                 "u:pwd4pwd4",
                 "urlVal05",
                 "urlVal06",
@@ -2560,6 +2621,8 @@ mod tests {
             "GH_PAT",
             "PASSCODE",
             "KEYFILE",
+            "KEYFILES",
+            "GH_PATS",
             "JWT",
         ] {
             assert!(secret_name(name), "{name}");
@@ -2640,7 +2703,7 @@ mod tests {
         );
         assert_eq!(
             redact_shown_args(["--bes-header", "x-token=abc", "--password", "hunter2"]),
-            ["--bes-header", r, "--password", r]
+            ["--bes-header", &format!("x-token={r}")[..], "--password", r]
         );
         assert_eq!(
             redact_shown_args(["--google_default_credentials", "//pkg:x", "@repo//:y"]),
@@ -3027,7 +3090,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            scrubbed_values([
+            values_to_scrub([
                 "--google_default_credentials",
                 "foo/bar:baz",
                 "--test_arg=--password",
@@ -3040,6 +3103,139 @@ mod tests {
                 "//pkg/...",
             ]),
             Vec::<String>::new()
+        );
+    }
+
+    /// The no-value table is read from the CLI's generated file: a change
+    /// of its shape that read nothing would let every boolean flag take
+    /// the next word.
+    #[test]
+    fn the_no_value_flags_are_read_from_the_generated_table() {
+        assert!(NO_VALUE_FLAGS.len() > 500, "{}", NO_VALUE_FLAGS.len());
+        assert!(NO_VALUE_FLAGS.contains("--nogoogle_default_credentials"));
+        assert!(NO_VALUE_FLAGS.contains("--google_default_credentials"));
+        assert!(!NO_VALUE_FLAGS.contains("--test_arg"));
+    }
+
+    /// What is scrubbed by value reads as a credential: never a label or a
+    /// target pattern wherever it sits, nor a plain lowercase word, nor a
+    /// flag; but a secret that starts with one `-`, and the bare secret of
+    /// a value with whitespace in it, are.
+    #[test]
+    fn only_credential_like_values_are_scrubbed() {
+        assert_eq!(
+            values_to_scrub([
+                "--//:auth_impl=//:signing_key_target",
+                "--define=SESSION_MODE=distributed",
+                "--flag_alias=token=//foo:bar",
+                "--define=API_TOKEN=@repo//pkg:secretish",
+                "--define=SECRET=pkg/...",
+                "--define=API_TOKEN=-abcDEF123456",
+                "--remote_header=Authorization: Bearer abcDEFghijk",
+                "--run_under=env TOKEN=abcdefghij123 sh",
+            ]),
+            ["-abcDEF123456", "abcDEFghijk", "abcdefghij123"]
+        );
+        assert_eq!(
+            redact_shown_args(["--run_under=env TOKEN=abcdefghij123 sh"]),
+            [format!("--run_under=env TOKEN={REDACTED} sh")]
+        );
+    }
+
+    /// An option Bazel writes as `--name value` is redacted as the one
+    /// argument it is: its value never starts another flag's
+    /// (`--test_arg --remote_header`, then `--test_arg x-api-key=…`), in the
+    /// stream or the copy a screen shows.
+    #[test]
+    fn a_spaced_options_value_is_never_read_as_a_flag() {
+        use axl_proto::command_line::{CommandLineSection, OptionList, command_line_section};
+        let option = |combined: &str, value: &str| CmdOption {
+            combined_form: combined.into(),
+            option_name: "test_arg".into(),
+            option_value: value.into(),
+            ..Default::default()
+        };
+        let options = vec![
+            option("--test_arg --remote_header", "--remote_header"),
+            option("--test_arg x-api-key=SECRET", "x-api-key=SECRET"),
+            option("--test_arg after", "after"),
+        ];
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::StructuredCommandLine(CommandLine {
+                sections: vec![CommandLineSection {
+                    section_type: Some(command_line_section::SectionType::OptionList(OptionList {
+                        option: options,
+                    })),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let combined = |e: &ProtoBuildEvent| -> Vec<String> {
+            let Some(Payload::StructuredCommandLine(cl)) = &e.payload else {
+                panic!("payload");
+            };
+            let Some(SectionType::OptionList(list)) = &cl.sections[0].section_type else {
+                panic!("options");
+            };
+            list.option
+                .iter()
+                .map(|o| o.combined_form.clone())
+                .collect()
+        };
+        let mut stream = event.clone();
+        redact_event(&mut stream);
+        assert_eq!(
+            combined(&stream),
+            [
+                "--test_arg --remote_header",
+                "--test_arg x-api-key=SECRET",
+                "--test_arg after"
+            ]
+        );
+        let shown = redact_event_shown(&event).expect("a secret to hide");
+        assert_eq!(
+            combined(&shown),
+            [
+                "--test_arg --remote_header".to_string(),
+                format!("--test_arg {REDACTED}"),
+                "--test_arg after".into(),
+            ]
+        );
+    }
+
+    /// A tool's own header flags in an action's command line are no Bazel
+    /// header flags and hold no secret; a secret-named setting there is.
+    #[test]
+    fn an_actions_tool_flags_named_like_headers_are_kept() {
+        use axl_proto::build_event_stream::ActionExecuted;
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::Action(ActionExecuted {
+                command_line: vec![
+                    "clang-tidy".into(),
+                    "--header-filter=.*".into(),
+                    "--header_out".into(),
+                    "out/h.txt".into(),
+                    "-DPASSWORD=abc".into(),
+                ],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let Some(Payload::Action(action)) = redact_event_shown(&event).and_then(|e| e.payload)
+        else {
+            panic!("an action");
+        };
+        assert_eq!(
+            action.command_line,
+            [
+                "clang-tidy".to_string(),
+                "--header-filter=.*".into(),
+                "--header_out".into(),
+                "out/h.txt".into(),
+                format!("-DPASSWORD={REDACTED}"),
+            ]
         );
     }
 }

@@ -126,8 +126,9 @@ struct Mirror {
 }
 
 /// What a sink writes of `envelope`: the event as a screen shows it, with
-/// `redact_as_shown` ([`FileSink::redact_as_shown`]), then scrubbed of `scrubber`'s secrets; the
-/// bytes as they came where neither changes them, None to leave it out.
+/// `redact_as_shown` ([`FileSink::redact_as_shown`]), then scrubbed of
+/// `scrubber`'s secrets; the bytes as they came where neither changes them,
+/// None to leave it out.
 fn kept_bytes<'e>(
     envelope: &'e BuildEventEnvelope,
     redact_as_shown: bool,
