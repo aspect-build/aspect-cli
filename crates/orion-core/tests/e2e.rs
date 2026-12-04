@@ -452,6 +452,33 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
 }
 
 #[test]
+fn a_gitignore_file_that_cannot_be_read_is_printed_as_aspect_gazelle_prints_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("a/x.txt", ""), ("sub/.gitignore/x", "")],
+    );
+    let out = run(
+        &filegroup(),
+        &Options {
+            aspect_gazelle: true,
+            gitignore: true,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "Failed to read sub/.gitignore: read {}/sub/.gitignore: is a directory\n",
+            root.display()
+        )
+    );
+    assert!(!out.stderr.contains(".gitignore"), "{}", out.stderr);
+}
+
+#[test]
 fn a_failing_callback_is_critical() {
     let (_dir, specs) = inline_language(
         r#"load("@orion//orion.axl", "orion")

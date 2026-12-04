@@ -119,6 +119,8 @@ pub enum Severity {
 enum Event {
     /// A log line.
     Log(String),
+    /// A line for stdout.
+    Stdout(String),
     /// A line a callback printed.
     Print(String),
     /// An error, from a language when `lang` is set.
@@ -129,6 +131,15 @@ enum Event {
     },
     /// The run fails without a message.
     Fail,
+}
+
+impl From<walk::Logged> for Event {
+    fn from(l: walk::Logged) -> Event {
+        match l {
+            walk::Logged::Log(t) => Event::Log(t),
+            walk::Logged::Stdout(t) => Event::Stdout(t),
+        }
+    }
 }
 
 impl Event {
@@ -222,6 +233,10 @@ impl Reporter {
     fn report(&mut self, e: Event) {
         match e {
             Event::Log(t) => self.line(&t),
+            Event::Stdout(t) => {
+                self.stdout.extend_from_slice(t.as_bytes());
+                self.stdout.push(b'\n');
+            }
             Event::Print(t) => {
                 self.stderr.push_str(&t);
                 self.stderr.push('\n');
@@ -1232,7 +1247,7 @@ struct State {
     /// Errors listing and configuring directories.
     walk_errors: Vec<String>,
     /// What the walks logged after their last visits.
-    walk_log: Vec<String>,
+    walk_log: Vec<walk::Logged>,
     /// How many directories' messages were reported.
     reported_dirs: usize,
     index: RuleIndex,
@@ -1723,7 +1738,7 @@ impl Session {
         let mut walk_errors = std::mem::take(&mut st.walk_errors);
         for d in &mut st.dirs[st.reported_dirs..] {
             for l in std::mem::take(&mut d.visit.log) {
-                st.rep.report(Event::Log(l));
+                st.rep.report(l.into());
             }
             for e in std::mem::take(&mut d.events) {
                 st.rep.report(e);
@@ -1732,7 +1747,7 @@ impl Session {
         }
         st.reported_dirs = st.dirs.len();
         for l in std::mem::take(&mut st.walk_log) {
-            st.rep.report(Event::Log(l));
+            st.rep.report(l.into());
         }
         for (events, errs) in std::mem::take(&mut st.config_events) {
             for e in events {

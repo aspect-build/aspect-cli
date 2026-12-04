@@ -332,10 +332,20 @@ pub struct DirInfo {
     /// `.gitignore` when the walk honours them.
     pub deps: Vec<String>,
     /// What listing it logged.
-    pub log: Vec<String>,
+    pub log: Vec<Logged>,
     /// Whether the directory could be read when it was listed: callbacks
     /// look up directories that do not exist, which list as empty.
     pub exists: bool,
+}
+
+/// A message the walk reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Logged {
+    /// A line logged, as Gazelle's `log.Printf` writes one to stderr.
+    Log(String),
+    /// A line printed to stdout, as aspect-gazelle's runner prints a
+    /// `.gitignore` it cannot read.
+    Stdout(String),
 }
 
 /// Each listed directory's information and the errors listing it gave, by
@@ -496,7 +506,7 @@ impl DirCache {
     pub fn get(
         &self,
         rel: &str,
-        log: &mut Vec<String>,
+        log: &mut Vec<Logged>,
     ) -> Result<(Arc<DirInfo>, Vec<String>), String> {
         let parent_walk = {
             let entries = self.entries.lock().unwrap();
@@ -704,7 +714,7 @@ impl DirCache {
         &self,
         rel: &str,
         parent_walk: &WalkConfig,
-        log: &mut Vec<String>,
+        log: &mut Vec<Logged>,
     ) -> Result<(DirInfo, Vec<String>), String> {
         let mut errs = Vec::new();
         let dir = self.root.join(rel);
@@ -740,16 +750,19 @@ impl DirCache {
         {
             errs.push(e);
         }
-        let mut walk = parent_walk.child(rel, file.as_ref(), log)?;
+        let mut child_log = Vec::new();
+        let child = parent_walk.child(rel, file.as_ref(), &mut child_log);
+        log.extend(child_log.into_iter().map(Logged::Log));
+        let mut walk = child?;
         if let Some(g) = &walk.gitignore
             && listing.iter().any(|(n, _)| n == ".gitignore")
         {
             let path = join(rel, ".gitignore");
-            match std::fs::read(dir.join(".gitignore")) {
+            match read_gitignore(&dir.join(".gitignore"), &path) {
                 Ok(text) => {
                     walk.gitignore = Some(g.with_file(rel, &String::from_utf8_lossy(&text)));
                 }
-                Err(e) => log.push(format!("Failed to open {path}: {}", go_io_error(&e))),
+                Err(line) => log.push(Logged::Stdout(line)),
             }
             deps.push(path);
         }
@@ -862,8 +875,33 @@ fn go_io_error(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "no such file or directory".to_owned(),
         std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        std::io::ErrorKind::IsADirectory => "is a directory".to_owned(),
         _ => e.to_string(),
     }
+}
+
+/// Reads the `.gitignore` file `abs`, `rel` relative to the repository root,
+/// opening and then reading it as aspect-gazelle's runner does; when either
+/// fails, the line the runner prints, such as `Failed to read
+/// sub/.gitignore: read /repo/sub/.gitignore: is a directory`.
+fn read_gitignore(abs: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(abs).map_err(|e| {
+        format!(
+            "Failed to open {rel}: open {}: {}",
+            abs.display(),
+            go_io_error(&e)
+        )
+    })?;
+    let mut text = Vec::new();
+    f.read_to_end(&mut text).map_err(|e| {
+        format!(
+            "Failed to read {rel}: read {}: {}",
+            abs.display(),
+            go_io_error(&e)
+        )
+    })?;
+    Ok(text)
 }
 
 fn gen_files(wc: &WalkConfig, f: Option<&File>) -> Vec<String> {
@@ -953,7 +991,7 @@ pub struct Visit<C> {
     pub regular_files: Vec<String>,
     pub gen_files: Vec<String>,
     /// Messages logged since the previous visit.
-    pub log: Vec<String>,
+    pub log: Vec<Logged>,
     /// The listings the visit is made of: the directory's, then those of the
     /// directories below it that belong to its package.
     pub infos: Vec<Arc<DirInfo>>,
@@ -975,7 +1013,7 @@ pub struct WalkResult<C> {
     /// listing and one for its configuration, each joined with newlines.
     pub errors: Vec<String>,
     /// Messages logged after the last visit.
-    pub log: Vec<String>,
+    pub log: Vec<Logged>,
     /// The directories configured, in the order they were (parents first).
     pub configured: Vec<String>,
 }
@@ -1007,7 +1045,7 @@ pub struct Walker<C> {
     configured: Vec<String>,
     out: Vec<Visit<C>>,
     errors: Vec<String>,
-    log: Vec<String>,
+    log: Vec<Logged>,
 }
 
 /// Walks the repository from its root in `mode`, updating `rels` (relative
@@ -1220,7 +1258,7 @@ impl<C: Clone> Walker<C> {
             if !errs.is_empty() {
                 self.errors.push(errs.join("\n"));
             }
-            self.log.extend(log);
+            self.log.extend(log.into_iter().map(Logged::Log));
             self.configured.push(rel.to_owned());
             c
         } else {
@@ -1468,6 +1506,9 @@ mod tests {
             .0
             .into_iter()
             .flat_map(|v| v.4)
+            .map(|l| match l {
+                Logged::Log(t) | Logged::Stdout(t) => t,
+            })
             .collect();
         assert!(
             logs.iter()
@@ -1489,9 +1530,9 @@ mod tests {
         ]);
         let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
         assert_eq!(visited(&r)[0], ("i".to_owned(), false));
-        assert!(r.visits[0].log[0].contains(
+        assert!(matches!(&r.visits[0].log[0], Logged::Log(t) if t.contains(
             "Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"
-        ));
+        )));
     }
 
     #[test]
