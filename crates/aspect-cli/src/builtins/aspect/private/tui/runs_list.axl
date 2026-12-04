@@ -685,8 +685,11 @@ def ended_status(run: dict, state: dict | None = None) -> tuple:
     (`history_query.outcome`, `outcome_text`) of its exit (`exit_code`,
     `cancelled`, `replaced`): `✔ ok`, `✗ exit 1`, `■ cancelled`, `↪
     replaced`, `↪ replaced · exit 5` for one whose program exited
-    non-zero; past what a record says, what only the TUI saw: the signal
-    that ended one with no code (`✗ ended by signal 9`)."""
+    non-zero, `✗ no tests · exit 4` for one that exited as its last Bazel
+    invocation's NO_TESTS_FOUND (its builds the record's, `past`, else
+    the last one's exit the TUI saw, `bazel_exit`); past what a record
+    says, what only the TUI saw: the signal that ended one with no code
+    (`✗ ended by signal 9`)."""
     code = run.get("exit_code")
     signal = run.get("signal") if type(run.get("signal")) == "int" else None
     said = "ended by signal %d" % signal if signal != None else "ended by a signal"
@@ -697,7 +700,14 @@ def ended_status(run: dict, state: dict | None = None) -> tuple:
     # stop's code: cancelled, as any run stopped (a replaced record, which
     # has no code, can never read so).
     replaced = bool(run.get("replaced")) and not run.get("cancelled")
-    rec = {"status": "ended", "exit_code": code, "cancelled": bool(run.get("cancelled")), "handed_over": replaced}
+    past = run.get("past")
+    if type(past) == "dict" and past.get("bazel") != None:
+        builds = past["bazel"]
+    elif type(run.get("bazel_exit")) == "int":
+        builds = [{"exit_code": run["bazel_exit"]}]
+    else:
+        builds = []
+    rec = {"status": "ended", "exit_code": code, "cancelled": bool(run.get("cancelled")), "handed_over": replaced, "bazel": builds}
     text, role = _status_text({"outcome": _outcome(rec), "outcome_text": history_query.outcome_text(rec), "exit_code": code, "id": ""}, state)
     if replaced and code == None and signal != None:
         text += " · " + said

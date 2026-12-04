@@ -394,11 +394,14 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     if not build_status.success:
         # `run` has no `_pick_status`; it renders through `bazel_results`,
         # whose title comes from `compute_invocation_state` and reads
-        # "Invocation disconnected" as soon as the flag is set, or for a
-        # failed build whose stream never reached its BuildFinished.
+        # "Invocation disconnected" as soon as the flag is set; a failed
+        # build whose stream never reached its BuildFinished reads as its
+        # exit code names it (`_EXIT_CODE_LABELS`), else "Invocation
+        # disconnected".
         verdict = "aborted" if data["bazel"]["aborted"] else "failed"
         code = exit_code_of(build_status)
-        text = conclusion(verdict, data, cancelled = ctx.cancellation.root.cancelled, exit_code = code)
+        data["bazel_exit_code"] = code
+        text = conclusion(verdict, data, cancelled = ctx.cancellation.root.cancelled)
         return _conclude(verdict, code, text)
 
     resolved = _resolve(runs, target)

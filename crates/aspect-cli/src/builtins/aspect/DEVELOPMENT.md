@@ -564,6 +564,10 @@ data = {
   │                                    # each entry has {attempt,      │
   │                                    # exit_code, sink_invocation_id,│
   │                                    # bazel: <full bazel sub-dict>} │
+  │ "bazel_exit_code":           0,    # Bazel client's exit code once │
+  │                                    # it exited; names a failed     │
+  │                                    # run's cause                   │
+  │                                    # (`_EXIT_CODE_LABELS`)         │
   └────────────────────────────────────────────────────────────────────┘
 
   ┌─ Bazel state (BES-derived) ────────────────────────────────────────┐

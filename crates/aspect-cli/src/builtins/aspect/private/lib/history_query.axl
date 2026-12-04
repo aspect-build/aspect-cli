@@ -15,6 +15,7 @@ The runtime reads the records (`ctx.std.history`): `list` filters them,
 gives it, its cancel rule applied (a cancelled run that exits 0 is `ok`).
 """
 
+load("@aspect//bazel/trait.axl", "exit_codes")
 load("./history_settings.axl", "history_settings")
 load("./shell.axl", "shell_quote")
 load("./term_text.axl", "term_text")
@@ -96,14 +97,35 @@ def outcome(record: dict) -> str:
         return "ok"
     return "cancelled" if record.get("cancelled") else "failed"
 
+def bazel_exit_text(code: int) -> str:
+    """A Bazel invocation's exit `code` in words: `exit <n>`, and
+    `no tests · exit 4` for NO_TESTS_FOUND, a build that passed and found
+    nothing to test."""
+    if code == exit_codes.NO_TESTS_FOUND:
+        return "no tests · exit %d" % code
+    return "exit %d" % code
+
+def _exited_as_last_build(record: dict) -> bool:
+    """Whether a run exited as its last Bazel invocation did."""
+    builds = record.get("bazel") or []
+    return bool(builds) and builds[-1].get("exit_code") == (record.get("exit_code") or 0)
+
+def found_no_tests(record: dict) -> bool:
+    """Whether a run ended on its last Bazel invocation's NO_TESTS_FOUND:
+    that build's exit is the run's, and it is exit 4."""
+    return record.get("exit_code") == exit_codes.NO_TESTS_FOUND and _exited_as_last_build(record)
+
 def outcome_text(record: dict) -> str:
     """`outcome` in a word or two, `failed` spelled `exit <n>`, and
     `replaced` followed by the program's exit where it is not 0
     (`replaced · exit 5`): what every surface says (the pane, History, a
-    run's header, `aspect history list`)."""
+    run's header, `aspect history list`). A run that exited as its last
+    Bazel invocation did reads as that invocation's exit
+    (`bazel_exit_text`: `no tests · exit 4`)."""
     word = outcome(record)
     if word == "failed":
-        return "exit %d" % (record.get("exit_code") or 0)
+        code = record.get("exit_code") or 0
+        return bazel_exit_text(code) if _exited_as_last_build(record) else "exit %d" % code
     if word == "replaced" and record.get("exit_code") not in (0, None):
         return "replaced · exit %d" % record["exit_code"]
     return word
@@ -853,6 +875,8 @@ history_query = struct(
     matches = matches,
     outcome = outcome,
     outcome_text = outcome_text,
+    bazel_exit_text = bazel_exit_text,
+    found_no_tests = found_no_tests,
     places = places,
     query = query,
     query_for = query_for,
