@@ -721,26 +721,37 @@ fixed before the freeze, since version 1 is add-only:
 8. Reading extraction results is awkward: a filtered-out extraction is `None`, AST
    captures need `[0].text`, and `yaml_document` returns scalars as strings.
 9. `ctx.targets.add` takes the kind first, unlike the old API; easy to get wrong.
-10. `ctx.targets.provide` is documented for files but works for any name.
+10. `ctx.targets.provide` is documented for files but works for any name. Done: it is
+    documented for names of files and targets, labels and deferred imports (item 12).
 11. `orion.extract.json`, `yaml` and `toml` constructors exist without registered kinds.
 12. Symbols with a concrete label in another package, and deferred symbols resolved in
-    the declaring directory's scope, have no equivalent yet. The three cases that test
-    deferred symbols (`starzelle/imports-symbol-import`, `-cycle` and `-unresolved`)
-    wait on this design. A proposal, matching aspect-gazelle's semantics:
-    `ctx.targets.provide(provider, symbols)` takes, besides a file or target name of
-    the directory, an absolute label (a target of another package) or an `orion.Import`
-    (a deferred symbol: whatever the import resolves to, resolved in the declaring
-    directory's scope, with its `resolve` directives, the same for every importer).
-    The core resolves a deferred provider when `ctx.find` meets it (override, index,
-    then deferred providers again; an import cycle is a critical error naming the
-    chain), so `ctx.find` keeps returning labels; a single import ranks deferred
-    providers nearest first and falls through those that resolve to nothing, one
-    that resolves only to the importer resolves the import to nothing, and an
-    unresolved deferred import is reported with the caller's `unresolved` severity
-    unless the importing import is optional. Open: whether the resolution of a deferred
-    provider should be the core's fixed chain, as above and in aspect-gazelle, or the
-    declaring language's own `resolve` chain, which needs a scoped `RuleContext` and
-    recursion in AXL.
+    the declaring directory's scope, as aspect-gazelle's `add_symbol` with a label or
+    an `aspect.Import`. Done: `ctx.targets.provide(provider, symbols)` takes, besides a
+    file or target name of the directory, an absolute label or an `orion.Import`, and
+    `ctx.find` resolves the deferred providers it meets, so it keeps returning labels
+    (see `ctx.find` below; `crates/orion-core/src/lookup.rs`). Decided: a deferred
+    provider resolves through the core's fixed chain (a `resolve` directive in the
+    declaring directory, then the declaring language's index, deferred providers
+    again), as aspect-gazelle does, not the declaring language's own `resolve` chain;
+    a per-language chain can be added later without breaking the API. Where Orion
+    differs from aspect-gazelle:
+    - The index of the declaring language is the scope: aspect-gazelle's extensions
+      all share one Gazelle language, Orion's are languages of their own, so a
+      deferred provider of one never sees another's providers, and an import cycle
+      never spans two languages.
+    - Providers named by label are indexed with rules: a single import
+      takes them when there are any, in index order, and ranks only deferred
+      providers by nearness; aspect-gazelle ranks every `add_symbol` entry, concrete or
+      deferred, after the rule index. A language ranks concrete providers itself, as
+      `imports-symbol-nearest` does. The single-import fallback to another import
+      language is the language's `fallback` callback, as for concrete symbols.
+    - A deferred import of one rule that several rules provide passes them all up to
+      the importer, whose `ambiguous` decides; aspect-gazelle fails it as ambiguous.
+    - An import whose only providers are deferred ones that resolve to nothing is
+      unknown to the index step, so the default chain goes on and, unless optional,
+      reports the import itself after the deferred imports; aspect-gazelle reports
+      only the deferred imports. Under `unresolved = "critical"`, which the ports use,
+      `ctx.find` fails first, so the output is the same.
 
 ### Stability rules from version 1
 
@@ -973,10 +984,15 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     - `private` is the rule's private data.
   - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
     existing rule is emptied first, then the emitted one merges, as in Gazelle.
-  - `ctx.targets.provide(name, provides)`: indexes file `name` of the directory, by
-    its label, as providing `provides`. Nothing reaches the BUILD file. JS indexes
-    every file by the paths it can be imported as, under its own import language, so
-    a raw file reference resolves to the file's label.
+  - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
+    `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
+    target of the directory, an absolute label (`//pkg:name`, `@repo//pkg:name`) of a
+    target in any package, or an `orion.Import`: a deferred provider, which provides
+    whatever that import resolves to, resolved once in the declaring directory's scope
+    and the same for every importer (see `ctx.find`). A provider named by label is
+    found once with a rule of its label, and neither replaces the other's imports. JS
+    indexes every file by the paths it can be imported as, under its own import
+    language, so a raw file reference resolves to the file's label.
   - `ctx.targets.edit_existing(name, kind = None, remove = [])`: changes the kind of
     the BUILD file's rule `name` and removes attributes (`# keep` notwithstanding)
     before generated rules merge into it, as aspect-gazelle's JS language turns a
@@ -1038,10 +1054,26 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
   imports after the overrides and before the index):
   - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
     effect gives the import, or `None`;
-  - `ctx.find(lang, imp, provider = None)`: the indexed rules of this language, or of
-    language `provider`, that provide it, as `orion.FindResult`s with `.label`,
-    `.embeds` and `.self_import` (the rule being resolved, or one embedding it). JS
-    finds `proto_library` rules with `provider = "proto"`;
+  - `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")`:
+    the indexed rules of this language, or of language `provider`, that provide it, as
+    `orion.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
+    resolved, or one embedding it). JS finds `proto_library` rules with
+    `provider = "proto"`. A deferred provider it meets is replaced by the rules its
+    import resolves to, resolved by the core's fixed chain in the declaring
+    directory: a `resolve` directive in effect there, then the declaring language's
+    index, where deferred providers are resolved again (an `ancestor` import walks
+    up from the declaring directory). With `multiple`, every provider counts, each
+    label once. Without, the providers that are not deferred win when there are any;
+    otherwise deferred providers declared in the rule's package or above come first,
+    deepest first, then the rest in index order, and the first that resolves to any
+    rule gives the result: one that resolves to nothing is passed over, and one that
+    resolves only to the rule being resolved gives it, so the import resolves to
+    nothing. A deferred provider's import that nothing provides, unless optional, is
+    reported with severity `unresolved` (for a lookup of one rule only when no
+    deferred provider resolves; `"critical"` fails the call), and an import cycle
+    through deferred providers fails the call, naming the chain. The default chain's
+    index step passes the import's `multiple` and the caller's `unresolved`, or
+    `"ignore"` for an optional import;
   - `ctx.finders(lang, imp)`: what the `find` callbacks of the languages enabled in
     the directory report, in run order, with `.self_import` set the same way;
   - `ctx.is_self(label)`: whether a label names the rule being resolved;

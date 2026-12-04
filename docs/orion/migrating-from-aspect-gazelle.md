@@ -82,6 +82,8 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | `aspect.Import(id = i, provider = p, optional, multiple, ancestor, src)` | `orion.Import(p, i, optional = ..., multiple = ..., ancestor = ..., src = ...)` | `multiple` and `ancestor` together are refused when the import is built. | imports-multiple, ancestor-import |
 | Failing on an unresolved or ambiguous import (the old default) | `resolve` calling `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)` | `main_repo` writes labels of the repository relative, as aspect-gazelle did. | imports-missing, imports-multiple-singleton, imports-resolve-override |
 | `ctx.add_symbol(id, type, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [orion.Symbol(type, id)])` | Indexes the label `:n` of the directory. | imports-symbol-db, imports-multiple-union |
+| `ctx.add_symbol(id, type, aspect.Label(pkg = p, name = n))` with `p` another package | `ctx.targets.provide("//p:n", [orion.Symbol(type, id)])` | Any absolute label; `@repo//p:n` for another repository. | imports-symbol-import |
+| `ctx.add_symbol(id, type, aspect.Import(...))`, a symbol provided by whatever the import resolves to | `ctx.targets.provide(orion.Import(...), [orion.Symbol(type, id)])` | A deferred provider: `ctx.find` resolves it in the declaring directory, its `resolve` directives applying, through the declaring language's index. A single import ranks deferred providers nearest first and passes over those that resolve to nothing; an import cycle fails the run. | imports-symbol-import, imports-symbol-import-cycle, imports-symbol-import-unresolved |
 | `ctx.add_symbol(..., label = aspect.Import(...))` collecting a subtree at an anchor directory | `ctx.contribute(anchor, key, value)` below and `ctx.contributions(key)` at the anchor | | crossresolve-js-symbol-import |
 | `aspect.Label(repo, pkg, name)` as an attribute value | A label string, for example `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@orion//labels.axl` | | attr-types |
 | `properties = {"p": aspect.Property(type, default)}`, `ctx.properties.p` | `directives = {"p": orion.directive.string/bool/list/enum(gazelle_prefix = True)}`, `ctx.config.p` | `gazelle_prefix = True` keeps `# gazelle:p` lines working. There is no number type: declare a string and convert it. `orion.directive.bool` accepts only Go's boolean spellings. | property-types, is-local |
@@ -464,8 +466,6 @@ no JS-specific code for that.
 
 | aspect-gazelle | What to do instead |
 | --- | --- |
-| `ctx.add_symbol(..., label = aspect.Import(...))`, a symbol provided by whatever an import resolves to, with nearest-first ranking, chains and cycle errors | No equivalent. Where the symbols are aggregated at an anchor directory, use `ctx.contribute` and `ctx.contributions` (crossresolve-js-symbol-import). Otherwise keep the extension on aspect-gazelle for now; the imports-symbol-import cases record the semantics. |
-| `ctx.add_symbol(...)` with a label in another package | No equivalent: `ctx.targets.provide` indexes a name of the calling directory only. |
 | `aspect.TomlQuery` | No TOML document extractor yet. |
 | An `aspect.AstQuery` over a language Orion has no grammar for, such as Ruby | No equivalent: the grammar registry is fixed per API version. The registry is listed in the API specification, "Grammars". |
 | jq and yq expressions | Compute them in AXL over `orion.extract.jsonc` or `orion.extract.yaml_document`. |

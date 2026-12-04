@@ -127,6 +127,8 @@ Check each one. If any fails, stop and report which.
 | `aspect.Symbol(id = i, provider = p)` | `orion.Symbol(p, i)` |
 | `aspect.Import(id = i, provider = p, ...)` | `orion.Import(p, i, ...)` |
 | `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [orion.Symbol(p, i)])` |
+| `ctx.add_symbol(i, p, aspect.Label(pkg = other, name = n))` | `ctx.targets.provide("//other:n", [orion.Symbol(p, i)])` |
+| `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(orion.Import(...), [orion.Symbol(p, i)])` |
 | `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@orion//labels.axl` |
 | `aspect.Property(type, default)`, `ctx.properties.p` | `directives = {"p": orion.directive.string(gazelle_prefix = True)}` (or `bool`, `list`, `enum`), `ctx.config.p` |
 | `ctx.properties.is_local(p)` | in `configure`: `[d for d in ctx.directives if d.key == "p"]`, kept in `ctx.data` |
@@ -172,8 +174,9 @@ When `aspect configure` exits 1 without a diff, read the error:
 Stop, leave the tree as the last commit left it, and hand back to a person with the
 file, the construct and the command output when:
 
-- an extension uses `ctx.add_symbol` with an `aspect.Import` label, or with a label in
-  another package;
+- an extension uses `ctx.add_symbol` with an `aspect.Import` label whose import
+  another extension provides: a deferred provider resolves through its own
+  language's index only;
 - an extension uses `aspect.TomlQuery`, or an `aspect.AstQuery` over a language whose
   grammar `orion.extract.ast` refuses (`no grammar "<name>"`);
 - an extension loads a file through `@<module>//`;
