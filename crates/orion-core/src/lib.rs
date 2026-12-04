@@ -8,8 +8,9 @@
 //!   ([`directive`]); [`glob`], from orion-extract, matches the walk's
 //!   patterns, and [`gitignore`] the `.gitignore` files it may honour.
 //! - [`rule`] edits BUILD files rule by rule on top of `bazel-starlark`;
-//!   [`merge`] and [`merger`] merge generated rules into them and fix their
-//!   loads; [`label`] reads and writes labels.
+//!   [`kind_change`] reconciles an existing rule with a generated rule of
+//!   another kind before [`merge`] and [`merger`] merge generated rules into
+//!   them and fix their loads; [`label`] reads and writes labels.
 //! - [`language`] holds the run's languages and their kinds; [`index`]
 //!   stores and looks up the rules resolution finds, and [`lookup`]
 //!   answers `ctx.find`, resolving deferred providers; [`pool`] runs callbacks
@@ -28,6 +29,7 @@ pub mod gazelle;
 pub mod gitignore;
 pub mod go_deps;
 pub mod index;
+pub mod kind_change;
 pub mod label;
 pub mod language;
 pub mod lookup;

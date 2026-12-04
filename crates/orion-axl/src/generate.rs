@@ -40,8 +40,9 @@
 //! never parsed),
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `orion.Rule`s with
-//! their private data), `ctx.targets` (`add`, `empty`, `provide`, which
-//! may name a deferred provider, and `edit_existing`), and the methods
+//! their private data), `ctx.targets` (`add`, which may ask for an existing
+//! rule's kind to change, `empty`, and `provide`, which may name a deferred
+//! provider), and the methods
 //! `ctx.apparent_name`, `ctx.match`, `ctx.map_kind`, `ctx.alias_kind`,
 //! `ctx.dir`, `ctx.extract`, `ctx.has_file`, `ctx.list_dir` and
 //! `ctx.read_build_file` (see [`crate::host`]),
@@ -192,6 +193,12 @@ pub struct Target {
     /// The statement index to insert the rule at when it matches no existing
     /// rule, instead of the end of the file.
     pub insert_at: Option<usize>,
+    /// Whether an existing rule of the same name and another kind takes this
+    /// rule's kind (see `orion_core::kind_change`).
+    pub change_kind: bool,
+    /// Attributes this rule's kind lacks, whose values an existing rule of
+    /// the same name loses before the merge (see `orion_core::kind_change`).
+    pub lacks: Vec<String>,
     /// Private data, never written to the BUILD file: what the language's
     /// own `resolve` and later languages' `generate` read with
     /// `rule.private(key)`.
@@ -209,18 +216,6 @@ pub enum Provider {
     Import(Import),
 }
 
-/// An edit of a rule of the directory's BUILD file, made before generated
-/// rules merge into it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExistingEdit {
-    /// The rule's name.
-    pub name: String,
-    /// Its new kind, if it changes.
-    pub kind: Option<String>,
-    /// Attributes to remove, `# keep` notwithstanding.
-    pub remove: Vec<String>,
-}
-
 /// What one `generate` call emitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateOutput {
@@ -228,8 +223,6 @@ pub struct GenerateOutput {
     /// What `ctx.targets.provide` indexed: each provider and what it
     /// provides, in call order.
     pub provided: Vec<(Provider, Vec<Symbol>)>,
-    /// Edits of existing rules by `ctx.targets.edit_existing`, in call order.
-    pub edits: Vec<ExistingEdit>,
     /// `(kind, name)` of each rule `ctx.targets.empty` marked for deletion.
     pub empty: Vec<(String, String)>,
     /// The directories `ctx.index_dirs` asked to index, relative to the
@@ -364,14 +357,12 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             targets,
             empty,
             provided,
-            edits,
             index_dirs,
             contributed,
         } = std::mem::take(&mut *emitted.lock().unwrap());
         Ok(GenerateOutput {
             targets,
             provided,
-            edits,
             empty,
             index_dirs,
             contributed,
@@ -867,7 +858,6 @@ struct Emitted {
     targets: Vec<Target>,
     empty: Vec<(String, String)>,
     provided: Vec<(Provider, Vec<Symbol>)>,
-    edits: Vec<ExistingEdit>,
     index_dirs: Vec<String>,
     contributed: Vec<(String, String, AttrValue)>,
 }
@@ -914,6 +904,16 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// the rule but never reaches the BUILD file: the language's `resolve`
     /// and later languages' `generate` (through `ctx.other_gen`) read it with
     /// `rule.private(key)`. Its values are those of attributes.
+    ///
+    /// With `change_kind`, an existing rule of the same name that merges as
+    /// another kind (through `map_kind` and `alias_kind`) takes `kind`
+    /// before the merge, instead of the merge refusing it. `lacks` names
+    /// attributes `kind` does not have. Before the merge the core removes
+    /// the existing rule's values of the attributes `kind` lacks: those in
+    /// `lacks`, and on a kind change those the old kind merges and `kind`
+    /// does not. A value the user owns (kept, or not a plain list or
+    /// literal) fails the run instead, naming the rule and attribute; a
+    /// rule marked `# keep` keeps its kind. See `orion_core::kind_change`.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -926,6 +926,8 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] insert_at: NoneOr<i32>,
         #[starlark(require = named, default = UnpackDictEntries::default())]
         private: UnpackDictEntries<String, Value<'v>>,
+        #[starlark(require = named, default = false)] change_kind: bool,
+        #[starlark(require = named, default = UnpackList::default())] lacks: UnpackList<String>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check_kind(kind)?;
@@ -962,6 +964,8 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                 Some(i) if i >= 0 => Some(i as usize),
                 Some(i) => anyhow::bail!("rule `{name}`: insert_at must not be negative, got {i}"),
             },
+            change_kind,
+            lacks: lacks.items,
             private,
         });
         Ok(starlark::values::none::NoneType)
@@ -1001,27 +1005,6 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             .unwrap()
             .provided
             .push((provider, provides.items.into_iter().cloned().collect()));
-        Ok(starlark::values::none::NoneType)
-    }
-
-    /// Edit the rule of the directory's BUILD file named `name` before
-    /// generated rules merge into it: change its kind to `kind`, keeping its
-    /// attributes and comments, and remove the attributes `remove`, `# keep`
-    /// notwithstanding. A generated rule then merges into it as into any rule
-    /// of its kind; aspect-gazelle's JS language turns a `ts_project` into a
-    /// `js_library` this way. Without such a rule it does nothing.
-    fn edit_existing<'v>(
-        this: Value<'v>,
-        #[starlark(require = pos)] name: &str,
-        #[starlark(require = named, default = NoneOr::None)] kind: NoneOr<String>,
-        #[starlark(require = named, default = UnpackList::default())] remove: UnpackList<String>,
-    ) -> anyhow::Result<starlark::values::none::NoneType> {
-        let this = Targets::of(this);
-        this.emitted.lock().unwrap().edits.push(ExistingEdit {
-            name: name.to_owned(),
-            kind: kind.into_option(),
-            remove: remove.items,
-        });
         Ok(starlark::values::none::NoneType)
     }
 

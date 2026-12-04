@@ -83,6 +83,8 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                     imp: "lib/strings".into()
                 }],
                 insert_at: None,
+                change_kind: false,
+                lacks: vec![],
                 private: vec![],
             },
             Target {
@@ -104,6 +106,8 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 ],
                 provides: vec![],
                 insert_at: None,
+                change_kind: false,
+                lacks: vec![],
                 private: vec![],
             },
         ]

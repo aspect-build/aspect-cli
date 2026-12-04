@@ -54,8 +54,8 @@ pub mod view;
 pub use data::Data;
 pub use driver::{DirInfo, Driver, Pipeline};
 pub use generate::{
-    AttrValue, CallbackError, Contribution, ExistingEdit, Extracted, Files, GenerateOutput,
-    GenerateRequest, Provider, Target, Worker, generate, with_worker,
+    AttrValue, CallbackError, Contribution, Extracted, Files, GenerateOutput, GenerateRequest,
+    Provider, Target, Worker, generate, with_worker,
 };
 pub use hooks::{
     ConfigWrite, ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput,

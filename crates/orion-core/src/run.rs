@@ -68,10 +68,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use orion_axl::ownership::Ownership;
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
-    AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue,
-    Extracted, FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
-    Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, OtherConfigs, Pipeline,
-    Provider, RuleRequest, RuleView, Worker, with_worker,
+    AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
+    FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest, Hook, Host,
+    HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, OtherConfigs, Pipeline, Provider,
+    RuleRequest, RuleView, Worker, with_worker,
 };
 use orion_extract::{Cache, FileJob, Outcome};
 
@@ -83,6 +83,7 @@ use crate::diff;
 use crate::directive::{Directive, Prefix};
 use crate::glob;
 use crate::index::{Deferred, Origin, Record, RuleIndex};
+use crate::kind_change;
 use crate::label::Label;
 use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
 use crate::lookup;
@@ -584,6 +585,17 @@ impl<'a> KindState<'a> {
         match lookup_map_kind(self.kind_map, kind) {
             Ok(Some(m)) => m.kind_name,
             Ok(None) | Err(_) => kind.to_owned(),
+        }
+    }
+
+    /// The kind the merge matches a rule of kind `kind` with generated rules
+    /// of: the kind it [merges as](Self::merged_as), or for an `alias_kind`
+    /// wrapper the kind it wraps, renamed the same way.
+    fn merge_target(&self, kind: &str) -> String {
+        let kind = self.merged_as(kind);
+        match self.alias_map.get(&kind) {
+            Some(w) => self.merged_as(w),
+            None => kind,
         }
     }
 
@@ -2956,8 +2968,6 @@ struct LangsOut {
     /// What `ctx.targets.provide` indexed: the language, the provider and
     /// what it provides.
     provided: Vec<(usize, Provider, Vec<Symbol>)>,
-    /// Edits `ctx.targets.edit_existing` asked for.
-    edits: Vec<ExistingEdit>,
     /// Contributions for directories above.
     pending: Vec<Pending>,
 }
@@ -3048,6 +3058,8 @@ fn generate_langs(
                     r.private.lang = Some(li);
                     r.private.kind = langs.kind_of(li, &t.kind);
                     r.private.insert_at = t.insert_at;
+                    r.private.change_kind = t.change_kind;
+                    r.private.lacks = t.lacks;
                     r.private.provides = t.provides;
                     r.private.data = t.private;
                     out.rules.push(r);
@@ -3063,7 +3075,6 @@ fn generate_langs(
                         .into_iter()
                         .map(|(provider, symbols)| (li, provider, symbols)),
                 );
-                out.edits.extend(o.edits);
                 for (target, key, value) in o.contributed {
                     out.pending.push(Pending {
                         lang: li,
@@ -3129,7 +3140,6 @@ fn generate_dir(
         mut empty,
         index_dirs,
         provided,
-        edits,
         pending,
     } = generate_langs(
         run,
@@ -3195,16 +3205,7 @@ fn generate_dir(
         return out;
     }
     if let Some(f) = &mut file {
-        for e in &edits {
-            for r in f.rules.iter_mut().filter(|r| r.name() == e.name) {
-                if let Some(k) = &e.kind {
-                    r.set_kind(k);
-                }
-                for a in &e.remove {
-                    r.del_attr(a);
-                }
-            }
-        }
+        change_kinds(run, v, f, &rules_gen, &mut out.events);
     }
 
     // map_kind applies to generated and existing rules alike.
@@ -3273,6 +3274,68 @@ fn generate_dir(
         state_mapped,
     });
     out
+}
+
+/// Runs the kind-change step ([`kind_change`]) for each generated rule of
+/// directory `v` that asks for it, on the one rule of `f` with its name,
+/// before `map_kind` renames either. The two kinds are compared as the merge
+/// matches them, at the end of their `map_kind` chains with an `alias_kind`
+/// wrapper read as the kind it wraps, and the old kind's merge info is the
+/// one the ownership query answers with. A rule the step cannot reconcile
+/// stays as it was and fails the run, with an error from the generating
+/// language.
+fn change_kinds(
+    run: &Run,
+    v: &Visit<Config>,
+    f: &mut File,
+    rules_gen: &[Rule],
+    events: &mut Vec<Event>,
+) {
+    let state = KindState::of(&v.config);
+    for g in rules_gen {
+        if !g.private.change_kind && g.private.lacks.is_empty() {
+            continue;
+        }
+        let name = g.name();
+        let mut same_name = f
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !name.is_empty() && r.name() == name);
+        let (Some((i, existing)), None) = (same_name.next(), same_name.next()) else {
+            continue;
+        };
+        let Some(new) = &g.private.kind else { continue };
+        let changes_kind = g.private.change_kind
+            && state.merge_target(existing.kind()) != state.merged_as(g.kind());
+        let old = state.kind_info(&run.langs.kinds, existing);
+        let change = kind_change::Change {
+            kind: g.kind(),
+            changes_kind,
+            old: old.as_deref(),
+            new,
+            lacks: &g.private.lacks,
+        };
+        match kind_change::reconcile(existing, change) {
+            Ok(None) => {}
+            Ok(Some(r)) => f.rules[i] = r,
+            Err(refusals) => {
+                let lang = g
+                    .private
+                    .lang
+                    .map(|li| run.langs.langs[li].spec.name.clone())
+                    .unwrap_or_default();
+                let label = Label::new("", &v.rel, &name).to_string();
+                let message = kind_change::refusal_message(
+                    &label,
+                    &state.merged_as(g.kind()),
+                    changes_kind,
+                    &refusals,
+                );
+                events.push(Event::critical(&lang, format!(": {message}")));
+            }
+        }
+    }
 }
 
 /// Merges a directory's generated rules into its BUILD file, or a new one,

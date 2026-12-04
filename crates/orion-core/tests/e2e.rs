@@ -5,7 +5,8 @@
 //! query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `ctx.report`, `fix`, the lifecycle callbacks,
 //! `map_kind` and `alias_kind` and the ownership query through them,
-//! resolution through the index, lazy indexing,
+//! the kind-change step through them, resolution through the index, lazy
+//! indexing,
 //! drivers of their own, a parallel run giving exactly what a serial run
 //! gives, and messages quoting as their references' Go releases do.
 //!
@@ -895,6 +896,132 @@ fn the_ownership_query_follows_map_kind_chains_as_the_merge_does() {
             "{dir} ({kind}): the merge disagrees with {want}:\n{build}"
         );
     }
+}
+
+/// Generates a `bin` named `n` from a directory's `.src` files, asking for
+/// the existing rule's kind to change, and with a `lacks.marker` file in the
+/// directory saying `bin` lacks `assets`.
+const KIND_CHANGER: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if not srcs:
+        return
+    lacks = ["assets"] if "lacks.marker" in ctx.files.regular else []
+    ctx.targets.add("bin", "n", attrs = {"srcs": srcs}, change_kind = True, lacks = lacks)
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "assets", "opt"]),
+        orion.kind(name = "bin", non_empty = ["srcs"], mergeable = ["srcs"]),
+    ],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+)
+"#;
+
+/// The kind-change step compares the existing and generated kinds as the
+/// merge matches them, through `map_kind` chains and `alias_kind`
+/// wrappers, drops the values the generator owns of attributes the new kind
+/// lacks (with `lacks`, also without a kind change), leaves a kept rule's
+/// kind alone, and fails a run with a value it cannot remove, which then
+/// writes nothing.
+#[test]
+fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() {
+    const CHAIN: &str =
+        "# gazelle:map_kind lib my_lib //:m.bzl\n# gazelle:map_kind my_lib my_lib2 //:m.bzl\n";
+    const SAME: &str =
+        "# gazelle:map_kind lib my_k //:m.bzl\n# gazelle:map_kind bin my_k //:m.bzl\n";
+    let alias = format!("{CHAIN}# gazelle:alias_kind wrapped my_lib2\n");
+    // (directory, directives, the existing rule's kind and marks, whether
+    // `bin` lacks `assets`, the kind it ends as, whether it keeps `assets`
+    // and `opt`; with `lacks` and no kind change, it keeps `opt` alone)
+    let cases: [(&str, &str, &str, bool, &str, bool); 8] = [
+        ("plain", "", "lib", false, "bin", false),
+        ("chain_end", CHAIN, "my_lib2", false, "bin", false),
+        ("chain_mid", CHAIN, "my_lib", false, "bin", false),
+        ("alias", &alias, "wrapped", false, "bin", false),
+        ("same_mapped", SAME, "my_k", false, "my_k", true),
+        ("same_mapped_lacks", SAME, "my_k", true, "my_k", false),
+        ("bin_lacks", "", "bin", true, "bin", false),
+        ("kept", "", "# keep\nlib", false, "lib", false),
+    ];
+    let (_dir, specs) = inline_language(KIND_CHANGER);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut files = vec![("WORKSPACE".to_owned(), String::new())];
+    for (dir, directives, kind, lacks, _, _) in &cases {
+        // A kept rule with values a `bin` lacks is refused, tested below.
+        let attrs = if kind.starts_with("# keep") {
+            ""
+        } else {
+            "    assets = [\"x.json\"],\n    opt = \"o\",\n"
+        };
+        files.push((
+            format!("{dir}/BUILD.bazel"),
+            format!(
+                "{directives}\n{kind}(\n    name = \"n\",\n    srcs = [\"old.src\"],\n{attrs})\n"
+            ),
+        ));
+        files.push((format!("{dir}/a.src"), String::new()));
+        if *lacks {
+            files.push((format!("{dir}/lacks.marker"), String::new()));
+        }
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    write_tree(&root, &files);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    for (dir, _, _, _, want_kind, keeps) in &cases {
+        let build = std::fs::read_to_string(root.join(dir).join("BUILD.bazel")).unwrap();
+        assert!(
+            build.lines().any(|l| l == format!("{want_kind}(")),
+            "{dir}: want kind {want_kind} in\n{build}"
+        );
+        if dir.ends_with("_lacks") {
+            assert!(
+                build.contains("opt") && !build.contains("x.json"),
+                "{dir}:\n{build}"
+            );
+        } else {
+            assert_eq!(build.contains("x.json"), *keeps, "{dir}:\n{build}");
+            assert_eq!(build.contains("opt"), *keeps, "{dir}:\n{build}");
+        }
+    }
+
+    std::fs::write(
+        root.join("plain/BUILD.bazel"),
+        "lib(\n    name = \"n\",\n    srcs = [\"old.src\"],\n    assets = [\"x.json\"],  # keep\n    opt = OPT,\n)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("kept/BUILD.bazel"),
+        "# keep\nlib(\n    name = \"n\",\n    srcs = [\"old.src\"],\n    assets = [],\n)\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("chain_mid/b.src"), "").unwrap();
+    let before = read_tree(&root);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    for (dir, attr, why) in [
+        ("plain", "assets", "the attribute is marked # keep"),
+        ("plain", "opt", "its value is not a plain list"),
+        ("kept", "assets", "the rule is marked # keep"),
+    ] {
+        assert!(
+            out.stderr.contains(&format!(
+                "rule //{dir}:n becomes a bin, which has no attribute \"{attr}\", and its \"{attr}\" can't be removed because {why}"
+            )),
+            "{}",
+            out.stderr
+        );
+    }
+    assert_eq!(read_tree(&root), before);
 }
 
 /// A tree of `n` directories, each with a source and a use of its parent's.

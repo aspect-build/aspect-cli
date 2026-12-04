@@ -327,7 +327,6 @@ def _generate(ctx):
     ctx.targets.provide("a.x", [orion.Symbol("lang_files", "a")])
     ctx.targets.provide("//other:t", [orion.Symbol("lang_files", "b")])
     ctx.targets.provide(orion.Import("lang_files", "c", multiple = True), [orion.Symbol("lang_files", "d")])
-    ctx.targets.edit_existing("old", kind = "lib", remove = ["tsconfig"])
     ctx.targets.add("lib", "new", attrs = {
         "found": str(ctx.extract("cfg", "a/tsconfig.json").key),
         "missing": str(ctx.extract("cfg", "a/none.json")),
@@ -339,6 +338,7 @@ def _generate(ctx):
         "kept": _ownership(r),
         "match": [str(orion.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(orion.glob.valid("["))],
     })
+    ctx.targets.add("lib", "old", change_kind = True, lacks = ["tsconfig"])
 
 def _resolve(ctx, rule):
     rule.set_attr("deps", [f.label for f in ctx.find("proto", "p.proto", provider = "proto")] + ctx.files)
@@ -473,12 +473,14 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         ]
     );
     assert_eq!(
-        out.edits,
-        vec![crate::ExistingEdit {
-            name: "old".into(),
-            kind: Some("lib".into()),
-            remove: vec!["tsconfig".into()],
-        }]
+        (
+            out.targets[1].name.as_str(),
+            out.targets[1].change_kind,
+            out.targets[1].lacks.clone(),
+            out.targets[0].change_kind,
+            out.targets[0].lacks.clone(),
+        ),
+        ("old", true, vec!["tsconfig".to_string()], false, vec![])
     );
     let out = with_worker(|w| {
         w.resolve(

@@ -521,7 +521,7 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
     return src
 
 def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes, which the core removes or refuses (`lacks`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -578,11 +578,6 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         attrs["isolated_typecheck"] = tsc["isolated_declarations"]
     gname = group["name"]
     existing = _existing(ctx, name)
-    if existing != None:
-        retype = kind if existing.kind != kind else None
-        remove = REFLECTED_ATTRS if kind != "ts_project" else []
-        if retype != None or remove:
-            ctx.targets.edit_existing(name, kind = retype, remove = remove)
     if kind == "ts_project" and tsconfig_enabled(cfg, gname):
         _reflect_tsconfig(ctx, cfg, gname, tsconfig_rel, tsc, attrs)
     elif kind == "ts_project" and existing != None:
@@ -603,7 +598,8 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         "package": False,
         "source": None,
     }
-    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+    lacks = REFLECTED_ATTRS if kind == "js_library" else []
+    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks)
     _index_dirs(ctx, _rels_to_index(ctx, state, info))
     return name
 

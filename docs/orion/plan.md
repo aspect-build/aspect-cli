@@ -253,6 +253,8 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
    - Within a directory, languages run in their configured order, so proto runs before
      Go, C++, JS and Python and they see its rules as `other_gen`.
 7. **Map, merge and index.**
+   - Run the kind-change step for the rules that ask for it (see
+     [Kind change](#kind-change)).
    - Apply `map_kind` and `alias_kind`.
    - Run the pre-resolve merge into the existing file.
    - Index every rule in updated and indexed directories.
@@ -374,6 +376,61 @@ Gazelle's `KindInfo` semantics, reimplemented:
   a value `Resolve` sets carries its own merge.
 - **Loads:** fixed from each kind's `loaded_from` plus `map_kind` loads, mapped to
   apparent repo names through `MODULE.bazel`.
+- **Kind change:** a step before the merge (`orion_core::kind_change`), for a rule a
+  language emits with `change_kind` or `lacks` (see `ctx.targets.add`). Gazelle's merge
+  refuses a generated rule whose name an existing rule of another kind has; JS turns
+  a `ts_project` with no transpiled sources into a `js_library`, so the core changes
+  the existing rule's kind first and reconciles what the new kind does not have.
+
+#### Kind change
+
+For a generated rule with `change_kind` or `lacks` and the one existing rule of its
+name, before `map_kind` renames either:
+
+1. **Does the kind change?** With `change_kind`, when the two merge as different
+   kinds: each kind is followed to the end of its `map_kind` chain, and an existing
+   `alias_kind` wrapper is read as the kind it wraps, as the merge matches rules. The
+   old kind's merge info is the one the ownership query answers with (the declared
+   kind whose chain ends at the existing rule's kind).
+2. **Which attributes does the new kind lack?** Those in `lacks`, and on a kind
+   change those the old kind merges (before or after resolution) and the new kind
+   does not. The core has no rule schemas, so the kinds' merge info stands in for
+   them.
+3. **Remove what the generator owns.** Each such attribute goes when its value is a
+   plain list with no entry marked `# keep`, or a string, number, `True`, `False` or
+   `None`. A value marked `# keep` itself (a `# keep` line between `=` and the value)
+   goes too, as the merge drops it.
+4. **Fail on what the user owns.** A value under a rule or attribute `# keep`, a list
+   with a kept entry, or any other value (a name, a `glob()`, a `select()`, a
+   concatenation, a dict) survives; the run fails with an error from the generating
+   language naming the rule, the attribute and the reason. The step works on a copy
+   of the rule and keeps it only when every value could go, so nothing is
+   half-changed, and a failed run writes nothing.
+5. **Change the kind**, unless the rule is marked `# keep`: a kept rule keeps its kind
+   and everything else, and the generated rule then meets a rule of its name and
+   another kind, which the merge leaves alone. Then the merge runs as usual with the
+   new kind, and `map_kind` renames the rule as it renames every rule.
+
+Decisions, each taken where the reference and the right result part:
+
+- **A kept rule keeps its kind.** Go's `SetKind` ignores a rule's `# keep`, so
+  aspect-gazelle turns a kept `ts_project` into a `js_library` and deletes its
+  tsconfig attributes. Parity does not need it (the tier-1 cases with a kept rule
+  have `assets`, which both fail on), so Orion respects the keep; a known difference.
+- **A kept rule with values the new kind lacks fails the run**, as a kept value
+  does. aspect-gazelle fails on kept `assets` (`bad_js_library_kept_rule_assets`),
+  and the reason is the same for every attribute the new kind lacks: the value
+  can't stay on a rule of the new kind, and the keep forbids removing it.
+- **Survivors fail rather than vanish.** aspect-gazelle deletes the tsconfig
+  attributes of a former `ts_project` whatever their `# keep` and shape, and leaves
+  `isolated_typecheck`, which no `js_library` has, on the rule. Orion treats every
+  attribute the new kind lacks as aspect-gazelle treats `assets`: owned values go,
+  kept or user-written values fail the run. Known differences.
+- **The unused mapped load stays.** After a mapped `ts_project` becomes a
+  `js_library`, its `load` of the mapped kind is left unused, as in Gazelle, whose
+  load fixing only touches the files of the kinds in use. Output parity needs it
+  (`js_library_mapped_ts_project` expects the load), and an unused load is not an
+  error, so Orion matches the reference here rather than recording a difference.
 
 ### Index and resolve
 
@@ -765,6 +822,10 @@ fixed before the freeze, since version 1 is add-only:
       aspect-gazelle's import errors are fatal, so the ports pass
       `unresolved = "critical"`, under which `ctx.find` fails at the deferred import
       before the chain goes on.
+13. `ctx.targets.edit_existing(name, kind, remove)` changed an existing rule's kind and
+    deleted attributes whatever their `# keep`, so each language reconciled the rule
+    itself. Done: `ctx.targets.add` takes `change_kind` and `lacks`, and the core
+    reconciles the rule (see [Kind change](#kind-change)).
 
 ### Stability rules from version 1
 
@@ -1052,7 +1113,7 @@ value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entrie
     in directories below, as structs with `rel` (the contributing directory) and
     `value`, ordered by `rel`, then by call.
 - Emits:
-  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {})`.
+  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {}, change_kind = False, lacks = [])`.
     - `name` may be empty, for a rule without one, such as `package`.
     - `kind` is one of the language's kinds, a kind another language of the run
       declares, merged and loaded as that language declares it (as a Gazelle
@@ -1070,6 +1131,13 @@ value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entrie
     - `insert_at` places a rule that matches no existing rule before that statement of
       the BUILD file instead of at its end.
     - `private` is the rule's private data.
+    - `change_kind`: an existing rule of the same name that merges as another kind
+      takes `kind` instead of the merge refusing it, and loses the values of the
+      attributes the old kind merges and `kind` does not; see
+      [Kind change](#kind-change). A rule marked `# keep` keeps its kind.
+    - `lacks`: attributes `kind` does not have, whose values the existing rule of the
+      same name loses before the merge, with or without a kind change. A value the
+      user owns (kept, or neither a plain list nor a literal) fails the run instead.
   - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
     existing rule is emptied first, then the emitted one merges, as in Gazelle.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
@@ -1082,10 +1150,6 @@ value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entrie
     found once with a rule of its label, as the rule, and neither replaces the other's
     imports. JS indexes every file by the paths it can be imported as, under its own
     import language, so a raw file reference resolves to the file's label.
-  - `ctx.targets.edit_existing(name, kind = None, remove = [])`: changes the kind of
-    the BUILD file's rule `name` and removes attributes (`# keep` notwithstanding)
-    before generated rules merge into it, as aspect-gazelle's JS language turns a
-    `ts_project` into a `js_library`.
   - `ctx.index_dirs(rels)`: directories, relative to the repository root, whose
     rules resolution needs indexed, as Gazelle's `RelsToIndex`. When the run indexes
     (`--index=lazy` or `all`), each one not visited is visited with its parents and
@@ -1647,6 +1711,33 @@ Deliberate departures from a reference, each decided rather than left to parity:
   whose runner order puts buf first. It passes because the leak has nothing to
   show there: its one module root, `petapis`, has no sibling and its parent, the
   root, has no protos.
+- **A kept rule keeps its kind.** aspect-gazelle's JS changes the kind of a rule
+  marked `# keep` when its target's generated kind changes; Orion leaves the rule as
+  it is (see [Kind change](#kind-change)). Repro, against the prebuilt-v0.0.30
+  binary: `lib/index.d.ts` and a `lib/BUILD.bazel` of
+  `# keep` over `ts_project(name = "lib", srcs = ["index.ts"])`, loaded from
+  `@aspect_rules_ts//ts:defs.bzl`. aspect-gazelle writes `js_library(name = "lib",
+  srcs = ["index.ts"])` under the `# keep`, with the `js_library` load in place of
+  the `ts_project` one; Orion leaves the file as it is.
+- **Attributes a `js_library` lacks are removed or refused, as `assets` is.** When a
+  `ts_project` becomes a `js_library`, aspect-gazelle deletes its tsconfig attributes
+  (`tsconfig`, `declaration` and the rest it reflects) whatever their `# keep` or
+  shape, and leaves `isolated_typecheck` on the rule. Orion removes the values the
+  generator owns of every attribute the `js_library` lacks, `isolated_typecheck`
+  included, and fails the run on a kept or user-written one, as both do for
+  `assets`. Repros, each with `lib/index.d.ts` and a `ts_project(name = "lib", srcs =
+  ["index.ts"], ...)` in `lib/BUILD.bazel`:
+  - `isolated_typecheck = True`: aspect-gazelle writes a `js_library` with
+    `isolated_typecheck = True`, which Bazel rejects; Orion's `js_library` has none.
+  - `declaration = True,  # keep`: aspect-gazelle writes a `js_library` without it;
+    Orion fails with `rule //lib becomes a js_library, which has no attribute
+    "declaration", and its "declaration" can't be removed because the attribute is
+    marked # keep` and writes nothing. A tsconfig attribute whose value is a name or
+    a dict, and one on a kept rule, fail the same way.
+  - On a rule that is already a `js_library`, aspect-gazelle deletes these
+    attributes the same way; Orion removes or refuses them as above.
+  - `assets = "logo.svg"`, a string where Bazel wants a list: aspect-gazelle fails,
+    since it removes only a plain list; Orion removes it, as it removes any literal.
 
 ### Scoreboard and ratchet
 

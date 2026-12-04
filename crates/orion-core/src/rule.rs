@@ -83,6 +83,12 @@ pub struct Private {
     pub kind: Option<Arc<KindInfo>>,
     /// Where to insert the rule when it matches no existing rule.
     pub insert_at: Option<usize>,
+    /// Whether an existing rule of the same name and another kind takes this
+    /// rule's kind before the merge (see [`crate::kind_change`]).
+    pub change_kind: bool,
+    /// Attributes this rule's kind lacks, which an existing rule of the same
+    /// name loses before the merge (see [`crate::kind_change`]).
+    pub lacks: Vec<String>,
     /// What the rule provides to the index.
     pub provides: Vec<Symbol>,
     /// Attributes holding `orion.Import` placeholders, set when the rule is
