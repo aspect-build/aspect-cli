@@ -287,7 +287,7 @@
     "aspect-gazelle-runner/bad_build": "pass",
     "aspect-gazelle-runner/branded-directive-file": "pass",
     "aspect-gazelle-runner/branded-directives": "pass",
-    "aspect-gazelle-runner/buf": "fail",
+    "aspect-gazelle-runner/buf": "pass",
     "aspect-gazelle-runner/cc": "pass",
     "aspect-gazelle-runner/cli-fix-mode-diff": "pass",
     "aspect-gazelle-runner/cli-fix-mode-fix": "pass",

@@ -534,7 +534,10 @@ axl_local_dep(name = "orion_go", path = "third_party/orion/go", auto_use_tasks =
 - Languages run in declaration order: the root module's own, then each module
   dependency's, in the order `MODULE.aspect` declares them. Declare them in your
   Gazelle binary's order, which matters where one language reads another's rules:
-  proto before Go, C++, JS and Python.
+  proto before Go, C++, JS and Python. buf writes `buf_lint_test` rules only for the
+  `proto_library` rules of languages before it: rules_buf's own binary runs it after
+  proto, and aspect-gazelle's runner in its `ENABLE_LANGUAGES` order, where buf
+  before proto writes none.
 - `--lang` restricts a run to named languages and fails on a name no module declares.
 - A language whose Gazelle binary you do not run still affects files it never
   generates rules for: Gazelle's load fixer adds the `load` of any of its kinds a
@@ -662,7 +665,7 @@ changes on their own.
      `cc_library`): a declared language your Gazelle binary does not have; remove
      its declaration.
    - **Missing rules of a language**: the language is not declared (see Declare the
-     languages), or Orion has no extension for it yet (buf, for example).
+     languages), or Orion has no extension for it yet (Java, for example).
    - **Directives that stopped applying**: an Orion-only directive under
      `# gazelle:`, or one naming the language `orion` (see Directives).
    - **Other rule changes**: check your extensions against the mapping in Part 1,

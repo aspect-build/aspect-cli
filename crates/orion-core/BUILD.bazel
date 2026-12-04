@@ -31,6 +31,7 @@ rust_test(
     srcs = ["tests/e2e.rs"],
     # The extensions and testdata the end-to-end tests run.
     data = [
+        "//orion/extensions/buf:files",
         "//orion/extensions/bzl:files",
         "//orion/extensions/cc:files",
         "//orion/extensions/go:files",

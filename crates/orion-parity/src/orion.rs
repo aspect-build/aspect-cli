@@ -65,7 +65,8 @@ use crate::engine::{Engine, EngineInput, EngineOutput};
 
 /// Where each Orion language's extension lives, relative to `orion/`: the
 /// module directory, the file and the exported symbol. The languages of the
-/// reference `gazelle` binary come in its order.
+/// reference `gazelle` binary come in its order; `buf`, which only
+/// aspect-gazelle's runner builds in, follows them.
 const LANGUAGES: &[(&str, &str, &str, &str)] = &[
     (
         "visibility",
@@ -80,6 +81,7 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
     ("python", "extensions/python", "python.axl", "python"),
     ("kotlin", "extensions/kotlin", "kotlin.axl", "kotlin"),
     ("cc", "extensions/cc", "cc.axl", "cc"),
+    ("buf", "extensions/buf", "buf.axl", "buf"),
     (
         "test_filegroup",
         "parity/languages",

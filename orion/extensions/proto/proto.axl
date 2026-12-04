@@ -296,7 +296,7 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
     return orion.Indexed(imports = imports)
 
 def _resolve_proto(ctx: orion.RuleContext, mode: str, imp: str) -> str | None:
-    """Gazelle's `resolveProto`: an override, a known import, the index, else the conventional label."""
+    """Gazelle's `resolveProto`: an override, a known import, the index (or, where it has nothing, what the languages' `find` callbacks report, such as buf's), else the conventional label."""
     if not imp.endswith(".proto"):
         ctx.report("info", "can't import non-proto: %s" % orion.go_quote(imp))
         return None
@@ -312,6 +312,8 @@ def _resolve_proto(ctx: orion.RuleContext, mode: str, imp: str) -> str | None:
             repo = ctx.apparent_name("protobuf") or "com_google_protobuf"
         return "@%s//%s" % (repo, target)
     found = ctx.find("proto", imp)
+    if not found:
+        found = ctx.finders("proto", imp)
     if len(found) > 1:
         ctx.report("info", "multiple rules (%s and %s) may be imported with %s from %s" % (found[0].label, found[1].label, orion.go_quote(imp), ctx.label))
         return None

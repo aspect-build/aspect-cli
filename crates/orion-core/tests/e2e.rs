@@ -1,5 +1,6 @@
 //! The pipeline end to end, with real AXL languages: the visibility, bzl,
-//! proto, python, Go, Kotlin and cc extensions' testdata cases, what `generate`
+//! proto, python, Go, Kotlin, cc and buf extensions' testdata cases, a
+//! language setting another's configuration, what `generate`
 //! learns of its directory's name, other directories and `alias_kind`, an AST
 //! query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `ctx.report`, `fix`, the lifecycle callbacks,
@@ -181,6 +182,61 @@ fn bzl_testdata() {
 fn python_testdata() {
     let specs = repo_languages(&[("extensions/python", "python.axl", "python")]);
     run_testdata("python", &specs);
+}
+
+#[test]
+fn buf_testdata() {
+    let specs = repo_languages(&[
+        ("extensions/proto", "proto.axl", "proto"),
+        ("extensions/buf", "buf.axl", "buf"),
+    ]);
+    run_testdata("buf", &specs);
+}
+
+/// With buf before proto, as aspect-gazelle's runner orders them, buf sets
+/// proto's `strip_import_prefix` for the module root and the directories
+/// below it, before the module root's own directives, which still win; the
+/// parent directory and the module root's siblings keep theirs.
+#[test]
+fn a_language_sets_a_later_languages_config_for_its_directory() {
+    let specs = repo_languages(&[
+        ("extensions/buf", "buf.axl", "buf"),
+        ("extensions/proto", "proto.axl", "proto"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let proto = |pkg: &str| format!("syntax = \"proto3\";\n\npackage {pkg};\n");
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "buf.yaml",
+                "version: v2\nmodules:\n  - path: m\n  - path: n\n",
+            ),
+            ("root.proto", &proto("root")),
+            ("m/v1/m.proto", &proto("m.v1")),
+            (
+                "n/BUILD.bazel",
+                "# gazelle:proto_strip_import_prefix /n/v1\n",
+            ),
+            ("n/v1/n.proto", &proto("n.v1")),
+            ("z/z.proto", &proto("z")),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let got = read_tree(&root);
+    let strip = |rel: &str| {
+        got[rel]
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("strip_import_prefix = "))
+            .map(str::to_owned)
+    };
+    assert_eq!(strip("m/v1/BUILD.bazel").as_deref(), Some("\"/m\","));
+    assert_eq!(strip("n/v1/BUILD.bazel").as_deref(), Some("\"/n/v1\","));
+    assert_eq!(strip("BUILD.bazel"), None);
+    assert_eq!(strip("z/BUILD.bazel"), None);
 }
 
 #[test]

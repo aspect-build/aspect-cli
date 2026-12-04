@@ -36,9 +36,13 @@ and optional configure, generate, fix, index, resolve and find hooks. It adds:
    | JS/TS | aspect-gazelle |
    | Kotlin | aspect-gazelle |
 
-   Stretch: buf, Java. `aspect-gazelle-runner/buf`, the one tier-1 case that needs buf
-   (rules_buf's plugin, which aspect-gazelle's runner builds in), fails until buf is
-   ported.
+   Stretch: buf, Java. buf is ported: `orion/extensions/buf` is rules_buf v0.6.1's
+   plugin (see Reference toolchain for its pin).
+
+   Orion matches the latest upstream release of each generator, not an older copy a
+   reference binary happens to build in. Where the pinned binary lags a release, the
+   ported release's own test suite is the source of truth until the binary is
+   re-pinned.
 
 2. **A stable AXL extension API** that ships independently of the CLI and tolerates
    version skew between the CLI and the rulesets that carry extensions.
@@ -1166,9 +1170,11 @@ into `go_proto_compilers` and `go_grpc_compilers`; the table is
 - Gazelle's `Finder`: `lang` is the language resolving, `imp` an `orion.ImportSpec`.
   Returns a list of `orion.FindResult(label, embeds = [...])`, labels absolute.
 - `ctx` is an `orion.RuleContext` of the rule being resolved, with the finding
-  language's own `.config` and `.data` in its directory.
+  language's own `.config` and `.data` in its directory; its `ctx.override` looks up
+  directives for the finding language's rules.
 - Called through `ctx.finders`, never by the core directly. Proto's finds the Go
-  packages of the well-known protos for Go.
+  packages of the well-known protos for Go; buf's maps a proto import nothing indexes
+  to the `buf_dependencies` repository of the nearest `buf.yaml`.
 
 ### The `@orion//` library
 
@@ -1520,6 +1526,17 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
 These are the only reference builds. Repos in the corpus never build their own
 generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
 tier-2 and tier-3 case.
+
+buf is ported from rules_buf v0.6.1, its latest release, while the pinned
+aspect-gazelle prebuilt builds in v0.5.4. v0.6.1 lists the module's protos for a
+module breaking test from Gazelle's walk rather than the file system, and logs
+rather than crashes without the proto language. Until a prebuilt with v0.6.1 is
+pinned, `orion/parity/import/sources.json` pins rules_buf itself, and the
+`rules_buf` suite (v0.6.1's `gazelle/buf/testdata`) keeps upstream's expected output
+under the `gazelle-v1` reference, which no binary settles. The
+`orion-regressions/buf_*` cases are recorded the same way: from a Gazelle 0.54
+binary with proto and rules_buf v0.6.1, the binary rules_buf's own suite runs.
+`aspect-gazelle-runner/buf` gives the same output under either version.
 
 ### Scoreboard and ratchet
 

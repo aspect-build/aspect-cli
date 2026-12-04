@@ -180,7 +180,7 @@ file, the construct and the command output when:
 - an extension uses `aspect.TomlQuery`, or an `aspect.AstQuery` over a language whose
   grammar `orion.extract.ast` refuses (`no grammar "<name>"`);
 - an extension loads a file through `@<module>//`;
-- a language the repository needs has no AXL module (for example buf);
+- a language the repository needs has no AXL module (for example Java);
 - a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;
 - `aspect configure` reports `needs Orion extension API` or any error the table above
