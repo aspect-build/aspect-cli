@@ -189,7 +189,8 @@ pub struct Command {
     /// Which of its streams the task chose itself.
     #[allocative(skip)]
     chosen: Cell<Chosen>,
-    /// Which of them the task gave a file, held for the next child to spawn.
+    /// Which of them hold a file the task gave, the next spawned child's
+    /// alone ([`Command::choose`]).
     #[allocative(skip)]
     files: Cell<Chosen>,
     /// The colour variables a spawn added, for the next to take back.
@@ -211,13 +212,33 @@ enum Forward {
     Each(bool, bool),
 }
 
-/// Which of a command's streams the task set (`stdin()`, `stdout()`,
-/// `stderr()`); the others are the runtime's to choose.
+/// A set of a command's streams: those the task set (`stdin()`,
+/// `stdout()`, `stderr()`), the others being the runtime's to choose, or
+/// those holding a file.
 #[derive(Debug, Clone, Copy, Default)]
 struct Chosen {
     stdin: bool,
     stdout: bool,
     stderr: bool,
+}
+
+/// One of a command's standard streams.
+#[derive(Debug, Clone, Copy)]
+enum Stream {
+    Stdin,
+    Stdout,
+    Stderr,
+}
+
+impl Chosen {
+    /// This set with `stream` in it, or out of it.
+    fn with(self, stream: Stream, on: bool) -> Self {
+        match stream {
+            Stream::Stdin => Self { stdin: on, ..self },
+            Stream::Stdout => Self { stdout: on, ..self },
+            Stream::Stderr => Self { stderr: on, ..self },
+        }
+    }
 }
 
 impl Command {
@@ -235,6 +256,20 @@ impl Command {
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         }
+    }
+
+    /// Set `stream` to `stdio`, the task's choice. `file` says `stdio` holds
+    /// a file stream the task gave: the next child to spawn takes it, and
+    /// [`Command::try_spawn`] then closes the command's own handle on it.
+    fn choose(&self, stream: Stream, stdio: Stdio, file: bool) {
+        self.chosen.set(self.chosen.get().with(stream, true));
+        self.files.set(self.files.get().with(stream, file));
+        let mut cmd = self.inner.borrow_mut();
+        match stream {
+            Stream::Stdin => cmd.stdin(stdio),
+            Stream::Stdout => cmd.stdout(stdio),
+            Stream::Stderr => cmd.stderr(stdio),
+        };
     }
 
     /// Set, for this spawn, what the task left to the runtime: every stream
@@ -355,9 +390,10 @@ impl Command {
     /// The command then closes its own handles on what the child holds, so a
     /// task spawning many children keeps no descriptor open per child: the
     /// merged pipe's write end, whether or not the child started, so its
-    /// reader ends with the child's; and a file the task gave `stdout` or
-    /// `stderr`, once a child has it, leaving that stream `/dev/null` for a
-    /// later spawn. A spawn that fails keeps the files for the next.
+    /// reader ends with the child's; and any file the task gave a stream
+    /// ([`Command::choose`]), once a child has it, leaving that stream
+    /// `/dev/null` for a later spawn. A spawn that fails keeps the files for
+    /// the next.
     fn try_spawn(
         &self,
         signals: &Arc<Signals>,
@@ -409,12 +445,17 @@ impl Command {
         } else {
             Chosen::default()
         };
+        let mut cmd = self.inner.borrow_mut();
+        if files.stdin {
+            cmd.stdin(Stdio::null());
+        }
         if merged || files.stdout {
-            self.inner.borrow_mut().stdout(Stdio::null());
+            cmd.stdout(Stdio::null());
         }
         if merged || files.stderr {
-            self.inner.borrow_mut().stderr(Stdio::null());
+            cmd.stderr(Stdio::null());
         }
+        drop(cmd);
         let (mut child, bound) = match spawned {
             Ok(spawned) => spawned,
             Err(e) => {
@@ -819,16 +860,13 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] io: values::StringValue,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        cmd.chosen.set(Chosen {
-            stdin: true,
-            ..cmd.chosen.get()
-        });
-        match io.as_str() {
-            "null" => cmd.inner.borrow_mut().stdin(Stdio::null()),
-            "piped" => cmd.inner.borrow_mut().stdin(Stdio::piped()),
-            "inherit" => cmd.inner.borrow_mut().stdin(Stdio::inherit()),
+        let stdio = match io.as_str() {
+            "null" => Stdio::null(),
+            "piped" => Stdio::piped(),
+            "inherit" => Stdio::inherit(),
             v => return Err(anyhow::anyhow!("invalid stdin type {v}")),
         };
+        cmd.choose(Stream::Stdin, stdio, false);
         Ok(this)
     }
 
@@ -856,15 +894,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Writable>,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        cmd.chosen.set(Chosen {
-            stdout: true,
-            ..cmd.chosen.get()
-        });
-        cmd.files.set(Chosen {
-            stdout: io.is_right(),
-            ..cmd.files.get()
-        });
-        cmd.inner.borrow_mut().stdout(stdio_from(io, "stdout")?);
+        let file = io.is_right();
+        cmd.choose(Stream::Stdout, stdio_from(io, "stdout")?, file);
         Ok(this)
     }
 
@@ -883,15 +914,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Writable>,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        cmd.chosen.set(Chosen {
-            stderr: true,
-            ..cmd.chosen.get()
-        });
-        cmd.files.set(Chosen {
-            stderr: io.is_right(),
-            ..cmd.files.get()
-        });
-        cmd.inner.borrow_mut().stderr(stdio_from(io, "stderr")?);
+        let file = io.is_right();
+        cmd.choose(Stream::Stderr, stdio_from(io, "stderr")?, file);
         Ok(this)
     }
 
@@ -1785,6 +1809,22 @@ t = task(implementation = _impl)
         assert_eq!(read("out1"), "out\n");
         assert_eq!(read("err1"), "err\n");
         assert_eq!(read("out2"), "out\n");
+    }
+
+    /// Any stream holding a file is closed at the spawn, stdin too: the
+    /// read end of a pipe given as stdin, once the child is gone, leaves its
+    /// writer nothing to write to.
+    #[cfg(unix)]
+    #[test]
+    fn a_stdin_file_is_closed_at_the_spawn() {
+        let (read, mut write) = std::io::pipe().unwrap();
+        let cmd = Command::from_std(process::Command::new("true"));
+        cmd.choose(Stream::Stdin, Stdio::from(read), true);
+        let child = cmd.try_spawn(&Signals::new(), NoneOr::None).unwrap();
+        let mut inner = child.inner.borrow_mut().take().unwrap();
+        assert!(inner.wait().unwrap().success());
+        let err = std::io::Write::write_all(&mut write, b"x").expect_err("no reader left");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     /// A spawn that fails leaves the command its files: one that succeeds
