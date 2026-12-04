@@ -283,7 +283,7 @@ def _test_fallback_after_a_successful_build_restarts_once(ctx):
     _eq("next build reaches the fallback", len(replacements[0].state["build_results"]), 1)
     _eq("and its launch change restarts", spawner.stdins, [None, "piped", "piped"])
 
-def _test_deferred_fallback_restart_stops_an_exited_childs_group(ctx):
+def _test_deferred_fallback_waits_for_an_exited_childs_next_run(ctx):
     buildable = [True]
 
     def fallback():
@@ -302,9 +302,15 @@ def _test_deferred_fallback_restart_stops_an_exited_childs_group(ctx):
     supervisor.poll()
     _eq("exited child not yet stopped", spawner.children[0].state["kill_count"], 0)
 
+    # The exited child is judged like any other: a build that changed
+    # nothing it uses keeps it stopped, and the switch waits for its next run.
     buildable[0] = True
-    supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {}))
-    _eq("deferred restart stops the exited child's group", spawner.children[0].state["kill_count"], 1)
+    _eq("unchanged build keeps the exited child stopped", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), watch_supervisor.EXITED_UNCHANGED)
+    _eq("its group still runs", spawner.children[0].state["kill_count"], 0)
+    _eq("nothing spawned", spawner.stdins, [None])
+
+    supervisor.build_finished(watch_result.result(True, outputs_changed = True, runfiles = {}, sources = {}))
+    _eq("a relevant change stops the exited child's group", spawner.children[0].state["kill_count"], 1)
     _eq("and starts the fallback", spawner.stdins, [None, "piped"])
 
 def _test_restart_mode_waits_for_a_successful_build(ctx):
@@ -933,7 +939,7 @@ _UNIT_TESTS = [
     _test_required_candidate_with_fallback_switches_strategy,
     _test_fallback_waits_for_a_successful_build,
     _test_fallback_after_a_successful_build_restarts_once,
-    _test_deferred_fallback_restart_stops_an_exited_childs_group,
+    _test_deferred_fallback_waits_for_an_exited_childs_next_run,
     _test_restart_mode_waits_for_a_successful_build,
     _test_protocol_child_kept_across_failed_builds,
     _test_build_lifecycle_is_delegated,

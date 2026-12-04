@@ -3,8 +3,9 @@
 //! environment, the runfiles tree as the working directory, and the target's
 //! exit code as the task's. `aspect run --watch` runs it once the first build
 //! is done and rebuilds after each settled batch of workspace changes. A
-//! target that has exited runs again after each successful rebuild; one still
-//! running is kept through a rebuild that changed nothing it runs.
+//! target that has exited runs again after a successful rebuild that changed
+//! what it runs, counting what changed during failed rebuilds before it; one
+//! still running is kept through a rebuild that changed nothing it runs.
 //!
 //! Each case runs the task in a fresh workspace against basil's `runnable`
 //! scenario, which builds `//:t` from `t.basil.json` (see basil's
@@ -283,7 +284,9 @@ fn run_watch_runs_the_target_with_its_new_data_after_an_edit_to_it() {
 }
 
 /// A rebuild that fails runs nothing, and the build that fixes it runs the
-/// target again.
+/// target again with what changed while the build was broken: an edit to its
+/// script during the failed rebuilds reaches the fixed one, which changed
+/// nothing else.
 #[test]
 fn run_watch_runs_nothing_after_a_failed_rebuild_until_a_fixed_one() {
     let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
@@ -294,12 +297,21 @@ fn run_watch_runs_nothing_after_a_failed_rebuild_until_a_fixed_one() {
     session.cli.wait_until("the failed rebuild", |stderr| {
         stderr.contains("build_end=1")
     });
+    session
+        .ws
+        .write("t.sh", &RECORDING_TARGET.replace("version=1", "version=2"));
+    session
+        .cli
+        .wait_until("the second failed rebuild", |stderr| {
+            stderr.matches("build_end=1").count() == 2
+        });
     assert_eq!(session.ws.runs().len(), 1, "{}", session.cli.stderr);
     session.ws.write("t.basil.json", RULE);
-    session.wait_for_runs(2);
+    let runs = session.wait_for_runs(2);
+    assert_eq!(runs[1]["version"], "2");
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
-    assert_eq!(ws.builds(), 3, "{stderr}");
+    assert_eq!(ws.builds(), 4, "{stderr}");
     assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
 
