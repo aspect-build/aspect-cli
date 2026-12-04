@@ -241,15 +241,14 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
     }
 
 def redact_kv(kv):
-    """`kv`, a build's workspace status or build metadata, as anything that
-    shows it may: each value as `bazel.redact_flags` shows the setting
-    `key=value`, hidden when the key reads as a secret's (`SECRET`,
-    `STABLE_API_TOKEN`) or the value holds a URL's credentials. The check
-    runs and annotations (`bazel_results.axl`) and the TUI's Details tab
-    show them so too."""
-    keys = [k for k in sorted(kv or {}) if kv[k] != None]
-    shown = bazel.redact_flags([str(k) + "=" + str(kv[k]) for k in keys])
-    return {k: s[len(str(k)) + 1:] for k, s in zip(keys, shown)}
+    """`kv`, a build's workspace status or build metadata, its entries that
+    have a value, as anything that shows it may (`bazel.redact_kv`): a value
+    hidden when its key reads as a secret's (`SECRET`, `STABLE_API_TOKEN`)
+    or holding a URL's credentials, and a CI runner's
+    `EXPLICIT_COMMAND_LINE` redacted as a command line. The check runs and
+    annotations (`bazel_results.axl`) and the TUI's Details tab show them
+    so too, as does the history's copy of the build events."""
+    return bazel.redact_kv({str(k): str(kv[k]) for k in sorted(kv or {}) if kv[k] != None})
 
 def _dropped(total, shown):
     """Rows a cap removed, floored at 0 — several totals are aggregates that can

@@ -3528,7 +3528,7 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
     keys = metadata_keys or []
     show_all = keys == ["*"]
     shown = redact_kv(meta)
-    for k, v in meta.items():
+    for k in meta:
         if k in RENDER_META_STANDARD_KEYS:
             continue
 
@@ -3536,7 +3536,7 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
         if k == "TAGS" or k.startswith("TAG_"):
             continue
         if show_all or k in keys:
-            extra_meta.append({"key": html_escape(k), "value": html_escape(shown.get(k, v))})
+            extra_meta.append({"key": html_escape(k), "value": html_escape(shown[k])})
 
     return {
         "last_update": last_update,

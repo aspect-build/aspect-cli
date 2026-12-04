@@ -65,7 +65,7 @@ const HEADER_OPTION_NAMES: &[&str] = &[
 /// [`HEADER_OPTION_NAMES`], spelled with `_` or `-` (the CLI's own
 /// `--bes-header`). Only those: a tool's `--header-filter` or
 /// `--header_out` in an action's command line holds no header.
-fn header_option(name: &str) -> bool {
+fn is_header_flag(name: &str) -> bool {
     HEADER_OPTION_NAMES.iter().any(|h| {
         h.len() == name.len()
             && h.bytes()
@@ -463,18 +463,6 @@ pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
         Payload::BuildMetadata(bm) => {
             let mut changed = false;
             for (key, value) in bm.metadata.iter_mut() {
-                if key == EXPLICIT_COMMAND_LINE_KEY
-                    && let Ok(tokens) = serde_json::from_str::<Vec<String>>(value)
-                {
-                    let new = shown(&tokens);
-                    if new != tokens
-                        && let Ok(encoded) = serde_json::to_string(&new)
-                    {
-                        *value = encoded;
-                        changed = true;
-                    }
-                    continue;
-                }
                 changed |= hide_entry(key, value);
             }
             changed
@@ -499,17 +487,28 @@ pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
 }
 
 /// Hide `value`, a workspace status, build metadata or make variable
-/// entry's, as [`redact_shown_args`] hides the setting `key=value`. True if
-/// it changed.
+/// entry's, as [`redact_entry`] shows it. True if it changed.
 fn hide_entry(key: &str, value: &mut String) -> bool {
+    let shown = redact_entry(key, value);
+    set(value, shown)
+}
+
+/// `value`, a workspace status, build metadata or make variable entry's,
+/// as anything that shows it may: as [`redact_shown_args`] hides the
+/// setting `key=value`, or, for the command line some CI runners keep as a
+/// JSON list (`EXPLICIT_COMMAND_LINE`), that command line redacted so.
+pub fn redact_entry(key: &str, value: &str) -> String {
+    if key == EXPLICIT_COMMAND_LINE_KEY
+        && let Ok(tokens) = serde_json::from_str::<Vec<String>>(value)
+    {
+        let shown = redact_shown_args(tokens.iter().map(String::as_str));
+        return serde_json::to_string(&shown).unwrap_or_else(|_| REDACTED.to_owned());
+    }
     let setting = format!("{key}={value}");
     let shown = redact_shown_args([setting.as_str()]).remove(0);
     match shown.strip_prefix(&format!("{key}=")) {
-        Some(new) if new != value => {
-            *value = new.to_owned();
-            true
-        }
-        _ => false,
+        Some(shown) => shown.to_owned(),
+        None => REDACTED.to_owned(),
     }
 }
 
@@ -704,42 +703,53 @@ fn redact_command_args(args: &[&str], allow_env: &[&str]) -> Vec<String> {
 /// Whether the stream's rules read the next argument after `--<name>` (a
 /// header or env-passthrough flag given with no `=`) as its value.
 fn stream_takes_value(name: &str) -> bool {
-    header_option(name) || ENV_VAR_OPTION_NAMES.contains(&name)
+    is_header_flag(name) || ENV_VAR_OPTION_NAMES.contains(&name)
 }
 
-/// Words that mark a setting's name as one that may hold a secret when one
-/// of the name's words ends with one ([`secret_name`]).
+/// Words that mark a setting's name as one that may hold a secret wherever
+/// in one of its words they are (`API_TOKEN`, `TOKENFILE`, `JSESSIONID`,
+/// `SIGNING_KEYSTORE`, `PRIVATEKEYDATA`, `AUTHDATA`, `COOKIEJAR`), but in
+/// an ordinary word ([`NOT_SECRET_WORDS`]).
 const SECRET_WORDS: &[&str] = &[
-    "token",
-    "password",
-    "passwd",
-    "pwd",
-    "secret",
-    "credential",
-    "auth",
-    "authorization",
-    "key",
-    "cookie",
-    "session",
-];
-
-/// The [`SECRET_WORDS`] that mark a name wherever in one of its words they
-/// are (`TOKENFILE`, `CREDENTIALSFILE`, `JSESSIONID`).
-const STRONG_SECRET_WORDS: &[&str] = &[
     "token",
     "password",
     "passwd",
     "passphrase",
     "passcode",
+    "pwd",
     "secret",
     "credential",
     "creds",
+    "auth",
+    "key",
+    "cookie",
     "session",
+];
+
+/// Ordinary words that hold a [`SECRET_WORDS`] word (`COMMIT_AUTHOR`,
+/// `bes_keywords`).
+const NOT_SECRET_WORDS: &[&str] = &[
+    "author",
+    "authored",
+    "authority",
+    "authorship",
+    "keyword",
+    "keyboard",
+    "monkey",
+    "turkey",
+    "hockey",
+    "donkey",
+    "jockey",
+    "whiskey",
 ];
 
 /// Words that mark a name only as a whole word: as part of one they are
 /// too often something else (`BYPASS`, `PATH`).
-const WHOLE_SECRET_WORDS: &[&str] = &["pass", "pat", "jwt", "keyfile"];
+const WHOLE_SECRET_WORDS: &[&str] = &["pass", "pat", "jwt"];
+
+/// Words that mark a name only as its last word: `X_HEADER` holds a header,
+/// a tool's `--header-filter` does not.
+const LAST_SECRET_WORDS: &[&str] = &["header"];
 
 /// Names that read as a secret's but are none: the working directory's
 /// variables (`PWD`).
@@ -748,8 +758,8 @@ const NOT_SECRET_NAMES: &[&str] = &["pwd", "oldpwd"];
 /// The Bazel flags that take no value (booleans, expansions, startup flags
 /// too), from the table `tools/gen_bazel_value_flags.sh` generates from
 /// `bazel help` for the CLI's flag passthrough: every line of it that is a
-/// quoted flag and a comma. A test holds it to the table's size, so a
-/// change of the table's shape fails it rather than emptying this.
+/// quoted flag and a comma. A test asserts it holds more than 500 flags,
+/// so a change of the table's shape fails it rather than emptying this.
 static NO_VALUE_FLAGS: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
     std::sync::LazyLock::new(|| {
         include_str!("../../../aspect-cli/src/builtins/aspect/bazel/no_value_flags.axl")
@@ -758,24 +768,10 @@ static NO_VALUE_FLAGS: std::sync::LazyLock<std::collections::HashSet<&'static st
             .collect()
     });
 
-/// Whether a flag's or a setting's `name` reads as one that may hold a
-/// secret. Its words are split at each character that is no letter or
+/// The words of `name`: split at each character that is no letter or
 /// digit, and where a lowercase letter meets an uppercase one, lowercased,
-/// trailing digits dropped (`GITHUB_TOKEN2`, `API_KEY2`). One reads as a
-/// secret's when it holds a [`STRONG_SECRET_WORDS`] word anywhere
-/// (`GPG_PASSPHRASE`, `AWS_CREDS`), is one of [`WHOLE_SECRET_WORDS`]
-/// (`KEYSTORE_PASS`, `GH_PAT`, `JWT`), or, with or without a plural `s`,
-/// ends with one of [`SECRET_WORDS`] (`API_TOKEN`, `apiKey`, `-DPASSWORD`,
-/// `NPM_AUTHTOKEN`). A word that only starts with a weaker one is none
-/// (`COMMIT_AUTHOR`, `bes_keywords`), and so are [`NOT_SECRET_NAMES`].
-fn secret_name(name: &str) -> bool {
-    let bare = name.trim_start_matches('-');
-    if NOT_SECRET_NAMES
-        .iter()
-        .any(|n| bare.eq_ignore_ascii_case(n))
-    {
-        return false;
-    }
+/// trailing digits dropped (`GITHUB_TOKEN2`, `API_KEY2`), none empty.
+fn name_words(name: &str) -> Vec<String> {
     let mut words: Vec<String> = vec![String::new()];
     let mut after_lower = false;
     for c in name.chars() {
@@ -787,17 +783,55 @@ fn secret_name(name: &str) -> bool {
         }
         after_lower = c.is_lowercase();
     }
-    words.iter().any(|word| {
-        let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
-        let single = word.strip_suffix('s').unwrap_or(word);
-        !word.is_empty()
-            && (WHOLE_SECRET_WORDS.contains(&word)
-                || WHOLE_SECRET_WORDS.contains(&single)
-                || STRONG_SECRET_WORDS.iter().any(|w| word.contains(w))
-                || SECRET_WORDS
-                    .iter()
-                    .any(|w| word.ends_with(w) || single.ends_with(w)))
-    })
+    words
+        .into_iter()
+        .map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Whether `word`, one of a name's ([`name_words`]), with or without a
+/// plural `s`, reads as a secret's: it holds one of [`SECRET_WORDS`] and is
+/// none of [`NOT_SECRET_WORDS`], or it is one of [`WHOLE_SECRET_WORDS`];
+/// as the name's `last` word, one of [`LAST_SECRET_WORDS`] too.
+fn secret_word(word: &str, last: bool) -> bool {
+    let single = word.strip_suffix('s').unwrap_or(word);
+    let is = |list: &[&str]| list.contains(&word) || list.contains(&single);
+    is(WHOLE_SECRET_WORDS)
+        || (last && is(LAST_SECRET_WORDS))
+        || (!is(NOT_SECRET_WORDS) && SECRET_WORDS.iter().any(|w| word.contains(w)))
+}
+
+/// Whether a flag's or a setting's `name` reads as one that may hold a
+/// secret: one of its words does ([`secret_word`]), and it is none of
+/// [`NOT_SECRET_NAMES`].
+fn secret_name(name: &str) -> bool {
+    let bare = name.trim_start_matches('-');
+    if NOT_SECRET_NAMES
+        .iter()
+        .any(|n| bare.eq_ignore_ascii_case(n))
+    {
+        return false;
+    }
+    let words = name_words(name);
+    let last = words.len().saturating_sub(1);
+    words
+        .iter()
+        .enumerate()
+        .any(|(i, w)| secret_word(w, i == last))
+}
+
+/// Whether the last word of `name` reads as a secret's (`API_KEY`,
+/// `DB_PASSPHRASE`, `X_HEADER`), so the name says its value is the secret
+/// itself, not something about one (`SESSION_MODE`, `API_KEY_PATH`).
+fn secret_last_word(name: &str) -> bool {
+    let bare = name.trim_start_matches('-');
+    !NOT_SECRET_NAMES
+        .iter()
+        .any(|n| bare.eq_ignore_ascii_case(n))
+        && name_words(name)
+            .last()
+            .is_some_and(|w| secret_word(w, true))
 }
 
 /// A command line as anything that shows or keeps it may: Bazel's command
@@ -824,18 +858,19 @@ pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Str
 ///
 /// - a flag whose value is a secret-named or header flag with none of its
 ///   own (`--test_arg=--password`, or `--test_arg` `--password`,
-///   [`secret_flag`]) hides the
-///   value of the next arg that is the same flag again (`--test_arg=x`,
-///   or `--test_arg` `x`);
+///   [`hides_next_value`]) hides the value of the next arg that is the
+///   same flag again (`--test_arg=x`, or `--test_arg` `x`);
 /// - a bare secret-named flag (`--password`, `--api-token`) hides the next
-///   arg when that is a word, not a flag, a label (`//pkg`, `@repo`) nor a
-///   value always safe to show (`true`), unless Bazel takes no value for it
-///   ([`NO_VALUE_FLAGS`]: `--google_default_credentials foo:bar` hides
-///   nothing); a header or env-passthrough flag's value keeps what the
-///   stream's rules leave of it (`Authorization:<REDACTED>`).
+///   arg when that is a word, not a flag, a label or target pattern
+///   ([`reads_as_label`]) nor a value always safe to show (`true`),
+///   unless Bazel takes no value for it ([`NO_VALUE_FLAGS`]:
+///   `--google_default_credentials foo:bar` hides nothing); a header or
+///   env-passthrough flag's value keeps what the stream's rules leave of
+///   it (`Authorization:<REDACTED>`).
 ///
-/// A value always safe to show (`SAFE_ENV_VALUES`: `true`, `0`) is never
-/// hidden for its name (`--google_default_credentials=true`).
+/// A value always safe to show (`SAFE_ENV_VALUES`: `true`, `0`), or one
+/// that reads as a label or a target pattern, is never hidden for its name
+/// (`--google_default_credentials=true`, `--//:auth_impl=//:key_target`).
 fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
     let mut owner: Option<String> = None;
     let mut bare: Option<String> = None;
@@ -848,8 +883,8 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                 let flag_like = option.starts_with('-');
                 if flag_like && !option.contains(['=', ' ']) {
                     if let Some(flag) = &after
-                        && !secret_flag(flag)
-                        && secret_flag(option)
+                        && !hides_next_value(flag)
+                        && hides_next_value(option)
                     {
                         owner = Some(flag.clone());
                     } else if owned_by.as_deref() == Some(option) {
@@ -865,8 +900,7 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                             && !stream_takes_value(flag.trim_start_matches('-'))
                             && !NO_VALUE_FLAGS.contains(flag.as_str())
                             && !SAFE_ENV_VALUES.contains(&option)
-                            && !option.starts_with("//")
-                            && !option.starts_with('@')))
+                            && !reads_as_label(option)))
                 {
                     return Cow::Owned(REDACTED.to_owned());
                 }
@@ -877,7 +911,7 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                 if option.contains('=')
                     && !value.contains(['=', ' '])
                     && value.starts_with('-')
-                    && secret_flag(value)
+                    && hides_next_value(value)
                 {
                     owner = Some(name.to_string());
                 }
@@ -891,8 +925,8 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
 /// Whether `flag` (`--password`, `--remote_header`), given as another
 /// flag's value (`--test_arg=--password`), makes the next value of that
 /// flag a secret: its name reads as a secret's, or it is a header flag.
-fn secret_flag(flag: &str) -> bool {
-    secret_name(flag) || header_option(flag.trim_start_matches('-'))
+fn hides_next_value(flag: &str) -> bool {
+    secret_name(flag) || is_header_flag(flag.trim_start_matches('-'))
 }
 
 /// The shortest value [`values_to_scrub`] gives: a shorter one would match
@@ -902,50 +936,78 @@ const MIN_SCRUBBED_LEN: usize = 8;
 /// The values [`redact_shown_args`] hides in `args` that are secrets
 /// whatever else holds them, for a copy of what Bazel was given that is
 /// scrubbed by value ([`Scrubber`]), such as the task history's copy of the
-/// build event stream, where they may also be in an action's command line
-/// or Bazel's own output: a header's value, a URL's credentials, a
-/// secret-named setting's value, each as [`scrubbable`] reads it (of a
-/// value with whitespace in it, `Bearer abc…`, its last word). Not an env
-/// var's hidden only for being off the allowlist (`--action_env=CC=clang`),
-/// nor a whole argument that is a flag taken as a value.
+/// build event stream or its telemetry, where they may also be in an
+/// action's command line or Bazel's own output: a header's value, a URL's
+/// credentials, a secret-named setting's value, each word of one that
+/// [`scrubbable`] takes. Not an env var's hidden only for being off the
+/// allowlist (`--action_env=CC=clang`), nor a whole argument that is a flag
+/// taken as a value.
 pub fn values_to_scrub<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let args: Vec<&str> = args.into_iter().collect();
     let shown = redact_shown_with(&args, &["*"]);
+    let payload = |arg: &'a str| crate::rc::override_payload(arg).unwrap_or(arg);
     let mut out: Vec<String> = vec![];
-    for (arg, shown) in args.iter().zip(&shown) {
-        let option = crate::rc::override_payload(arg).unwrap_or(arg);
+    for (i, (arg, shown)) in args.iter().zip(&shown).enumerate() {
+        let option = payload(arg);
+        let before = i.checked_sub(1).map(|i| payload(args[i]));
         for value in replaced_texts(arg, shown) {
             let whole = value == option;
             if whole && value.starts_with('-') {
                 continue;
             }
-            let value = value.split_whitespace().last().unwrap_or_default();
-            if scrubbable(value, whole) && !out.iter().any(|v| v == value) {
-                out.push(value.to_owned());
+            let names_the_secret = if whole {
+                before.is_some_and(|flag| flag.starts_with('-') && secret_last_word(flag))
+            } else {
+                names_the_secret(option)
+            };
+            for word in value.split_whitespace() {
+                if scrubbable(word, whole, names_the_secret) && !out.iter().any(|v| v == word) {
+                    out.push(word.to_owned());
+                }
             }
         }
     }
     out
 }
 
+/// Whether `option` (a flag or a setting, `--define=API_TOKEN=x`) names the
+/// secret it holds itself: a header flag, or a setting in it whose name's
+/// last word reads as a secret's ([`secret_last_word`]: `API_TOKEN`, not
+/// `TOKEN_TTL`).
+fn names_the_secret(option: &str) -> bool {
+    let mut names: Vec<&str> = option.split('=').collect();
+    names.pop();
+    is_header_flag(names.first().map_or("", |n| n.trim_start_matches('-')))
+        || names
+            .iter()
+            .any(|n| secret_last_word(n.rsplit(char::is_whitespace).next().unwrap_or(n)))
+}
+
+/// Whether `value` reads as a label or a target pattern (`//pkg:x`,
+/// `@repo`, `:x`, `pkg/...`): no secret, and text other events hold.
+fn reads_as_label(value: &str) -> bool {
+    value.starts_with("//") || value.starts_with(['@', ':']) || value.contains("...")
+}
+
 /// Whether `value`, a secret a shown command line hides (`whole`: all of
 /// an argument), may be scrubbed wherever else it is in a copy: it is
-/// [`MIN_SCRUBBED_LEN`] long or more, no flag (`--verbose_failures`), reads
-/// as no label or target pattern (`//pkg:x`, `@repo`, `:x`, `pkg/...`, an
-/// argument `foo/bar:baz`), and is no plain word of lowercase letters
-/// (`distributed`), which other text holds too often. A secret-named
-/// setting's value that is none of those rewrites the same text wherever
-/// it is in the copy.
-fn scrubbable(value: &str, whole: bool) -> bool {
+/// [`MIN_SCRUBBED_LEN`] long or more, no flag (`--verbose_failures`), and
+/// reads as no label or target pattern ([`reads_as_label`], or an argument
+/// `foo/bar:baz`). Where its name names the secret itself
+/// (`names_the_secret`: `API_KEY`, `DB_PASSPHRASE`, a header) that is all;
+/// where a secret word only qualifies the name (`SESSION_MODE`,
+/// `TOKEN_TTL`) it must not be a plain word of lowercase letters either
+/// (`distributed`), which other text holds too often. A value that passes
+/// rewrites the same text wherever it is in the copy.
+fn scrubbable(value: &str, whole: bool, names_the_secret: bool) -> bool {
     value.len() >= MIN_SCRUBBED_LEN
         && !value.starts_with("--")
-        && !value.starts_with("//")
-        && !value.starts_with(['@', ':'])
-        && !value.contains("...")
+        && !reads_as_label(value)
         && !(whole && value.contains(':'))
-        && !value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+        && (names_the_secret
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-'))
 }
 
 /// The text of `original` that each [`REDACTED`] in `redacted` stands for,
@@ -1005,8 +1067,11 @@ fn map_override_payload<'a>(
 /// secret's; else, when its value is a flag (`--bazel-flag=--define=…`,
 /// `--copt=-DKEY=x`), that flag as itself; else, when its value is a
 /// setting (`API_TOKEN=x`) or a flag and its value (`--token x`) whose name
-/// reads as one, that setting's value, up to the first whitespace after it
-/// (`--run_under=env TOKEN=x sh` keeps ` sh`). A header flag keeps the name
+/// reads as one, that setting's value: all of it (`API_TOKEN=Bearer x`), or
+/// up to the next whitespace for a setting inside a command
+/// (`--run_under=env TOKEN=x sh` keeps ` sh`). A value that reads as a
+/// label or a target pattern ([`reads_as_label`]) is kept. A header flag
+/// keeps the name
 /// [`redact_flag`] leaves it, and a flag whose name ends in `_env` takes
 /// the env-passthrough rule, `allow_env` included, but for a variable whose
 /// name reads as a secret's, hidden whatever `allow_env` lets through; a URL
@@ -1017,7 +1082,7 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         return Cow::Borrowed(arg);
     };
     let bare = name.strip_prefix("--").unwrap_or(name);
-    if header_option(bare) {
+    if is_header_flag(bare) {
         return Cow::Borrowed(arg);
     }
     let safe = |v: &str| SAFE_ENV_VALUES.contains(&v);
@@ -1033,8 +1098,8 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
             Cow::Borrowed(_) => Cow::Borrowed(arg),
         };
     }
-    if secret_name(name) {
-        if safe(value) {
+    if !name.contains("://") && secret_name(name) {
+        if safe(value) || reads_as_label(value) {
             return Cow::Borrowed(arg);
         }
         return Cow::Owned(format!("{name}={REDACTED}"));
@@ -1049,8 +1114,13 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         && !inner.contains("://")
         && secret_name(inner)
     {
-        let end = val.find(char::is_whitespace).unwrap_or(val.len());
-        if !safe(&val[..end]) {
+        // A setting in a command (`env TOKEN=x sh`) ends at the next word.
+        let end = if inner.contains(char::is_whitespace) {
+            val.find(char::is_whitespace).unwrap_or(val.len())
+        } else {
+            val.len()
+        };
+        if !safe(&val[..end]) && !reads_as_label(&val[..end]) {
             return Cow::Owned(format!("{name}={inner}={REDACTED}{}", &val[end..]));
         }
     }
@@ -1104,7 +1174,7 @@ fn redact_one_flag<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     let name = &arg[2..eq];
     let value = &arg[eq + 1..];
 
-    if header_option(name) {
+    if is_header_flag(name) {
         return Cow::Owned(format!("--{}={}", name, redact_header_value(value)));
     }
     if ENV_VAR_OPTION_NAMES.contains(&name) {
@@ -1140,7 +1210,7 @@ fn redact_option_value<'a>(name: &str, value: &'a str, allow_env: &[&str]) -> Co
             Cow::Borrowed(_) => Cow::Borrowed(value),
         };
     }
-    if header_option(name) {
+    if is_header_flag(name) {
         return Cow::Owned(redact_header_value(value));
     }
     if ENV_VAR_OPTION_NAMES.contains(&name) {
@@ -3235,6 +3305,110 @@ mod tests {
                 "--header_out".into(),
                 "out/h.txt".into(),
                 format!("-DPASSWORD={REDACTED}"),
+            ]
+        );
+    }
+
+    /// A secret with whitespace in it is hidden whole; only a setting inside
+    /// a command (`env TOKEN=x sh`) ends at the next word.
+    #[test]
+    fn a_secret_with_spaces_is_hidden_whole() {
+        let r = REDACTED;
+        assert_eq!(
+            redact_shown_args([
+                "--define=API_TOKEN=Bearer abcDEF123456",
+                "--define=Authorization=Bearer abcDEF123456",
+                "AUTH=Basic dXNlcjpwYXNzd29yZA==",
+                "--action_env=DB_PASSWORD=correct horse battery",
+                "--test_env=DB_PASSWORD=correct horse battery",
+                "--run_under=env TOKEN=abcDEF123456 sh",
+            ]),
+            [
+                format!("--define=API_TOKEN={r}"),
+                format!("--define=Authorization={r}"),
+                format!("AUTH={r}"),
+                format!("--action_env=DB_PASSWORD={r}"),
+                format!("--test_env=DB_PASSWORD={r}"),
+                format!("--run_under=env TOKEN={r} sh"),
+            ]
+        );
+    }
+
+    /// Every name main's terminal UI hid for its secret words is hidden
+    /// still, a header-named one among them where `header` is its last
+    /// word; a tool's `--header-filter` and ordinary words are not.
+    #[test]
+    fn header_and_compound_secret_names_are_read() {
+        for name in [
+            "X_HEADER",
+            "MY_HEADERS",
+            "AUTH_HEADER",
+            "STABLE_X_HEADER",
+            "SIGNING_KEYSTORE",
+            "KEYID",
+            "PRIVATEKEYDATA",
+            "AUTHDATA",
+            "COOKIEJAR",
+            "OAUTH_CLIENT",
+            "AUTHORIZATION",
+        ] {
+            assert!(secret_name(name), "{name}");
+        }
+        for name in [
+            "--header-filter",
+            "--header_out",
+            "HEADER_DIR",
+            "COMMIT_AUTHOR",
+            "bes_keywords",
+            "MONKEY_PATCH",
+        ] {
+            assert!(!secret_name(name), "{name}");
+        }
+        assert_eq!(redact_entry("X_HEADER", "abc"), REDACTED);
+        assert_eq!(redact_entry("BUILD_USER", "alice"), "alice");
+        assert_eq!(
+            redact_entry(
+                EXPLICIT_COMMAND_LINE_KEY,
+                r#"["--define=API_TOKEN=e1","--jobs=4"]"#
+            ),
+            format!(r#"["--define=API_TOKEN={REDACTED}","--jobs=4"]"#)
+        );
+    }
+
+    /// Where a name names the secret itself (its last word a secret word)
+    /// its value is scrubbed whatever its shape, every word of it; where a
+    /// secret word only qualifies the name, a plain word is not. A label
+    /// is neither scrubbed nor hidden, and a URL is never read as a name.
+    #[test]
+    fn what_a_name_says_decides_how_its_value_is_scrubbed() {
+        assert_eq!(
+            values_to_scrub([
+                "--define=DB_PASSPHRASE=correcthorsebattery",
+                "--define=SESSION_MODE=distributed",
+                "--define=TOKEN_TTL=fourteendays",
+                "--define=API_TOKEN=Bearer abcDEF123456 xyzXYZ987654",
+                "--//:auth_impl=//:signing_key_target",
+            ]),
+            [
+                "correcthorsebattery",
+                "Bearer",
+                "abcDEF123456",
+                "xyzXYZ987654"
+            ]
+            .into_iter()
+            .filter(|v| v.len() >= MIN_SCRUBBED_LEN)
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            redact_shown_args([
+                "--//:auth_impl=//:signing_key_target",
+                "--flag_alias=token=//foo:bar",
+                "https://h.example/key=abc",
+            ]),
+            [
+                "--//:auth_impl=//:signing_key_target",
+                "--flag_alias=token=//foo:bar",
+                "https://h.example/key=abc",
             ]
         );
     }

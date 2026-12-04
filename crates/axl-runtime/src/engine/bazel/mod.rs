@@ -2101,6 +2101,30 @@ fn register_functions(globals: &mut GlobalsBuilder) {
             flags.items.iter().map(String::as_str),
         ))
     }
+
+    /// `entries`, a build's workspace status, build metadata or make
+    /// variables, as a screen may show them: each value as `redact_flags`
+    /// shows the setting `key=value`, hidden when the key reads as a
+    /// secret's or the value holds a URL's credentials, and the command line
+    /// some CI runners keep in `EXPLICIT_COMMAND_LINE` (a JSON list)
+    /// redacted as `redact_flags` redacts one. The same entries, in order.
+    fn redact_kv(
+        #[starlark(require = pos)] entries: starlark::values::dict::UnpackDictEntries<
+            String,
+            String,
+        >,
+    ) -> anyhow::Result<starlark::values::dict::AllocDict<Vec<(String, String)>>> {
+        Ok(starlark::values::dict::AllocDict(
+            entries
+                .entries
+                .into_iter()
+                .map(|(k, v)| {
+                    let shown = bazel::bes::redact::redact_entry(&k, &v);
+                    (k, shown)
+                })
+                .collect(),
+        ))
+    }
 }
 
 pub fn register_globals(globals: &mut GlobalsBuilder) {

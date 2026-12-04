@@ -1449,7 +1449,7 @@ def details_lines(state: dict, width: int = 0) -> list:
         out += ["", _c("heading") + "Workspace Status" + _RESET]
         items = [(str(bes_get(i, "key", "")), str(bes_get(i, "value", ""))) for i in status]
         shown = redact_kv({k: v for k, v in items})
-        out += [_row_of(k, shown.get(k, v)) for k, v in items]
+        out += [_row_of(k, shown[k]) for k, _ in items]
     metadata = bes_get(inv.get("build_metadata"), "metadata")
     if metadata:
         out += ["", _c("heading") + "Build metadata" + _RESET]

@@ -20,8 +20,9 @@
 //! `BuildFinished` on the build durations.
 //!
 //! A command line (the parsed options', an action's) is exported as any
-//! shown command line is redacted, and a fetched URL without its
-//! credentials (`crate::bes::redact`).
+//! shown command line is redacted, a fetched URL without its credentials,
+//! and every event scrubbed by value of the run's secrets first
+//! (`crate::bes::redact`).
 
 use std::{
     collections::HashMap,
@@ -45,8 +46,11 @@ use tracing::{Level, span::EnteredSpan};
 use super::events::{attempt_cached, attempt_duration, time_or_legacy};
 use super::metrics::{BesMetrics, Invocation};
 use crate::bes::BuildEventEnvelope;
+use crate::bes::redact::{Scrubbed, Scrubber, scrub_encoded};
 use crate::fanout::{SinkOutcome, Subscriber};
 use crate::otel::{CompletedSpan, system_time};
+use axl_proto::build_event_stream::BuildEvent;
+use prost::Message as _;
 
 #[derive(Debug)]
 pub struct Tracing {}
@@ -55,12 +59,18 @@ pub struct Tracing {}
 const TELEMETRY_SCOPE: &str = "aspect-cli.bes";
 
 impl Tracing {
-    pub fn spawn(recv: Subscriber<Arc<BuildEventEnvelope>>) -> JoinHandle<SinkOutcome> {
+    /// Turn the stream `recv` gives into telemetry on a thread of its own,
+    /// each event first scrubbed of `scrubber`'s secrets (the run's, and
+    /// those its command line hides), as the history's copy is.
+    pub fn spawn(
+        recv: Subscriber<Arc<BuildEventEnvelope>>,
+        scrubber: Scrubber,
+    ) -> JoinHandle<SinkOutcome> {
         let events_span = tracing::info_span!("events");
         thread::spawn(move || {
             let _events_guard = events_span.enter();
             let metrics = BesMetrics::new(&global::meter(TELEMETRY_SCOPE));
-            consume(&recv, &global::tracer(TELEMETRY_SCOPE), &metrics);
+            consume(&recv, &global::tracer(TELEMETRY_SCOPE), &metrics, &scrubber);
             Ok(())
         })
     }
@@ -68,11 +78,15 @@ impl Tracing {
 
 /// Reads events until the stream closes, recording each in the current
 /// `tracing` span, exporting [`CompletedSpan`]s through `tracer` and
-/// recording `metrics`.
+/// recording `metrics`. An event holding one of `scrubber`'s secrets is
+/// scrubbed of it first, in every string it has (an action's command line
+/// and failure detail among them), and one that cannot be rid of it is
+/// left out (`scrub_encoded`).
 fn consume<T: Tracer>(
     recv: &Subscriber<Arc<BuildEventEnvelope>>,
     tracer: &T,
     metrics: &BesMetrics,
+    scrubber: &Scrubber,
 ) {
     let mut build_span: Option<EnteredSpan> = None;
     let mut test_windows = TestWindows::default();
@@ -82,7 +96,18 @@ fn consume<T: Tracer>(
             Ok(e) => e,
             Err(RecvError) => break,
         };
-        let event = &envelope.event;
+        let scrubbed;
+        let event = match scrub_encoded(&envelope.encoded, scrubber) {
+            Scrubbed::Kept => &envelope.event,
+            Scrubbed::Rewritten(bytes) => match BuildEvent::decode(&bytes[..]) {
+                Ok(event) => {
+                    scrubbed = event;
+                    &scrubbed
+                }
+                Err(_) => continue,
+            },
+            Scrubbed::Dropped => continue,
+        };
         let Some(id) = event.id.as_ref().and_then(|w| w.id.as_ref()) else {
             continue;
         };
@@ -398,6 +423,14 @@ mod tests {
     /// and returns every exported span and recorded metric point. Uses its own
     /// providers and subscriber, so it never touches the globals.
     fn run(events: Vec<Arc<BuildEventEnvelope>>) -> (Vec<SpanData>, Vec<Point>) {
+        run_scrubbed(events, Scrubber::new(vec![]))
+    }
+
+    /// [`run`] with the events scrubbed of `scrubber`'s secrets.
+    fn run_scrubbed(
+        events: Vec<Arc<BuildEventEnvelope>>,
+        scrubber: Scrubber,
+    ) -> (Vec<SpanData>, Vec<Point>) {
         let span_exporter = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder()
             .with_simple_exporter(span_exporter.clone())
@@ -420,7 +453,7 @@ mod tests {
         let metrics = BesMetrics::new(&meter_provider.meter(TELEMETRY_SCOPE));
         tracing::subscriber::with_default(subscriber, || {
             let _parent = tracing::info_span!("parent").entered();
-            consume(&recv, &tracer, &metrics);
+            consume(&recv, &tracer, &metrics, &scrubber);
         });
         provider.force_flush().unwrap();
         meter_provider.force_flush().unwrap();
@@ -678,6 +711,49 @@ mod tests {
             assert!(exported.contains(shown), "{shown} in {exported}");
         }
         assert!(!exported.contains("otelSecret"), "{exported}");
+    }
+
+    /// A failed genrule whose command expands a secret (a token its rc
+    /// file gives, `--define=API_TOKEN=…` turned into `$(API_TOKEN)`): the
+    /// action span exports none of it, in its command line, its failure
+    /// detail or its status, once the stream is scrubbed of the run's
+    /// secrets as the build gives them.
+    #[test]
+    fn a_failed_actions_expanded_secret_is_exported_nowhere() {
+        use axl_proto::failure_details::FailureDetail;
+        let secret = "genTokABC12345";
+        let action = event(
+            Id::ActionCompleted(ActionCompletedId {
+                label: "//:leaky".into(),
+                ..Default::default()
+            }),
+            Payload::Action(ActionExecuted {
+                success: false,
+                exit_code: 1,
+                r#type: "Genrule".into(),
+                command_line: vec![
+                    "/bin/bash".into(),
+                    "-c".into(),
+                    format!("curl -H 'x-token: {secret}' https://h.example/x > $@"),
+                ],
+                failure_detail: Some(FailureDetail {
+                    message: format!("Executing genrule //:leaky failed: curl {secret}"),
+                    ..Default::default()
+                }),
+                start_time: Some(ts(1, 0)),
+                end_time: Some(ts(2, 0)),
+                ..Default::default()
+            }),
+        );
+        let scrubber = Scrubber::new(crate::bes::redact::values_to_scrub([format!(
+            "--default_override=0:build=--define=API_TOKEN={secret}"
+        )
+        .as_str()]));
+        let (spans, _) = run_scrubbed(vec![action], scrubber);
+        let exported = format!("{spans:?}");
+        assert!(exported.contains("Genrule"), "{exported}");
+        assert!(exported.contains("x-token: <REDACTED>"), "{exported}");
+        assert!(!exported.contains(secret), "{exported}");
     }
 
     #[test]

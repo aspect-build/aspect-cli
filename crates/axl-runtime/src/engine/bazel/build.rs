@@ -1846,13 +1846,16 @@ impl Build {
             })
             .filter(|_| build_events)
             .map(|dir| dir.join(bazel::bes::binary_file::FILE_NAME));
+        // The telemetry the stream becomes (`tracing_sink`) is scrubbed of
+        // the same secrets.
+        let run_secrets: Vec<String> = crate::out::secrets()
+            .into_iter()
+            .chain(flag_values_to_scrub)
+            .collect();
         if let Some(path) = &kept_build_events {
             file_sinks.push(FileSink {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),
-                scrub_secrets: crate::out::secrets()
-                    .into_iter()
-                    .chain(flag_values_to_scrub)
-                    .collect(),
+                scrub_secrets: run_secrets.clone(),
                 redact_as_shown: true,
                 ..FileSink::new(
                     path.to_string_lossy().into_owned(),
@@ -2169,7 +2172,10 @@ impl Build {
                 stream.seal();
             }
             let trace_sink = bes_telemetry.then(|| {
-                tracing_sink::Tracing::spawn(build_event_stream.stream().unwrap().subscribe())
+                tracing_sink::Tracing::spawn(
+                    build_event_stream.stream().unwrap().subscribe(),
+                    bazel::bes::redact::Scrubber::new(run_secrets.clone()),
+                )
             });
             // Without a history folder (none can be made) nothing is kept;
             // `history_dir` has said why.

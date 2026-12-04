@@ -2501,12 +2501,15 @@ def _test_check_runs_and_the_report_hide_secrets(ctx):
     secret: not a flag's (`_make_results_passed`'s command line holds a
     token, a URL's login and a header), nor a build metadata or workspace
     status entry named like a secret, which are shown with their values
-    hidden; what is no secret stays."""
+    hidden (a CI runner's `EXPLICIT_COMMAND_LINE` as a command line); what
+    is no secret stays."""
     data = _make_results_passed()
     data["bazel"]["metadata"]["SECRET"] = "metaSecretVal1"
     data["bazel"]["metadata"]["DEPLOY_URL"] = "https://u:urlPassVal2@h.example/x?token=urlTokVal3"
     data["bazel"]["workspace_status"]["STABLE_API_TOKEN"] = "wsTokenVal4"
-    secrets = ["ghp_deadbeef", "swordfish", "Bearer secret", "metaSecretVal1", "urlPassVal2", "urlTokVal3", "wsTokenVal4"]
+    data["bazel"]["metadata"]["EXPLICIT_COMMAND_LINE"] = '["--define=API_TOKEN=explicitTok5","--jobs=4"]'
+    data["bazel"]["metadata"]["X_HEADER"] = "hdrNameVal6"
+    secrets = ["ghp_deadbeef", "swordfish", "Bearer secret", "metaSecretVal1", "urlPassVal2", "urlTokVal3", "wsTokenVal4", "explicitTok5", "hdrNameVal6"]
     for ci in ["github", "buildkite"]:
         out = render_check_output(ctx, data, "passed", _render_ctx(), _links(ci = ci), metadata_keys = ["*"])
         text = out["summary"] + "\n" + out["text"]
