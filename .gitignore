@@ -20,6 +20,9 @@ site
 .DS_Store
 
 .claude
+# A parity fixture's own tree, which tests that a `.claude` directory is skipped.
+!/orion/parity/fixtures/**/.claude/
+!/orion/parity/fixtures/**/.claude/**
 
 # IDE project state and the JetBrains Bazel plugin's generated aspect files
 .idea/

@@ -13,6 +13,8 @@ cases below. The importer only renames files and adds files:
   expectedStderr.txt and expectedExitCode.txt are taken from each case's
   test.yaml where one exists.
 - generate_rules sources: each case directory is nested under its own name.
+- suffix_strip sources with add_workspace: a case without a WORKSPACE file
+  gets an empty one, as the upstream runner adds it.
 
 Some cases of aspect-gazelle's orion and runner suites carry extensions
 written against aspect-gazelle's Starlark orion API. Orion's AXL extension
@@ -273,6 +275,31 @@ aspect-gazelle-kotlin/
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
   cases:      21
+
+rules_buf/
+  repository: https://github.com/bufbuild/rules_buf
+  version:    0.6.1
+  commit:     6837348be0acaad594ce841960dc58c102caa3a9
+  path:       gazelle/buf/testdata
+  license:    Apache-2.0 (licenses/LICENSE.rules_buf)
+  converter:  suffix_strip
+  cases:      11
+  notes:      testRunGazelle in gazelle/buf/buf_test.go: a Gazelle 0.54 binary with the proto and buf languages, run in each case with -build_file_name=BUILD, an empty WORKSPACE added where the case has none. No reference binary builds in rules_buf 0.6.1 (the pinned aspect_gazelle prebuilt has 0.5.4), so the expected output is upstream's.
+  skipped:    imports: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+  skipped:    imports_toolchain_name: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+  skipped:    v2: Not a case: it holds the buf.yaml v2 cases, imported by the gazelle/buf/testdata/v2 source.
+
+rules_buf/v2/
+  repository: https://github.com/bufbuild/rules_buf
+  version:    0.6.1
+  commit:     6837348be0acaad594ce841960dc58c102caa3a9
+  path:       gazelle/buf/testdata/v2
+  license:    Apache-2.0 (licenses/LICENSE.rules_buf)
+  converter:  suffix_strip
+  cases:      10
+  notes:      The buf.yaml v2 cases of gazelle/buf/buf_test.go, run as the other rules_buf cases are.
+  skipped:    imports: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
+  skipped:    imports_toolchain_name: Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).
 
 Not imported:
 

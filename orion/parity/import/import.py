@@ -43,9 +43,11 @@ Converters:
   `X.bazel.in` (and `.out` likewise) so the generic suffix rule gives the same
   file. `dot_test_rename` allows the `.test-` files of aspect-gazelle's test
   macro, which the fixture keeps under that name.
-- `suffix_strip`: rules_python's and bazel-skylib's runners, which already map
-  `<path>.in` to `<path>`. Files are copied verbatim; `arguments.txt` is written
-  from the runner's fixed arguments and the expected files from `test.yaml`.
+- `suffix_strip`: rules_python's, bazel-skylib's and rules_buf's runners, which
+  already map `<path>.in` to `<path>`. Files are copied verbatim; `arguments.txt`
+  is written from the runner's fixed arguments and the expected files from
+  `test.yaml`. With `add_workspace`, a case without a `WORKSPACE` file gets an
+  empty one, as rules_buf's runner adds it.
 - `generate_rules`: Gazelle's `TestGenerateRules` over `language/<lang>/testdata`.
   Each top-level directory becomes one case whose tree is that directory under its
   own name, so relative paths match the reference walk; `BUILD.want` files stay in
@@ -150,7 +152,10 @@ def resolve_pins(manifest, versions):
 
     A repo's `pin` names either a reference (a key of `references` with its own
     `source` and `commit`) or a component of one (by `name`). A pin that matches
-    nothing, or more than one entry, is an error.
+    nothing, or more than one entry, is an error. A repo without a `pin` names
+    its own `url`, `commit` and `version`: a generator no reference binary
+    builds in at the version Orion ports, whose cases keep their upstream
+    expected output.
     """
     entries = {}
     for key, ref in versions["references"].items():
@@ -159,6 +164,11 @@ def resolve_pins(manifest, versions):
         for component in ref.get("components", []):
             entries.setdefault(component["name"], []).append(component)
     for key, repo in sorted(manifest["repos"].items()):
+        if "pin" not in repo:
+            missing = [k for k in ("url", "commit", "version") if k not in repo]
+            if missing:
+                raise SourceError("%s: no pin, and no %s" % (key, ", ".join(missing)))
+            continue
         found = entries.get(repo["pin"], [])
         if len(found) != 1:
             raise SourceError(
@@ -408,6 +418,8 @@ def suffix_strip_files(source, case_root):
                 config[name] = parsed[key].encode()
     elif expect != "exit_zero":
         raise SourceError("unknown expect %r" % expect)
+    if source.get("add_workspace") and "WORKSPACE" not in files:
+        files["WORKSPACE"] = b""
     return files, config
 
 
@@ -716,6 +728,8 @@ def write_notice(manifest, report, rewrites=None):
         "  expectedStderr.txt and expectedExitCode.txt are taken from each case's",
         "  test.yaml where one exists.",
         "- generate_rules sources: each case directory is nested under its own name.",
+        "- suffix_strip sources with add_workspace: a case without a WORKSPACE file",
+        "  gets an empty one, as the upstream runner adds it.",
         "",
         "Some cases of aspect-gazelle's orion and runner suites carry extensions",
         "written against aspect-gazelle's Starlark orion API. Orion's AXL extension",

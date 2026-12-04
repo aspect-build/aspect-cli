@@ -24,6 +24,13 @@
       "pin": "aspect_gazelle",
       "license": "Apache-2.0",
       "license_file": "LICENSE"
+    },
+    "rules_buf": {
+      "url": "https://github.com/bufbuild/rules_buf",
+      "commit": "6837348be0acaad594ce841960dc58c102caa3a9",
+      "version": "0.6.1",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
     }
   },
   "sources": [
@@ -238,6 +245,42 @@
       "reference": "aspect-gazelle",
       "languages": ["kotlin"],
       "env": {"ASPECT_LOG_DEBUG": "trace"}
+    }
+,
+    {
+      "suite": "rules_buf",
+      "dest": "",
+      "repo": "rules_buf",
+      "subpath": "gazelle/buf/testdata",
+      "converter": "suffix_strip",
+      "expect": "exit_zero",
+      "add_workspace": true,
+      "reference": "gazelle-v1",
+      "exclude": {
+        "imports": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).",
+        "imports_toolchain_name": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).",
+        "v2": "Not a case: it holds the buf.yaml v2 cases, imported by the gazelle/buf/testdata/v2 source."
+      },
+      "languages": ["proto", "buf"],
+      "arguments": ["-build_file_name=BUILD"],
+      "notes": "testRunGazelle in gazelle/buf/buf_test.go: a Gazelle 0.54 binary with the proto and buf languages, run in each case with -build_file_name=BUILD, an empty WORKSPACE added where the case has none. No reference binary builds in rules_buf 0.6.1 (the pinned aspect_gazelle prebuilt has 0.5.4), so the expected output is upstream's."
+    },
+    {
+      "suite": "rules_buf",
+      "dest": "v2",
+      "repo": "rules_buf",
+      "subpath": "gazelle/buf/testdata/v2",
+      "converter": "suffix_strip",
+      "expect": "exit_zero",
+      "add_workspace": true,
+      "reference": "gazelle-v1",
+      "exclude": {
+        "imports": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).",
+        "imports_toolchain_name": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals)."
+      },
+      "languages": ["proto", "buf"],
+      "arguments": ["-build_file_name=BUILD"],
+      "notes": "The buf.yaml v2 cases of gazelle/buf/buf_test.go, run as the other rules_buf cases are."
     }
   ],
   "not_imported": [
