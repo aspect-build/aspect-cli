@@ -894,7 +894,8 @@ when it changes.
   such as JS's `tsconfig.json` chain, `package.json` files and pnpm lockfile.
 - `ctx.has_file(path)` (in the same callbacks) is whether the walk lists the regular
   file `path`, listing the directories on the way when the walk has not (as
-  aspect-gazelle's `WalkHasPath`), so a file the walk leaves out does not count.
+  aspect-gazelle's `WalkHasPath`), so a file the walk leaves out does not count,
+  nor one below a directory whose listing failed (a BUILD file that does not parse).
 - `ctx.report(severity, message, path = None)` reports a message (see Errors).
   `path`, relative to the repository root (`""` for the root), names the file or
   directory it is about; the message is printed after that path made absolute, as
@@ -905,7 +906,9 @@ when it changes.
   the file system as it is, without the walk's exclusions, for references that read
   it that way. Unlike `ctx.dir`, they see what `exclude` leaves out: Gazelle's Go
   language embeds an excluded directory's files that `//go:embed` patterns match,
-  and detects the naming convention from the BUILD files below the root.
+  and detects the naming convention from the BUILD files below the root, and
+  rules_python's `os.Stat` checks for `.pyi`, `__init__.py` and `conftest.py`
+  files see them however the walk fares.
 
 **Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
 doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
@@ -936,13 +939,16 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
   - `ctx.alias_kind(kind)`: the kind an `alias_kind` directive in effect declares
     `kind` a wrapper of, or `None`, for a language that checks an existing rule's
     kind itself, as rules_python's `kindMatches` does;
-  - `ctx.dir(rel)`: another directory's files as the walk lists them, listing the
-    directories on the way when the walk has not (as `ctx.has_file` does): a struct
-    with `regular`, `subdirs` and `generated` like `ctx.files`, or `None` for a
-    directory the walk leaves out or that does not exist. Its files' extraction
-    results come through `ctx.extract`. rules_python's `project` generation mode
-    walks the subdirectories of a package with it, and Go reads whether `testdata`
-    is empty;
+  - `ctx.dir(rel, ignore_errors = False)`: another directory's files as the walk
+    lists them, listing the directories on the way when the walk has not (as
+    `ctx.has_file` does): a struct with `regular`, `subdirs` and `generated` like
+    `ctx.files`, or `None` for a directory the walk leaves out or that does not
+    exist, and, as Gazelle's `GetDirInfo` fails, for one whose listing or whose
+    ancestor's listing hit an error (a BUILD file that does not parse) unless
+    `ignore_errors`. Its files' extraction results come through `ctx.extract`. Go
+    reads whether `testdata` is empty with it; rules_python's `project` generation
+    mode walks the subdirectories of a package with `ignore_errors`, as its
+    `filepath.WalkDir` does;
   - `ctx.contributions(key)`: what the language's `generate` contributed under `key`
     in directories below, as structs with `rel` (the contributing directory) and
     `value`, ordered by `rel`, then by call.

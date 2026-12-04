@@ -456,22 +456,23 @@ impl DirCache {
             Some((d, n)) => (d, n),
             None => ("", path.as_str()),
         };
-        self.listing(dir)
+        self.listing(dir, false)
             .is_some_and(|info| info.regular_files.iter().any(|f| f == name))
     }
 
     /// Directory `rel`, relative to the repository root, as the walk lists
     /// it, when each directory on the way, listed now if need be, has the
-    /// next as a subdirectory the walk does not leave out; `None` otherwise,
-    /// and when listing it or a directory above it hit an error (a BUILD
-    /// file that cannot be read or parsed), as Gazelle's `GetDirInfo` fails.
-    pub fn listing(&self, rel: &str) -> Option<Arc<DirInfo>> {
+    /// next as a subdirectory the walk does not leave out; `None` otherwise.
+    /// Unless `ignore_errors`, also `None` when listing it or a directory
+    /// above it hit an error (a BUILD file that cannot be read or parsed),
+    /// as Gazelle's `GetDirInfo` fails.
+    pub fn listing(&self, rel: &str, ignore_errors: bool) -> Option<Arc<DirInfo>> {
         let rel = clean(rel);
         if rel == ".." || rel.starts_with("../") || rel.starts_with('/') {
             return None;
         }
         let listed = |at: &str| match self.get(at, &mut Vec::new()) {
-            Ok((info, errs)) if errs.is_empty() => Some(info),
+            Ok((info, errs)) if ignore_errors || errs.is_empty() => Some(info),
             _ => None,
         };
         let mut info = listed("")?;
@@ -1571,8 +1572,8 @@ mod tests {
                 )),
                 bazel_starlark::Buildtools::default(),
             );
-            let root = cache.listing("").unwrap();
-            let sub = cache.listing("sub").unwrap();
+            let root = cache.listing("", false).unwrap();
+            let sub = cache.listing("sub", false).unwrap();
             (
                 root.regular_files.clone(),
                 root.subdirs.clone(),
@@ -1677,6 +1678,35 @@ mod tests {
             cache.get("a/b", &mut Vec::new()).is_ok(),
             "the clones share listings"
         );
+    }
+
+    #[test]
+    fn a_listing_below_a_build_file_that_does_not_parse() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("a/BUILD.bazel", "filegroup(\n"),
+            ("a/b/f.py", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
+            bazel_starlark::Buildtools::default(),
+        );
+        assert!(cache.listing("a", false).is_none());
+        assert!(cache.listing("a/b", false).is_none());
+        assert!(!cache.has_file("a/b/f.py"), "as Gazelle's GetDirInfo fails");
+        assert_eq!(
+            cache.listing("a/b", true).map(|i| i.regular_files.clone()),
+            Some(vec!["f.py".to_owned()])
+        );
+        assert!(cache.listing("a", true).is_some());
     }
 
     #[test]

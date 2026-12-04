@@ -582,16 +582,20 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// the walk lists them, listing the directories on the way when it has
     /// not: a struct with `regular`, `subdirs` and `generated`, as
     /// `ctx.files` has, or None for a directory the walk leaves out or that
-    /// does not exist.
+    /// does not exist. Listing it or a directory above it hitting an error,
+    /// such as a BUILD file that does not parse, makes it None too, as
+    /// Gazelle's `GetDirInfo` fails, unless `ignore_errors`: a port of a
+    /// plugin that walks the file system itself lists it anyway.
     fn dir<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] rel: &str,
+        #[starlark(require = named, default = false)] ignore_errors: bool,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         let found = GenerateContext::of(this)
             .host
             .0
-            .dir(rel)
+            .dir(rel, ignore_errors)
             .map_err(anyhow::Error::msg)?;
         Ok(match found {
             Some(files) => alloc_files(heap, &files),

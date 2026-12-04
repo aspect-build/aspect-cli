@@ -840,9 +840,9 @@ impl RepoFiles {
         self.dirs.has_file(path)
     }
 
-    /// `ctx.dir(rel)`.
-    fn dir(&self, rel: &str) -> Option<Files> {
-        self.dirs.listing(rel).map(|info| Files {
+    /// `ctx.dir(rel, ignore_errors)`.
+    fn dir(&self, rel: &str, ignore_errors: bool) -> Option<Files> {
+        self.dirs.listing(rel, ignore_errors).map(|info| Files {
             regular: info.regular_files.clone(),
             subdirs: info.subdirs.clone(),
             generated: info.gen_files.clone(),
@@ -1052,9 +1052,9 @@ impl Host for GenerateHost {
         Ok(self.alias_map.get(kind).cloned())
     }
 
-    fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
+    fn dir(&self, rel: &str, ignore_errors: bool) -> Result<Option<Files>, String> {
         memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
-        Ok(self.files.dir(rel))
+        Ok(self.files.dir(rel, ignore_errors))
     }
 
     fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
@@ -1134,9 +1134,9 @@ impl Host for RuleHost {
         Ok(self.files.has_file(path))
     }
 
-    fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
+    fn dir(&self, rel: &str, ignore_errors: bool) -> Result<Option<Files>, String> {
         memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
-        Ok(self.files.dir(rel))
+        Ok(self.files.dir(rel, ignore_errors))
     }
 }
 

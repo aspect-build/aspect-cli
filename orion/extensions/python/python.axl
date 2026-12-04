@@ -3,13 +3,15 @@
 The language is named `py`, as the plugin names it, so `-lang py`, the
 `resolve py ...` directives and the index all use that name.
 
-Where the plugin reads the file system itself, this port asks the walk:
-`ctx.files` and `ctx.dir` for the directories of `project` generation mode,
-`ctx.has_file` for `.pyi` siblings and ancestor `conftest.py` files, and
-`ctx.extract` for files outside the directory's own sources, for whether
-`__init__.py` is empty (`file` generation mode) and for the
-`gazelle_python.yaml` manifests, which resolution reads up the directory
-chain.
+Where the plugin reads the file system itself, this port asks the walk for
+the directories of `project` generation mode (`ctx.files`, and `ctx.dir`
+with `ignore_errors`, since a BUILD file above that does not parse stops no
+`filepath.WalkDir`), `ctx.list_dir` where it calls `os.Stat` (`.pyi`
+siblings, `__init__.py` and ancestor `conftest.py` files, which the walk's
+exclusions and listing errors do not hide), and `ctx.extract` for files
+outside the directory's own sources, for whether `__init__.py` is empty
+(`file` generation mode) and for the `gazelle_python.yaml` manifests, which
+resolution reads up the directory chain.
 
 What `generate` hands `resolve` rides on each rule as private data: the
 modules its sources import (`_gazelle_imports`, each a dict with `name`,
@@ -242,11 +244,21 @@ def _emit(ctx: orion.GenerateContext, t: dict[str, typing.Any]) -> None:
     r = _build(t)
     ctx.targets.add(r.kind, r.name, attrs = r.attrs, private = r.private)
 
+def _stat(ctx: orion.GenerateContext, path: str, listings: dict[str, typing.Any]) -> bool:
+    """Whether `os.Stat` finds `path`, relative to the repository root: an entry of that name in its directory on disk, a directory included, whatever the walk leaves out or failed to list. `listings` keeps each directory's `ctx.list_dir` across calls."""
+    d = paths.dir(path)
+    if d not in listings:
+        listings[d] = ctx.list_dir(d)
+    listing = listings[d]
+    name = paths.base(path)
+    return listing != None and (name in listing.files or name in listing.dirs)
+
 def _pyi_srcs(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], srcs: list[str]) -> list[str]:
     """`getPyiFilenames`: the `.pyi` files beside `srcs`."""
     if not cfg["pyi_srcs"]:
         return []
-    return [s + "i" for s in sorted(srcs) if ctx.has_file(paths.join(ctx.rel, s + "i"))]
+    listings = {}
+    return [s + "i" for s in sorted(srcs) if _stat(ctx, paths.join(ctx.rel, s + "i"), listings)]
 
 def _collision(ctx: orion.GenerateContext, name: str, kind: str) -> str | None:
     """`ensureNoCollision`: why a rule `name` of `kind` cannot be generated, or None."""
@@ -281,7 +293,7 @@ def _project_files(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], libs:
             if any([full.startswith(b) for b in boundaries]):
                 continue
             if is_dir:
-                listing = ctx.dir(full)
+                listing = ctx.dir(full, ignore_errors = True)
                 if _is_bazel_package(listing):
                     boundaries.append(full)
                     continue
@@ -367,7 +379,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
     valid_files = {}
     has_populated_init = False
     auto_include_init = False
-    if cfg["per_file"] and ctx.has_file(paths.join(ctx.rel, LIBRARY_ENTRYPOINT)):
+    if cfg["per_file"] and _stat(ctx, paths.join(ctx.rel, LIBRARY_ENTRYPOINT), {}):
         has_populated_init = ctx.extract("init", paths.join(ctx.rel, LIBRARY_ENTRYPOINT)) != ""
         auto_include_init = cfg["per_file_include_init"] and has_populated_init
 
@@ -521,8 +533,9 @@ def _conftest_packages(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -
     """`findConftestPaths`: the packages holding a `conftest.py`, from this one up to the repository root, or this one alone."""
     out = []
     pkg = ctx.rel
+    listings = {}
     for _ in range(len(ctx.rel.split("/")) + 1):
-        if ctx.has_file(paths.join(pkg, CONFTEST)):
+        if _stat(ctx, paths.join(pkg, CONFTEST), listings):
             out.append(pkg)
         if not cfg["include_ancestor_conftest"] or pkg == "":
             break
