@@ -27,8 +27,28 @@ def _all(s: str, pred) -> bool:
             return False
     return True
 
-def _parse(s: str) -> Label | None:
-    """Gazelle's `label.Parse`, or None when `s` is not a label."""
+_ESCAPES = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v", "\\": "\\\\", "\"": "\\\""}
+
+_HEX = "0123456789abcdef"
+
+def _quote(s: str) -> str:
+    """Go's `%q` of `s`, taking every character from U+00A0 up as printable."""
+    out = []
+    for c in s.elems():
+        n = ord(c)
+        if c in _ESCAPES:
+            out.append(_ESCAPES[c])
+        elif n < 0x20 or n == 0x7f:
+            out.append("\\x" + _HEX[n // 16] + _HEX[n % 16])
+        elif 0x80 <= n and n < 0xa0:
+            out.append("\\u00" + _HEX[n // 16] + _HEX[n % 16])
+        else:
+            out.append(c)
+    return "\"" + "".join(out) + "\""
+
+def _parse_checked(s: str) -> tuple:
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label."""
+    orig = s
     relative = True
     canonical = False
     repo = ""
@@ -49,7 +69,7 @@ def _parse(s: str) -> Label | None:
             repo = rest
             s = "//:" + rest
         if repo != "@" and not _all(repo, _is_repo_char):
-            return None
+            return ("label parse error: repository has invalid characters: %s" % _quote(orig), None)
     pkg = ""
     if s.startswith("//"):
         relative = False
@@ -62,17 +82,25 @@ def _parse(s: str) -> Label | None:
             pkg = rest[:end]
             s = rest[end:]
         if not _all(pkg, _is_pkg_char):
-            return None
+            return ("label parse error: package has invalid characters: %s" % _quote(orig), None)
     if s == ":":
-        return None
+        return ("label parse error: empty name: %s" % _quote(orig), None)
     name = s.removeprefix(":")
     if not _all(name, _is_pkg_char):
-        return None
+        return ("label parse error: name has invalid characters: %s" % _quote(orig), None)
     if pkg == "" and name == "":
-        return None
+        return ("label parse error: empty package and name: %s" % _quote(orig), None)
     if name == "":
         name = paths.base(pkg)
-    return Label(repo = repo, pkg = pkg, name = name, relative = relative, canonical = canonical)
+    return (None, Label(repo = repo, pkg = pkg, name = name, relative = relative, canonical = canonical))
+
+def _parse(s: str) -> Label | None:
+    """Gazelle's `label.Parse`, or None when `s` is not a label."""
+    return _parse_checked(s)[1]
+
+def _parse_error(s: str) -> str | None:
+    """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label."""
+    return _parse_checked(s)[0]
 
 def _format(label: Label) -> str:
     """Gazelle's `Label.String`: `:name` when relative, else the shortest of `@repo//pkg:name`, `//pkg` and `@repo`."""
@@ -120,6 +148,7 @@ def _same(a: str, b: str) -> bool:
 labels = namespace(
     Label = Label,
     parse = _parse,
+    parse_error = _parse_error,
     format = _format,
     new = _new,
     absolute = _absolute,

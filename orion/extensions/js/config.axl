@@ -207,11 +207,12 @@ def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str,
         "testonly": testonly,
     }]
 
-def _parse_label(value: str, refused: str = "invalid label %r") -> str:
-    """A label as Gazelle's `label.Parse` and `String` print it, or fail with `refused` formatted with `value` when `label.Parse` refuses it."""
+def _parse_label(value: str, refused: str) -> str:
+    """A label as Gazelle's `label.Parse` and `String` print it, or fail with `refused` followed by the error `label.Parse` gives when it refuses it."""
     v = value.strip()
-    if labels.parse(v) == None:
-        fail(refused % value)
+    err = labels.parse_error(v)
+    if err != None:
+        fail(refused + err)
     repo = ""
     if v.startswith("@"):
         i = v.find("//")
@@ -261,7 +262,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             g = find_group(c, group)
             if g == None:
                 fail("Invalid js_visibility: Target %r not found in %r" % (group, c["rel"]))
-            g["visibility"] = [_parse_label(l) for l in labels]
+            g["visibility"] = [_parse_label(l, "Invalid js_visibility: invalid label %r for visibility: " % l) for l in labels]
         elif key == "js_pnpm_lockfile":
             c["lock_rel"] = c["rel"]
             c["lock_path"] = paths.clean(value)
@@ -288,7 +289,9 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             parts = value.split(" ")
             if len(parts) != 2:
                 fail("invalid value for directive %r: %s: value must be filename/glob + label" % (key, d.value))
-            label = _parse_label(parts[1], "invalid label for directive \"js_resolve\": %s")
+
+            # aspect-gazelle prints the empty label `label.Parse` returns with its error as `//:`.
+            label = _parse_label(parts[1], "invalid label for directive \"js_resolve\": //: - ")
             if not orion.glob.valid(parts[0].strip()):
                 print("Invalid js resolve glob: %s" % parts[0])
             else:
