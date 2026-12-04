@@ -34,6 +34,7 @@ rust_test(
         "//orion/extensions/bzl:files",
         "//orion/extensions/cc:files",
         "//orion/extensions/go:files",
+        "//orion/extensions/js:files",
         "//orion/extensions/kotlin:files",
         "//orion/extensions/proto:files",
         "//orion/extensions/python:files",
