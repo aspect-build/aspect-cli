@@ -512,8 +512,10 @@ fn generated_glob(e: &Expr) -> Option<Glob> {
 ///   parts had;
 /// - a generated list, a scalar or no generated value drops the glob part,
 ///   and the list part (or nothing) merges with it as any list does;
-/// - in a migration run, only a generated glob the same as the existing
-///   one merges: otherwise `dst` is marked `# keep` and stays as it is.
+/// - in a migration run, `dst` is marked `# keep` and stays as it is
+///   unless the merge would leave its value as it is: a generated glob the
+///   same as the existing one, beside a list whose every entry is marked
+///   `# keep` and names no file the glob expands to.
 ///
 /// When the glob part changes, the files the existing glob expands to that
 /// the merged value does not hold are reported to `log`, so that a user can
@@ -532,9 +534,14 @@ fn merge_glob(
     let existing = Glob::from_call(p.glob);
     let generated = src.and_then(generated_glob);
     let same = matches!((&existing, &generated), (Some(e), Some(g)) if e.same(g));
-    if globs.mode == GlobMode::Migrate && !same {
-        dst.comments.suffix.push(Comment::new("# keep"));
-        return Ok(Some(dst.rhs.clone()));
+    if globs.mode == GlobMode::Migrate {
+        let entries = p.list.map_or(0, |l| l.list.len());
+        let glob = Expr::Call(Box::new(p.glob.clone()));
+        let stay = without_held(merge_list(None, p.list, opts), &glob, globs);
+        if !same || stay.list.len() != entries {
+            dst.comments.suffix.push(Comment::new("# keep"));
+            return Ok(Some(dst.rhs.clone()));
+        }
     }
     let merged = match src {
         Some(s) if generated.is_some() => {
@@ -573,14 +580,7 @@ fn with_kept_entries(
     glob_first: bool,
     globs: Globs<'_>,
 ) -> Expr {
-    let mut kept = kept.unwrap_or_default();
-    if let (Some(tree), Some(g)) = (globs.tree, generated_glob(&glob)) {
-        kept.list.retain(|e| {
-            !e.as_str()
-                .and_then(|s| package_file(tree.pkg, s))
-                .is_some_and(|f| tree.holds(&g, f))
-        });
-    }
+    let kept = without_held(kept, &glob, globs);
     if kept.list.is_empty() {
         return glob;
     }
@@ -598,6 +598,20 @@ fn with_kept_entries(
         line_break: false,
         y,
     }))
+}
+
+/// `kept`, less its entries naming a file `glob` expands to in `globs.tree`;
+/// without the tree, all of it.
+fn without_held(kept: Option<ListExpr>, glob: &Expr, globs: Globs<'_>) -> ListExpr {
+    let mut kept = kept.unwrap_or_default();
+    if let (Some(tree), Some(g)) = (globs.tree, generated_glob(glob)) {
+        kept.list.retain(|e| {
+            !e.as_str()
+                .and_then(|s| package_file(tree.pkg, s))
+                .is_some_and(|f| tree.holds(&g, f))
+        });
+    }
+    kept
 }
 
 /// How many lost files [`report_lost_files`] names before counting the rest.
@@ -1666,9 +1680,38 @@ mod tests {
             );
         }
         assert_eq!(
-            merge("x(name = \"n\", srcs = glob([\"*.md\"]))", &glob_md).0,
+            merge("x(name = \"n\", srcs = glob([\"*.md\"]))", &glob_md),
+            (marked.clone(), vec![]),
+            "the same glob beside an unkept entry would lose it"
+        );
+        let same = "x(name = \"n\", srcs = glob([\"*.md\"]))";
+        for unchanged in [
             rule("glob([\"*.md\"])"),
-            "the same glob is the generator's: its list merges"
+            "x(\n    name = \"n\",\n    srcs = [\n        \":gen\",  # keep\n    ] + glob([\"*.md\"]),\n)\n".to_owned(),
+        ] {
+            assert_eq!(
+                merge(same, &unchanged),
+                (unchanged.clone(), vec![]),
+                "the merge leaves the value as it is"
+            );
+        }
+
+        let d = glob_package();
+        let tree = Tree {
+            root: d.path(),
+            pkg: "pkg",
+            ignored_dir: &|_| false,
+        };
+        let held = "x(\n    name = \"n\",\n    srcs = glob([\"*.txt\"]) + [\n        \"a.txt\",  # keep\n    ],\n)\n";
+        let (got, _) = merged_globs(
+            "x(name = \"n\", srcs = glob([\"*.txt\"]))",
+            held,
+            GlobMode::Migrate,
+            Some(&tree),
+        );
+        assert!(
+            got.contains("],  # keep\n"),
+            "a kept entry the same glob holds would go: {got}"
         );
         let user = "x(\n    name = \"n\",\n    srcs = glob([\"*.md\"]),  # keep\n)\n";
         assert_eq!(
