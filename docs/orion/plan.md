@@ -582,7 +582,7 @@ explicitly, and the file and package chains include the proto step (`js_proto
 aspect`), the file chain through `find`, the `nearest` one directly, as
 aspect-gazelle consults no `find` callback for a `nearest` candidate.
 
-An import's identity is its class, mode, origin and name (`_import_key`), not its
+An import's identity is its class, mode, origin and name (`_add_import`), not its
 name alone, so a parsed `./jquery` at the root and a parsed `jquery`, or a declared
 and a parsed import of one name, stay two imports, each resolved by its own chain.
 Its origin says whether it was parsed from the target's own sources, declared by
