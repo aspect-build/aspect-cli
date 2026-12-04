@@ -84,6 +84,7 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
             process_group: Cell::new(None),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
+            files: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
@@ -194,6 +195,9 @@ pub struct Command {
     /// Which of its streams the task chose itself.
     #[allocative(skip)]
     chosen: Cell<Chosen>,
+    /// Which of them the task gave a file, the next spawned child's alone.
+    #[allocative(skip)]
+    files: Cell<Chosen>,
     /// The colour variables a spawn added, for the next to take back.
     #[allocative(skip)]
     added_env: RefCell<Vec<String>>,
@@ -233,6 +237,7 @@ impl Command {
             process_group: Cell::new(own_group.then_some(0)),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
+            files: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
@@ -392,12 +397,20 @@ impl Command {
             self.process_group.get(),
             children::Kind::Process,
         );
-        if let Forward::Merged(_) = plan {
-            // The command's own copies of the pipe's write end, closed so its
-            // reader ends with the child's.
+        // The command's own handles on the child's streams, closed: the
+        // pipe's write end, so its reader ends with the child's, and a file
+        // the task gave, so a task spawning many children with files of their
+        // own keeps no descriptor open per child.
+        let merged = matches!(plan, Forward::Merged(_));
+        let files = self.files.take();
+        if merged || files.stdout || files.stderr {
             let mut cmd = self.inner.borrow_mut();
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::null());
+            if merged || files.stdout {
+                cmd.stdout(Stdio::null());
+            }
+            if merged || files.stderr {
+                cmd.stderr(Stdio::null());
+            }
         }
         let (mut child, bound) = match spawned {
             Ok(spawned) => spawned,
@@ -821,6 +834,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// stream from `fs.create(...)` to redirect output straight to that file —
     /// letting a caller poll the child's liveness with `try_wait` and read the
     /// file afterwards instead of draining a pipe with `wait_with_output`.
+    /// A file is the next spawned child's alone: the spawn closes the
+    /// command's own handle on it, so a command spawned again writes that
+    /// stream to `/dev/null` unless given another.
     fn stdout<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Writable>,
@@ -829,6 +845,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         cmd.chosen.set(Chosen {
             stdout: true,
             ..cmd.chosen.get()
+        });
+        cmd.files.set(Chosen {
+            stdout: io.is_right(),
+            ..cmd.files.get()
         });
         cmd.inner.borrow_mut().stdout(stdio_from(io, "stdout")?);
         Ok(this)
@@ -851,6 +871,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         cmd.chosen.set(Chosen {
             stderr: true,
             ..cmd.chosen.get()
+        });
+        cmd.files.set(Chosen {
+            stderr: io.is_right(),
+            ..cmd.files.get()
         });
         cmd.inner.borrow_mut().stderr(stdio_from(io, "stderr")?);
         Ok(this)
@@ -1570,6 +1594,7 @@ t = task(implementation = _impl)
             process_group: Cell::new(None),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
+            files: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
@@ -1601,6 +1626,7 @@ t = task(implementation = _impl)
             process_group: Cell::new(None),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
+            files: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
@@ -1624,6 +1650,7 @@ t = task(implementation = _impl)
             process_group: Cell::new(None),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
+            files: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),

@@ -10,9 +10,10 @@ run directly as pinned binaries through `lib/engine/runner.axl`, skipping files
 whose current content they already formatted, and the formatter target is
 built and run too only when it was chosen explicitly (see
 `_uses_bazel_formatter`). Those formatters run only on the files git lists,
-generated ones excepted; one warning names the positional paths that give
-them no file (the first ten), and why. Another names the files a formatter
-changed again when run on its own output, which stay uncached.
+generated ones excepted, so outside a git repository the task fails; one
+warning names the positional paths that give them no file (the first ten),
+and why. Another names the files a formatter changed again when run on its
+own output, which stay uncached.
 
 Usage:
     # Format changed files (default)
@@ -328,15 +329,6 @@ def _emit_final(ph, exit_code, message = None):
         message = message,
     )
 
-def _native_formatters(ctx):
-    """`formatters` from config.axl, each checked to be an
-    `engine.formatter(...)`."""
-    native = list(ctx.args.formatters or [])
-    for f in native:
-        if not isinstance(f, engine.Formatter):
-            fail("format: every entry of `formatters` must be an engine.formatter(...), got %r" % (f,))
-    return native
-
 def _uses_bazel_formatter(ctx, native):
     """Whether this run builds and runs `--formatter-target`: always without
     native formatters; with them, only when the target was chosen on the
@@ -353,8 +345,6 @@ def _git_root_relative(ctx, paths):
     root itself as "", and those outside it as given."""
     root = ctx.std.env.git_root_dir()
     cwd = ctx.std.env.current_dir()
-    if not root:
-        return [], list(paths)
     inside = []
     outside = []
     for p in paths:
@@ -425,34 +415,40 @@ def _named(paths):
     return "%s and %d more" % (shown, len(paths) - _PATHS_NAMED)
 
 def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_patterns, positional = False, outside = []):
-    """Run the `engine.formatter` modules over `scope` (git-root-relative
-    files and folders; None for every file under the current directory,
-    through the pattern filters). With `positional`, `scope` is the
-    command line's positional paths, `outside` those of them outside the
-    repository, and one warning names the positional paths that give no
-    file to format, and why. A formatter's unsettled files (see
-    `lib/engine/runner.axl`) get a warning too. Returns the task's
-    conclusion when a formatter failed, else None."""
+    """Run the `engine.formatter` modules over `scope`, git-root-relative
+    paths that are one of:
+
+    - with `positional`, the command line's files and folders (`outside`
+      holds those of them outside the repository); one warning names the
+      ones that give no file to format, and why;
+    - the changed files, of which those under the current directory run;
+    - None, for every file under the current directory, through the
+      pattern filters.
+
+    A formatter's unsettled files (see `lib/engine/runner.axl`) get a
+    warning too. Returns the task's conclusion when a formatter failed,
+    else None."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
-    files = git_files.index(ctx, git_root, git_root, generated = True) if git_root else None
+    files = git_files.index(ctx, git_root, git_root, generated = True)
     if files == None:
-        return _emit_final(ph, 1, message = "The formatters from config.axl run on the files git lists, and `git ls-files` failed here. Run `aspect format` inside a git repository.")
+        return _emit_final(ph, 1, message = "The formatters from config.axl run on the files git lists, and `git ls-files` failed in %s." % git_root)
     formattable = [f.path for f in files if not f.generated]
-    if scope == None:
+    if positional:
+        scope, unmatched = _expand_folders(scope, formattable)
+        skipped = ["%s (outside the repository)" % p for p in outside] + _skipped_positionals(ctx, git_root, unmatched, files)
+        if skipped:
+            warn(ctx.std, "Not formatting %s: %s." % (pluralize(len(skipped), "path"), _named(skipped)))
+    else:
         cwd = ctx.std.env.current_dir()
         prefix = "" if cwd == git_root else cwd[len(git_root) + 1:] + "/"
-        scope = [p for p in formattable if p.startswith(prefix)]
-        if include_patterns:
-            scope = [p for p in scope if match_any(include_patterns, p)]
-        if exclude_patterns:
-            scope = [p for p in scope if not match_any(exclude_patterns, p)]
-    else:
-        scope, unmatched = _expand_folders(scope, formattable)
-        if positional:
-            skipped = ["%s (outside the repository)" % p for p in outside] + _skipped_positionals(ctx, git_root, unmatched, files)
-            if skipped:
-                warn(ctx.std, "Not formatting %s: %s." % (pluralize(len(skipped), "path"), _named(skipped)))
+        if scope == None:
+            scope = formattable
+            if include_patterns:
+                scope = [p for p in scope if match_any(include_patterns, p)]
+            if exclude_patterns:
+                scope = [p for p in scope if not match_any(exclude_patterns, p)]
+        scope = [p for p in scope if p.startswith(prefix)]
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
     failures = []
     for formatter in native:
@@ -608,7 +604,7 @@ def _build_bazel_formatter(ctx, ph, data):
 
 # buildifier: disable=function-docstring
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
-    native = _native_formatters(ctx)
+    native = list(ctx.args.formatters or [])
     use_bazel = _uses_bazel_formatter(ctx, native)
 
     # Resolve --run-in up front: a bad value must fail before phases.setup opens
@@ -623,6 +619,10 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     data["format"]["formatter_target"] = ctx.args.formatter_target if use_bazel else ""
     severity_resolved = resolve_severity(ctx)
     data["format"]["severity_resolved"] = severity_resolved
+
+    if native and not ctx.std.env.git_root_dir():
+        ph.setup_surface(", ".join([f.name for f in native]), "format_results")
+        return _emit_final(ph, 1, message = "The formatters from config.axl run on the files git lists, and %s is not in a git repository. Run `aspect format` inside one." % ctx.std.env.current_dir())
 
     if use_bazel:
         ep, done = _build_bazel_formatter(ctx, ph, data)
@@ -640,13 +640,14 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # these paths. Typical local repro: user pastes CI's fix command as-is.
     explicit_files = list(ctx.args.files)
 
-    # Git-root-relative files and folders the native formatters may touch;
-    # None means every file under the current directory.
+    # Git-root-relative paths for the native formatters: the positional
+    # files and folders, or the changed files; None means every file.
     native_scope = None
     native_outside = []
     format_args = []
     if explicit_files:
-        native_scope, native_outside = _git_root_relative(ctx, explicit_files)
+        if native:
+            native_scope, native_outside = _git_root_relative(ctx, explicit_files)
         print("Formatting %d file%s from positional arguments." % (
             len(explicit_files),
             "" if len(explicit_files) == 1 else "s",

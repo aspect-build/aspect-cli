@@ -94,6 +94,16 @@ fn git(root: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
+fn head(root: &Path) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git rev-parse HEAD");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 /// A `config.axl` that loads the fakefmt modules and sets `body` (indented
 /// into `config(ctx)`).
 fn config_axl(body: &str) -> String {
@@ -257,6 +267,67 @@ fn scope_follows_the_current_directory_and_positional_files() {
     assert_exit(&repo.format_in("sub", &["../a.txt"]), 0);
     assert_eq!(repo.calls(), ["a.txt", "a.txt"]);
     assert_eq!(repo.read("a.txt"), "a\n");
+}
+
+#[test]
+fn scope_changed_runs_the_changed_files_under_the_current_directory() {
+    let repo = repo(FORMATTERS);
+    let base = head(&repo.root);
+    repo.write("a.txt", "a2  \n");
+    repo.write("sub/b.txt", "b2  \n");
+    repo.write("sub/d.txt", "d  \n");
+    git(&repo.root, &["add", "-A"]);
+    git(&repo.root, &["commit", "-qm", "change"]);
+    repo.write("sub/d.txt", "d\n");
+    git(&repo.root, &["commit", "-qam", "format d"]);
+    let merge_base = format!("--merge-base={base}");
+
+    assert_exit(&repo.format_in("sub", &[&merge_base]), 0);
+    assert_eq!(repo.calls(), ["sub/b.txt sub/d.txt", "sub/b.txt"]);
+    assert_eq!(repo.read("a.txt"), "a2  \n", "a.txt is outside sub");
+
+    assert_exit(&repo.format(&[&merge_base]), 0);
+    assert_eq!(repo.calls(), ["a.txt", "a.txt"]);
+}
+
+#[test]
+fn formatters_outside_a_git_repository_fail_with_a_message() {
+    let repo = repo(FORMATTERS);
+    std::fs::remove_dir_all(repo.root.join(".git")).unwrap();
+    for args in [&[][..], &["--scope=all"], &["a.txt"]] {
+        let output = repo.format(args);
+        assert_exit(&output, 1);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("is not in a git repository"), "{stderr}");
+        assert!(!stderr.contains("Traceback"), "{stderr}");
+        assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+    }
+}
+
+/// Each batch's output goes to files of its own: a run of many more batches
+/// than the process may hold descriptors open must not run out of them.
+#[test]
+fn many_batches_keep_no_descriptor_open_per_batch() {
+    let repo = repo(r#"ctx.tasks["format"].args.formatters = [fakefmt_single]"#);
+    repo.write("a.txt", "a\n");
+    repo.write("sub/b.txt", "b\n");
+    std::fs::create_dir_all(repo.root.join("many")).unwrap();
+    for i in 0..300 {
+        repo.write(&format!("many/f{i:03}.txt"), "f\n");
+    }
+    let output = Command::new("/bin/sh")
+        .args(["-c", "ulimit -n 256 && exec \"$0\" format --scope=all"])
+        .arg(aspect_cli())
+        .current_dir(&repo.root)
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", &repo.cache)
+        .env("HOME", repo.root.parent().unwrap().join("home"))
+        .env("FAKEFMT_LOG", &repo.log)
+        .output()
+        .expect("spawn aspect-cli");
+    assert_exit(&output, 0);
+    assert_eq!(repo.calls().len(), 302);
 }
 
 #[test]

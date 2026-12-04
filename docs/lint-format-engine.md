@@ -133,6 +133,11 @@ for its idle period.
 
 `aspect format` runs the formatters on files git lists: tracked files, and
 untracked files `.gitignore` doesn't ignore, except those `.gitattributes`
-marks generated. A positional path that gives no such file (an ignored or
-generated file, a path that doesn't exist or is outside the repository) is
-not formatted, and one warning names such paths (the first ten) and why.
+marks generated. Outside a git repository it fails instead. Of those files it
+runs the positional files and the files under positional folders; without
+positional paths, the changed files under the current directory
+(`--scope=changed`, the default) or every file under it (`--scope=all`),
+through `--include-pattern` and `--exclude-pattern`. A positional path that
+gives no such file (an ignored or generated file, a path that doesn't exist
+or is outside the repository) is not formatted, and one warning names such
+paths (the first ten) and why.
