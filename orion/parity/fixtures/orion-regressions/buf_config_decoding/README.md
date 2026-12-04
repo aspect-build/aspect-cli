@@ -14,7 +14,11 @@ field, with yaml.v3 over what JSON set:
   field and `t` is a v1 module root;
 - `e`'s `5` and `null` modules are empty ones under JSON, so `e` is a module root
   and `e/m` keeps its prefix and logs the mismatch;
-- `n` is YAML, which drops a null module, so `n` is no module root.
+- `n` is YAML, which drops a null module, so `n` is no module root;
+- `d`'s second `build` decodes into what the first set, so `d/skip` stays excluded;
+- `r`'s first `version` is the wrong type for JSON, so YAML decodes the file and
+  refuses its repeated `version`: the config is logged and ignored, and `r/m` is no
+  module root.
 
 The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
 v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned

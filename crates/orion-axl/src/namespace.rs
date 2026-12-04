@@ -561,8 +561,10 @@ fn extract_members(builder: &mut GlobalsBuilder) {
     }
 
     /// A strict JSON document, as Go's `encoding/json` accepts one: a struct
-    /// with `value` (the document, its objects' keys in file order, or None)
-    /// and `error` (why it does not parse, or `""`).
+    /// with `value` (the document, or None; each object a struct whose
+    /// `entries` are its `[key, value]` pairs in file order, a repeated key's
+    /// every occurrence included) and `error` (why it does not parse, or
+    /// `""`).
     fn json_document(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {

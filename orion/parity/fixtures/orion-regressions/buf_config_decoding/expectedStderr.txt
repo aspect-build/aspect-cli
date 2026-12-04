@@ -1,1 +1,3 @@
 gazelle: strip_import_prefix at e/m should be /e/m but is /e
+gazelle: error trying to load default configbuf: unable to parse buf config file at buf.yaml, err: yaml: unmarshal errors:
+  line 1: mapping key "version" already defined at line 1

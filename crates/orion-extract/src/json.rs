@@ -11,15 +11,18 @@
 //!
 //! `json_document`: a strict JSON document, as Go's `encoding/json` accepts
 //! one: no comments or trailing commas, and invalid UTF-8 read as U+FFFD.
-//! Objects keep their keys in file order, a repeated key taking its last
-//! value at its last position, so a reader that folds key case, as Go's
-//! decoder does, sees the keys in the order that decides which one wins.
+//! An object is a record whose one field, `entries`, lists its `[key, value]`
+//! pairs in file order, every occurrence of a repeated key included: Go's
+//! decoder decodes each occurrence in turn into the field its key folds onto,
+//! so an earlier one can merge into what a later one leaves, or fail on its
+//! type.
 //!
-//! The result of either, schema version 1, is a record:
+//! The result of either is a record, schema version 1 for `jsonc` and 2 for
+//! `json_document`:
 //!
 //! | field | value |
 //! | --- | --- |
-//! | `value` | the document: objects are dicts (`jsonc`: keys sorted, a repeated key keeping its last value; `json_document`: as above), arrays lists, numbers ints when they are integers that fit 64 bits and otherwise their text, or None when it does not parse |
+//! | `value` | the document: objects are dicts for `jsonc` (keys sorted, a repeated key keeping its last value) and records of `entries` for `json_document`, arrays lists, numbers ints when they are integers that fit 64 bits and otherwise their text, or None when it does not parse |
 //! | `error` | why it does not parse, or `""` |
 
 use std::fmt;
@@ -75,7 +78,7 @@ impl Kind for JsonDocument {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn arity(&self) -> usize {
@@ -101,8 +104,8 @@ impl Run for JsonDocument {
     }
 }
 
-/// A JSON value whose objects keep their keys in file order, as
-/// `json_document` returns it.
+/// A JSON value whose objects are records of their `[key, value]` entries in
+/// file order, as `json_document` returns it.
 struct Ordered(Value);
 
 impl<'de> Deserialize<'de> for Ordered {
@@ -156,12 +159,11 @@ impl<'de> Visitor<'de> for OrderedVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
-        let mut entries: Vec<(String, Value)> = Vec::new();
+        let mut entries = Vec::new();
         while let Some((k, Ordered(v))) = map.next_entry::<String, Ordered>()? {
-            entries.retain(|(e, _)| *e != k);
-            entries.push((k, v));
+            entries.push(Value::List(vec![Value::String(k), v]));
         }
-        Ok(Ordered(Value::Map(entries)))
+        Ok(Ordered(Value::record([("entries", Value::List(entries))])))
     }
 }
 
@@ -301,27 +303,41 @@ mod tests {
         JsonDocument.run(&Source::new(s.as_bytes())).unwrap()
     }
 
+    fn object(entries: Vec<(&str, Value)>) -> Value {
+        Value::record([(
+            "entries",
+            Value::List(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| Value::List(vec![Value::String(k.into()), v]))
+                    .collect(),
+            ),
+        )])
+    }
+
     #[test]
-    fn json_document_keeps_key_order_and_the_last_repeated_key() {
+    fn json_document_keeps_every_key_in_file_order() {
         let v = strict(
-            "{\"b\": 1, \"a\": [true, null, 1.5], \"b\": \"x\", \"B\": 18446744073709551615}",
+            "{\"b\": 1, \"a\": [true, null, 1.5], \"b\": {\"c\": \"x\"}, \"B\": 18446744073709551615}",
         );
         assert_eq!(v.get("error"), Some(&Value::String(String::new())));
         assert_eq!(
             v.get("value"),
-            Some(&Value::Map(vec![
+            Some(&object(vec![
+                ("b", Value::Int(1)),
                 (
-                    "a".into(),
+                    "a",
                     Value::List(vec![
                         Value::Bool(true),
                         Value::None,
                         Value::String("1.5".into())
                     ])
                 ),
-                ("b".into(), Value::String("x".into())),
-                ("B".into(), Value::String("18446744073709551615".into())),
+                ("b", object(vec![("c", Value::String("x".into()))])),
+                ("B", Value::String("18446744073709551615".into())),
             ]))
         );
+        assert_eq!(strict("{}").get("value"), Some(&object(vec![])));
     }
 
     #[test]

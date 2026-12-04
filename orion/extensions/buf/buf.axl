@@ -2,7 +2,8 @@
 
 Configuration. Each directory reads its `buf.yaml` (else `buf.mod`), as rules_buf
 decodes it: as JSON when it is a JSON document, matching keys to fields as Go's
-`encoding/json` does (`"Version"` is `version`), else as YAML, whose keys match exactly;
+`encoding/json` does (`"Version"` is `version`) and decoding each occurrence of a
+repeated key in turn, else as YAML, whose keys match exactly;
 a JSON value of the wrong type for its field sends the file through the YAML decoding
 too, over what JSON set (a number that is not a 64-bit integer reads as its text, so
 it is not of the wrong type for a string here). It reads `version`, v1's `build.excludes` and v2's `modules`
@@ -122,14 +123,21 @@ def _list(dec: dict[str, typing.Any], value: typing.Any, have: list, go_type: st
         out.append(decoded)
     return (out, None)
 
+def _entries(dec: dict[str, typing.Any], value: typing.Any) -> list | None:
+    """A mapping's `(key, value)` entries in file order, every occurrence of a repeated key for JSON and its last for YAML, or None when `value` is not a mapping."""
+    if dec["json"]:
+        return value.entries if type(value) == "struct" else None
+    return list(value.items()) if type(value) == "dict" else None
+
 def _struct(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any], go_type: str, fields: dict[str, typing.Callable]) -> tuple:
-    """A mapping decoded into a Go struct holding `have`, as `(fields, error)`: each key that names a field decodes into it, in file order; a null keeps `have`."""
+    """A mapping decoded into a Go struct holding `have`, as `(fields, error)`: each entry whose key names a field decodes into it, in file order, so a JSON key's later occurrence decodes into what an earlier one set; a null keeps `have`."""
     if value == None:
         return (have, None)
-    if type(value) != "dict":
+    entries = _entries(dec, value)
+    if entries == None:
         return _mismatch(dec, value, go_type, have)
     out = dict(have)
-    for key, v in value.items():
+    for key, v in entries:
         name = _field(dec, key, list(fields.keys()))
         if name == None:
             continue
@@ -166,12 +174,39 @@ def _buf_module(is_json: bool, doc: typing.Any, have: dict[str, typing.Any]) -> 
     })
     return (module, err, dec["type_error"])
 
+def _repeats(value: typing.Any) -> list[str]:
+    """yaml.v3's error for each later occurrence of a key the JSON object `value` repeats, without its line numbers."""
+    if type(value) != "struct":
+        return []
+    keys = [key for key, _ in value.entries]
+    return [
+        "mapping key %s already defined" % orion.go_quote(key)
+        for i, key in enumerate(keys)
+        for later in keys[i + 1:]
+        if later == key
+    ]
+
+def _repeated_keys(doc: typing.Any) -> list[str]:
+    """yaml.v3's errors for the keys repeated in the mappings of the JSON document `doc` that it decodes into rules_buf's `BufModule`: the root, else its `build` and each of its `modules`, as yaml.v3 refuses such a mapping before decoding it."""
+    errors = _repeats(doc)
+    if errors or type(doc) != "struct":
+        return errors
+    for key, value in doc.entries:
+        if key == "build":
+            errors += _repeats(value)
+        elif key == "modules" and type(value) == "list":
+            for m in value:
+                errors += _repeats(m)
+    return errors
+
 def _parse_config(ctx: orion.ConfigureContext, path: str) -> tuple | None:
     """rules_buf's `parseJsonOrYaml` of the config file `path`, as `(module, error)`, or None when it does not exist.
 
     The file decodes as JSON when it is a JSON document. When it is not, or when a JSON
     value has the wrong type for its field, the YAML decoding of the file goes over
-    whatever JSON decoded, as Go decodes both into one struct."""
+    whatever JSON decoded, as Go decodes both into one struct. YAML refuses a JSON
+    document that repeats a key in a mapping it decodes, which `yaml_document`, keeping
+    the key's last value, does not tell, so the JSON document's keys tell it."""
     as_json = ctx.extract("json", path)
     if as_json == None:
         return None
@@ -183,6 +218,9 @@ def _parse_config(ctx: orion.ConfigureContext, path: str) -> tuple | None:
     as_yaml = ctx.extract("yaml", path)
     if as_yaml.error:
         return (None, as_yaml.error)
+    repeated = [] if as_json.error else _repeated_keys(as_json.value)
+    if repeated:
+        return (None, "yaml: unmarshal errors:\n  " + "\n  ".join(repeated))
     module, err, _ = _buf_module(False, as_yaml.value, module)
     return (module, err)
 
