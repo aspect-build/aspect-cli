@@ -910,34 +910,40 @@ impl RecordFile {
         record: TaskRecord,
         git_root: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
-        Self::begin_at(dir, record, git_root, SystemTime::now())
+        let file = Self::unsaved(dir, record, git_beside(git_root));
+        file.save()?;
+        Ok(file)
     }
 
-    /// [`begin`](Self::begin), the task started `started` (its end is
-    /// `started` plus its duration).
-    pub fn begin_at(
+    /// Write `record`, a run that ended before it began, at `dir/task.json`
+    /// once, whole: with the git details of `git_root` that come within
+    /// [`GIT_WAIT`].
+    pub fn write_ended(
         dir: &Path,
         record: TaskRecord,
         git_root: Option<PathBuf>,
-        started: SystemTime,
-    ) -> io::Result<Arc<Self>> {
-        let git = git_root.map(|root| {
-            let (tx, rx) = mpsc::channel();
-            let _ = std::thread::Builder::new()
-                .name("history-git".into())
-                .spawn(move || read_git(&root, &tx));
-            rx
-        });
-        Self::begin_with(dir, record, git, started)
+    ) -> io::Result<()> {
+        let file = Self::unsaved(dir, record, git_beside(git_root));
+        let git = file.git_details();
+        file.record.lock().unwrap().git = git;
+        file.save()
     }
 
-    /// [`begin_at`](Self::begin_at), the git details taken from `git`.
+    /// [`begin`](Self::begin), the git details taken from `git`.
+    #[cfg(test)]
     fn begin_with(
         dir: &Path,
-        mut record: TaskRecord,
+        record: TaskRecord,
         git: Option<Receiver<GitPart>>,
-        started: SystemTime,
     ) -> io::Result<Arc<Self>> {
+        let file = Self::unsaved(dir, record, git);
+        file.save()?;
+        Ok(file)
+    }
+
+    /// The record at `dir/task.json`, not yet written, its git details
+    /// taken from `git`, as started now.
+    fn unsaved(dir: &Path, mut record: TaskRecord, git: Option<Receiver<GitPart>>) -> Arc<Self> {
         let secrets = record.secret_values();
         if record.argv_redacted {
             // Begun redacted ([`recorded_argv`]'s fallback): its secret
@@ -945,24 +951,21 @@ impl RecordFile {
             record.argv = redact_argv(&record.argv, &record.secret_flags, &record.value_shorts);
             record.typed_argv.clear();
         }
-        let file = Arc::new(Self {
+        Arc::new(Self {
             path: dir.join(FILE_NAME),
             record: Mutex::new(record),
-            started,
+            started: SystemTime::now(),
             secrets,
             git: Mutex::new(git),
             git_read: Mutex::new(None),
-        });
-        file.save()?;
-        Ok(file)
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// When the task started: when its record began, unless it was begun
-    /// as started earlier ([`begin_at`](Self::begin_at)).
+    /// When the record began, as the task's start.
     pub fn started(&self) -> SystemTime {
         self.started
     }
@@ -1191,6 +1194,18 @@ pub fn read(path: &Path) -> Option<TaskRecord> {
 enum GitPart {
     Head(Git),
     Dirty(bool),
+}
+
+/// [`read_git`] of `git_root` on a thread of its own, its answers on the
+/// returned channel; None without a root.
+fn git_beside(git_root: Option<PathBuf>) -> Option<Receiver<GitPart>> {
+    git_root.map(|root| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("history-git".into())
+            .spawn(move || read_git(&root, &tx));
+        rx
+    })
 }
 
 /// Send the repository's commit and branch, then whether tracked files
@@ -2344,8 +2359,7 @@ mod tests {
                 status: "running".into(),
                 ..Default::default()
             };
-            let file =
-                RecordFile::begin_with(dir.path(), record, Some(rx), SystemTime::now()).unwrap();
+            let file = RecordFile::begin_with(dir.path(), record, Some(rx)).unwrap();
             file.end(Duration::ZERO, Some(0), String::new(), String::new(), false);
             let want = want.map(|dirty| Git {
                 dirty,

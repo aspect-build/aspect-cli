@@ -1034,8 +1034,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// body, no Bazel. For a run a stop reached during the CLI's start-up,
     /// with the start-up stage it came in (`stopped_in`), and for a bridged
     /// run whose TUI was gone before it began, so nothing would watch it.
-    /// The run is recorded as started when this process did
-    /// ([`crate::startup::process_start`]), and as lasting until now.
+    /// The record is written once, already ended
+    /// ([`History::keep_stopped_run`](crate::engine::history::History::keep_stopped_run)),
+    /// as started when this process did ([`crate::startup::process_start`])
+    /// and lasting until now.
     /// Nothing for a task that keeps no history, nor for an explicit task ID
     /// an earlier run used ([`clashing_run`]), which the task would have
     /// been refused.
@@ -1055,10 +1057,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             return Ok(());
         }
         let ran = crate::startup::process_start().elapsed();
-        env.history.begin_task(
+        let now = std::time::SystemTime::now();
+        env.history.keep_stopped_run(
             &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
             HistoryTaskStart {
-                started: std::time::SystemTime::now().checked_sub(ran),
                 name: task_name,
                 kind: task.kind(),
                 group: task.group().clone(),
@@ -1066,12 +1068,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 workspace: Some(env.bazel_root_dir.clone()),
                 git_root: env.git_root_dir.clone(),
             },
+            now.checked_sub(ran).unwrap_or(now),
+            ran,
+            exit_code,
+            stopped_in,
         );
-        if let Some(stage) = stopped_in {
-            env.history.note_stopped_in(stage);
-        }
-        env.history
-            .end_task(ran, Some(exit_code), String::new(), String::new(), true);
         Ok(())
     }
 
@@ -1140,7 +1141,6 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                     cli_version: env.cli_version.clone(),
                     workspace: Some(env.bazel_root_dir.clone()),
                     git_root: env.git_root_dir.clone(),
-                    started: None,
                 },
             );
         } else {

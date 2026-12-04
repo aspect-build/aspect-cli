@@ -24,8 +24,8 @@
 //! workspace's folder, is refused to a task that keeps a history (see
 //! [`History::earlier_run`]). A task that keeps a history (every task but one
 //! that sets `task(keep_history = False)`) has its entry made when it starts
-//! (or, for a run a stop ended before its task began, as it ends), holding
-//! its record, `task.json` (see [`task_record`]): what ran, where,
+//! (or, for a run a stop ended before its task began, as it ends, its record
+//! alone, [`History::keep_stopped_run`]), holding its record, `task.json` (see [`task_record`]): what ran, where,
 //! how it ended, and each of its Bazel invocations, with a summary of each
 //! one's build event stream; and its output, `output.log` and `output.ansi`
 //! (see [`crate::out::keep_output`]). A subfolder per Bazel invocation that
@@ -1009,9 +1009,6 @@ pub fn read_entry(dir: &Path) -> Kept {
 /// What a task's record starts with, beside its command line.
 #[derive(Debug, Clone, Default)]
 pub struct TaskStart {
-    /// When the run started, for a record made after its start (a run a
-    /// stop ended before its task began); now when None.
-    pub started: Option<SystemTime>,
     pub name: String,
     pub kind: String,
     pub group: Vec<String>,
@@ -1178,9 +1175,8 @@ impl History {
         *self.typed.lock().unwrap() = typed;
     }
 
-    /// [`begin`](Self::begin) the task invocation `task_id`, as started at
-    /// `start.started` (now, by default), and make its entry with its record,
-    /// `task.json`, in it. An entry that cannot be made
+    /// [`begin`](Self::begin) the task invocation `task_id`, and make its
+    /// entry with its record, `task.json`, in it. An entry that cannot be made
     /// leaves the task without one, quietly: a history is a convenience, and
     /// a task with no build to keep files for should not warn about it.
     /// Nothing once a forced exit began ([`end_forced`]), which waits for a
@@ -1194,16 +1190,87 @@ impl History {
         }
         #[cfg(test)]
         std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
-        let at = start.started.unwrap_or_else(SystemTime::now);
-        self.begin_at(task_id, at);
+        let started = SystemTime::now();
+        self.begin_at(task_id, started);
         let dir = match self.current.lock().unwrap().as_ref() {
             Some(invocation) => invocation.dir.clone(),
             None => return,
         };
+        let git_root = start.git_root.clone();
+        let record = self.new_record(task_id, start, started);
+        let made = self
+            .make_dir(&dir)
+            .and_then(|()| RecordFile::begin(&dir, record, git_root));
+        match made {
+            Ok(file) => {
+                // Everything the task writes from now on, beside its record.
+                match crate::out::keep_output(&dir, file.secrets().to_vec()) {
+                    Ok(generation) => *self.output.lock().unwrap() = Some(generation),
+                    Err(e) => tracing::debug!("no output files in {}: {e}", dir.display()),
+                }
+                *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
+                *self.task_record.lock().unwrap() = Some(file.clone());
+                // A forced exit that gave up waiting for this record: ended
+                // here, as it would have ended it.
+                if FORCED_EXIT.load(Ordering::SeqCst) {
+                    not_running(&file);
+                    write_forced_end(&file, FORCED_CODE.load(Ordering::SeqCst));
+                }
+            }
+            Err(e) => tracing::debug!("no history record for this task in {}: {e}", dir.display()),
+        }
+    }
+
+    /// Keep the run `task_id`, which a stop ended before its task began, in
+    /// one write: its entry made with its record already ended (cancelled,
+    /// `exit_code`, the start-up stage the stop came in, `stopped_in`), as
+    /// started at `started` and lasting `duration`, with the git details that
+    /// come within a moment. No output files, and nothing published as
+    /// [`RUNNING`]: the record is never seen running. Nothing once a forced
+    /// exit began ([`end_forced`]), which waits for one being written
+    /// ([`BEGINNING`]), so the record is written whole or not at all.
+    pub fn keep_stopped_run(
+        &self,
+        task_id: &str,
+        start: TaskStart,
+        started: SystemTime,
+        duration: Duration,
+        exit_code: u8,
+        stopped_in: Option<&str>,
+    ) {
+        BEGINNING.store(true, Ordering::SeqCst);
+        let _beginning = Beginning;
+        if FORCED_EXIT.load(Ordering::SeqCst) {
+            return;
+        }
+        self.begin_at(task_id, started);
+        let dir = match self.current.lock().unwrap().as_ref() {
+            Some(invocation) => invocation.dir.clone(),
+            None => return,
+        };
+        let git_root = start.git_root.clone();
+        let mut record = self.new_record(task_id, start, started);
+        record.status = "ended".into();
+        record.ended = Some(task_record::timestamp(started + duration));
+        record.duration_ms = Some(duration.as_millis() as u64);
+        record.exit_code = Some(exit_code);
+        record.cancelled = true;
+        record.stopped_in = stopped_in.map(str::to_owned);
+        let written = self
+            .make_dir(&dir)
+            .and_then(|()| RecordFile::write_ended(&dir, record, git_root));
+        if let Err(e) = written {
+            tracing::debug!("no history record for this run in {}: {e}", dir.display());
+        }
+    }
+
+    /// The record of the task invocation `task_id` as it begins, `running`,
+    /// started at `started`, with the command line it runs with.
+    fn new_record(&self, task_id: &str, start: TaskStart, started: SystemTime) -> TaskRecord {
         let (argv, secret_flags, value_shorts) = self.command_line.lock().unwrap().clone();
         let typed = self.typed.lock().unwrap().clone();
         let (argv, argv_redacted) = task_record::recorded_argv(&argv, &typed);
-        let record = TaskRecord {
+        TaskRecord {
             schema: task_record::SCHEMA,
             status: "running".into(),
             cli_version: start.cli_version,
@@ -1224,29 +1291,8 @@ impl History {
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             workspace: start.workspace.map(|w| w.to_string_lossy().into_owned()),
-            started: task_record::timestamp(at),
+            started: task_record::timestamp(started),
             ..Default::default()
-        };
-        let made = self
-            .make_dir(&dir)
-            .and_then(|()| RecordFile::begin_at(&dir, record, start.git_root, at));
-        match made {
-            Ok(file) => {
-                // Everything the task writes from now on, beside its record.
-                match crate::out::keep_output(&dir, file.secrets().to_vec()) {
-                    Ok(generation) => *self.output.lock().unwrap() = Some(generation),
-                    Err(e) => tracing::debug!("no output files in {}: {e}", dir.display()),
-                }
-                *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
-                *self.task_record.lock().unwrap() = Some(file.clone());
-                // A forced exit that gave up waiting for this record: ended
-                // here, as it would have ended it.
-                if FORCED_EXIT.load(Ordering::SeqCst) {
-                    not_running(&file);
-                    write_forced_end(&file, FORCED_CODE.load(Ordering::SeqCst));
-                }
-            }
-            Err(e) => tracing::debug!("no history record for this task in {}: {e}", dir.display()),
         }
     }
 
@@ -1679,14 +1725,6 @@ impl History {
         }
     }
 
-    /// A stop came in the CLI's start-up `stage`, before the task began: its
-    /// record says so (`stopped_in`). Nothing without a record.
-    pub fn note_stopped_in(&self, stage: &str) {
-        if let Some(file) = self.task_record.lock().unwrap().as_ref() {
-            file.update(|r| r.stopped_in = Some(stage.to_owned()));
-        }
-    }
-
     /// The task has ended: its record says how long it ran (`duration`, as
     /// its closing line says, the screen held for its reader left out) and
     /// how it ended, with the summaries of its builds whose streams are
@@ -1856,9 +1894,9 @@ impl History {
     }
 
     /// [`begin`](Self::begin) the task invocation `task_id`, as started
-    /// `at`.
-    fn begin_at(&self, task_id: &str, at: SystemTime) {
-        let dir = self.folder().join(format!("{}-{task_id}", stamp(at)));
+    /// `started`.
+    fn begin_at(&self, task_id: &str, started: SystemTime) {
+        let dir = self.folder().join(format!("{}-{task_id}", stamp(started)));
         *self.current.lock().unwrap() = Some(Invocation {
             dir,
             bazel_invocations: 0,
