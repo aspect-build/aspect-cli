@@ -1830,14 +1830,18 @@ mod tests {
 
     /// A test's screen, put in [`HELD`] as a take would, and the threads
     /// reading what its release writes, cleaned up however the test ends.
-    /// The cleanup reads every destination the release could still be stuck
-    /// writing to and the test has not read, waits (5 s at most) for the
-    /// release to end, releases the screen itself if no release took it,
-    /// and stops and joins the readers. Each read end has one reader at
-    /// most: two on one end could each see it readable, one take the bytes
-    /// and the other block for good.
+    /// The cleanup starts the terminal's output again
+    /// ([`Self::resume_output`]), reads every destination the release
+    /// could still be stuck writing to and the test has not read, waits (5 s
+    /// at most) for the release to end, releases the screen itself if no
+    /// release took it, and stops and joins the readers. Each read end has
+    /// one reader at most: two on one end could each see it readable, one
+    /// take the bytes and the other block for good.
     struct ScreenTest {
         generation: u64,
+        /// The screen's terminal, for [`Self::stall_output`] and
+        /// [`Self::resume_output`].
+        tty: File,
         /// The destinations' read ends (a pty's master, a pipe's) not read
         /// yet, by their place in `hold`'s `stuck_on`.
         stuck_on: Vec<Option<OwnedFd>>,
@@ -1860,6 +1864,7 @@ mod tests {
             let one = SCREEN_TESTS.lock().unwrap_or_else(|p| p.into_inner());
             let test = ScreenTest {
                 generation,
+                tty: tty.try_clone().unwrap(),
                 stuck_on: stuck_on.into_iter().map(Some).collect(),
                 readers: vec![],
                 _one: one,
@@ -1890,9 +1895,42 @@ mod tests {
             test
         }
 
-        /// Read `hold`'s `stuck_on[which]` from now until the cleanup; a
-        /// no-op once it is read.
+        /// A screen of `generation` held on a new pty's slave, its terminal
+        /// stalled ([`Self::stall_output`]) and its master the one
+        /// destination a release gets stuck on (`stuck_on[0]`); with the
+        /// slave and its modes from before the screen.
+        fn stalled(generation: u64) -> (ScreenTest, File, Termios) {
+            let pty = private_pty();
+            let tty = File::from(pty.slave);
+            let before = termios::tcgetattr(&tty).unwrap();
+            let test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+            test.stall_output();
+            (test, tty, before)
+        }
+
+        /// The terminal made to take no output, so a release's write to it
+        /// blocks until [`Self::read`]: its output stopped
+        /// (`tcflow(TCOOFF)`), then filled ([`fill`]). Each alone can let the
+        /// write through. A Linux pty moves what was written into its
+        /// master's queue on a kernel worker, which may run after `fill`
+        /// found the pty full and make room again; a macOS one queues a
+        /// stopped terminal's output until its queue is full.
+        fn stall_output(&self) {
+            termios::tcflow(&self.tty, termios::FlowArg::TCOOFF).unwrap();
+            fill(&self.tty);
+        }
+
+        /// The terminal's output started again ([`Self::stall_output`]); a
+        /// no-op when it was not stopped.
+        fn resume_output(&self) {
+            let _ = termios::tcflow(&self.tty, termios::FlowArg::TCOON);
+        }
+
+        /// Start the terminal's output again ([`Self::resume_output`]), and
+        /// read `hold`'s `stuck_on[which]` from now until the cleanup, unless
+        /// it is being read already.
         fn read(&mut self, which: usize) {
+            self.resume_output();
             let Some(from) = self.stuck_on[which].take() else {
                 return;
             };
@@ -1917,6 +1955,7 @@ mod tests {
 
     impl Drop for ScreenTest {
         fn drop(&mut self) {
+            self.resume_output();
             for which in 0..self.stuck_on.len() {
                 self.read(which);
             }
@@ -1945,7 +1984,8 @@ mod tests {
     }
 
     /// `file` (a pipe's write end, a pty's slave) written to until it takes
-    /// no more: a write that blocks on it waits for its reader.
+    /// no more for now: a write that blocks on a pipe waits for its reader;
+    /// a pty may take more without one ([`ScreenTest::stall_output`]).
     fn fill(file: &File) {
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
         let flags = OFlag::from_bits_truncate(fcntl(file, FcntlArg::F_GETFL).unwrap());
@@ -1956,21 +1996,23 @@ mod tests {
     }
 
     /// Until a release on another thread has begun: [`HELD`] holds no
-    /// screen, or has been locked throughout the last 20 ms, which is the
-    /// release stuck giving the terminal back: what else locks it (a spawn
-    /// asking whether a screen holds the terminal, a forwarder) lets go at
-    /// once.
-    fn wait_for_the_release() {
-        const STUCK: Duration = Duration::from_millis(20);
+    /// screen, or has been locked throughout twice [`RELEASE_DRAIN`], which
+    /// is the release stuck giving the terminal back: a release that writes
+    /// waits at most [`RELEASE_DRAIN`] under it (its drain), and what else
+    /// locks it (a spawn asking whether a screen holds the terminal, a
+    /// forwarder) lets go at once. Whether the release is stuck, rather than
+    /// through giving the terminal back.
+    fn wait_for_the_release() -> bool {
+        const STUCK: Duration = RELEASE_DRAIN.saturating_mul(2);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut locked_since = None;
         loop {
             match HELD.try_lock() {
-                Ok(h) if h.is_none() => return,
-                Err(TryLockError::Poisoned(p)) if p.get_ref().is_none() => return,
+                Ok(h) if h.is_none() => return false,
+                Err(TryLockError::Poisoned(p)) if p.get_ref().is_none() => return false,
                 Err(TryLockError::WouldBlock) => {
                     if locked_since.get_or_insert_with(Instant::now).elapsed() >= STUCK {
-                        return;
+                        return true;
                     }
                 }
                 _ => locked_since = None,
@@ -1978,6 +2020,15 @@ mod tests {
             assert!(Instant::now() < deadline, "the release never began");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// [`wait_for_the_release`], failing the test unless the release is
+    /// stuck on the stalled terminal ([`ScreenTest::stall_output`]).
+    fn wait_for_the_stuck_release() {
+        assert!(
+            wait_for_the_release(),
+            "the release went through the stalled terminal"
+        );
     }
 
     /// A thread claiming `tty` as a take does ([`claim`]), sending on the
@@ -1997,21 +2048,18 @@ mod tests {
     /// A take on another thread while a release gives the terminal back
     /// saves the terminal's own modes, not the screen's, and so leaves them
     /// on its own release. The release is stopped as it begins writing to
-    /// the terminal, which takes no output (a pty nobody reads), and the pty
-    /// is read once the take has claimed the terminal, or waited for it.
+    /// the terminal, which takes no output ([`ScreenTest::stall_output`]),
+    /// and the pty is read once the take has claimed the terminal, or
+    /// waited for it.
     #[test]
     fn a_take_during_a_release_saves_the_terminals_own_modes() {
-        let pty = private_pty();
-        let tty = File::from(pty.slave);
-        let before = termios::tcgetattr(&tty).unwrap();
-        assert!(before.local_flags.contains(LocalFlags::ECHO));
-        fill(&tty);
         // Apart from every take's and the crash tests' generations.
         let generation = u64::MAX - 1;
-        let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+        let (mut test, tty, before) = ScreenTest::stalled(generation);
+        assert!(before.local_flags.contains(LocalFlags::ECHO));
 
         let releasing = std::thread::spawn(move || release_screen(generation, true));
-        wait_for_the_release();
+        wait_for_the_stuck_release();
         let (was_claimed, taking) = claiming(&tty);
         // A take that does not wait for the release claims the terminal in
         // this time, with the release stuck before its mode restore.
@@ -2040,15 +2088,11 @@ mod tests {
     /// had only once the modes are back.
     #[test]
     fn the_screen_is_seen_gone_only_with_the_terminal_given_back() {
-        let pty = private_pty();
-        let tty = File::from(pty.slave);
-        let before = termios::tcgetattr(&tty).unwrap();
-        fill(&tty);
         let generation = u64::MAX - 3;
-        let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+        let (mut test, tty, before) = ScreenTest::stalled(generation);
 
         let releasing = std::thread::spawn(move || release_screen(generation, true));
-        wait_for_the_release();
+        wait_for_the_stuck_release();
         let observing = {
             let tty = tty.try_clone().unwrap();
             std::thread::spawn(move || {
@@ -2133,12 +2177,8 @@ mod tests {
     /// terminal is ready.
     #[test]
     fn release_all_returns_while_a_release_is_stuck_on_the_terminal() {
-        let pty = private_pty();
-        let tty = File::from(pty.slave);
-        let before = termios::tcgetattr(&tty).unwrap();
-        fill(&tty);
         let generation = u64::MAX - 4;
-        let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+        let (mut test, tty, before) = ScreenTest::stalled(generation);
         let _crash = super::crash::tests::CRASH_TESTS
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -2146,7 +2186,7 @@ mod tests {
         super::crash::remember_for_crash(generation, tty.as_raw_fd(), &before, 1, 2, true);
 
         let releasing = std::thread::spawn(move || release_screen(generation, true));
-        wait_for_the_release();
+        wait_for_the_stuck_release();
         let (ended, has_ended) = std::sync::mpsc::channel();
         let exiting = std::thread::spawn(move || {
             let _ = ended.send(release_all());
