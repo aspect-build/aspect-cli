@@ -48,7 +48,22 @@
      "minLength": 1,
      "description": "Why the case no longer runs: its expected output depends only on a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops. The importer writes it from sources.json; the harness leaves the case out."
     },
-    "reference_skew": {"type": "string", "minLength": 1, "description": "Why the reference binary pinned in orion/parity/reference/versions.json does not reproduce the expected output; the case is also tagged reference-skew."}
+    "reference_skew": {
+     "description": "Why the reference binary pinned in orion/parity/reference/versions.json does not reproduce the expected output; the case is also tagged reference-skew. A string when the generator an imported suite runs differs from the reference; an object for a deliberate difference that docs/orion/plan.md lists under Known differences, which every orion-regressions case with a skew must use.",
+     "oneOf": [
+      {"type": "string", "minLength": 1},
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": ["reason", "reference", "upstream"],
+       "properties": {
+        "reason": {"type": "string", "minLength": 1, "description": "What Orion does in this case, and why."},
+        "reference": {"type": "string", "minLength": 1, "description": "What the reference does instead, and why that is wrong."},
+        "upstream": {"type": "string", "pattern": "^(none filed yet|https://github\\.com/aspect-build/aspect-gazelle/(issues|pull)/[0-9]+)$", "description": "The aspect-gazelle issue or pull request about the difference, or exactly 'none filed yet'."}
+       }
+      }
+     ]
+    }
       }
     }
   }

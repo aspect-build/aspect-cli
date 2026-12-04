@@ -47,9 +47,9 @@ pub struct Case {
     /// also carries the `reference-skew` tag, and the reference engine skips it,
     /// so `settle` refuses it. An imported case's expected output stays the
     /// upstream suite's; a hand-authored case's is Orion's, for a difference the
-    /// plan's known differences document.
+    /// plan's known differences document ([`ReferenceSkew::Difference`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference_skew: Option<String>,
+    pub reference_skew: Option<ReferenceSkew>,
     /// Why this imported case's expected output is the pinned reference's,
     /// which `orion-parity settle` wrote, rather than the upstream suite's:
     /// how the generator the suite runs differs from the reference. The
@@ -67,6 +67,82 @@ pub struct Case {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub check_stdio: bool,
 }
+
+/// Why the pinned reference does not reproduce a case's expected output.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ReferenceSkew {
+    /// The generator an imported suite runs differs from the pinned reference,
+    /// so the suite's expected output is not the reference's.
+    Reason(String),
+    /// Orion deliberately differs from the reference, which is wrong in this
+    /// case; `docs/orion/plan.md` lists it under Known differences.
+    Difference(KnownDifference),
+}
+
+/// A deliberate difference from the reference that a case pins, recorded so
+/// the list of differences can be audited and reported upstream.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KnownDifference {
+    /// What Orion does in this case, and why.
+    pub reason: String,
+    /// What the reference does instead, and why that is wrong.
+    pub reference: String,
+    /// The aspect-gazelle issue or pull request about the difference, or
+    /// exactly [`NONE_FILED`].
+    pub upstream: String,
+}
+
+/// The `upstream` of a [`KnownDifference`] nobody has reported yet.
+pub const NONE_FILED: &str = "none filed yet";
+
+/// The URL prefixes an `upstream` link may have.
+const UPSTREAM_PREFIXES: [&str; 2] = [
+    "https://github.com/aspect-build/aspect-gazelle/issues/",
+    "https://github.com/aspect-build/aspect-gazelle/pull/",
+];
+
+impl ReferenceSkew {
+    /// The text the engines report for a skipped case.
+    pub fn reason(&self) -> &str {
+        match self {
+            ReferenceSkew::Reason(r) => r,
+            ReferenceSkew::Difference(d) => &d.reason,
+        }
+    }
+
+    /// Checks a [`KnownDifference`]: every field set, and `upstream` either
+    /// [`NONE_FILED`] or an aspect-gazelle issue or pull request URL.
+    fn validate(&self) -> Result<()> {
+        match self {
+            ReferenceSkew::Reason(r) if r.is_empty() => bail!("empty reference_skew"),
+            ReferenceSkew::Reason(_) => Ok(()),
+            ReferenceSkew::Difference(d) => {
+                if d.reason.is_empty() || d.reference.is_empty() {
+                    bail!("reference_skew needs a reason and what the reference does");
+                }
+                let numbered = UPSTREAM_PREFIXES.iter().any(|p| {
+                    d.upstream
+                        .strip_prefix(p)
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                });
+                if d.upstream != NONE_FILED && !numbered {
+                    bail!(
+                        "reference_skew upstream {:?} must be an aspect-gazelle issue or pull request URL, or {NONE_FILED:?}",
+                        d.upstream
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The hand-authored suite, whose reference skews are all deliberate
+/// differences and so must say what the reference does and whether it was
+/// reported.
+pub const REGRESSIONS_SUITE: &str = "orion-regressions";
 
 fn default_true() -> bool {
     true
@@ -141,6 +217,17 @@ impl Corpus {
             }
             if case.reference.is_empty() {
                 bail!("{}: no reference", case.id);
+            }
+            if let Some(skew) = &case.reference_skew {
+                skew.validate().with_context(|| case.id.clone())?;
+                if case.suite() == REGRESSIONS_SUITE
+                    && !matches!(skew, ReferenceSkew::Difference(_))
+                {
+                    bail!(
+                        "{}: a hand-authored case's reference_skew must be a known difference: {{\"reason\", \"reference\", \"upstream\"}}",
+                        case.id
+                    );
+                }
             }
             match &case.source {
                 Source::Fixture { fixture } => {
@@ -219,6 +306,58 @@ mod tests {
         let tier2_fixture = r#"{"version":1,"cases":[
             {"id":"s/a","tier":2,"source":{"fixture":"f"},"languages":["go"],"reference":"r","arguments":[]}]}"#;
         assert!(parse(tier2_fixture).is_err());
+    }
+
+    #[test]
+    fn reference_skews() {
+        let case = |id: &str, skew: &str| {
+            format!(
+                r#"{{"version":1,"cases":[{{"id":"{id}","tier":1,"source":{{"fixture":"f"}},
+                "languages":["js"],"reference":"r","arguments":[],"reference_skew":{skew}}}]}}"#
+            )
+        };
+        let difference = |upstream: &str| {
+            format!(
+                r#"{{"reason":"Orion fails","reference":"writes a broken rule","upstream":"{upstream}"}}"#
+            )
+        };
+        let c = parse(&case("s/a", r#""older core""#)).unwrap();
+        assert_eq!(
+            c.cases[0].reference_skew.as_ref().unwrap().reason(),
+            "older core"
+        );
+        let c = parse(&case("orion-regressions/a", &difference(NONE_FILED))).unwrap();
+        assert_eq!(
+            c.cases[0].reference_skew.as_ref().unwrap().reason(),
+            "Orion fails"
+        );
+        for upstream in [
+            "https://github.com/aspect-build/aspect-gazelle/issues/12",
+            "https://github.com/aspect-build/aspect-gazelle/pull/3",
+        ] {
+            assert!(
+                parse(&case("s/a", &difference(upstream))).is_ok(),
+                "{upstream}"
+            );
+        }
+        for upstream in [
+            "",
+            "none",
+            "https://github.com/aspect-build/aspect-gazelle/issues/",
+            "https://github.com/aspect-build/aspect-gazelle/issues/12#x",
+            "https://github.com/other/repo/issues/12",
+        ] {
+            assert!(
+                parse(&case("s/a", &difference(upstream))).is_err(),
+                "{upstream}"
+            );
+        }
+        assert!(parse(&case("orion-regressions/a", r#""free text""#)).is_err());
+        assert!(parse(&case("s/a", r#""""#)).is_err());
+        let missing = r#"{"reason":"Orion fails","upstream":"none filed yet"}"#;
+        assert!(parse(&case("s/a", missing)).is_err());
+        let unknown = r#"{"reason":"a","reference":"b","upstream":"none filed yet","x":1}"#;
+        assert!(parse(&case("s/a", unknown)).is_err());
     }
 
     #[test]

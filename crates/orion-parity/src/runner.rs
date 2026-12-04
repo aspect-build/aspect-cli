@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build_file;
 use crate::compare::{self, Mismatch, Shape, is_build_file};
-use crate::corpus::{Case, Oracle, Source};
+use crate::corpus::{Case, Oracle, ReferenceSkew, Source};
 use crate::engine::{Engine, EngineInput, EngineOutput};
 use crate::fixture::{self, BUILD_WANT, Fixture};
 
@@ -215,7 +215,7 @@ fn try_run_case(
         languages: &case.languages,
         module: fixture.module.as_deref(),
         reference: &case.reference,
-        reference_skew: case.reference_skew.as_deref(),
+        reference_skew: case.reference_skew.as_ref().map(ReferenceSkew::reason),
         oracle: case.oracle,
     };
     if let Some(reason) = engine.skip_reason(&input) {

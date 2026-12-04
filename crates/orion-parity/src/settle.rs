@@ -38,7 +38,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::compare::is_build_file;
-use crate::corpus::{Case, Oracle, Source};
+use crate::corpus::{Case, Oracle, ReferenceSkew, Source};
 use crate::engine::{Engine, EngineInput};
 use crate::fixture::{
     self, ARGUMENTS, EXPECTED_EXIT_CODE, EXPECTED_STDERR, EXPECTED_STDOUT, Fixture, clean_output,
@@ -173,7 +173,7 @@ pub fn settle(
         languages: &case.languages,
         module: fixture.module.as_deref(),
         reference: &case.reference,
-        reference_skew: case.reference_skew.as_deref(),
+        reference_skew: case.reference_skew.as_ref().map(ReferenceSkew::reason),
         oracle: case.oracle,
     };
     if let Some(reason) = engine.skip_reason(&input) {

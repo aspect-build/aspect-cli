@@ -70,7 +70,7 @@
 //! | `tags` | free-form labels; Gazelle's `tests/` cases carry `v1` and/or `v2`, the cores the reference runs them on |
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
-//! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`, and the reference engine skips it) |
+//! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`, and the reference engine skips it): a string when an imported suite's generator differs from the reference, or for a deliberate difference the plan documents, `{"reason", "reference", "upstream"}`: what Orion does and why, what the reference does and why that is wrong, and the aspect-gazelle issue or pull request URL or exactly `none filed yet`; every `orion-regressions` skew is the latter |
 //! | `settled` | why the expected output is the pinned reference's, which `settle` wrote, rather than the imported suite's (optional) |
 //! | `retired` | why the case no longer runs: it tests only a behaviour Orion deliberately does not have, such as a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops, a non-goal or a documented difference (optional); `run` leaves it out |
 //!

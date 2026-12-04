@@ -1755,7 +1755,14 @@ cases are settled by the prebuilt the same way.
 
 ### Known differences
 
-Deliberate departures from a reference, each decided rather than left to parity:
+Deliberate departures from a reference, each decided rather than left to parity.
+Each entry names its fixtures and the aspect-gazelle issue or pull request about it,
+or says none is filed yet. A fixture of a difference carries Orion's expected output,
+and its `corpus.json` entry records the difference as a structured `reference_skew`:
+what Orion does and why (`reason`), what the reference does and why that is wrong
+(`reference`), and the same `upstream` link. A difference also gets a fixture of the
+nearest input where Orion still matches the reference, settled by the reference, so
+the boundary is pinned.
 
 - **buf before proto.** At a buf module root, rules_buf sets proto's
   `strip_import_prefix` to the root. In Gazelle a directory's proto settings are its
@@ -1794,6 +1801,7 @@ Deliberate departures from a reference, each decided rather than left to parity:
   srcs = ["index.ts"])` under the `# keep`, with the `js_library` load in place of
   the `ts_project` one; Orion leaves the file as it is. With `declaration = True` on
   the rule too, aspect-gazelle also deletes it; Orion leaves it, refusing nothing.
+  Upstream: none filed yet.
 - **Attributes a `js_library` lacks are removed or refused, as `assets` is.** When a
   `ts_project` becomes a `js_library`, aspect-gazelle deletes its tsconfig attributes
   (`tsconfig`, `declaration` and the rest it reflects) whatever their `# keep` or
@@ -1811,6 +1819,8 @@ Deliberate departures from a reference, each decided rather than left to parity:
     can't merge, such as `tsconfig = select({":cfg": ":a"})`, fails the same way.
   - On a rule that is already a `js_library`, aspect-gazelle deletes these
     attributes the same way; Orion removes or refuses them as above.
+
+  Upstream: none filed yet.
 - **Kept entries of a marked `assets` list count in the pinned-`srcs` check.** A
   `# keep` line between `assets =` and its list marks the value, and the merge
   drops a marked value whole, kept entries included (Gazelle v2's
@@ -1836,7 +1846,7 @@ Deliberate departures from a reference, each decided rather than left to parity:
     same error.
 
   aspect-gazelle could adopt the same check, counting the kept entries of a marked
-  list in `dropJsLibraryAssets`, a small follow-up there.
+  list in `dropJsLibraryAssets`, a small follow-up there. Upstream: none filed yet.
 - **No warning for a `package_json` library the run leaves missing.** With
   `js_tsconfig_package_deps`, a `ts_config` in a package without its own
   `package.json` depends on the `package_json` library of the package holding the
@@ -1875,7 +1885,7 @@ Deliberate departures from a reference, each decided rather than left to parity:
     aspect-gazelle exits 0 and merges both generated rules into it, so the group's
     target and the library are one rule, `visibility` added.
 
-  Both repros exit 1 in Orion with that error.
+  Both repros exit 1 in Orion with that error. Upstream: none filed yet.
 
 ### Scoreboard and ratchet
 

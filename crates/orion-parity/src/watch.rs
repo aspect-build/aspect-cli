@@ -537,7 +537,7 @@ pub(crate) fn check_case(
 /// Checks the tier-1 cases `cases` whose oracle is the tree, `jobs` at a
 /// time.
 pub fn tier1(parity_dir: &Path, cases: &[&crate::corpus::Case], jobs: usize) -> Vec<CaseReport> {
-    use crate::corpus::{Oracle, Source};
+    use crate::corpus::{Oracle, ReferenceSkew, Source};
     use crate::fixture::Fixture;
     let engine = Arc::new(OrionEngine::new(parity_dir));
     let cases: Vec<&&crate::corpus::Case> =
@@ -575,7 +575,7 @@ pub fn tier1(parity_dir: &Path, cases: &[&crate::corpus::Case], jobs: usize) -> 
             languages: &case.languages,
             module: module.as_deref(),
             reference: &case.reference,
-            reference_skew: case.reference_skew.as_deref(),
+            reference_skew: case.reference_skew.as_ref().map(ReferenceSkew::reason),
             oracle: case.oracle,
         };
         check_case(&engine, &case.id, &input)
