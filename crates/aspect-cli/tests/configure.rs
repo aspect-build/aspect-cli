@@ -2,7 +2,7 @@
 //! `use_orion_language` and generates BUILD files with them: it writes them,
 //! prints a diff and exits 1 when one would change, or prints them. With
 //! `--watch` it stays running and updates them after each change until
-//! Ctrl-C. An API version the CLI cannot run and an unknown `--lang` fail
+//! Ctrl-C, which ends it with the last cycle's result. An API version the CLI cannot run and an unknown `--lang` fail
 //! with a message instead. A task of the repository's own can run the
 //! pipeline with a driver of its own through
 //! `ctx.aspect.orion.run(driver = ...)`.
@@ -302,6 +302,41 @@ fn watch_updates_build_files_after_each_change_until_ctrl_c() {
         status.is_some()
     });
     assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", stderr());
+}
+
+#[test]
+fn watch_ends_with_the_last_cycles_result() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    let stderr_path = root.join("stderr.txt");
+    let mut files = with_example(SOURCES);
+    files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
+    let mut session = start_session(
+        &root,
+        &files,
+        &["configure", "--mode=diff", "--watch=no-rescan"],
+        &stderr_path,
+    );
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert!(stderr().contains("no changes"), "{}", stderr());
+
+    std::fs::write(root.join("lib/strings/c.ex"), "").expect("add a source");
+    wait_for(
+        "a cycle that finds the BUILD file stale",
+        &stderr_path,
+        || stderr().contains("failed (exit 1)"),
+    );
+
+    unsafe { libc::kill(session.0.id() as libc::pid_t, libc::SIGINT) };
+    let mut status = None;
+    wait_for("Ctrl-C to end the session", &stderr_path, || {
+        status = session.0.try_wait().expect("try_wait");
+        status.is_some()
+    });
+    assert_eq!(status.and_then(|s| s.code()), Some(1), "{}", stderr());
 }
 
 #[test]

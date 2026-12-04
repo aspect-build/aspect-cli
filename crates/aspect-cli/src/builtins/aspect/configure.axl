@@ -11,7 +11,8 @@ leaves the tree as a one-shot run would. A watcher can lose events without
 saying so, so while idle the session also rescans (`session.rescan()`, which
 reads no file) every 60 seconds by default and after the machine wakes from
 sleep, seen as the wall clock moving further than the monotonic clock, which
-stops while the machine sleeps. Ctrl-C ends the session.
+stops while the machine sleeps. Ctrl-C ends the session with the last
+cycle's exit code.
 """
 
 load("@aspect//starlark_format/profiles.axl", "profiles")
@@ -103,7 +104,8 @@ def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
     `rescan_ms` is not 0, a rescan whenever that long has passed since the
     last one or the machine woke from sleep, once no change is pending. A
     rescan reports only a cycle that wrote files or ended otherwise than the
-    cycle before."""
+    cycle before. Returns the exit code of the last cycle that ran, so a
+    session whose last cycle failed ends failed."""
 
     # Watch before the first cycle so edits made during it aren't missed.
     ws = watch.new(ctx)
@@ -118,7 +120,7 @@ def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
     woke = False
     for _tick in sleep_iter(_TICK_MS):
         if ws.cancellation.cancelled:
-            return 0
+            break
         mono, wall = monotonic(), now_ms()
         if (wall - tick_wall) - (mono - tick_mono) * 1000 > _SLEPT_MS:
             woke = True
@@ -138,7 +140,7 @@ def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
         if c != None and c.ran and (c.written or c.exit_code != last.exit_code):
             _report(ctx, c, last)
             last = c
-    return 0
+    return last.exit_code
 
 def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
     err, r = catch(ctx.aspect.orion.setup, target = ctx.args.target[0])
@@ -182,7 +184,7 @@ configure = task(
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.
 
-With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` works with `--watch`.""",
+With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before; Ctrl-C ends it with the last cycle's result. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` works with `--watch`.""",
     implementation = _impl,
     args = {
         "mode": args.string(
