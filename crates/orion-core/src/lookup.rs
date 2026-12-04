@@ -34,11 +34,13 @@
 //!
 //! A deferred provider's resolution depends on the index alone, so threads
 //! that race to resolve one compute the same result, and whichever is kept
-//! is the one every lookup sees. A thread resolves what a deferred provider
-//! leads to on its own stack, never waiting on another thread, so no two
-//! threads wait on each other and the thread that follows a cycle finds it
-//! on its own stack. A cycle is never kept: each lookup that meets one
-//! reports it from where it entered it.
+//! is the one every lookup sees. What depends on the lookup, the import it
+//! was looking up when it met the provider, is never kept: each lookup
+//! names it in the messages it gives. A thread resolves what a deferred
+//! provider leads to on its own stack, never waiting on another thread, so
+//! no two threads wait on each other and the thread that follows a cycle
+//! finds it on its own stack. An error is never kept: each lookup that
+//! meets a cycle reports it from where it entered it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -120,12 +122,42 @@ impl Key {
 }
 
 /// What a deferred provider resolves to: the rules, the messages of the
-/// imports met that nothing provides, and the imports looked up.
+/// deferred providers its import met whose imports nothing provides,
+/// whether nothing provides its own import (unless optional), and the
+/// imports looked up. A lookup adds the message of its own import
+/// ([`Resolved::messages`]).
 #[derive(Debug, Default)]
 struct Resolved {
     found: Vec<FindResult>,
     unresolved: Vec<String>,
+    unprovided: bool,
     specs: Vec<ImportSpec>,
+}
+
+impl Resolved {
+    /// The messages a lookup of `met` that met the deferred provider `d` of
+    /// record `r` gives: those of the providers its import met, then its
+    /// own when nothing provides its import.
+    fn messages(&self, r: &Record, d: &Deferred, met: &ImportSpec) -> Vec<String> {
+        let mut out = self.unresolved.clone();
+        if self.unprovided {
+            out.push(format!(
+                "{} is provided by import {:?} of language {}, which nothing provides",
+                step(met, r),
+                d.import.imp,
+                d.import.lang
+            ));
+        }
+        out
+    }
+}
+
+/// How messages name a deferred provider of record `r` met looking up `met`.
+fn step(met: &ImportSpec, r: &Record) -> String {
+    format!(
+        "import {:?} of language {} in //{}",
+        met.imp, met.lang, r.label.pkg
+    )
 }
 
 /// The deferred providers being resolved on this thread, outermost first,
@@ -161,9 +193,7 @@ fn expand(
                 Provider::Deferred(r, d) => {
                     let resolved = resolve(index, r, d, spec, chain)?;
                     answer.found.extend(resolved.found.iter().cloned());
-                    answer
-                        .unresolved
-                        .extend(resolved.unresolved.iter().cloned());
+                    answer.unresolved.extend(resolved.messages(r, d, spec));
                     answer.specs.extend(resolved.specs.iter().cloned());
                 }
             }
@@ -202,7 +232,7 @@ fn expand(
                 let resolved = resolve(index, r, d, spec, chain)?;
                 answer.specs.extend(resolved.specs.iter().cloned());
                 if resolved.found.is_empty() {
-                    passed_over.extend(resolved.unresolved.iter().cloned());
+                    passed_over.extend(resolved.messages(r, d, spec));
                     continue;
                 }
                 answer.found = unique(resolved.found.clone());
@@ -247,7 +277,8 @@ fn nearness(declared: &Label, from: &Label) -> i64 {
 
 /// What the deferred provider `d` of record `r`, met looking up `met`,
 /// resolves to: kept in the index's cache, or resolved on `chain`. The
-/// error is a cycle, or its import of one rule resolving to several.
+/// error is a cycle, or its import of one rule resolving to several; only
+/// the error names `met`, as what is kept is the same for every lookup.
 fn resolve(
     index: &RuleIndex,
     r: &Record,
@@ -259,10 +290,7 @@ fn resolve(
     if let Some(done) = index.resolved.0.lock().unwrap().get(&key) {
         return Ok(done.clone());
     }
-    let step = format!(
-        "import {:?} of language {} in //{}",
-        met.imp, met.lang, r.label.pkg
-    );
+    let step = step(met, r);
     if let Some(i) = chain.iter().position(|(k, _)| *k == key) {
         let steps: Vec<&str> = chain[i..]
             .iter()
@@ -289,11 +317,8 @@ fn resolve(
     }
     if d.import.optional {
         resolved.unresolved.clear();
-    } else if !found {
-        resolved.unresolved.push(format!(
-            "{step} is provided by import {:?} of language {}, which nothing provides",
-            d.import.imp, d.import.lang
-        ));
+    } else {
+        resolved.unprovided = !found;
     }
     let resolved = Arc::new(resolved);
     Ok(index
@@ -615,6 +640,30 @@ mod tests {
     }
 
     #[test]
+    fn a_message_names_the_import_each_lookup_looked_up() {
+        let records = || {
+            vec![
+                deferred("", imp("x", "missing"), &[("y", "first"), ("y", "second")]),
+                deferred("", imp("y", "second"), &[("z", "outer")]),
+            ]
+        };
+        let message = |i: &str| {
+            format!(
+                "//:me: import \"{i}\" of language y in // is provided by import \"missing\" of language x, which nothing provides"
+            )
+        };
+        for order in [["first", "second"], ["second", "first"]] {
+            let ix = index(records());
+            for i in order {
+                let a = find_from(&ix, "y", i, "//:me", false);
+                assert_eq!(a.unresolved, [message(i)], "{order:?}");
+            }
+            let outer = find_from(&ix, "z", "outer", "//:me", false);
+            assert_eq!(outer.unresolved, [message("second")], "{order:?}");
+        }
+    }
+
+    #[test]
     fn a_deferred_provider_resolving_only_to_the_importer_gives_it() {
         let ix = index(vec![
             deferred("", imp("x", "root/lib"), &[("agg", "self")]),
@@ -797,8 +846,8 @@ mod tests {
         assert!(ask("loud").found.is_empty());
     }
 
-    /// Deferred providers several levels deep, some unresolved, some
-    /// leading into a cycle.
+    /// Deferred providers several levels deep, some unresolved, one of them
+    /// providing two imports, and some leading into a cycle.
     fn tangled() -> Vec<Record> {
         let mut records = Vec::new();
         for i in 0..40 {
@@ -819,6 +868,11 @@ mod tests {
             };
             records.push(deferred(&pkg, several, &[("all", "all")]));
         }
+        records.push(deferred(
+            "p6",
+            imp("x", "missing"),
+            &[("d", "d41"), ("d", "d42")],
+        ));
         records.push(deferred("cyc", imp("d", "cyc1"), &[("d", "cyc0")]));
         records.push(deferred("cyc", imp("d", "cyc0"), &[("d", "cyc1")]));
         for i in 0..3 {
@@ -844,7 +898,7 @@ mod tests {
 
     #[test]
     fn lookups_answer_the_same_on_every_thread_in_any_order() {
-        let order: Vec<usize> = (0..=40).collect();
+        let order: Vec<usize> = (0..=42).collect();
         let mut want = ask_all(&index(tangled()), &order);
         want.sort_by_key(|(i, _)| *i);
         assert!(
