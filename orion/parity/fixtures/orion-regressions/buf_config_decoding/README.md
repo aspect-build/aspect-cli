@@ -25,7 +25,13 @@ field, with yaml.v3 over what JSON set:
 - `g`'s `BUILD` nulls keep the elements the earlier lists left, so its excludes are
   `x` and `q`, and only `g/q1` is excluded;
 - `u`'s lone surrogate escape `\ud800` is U+FFFD to Go, so the file is JSON and
-  `u/skip` is excluded.
+  `u/skip` is excluded;
+- `f`'s `1.5` and `l`'s `18446744073709551616` are the wrong type for `build`, and
+  `k`'s `2.5` for a module, under JSON and YAML alike: the config is logged and
+  ignored, so `f`, `k`, `k/m` and `l` are no module roots;
+- `o`'s `1.5` and `q`'s `18446744073709551615` are the wrong type for `name`, so YAML
+  decodes the file and refuses its repeated `build`: `o/skip` and `q/skip` are not
+  excluded.
 
 The expected output is from a Gazelle 0.54 binary with the proto and rules_buf
 v0.6.1 languages, in that order, as rules_buf's own suite builds it; no pinned

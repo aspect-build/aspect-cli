@@ -16,14 +16,17 @@
 //! `entries`, lists its `[key, value]` pairs in file order, every occurrence
 //! of a repeated key included: Go's decoder decodes each occurrence in turn
 //! into the field its key folds onto, so a later one merges into what an
-//! earlier one set, and an earlier one can fail on its type.
+//! earlier one set, and an earlier one can fail on its type. A number is an
+//! int when it fits a signed 64-bit integer and otherwise a record whose one
+//! field, `number`, is its text, so a reader tells it from a string, as Go's
+//! decoder refuses a number for a string field.
 //!
-//! The result of either is a record, schema version 1 for `jsonc` and 2 for
+//! The result of either is a record, schema version 1 for `jsonc` and 3 for
 //! `json_document`:
 //!
 //! | field | value |
 //! | --- | --- |
-//! | `value` | the document: objects are dicts for `jsonc` (keys sorted, a repeated key keeping its last value) and records of `entries` for `json_document`, arrays lists, numbers ints when they are integers that fit 64 bits and otherwise their text, or None when it does not parse |
+//! | `value` | the document: objects are dicts for `jsonc` (keys sorted, a repeated key keeping its last value) and records of `entries` for `json_document`, arrays lists, numbers ints when they fit a signed 64-bit integer and otherwise their text for `jsonc` and records of their `number` text for `json_document`, or None when it does not parse |
 //! | `error` | why it does not parse, or `""` |
 
 use std::fmt;
@@ -79,7 +82,7 @@ impl Kind for JsonDocument {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn arity(&self) -> usize {
@@ -178,9 +181,24 @@ fn escaped_unit(b: &[u8], i: usize) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(&e[2..]).ok()?, 16).ok()
 }
 
-/// A JSON value whose objects are records of their `[key, value]` entries in
-/// file order, as `json_document` returns it.
+/// A JSON value as `json_document` returns it: objects are records of their
+/// `[key, value]` entries in file order, and numbers that are not `i64`s are
+/// records of their text.
+///
+/// Under serde_json's `arbitrary_precision` feature, which this crate enables
+/// and starlark enables in the engine, a number that is neither an `i64` nor a
+/// `u64` reaches the visitor as a map of [`NUMBER_TOKEN`] to its text as
+/// written. An object of that one key with a string value is indistinguishable
+/// from it, as it is to `serde_json::Value`.
 struct Ordered(Value);
+
+/// The key of serde_json's `arbitrary_precision` number map.
+const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+/// The `json_document` value of a number that is not an `i64`.
+fn number(text: String) -> Ordered {
+    Ordered(Value::record([("number", Value::String(text))]))
+}
 
 impl<'de> Deserialize<'de> for Ordered {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -210,14 +228,13 @@ impl<'de> Visitor<'de> for OrderedVisitor {
     }
 
     fn visit_u64<E>(self, n: u64) -> Result<Ordered, E> {
-        Ok(Ordered(
-            i64::try_from(n).map_or_else(|_| Value::String(n.to_string()), Value::Int),
-        ))
+        Ok(i64::try_from(n).map_or_else(|_| number(n.to_string()), |i| Ordered(Value::Int(i))))
     }
 
     fn visit_f64<E>(self, n: f64) -> Result<Ordered, E> {
-        let text = serde_json::Number::from_f64(n).map_or_else(|| n.to_string(), |x| x.to_string());
-        Ok(Ordered(Value::String(text)))
+        Ok(number(
+            serde_json::Number::from_f64(n).map_or_else(|| n.to_string(), |x| x.to_string()),
+        ))
     }
 
     fn visit_str<E>(self, s: &str) -> Result<Ordered, E> {
@@ -235,8 +252,17 @@ impl<'de> Visitor<'de> for OrderedVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
         let mut entries = Vec::new();
         while let Some((k, Ordered(v))) = map.next_entry::<String, Ordered>()? {
-            entries.push(Value::List(vec![Value::String(k), v]));
+            entries.push((k, v));
         }
+        if let [(k, Value::String(text))] = entries.as_slice()
+            && k == NUMBER_TOKEN
+        {
+            return Ok(number(text.clone()));
+        }
+        let entries = entries
+            .into_iter()
+            .map(|(k, v)| Value::List(vec![Value::String(k), v]))
+            .collect();
         Ok(Ordered(Value::record([("entries", Value::List(entries))])))
     }
 }
@@ -389,6 +415,10 @@ mod tests {
         )])
     }
 
+    fn num(text: &str) -> Value {
+        Value::record([("number", Value::String(text.into()))])
+    }
+
     #[test]
     fn json_document_keeps_every_key_in_file_order() {
         let v = strict(
@@ -401,17 +431,41 @@ mod tests {
                 ("b", Value::Int(1)),
                 (
                     "a",
-                    Value::List(vec![
-                        Value::Bool(true),
-                        Value::None,
-                        Value::String("1.5".into())
-                    ])
+                    Value::List(vec![Value::Bool(true), Value::None, num("1.5")])
                 ),
                 ("b", object(vec![("c", Value::String("x".into()))])),
-                ("B", Value::String("18446744073709551615".into())),
+                ("B", num("18446744073709551615")),
             ]))
         );
         assert_eq!(strict("{}").get("value"), Some(&object(vec![])));
+    }
+
+    #[test]
+    fn json_document_reads_other_numbers_as_records_of_their_text() {
+        let v = strict(
+            r#"{"f": 1.5, "l": [2.5, {"e": 1e2}], "u": 18446744073709551616, "n": -9223372036854775809, "z": -0.0, "i": -9223372036854775808, "s": "1.5"}"#,
+        );
+        assert_eq!(v.get("error"), Some(&Value::String(String::new())));
+        assert_eq!(
+            v.get("value"),
+            Some(&object(vec![
+                ("f", num("1.5")),
+                (
+                    "l",
+                    Value::List(vec![num("2.5"), object(vec![("e", num("1e2"))])])
+                ),
+                ("u", num("18446744073709551616")),
+                ("n", num("-9223372036854775809")),
+                ("z", num("-0.0")),
+                ("i", Value::Int(i64::MIN)),
+                ("s", Value::String("1.5".into())),
+            ]))
+        );
+        let token = strict(r#"{"$serde_json::private::Number": {}}"#);
+        assert_eq!(
+            token.get("value"),
+            Some(&object(vec![(NUMBER_TOKEN, object(vec![]))]))
+        );
     }
 
     fn strict_bytes(b: &[u8]) -> Value {

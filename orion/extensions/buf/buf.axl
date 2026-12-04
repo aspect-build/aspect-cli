@@ -5,8 +5,7 @@ decodes it: as JSON when it is a JSON document, matching keys to fields as Go's
 `encoding/json` does (`"Version"` is `version`) and decoding each occurrence of a
 repeated key in turn, else as YAML, whose keys match exactly;
 a JSON value of the wrong type for its field sends the file through the YAML decoding
-too, over what JSON set (a number that is not a 64-bit integer reads as its text, so
-it is not of the wrong type for a string here). It reads `version`, v1's `build.excludes` and v2's `modules`
+too, over what JSON set. It reads `version`, v1's `build.excludes` and v2's `modules`
 (each a `path` and its `excludes`). The nearest one applies below it. A directory is a
 buf module's root when its own config declares no `modules` (any v1 config), or when a
 `modules` entry of the nearest v2 config names it. At a module root other than the
@@ -144,10 +143,14 @@ def _items(slice: dict[str, typing.Any]) -> list:
     """A Go slice's elements."""
     return slice["array"][:slice["len"]]
 
+def _json_object(value: typing.Any) -> bool:
+    """Whether a `json_document` value is an object, a struct of its `entries` (a number that is not an int is a struct of its `number` text)."""
+    return type(value) == "struct" and hasattr(value, "entries")
+
 def _entries(dec: dict[str, typing.Any], value: typing.Any) -> list | None:
     """A mapping's `(key, value)` entries in file order, every occurrence of a repeated key for JSON and its last for YAML, or None when `value` is not a mapping."""
     if dec["json"]:
-        return value.entries if type(value) == "struct" else None
+        return value.entries if _json_object(value) else None
     return list(value.items()) if type(value) == "dict" else None
 
 def _struct(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any], go_type: str, fields: dict[str, typing.Callable]) -> tuple:
@@ -197,7 +200,7 @@ def _buf_module(is_json: bool, doc: typing.Any, have: dict[str, typing.Any]) -> 
 
 def _repeats(value: typing.Any) -> list[str]:
     """yaml.v3's error for each later occurrence of a key the JSON object `value` repeats, without its line numbers."""
-    if type(value) != "struct":
+    if not _json_object(value):
         return []
     keys = [key for key, _ in value.entries]
     return [
@@ -210,7 +213,7 @@ def _repeats(value: typing.Any) -> list[str]:
 def _repeated_keys(doc: typing.Any) -> list[str]:
     """yaml.v3's errors for the keys repeated in the mappings of the JSON document `doc` that it decodes into rules_buf's `BufModule`: the root and, when the root repeats none, its `build` and each of its `modules`, as yaml.v3 refuses such a mapping before decoding it."""
     errors = _repeats(doc)
-    if errors or type(doc) != "struct":
+    if errors or not _json_object(doc):
         return errors
     for key, value in doc.entries:
         if key == "build":
