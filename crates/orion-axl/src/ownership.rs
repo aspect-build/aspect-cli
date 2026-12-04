@@ -82,7 +82,7 @@ impl Phase {
 }
 
 /// Why the merge leaves an attribute's value as it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeptBy {
     /// The attribute's assignment is marked `# keep`. Reported even when the
     /// rule is marked too or the phase does not merge the attribute, so the
@@ -134,10 +134,27 @@ impl State {
     /// or `"value"`; `None` for any other state.
     pub fn kept_by_name(self) -> Option<&'static str> {
         match self {
-            State::Kept(KeptBy::Attr) => Some("attr"),
-            State::Kept(KeptBy::Rule) => Some("rule"),
-            State::Kept(KeptBy::Value) => Some("value"),
+            State::Kept(k) => Some(k.name()),
             _ => None,
+        }
+    }
+
+    /// Why a kept value is kept; `None` for any other state.
+    pub fn kept_by(self) -> Option<KeptBy> {
+        match self {
+            State::Kept(k) => Some(k),
+            _ => None,
+        }
+    }
+}
+
+impl KeptBy {
+    /// The reason as a callback reads it: `"attr"`, `"rule"` or `"value"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeptBy::Attr => "attr",
+            KeptBy::Rule => "rule",
+            KeptBy::Value => "value",
         }
     }
 }

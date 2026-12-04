@@ -11,9 +11,12 @@
 use allocative::Allocative;
 use derive_more::Display;
 use starlark::starlark_simple_value;
+use starlark::values::structs::AllocStruct;
 use starlark::values::{
     Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Value, ValueLike, starlark_value,
 };
+
+use crate::host::LackingAttr;
 
 /// How Gazelle-style merging treats one generated rule kind: `orion.kind(...)`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -326,10 +329,11 @@ pub struct FindResult {
     /// builds.
     pub self_import: bool,
     /// The file the rule lacks, relative to its package, and the attributes
-    /// of the generated rule that list it: set by `ctx.find_lacking`, None
-    /// and empty otherwise.
+    /// of the generated rule that list it, each with why the merge left its
+    /// value as it is and the value: set by `ctx.find_lacking`, None and
+    /// empty otherwise.
     pub lacks: Option<String>,
-    pub lacks_in: Vec<String>,
+    pub lacks_in: Vec<LackingAttr>,
 }
 
 starlark_simple_value!(FindResult);
@@ -347,9 +351,24 @@ impl<'v> StarlarkValue<'v> for FindResult {
                 Some(f) => heap.alloc(f.as_str()),
                 None => Value::new_none(),
             }),
-            "lacks_in" => {
-                Some(heap.alloc(self.lacks_in.iter().map(String::as_str).collect::<Vec<_>>()))
-            }
+            "lacks_in" => Some(
+                heap.alloc(
+                    self.lacks_in
+                        .iter()
+                        .map(|a| {
+                            heap.alloc(AllocStruct([
+                                ("attr", heap.alloc(a.attr.as_str())),
+                                (
+                                    "kept_by",
+                                    a.kept_by
+                                        .map_or(Value::new_none(), |k| heap.alloc(k.name())),
+                                ),
+                                ("value", heap.alloc(a.value.clone())),
+                            ]))
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             _ => None,
         }
     }

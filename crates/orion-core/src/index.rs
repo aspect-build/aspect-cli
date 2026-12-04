@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use orion_axl::host::LackingAttr;
 use orion_axl::values::{Import, ImportSpec};
 
 use crate::config::ResolveConfig;
@@ -91,8 +92,9 @@ pub struct Lacking {
     pub import: ImportSpec,
     /// The file, relative to the rule's package.
     pub file: String,
-    /// The attributes of the generated rule that list the file.
-    pub attrs: Vec<String>,
+    /// The attributes of the generated rule that list the file, each with
+    /// why the merge left its value as it is and the value.
+    pub attrs: Vec<LackingAttr>,
 }
 
 /// A provider of an import in the index.
@@ -414,11 +416,20 @@ mod tests {
     #[test]
     fn a_rule_lacking_an_import_is_found_apart_from_its_providers() {
         let mut ix = RuleIndex::default();
+        let file = starlark_cst::parse("BUILD", "srcs = []\n").unwrap();
+        let starlark_cst::Expr::Assign(value) = &file.stmts[0] else {
+            panic!()
+        };
+        let srcs = LackingAttr {
+            attr: "srcs".into(),
+            kept_by: Some(orion_axl::ownership::KeptBy::Attr),
+            value: orion_axl::view::ExprValue::new(value.rhs.clone()),
+        };
         let lacking = |pkg: &str, imp: &str| Record {
             lacking: vec![Lacking {
                 import: spec("x", imp),
                 file: "f.json".into(),
-                attrs: vec!["srcs".into()],
+                attrs: vec![srcs.clone()],
             }],
             ..record(pkg, pkg, &["held"], &[])
         };
@@ -430,9 +441,9 @@ mod tests {
         assert_eq!(log, ["multiple rules found with label //a"]);
         let found: Vec<String> = ix
             .lacking(&spec("x", "a/f.json"), "x")
-            .map(|(f, l)| format!("{} {} {:?}", f.label, l.file, l.attrs))
+            .map(|(f, l)| format!("{} {} {}", f.label, l.file, l.attrs[0].attr))
             .collect();
-        assert_eq!(found, [r#"//a f.json ["srcs"]"#]);
+        assert_eq!(found, ["//a f.json srcs"]);
         assert_eq!(
             ix.find(&spec("x", "a/f.json"), "x")[0].label.to_string(),
             "//b"

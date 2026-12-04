@@ -768,8 +768,13 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// that the index leaves the import out of the rule's. They are
     /// `orion.FindResult`s with absolute labels, in index order, each with
     /// `lacks`, the file, relative to the rule's package, and `lacks_in`,
-    /// those attributes; `self_import` is set as `ctx.find` sets it. An
-    /// import another symbol of the rule keeps is not lacking.
+    /// those attributes, each a struct of `attr`, its name, `kept_by`, why
+    /// the merge left its value as it is (`"attr"` or `"rule"` for a
+    /// `# keep`, `"value"` for a value it cannot merge, as
+    /// `rule.ownership` says, or None when the kind does not merge the
+    /// attribute), and `value`, the value as merged, an `orion.Expr`;
+    /// `self_import` is set as `ctx.find` sets it. An import another symbol
+    /// of the rule keeps is not lacking.
     fn find_lacking<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,

@@ -1478,7 +1478,7 @@ def _emitted(i: list) -> tuple:
 def _resolve_file(ctx: orion.RuleContext, i: list, group: str) -> tuple:
     """`resolveImport` for a `FILE` import: the rules that provide the path (`_find_file`), then those at the paths the tsconfig maps the spelling to, then the rules generated to provide it that lack its file once merged (`_find_lacking`), then the raw file. A path is never read as an npm package, a Node.js builtin or an ambient module, as aspect-gazelle reads one when nothing provides it (docs/orion/plan.md, Known differences).
 
-    A rule generated to provide the file whose kept `srcs` or `assets` lack it makes the import `("lacking", results)`, for `_resolve` to report: not the raw file, which a `deps` taking no files rejects, nor the rule, as aspect-gazelle resolves it, which does not hold the file (docs/orion/plan.md, Known differences).
+    A rule generated to provide the file whose `srcs` or `assets` lack it once merged makes the import `("lacking", results)`, for `_resolve` to report: not the raw file, which a `deps` taking no files rejects, nor the rule, as aspect-gazelle resolves it, which does not hold the file (docs/orion/plan.md, Known differences).
 
     A relative import of a transpiled source, such as `./x.ts`, is also looked up by the spelling of the file it emits (`_emitted`), as tsc falls back from `x.ts` to `x.d.ts` and `x.js`: each step tries the spelling written and then the emitted one, and the first match wins. So a rule that lists `x.ts` names the target with it alone, a rule beside the importer beats one `rootDirs` finds in another root, and a raw `x.ts` no rule lists is the answer only when no rule provides `x.js` either.
     """
@@ -1510,16 +1510,49 @@ def _find_lacking(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
     return ctx.find_lacking(LANG, path) or ctx.find_lacking(PACKAGE_JSON_LANG, path)
 
 def _lacking_error(i: list, f: orion.FindResult) -> str:
-    """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its kept attributes lack."""
-    return "Import %s from %s: %s's kept %s don't hold %s; add it to %s's %s" % (
+    """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its attributes `f.lacks_in` lack once merged. An attribute marked `# keep`, or of a rule marked `# keep`, reads "kept srcs"; any other, whose value the merge cannot merge or does not merge, is named with its value (`_sketch`), such as "srcs glob(...)". The fix is for the first attribute: a value of `glob()`s only must match the file, and any other must list it."""
+    named = []
+    for a in f.lacks_in:
+        named.append("kept " + a.attr if _kept_by_mark(a) else a.attr + " " + _sketch(a.value))
+    first = f.lacks_in[0]
+    verb = "don't" if len(named) > 1 or _kept_by_mark(first) else "doesn't"
+    if not _kept_by_mark(first) and not [t for t in _terms(first.value) if t.glob == None]:
+        fix = "make %s match %s" % ("it" if len(named) == 1 else "%s's %s" % (f.label, first.attr), f.lacks)
+    else:
+        fix = "add it to %s's %s" % (f.label, first.attr)
+    return "Import %s from %s: %s's %s %s hold %s; %s" % (
         go_quote(i[_PATH]),
         go_quote(i[_SRC]),
         f.label,
-        " and ".join(f.lacks_in),
+        " and ".join(named),
+        verb,
         f.lacks,
-        f.label,
-        f.lacks_in[0],
+        fix,
     )
+
+def _kept_by_mark(a: typing.Any) -> bool:
+    """Whether `a`, an entry of `orion.FindResult.lacks_in`, is kept by a `# keep` on the attribute or the rule rather than by its value."""
+    return a.kept_by == "attr" or a.kept_by == "rule"
+
+def _terms(e: orion.Expr) -> list[orion.Expr]:
+    """The operands of the `+`s of attribute value `e`, through parentheses, in order; `[e]` for a value with no `+`."""
+    out = []
+    work = [e]
+    for _ in range(100000):
+        if not work:
+            break
+        t = work.pop(0)
+        if t.concat != None:
+            work = t.concat + work
+        elif t.paren != None:
+            work.insert(0, t.paren)
+        else:
+            out.append(t)
+    return out
+
+def _sketch(e: orion.Expr) -> str:
+    """A short spelling of attribute value `e` for a message: its `_terms` joined by `+`, each `glob(...)` for a `glob()`, `[...]` for a list, and as written otherwise."""
+    return " + ".join(["glob(...)" if t.glob != None else "[...]" if t.list != None else t.source for t in _terms(e)])
 
 def _find_file(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
     """`FindRulesByImportWithConfig` for the file at workspace path `path`: the index, else what the `find` callbacks of the languages enabled here report, the `proto_library` this language finds for a generated module among them, less what this language's reads `path` as when it is a specifier (`_find_named`): a path is never an npm package."""

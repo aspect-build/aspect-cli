@@ -34,10 +34,14 @@
 //! A method a host does not answer fails the callback with a message naming
 //! the callbacks that may call it.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use allocative::Allocative;
+
 use crate::generate::{AttrValue, Files};
-use crate::view::BuildFileView;
+use crate::ownership::KeptBy;
+use crate::view::{BuildFileView, ExprValue};
 
 /// A rule the index found for an import: `orion.FindResult`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +57,29 @@ pub struct Found {
     pub lacks: Option<String>,
     /// For a lookup of the rules lacking an import, the attributes of the
     /// generated rule that list the file.
-    pub lacks_in: Vec<String>,
+    pub lacks_in: Vec<LackingAttr>,
+}
+
+/// An attribute of a generated rule that lists a file the rule, as merged,
+/// lacks: an entry of `orion.FindResult.lacks_in`.
+#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+pub struct LackingAttr {
+    /// The attribute's name.
+    pub attr: String,
+    /// Why the merge left the value as it is, as the ownership query says
+    /// ([`crate::ownership::State::kept_by`]); `None` when the kind does not
+    /// merge the attribute.
+    #[allocative(skip)]
+    pub kept_by: Option<KeptBy>,
+    /// The value as merged.
+    pub value: ExprValue,
+}
+
+/// Hashes the attribute and why it is kept; equal entries have equal ones.
+impl Hash for LackingAttr {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.attr, self.kept_by).hash(state);
+    }
 }
 
 /// An index lookup of `ctx.find`: the providers language `provider`, or
@@ -69,6 +95,14 @@ pub struct FindQuery<'a> {
     pub provider: Option<&'a str>,
     pub multiple: bool,
     pub lacking: bool,
+}
+
+impl FindQuery<'_> {
+    /// The error of a host with no index, naming the ctx method asked.
+    pub fn unavailable(&self) -> String {
+        let method = if self.lacking { "find_lacking" } else { "find" };
+        format!("ctx.{method} is available only in resolve")
+    }
 }
 
 /// What the index answers a [`FindQuery`]: the rules found, each deferred
@@ -113,8 +147,8 @@ pub trait Host: Send + Sync {
     /// The index's answer to `query`; an error fails the callback, as an
     /// import cycle through deferred providers or a deferred provider's
     /// ambiguous import does.
-    fn find(&self, _query: &FindQuery<'_>) -> Result<FindAnswer, String> {
-        Err("ctx.find is available only in resolve".to_owned())
+    fn find(&self, query: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        Err(query.unavailable())
     }
 
     /// The kind a `map_kind` directive in effect maps `kind` to, or `None`

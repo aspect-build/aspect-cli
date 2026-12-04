@@ -520,8 +520,10 @@ rule's `provides` to the same standard (`orion_core::provides`):
   it has no `provides` and its `imports` hook indexes it.
 - An import none of whose symbols the merged rule backs is recorded as the rule's
   lacking import, with the file and the attributes of the generated rule that list
-  it. It is not indexed; `ctx.find_lacking` finds it, so a language can say which
-  rule lacks the file rather than resolve the import elsewhere.
+  it, each with why the merge left its value as it is (the ownership query's
+  `kept_by`, or none for an attribute the kind does not merge) and the value. It
+  is not indexed; `ctx.find_lacking` finds it, so a language can say which rule
+  lacks the file, and what to change, rather than resolve the import elsewhere.
 
 JS names the file of each import path, `declare module` name, `ts_config` source,
 `package.json` library and `ts_proto_library` output it declares. Decisions:
@@ -535,7 +537,11 @@ JS names the file of each import path, `declare module` name, `ts_config` source
   `//lib` at least loads. The import is reported at the importer's
   `js_validate_import_statements` severity, naming the rule and the file:
   `Import "../lib/data.json" from "app/main.ts": //lib's kept srcs don't hold
-  data.json; add it to //lib's srcs`. Under `error`, the default, the run fails and
+  data.json; add it to //lib's srcs`. "kept" is said only of an attribute or rule
+  marked `# keep`; an attribute kept by a value the merge cannot merge, or that the
+  kind does not merge, is named with its value, `[...]` for a list and `glob(...)`
+  for a glob: `//lib's srcs glob(...) doesn't hold data.json; make it match
+  data.json`. Under `error`, the default, the run fails and
   writes nothing; under `warn` or `off` the import gets no dep. The rule's own
   import of the file is reported the same way, as its source does not build
   without it either. The raw-file fallback for a file no rule was generated to
@@ -1430,8 +1436,11 @@ expression inside parentheses) and `.keep`
     (`orion.Symbol(..., file = ...)`) that the rule, as merged, lacks in every
     attribute the generated rule lists it in (see
     [Index and resolve](#index-and-resolve)), as `orion.FindResult`s with `.lacks`,
-    the file, and `.lacks_in`, those attributes. JS reports an import of such a file
-    rather than resolving it to the raw file;
+    the file, and `.lacks_in`, those attributes, each a struct of `attr`, `kept_by`
+    (`"attr"`, `"rule"` or `"value"`, as `rule.ownership` says, or None when the
+    kind does not merge the attribute) and `value`, the merged value as an
+    `orion.Expr`. JS reports an import of such a file, saying why the rule lacks
+    it, rather than resolving it to the raw file;
   - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the
     languages enabled in the directory report, in run order, with `.self_import` set
     the same way, each told this language, or `provider`, is asking, as Gazelle's
@@ -2177,6 +2186,12 @@ whose reference output varies between runs.
     add it to //lib's assets`, and under `warn`
     (`orion-regressions/js_index_kept_assets_asset_files_warn`) warns and writes no
     dep.
+  - a `ts_project` whose `srcs` is `glob(["*.ts"])`, a value the merge cannot
+    merge, not marked `# keep`, with the same imports of `data.json`
+    (`orion-regressions/js_index_glob_srcs_data_file`): aspect-gazelle writes
+    `deps = ["//lib"]` for `//app` and exits 0; Orion fails the run with
+    `Import "../lib/data.json" from "app/main.ts": //lib's srcs glob(...) doesn't
+    hold data.json; make it match data.json`.
 
   The boundaries, settled by the reference, where both index the generated files:
   `orion-regressions/js_index_owned_srcs_data_file` and

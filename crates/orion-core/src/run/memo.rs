@@ -802,7 +802,7 @@ mod tests {
                     imp: "f".into(),
                 },
                 file: "f.json".into(),
-                attrs: vec!["srcs".into()],
+                attrs: Vec::new(),
             }],
             ..b.clone()
         };

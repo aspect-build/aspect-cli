@@ -1232,7 +1232,7 @@ impl Host for RuleHost {
 
     fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
         let Some(index) = &self.index else {
-            return Err("ctx.find is available only in resolve".to_owned());
+            return Err(q.unavailable());
         };
         let provider = q.provider.unwrap_or(&self.lang);
         let answer = find_in(
@@ -3539,7 +3539,7 @@ fn index_rule(
             .map(|(s, attrs)| Lacking {
                 import: spec(s),
                 file: s.file.clone().unwrap_or_default(),
-                attrs: attrs.to_vec(),
+                attrs,
             })
             .collect();
         (b.held.into_iter().map(spec).collect(), Vec::new())

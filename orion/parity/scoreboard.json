@@ -583,6 +583,7 @@
     "orion-regressions/js_file_import_not_package": "pass",
     "orion-regressions/js_file_import_not_package_bare": "pass",
     "orion-regressions/js_file_import_provided_no_types": "pass",
+    "orion-regressions/js_index_glob_srcs_data_file": "pass",
     "orion-regressions/js_index_kept_assets_asset_files": "pass",
     "orion-regressions/js_index_kept_assets_asset_files_warn": "pass",
     "orion-regressions/js_index_owned_assets_asset_files": "pass",

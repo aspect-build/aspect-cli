@@ -11,12 +11,21 @@ use std::sync::Arc;
 use super::{Fixture, language_file};
 use crate::generate::{AttrValue, GenerateRequest, Provider, generate, with_worker};
 use crate::hooks::{ConfigWrite, ConfigureRequest, OtherConfigs, RuleRequest};
-use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef};
+use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef, LackingAttr};
 use crate::ownership::{KeptBy, Ownership, State};
 use crate::view::{BuildFileView, LoadView, RuleView};
 
 fn s(v: &str) -> AttrValue {
     AttrValue::String(v.into())
+}
+
+/// The expression `src`, read as an attribute value.
+fn expr(src: &str) -> crate::view::ExprValue {
+    let file = starlark_cst::parse("BUILD", &format!("x = {src}\n")).unwrap();
+    let starlark_cst::Expr::Assign(a) = &file.stmts[0] else {
+        panic!("{src}")
+    };
+    crate::view::ExprValue::new(a.rhs.clone())
 }
 
 struct TestHost;
@@ -52,7 +61,14 @@ impl Host for TestHost {
 
     fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
         let (lacks, lacks_in) = match q.lacking {
-            true => (Some(format!("{}.json", q.imp)), vec!["srcs".to_owned()]),
+            true => (
+                Some(format!("{}.json", q.imp)),
+                vec![LackingAttr {
+                    attr: "srcs".to_owned(),
+                    kept_by: Some(KeptBy::Value),
+                    value: expr(r#"glob(["*.x"])"#),
+                }],
+            ),
             false => (None, vec![]),
         };
         Ok(FindAnswer {
@@ -107,7 +123,7 @@ def _resolve(ctx, rule):
         ctx.relative(found[0].label),
         str(ctx.find("x", "me")[0].self_import),
         str(found[0].lacks),
-        " ".join([f.label + " " + f.lacks + " " + ",".join(f.lacks_in) for f in ctx.find_lacking("x", "data")]),
+        " ".join([f.label + " " + f.lacks + " " + ",".join([a.attr + ":" + a.kept_by + ":" + a.value.source for a in f.lacks_in]) for f in ctx.find_lacking("x", "data")]),
         rule.private("tag"),
         ctx.label,
     ])
@@ -243,7 +259,7 @@ fn configure_and_resolve_read_the_host() {
                     s(":dep"),
                     s("True"),
                     s("None"),
-                    s("//found:data data.json srcs"),
+                    s(r#"//found:data data.json srcs:value:glob(["*.x"])"#),
                     s("mine"),
                     s("//pkg:new")
                 ])

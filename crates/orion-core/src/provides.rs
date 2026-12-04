@@ -27,16 +27,20 @@
 //!
 //! A symbol of no file, or of a file the generated rule lists in no
 //! attribute, is always indexed. An import whose every symbol names a file
-//! the rule lacks is recorded as lacking ([`Backing::lacking`]), so that a
-//! language can tell an importer which rule lacks the file rather than
-//! resolve the import elsewhere. A rule marked `# keep` takes no private data
-//! from the generated rule, so it has no `provides` and is indexed through
-//! its language's `imports` hook, as Gazelle indexes it.
+//! the rule lacks is recorded as lacking ([`Backing::lacking`]), with each
+//! attribute it is lacking in, why the merge left that attribute's value as
+//! it is, and the value, so that a language can tell an importer which rule
+//! lacks the file, and what to change, rather than resolve the import
+//! elsewhere. A rule marked `# keep` takes no private data from the
+//! generated rule, so it has no `provides` and is indexed through its
+//! language's `imports` hook, as Gazelle indexes it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use orion_axl::host::LackingAttr;
 use orion_axl::ownership::State;
 use orion_axl::values::Symbol;
+use orion_axl::view::ExprValue;
 use starlark_cst::{CallExpr, Expr};
 
 use crate::glob;
@@ -85,8 +89,9 @@ pub struct Backing<'a> {
     pub held: Vec<&'a Symbol>,
     /// The imports none of whose symbols the rule backs, in order, each
     /// once: the first symbol of each, and the attributes of the generated
-    /// rule that list its file, all of which the merged rule lacks it in.
-    pub lacking: Vec<(&'a Symbol, &'a [String])>,
+    /// rule that list its file, all of which the merged rule lacks it in,
+    /// each with why the merge left its value as it is and the value.
+    pub lacking: Vec<(&'a Symbol, Vec<LackingAttr>)>,
 }
 
 /// What `r`, a merged rule of package `rel` whose kind `info` describes and
@@ -120,7 +125,11 @@ pub fn backing<'a>(r: &'a Rule, rel: &str, info: &KindInfo, files: &HashSet<&str
     }
     for (s, names) in dropped {
         if seen.insert((&s.lang, &s.imp)) {
-            out.lacking.push((s, names));
+            let attrs = names
+                .iter()
+                .filter_map(|k| lacking_attr(r, k, info))
+                .collect();
+            out.lacking.push((s, attrs));
         }
     }
     out
@@ -142,6 +151,23 @@ fn merged_value<'a>(
         && ownership(r, key, info)
             .is_some_and(|o| matches!(o.resolve, State::Owned | State::Partial));
     (!resolved).then(|| Held::of(value, rel, &|f| files.contains(f)))
+}
+
+/// Attribute `key` of merged rule `r`, which lacks a file in it: its value,
+/// and why the merge that manages it (after resolution for an attribute of
+/// the kind's `resolve`, else before) left the value as it is.
+fn lacking_attr(r: &Rule, key: &str, info: &KindInfo) -> Option<LackingAttr> {
+    let o = ownership(r, key, info)?;
+    let state = if info.resolve.iter().any(|a| a == key) {
+        o.resolve
+    } else {
+        o.generate
+    };
+    Some(LackingAttr {
+        attr: key.to_owned(),
+        kept_by: state.kept_by(),
+        value: ExprValue::new(r.attr(key)?.clone()),
+    })
 }
 
 /// The files of a package an attribute value may hold, as its syntax tells.
@@ -326,7 +352,7 @@ mod tests {
     /// of `existing`, the package's rules (or alone, when it is empty), as a
     /// rule of package `pkg`, with the regular files [`package_files`], of a
     /// kind `info` describes: the imports it holds, and each it lacks with
-    /// the attributes it lacks the file in.
+    /// the attributes it lacks the file in, each `attr:kept_by:value`.
     fn backs(
         pkg: &str,
         generated: &str,
@@ -360,7 +386,16 @@ mod tests {
             b.held.iter().map(|s| s.imp.clone()).collect(),
             b.lacking
                 .iter()
-                .map(|(s, attrs)| format!("{} {}", s.imp, attrs.join(",")))
+                .map(|(s, attrs)| {
+                    let attrs: Vec<String> = attrs
+                        .iter()
+                        .map(|a| {
+                            let kept_by = a.kept_by.map_or("none", |k| k.name());
+                            format!("{}:{kept_by}:{}", a.attr, a.value.source())
+                        })
+                        .collect();
+                    format!("{} {}", s.imp, attrs.join(","))
+                })
                 .collect(),
         )
     }
@@ -517,8 +552,9 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
     }
 
     /// An import the rule backs no symbol of is lacking, with the
-    /// attributes of the generated rule that list its file; one another
-    /// symbol keeps, or of a file listed nowhere, is not.
+    /// attributes of the generated rule that list its file, each with why
+    /// the merge kept its value and the value; one another symbol keeps, or
+    /// of a file listed nowhere, is not.
     #[test]
     fn an_import_of_only_files_the_rule_lacks_is_lacking() {
         let i = info(&["srcs", "assets"], &[]);
@@ -528,8 +564,18 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
             backs("p", GEN, &["a.ts", "b.json"], kept, &i),
             (
                 vec!["a.ts".to_owned(), "sym".to_owned()],
-                vec!["b.json srcs".to_owned()]
+                vec![r#"b.json srcs:attr:["a.ts"]"#.to_owned()]
             )
+        );
+        let glob = r#"x(name = "lib", srcs = glob(["*.ts"]))"#;
+        assert_eq!(
+            backs("p", GEN, &["a.ts", "b.json"], glob, &i).1,
+            [r#"b.json srcs:value:glob(["*.ts"])"#]
+        );
+        let unmerged = r#"x(name = "lib", srcs = ["a.ts"])"#;
+        assert_eq!(
+            backs("p", GEN, &["a.ts", "b.json"], unmerged, &info(&[], &[])).1,
+            [r#"b.json srcs:none:["a.ts"]"#]
         );
         let generated = r#"x(name = "lib", srcs = ["a.ts", "b.json"], assets = ["b.json"])"#;
         let both_kept = r#"x(name = "lib", srcs = ["a.ts"],  # keep
@@ -544,7 +590,7 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
                 &i
             )
             .1,
-            ["b.json assets,srcs"]
+            [r#"b.json assets:attr:[],srcs:attr:["a.ts"]"#]
         );
         let mut g = rules(r#"x(name = "lib", srcs = ["a.js", "a.ts"])"#).remove(0);
         g.private.provides = vec![
