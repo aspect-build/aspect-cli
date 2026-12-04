@@ -131,7 +131,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
     normal ending: the watched target and any rebuild in flight are bound to
     the root, so they are already stopping; the loop waits for the target and
     returns 0."""
-    ws = watch.new(ctx, rc = rc)
+    ws = watch.new(ctx, rc = rc, local_repositories = True)
     detector = changedetector.new(ctx, target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
 
@@ -231,12 +231,16 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
             rescan = batch.rescan,
         )
 
+        # Local repositories' changes count toward the runfiles, after a
+        # failed build too; the `sources` scope covers the workspace only.
+        changed_paths, removed_changed_paths = watch.changed_paths(batch)
+
         if not build_status.success or build_result.runnable == None:
             if build_status.success:
                 error(ctx.std, str(build_result.error))
             detector.record_build_failure(
-                source_paths,
-                removed_paths,
+                changed_paths,
+                removed_changed_paths,
                 build_result.execution_outputs,
                 exit_code = exit_code_of(build_status),
                 rescan = batch.rescan,
@@ -251,8 +255,8 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
 
         detected = detector.changes(
             build_result.runnable,
-            source_paths,
-            removed_paths,
+            changed_paths,
+            removed_changed_paths,
             build_result.execution_outputs,
             rescan = batch.rescan,
         )
@@ -451,7 +455,7 @@ run = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and rebuilding the target after each settled batch of changes. Targets that connect to the incremental build protocol (IBP) receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Targets tagged `ibazel_notify_changes` receive ibazel notifications instead, unless they are also tagged for IBP on a platform that supports it; then ibazel notifications are the fallback when the IBP connection fails. Windows does not support IBP: there, targets tagged `ibazel_notify_changes` get ibazel notifications and other targets restart. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A program that has exited runs again only when a rebuild changes what it runs (its runfiles, outputs or launch settings), counting what failed rebuilds before it changed, or cannot tell what changed, so edits to files it does not use, including files it writes, leave it stopped; edit a source file it uses to run it again. A failed rebuild leaves the current process running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
+            description = "Stay running after the first build, watching the workspace and the local repositories its builds have used (`local_path_override` and the like), and rebuilding the target after each settled batch of changes. Targets that connect to the incremental build protocol (IBP) receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Targets tagged `ibazel_notify_changes` receive ibazel notifications instead, unless they are also tagged for IBP on a platform that supports it; then ibazel notifications are the fallback when the IBP connection fails. Windows does not support IBP: there, targets tagged `ibazel_notify_changes` get ibazel notifications and other targets restart. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A program that has exited runs again only when a rebuild changes what it runs (its runfiles, outputs or launch settings), counting what failed rebuilds before it changed, or cannot tell what changed, so edits to files it does not use, including files it writes, leave it stopped; edit a source file it uses to run it again. A failed rebuild leaves the current process running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
         ),
     } | bazel_flags.args("the build") | bazel_announce.args("the build") | bes_args(),
     implementation = _run_impl,

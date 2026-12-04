@@ -1,10 +1,12 @@
 //! `build --watch` and `test --watch` run the Bazel command again after each
 //! settled batch of workspace changes, each run concluded from its own
-//! results, until Ctrl-C ends the session with the last run's result. An
-//! edit to an rc file the session read warns that it takes a restart, and
-//! CI refuses a session. A long session's history record keeps only its
-//! newest builds. `gazelle --watch` and `run --watch` share the
-//! Ctrl-C-as-Bazel-starts endings and the CI refusal.
+//! results, until Ctrl-C ends the session with the last run's result. A
+//! change in a local repository outside the workspace runs it again too,
+//! though not `gazelle --watch`. An edit to an rc file the session read
+//! warns that it takes a restart, and CI refuses a session. A long
+//! session's history record keeps only its newest builds. `gazelle --watch`
+//! and `run --watch` share the Ctrl-C-as-Bazel-starts endings and the CI
+//! refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A
@@ -242,6 +244,101 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
             "{verb}: as the session ends, after the last run:\n{stderr}"
         );
     }
+}
+
+/// Make a local repository `lib` in `outside`, linked as Bazel links one
+/// in an output base there, `user_root/output_base`. Returns the
+/// repository, the output base and its execroot, for `BASIL_LOCAL_EXEC_ROOT`.
+fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
+    let repository = outside.join("lib");
+    let output_base = outside.join("user_root").join("output_base");
+    std::fs::create_dir_all(&repository).expect("repository");
+    std::fs::create_dir_all(output_base.join("external")).expect("external");
+    std::os::unix::fs::symlink(&repository, output_base.join("external").join("lib+"))
+        .expect("link");
+    let exec_root = output_base.join("execroot").join("_main");
+    let exec_root = exec_root.to_str().expect("utf-8 path").to_owned();
+    (repository, output_base, exec_root)
+}
+
+/// A local repository outside the workspace, linked in the output base
+/// the first build reports as Bazel links one, is watched: an edit in it
+/// runs the command again, for both tasks. Once a build re-points the link
+/// at another directory, as a changed `local_path_override` path does, an
+/// edit there runs it again and one in the old directory does not.
+#[test]
+fn an_edit_in_a_local_repository_runs_the_command_again() {
+    for verb in ["build", "test"] {
+        let outside = tempfile::tempdir().expect("temp dir");
+        let (repository, output_base, exec_root) = link_local_repository(outside.path());
+        let mut session = Session::start_with(
+            verb,
+            "success",
+            &[("BASIL_LOCAL_EXEC_ROOT", &exec_root)],
+            false,
+            true,
+        );
+        session.wait_for_runs(1);
+        std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
+        session.wait_for_runs(2);
+
+        // The next build links it to another directory.
+        let moved = outside.path().join("lib2");
+        std::fs::create_dir_all(&moved).expect("moved repository");
+        let link = output_base.join("external").join("lib+");
+        std::fs::remove_file(&link).expect("unlink");
+        std::os::unix::fs::symlink(&moved, &link).expect("re-link");
+        session.edit("1");
+        session.wait_for_runs(3);
+        std::fs::write(repository.join("data.txt"), "2").expect("editing data.txt");
+        // Longer than a batch takes to settle and a run takes to start.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(
+            invocations(&session.state()).len(),
+            3,
+            "{verb}: no run for the directory the link left:\n{}",
+            session.cli.stderr
+        );
+        std::fs::write(moved.join("data.txt"), "1").expect("editing data.txt");
+        session.wait_for_runs(4);
+
+        let (status, stderr, runs) = session.interrupt();
+        assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
+        assert_eq!(
+            runs.len(),
+            4,
+            "{verb}: a run for each edit but the one the link left:\n{runs:#?}\n{stderr}"
+        );
+    }
+}
+
+/// `gazelle --watch` writes BUILD files for the workspace alone, so an
+/// edit in a local repository its builds use does not run it again.
+#[test]
+fn gazelle_does_not_watch_local_repositories() {
+    let outside = tempfile::tempdir().expect("temp dir");
+    let (repository, _output_base, exec_root) = link_local_repository(outside.path());
+    let mut session = Session::start_with(
+        "gazelle",
+        "success",
+        &[("BASIL_LOCAL_EXEC_ROOT", &exec_root)],
+        false,
+        true,
+    );
+    session.wait_for_bazel(1);
+    // A second run means the first has ended, when a watch on the
+    // repository would have started.
+    session.edit("1");
+    session.wait_for_bazel(2);
+    std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
+    // Longer than a batch takes to settle and a run takes to start.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let (_status, stderr, runs) = session.interrupt();
+    assert_eq!(
+        runs.len(),
+        2,
+        "no run for the local repository edit:\n{runs:#?}\n{stderr}"
+    );
 }
 
 /// A long session's record keeps only its newest builds, the older ones

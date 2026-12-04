@@ -32,6 +32,10 @@
 //!     `BASIL_EXECLOG_PUMP_HANDSHAKE` turns that into a two-way exchange — see
 //!     [`await_pump_handshake`].
 //!
+//!     When `BASIL_LOCAL_EXEC_ROOT` is set, every attempt's `BuildStarted` is
+//!     followed by a `workspace_config` event carrying it as the execroot, as
+//!     Bazel's is, so a test can say where the output base is.
+//!
 //!     When `--profile <path>` is present, any build writes a stand-in
 //!     profile there before the client exits, as Bazel finishes its own.
 //!
@@ -66,10 +70,11 @@ use std::time::{Duration, Instant};
 
 use axl_proto::build_event_stream::{
     ActionExecuted, BuildEvent, BuildEventId, BuildFinished, BuildStarted, File, NamedSetOfFiles,
-    TestResult, TestStatus,
+    TestResult, TestStatus, WorkspaceConfig,
     build_event::Payload,
     build_event_id::{
         ActionCompletedId, BuildFinishedId, BuildStartedId, Id, NamedSetOfFilesId, TestResultId,
+        WorkspaceConfigId,
     },
     build_finished::ExitCode,
     file,
@@ -660,8 +665,26 @@ fn write_scenario(path: &str, scenario: &Scenario, handshake: Option<&str>) {
                 thread::sleep(INTERRUPT_CLEANUP);
             }
             write_bep_event(&mut f, ev);
+            if i == 0 {
+                if let Some(event) = workspace_config() {
+                    write_bep_event(&mut f, &event);
+                }
+            }
         }
     }
+}
+
+/// The `workspace_config` event naming `BASIL_LOCAL_EXEC_ROOT` as the
+/// execroot, or None when it is not set.
+fn workspace_config() -> Option<BuildEvent> {
+    let local_exec_root = env::var("BASIL_LOCAL_EXEC_ROOT").ok()?;
+    Some(BuildEvent {
+        id: Some(BuildEventId {
+            id: Some(Id::Workspace(WorkspaceConfigId {})),
+        }),
+        payload: Some(Payload::WorkspaceInfo(WorkspaceConfig { local_exec_root })),
+        ..Default::default()
+    })
 }
 
 /// Wait, for at most [`ATTEMPT_TIMEOUT`], until the reader has moved the
