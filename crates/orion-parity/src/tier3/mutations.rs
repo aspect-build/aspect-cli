@@ -27,9 +27,12 @@
 //! `internal`, `node_modules`, `__tests__`), hidden and underscore names.
 //! Names never clash with an existing entry on a case-insensitive file system.
 //!
-//! Each op records its edits as whole file contents, so any subset of a step's
-//! ops applies in order (what the minimiser needs), whatever the dropped ops
-//! did.
+//! Each op records its edits as whole file contents, with what each path it
+//! edits held before it. Any subset of a step's ops applies in order (what the
+//! minimiser needs): an op applies only where every path it edits holds what
+//! it held when the op was generated, so an op that builds on a dropped op's
+//! file (an import added to a file another op created) is dropped with it,
+//! and the ops a minimised input keeps are the ops that made it.
 
 use std::collections::BTreeSet;
 
@@ -46,6 +49,9 @@ use crate::tier2::mutate::{self, BuildFile, Context, RuleRef};
 pub struct Op {
     pub label: String,
     pub edits: Vec<(String, Option<String>)>,
+    /// Each path the op edits, once, with the content it held before the op,
+    /// `None` when it did not exist or could not be read as text.
+    pub bases: Vec<(String, Option<String>)>,
 }
 
 /// The op kinds and their weights.
@@ -98,23 +104,46 @@ pub fn generate(rng: &mut Rng, repo: &Repo<'_>, max_ops: usize) -> Vec<Op> {
         if edits.is_empty() {
             continue;
         }
+        let mut bases: Vec<(String, Option<String>)> = Vec::new();
+        for (path, _) in &edits {
+            if !bases.iter().any(|(p, _)| p == path) {
+                bases.push((path.clone(), view.read(path)));
+            }
+        }
         for (path, content) in &edits {
             view.set(path, content.clone());
         }
-        ops.push(Op { label, edits });
+        ops.push(Op {
+            label,
+            edits,
+            bases,
+        });
     }
     ops
 }
 
-/// Applies `ops` in order to the checkout and returns the changes.
-pub fn apply(src: &Source, ops: &[&Op]) -> std::collections::BTreeMap<String, Option<String>> {
+/// Applies `ops` in order to the checkout, each only where every path it
+/// edits holds its base, and returns the changes and whether each op
+/// applied.
+pub fn apply(
+    src: &Source,
+    ops: &[&Op],
+) -> (
+    std::collections::BTreeMap<String, Option<String>>,
+    Vec<bool>,
+) {
     let mut view = View::new(src);
+    let mut applied = Vec::with_capacity(ops.len());
     for op in ops {
-        for (path, content) in &op.edits {
-            view.set(path, content.clone());
+        let fits = op.bases.iter().all(|(path, base)| view.read(path) == *base);
+        if fits {
+            for (path, content) in &op.edits {
+                view.set(path, content.clone());
+            }
         }
+        applied.push(fits);
     }
-    view.changes
+    (view.changes, applied)
 }
 
 struct Gen<'r, 'v, 'a> {
@@ -806,10 +835,13 @@ impl Gen<'_, '_, '_> {
         Some(format!("edit-imports:{label}:{}", lang.name()))
     }
 
+    /// Deletes a source file; `None` when the one picked cannot be read as
+    /// text, as a recorded input patch could not hold its deletion.
     fn remove_file(&mut self) -> Option<String> {
         let lang = self.lang()?;
         let files = self.files_of(lang);
         let path = self.rng.pick(&files)?.clone();
+        self.view.read(&path)?;
         self.set(path.clone(), None);
         Some(format!("remove-file:{}:{}", lang.name(), file_shape(&path)))
     }
@@ -917,6 +949,8 @@ impl Gen<'_, '_, '_> {
         Some("split-package".into())
     }
 
+    /// Deletes a BUILD file below the root; `None` when the one picked cannot
+    /// be read as text.
     fn remove_build_file(&mut self) -> Option<String> {
         let files: Vec<String> = self
             .build_files()
@@ -924,10 +958,8 @@ impl Gen<'_, '_, '_> {
             .filter(|f| !dir(f).is_empty())
             .collect();
         let path = self.rng.pick(&files)?.clone();
-        let directives = self
-            .view
-            .read(&path)
-            .is_some_and(|t| t.contains("# gazelle:") || t.contains("# aspect:"));
+        let text = self.view.read(&path)?;
+        let directives = text.contains("# gazelle:") || text.contains("# aspect:");
         self.set(path, None);
         Some(format!(
             "remove-build-file{}",
@@ -1664,7 +1696,11 @@ mod tests {
                 labels.insert(op.label.split(':').next().unwrap().to_string());
             }
             let all: Vec<&Op> = a.iter().collect();
-            let changes = apply(&src, &all);
+            let (changes, applied) = apply(&src, &all);
+            assert!(
+                applied.iter().all(|a| *a),
+                "step {step}: the whole step applies"
+            );
             for (path, content) in &changes {
                 assert!(!path.starts_with('/') && !path.contains("//"), "{path}");
                 if content.is_none() {
@@ -1676,6 +1712,38 @@ mod tests {
         for kind in OP_KINDS.iter().map(|(k, _)| *k) {
             assert!(labels.contains(kind), "{kind} never generated: {labels:?}");
         }
+    }
+
+    #[test]
+    fn no_op_deletes_a_file_it_cannot_read_as_text() {
+        let (tmp, _) = fixture();
+        std::fs::write(tmp.path().join("b/bin.go"), b"package b\n\xff\xfe\n").unwrap();
+        let src = Source::load(
+            tmp.path().to_path_buf(),
+            &["go".into(), "proto".into(), "visibility".into()],
+            "gazelle-v2",
+            &mutate::scan(tmp.path()).unwrap(),
+        )
+        .unwrap();
+        let kinds = BTreeMap::new();
+        let hand = BTreeSet::new();
+        let repo = Repo {
+            src: &src,
+            kinds: &kinds,
+            hand_written: &hand,
+        };
+        let mut removed = BTreeSet::new();
+        for step in 0..400 {
+            for op in generate(&mut Rng::for_step(3, step, "r"), &repo, 4) {
+                for (path, content) in &op.edits {
+                    if content.is_none() {
+                        removed.insert(path.clone());
+                    }
+                }
+            }
+        }
+        assert!(removed.contains("b/b.go"), "{removed:?}");
+        assert!(!removed.contains("b/bin.go"), "{removed:?}");
     }
 
     #[test]

@@ -11,7 +11,8 @@
 # `--no-holdout`); with none, every repository that is not held out. The seed
 # is ORION_FUZZ_SEED, else the UTC date, so each night explores new steps;
 # ORION_FUZZ_TIME bounds the session (default 30m). Exits 1 when the session
-# finds a difference no recorded tier-3 case has.
+# finds a difference no recorded tier-3 case has or the engine's output varies,
+# and 2 when it could not run, more than half of its steps included.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

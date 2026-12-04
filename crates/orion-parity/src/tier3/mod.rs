@@ -5,9 +5,9 @@
 //! ([`mutations`]), runs the pinned reference and Orion on the same tree, and
 //! compares the BUILD files byte for byte ([`fuzz`]). A difference is a
 //! finding. Findings are grouped by signature (the reference, then each
-//! mismatch's shape, rule kind and attribute), the first of each signature is
-//! minimised ([`minimize`]), and with `--record` each new one becomes a
-//! recorded case.
+//! mismatch's shape, rule kind and attribute), the first step of each
+//! signature that a second run confirms is minimised ([`minimize`]), and with
+//! `--record` each new one becomes a recorded case.
 //!
 //! # Reproducibility
 //!
@@ -73,7 +73,7 @@ pub struct FuzzArgs {
     #[arg(long)]
     step: Option<u64>,
     /// The most ops one step makes.
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = fuzz::DEFAULT_OPS)]
     ops: usize,
     /// The engine under test.
     #[arg(long, default_value_t = engine::default_name(), value_parser = clap::builder::PossibleValuesParser::new(engine::NAMES))]

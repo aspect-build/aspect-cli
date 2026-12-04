@@ -10,23 +10,31 @@
 //! A timed session stops starting steps at `--time`, and its minimisations
 //! stop shrinking [`MINIMISE_GRACE`] later, each keeping what it has.
 //!
-//! Steps are grouped by [`signature`]. The first steps of a signature
-//! (`--per-signature`) are confirmed by a second run, which must show the
-//! difference again with the reference's output unchanged (a reference whose
-//! output varies between runs is reported, not minimised), and minimised
-//! ([`super::minimize`]), held to the primary mismatch, the first of the
-//! step's sorted mismatches; the rest are counted. A minimised finding's key
-//! is the signature of its minimised input and the labels of the ops that
-//! input kept ([`finding_key`]); a key some recorded tier-3 case has is known.
+//! Steps are grouped by [`signature`]. Steps of a signature are confirmed by a
+//! second run, which must show the difference again with the reference's
+//! output unchanged, and minimised ([`super::minimize`]), held to the primary
+//! mismatch, the first of the step's sorted mismatches, until
+//! `--per-signature` of them are minimised; the rest are counted. A step whose
+//! confirmation or minimisation fails leaves its place to a later step of the
+//! signature. A reference whose output varies between runs is reported, not
+//! minimised; an engine whose output varies is reported too, and fails the
+//! session. A minimised finding's key is the signature of its minimised input
+//! and the labels of the ops that input kept ([`finding_key`]); a key some
+//! recorded tier-3 case has is known. A minimisation cut short by its trial
+//! budget or by the grace period may keep more than the cause: its finding is
+//! marked, is known when it holds a recorded case's key ([`covers`]), and is
+//! never recorded.
 //!
 //! The session writes `findings.json` to its output directory and prints the
 //! signatures, each with its count and the command that replays its first
 //! step, and each minimised finding with its input patch and the difference.
-//! With `--record`, each minimised finding with a new signature becomes a
-//! tier-3 case ([`record`]).
+//! With `--record`, each minimised finding with a new key becomes a tier-3
+//! case ([`record`]); one that cannot be recorded is reported and the others
+//! still are.
 //!
-//! Exit codes: 0 when no step found a new signature, 1 when one did, 2 when the
-//! session could not run.
+//! Exit codes: 0 when no step found a new signature, 1 when one did or an
+//! engine's output varied, 2 when the session could not run, more than half
+//! of its steps included.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -120,6 +128,9 @@ pub struct Finding {
     /// The labels of the ops minimisation kept.
     pub ops: Vec<String>,
     pub trials: usize,
+    /// Whether minimisation stopped before it could shrink the input further.
+    #[serde(default)]
+    pub cut_short: bool,
     /// The minimised input, as a patch against the checkout.
     pub input: String,
     /// The patch from the reference's BUILD files to the engine's.
@@ -133,6 +144,9 @@ pub struct Finding {
     /// The tier-3 case recorded for it, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded: Option<String>,
+    /// Why `--record` could not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_error: Option<String>,
     #[serde(skip, default)]
     changes: Changes,
 }
@@ -146,8 +160,33 @@ pub struct Group {
     pub first: String,
     pub repos: BTreeSet<String>,
     pub ops: BTreeMap<String, usize>,
+    /// Findings minimised from these steps.
     #[serde(skip, default)]
-    claimed: usize,
+    minimised: usize,
+    /// Steps being confirmed or minimised.
+    #[serde(skip, default)]
+    pending: usize,
+}
+
+impl Group {
+    /// Takes a place for a step to confirm and minimise, when fewer than
+    /// `per_signature` steps are minimised or on their way.
+    fn claim(&mut self, per_signature: usize) -> bool {
+        let free = self.minimised + self.pending < per_signature;
+        if free {
+            self.pending += 1;
+        }
+        free
+    }
+
+    /// Gives back a place [`Group::claim`] took, filled when its step was
+    /// `minimised`, free for a later step otherwise.
+    fn release(&mut self, minimised: bool) {
+        self.pending -= 1;
+        if minimised {
+            self.minimised += 1;
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -160,6 +199,12 @@ struct Report {
     seconds: f64,
     groups: BTreeMap<String, Group>,
     findings: Vec<Finding>,
+    /// Steps whose difference the engine under test did not show again, or
+    /// showed no more on the minimised input, with the reference's output
+    /// unchanged: the engine's output varies.
+    engine_varies: Vec<String>,
+    /// Steps whose reference output varied between two runs.
+    reference_varies: Vec<String>,
     error_samples: Vec<String>,
 }
 
@@ -182,6 +227,28 @@ pub fn finding_key(signature: &str, ops: &[String]) -> String {
         "{signature} <- {}",
         ops.into_iter().cloned().collect::<Vec<_>>().join(", ")
     )
+}
+
+/// Whether the finding key `key` holds `known`, another key: the same
+/// reference, and every mismatch and op of `known` among its own. A
+/// minimisation cut short keeps extra ops and mismatches around a recorded
+/// case's.
+pub fn covers(key: &str, known: &str) -> bool {
+    fn split(key: &str) -> Option<(&str, BTreeSet<&str>, BTreeSet<&str>)> {
+        let (sig, ops) = key.split_once(" <- ")?;
+        let (reference, parts) = sig.split_once(": ")?;
+        Some((
+            reference,
+            parts.split("; ").filter(|p| !p.is_empty()).collect(),
+            ops.split(", ").filter(|o| !o.is_empty()).collect(),
+        ))
+    }
+    match (split(key), split(known)) {
+        (Some((r, parts, ops)), Some((kr, kparts, kops))) => {
+            r == kr && kparts.is_subset(&parts) && kops.is_subset(&ops)
+        }
+        _ => false,
+    }
 }
 
 fn part(m: &Mismatch) -> String {
@@ -319,16 +386,62 @@ pub fn command(
     fs::write(&path, serde_json::to_string_pretty(&report)? + "\n")
         .with_context(|| format!("writing {}", path.display()))?;
     print_report(&report, &path);
-    Ok(if new_findings(&report) {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(ExitCode::from(exit_code(&report)))
 }
 
-/// Whether the session minimised a finding no recorded case has.
-fn new_findings(r: &Report) -> bool {
-    r.findings.iter().any(|f| !f.known)
+/// The session's exit code (see the module docs), saying why when it is not
+/// 0.
+fn exit_code(r: &Report) -> u8 {
+    if r.errors * 2 > r.steps {
+        eprintln!(
+            "fuzz: {} of {} steps could not run; the session tested too little",
+            r.errors, r.steps
+        );
+        return 2;
+    }
+    let mut code = 0;
+    let new = r.findings.iter().filter(|f| !f.known).count();
+    if new > 0 {
+        eprintln!("fuzz: {new} findings no recorded tier-3 case has");
+        code = 1;
+    }
+    if !r.engine_varies.is_empty() {
+        eprintln!(
+            "fuzz: the engine's output varied on {} steps",
+            r.engine_varies.len()
+        );
+        code = 1;
+    }
+    code
+}
+
+/// Why a step's difference was not minimised.
+enum Unconfirmed {
+    /// The reference's output varied between two runs.
+    Reference(String),
+    /// The engine under test's output varied, the reference's did not.
+    Engine(String),
+    /// A run failed.
+    Error(String),
+}
+
+/// The default of `--ops`.
+pub const DEFAULT_OPS: usize = 4;
+
+/// The command that replays step `step` of a session with `opts` on `repo`,
+/// with each option that shapes the step and is not its default.
+fn replay_command(opts: &Options, repo: &str, step: u64) -> String {
+    let mut c = format!(
+        "orion-parity fuzz --seed {} --repo {repo} --step {step}",
+        opts.seed
+    );
+    if opts.max_ops != DEFAULT_OPS {
+        c.push_str(&format!(" --ops {}", opts.max_ops));
+    }
+    if opts.engine != engine::DEFAULT {
+        c.push_str(&format!(" --engine {}", opts.engine));
+    }
+    c
 }
 
 /// How long after a timed session stops starting steps its minimisations
@@ -365,11 +478,8 @@ impl Session<'_> {
             self.opts.max_ops,
         );
         let all: Vec<&Op> = ops.iter().collect();
-        let changes = mutations::apply(&t.src, &all);
-        let replay = format!(
-            "orion-parity fuzz --seed {} --repo {} --step {step}",
-            self.opts.seed, t.repo.id
-        );
+        let (changes, _) = mutations::apply(&t.src, &all);
+        let replay = replay_command(self.opts, &t.repo.id, step);
         if self.opts.step.is_some() {
             println!("{replay}:");
             for op in &ops {
@@ -408,61 +518,103 @@ impl Session<'_> {
             for op in &ops {
                 *g.ops.entry(op.label.clone()).or_default() += 1;
             }
-            let claim = g.claimed < self.opts.per_signature;
-            if claim {
-                g.claimed += 1;
-            }
-            claim || self.opts.step.is_some()
+            g.claim(self.opts.per_signature)
         };
-        if !claimed {
+        if !claimed && self.opts.step.is_none() {
             return;
         }
-        let primary = outcome.mismatches[0].clone();
-        let shows = |o: &Outcome| o.mismatches.iter().any(|m| same(m, &primary));
-        let why = match self.evaluate(t, &changes) {
-            Ok(again) if again.want != outcome.want || again.want_exit != outcome.want_exit => {
-                Some("the reference's output differs between two runs".to_string())
-            }
-            Ok(again) if shows(&again) => None,
-            Ok(_) => Some("did not reproduce".to_string()),
-            Err(e) => Some(format!("{e:#}")),
-        };
-        if let Some(why) = why {
-            let mut r = self.report.lock().expect("report");
-            if r.error_samples.len() < 20 {
-                r.error_samples.push(format!("{replay}: {why}"));
-            }
-            return;
+        let result = self.minimise_step(t, step, &replay, &raw, &ops, &changes, &outcome);
+        let mut r = self.report.lock().expect("report");
+        if claimed {
+            let g = r.groups.get_mut(&raw).expect("grouped");
+            g.release(result.is_ok());
         }
-        let m = minimize::minimise(&t.src, &ops, self.opts.trials, &mut |c| {
-            !self.minimise_until.is_some_and(|u| Instant::now() >= u)
-                && self.evaluate(t, c).is_ok_and(|o| shows(&o))
-        });
-        let last = match self.evaluate(t, &m.changes) {
-            Ok(last) if !last.mismatches.is_empty() => last,
-            other => {
-                let why = match other {
-                    Ok(_) => "the minimised input shows no difference: an engine's output varies"
-                        .to_string(),
-                    Err(e) => format!("{e:#}"),
-                };
-                let mut r = self.report.lock().expect("report");
+        match result {
+            Ok(finding) => r.findings.push(finding),
+            Err(Unconfirmed::Reference(why)) => r.reference_varies.push(format!("{replay}: {why}")),
+            Err(Unconfirmed::Engine(why)) => r.engine_varies.push(format!("{replay}: {why}")),
+            Err(Unconfirmed::Error(why)) => {
                 if r.error_samples.len() < 20 {
                     r.error_samples.push(format!("{replay}: {why}"));
                 }
-                return;
             }
+        }
+    }
+
+    /// Confirms the difference `outcome` that step `step` showed on `changes`
+    /// and minimises it: the finding, or why there is none.
+    #[allow(clippy::too_many_arguments)]
+    fn minimise_step(
+        &self,
+        t: &Target,
+        step: u64,
+        replay: &str,
+        raw: &str,
+        ops: &[Op],
+        changes: &Changes,
+        outcome: &Outcome,
+    ) -> std::result::Result<Finding, Unconfirmed> {
+        let primary = outcome.mismatches[0].clone();
+        let shows = |o: &Outcome| o.mismatches.iter().any(|m| same(m, &primary));
+        match self.evaluate(t, changes) {
+            Ok(again) if again.want != outcome.want || again.want_exit != outcome.want_exit => {
+                return Err(Unconfirmed::Reference(
+                    "the reference's output differs between two runs".into(),
+                ));
+            }
+            Ok(again) if shows(&again) => {}
+            Ok(_) => {
+                return Err(Unconfirmed::Engine(
+                    "the difference did not show again".into(),
+                ));
+            }
+            Err(e) => return Err(Unconfirmed::Error(format!("{e:#}"))),
+        }
+        let timed_out = std::cell::Cell::new(false);
+        let reference_seen = std::cell::RefCell::new((outcome.want.clone(), outcome.want_exit));
+        let m = minimize::minimise(&t.src, ops, self.opts.trials, &mut |c| {
+            if self.minimise_until.is_some_and(|u| Instant::now() >= u) {
+                timed_out.set(true);
+                return false;
+            }
+            match self.evaluate(t, c) {
+                Ok(o) if shows(&o) => {
+                    *reference_seen.borrow_mut() = (o.want, o.want_exit);
+                    true
+                }
+                _ => false,
+            }
+        });
+        let last = match self.evaluate(t, &m.changes) {
+            Ok(last) if !last.mismatches.is_empty() => last,
+            Ok(last) => {
+                let seen = reference_seen.borrow();
+                return Err(if (&last.want, last.want_exit) != (&seen.0, seen.1) {
+                    Unconfirmed::Reference(
+                        "the reference's output on the minimised input differs between two runs"
+                            .into(),
+                    )
+                } else {
+                    Unconfirmed::Engine("the minimised input shows no difference".into())
+                });
+            }
+            Err(e) => return Err(Unconfirmed::Error(format!("{e:#}"))),
         };
+        let cut_short = m.cut_short || timed_out.get();
         let (from, to) = input_files(&t.src, &m.changes);
+        let key = finding_key(&signature(&t.rc.reference, &last.mismatches), &m.ops);
+        let known =
+            self.known.contains(&key) || (cut_short && self.known.iter().any(|k| covers(&key, k)));
         let finding = Finding {
             repo: t.repo.id.clone(),
             step,
-            replay,
-            raw_signature: raw,
-            signature: finding_key(&signature(&t.rc.reference, &last.mismatches), &m.ops),
-            known: false,
+            replay: replay.to_string(),
+            raw_signature: raw.to_string(),
+            signature: key,
+            known,
             ops: m.ops,
             trials: m.trials,
+            cut_short,
             input: String::from_utf8_lossy(&patch::diff(&from, &to)).into_owned(),
             diff: String::from_utf8_lossy(&patch::diff(&last.want, &last.got)).into_owned(),
             reference_exit: last.want_exit,
@@ -470,6 +622,7 @@ impl Session<'_> {
             reference_stderr: tail(&last.reference_stderr, 8),
             engine_stderr: tail(&last.engine_stderr, 8),
             recorded: None,
+            record_error: None,
             changes: m.changes,
         };
         if let Some(keep) = &self.opts.keep {
@@ -478,9 +631,7 @@ impl Session<'_> {
                 eprintln!("keeping {}: {e:#}", dest.display());
             }
         }
-        let mut r = self.report.lock().expect("report");
-        let known = self.known.contains(&finding.signature);
-        r.findings.push(Finding { known, ..finding });
+        Ok(finding)
     }
 
     /// Leaves a finding's minimised input under `dest`: `input/` as mutated,
@@ -613,23 +764,29 @@ fn record_from(
         ..opts.clone()
     };
     record(parity_dir, repos, &opts, targets, &mut findings)?;
+    let mut code = ExitCode::SUCCESS;
     for f in &findings {
-        match &f.recorded {
-            Some(id) => println!("{}-s{}-{}: recorded as {id}", f.repo, report.seed, f.step),
-            None => println!(
-                "{}-s{}-{}: not recorded: a recorded case has its key",
-                f.repo, report.seed, f.step
-            ),
+        let at = format!("{}-s{}-{}", f.repo, report.seed, f.step);
+        match (&f.recorded, &f.record_error) {
+            (Some(id), _) => println!("{at}: recorded as {id}"),
+            (None, Some(why)) => {
+                println!("{at}: not recorded: {why}");
+                code = ExitCode::FAILURE;
+            }
+            (None, None) => println!("{at}: not recorded: a recorded case has its key"),
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(code)
 }
 
-/// Records each minimised finding whose signature no recorded case has (one
-/// per signature) as a tier-3 case: its input patch under `orion/parity/tier3/`,
-/// a `fuzz` recipe in `tier2/cases.json`, then the repositories' unsettled
-/// cases settled (`tier2 settle`) and run with the engine under test into the
-/// scoreboard (`tier2 run --update-scoreboard`).
+/// Records each minimised finding whose key no recorded case has (one per
+/// key) as a tier-3 case: its input patch under `orion/parity/tier3/`, once
+/// it is checked to reproduce the minimised input, a `fuzz` recipe in
+/// `tier2/cases.json`, then the repositories' unsettled cases settled
+/// (`tier2 settle`) and run with the engine under test into the scoreboard
+/// (`tier2 run --update-scoreboard`). A finding whose minimisation was cut
+/// short, or whose patch does not reproduce its input, gets a
+/// `record_error` and is skipped.
 fn record(
     parity_dir: &Path,
     repos: &Repos,
@@ -648,7 +805,11 @@ fn record(
         .collect();
     let mut touched = BTreeSet::new();
     for f in findings.iter_mut() {
-        if f.known || !seen.insert(f.signature.clone()) || f.changes.is_empty() {
+        if f.known || seen.contains(&f.signature) || f.changes.is_empty() {
+            continue;
+        }
+        if f.cut_short {
+            f.record_error = Some("its minimisation was cut short".into());
             continue;
         }
         let t = targets
@@ -658,13 +819,22 @@ fn record(
         let name = format!("s{}-{}", opts.seed, f.step);
         let id = format!("{}/{}/{name}", f.repo, Mutation::Fuzz.as_str());
         let rel = fuzz_input_path(&f.repo, &name);
+        let changes = match t.tree.apply_input(f.input.as_bytes()) {
+            Ok(changes) if changes == f.changes => changes,
+            Ok(_) => {
+                f.record_error =
+                    Some("its input patch does not reproduce the minimised input".into());
+                continue;
+            }
+            Err(e) => {
+                f.record_error = Some(format!("its input patch does not apply: {e:#}"));
+                continue;
+            }
+        };
         let path = parity_dir.join(&rel);
         fs::create_dir_all(path.parent().expect("has a parent"))?;
         fs::write(&path, &f.input).with_context(|| format!("writing {}", path.display()))?;
-        let changes = t.tree.apply_input(f.input.as_bytes())?;
-        if changes != f.changes {
-            bail!("{rel} does not reproduce the minimised input");
-        }
+        seen.insert(f.signature.clone());
         let mut rc = manifest.repo(&f.repo).expect("loaded").clone();
         rc.cases.retain(|c| c.id != id);
         rc.cases.push(CaseRecipe {
@@ -738,14 +908,16 @@ fn print_report(r: &Report, path: &Path) {
     }
     for f in &r.findings {
         println!(
-            "\n== finding {} step {}{}{}\n   signature: {}\n   ops: {}\n   replay: {}\n   minimised in {} trials; exit {} (reference) vs {}",
+            "\n== finding {} step {}{}{}{}\n   signature: {}\n   ops: {}\n   replay: {}\n   minimised in {} trials; exit {} (reference) vs {}",
             f.repo,
             f.step,
             if f.known { " (known)" } else { "" },
-            f.recorded
-                .as_deref()
-                .map(|id| format!(", recorded as {id}"))
-                .unwrap_or_default(),
+            if f.cut_short { " (cut short)" } else { "" },
+            match (&f.recorded, &f.record_error) {
+                (Some(id), _) => format!(", recorded as {id}"),
+                (None, Some(why)) => format!(", not recorded: {why}"),
+                (None, None) => String::new(),
+            },
             f.signature,
             f.ops.join(", "),
             f.replay,
@@ -762,6 +934,12 @@ fn print_report(r: &Report, path: &Path) {
                 println!("-- {who} stderr\n{text}");
             }
         }
+    }
+    for e in &r.engine_varies {
+        eprintln!("the engine's output varies: {e}");
+    }
+    for e in &r.reference_varies {
+        eprintln!("the reference's output varies: {e}");
     }
     for e in &r.error_samples {
         eprintln!("error: {e}");
@@ -802,5 +980,108 @@ mod tests {
         );
         assert!(same(&a[0], &a[1]) && !same(&a[0], &a[2]));
         assert_eq!(tail("a\nb\nc", 2), "b\nc");
+    }
+
+    #[test]
+    fn a_place_a_step_could_not_fill_goes_to_a_later_step() {
+        let mut g = Group::default();
+        assert!(g.claim(1));
+        assert!(!g.claim(1), "one step at a time");
+        g.release(false);
+        assert!(g.claim(1), "the unconfirmed step's place is free again");
+        g.release(true);
+        assert!(!g.claim(1));
+        assert_eq!(g.minimised, 1);
+    }
+
+    #[test]
+    fn a_key_covers_the_keys_whose_mismatches_and_ops_it_holds() {
+        let known = "gazelle-v2: attr-differs go_library deps <- add-file:go:plain";
+        let more = "gazelle-v2: attr-differs go_library deps; rule-missing go_test <- add-file:go:plain, edit-imports:add:go";
+        assert!(covers(more, known));
+        assert!(covers(known, known));
+        assert!(!covers(known, more));
+        assert!(!covers(
+            "aspect-gazelle: attr-differs go_library deps <- add-file:go:plain",
+            known
+        ));
+        assert!(!covers(
+            "gazelle-v2: attr-differs go_library deps <- edit-imports:add:go",
+            known
+        ));
+    }
+
+    fn options() -> Options {
+        Options {
+            seed: 7,
+            budget: None,
+            time: None,
+            step: None,
+            max_ops: DEFAULT_OPS,
+            engine: engine::DEFAULT.into(),
+            jobs: 1,
+            per_signature: 1,
+            trials: 1,
+            out: PathBuf::new(),
+            record: false,
+            keep: None,
+            record_from: None,
+        }
+    }
+
+    #[test]
+    fn the_replay_command_names_the_options_that_shape_the_step() {
+        assert_eq!(
+            replay_command(&options(), "r", 3),
+            "orion-parity fuzz --seed 7 --repo r --step 3"
+        );
+        let opts = Options {
+            max_ops: 9,
+            engine: "orion-parallel".into(),
+            ..options()
+        };
+        assert_eq!(
+            replay_command(&opts, "r", 3),
+            "orion-parity fuzz --seed 7 --repo r --step 3 --ops 9 --engine orion-parallel"
+        );
+    }
+
+    #[test]
+    fn exit_codes() {
+        let r = |steps, errors, unknown: bool, varies: bool| Report {
+            steps,
+            errors,
+            findings: if unknown {
+                vec![Finding {
+                    repo: "r".into(),
+                    step: 0,
+                    replay: String::new(),
+                    raw_signature: String::new(),
+                    signature: String::new(),
+                    known: false,
+                    ops: vec![],
+                    trials: 0,
+                    cut_short: false,
+                    input: String::new(),
+                    diff: String::new(),
+                    reference_exit: 0,
+                    engine_exit: 0,
+                    reference_stderr: String::new(),
+                    engine_stderr: String::new(),
+                    recorded: None,
+                    record_error: None,
+                    changes: Changes::new(),
+                }]
+            } else {
+                vec![]
+            },
+            engine_varies: if varies { vec!["x".into()] } else { vec![] },
+            ..Report::default()
+        };
+        assert_eq!(exit_code(&r(10, 0, false, false)), 0);
+        assert_eq!(exit_code(&r(10, 5, false, false)), 0);
+        assert_eq!(exit_code(&r(10, 6, false, false)), 2);
+        assert_eq!(exit_code(&r(10, 0, true, false)), 1);
+        assert_eq!(exit_code(&r(10, 0, false, true)), 1);
     }
 }

@@ -20,7 +20,8 @@
 //!
 //! `fuzz` runs a tier-3 differential fuzzing session against the pinned
 //! reference (see `orion_parity::tier3`), and exits 1 when it finds a
-//! difference no recorded tier-3 case has.
+//! difference no recorded tier-3 case has or the engine's output varies, and 2
+//! when it could not run, more than half of its steps included.
 //!
 //! `run` writes the results file that `ratchet` and `groups` read. Its exit code is
 //! 0 whether cases pass or fail; it fails (2) when a case could not be run (an
@@ -113,7 +114,8 @@ enum Command {
     },
     /// Tier 3: a seeded differential fuzzing session on tier-2 repositories,
     /// against the pinned reference. Exits 1 when it finds a difference no
-    /// recorded tier-3 case has.
+    /// recorded tier-3 case has or the engine's output varies, 2 when most
+    /// steps could not run.
     Fuzz(tier3::FuzzArgs),
 }
 

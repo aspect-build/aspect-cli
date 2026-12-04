@@ -1419,17 +1419,24 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   `__tests__`), hidden and underscore names, never clashing on a case-insensitive
   file system.
 - **Triage.** Steps are grouped by signature: the reference, then each mismatch's
-  shape, rule kind and attribute, without paths. The first step of each signature
-  (`--per-signature`) is run again to confirm it, then minimised. The second run must
-  give the same reference output: a reference whose output varies between runs (Go
-  map iteration reaches the output in places) is reported, not minimised.
+  shape, rule kind and attribute, without paths. A step is run again to confirm it,
+  then minimised, until `--per-signature` steps of its signature are; a step that
+  does not confirm leaves its place to a later one. The second run must give the
+  same reference output: a reference whose output varies between runs (Go map
+  iteration reaches the output in places) is reported, not minimised. An engine
+  whose output varies with the reference's unchanged is reported and fails the
+  session.
   `--keep DIR` leaves each minimised finding's input tree and both engines' output
   trees and messages under `DIR`.
 - **Minimisation.** Greedy delta reduction, held to the step's primary mismatch: drop
   whole ops, then revert whole files, then drop single line insertions and deletions
   of each written file's edit script against the checkout, within `--trials` runs of
-  both engines. A minimised finding's key is the signature of its minimised input and
-  the labels of the ops it kept, so two causes of one difference stay apart.
+  both engines. An op applies only to a tree whose paths hold what they held when it
+  was generated, so dropping an op drops the ops built on its files. A minimised
+  finding's key is the signature of its minimised input and the labels of the ops it
+  kept, so two causes of one difference stay apart. A minimisation cut short by the
+  trial budget or the session's grace period is marked: it is known when its key
+  holds a recorded case's mismatches and ops, and it is never recorded.
 - **Recording.** With `--record`, each minimised finding whose key no recorded case
   has becomes a tier-2 case of the mutation `fuzz`, `<repo>/fuzz/s<seed>-<step>`, in
   `orion/parity/tier2/cases.json`: its input is a patch against the pinned checkout,
@@ -1449,8 +1456,9 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
 - **Nightly.** `orion/fuzz.sh` runs a time-boxed session (`ORION_FUZZ_TIME`, 30
   minutes by default) on the repositories that are not held out, seeded with the
   UTC date so each night explores new steps, last in `orion/nightly.sh`. It exits 1
-  when it minimises a finding no recorded case has, which fails the nightly; the
-  findings are kept as an artifact. Fuzzing never runs in the PR job, which needs no
+  when it minimises a finding no recorded case has or the engine's output varies,
+  and 2 when more than half of its steps could not run, either failing the nightly;
+  the findings are kept as an artifact. Fuzzing never runs in the PR job, which needs no
   reference binary.
 
 ### Reference toolchain
