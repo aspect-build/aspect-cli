@@ -25,7 +25,8 @@ import), and its origin: parsed from the target's own sources, declared by a
 directive, or read from a configuration file. Each class resolves through a
 chain of its own (`_resolve_import`), and asks for the directories that chain
 looks in to be indexed: a file path is never read as an npm package. Its
-identity is its class, mode, origin and name (`_add_import`), and only an
+identity is its class, mode, origin and name, and the statements of one
+identity merge into one import whatever their order (`_add_import`). Only an
 import parsed from the target's own sources makes a file of the package one
 of the target's sources. A `js_import ... nearest` import is a path relative
 to each directory from the rule's package up to the root, and resolves to the
@@ -196,16 +197,17 @@ _NEAREST = 16
 # The bits that make an import's identity, laid out so that their value orders imports as aspect-gazelle does: a `nearest` import after a plain one, then by origin, then by class.
 _IDENTITY_BITS = 31
 
-# The statement an import comes from: an import or require, JSX or a `url()` reference; `js_assets` names each.
-_IMPORT = 0
-_JSX = 32
-_URL = 64
+# The statements an import comes from, one bit each: an import or require, JSX or a `url()` reference; `js_assets` names each. An import from no statement, such as the `react` a tsconfig's `jsx` implies, has none.
+_IMPORT = 32
+_JSX = 64
+_URL = 128
+_KIND_BITS = 224
 
 # An import that may resolve to nothing without an error.
-_OPTIONAL = 128
+_OPTIONAL = 256
 
 # A tsconfig `types` entry, which adds only its `@types` package when it has one.
-_TYPES_ONLY = 256
+_TYPES_ONLY = 512
 
 # What a `js_import` declaration names as its importer in messages.
 DECLARED_SOURCE = "# gazelle:js_import"
@@ -227,19 +229,27 @@ def _new_import(imp: str, import_path: str, source_path: str, tag: int) -> list:
 def _class_of(i: list) -> int:
     return i[_TAG] & _CLASS_BITS
 
-def _kind_name(i: list) -> str:
-    """The `js_assets` name of the statement import `i` comes from."""
-    if i[_TAG] & _JSX:
-        return "jsx"
-    if i[_TAG] & _URL:
-        return "url"
-    return "import"
+def _collects_asset(cfg: dict[str, typing.Any], i: list) -> bool:
+    """Whether import `i` makes a data file it names one of the target's sources: it comes from a statement whose kind `js_assets` allows, or from no statement."""
+    kinds = i[_TAG] & _KIND_BITS
+    if not kinds:
+        return True
+    for bit, name in ((_IMPORT, "import"), (_JSX, "jsx"), (_URL, "url")):
+        if kinds & bit and cfg["assets"][name]:
+            return True
+    return False
 
 def _add_import(imports: dict[typing.Any, list], i: list) -> None:
-    """Adds `i` to `imports`, keyed by its identity: its class, mode, origin and name. A name alone collapses distinct imports: a parsed `./jquery` at the root and a parsed `jquery` both name `jquery`. The first import of an identity stays."""
+    """Adds `i` to `imports`, keyed by its identity: its class, mode, origin and name. A name alone collapses distinct imports: a parsed `./jquery` at the root and a parsed `jquery` both name `jquery`. Imports of one identity merge whatever their order: the import comes from every statement either comes from, and is optional or types-only only when both are. It keeps the first one's spelling and importer."""
     k = (i[_TAG] & _IDENTITY_BITS, i[_IMP])
-    if k not in imports:
+    first = imports.get(k)
+    if first == None:
         imports[k] = i
+        return
+    a, b = first[_TAG], i[_TAG]
+    tag = ((a | b) & (_IDENTITY_BITS | _KIND_BITS)) | (a & b & (_OPTIONAL | _TYPES_ONLY))
+    if tag != a:
+        imports[k] = _new_import(first[_IMP], first[_PATH], first[_SRC], tag)
 
 def _sorted_imports(imports: dict[typing.Any, list]) -> list[list]:
     """`imports` in resolution order: by name, then by the identity bits of the tag (`_IDENTITY_BITS`)."""
@@ -649,7 +659,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     data_paths = {paths.join_pkg(ctx.rel, d): d for d in data_files}
     for i in _sorted_imports(imports):
         d = data_paths.get(i[_IMP])
-        if d != None and (i[_TAG] & _ORIGIN_BITS) == SOURCE and (_is_data_ext(paths.ext(d)) or cfg["assets"].get(_kind_name(i), True)):
+        if d != None and (i[_TAG] & _ORIGIN_BITS) == SOURCE and (_is_data_ext(paths.ext(d)) or _collects_asset(cfg, i)):
             sources[d] = True
             if d in data_files:
                 data_files.remove(d)

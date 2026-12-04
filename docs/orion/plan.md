@@ -584,8 +584,12 @@ aspect-gazelle consults no `find` callback for a `nearest` candidate.
 
 An import's identity is its class, mode, origin and name (`_add_import`), not its
 name alone, so a parsed `./jquery` at the root and a parsed `jquery`, or a declared
-and a parsed import of one name, stay two imports, each resolved by its own chain
-(aspect-gazelle keeps the later statement of one name; see the known differences).
+and a parsed import of one name, stay two imports, each resolved by its own chain.
+The statements of one identity merge into one import whatever their order: it comes
+from every statement kind any of them is (an import, JSX or a `url()` reference), so
+a data file it names is an asset when `js_assets` collects any of those kinds, and it
+is optional or types-only only when every statement is. aspect-gazelle keeps the
+later statement of one name instead; see the known differences.
 Its origin says whether it was parsed from the target's own sources, declared by
 `js_import`, or read from a configuration file; only one parsed from the target's own
 sources may make a file of the package one of the target's sources: a target that
@@ -2004,23 +2008,53 @@ fails unless this section names every such case and its `matching` cases by id.
   The boundary, settled by the reference:
   `orion-regressions/js_package_import_ambient_module`, the first tree importing the
   bare `lib/thing`, which both resolve to `//types`. Upstream: none filed yet.
-- **Two spellings of one name are two imports.** aspect-gazelle keys a target's
-  imports by workspace path in a sorted set whose `Put` replaces, so of `import
-  "./foo"` and `import "foo"` at the root, both the path `foo`, it keeps the later
-  statement. With a tsconfig mapping `foo` to `lib/foo` and no `foo` file at the
-  root, `./foo` then `foo` resolves `foo` to `//lib` and exits 0 without checking
-  `./foo`, while `foo` then `./foo` fails on `./foo`: the result depends on statement
-  order. Orion keeps both imports (see JS specifier classes and import identity in
-  [Index and resolve](#index-and-resolve)) and fails on the unresolved `./foo` in
-  either order, which writes nothing. Repro, against the prebuilt-v0.0.30 binary:
-  that `tsconfig.json`, `lib/foo.ts`, and `main.ts` importing `./foo` then `foo`
-  (`orion-regressions/js_duplicate_spelling_bare_last`): aspect-gazelle writes
-  `deps = ["//lib"]` for `//:root` and exits 0; Orion exits 1 with `Failed to
-  validate dependencies for target "//:root": Import "./foo" from "main.ts" is an
-  unknown js dependency`. The boundaries, settled by the reference:
-  `orion-regressions/js_duplicate_spelling_bare_first`, the statements in the other
-  order, which both fail on, and `orion-regressions/js_tsconfig_paths_bare_import`,
-  `foo` alone, which both resolve to `//lib`. Upstream: none filed yet.
+- **No statement of an import replaces another.** aspect-gazelle keys a target's
+  imports by workspace path in a sorted set whose `Put` replaces, so of two statements
+  naming one path it keeps the later, and its result depends on their order: within a
+  file, its imports come before its JSX references and those before its `url()`
+  references; across a target's files, the order is the one in which its parallel
+  parse of them finishes, which varies from run to run. Orion keys an import by its
+  class, origin and mode as well as its name, and merges the statements of one key
+  whatever their order (see JS specifier classes and import identity in
+  [Index and resolve](#index-and-resolve)). Repros, against the prebuilt-v0.0.30
+  binary:
+  - two spellings of one name: with a tsconfig mapping `foo` to `lib/foo`, no `foo`
+    file at the root, `lib/foo.ts`, and `main.ts` importing `./foo` then `foo`
+    (`orion-regressions/js_duplicate_spelling_bare_last`): aspect-gazelle keeps
+    `foo`, resolves it to `//lib`, writes `deps = ["//lib"]` for `//:root` and exits
+    0 without checking `./foo`, while with `foo` then `./foo` it fails on `./foo`.
+    Orion keeps both imports and fails on the unresolved `./foo` in either order,
+    exiting 1 with `Failed to validate dependencies for target "//:root": Import
+    "./foo" from "main.ts" is an unknown js dependency`, which writes nothing.
+  - a tsconfig `types` entry and an import of the same package: with a pnpm project
+    depending on `jquery` and `@types/jquery`, a `tsconfig.json` whose `types` are
+    `["./local.d.ts", "jquery"]`, and a `local.d.ts` importing `jquery`
+    (`orion-regressions/js_tsconfig_types_local_then_package`): aspect-gazelle
+    keeps the later `types` entry, which adds only its `@types` package, and gives
+    the root's `ts_config` `deps = [":node_modules/@types/jquery", ":root"]`;
+    Orion's merged import is not types-only, since `local.d.ts`'s import is not,
+    so it also adds `:node_modules/jquery`.
+  - a data file named by JSX in one file and by an import in another: with
+    `# gazelle:js_assets jsx` at the root, `a.png`, an `a.tsx` rendering
+    `<img src="./a.png" />` and a `b.ts` importing `./a.png`
+    (`orion-regressions/js_assets_jsx_in_other_file`): aspect-gazelle writes
+    `assets = ["a.png"]` for `//:root` when it keeps the JSX reference and
+    `deps = [":a.png"]` when it keeps the import, which `js_assets jsx` does not
+    collect, 9 and 3 times in 12 runs. Orion's merged import comes from JSX too, so
+    it always writes `assets = ["a.png"]`.
+
+  The boundaries, settled by the reference, where both agree:
+  `orion-regressions/js_duplicate_spelling_bare_first`, `foo` then `./foo`, which
+  both fail on, and `orion-regressions/js_tsconfig_paths_bare_import`, `foo` alone,
+  which both resolve to `//lib`;
+  `orion-regressions/js_tsconfig_types_package_then_local`, the `types` entries in
+  the other order, where aspect-gazelle keeps the import of `local.d.ts` and both
+  depend on `jquery` and `@types/jquery`; and
+  `orion-regressions/js_assets_jsx_after_import` and
+  `orion-regressions/js_assets_url_after_import`, one file importing `a.png` and
+  referencing it by JSX or by `new URL("a.png", import.meta.url)` under
+  `js_assets jsx` or `js_assets url`, where aspect-gazelle keeps the later
+  reference and both write `assets = ["a.png"]`. Upstream: none filed yet.
 
 ### Scoreboard and ratchet
 
