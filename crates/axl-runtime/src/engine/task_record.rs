@@ -16,16 +16,19 @@
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
-//! redacts it first ([`redact_argv`]): the header and env-passthrough rules
-//! the build event stream gets, and each flag the task or a feature declared
-//! secret (`args.string(secret = True)`), whose spellings are kept beside it
-//! (`secret_flags`), with the values those were given scrubbed from the
-//! rest of the command line, the error and the line the task ended on. A
-//! Bazel invocation's flags are kept redacted. Once a prune removes the
-//! entry's other files ([`TaskRecord::evict`]), the command line is
-//! redacted in place, so a secret outlives the run's files by no more than
-//! they did; a run that kept no files keeps it as typed until its record
-//! goes, after 90 days at most (see `Retention::record_age`).
+//! redacts it first ([`redact_argv`]): the rules every shown command line
+//! gets (`bazel::bes::redact::redact_shown_args`: headers, env-passthrough
+//! values, URL credentials, settings named like a secret), and each flag the
+//! task or a feature declared secret (`args.string(secret = True)`), whose
+//! spellings are kept beside it (`secret_flags`), with the values those were
+//! given scrubbed from the rest of the command line, the error and the line
+//! the task ended on. A Bazel invocation's flags are kept redacted by the
+//! same rules, an rc entry (`--default_override=N:section=<flag>`) as its
+//! flag typed. Once a prune removes the entry's other files
+//! ([`TaskRecord::evict`]), the command line is redacted in place, so a
+//! secret outlives the run's files by no more than they did; a run that
+//! kept no files keeps it as typed until its record goes, after 90 days at
+//! most (see `Retention::record_age`).
 //!
 //! Schema version [`SCHEMA`]; a reader skips a record with a newer one.
 
@@ -215,7 +218,7 @@ pub struct BazelRecord {
     /// The Bazel command (`build`, `test`).
     pub command: String,
     pub patterns: Vec<String>,
-    /// Its flags, redacted.
+    /// Its flags, redacted (`History::bazel_started`).
     pub flags: Vec<String>,
     /// Its folder in the entry (`bazel/1`), when it kept files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -453,8 +456,9 @@ pub fn scrubs(value: &str) -> bool {
 /// for one spelled with a trailing `=`, a flag that may be given bare; each
 /// such value anywhere else in it
 /// too ([`scrub`]), as when a task passes it on in another flag; then
-/// everything by the build event stream's rules (`bazel::bes::redact`). After
-/// a bare `--` only the scrub and those rules apply.
+/// everything by the rules every shown command line gets
+/// (`bazel::bes::redact::redact_shown_args`). After a bare `--` only the
+/// scrub and those rules apply.
 pub fn redact_argv(
     argv: &[String],
     secret_flags: &[String],
@@ -462,7 +466,7 @@ pub fn redact_argv(
 ) -> Vec<String> {
     let (out, values) = split_secrets(argv, secret_flags, value_shorts);
     let out = scrub(&out, &values);
-    bazel::bes::redact::redact_command_args(out.iter().map(String::as_str))
+    bazel::bes::redact::redact_shown_args(out.iter().map(String::as_str))
 }
 
 /// `typed` (a run's words as the TUI typed them, as long as `redacted`)
@@ -1506,24 +1510,27 @@ mod tests {
         assert!(path.exists());
     }
 
+    /// Each spelling of a secret flag hides its value, and no other flag's
+    /// (`--pins`, one after `--`) is taken for it. The names read as no
+    /// secret's, so the shown rule's name test plays no part.
     #[test]
     fn secret_flags_are_redacted_in_every_spelling() {
-        let secrets = s(&["--token", "-t", "--deploy:key"]);
+        let secrets = s(&["--pin", "-p", "--deploy:pin"]);
         let argv = s(&[
             "aspect",
             "deploy",
-            "--token=abc",
-            "--token",
+            "--pin=abc",
+            "--pin",
             "def",
-            "-t",
+            "-p",
             "ghi",
-            "-tjkl",
-            "--tokens=keep",
-            "--deploy:key=mno",
+            "-pjkl",
+            "--pins=keep",
+            "--deploy:pin=mno",
             "--remote_header",
             "Authorization: Bearer x",
             "--",
-            "--token=passed-on",
+            "--pin=passed-on",
         ]);
         let r = bazel::bes::redact::REDACTED;
         assert_eq!(
@@ -1531,18 +1538,18 @@ mod tests {
             vec![
                 "aspect".to_string(),
                 "deploy".into(),
-                format!("--token={r}"),
-                "--token".into(),
+                format!("--pin={r}"),
+                "--pin".into(),
                 r.into(),
-                "-t".into(),
+                "-p".into(),
                 r.into(),
-                format!("-t{r}"),
-                "--tokens=keep".into(),
-                format!("--deploy:key={r}"),
+                format!("-p{r}"),
+                "--pins=keep".into(),
+                format!("--deploy:pin={r}"),
                 "--remote_header".into(),
                 format!("Authorization:{r}"),
                 "--".into(),
-                "--token=passed-on".into(),
+                "--pin=passed-on".into(),
             ]
         );
     }

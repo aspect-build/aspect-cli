@@ -1245,7 +1245,9 @@ impl History {
     }
 
     /// Note a Bazel invocation of the task: its command, patterns and flags
-    /// (redacted here, the values of the task's secret flags among them),
+    /// (redacted here as any shown command line is,
+    /// `bazel::bes::redact::redact_shown_args`, rc entries' alike, and the
+    /// values of the task's secret flags scrubbed),
     /// its history `folder` when it keeps files, and the pid of the Bazel
     /// server it runs on ([`BazelRecord::server_pid`]). None without a
     /// record.
@@ -1264,7 +1266,7 @@ impl History {
         let record = BazelRecord {
             command: command.to_owned(),
             patterns: task_record::scrub(patterns, &secrets),
-            flags: bazel::bes::redact::redact_command_args(
+            flags: bazel::bes::redact::redact_shown_args(
                 task_record::scrub(flags, &secrets)
                     .iter()
                     .map(String::as_str),

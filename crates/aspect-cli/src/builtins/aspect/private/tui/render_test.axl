@@ -655,6 +655,16 @@ def _details(ctx):
     _eq("a negative pattern: the patterns after --", command(["//mix:pass", "-//mix:bad"], ["--keep_going"]), "  bazel build --keep_going -- //mix:pass -//mix:bad")
     _eq("a pattern file: no patterns", command(["//mix:pass"], ["--target_pattern_file=/t.txt"]), "  bazel build --target_pattern_file=/t.txt")
 
+    # An rc entry, as the CLI restates it, is redacted as the flag typed
+    # would be, its `--default_override=0:<section>=` prefix kept.
+    rc = command(["//a"], [
+        "--default_override=0:build=--define=API_TOKEN=rcTok1",
+        "--default_override=0:build=--bes_results_url=https://r.example/i?token=rcTok2&x=1",
+        "--default_override=0:build=--define=MODE=opt",
+    ])
+    _eq("rc secrets hidden", "rcTok" in rc, False)
+    _eq("each rc entry's prefix and what is no secret kept", [w in rc for w in ["--default_override=0:build=--define=API_TOKEN=<REDACTED>", "?token=<REDACTED>&x=1", "--default_override=0:build=--define=MODE=opt"]], [True, True, True])
+
     # The patterns as Bazel was given them, an Aborted event's for one that
     # failed to expand counted with the rest, once.
     expanded = _screen(ctx, ["x"], building = False, ended = True, pages = [])

@@ -2083,10 +2083,12 @@ fn register_types(globals: &mut GlobalsBuilder) {
 fn register_functions(globals: &mut GlobalsBuilder) {
     /// `flags` as a screen may show them, what may be a secret hidden: the
     /// rules the build event stream is redacted by (a header's value, an
-    /// env var's not on the `ALLOW_ENV` allowlist, a URL's login), and
-    /// what a setting named like a secret holds, whatever flag carries it
-    /// (`--define=API_TOKEN=x`, `--test_arg=--password=x`, and the next
-    /// `--test_arg=` after a bare `--test_arg=--password`). A `key=value`
+    /// env var's not on the `ALLOW_ENV` allowlist, a URL's login and query
+    /// parameters named like a secret), and what a setting named like a
+    /// secret holds, whatever flag carries it (`--define=API_TOKEN=x`,
+    /// `--test_arg=--password=x`, and the next `--test_arg=` after a bare
+    /// `--test_arg=--password`); an rc entry
+    /// (`--default_override=N:section=<flag>`) as its flag. A `key=value`
     /// string is redacted as such a setting, so a workspace status or build
     /// metadata entry passed as one comes back with its value hidden when
     /// its key reads as a secret's. One string out per string in.

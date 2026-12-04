@@ -1717,6 +1717,11 @@ impl Build {
         let targets: Vec<String> = targets.into_iter().collect();
         // Noted in the task's record once the client has been spawned.
         let (recorded_targets, recorded_flags) = (targets.clone(), flags.clone());
+        // Read before both move into the command, for the history's copy of
+        // the stream (below).
+        let hidden_flag_values = bazel::bes::redact::shown_secrets(
+            startup_flags.iter().chain(&flags).map(String::as_str),
+        );
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
@@ -1817,8 +1822,10 @@ impl Build {
         }
         // The history keeps the whole stream, redacted, and scrubbed of the
         // run's secrets that reached Bazel's command line (a typed variable's
-        // value, a secret flag's), as the TUI shows it live and reopened from
-        // this copy; every other sink gets the stream as Bazel sent it. Bazel's
+        // value, a secret flag's) and of what any shown command line hides of
+        // Bazel's (`hidden_flag_values`: a secret-named setting's value, an
+        // rc entry's alike), as the TUI shows it live and reopened from this
+        // copy; every other sink gets the stream as Bazel sent it. Bazel's
         // own file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
         // A bridged child that keeps no history writes it to the run folder
@@ -1836,7 +1843,14 @@ impl Build {
         if let Some(path) = &kept_build_events {
             file_sinks.push(FileSink {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),
-                scrub_secrets: crate::out::secrets(),
+                scrub_secrets: crate::out::secrets()
+                    .into_iter()
+                    .chain(
+                        hidden_flag_values
+                            .into_iter()
+                            .filter(|v| crate::engine::task_record::scrubs(v)),
+                    )
+                    .collect(),
                 ..FileSink::new(
                     path.to_string_lossy().into_owned(),
                     Arc::new(FileSignal::new()),

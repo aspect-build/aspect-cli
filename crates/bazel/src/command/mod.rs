@@ -35,9 +35,11 @@ pub fn version_line(version: Option<&semver::Version>) -> String {
 /// from the fully assembled `Command`, so it shows the full argument set
 /// passed to Bazel (including the internal BES/execlog flags).
 ///
-/// Secrets (env-var values, request headers, URL credentials) are redacted via
-/// [`crate::bes::redact::redact_command_args`] — the same rules the BES
-/// sink redaction uses — since this line is printed to CI logs by default.
+/// Secrets (env-var values, request headers, URL credentials, secret-named
+/// settings such as `--define=API_TOKEN=…`, rc entries' alike) are redacted
+/// via [`crate::bes::redact::redact_shown_args`], as everything that shows
+/// Bazel's command line redacts it, since this line is printed to CI logs by
+/// default.
 /// Args are space-joined for readability, not shell-quoted: a value with a
 /// space (or a `<REDACTED>` placeholder) is not guaranteed copy-paste-safe.
 pub fn render(cmd: &std::process::Command) -> String {
@@ -45,7 +47,7 @@ pub fn render(cmd: &std::process::Command) -> String {
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let redacted = crate::bes::redact::redact_command_args(args.iter().map(String::as_str));
+    let redacted = crate::bes::redact::redact_shown_args(args.iter().map(String::as_str));
     std::iter::once(cmd.get_program().to_string_lossy().into_owned())
         .chain(redacted)
         .collect::<Vec<_>>()
