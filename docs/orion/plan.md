@@ -478,8 +478,9 @@ generator does (aspect-gazelle's Go orion attempted it in aspect-gazelle#471; th
 design is the one agreed there): `orion.Glob(include, exclude = [], allow_empty =
 False)`, a whole attribute value, written with its patterns sorted and
 `allow_empty = True` only when set, so a new rule and a merged one look the same.
-`include` must have a pattern, every pattern must be one Bazel accepts, and a glob
-nested in a list, dict or select fails the callback.
+`include` must have a pattern, every pattern must be one Bazel accepts (an
+`include` pattern holding `?` is not: "wildcard ? forbidden"), and a glob nested in
+a list, dict or select fails the callback.
 
 **Ownership.** The question is who owns an existing glob, which the merge reads as
 `glob(...)`, `glob(...) + [...]` or `[...] + glob(...)` (any other value holding a
@@ -504,19 +505,25 @@ only, `# aspect:` only, `generator` its only value, an error elsewhere.
   how a user claims a glob.
 - **The one-hop migration.** The first run over the whole repository with a
   language declared `generates_globs = True`, without the directive, switches it:
-  every existing glob without `# keep` that the generator would replace or remove
-  (a different generated glob, a generated list, a dropped attribute or emptied
-  rule) gets `# keep` on its attribute and is otherwise left as written; a glob the
-  same as the generated one gets no mark and merges as under the directive; then
-  the run writes the directive into the root BUILD file, after its leading comment
-  blocks, creating the file when there is none, in the same emission as every
-  other file. A run over the whole repository is one over the root, recursive, with
-  no `--lang` and no `--exclude`; a run over some directories never migrates, as
-  marking only some globs and writing the directive would hand the others to the
-  generator. A repository never run with such a language never gets the directive.
-  The ownership query of a migration run answers as without the directive, which
-  is what its merge does with every glob the generator would change; the kind-change
-  step does the same, so a kept glob fails it as before.
+  every existing glob value without `# keep` whose value the merge would change at
+  all (a different generated glob; the same glob beside a list entry not marked
+  `# keep`, or one the glob expands to; a generated list, a dropped attribute or an
+  emptied rule) gets `# keep` on its attribute and is otherwise left as written; a
+  value the merge leaves as it is (the same glob, alone or beside entries all
+  marked `# keep`) gets no mark. Every such value no merge decides gets `# keep`
+  too, in an attribute a loaded language's kinds merge: in a rule of a regenerated
+  file that no generated or empty rule matched, and in every BUILD file Bazel reads
+  that the run does not regenerate (one `# gazelle:exclude` or `.gitignore` leaves
+  out of the walk among them). Then the run writes the directive into the root
+  BUILD file, after its leading comment blocks, creating the file when there is
+  none, in the same emission as every other file. A run over the whole repository
+  is one over the root, recursive, with no `--lang` and no `--exclude`; a run over
+  some directories never migrates, as marking only some globs and writing the
+  directive would hand the others to the generator. A repository never run with
+  such a language never gets the directive. The ownership query of a migration
+  run answers as without the directive, which is what the run does with every glob
+  value it would change or does not decide; the kind-change step does the same, so
+  a kept glob fails it as before.
 
 **Correctness the merge holds to.**
 
@@ -527,15 +534,24 @@ only, `# aspect:` only, `generator` its only value, an error elsewhere.
   logs the files the existing glob expands to that the merged value does not hold
   (or, for a glob whose arguments are not literals, that it may lose files), naming
   the position and how to keep the glob.
-- **One matcher, Bazel's semantics** (`orion_extract::bazel_glob`): `*` and `?`
-  inside a segment, `**` a whole segment of zero or more directories, `(` and `)`
-  dropped as Bazel drops them, every other character literal (`[`, `{` and `\`
-  included), as Bazel's `UnixGlob` reads them; a name starting with `.` matches
-  only a segment starting with `.`, except `*` and `**` alone; Bazel's pattern
-  errors. A glob expands over the raw directory listing (files `.gitignore` leaves
-  out included, as Bazel sees them), stopping at subpackages (a `BUILD` or
-  `BUILD.bazel` file) and at directories `.bazelignore` or `REPO.bazel` leave out,
-  following links to directories, directories only with `exclude_directories = 0`.
+- **One matcher, Bazel's semantics** (`orion_extract::bazel_glob`), as Bazel's
+  `UnixGlob` and `GlobValue` read patterns, checked against Bazel 7.6, 8.4 and
+  9.3: `**` a whole segment of zero or more directories; an `include` segment
+  without `*` a literal name; any other segment as `UnixGlob.matches` reads it (`*`
+  alone matches every name, a name starting with `.` only a segment starting with
+  `.`, a segment whose one `*` is first or last a literal suffix or prefix, and any
+  other a regular expression in which `*` is a run of bytes and `?` one byte,
+  other than a line terminator, `(` and `)` are dropped and every other character,
+  `[`, `{` and `\` included, is literal); an `exclude` pattern without a wildcard
+  removes that path, and one of the form `<head>**/*<tail>`, with no wildcard in
+  either part, every path with that prefix and suffix, names starting with `.`
+  included; Bazel's pattern errors, `?` among them in an `include` pattern only
+  (an `exclude` pattern is checked only when matched segment by segment). A glob
+  expands over the raw directory listing (files `.gitignore` leaves out included,
+  as Bazel sees them), stopping at subpackages (a `BUILD` or `BUILD.bazel` file)
+  and at directories `.bazelignore` or `REPO.bazel` leave out, following links to
+  directories and leaving out dangling links, directories only with
+  `exclude_directories = 0`.
   The merge uses the expansion (dropping kept entries, lost files); the index reads
   a glob by path alone, the safe direction ([Index and resolve](#index-and-resolve)).
 
@@ -548,10 +564,27 @@ Decisions, taken without a reference to follow:
   known before any merge, whatever the driver's stage order and in watch mode.
   Gazelle's Go `data = glob(["testdata/**"])` is in an attribute `go_test` does not
   merge, so Go does not declare it and its output is unchanged.
-- **The directive is written only by a run that read every BUILD file**: one whose
-  walk could not list a directory or parse its BUILD file writes the `# keep`
-  marks, harmless without the directive, but not the directive, so the next clean
-  run finishes the switch.
+- **The directive is written only by a run that read every BUILD file and wrote
+  every other file**: one whose walk could not list a directory or parse its BUILD
+  file, whose scan of the BUILD files it does not regenerate could not read one, or
+  that could not write a file, writes the `# keep` marks it can, harmless without
+  the directive, but not the directive, and logs why, so the next clean run
+  finishes the switch. The root BUILD file is emitted last for this.
+- **The migration's scan sees the repository as Bazel does**: every directory
+  `.bazelignore` and `REPO.bazel` do not leave out, its `BUILD.bazel`, else its
+  `BUILD`, whatever `# gazelle:exclude`, `.gitignore` or the languages enabled say,
+  since Bazel builds those packages and a later run may regenerate them. Links to
+  directories are not entered: a package inside the repository is reached by its
+  own path, and Bazel's convenience links lead out of it. A file Bazel never reads
+  is left as it is.
+- **The scan marks by attribute name**, in a rule of any kind: a value no merge
+  decided is marked in every attribute any loaded language's kinds merge, since a
+  `map_kind` the run cannot see in a skipped directory may give the rule to a
+  language later. A mark the generator never needed is harmless.
+- **`?` follows Bazel**: an `include` pattern holding it is an error (the reader
+  takes such a glob as one whose expansion is unknown, and `orion.Glob` fails),
+  while in an `exclude` pattern it matches one byte, as Bazel's `removeExcludes`
+  reads it.
 - **A generated glob replaces an owned list in every mode**, keeping the list's
   kept entries it does not hold: the list was the generator's already.
 - **Lost files are logged, not refused**: the directive says the generator owns
@@ -563,7 +596,9 @@ Decisions, taken without a reference to follow:
 
 The `orion-only` parity suite pins these cases (`glob_migration`,
 `glob_migration_partial`, `glob_migration_idempotent`,
-`glob_migration_no_root_build`, `glob_generator`) with `test_glob`, a test language
+`glob_migration_no_root_build`, `glob_migration_build_dir`,
+`glob_migration_unregenerated`, `glob_migration_unreadable`, `glob_generator`,
+`glob_question_mark`) with `test_glob`, a test language
 in `orion/parity/languages`; `crates/orion-core/tests/globs.rs` and the merge's unit
 tests cover the rest, among them that the merge agrees with the ownership query in
 every mode.
