@@ -40,8 +40,8 @@ pub struct Minimised {
     /// order.
     pub ops: Vec<String>,
     pub trials: usize,
-    /// Whether the budget ran out, so a smaller input may still show the
-    /// difference.
+    /// Whether a reduction stopped for want of a trial, so a smaller input
+    /// may still show the difference.
     pub cut_short: bool,
 }
 
@@ -52,7 +52,10 @@ pub fn minimise(
     budget: usize,
     still: &mut dyn FnMut(&Changes) -> bool,
 ) -> Minimised {
-    let mut left = budget;
+    let mut remaining = Budget {
+        left: budget,
+        ran_out: false,
+    };
     let keep = reduce(
         ops.len(),
         &mut |mask| {
@@ -65,7 +68,7 @@ pub fn minimise(
             let (changes, applied) = mutations::apply(src, &kept);
             applied.contains(&true) && still(&changes)
         },
-        &mut left,
+        &mut remaining,
     );
     let kept: Vec<&Op> = ops
         .iter()
@@ -95,7 +98,7 @@ pub fn minimise(
                 .collect();
             !trial.is_empty() && still(&trial)
         },
-        &mut left,
+        &mut remaining,
     );
     changes.retain(|p, _| keep[paths.binary_search(p).expect("listed")]);
 
@@ -155,7 +158,7 @@ pub fn minimise(
                 }
                 !trial.is_empty() && still(&trial)
             },
-            &mut left,
+            &mut remaining,
         );
         survivors.extend(
             units
@@ -184,8 +187,8 @@ pub fn minimise(
             .filter(|(i, _)| survivors.contains(i))
             .map(|(_, o)| o.label.clone())
             .collect(),
-        trials: budget - left,
-        cut_short: left == 0,
+        trials: budget - remaining.left,
+        cut_short: remaining.ran_out,
     }
 }
 
@@ -315,12 +318,20 @@ fn text(line: &[u8]) -> String {
     String::from_utf8(line.to_vec()).expect("lines of UTF-8 text")
 }
 
+/// The trials a minimisation has left, and whether a reduction stopped for
+/// want of one.
+pub struct Budget {
+    pub left: usize,
+    pub ran_out: bool,
+}
+
 /// Greedy reduction of `n` units: tries dropping chunks of the kept units,
 /// halving the chunk size down to one, and repeats single-unit passes until
 /// one drops nothing. Returns the mask of kept units; `test` sees each
 /// candidate mask and says whether it still shows the finding. Each test
-/// costs one of `budget`.
-pub fn reduce(n: usize, test: &mut dyn FnMut(&[bool]) -> bool, budget: &mut usize) -> Vec<bool> {
+/// costs one of `budget`; a reduction that needs another when none is left
+/// stops there and marks the budget run out.
+pub fn reduce(n: usize, test: &mut dyn FnMut(&[bool]) -> bool, budget: &mut Budget) -> Vec<bool> {
     let mut keep = vec![true; n];
     if n == 0 {
         return keep;
@@ -330,10 +341,11 @@ pub fn reduce(n: usize, test: &mut dyn FnMut(&[bool]) -> bool, budget: &mut usiz
         let kept: Vec<usize> = (0..n).filter(|i| keep[*i]).collect();
         let mut dropped = false;
         for group in kept.chunks(chunk) {
-            if *budget == 0 {
+            if budget.left == 0 {
+                budget.ran_out = true;
                 return keep;
             }
-            *budget -= 1;
+            budget.left -= 1;
             let mut trial = keep.clone();
             for i in group {
                 trial[*i] = false;
@@ -357,7 +369,10 @@ mod tests {
 
     #[test]
     fn reduces_to_the_needed_units() {
-        let mut budget = 1000;
+        let mut budget = Budget {
+            left: 1000,
+            ran_out: false,
+        };
         let keep = reduce(10, &mut |m| m[3] && m[7], &mut budget);
         assert_eq!(
             keep.iter()
@@ -367,10 +382,39 @@ mod tests {
                 .collect::<Vec<_>>(),
             [3, 7]
         );
-        let mut budget = 2;
+        assert!(!budget.ran_out);
+        let mut budget = Budget {
+            left: 2,
+            ran_out: false,
+        };
         let keep = reduce(10, &mut |_| true, &mut budget);
-        assert_eq!(budget, 0);
-        assert!(keep.iter().filter(|k| !**k).count() <= 10);
+        assert_eq!((budget.left, budget.ran_out), (0, false));
+        assert!(keep.iter().all(|k| !*k));
+        let mut budget = Budget {
+            left: 1,
+            ran_out: false,
+        };
+        let keep = reduce(10, &mut |_| true, &mut budget);
+        assert_eq!((budget.left, budget.ran_out), (0, true));
+        assert_eq!(keep.iter().filter(|k| !**k).count(), 5);
+    }
+
+    #[test]
+    fn a_minimisation_that_uses_its_last_trial_and_finishes_is_not_cut_short() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src =
+            Source::load(tmp.path().to_path_buf(), &["go".into()], "gazelle-v2", &[]).unwrap();
+        let ops = vec![Op {
+            label: "add-file".into(),
+            edits: vec![("n.go".into(), Some("package n\n".into()))],
+            bases: vec![("n.go".into(), None)],
+        }];
+        let mut still = |c: &Changes| c.contains_key("n.go");
+        let needed = minimise(&src, &ops, 500, &mut still).trials;
+        let m = minimise(&src, &ops, needed, &mut still);
+        assert_eq!(m.trials, needed);
+        assert!(!m.cut_short);
+        assert!(minimise(&src, &ops, needed - 1, &mut still).cut_short);
     }
 
     #[test]
