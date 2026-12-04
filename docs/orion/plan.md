@@ -555,6 +555,41 @@ that renames the build file holds no library it can find
 (`orion-regressions/js_package_json_library_custom_build_name_root`, and
 `..._nonroot` for the same file below the root, which is found).
 
+**JS specifier classes and import identity.** JS classifies each import by its
+spelling before any lookup (`_specifier_class` in `js.axl`), and each class has a
+resolver chain and lazy-index paths of its own:
+
+- a **file** (`./x`, `../x`, `/x`, a `url()` reference, a relative `js_import`, a
+  tsconfig or `package.json` file reference): an override of the path, or of the
+  emitted spelling of a relative `./x.ts`, then the index and other languages'
+  `find` callbacks, then the tsconfig mappings of the spelling, then the raw file.
+  It is never read as an npm package, a Node.js builtin or an ambient module, and
+  has no `@types`. Lazy indexing asks for the path and its mappings.
+- a **package** (a bare specifier): an override, then the index, then the `find`
+  callbacks (npm packages and self-references), then the tsconfig mappings, each a
+  file, then a raw file of that name, then a builtin; and its `@types` package or
+  `declare module`. Lazy indexing adds the `exports` targets of a self-reference.
+- a **subpath import** (`#x`): as a package, through the importing package's
+  `imports` field, whose targets lazy indexing asks for.
+- a **`nearest`** `js_import`, in each directory from the rule's package up to the
+  root: an override of the candidate, checked per candidate, then the index, then
+  the raw file.
+
+A tsconfig-mapped or a proto-generated module is not a class: whether a specifier is
+mapped or generated is known only by trying, and tsc tries a mapping inside the
+resolution of a relative or bare specifier. So each chain includes the tsconfig step
+explicitly, and the file and package chains include the proto step (`js_proto
+aspect`), the file chain through `find`, the `nearest` one directly, as
+aspect-gazelle consults no `find` callback for a `nearest` candidate.
+
+An import's identity is its class, mode, origin and name (`_import_key`), not its
+name alone, so a parsed `./jquery` at the root and a parsed `jquery`, or a declared
+and a parsed import of one name, stay two imports, each resolved by its own chain.
+Its origin says whether it was parsed from the target's own sources, declared by
+`js_import`, or read from a configuration file; only one parsed from the target's own
+sources may make a file of the package one of the target's sources: a target that
+depends on a file does not contain it.
+
 ### `starlark-cst` and `bazel-starlark`
 
 A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust, split in two
@@ -1893,6 +1928,25 @@ the boundary is pinned.
     target and the library are one rule, `visibility` added.
 
   Both repros exit 1 in Orion with that error. Upstream: none filed yet.
+
+- **A file specifier is never read as an npm package.** When no rule provides a
+  path, aspect-gazelle's `FindRulesByImportWithConfig` cross-resolves it as a
+  specifier, so the first segment of `../jquery/l10n.json` names the `jquery` npm
+  package, and `resolveImportTypes` adds `@types/jquery`; a root-level `./fs` is a
+  Node.js builtin, with `@types/node`, and a path a tsconfig mapping gives is read the
+  same way. The file goes undepended on and the packages, which do not hold it, are
+  added. Orion looks a file specifier up only as a file (see JS specifier classes in
+  [Index and resolve](#index-and-resolve)): the index, other languages' `find`
+  callbacks less the packages it would read the path as, the raw file. Repro,
+  against the prebuilt-v0.0.30 binary: a pnpm project at the root depending on
+  `jquery` and `@types/jquery`, a `jquery/l10n.json` no rule lists, and
+  `app/main.ts` importing `../jquery/l10n.json`. aspect-gazelle writes `deps =
+  ["//:node_modules/@types/jquery", "//:node_modules/jquery"]` for `//app`; Orion
+  writes `deps = ["//jquery:l10n.json"]`. Fixtures:
+  `orion-regressions/js_file_import_not_package` (Orion's output) and
+  `orion-regressions/js_file_import_not_package_bare`, the same tree importing the
+  bare `jquery/l10n.json`, which both resolve to the packages (settled by the
+  reference). Upstream: none filed yet.
 
 ### Scoreboard and ratchet
 

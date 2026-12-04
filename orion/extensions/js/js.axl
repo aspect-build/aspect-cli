@@ -22,11 +22,14 @@ State that aspect-gazelle keeps for the whole run lives here in four places:
 Each import records its class, decided from its spelling before any lookup
 (`_specifier_class`: a file path, a package, or a `package.json` subpath
 import), and its origin: parsed from the target's own sources, declared by a
-directive, or read from a configuration file. Its identity is its mode,
-origin and name (`_import_key`), and only an import parsed from the target's
-own sources makes a file of the package one of the target's sources. A
-`js_import ... nearest` import is a path relative to each directory from the
-rule's package up to the root, and resolves to the nearest provider.
+directive, or read from a configuration file. Each class resolves through a
+chain of its own (`_resolve_import`), and asks for the directories that chain
+looks in to be indexed: a file path is never read as an npm package. Its
+identity is its class, mode, origin and name (`_import_key`), and only an
+import parsed from the target's own sources makes a file of the package one
+of the target's sources. A `js_import ... nearest` import is a path relative
+to each directory from the rule's package up to the root, and resolves to the
+nearest provider.
 
 Each rule asks for the directories its imports may live in with
 `ctx.index_dirs`, as aspect-gazelle's `RelsToIndex`, so lazy indexing reaches
@@ -208,8 +211,8 @@ def _new_import(imp: str, import_path: str, source_path: str, cls: str, origin: 
     }
 
 def _import_key(i: dict[str, typing.Any]) -> str:
-    """An import's identity: its mode, origin and name."""
-    return "%s %s %s" % ("nearest" if i["nearest"] else "plain", i["origin"], i["imp"])
+    """An import's identity: its class, mode, origin and name. A name alone collapses distinct imports: a parsed `./jquery` at the root and a parsed `jquery` both name `jquery`."""
+    return "%s %s %s %s" % (i["class"], "nearest" if i["nearest"] else "plain", i["origin"], i["imp"])
 
 def _add_import(imports: dict[str, typing.Any], i: dict[str, typing.Any]) -> None:
     """Adds `i` to `imports`, keyed by `_import_key`; the first import of an identity stays."""
@@ -218,8 +221,8 @@ def _add_import(imports: dict[str, typing.Any], i: dict[str, typing.Any]) -> Non
         imports[k] = i
 
 def _sorted_imports(imports: dict[str, typing.Any]) -> list[dict[str, typing.Any]]:
-    """`imports` in resolution order: by name, a `nearest` import after a plain one, as aspect-gazelle orders them, then by origin."""
-    return sorted(imports.values(), key = lambda i: (i["imp"], 1 if i["nearest"] else 0, _ORIGIN_ORDER[i["origin"]]))
+    """`imports` in resolution order: by name, a `nearest` import after a plain one, as aspect-gazelle orders them, then by origin and class."""
+    return sorted(imports.values(), key = lambda i: (i["imp"], 1 if i["nearest"] else 0, _ORIGIN_ORDER[i["origin"]], i["class"]))
 
 # Configuration
 
@@ -1209,7 +1212,7 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
             _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
 
 def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], info: dict[str, typing.Any]) -> list[str]:
-    """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in: the workspace references of its pnpm project, each import as a path, or each path a `nearest` import tries, its tsconfig `paths` expansions, and the targets of `package.json` subpath imports and self-references."""
+    """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in, by class, each as its chain looks it up: the workspace references of its pnpm project; each import as a path, or each path a `nearest` import tries, and its tsconfig mappings; the targets of a `SUBPATH` import and of a `PACKAGE` import that names the package itself."""
     rels = []
     project = pnpm.project_of(state, ctx.data["cfg"]["rel"])
     if project != None:
@@ -1224,9 +1227,9 @@ def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], inf
             continue
         rels.append(imp)
         rels.extend(_expand_paths(ctx.data, info["group"], i["src"], i["path"]))
-        if pkg == None:
+        if pkg == None or i["class"] == FILE:
             continue
-        if node.is_subpath_import(imp):
+        if i["class"] == SUBPATH:
             rels.extend([paths.join(pkg["rel"], t) for t in node.resolve_import(pkg["json"], imp) if t.startswith("./")])
         else:
             name, sub = node.parse_import_path(imp)
@@ -1312,16 +1315,17 @@ def _find_for(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[
     return results
 
 def _cross_resolve(ctx: orion.RuleContext, imp: str) -> list[str]:
-    """`CrossResolve`: npm packages, self-references and `package.json` subpath imports."""
-    results = []
+    """`CrossResolve`: npm packages, self-references and `package.json` subpath imports (`_find_named`), and proto modules."""
+    return _find_named(ctx, imp) + [f.label for f in _find_proto(ctx, imp)]
+
+def _find_named(ctx: orion.RuleContext, imp: str) -> list[str]:
+    """The npm packages, self-references and `package.json` subpath imports `imp` names, read as a specifier."""
     if node.is_subpath_import(imp):
-        results.extend(_find_subpath_import(ctx, imp))
-    else:
-        pkg, sub = node.parse_import_path(imp)
-        if pkg != "":
-            results.extend(_find_package_import(ctx, pkg, sub))
-    results.extend([f.label for f in _find_proto(ctx, imp)])
-    return results
+        return _find_subpath_import(ctx, imp)
+    pkg, sub = node.parse_import_path(imp)
+    if pkg != "":
+        return _find_package_import(ctx, pkg, sub)
+    return []
 
 def _find_proto(ctx: orion.RuleContext, imp: str) -> list[orion.FindResult]:
     """`findProtoImport`: with `js_proto aspect`, the `proto_library` rules of the `.proto` file a generated module (`x_pb`, `x_pb.js`, `x_pb.d.ts`) comes from."""
@@ -1371,8 +1375,8 @@ def _find_package(ctx: orion.RuleContext, name: str) -> str | None:
         return None
     return pnpm.package_label(state, project, name)
 
-def _matches(ctx: orion.RuleContext, found: list[orion.FindResult], i: dict[str, typing.Any], override_imp: str) -> tuple:
-    """`resolveIndexMatches`: `("label", labels)` for the rules `found` for import `i`, `("none", [])` when one is the rule itself, or `("not_found", [])` for none. Several rules for an import other than a subpath import fail the run, advising a `gazelle:resolve` directive for `override_imp`, the name an override of the import is looked up by, which differs from `i["imp"]` for a tsconfig mapping or the emitted spelling of it."""
+def _matches(ctx: orion.RuleContext, found: list[orion.FindResult], i: dict[str, typing.Any]) -> tuple:
+    """`resolveIndexMatches`: `("label", labels)` for the rules `found` for import `i`, at its path or at a spelling or mapping of it, `("none", [])` when one is the rule itself, or `("not_found", [])` for none. Several rules for an import other than a subpath import fail the run, advising a `gazelle:resolve` directive for the import's name, which an override is looked up by."""
     if not found:
         return "not_found", []
     for f in found:
@@ -1383,15 +1387,16 @@ def _matches(ctx: orion.RuleContext, found: list[orion.FindResult], i: dict[str,
             go_quote(i["path"]),
             go_quote(i["src"]),
             ", ".join([f.label for f in found]),
-            _override_advice(i, override_imp),
+            _override_advice(i),
         ))
     return "label", [f.label for f in found]
 
-def _override_advice(i: dict[str, typing.Any], override_imp: str) -> str:
-    """`overrideAdvice`: how to choose among the rules an import resolved to. A directive for an emitted file such as `pkg/x.js` also applies to a relative import of the source that emits it (`_emitted`), so the advice says so for a relative import of one."""
-    advice = "choose one with a \"# gazelle:resolve %s %s <target>\" directive" % (LANG, override_imp)
-    if paths.ext(override_imp) in [".js", ".mjs", ".cjs"] and tsconfig.is_relative(i["path"]):
-        advice += ", which also applies to relative imports of the source file that emits " + override_imp + " unless they have a directive of their own"
+def _override_advice(i: dict[str, typing.Any]) -> str:
+    """`overrideAdvice`: how to choose among the rules import `i` resolved to. A directive for an emitted file such as `pkg/x.js` also applies to a relative import of the source that emits it (`_emitted`), so the advice says so for a relative import of one."""
+    imp = i["imp"]
+    advice = "choose one with a \"# gazelle:resolve %s %s <target>\" directive" % (LANG, imp)
+    if paths.ext(imp) in [".js", ".mjs", ".cjs"] and tsconfig.is_relative(i["path"]):
+        advice += ", which also applies to relative imports of the source file that emits " + imp + " unless they have a directive of their own"
     return advice
 
 def _file_label(ctx: orion.RuleContext, imp: str) -> str | None:
@@ -1411,12 +1416,12 @@ def _override(ctx: orion.RuleContext, imp: str) -> list[str] | None:
     return [res] if res != None else None
 
 def _resolve_named(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) -> tuple:
-    """`resolveImportSpecifier`: the index, else what the `find` callbacks report (`_find`: npm packages, self-references, subpath imports, proto modules), then the rules at the paths the tsconfig maps the import to, then a raw file of that name, then a Node.js builtin."""
-    kind, labels = _matches(ctx, _find(ctx, i["imp"]), i, i["imp"])
+    """`resolveImportSpecifier` for a `PACKAGE` or `SUBPATH` import: the index, else what the `find` callbacks report (`_find`: npm packages, self-references, subpath imports, proto modules), then the rules at the paths the tsconfig maps the import to, each a path (`_find_file`), then a raw file of that name, then a Node.js builtin."""
+    kind, labels = _matches(ctx, _find(ctx, i["imp"]), i)
     if kind != "not_found":
         return kind, labels
     for p in _expand_paths(ctx.data, group, i["src"], i["path"]):
-        kind, labels = _matches(ctx, _find(ctx, p), i, i["imp"])
+        kind, labels = _matches(ctx, _find_file(ctx, p), i)
         if kind != "not_found":
             return kind, labels
     f = _file_label(ctx, i["imp"])
@@ -1435,18 +1440,21 @@ def _emitted(i: dict[str, typing.Any]) -> tuple:
     return i["imp"][:len(i["imp"]) - len(ext)] + js, i["path"][:len(i["path"]) - len(paths.ext(i["path"]))] + js
 
 def _resolve_file(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) -> tuple:
-    """`resolveImport` for a `FILE` import. A relative import of a transpiled source, such as `./x.ts`, is also looked up by the spelling of the file it emits (`_emitted`), as tsc falls back from `x.ts` to `x.d.ts` and `x.js`. The lookups run in this order, each with the spelling written and then the emitted one, and the first match wins: the rules at the path, those at the paths the tsconfig maps it to, then the raw file. So a rule that lists `x.ts` names the target with it alone, a rule beside the importer beats one `rootDirs` finds in another root, and a raw `x.ts` no rule lists is the answer only when no rule provides `x.js` either. Any other `FILE` import resolves as `_resolve_named` resolves it."""
+    """`resolveImport` for a `FILE` import: the rules that provide the path (`_find_file`), then those at the paths the tsconfig maps the spelling to, then the raw file. A path is never read as an npm package, a Node.js builtin or an ambient module, as aspect-gazelle reads one when nothing provides it (docs/orion/plan.md, Known differences).
+
+    A relative import of a transpiled source, such as `./x.ts`, is also looked up by the spelling of the file it emits (`_emitted`), as tsc falls back from `x.ts` to `x.d.ts` and `x.js`: each step tries the spelling written and then the emitted one, and the first match wins. So a rule that lists `x.ts` names the target with it alone, a rule beside the importer beats one `rootDirs` finds in another root, and a raw `x.ts` no rule lists is the answer only when no rule provides `x.js` either.
+    """
+    spellings = [(i["imp"], i["path"])]
     emitted_imp, emitted_path = _emitted(i)
-    if emitted_imp == None:
-        return _resolve_named(ctx, i, group)
-    spellings = [(i["imp"], i["path"]), (emitted_imp, emitted_path)]
+    if emitted_imp != None:
+        spellings.append((emitted_imp, emitted_path))
     for imp, _ in spellings:
-        kind, labels = _matches(ctx, _find(ctx, imp), i, i["imp"])
+        kind, labels = _matches(ctx, _find_file(ctx, imp), i)
         if kind != "not_found":
             return kind, labels
     for _, written in spellings:
         for p in _expand_paths(ctx.data, group, i["src"], written):
-            kind, labels = _matches(ctx, _find(ctx, p), i, i["imp"])
+            kind, labels = _matches(ctx, _find_file(ctx, p), i)
             if kind != "not_found":
                 return kind, labels
     for imp, _ in spellings:
@@ -1456,7 +1464,16 @@ def _resolve_file(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) 
     return "not_found", []
 
 def _find_file(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
-    """The rules that provide the file at workspace path `path`: the index, else the `proto_library` it is generated from (`_find_proto`). The path is never read as an npm package."""
+    """`FindRulesByImportWithConfig` for the file at workspace path `path`: the index, else what the `find` callbacks of the languages enabled here report, the `proto_library` this language finds for a generated module among them, less what this language's reads `path` as when it is a specifier (`_find_named`): a path is never an npm package."""
+    found = _find_indexed(ctx, path)
+    if found:
+        return found
+    found = ctx.finders(LANG, path)
+    named = _find_named(ctx, path) if found else []
+    return [f for f in found if f.label not in named] if named else found
+
+def _find_indexed_file(ctx: orion.RuleContext, path: str) -> list[orion.FindResult]:
+    """The rules the index has for the file at workspace path `path`, else the `proto_library` it is generated from (`_find_proto`): what a `nearest` import's candidate resolves to, as aspect-gazelle consults no `find` callback for one."""
     return _find_indexed(ctx, path) or _find_proto(ctx, path)
 
 def _ancestor_rels(rel: str) -> list[str]:
@@ -1472,12 +1489,12 @@ def _nearest_candidates(rel: str, imp: str) -> list[str]:
     return [paths.join_pkg(d, imp) for d in _ancestor_rels(rel)]
 
 def _resolve_nearest(ctx: orion.RuleContext, i: dict[str, typing.Any]) -> tuple:
-    """`resolveNearestImport`: the nearest provider of a `nearest` import, trying `_nearest_candidates` in order. As node_modules lookup does, the walk tries directories, not only packages. In each, an override of the candidate (`_override`), checked per candidate, else the rules that provide it (`_find_file`), else the raw file. The rule itself satisfies the import and ends the walk."""
+    """`resolveNearestImport`: the nearest provider of a `nearest` import, trying `_nearest_candidates` in order. As node_modules lookup does, the walk tries directories, not only packages. In each, an override of the candidate (`_override`), checked per candidate, else the rules that provide it (`_find_indexed_file`), else the raw file. The rule itself satisfies the import and ends the walk."""
     for candidate in _nearest_candidates(ctx.rel, i["imp"]):
         override = _override(ctx, candidate)
         if override != None:
             return "label", override
-        kind, labels = _matches(ctx, _find_file(ctx, candidate), dict(i, imp = candidate, path = candidate), candidate)
+        kind, labels = _matches(ctx, _find_indexed_file(ctx, candidate), dict(i, imp = candidate, path = candidate))
         if kind != "not_found":
             return kind, labels
         f = _file_label(ctx, candidate)
@@ -1494,7 +1511,9 @@ def _resolve_import(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str
     return _resolve_named(ctx, i, group)
 
 def _resolve_types(ctx: orion.RuleContext, kind: str, i: dict[str, typing.Any]) -> list[str]:
-    """`resolveImportTypes`: the `@types` package of a package or Node.js builtin import, else, for an unresolved one, the rules whose `declare module` names it."""
+    """`resolveImportTypes`: the `@types` package of a package or Node.js builtin import, else, for an unresolved one, the rules whose `declare module` names it. A `FILE` import names no package and no ambient module, so it has none."""
+    if i["class"] == FILE:
+        return []
     if kind == "native":
         types_pkg = "@types/node"
     else:

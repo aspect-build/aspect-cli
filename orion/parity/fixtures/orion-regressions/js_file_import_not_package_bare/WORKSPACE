@@ -1,0 +1,1 @@
+workspace(name = "js_file_import_not_package_bare")

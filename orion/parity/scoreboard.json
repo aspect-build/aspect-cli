@@ -570,6 +570,8 @@
     "orion-regressions/go_proto_empty_file": "pass",
     "orion-regressions/go_repository_macro": "pass",
     "orion-regressions/go_testdata_below_build_error": "pass",
+    "orion-regressions/js_file_import_not_package": "pass",
+    "orion-regressions/js_file_import_not_package_bare": "pass",
     "orion-regressions/js_keep_positions": "pass",
     "orion-regressions/js_keep_values": "pass",
     "orion-regressions/js_kind_change_alias_kind": "pass",
