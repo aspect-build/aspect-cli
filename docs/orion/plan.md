@@ -2293,6 +2293,7 @@ finding that shows one of the differences below.
   their first segment, from `js-import-spec` and from sources the fuzzer adds below a
   directory named like a package (`terser/private`), each settled with Orion's output
   (`reference_skew` `orion-regressions/js_file_import_not_package`):
+  `aspect-build-rules_terser/fuzz/s20261204-1031`,
   `aspect-build-rules_terser/fuzz/s9101-54`,
   `aspect-build-rules_terser/fuzz/s9102-158`,
   `aspect-build-rules_terser/fuzz/s9103-231`,

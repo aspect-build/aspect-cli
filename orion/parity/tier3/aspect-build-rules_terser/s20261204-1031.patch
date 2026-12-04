@@ -1,0 +1,4 @@
+--- /dev/null
++++ b/terser/private/data3/config3.ts
+@@ -0,0 +1,1 @@
++const r3 = require('../runner');

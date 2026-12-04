@@ -412,6 +412,17 @@
           "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:index.ts",
           "origin": "orion-parity fuzz --seed 9104 --repo aspect-build-rules_terser --step 96",
           "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s20261204-1031",
+          "mutation": "fuzz",
+          "path": "s20261204-1031",
+          "input": "681324818eb79607",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s20261204-1031.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/unknown-dependency; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-package:js:with-build",
+          "origin": "orion-parity fuzz --seed 20261204 --repo aspect-build-rules_terser --step 1031",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
         }
       ]
     },

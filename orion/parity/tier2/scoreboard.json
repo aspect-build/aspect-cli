@@ -28,6 +28,7 @@
     "aspect-build-rules_py/remove-rules/uv/private/sdist_build/BUILD.bazel": "pass",
     "aspect-build-rules_terser/fuzz/s101-1": "pass",
     "aspect-build-rules_terser/fuzz/s102-3133": "pass",
+    "aspect-build-rules_terser/fuzz/s20261204-1031": "pass",
     "aspect-build-rules_terser/fuzz/s7103-3947": "pass",
     "aspect-build-rules_terser/fuzz/s9101-54": "pass",
     "aspect-build-rules_terser/fuzz/s9102-158": "pass",
