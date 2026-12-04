@@ -1034,8 +1034,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// body, no Bazel. For a run a stop reached during the CLI's start-up,
     /// with the start-up stage it came in (`stopped_in`), and for a bridged
     /// run whose TUI was gone before it began, so nothing would watch it.
+    /// The run is recorded as started when this process did
+    /// ([`crate::startup::process_start`]), and as lasting until now.
     /// Nothing for a task that keeps no history, nor for an explicit task ID
-    /// an earlier run used, which the task would have been refused.
+    /// an earlier run used ([`refused_task_id`]), which the task would have
+    /// been refused.
     pub fn record_unstarted(
         &mut self,
         task_index: usize,
@@ -1048,16 +1051,14 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
         })?;
         let env = &self.loader.env;
-        if !task.keep_history()
-            || task_id
-                .as_deref()
-                .is_some_and(|id| env.history.earlier_run(id).is_some())
-        {
+        if !task.keep_history() || refused_task_id(env, task, task_id.as_deref()).is_some() {
             return Ok(());
         }
+        let ran = crate::startup::process_start().elapsed();
         env.history.begin_task(
             &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
             HistoryTaskStart {
+                at: std::time::SystemTime::now().checked_sub(ran),
                 name: task_name,
                 kind: task.kind(),
                 group: task.group().clone(),
@@ -1069,13 +1070,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         if let Some(stage) = stopped_in {
             env.history.note_stopped_in(stage);
         }
-        env.history.end_task(
-            std::time::Duration::ZERO,
-            Some(exit_code),
-            String::new(),
-            String::new(),
-            true,
-        );
+        env.history
+            .end_task(ran, Some(exit_code), String::new(), String::new(), true);
         Ok(())
     }
 
@@ -1121,13 +1117,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         })?;
 
         let heap = self.heap();
-        // A task ID names one run in the history: one already there is
-        // refused to a task that keeps a history. A task that keeps none
-        // makes no entry for an ID to clash with, so its ID is not checked.
-        // A generated one is fresh by construction.
         if let Some(id) = &task_id
-            && task.keep_history()
-            && let Some(earlier) = self.loader.env.history.earlier_run(id)
+            && let Some(earlier) = refused_task_id(&self.loader.env, task, Some(id))
         {
             return Err(EvalError::UnknownError(anyhow!(
                 "--task:id {id} was already used by an earlier run on this machine ({}); a \
@@ -1149,6 +1140,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                     cli_version: env.cli_version.clone(),
                     workspace: Some(env.bazel_root_dir.clone()),
                     git_root: env.git_root_dir.clone(),
+                    at: None,
                 },
             );
         } else {
@@ -1440,6 +1432,21 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 /// buckets: an error that fails a task that passed (its exit code is then
 /// [`passthrough::EXIT_UNCLAIMED`]), a warning beside the failure of one that
 /// failed on its own.
+/// The entry of the earlier run an explicit `task_id` clashes with, which
+/// refuses it to `task`. A task ID names one run in the history, so one
+/// already there is refused to a task that keeps a history. A task that
+/// keeps none makes no entry for an ID to clash with, so its ID is not
+/// checked, and a generated one is fresh by construction.
+fn refused_task_id(
+    env: &crate::engine::store::Env,
+    task: &dyn TaskLike<'_>,
+    task_id: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    task_id
+        .filter(|_| task.keep_history())
+        .and_then(|id| env.history.earlier_run(id))
+}
+
 fn report_unclaimed_flags(
     task_kind: &str,
     unclaimed: &[(String, Vec<String>)],

@@ -1009,6 +1009,9 @@ pub fn read_entry(dir: &Path) -> Kept {
 /// What a task's record starts with, beside its command line.
 #[derive(Debug, Clone, Default)]
 pub struct TaskStart {
+    /// When the run started, for a record made after its start (a run a
+    /// stop ended before its task began); now when None.
+    pub at: Option<SystemTime>,
     pub name: String,
     pub kind: String,
     pub group: Vec<String>,
@@ -1175,8 +1178,9 @@ impl History {
         *self.typed.lock().unwrap() = typed;
     }
 
-    /// [`begin`](Self::begin) the task invocation `task_id`, and make its
-    /// entry with its record, `task.json`, in it. An entry that cannot be made
+    /// [`begin`](Self::begin) the task invocation `task_id`, as started at
+    /// `start.at` (now, by default), and make its entry with its record,
+    /// `task.json`, in it. An entry that cannot be made
     /// leaves the task without one, quietly: a history is a convenience, and
     /// a task with no build to keep files for should not warn about it.
     /// Nothing once a forced exit began ([`end_forced`]), which waits for a
@@ -1190,7 +1194,8 @@ impl History {
         }
         #[cfg(test)]
         std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
-        self.begin(task_id);
+        let at = start.at.unwrap_or_else(SystemTime::now);
+        self.begin_at(task_id, at);
         let dir = match self.current.lock().unwrap().as_ref() {
             Some(invocation) => invocation.dir.clone(),
             None => return,
@@ -1219,12 +1224,12 @@ impl History {
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             workspace: start.workspace.map(|w| w.to_string_lossy().into_owned()),
-            started: task_record::timestamp(SystemTime::now()),
+            started: task_record::timestamp(at),
             ..Default::default()
         };
         let made = self
             .make_dir(&dir)
-            .and_then(|()| RecordFile::begin(&dir, record, start.git_root));
+            .and_then(|()| RecordFile::begin_at(&dir, record, start.git_root, at));
         match made {
             Ok(file) => {
                 // Everything the task writes from now on, beside its record.
@@ -1847,9 +1852,13 @@ impl History {
     /// asks for a directory, unless [`begin_task`](Self::begin_task) makes
     /// its record.
     pub fn begin(&self, task_id: &str) {
-        let dir = self
-            .folder()
-            .join(format!("{}-{task_id}", stamp(SystemTime::now())));
+        self.begin_at(task_id, SystemTime::now());
+    }
+
+    /// [`begin`](Self::begin) the task invocation `task_id`, as started
+    /// `at`.
+    fn begin_at(&self, task_id: &str, at: SystemTime) {
+        let dir = self.folder().join(format!("{}-{task_id}", stamp(at)));
         *self.current.lock().unwrap() = Some(Invocation {
             dir,
             bazel_invocations: 0,

@@ -1365,12 +1365,19 @@ fn build_in(root: &Path, config: &str) -> Command {
         ),
     )
     .expect("config.axl");
+    let mut cmd = cli_in(root);
+    cmd.args(["build", "//..."]).env("BAZEL_REAL", basil_bin());
+    cmd
+}
+
+/// The CLI to run in the workspace at `root`, of the test's environment
+/// alone: its history, credentials and `$HOME` under `root`, no usage
+/// report, stdin from nowhere.
+fn cli_in(root: &Path) -> Command {
     let mut cmd = common::aspect_command();
-    cmd.args(["build", "//..."])
-        .current_dir(root)
+    cmd.current_dir(root)
         .env_clear()
         .envs(base_env())
-        .env("BAZEL_REAL", basil_bin())
         .env("ASPECT_HISTORY_DIR", root.join("history"))
         .env("ASPECT_CREDENTIALS_FILE", root.join("credentials.json"))
         .env("HOME", root.join("home"))
@@ -1473,8 +1480,15 @@ impl Watched {
 
     /// Its exit within [`BUILD_DEADLINE`], and all it printed: its stderr
     /// read until it closes, for at most [`STDERR_DRAIN`] more.
-    fn finish(mut self) -> (ExitStatus, String) {
-        let deadline = Instant::now() + BUILD_DEADLINE;
+    fn finish(self) -> (ExitStatus, String) {
+        let (status, seen, _) = self.finish_timed();
+        (status, seen)
+    }
+
+    /// [`Watched::finish`], with how long it took to exit from this call.
+    fn finish_timed(mut self) -> (ExitStatus, String, Duration) {
+        let called = Instant::now();
+        let deadline = called + BUILD_DEADLINE;
         let status = loop {
             if let Some(status) = self.child.try_wait().expect("waiting for aspect-cli") {
                 break status;
@@ -1485,6 +1499,7 @@ impl Watched {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
+        let took = called.elapsed();
         let drained = Instant::now() + STDERR_DRAIN;
         while let Ok(line) = self
             .lines
@@ -1493,7 +1508,16 @@ impl Watched {
             self.seen.push_str(&line);
             self.seen.push('\n');
         }
-        (status, self.seen)
+        (status, self.seen, took)
+    }
+
+    /// Send `signal` to its whole process group, as a terminal does.
+    fn signal_group(&self, signal: libc::c_int) {
+        // SAFETY: signalling the group this test's child leads.
+        assert_eq!(
+            unsafe { libc::kill(-(self.child.id() as libc::pid_t), signal) },
+            0
+        );
     }
 }
 
@@ -1754,26 +1778,23 @@ def _impl(ctx):
 t = task(summary = "Test fixture.", implementation = _impl)
 "#;
 
-/// The CLI running task `t` ([`UNSTARTED`]) in `root`, a workspace that also
-/// holds `files` (paths under `root`, and their text), with `env` set.
-fn start_up_in(root: &Path, files: &[(&str, &str)], env: &[(&str, &str)]) -> Command {
+/// The CLI running `args` in `root`, a workspace with task `t`
+/// ([`UNSTARTED`]) and `files` (paths under `root`, and their text), with
+/// `env` set over [`cli_in`]'s.
+fn start_up_in(
+    root: &Path,
+    args: &[&str],
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+) -> Command {
     std::fs::write(root.join("MODULE.bazel"), "").expect("MODULE.bazel");
     std::fs::create_dir(root.join(".aspect")).expect(".aspect");
     std::fs::write(root.join(".aspect/fixture.axl"), UNSTARTED).expect("fixture");
     for (path, text) in files {
         std::fs::write(root.join(path), text).expect("a fixture file");
     }
-    let mut cmd = common::aspect_command();
-    cmd.arg("t")
-        .current_dir(root)
-        .env_clear()
-        .envs(base_env())
-        .env("ASPECT_HISTORY_DIR", root.join("history"))
-        .env("ASPECT_CREDENTIALS_FILE", root.join("credentials.json"))
-        .env("HOME", root.join("home"))
-        .env("DO_NOT_TRACK", "1")
-        .envs(env.iter().copied())
-        .stdin(Stdio::null());
+    let mut cmd = cli_in(root);
+    cmd.args(args).envs(env.iter().copied());
     cmd
 }
 
@@ -1785,15 +1806,47 @@ const WAITS: &str = r#"
         sleep(100)
 "#;
 
+/// A `config.axl` that waits ([`WAITS`]).
+fn waiting_config() -> String {
+    format!("load(\"@std//time.axl\", \"sleep\")\n\ndef config(ctx):\n{WAITS}")
+}
+
+/// The record of the one run whose history is in `root`, checked as a run
+/// a stop ended in start-up `stage`, with `code`, its task never run.
+fn assert_stopped_in(root: &Path, stage: &str, code: u8, seen: &str) {
+    assert!(!seen.contains("task body ran"), "{stage}: {seen}");
+    let record = the_record(root);
+    assert_eq!(
+        (
+            record.status.as_str(),
+            record.exit_code,
+            record.cancelled,
+            record.stopped_in.as_deref()
+        ),
+        ("ended", Some(code), true, Some(stage)),
+        "{stage}: {seen}"
+    );
+    // Started with the CLI, not as the stop came.
+    assert!(
+        record.duration_ms.is_some_and(|ms| ms > 0),
+        "{stage}: {record:?}"
+    );
+}
+
 /// A stop in each stage of the CLI's start-up, before its task begins
 /// (loading the AXL files, running a config, running a feature), ends the
-/// run at once, at the blocking call it came in, rather than after a grace
-/// or by the backstop: the task never runs, the run exits 130, and the
-/// history keeps it as a stopped run, with the stage the stop came in.
+/// run soon after the processes start-up spawned are gone, rather than
+/// after a task's grace or by the backstop: the task never runs, the run
+/// exits 130, and the history keeps it as a stopped run, from the CLI's
+/// start, with the stage the stop came in. The config holds a child, which
+/// a task's grace would wait 5s on.
 #[test]
 fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
     let load = format!("load(\"@std//time.axl\", \"sleep\")\n\ndef _wait():\n{WAITS}\n_wait()\n");
-    let configs = format!("load(\"@std//time.axl\", \"sleep\")\n\ndef config(ctx):\n{WAITS}");
+    let configs = format!(
+        "load(\"@std//time.axl\", \"sleep\")\n\ndef config(ctx):\n    \
+         ctx.std.process.command(\"sleep\").arg(\"30\").spawn()\n{WAITS}"
+    );
     let feature = format!(
         "load(\"@std//time.axl\", \"sleep\")\n\ndef _impl(ctx):\n{WAITS}\n\
          Waits = feature(implementation = _impl, summary = \"Test fixture.\")\n"
@@ -1814,27 +1867,41 @@ fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
     ];
     for (stage, files) in stages {
         let dir = tempfile::tempdir().expect("temp dir");
-        let mut run = Watched::spawn(start_up_in(dir.path(), &files, &[]));
+        let mut run = Watched::spawn(start_up_in(dir.path(), &["t"], &files, &[]));
         run.wait_for("ready");
         run.signal(libc::SIGINT);
-        let (status, seen) = run.finish();
+        let (status, seen, took) = run.finish_timed();
         assert_eq!(status.code(), Some(130), "{stage}: {seen}");
-        assert!(!seen.contains("task body ran"), "{stage}: {seen}");
+        assert!(
+            took < Duration::from_secs(3),
+            "{stage}: took {took:?} to end: {seen}"
+        );
         assert!(
             !seen.contains("aspect-cli: exiting with code"),
-            "{stage}: ended by the backstop, not at once: {seen}"
+            "{stage}: ended by the backstop: {seen}"
         );
-        let record = the_record(dir.path());
-        assert_eq!(
-            (
-                record.status.as_str(),
-                record.exit_code,
-                record.cancelled,
-                record.stopped_in.as_deref()
-            ),
-            ("ended", Some(130), true, Some(stage)),
-            "{stage}: {seen}"
-        );
+        assert_stopped_in(dir.path(), stage, 130, &seen);
+    }
+}
+
+/// A SIGTERM or a hangup during start-up ends the run as a Ctrl+C does,
+/// with 143.
+#[test]
+fn a_sigterm_or_hangup_during_start_up_is_recorded_with_143() {
+    let config = waiting_config();
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut run = Watched::spawn(start_up_in(
+            dir.path(),
+            &["t"],
+            &[(".aspect/config.axl", &config)],
+            &[],
+        ));
+        run.wait_for("ready");
+        run.signal(signal);
+        let (status, seen) = run.finish();
+        assert_eq!(status.code(), Some(143), "signal {signal}: {seen}");
+        assert_stopped_in(dir.path(), "configs", 143, &seen);
     }
 }
 
@@ -1856,26 +1923,90 @@ def config(ctx):
     let dir = tempfile::tempdir().expect("temp dir");
     let mut run = Watched::spawn(start_up_in(
         dir.path(),
+        &["t"],
         &[(".aspect/config.axl", config)],
         &[("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS", "300")],
     ));
     run.wait_for("ready");
-    // SAFETY: signalling the group this test's child leads.
-    assert_eq!(
-        unsafe { libc::kill(-(run.child.id() as libc::pid_t), libc::SIGINT) },
-        0
-    );
+    run.signal_group(libc::SIGINT);
     let (status, seen) = run.finish();
     assert_eq!(status.code(), Some(130), "{seen}");
-    assert!(!seen.contains("task body ran"), "{seen}");
-    let record = the_record(dir.path());
+    assert_stopped_in(dir.path(), "configs", 130, &seen);
+}
+
+/// Two Ctrl+Cs during start-up, 10 ms apart: the second is the backstop's
+/// cue, which gives start-up a moment to record the run before it exits,
+/// so the run is still kept as stopped.
+#[test]
+fn a_second_ctrl_c_during_start_up_still_records_the_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut run = Watched::spawn(start_up_in(
+        dir.path(),
+        &["t"],
+        &[(".aspect/config.axl", &waiting_config())],
+        &[],
+    ));
+    run.wait_for("ready");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(10));
+    run.signal(libc::SIGINT);
+    let (status, seen) = run.finish();
+    assert_eq!(status.code(), Some(130), "{seen}");
+    assert_stopped_in(dir.path(), "configs", 130, &seen);
+}
+
+/// A command that runs no task (`aspect version`), stopped while a config
+/// runs, prints nothing of its own and exits with the stop's code, keeping
+/// no record.
+#[test]
+fn a_stopped_command_that_runs_no_task_exits_with_the_stop() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut run = Watched::spawn(start_up_in(
+        dir.path(),
+        &["version"],
+        &[(".aspect/config.axl", &waiting_config())],
+        &[],
+    ));
+    run.wait_for("ready");
+    run.signal(libc::SIGINT);
+    let (status, seen) = run.finish();
+    assert_eq!(status.code(), Some(130), "{seen}");
+    assert!(
+        common::history_entries(&dir.path().join("history")).is_empty(),
+        "{seen}"
+    );
+}
+
+/// A run with a task ID an earlier run used, stopped during start-up, keeps
+/// no record of its own, as the task would have been refused that ID: the
+/// history still holds the one run of it.
+#[test]
+fn a_stop_during_start_up_adds_no_run_of_a_used_task_id() {
+    const ID: &str = "0123abcd-1111-4222-8333-444455556666";
+    let id = format!("--task:id={ID}");
+    let earlier = tempfile::tempdir().expect("temp dir");
+    let (status, seen) =
+        Watched::spawn(start_up_in(earlier.path(), &["t", &id], &[], &[])).finish();
+    assert_eq!(status.code(), Some(0), "{seen}");
+    let history = earlier.path().join("history");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut run = Watched::spawn(start_up_in(
+        dir.path(),
+        &["t", &id],
+        &[(".aspect/config.axl", &waiting_config())],
+        &[(
+            "ASPECT_HISTORY_DIR",
+            history.to_str().expect("a UTF-8 path"),
+        )],
+    ));
+    run.wait_for("ready");
+    run.signal(libc::SIGINT);
+    let (status, seen) = run.finish();
+    assert_eq!(status.code(), Some(130), "{seen}");
+    let record = the_record(earlier.path());
     assert_eq!(
-        (
-            record.exit_code,
-            record.cancelled,
-            record.stopped_in.as_deref()
-        ),
-        (Some(130), true, Some("configs")),
+        (record.task.id.as_str(), record.exit_code, record.cancelled),
+        (ID, Some(0), false),
         "{seen}"
     );
 }

@@ -129,8 +129,14 @@ impl TaskExit {
     /// runner: an exit raised from a feature or config impl. `full` is the
     /// error as the evaluator raised it.
     pub fn report(&self, full: &dyn fmt::Display) {
-        Outcome::from_exit(self).report_message();
+        self.report_message();
         Self::debug_traceback(full);
+    }
+
+    /// Print the message the way the task runner would have, and nothing
+    /// more: for an exit no evaluator raised, which has no traceback.
+    pub fn report_message(&self) {
+        Outcome::from_exit(self).report_message();
     }
 
     /// Print the evaluator's full rendering of the error, traceback

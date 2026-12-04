@@ -910,6 +910,17 @@ impl RecordFile {
         record: TaskRecord,
         git_root: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
+        Self::begin_at(dir, record, git_root, SystemTime::now())
+    }
+
+    /// [`begin`](Self::begin), the task started `started` (its end is
+    /// `started` plus its duration).
+    pub fn begin_at(
+        dir: &Path,
+        record: TaskRecord,
+        git_root: Option<PathBuf>,
+        started: SystemTime,
+    ) -> io::Result<Arc<Self>> {
         let git = git_root.map(|root| {
             let (tx, rx) = mpsc::channel();
             let _ = std::thread::Builder::new()
@@ -917,14 +928,15 @@ impl RecordFile {
                 .spawn(move || read_git(&root, &tx));
             rx
         });
-        Self::begin_with(dir, record, git)
+        Self::begin_with(dir, record, git, started)
     }
 
-    /// [`begin`](Self::begin), the git details taken from `git`.
+    /// [`begin_at`](Self::begin_at), the git details taken from `git`.
     fn begin_with(
         dir: &Path,
         mut record: TaskRecord,
         git: Option<Receiver<GitPart>>,
+        started: SystemTime,
     ) -> io::Result<Arc<Self>> {
         let secrets = record.secret_values();
         if record.argv_redacted {
@@ -936,7 +948,7 @@ impl RecordFile {
         let file = Arc::new(Self {
             path: dir.join(FILE_NAME),
             record: Mutex::new(record),
-            started: SystemTime::now(),
+            started,
             secrets,
             git: Mutex::new(git),
             git_read: Mutex::new(None),
@@ -949,7 +961,8 @@ impl RecordFile {
         &self.path
     }
 
-    /// When the record began, as the task's start.
+    /// When the task started: when its record began, unless it was begun
+    /// as started earlier ([`begin_at`](Self::begin_at)).
     pub fn started(&self) -> SystemTime {
         self.started
     }
@@ -2331,7 +2344,8 @@ mod tests {
                 status: "running".into(),
                 ..Default::default()
             };
-            let file = RecordFile::begin_with(dir.path(), record, Some(rx)).unwrap();
+            let file =
+                RecordFile::begin_with(dir.path(), record, Some(rx), SystemTime::now()).unwrap();
             file.end(Duration::ZERO, Some(0), String::new(), String::new(), false);
             let want = want.map(|dirty| Git {
                 dirty,

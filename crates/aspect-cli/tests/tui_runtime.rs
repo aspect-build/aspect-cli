@@ -439,6 +439,72 @@ sleeper = task(implementation = _impl, summary = "x")
     assert_eq!(exit_of(&got)["cancelled"], true, "{got:?}");
 }
 
+/// A bridged run stopped during its start-up (a config still running), as
+/// the TUI stops its runs, its group's SIGINT, ends with the stop's code,
+/// its `exit` saying it was cancelled, and keeps its record as a run
+/// stopped in its configs, which the TUI lists, its task never run.
+#[test]
+fn a_bridged_run_stopped_during_start_up_keeps_its_record() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("task body ran")
+    return 0
+
+sleeper = task(implementation = _impl, summary = "x")
+"#,
+    );
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        r#"load("@std//time.axl", "sleep")
+
+def config(ctx):
+    ctx.std.fs.write(ctx.std.env.current_dir() + "/up", "")
+    for _ in range(600):
+        sleep(100)
+"#,
+    )
+    .expect("config.axl");
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("sleeper")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    wait_until(&mut child, "the config up", || {
+        dir.path().join("up").exists()
+    });
+    // SAFETY: a signal to the group this test started.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+    let output = wait_output(child, 60);
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert_eq!(exit_of(&got)["cancelled"], true, "{got:?}");
+    assert!(!format!("{got:?}").contains("task body ran"), "{got:?}");
+    let records = records(dir.path());
+    let [(_, record)] = records.as_slice() else {
+        panic!("one record: {records:?}");
+    };
+    assert_eq!(
+        (
+            &record["status"],
+            &record["cancelled"],
+            &record["exit_code"],
+            &record["stopped_in"]
+        ),
+        (
+            &serde_json::json!("ended"),
+            &serde_json::json!(true),
+            &serde_json::json!(130),
+            &serde_json::json!("configs")
+        ),
+        "{record}"
+    );
+}
+
 /// A bridged run stopped twice (the second SIGINT is its cue to kill what
 /// it runs and exit at once) still ends its record: a stopped run, with
 /// the stop's exit code, when it ended and how long it ran, never left

@@ -89,6 +89,7 @@ fn set_default_purge_delay() {
 use axl_runtime::{TaskExit, errln, outln};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use aspect_telemetry::{
@@ -254,18 +255,18 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // Phase 1: discover tasks and features.
             // A stop before the task begins ends the run at the next of
             // start-up's checks once the task it was for is known, recorded
-            // as stopped (`stop_before_task`): a phase it cut short is not a
-            // failure.
+            // as stopped (`stopped_before_task`): a phase it cut short is
+            // not a failure.
             let phase1 = time("discover", || mpe.eval(&scripts, &root_mod, &modules));
             unloadable.scripts = phase1.files;
             if let Some(error) = phase1.ended
-                && stop_before_task().is_none()
+                && stopped_before_task().is_none()
             {
                 return Err(unloadable.reporting(error.into()));
             }
 
             // Phase 2: run config files, none once a stop came.
-            enter_stage(Stage::Configs);
+            enter_stage(StartupStage::Configs);
             let config_entries: Vec<(&Path, &Mod)> = configs
                 .iter()
                 .map(|path| (path.as_path(), &root_mod))
@@ -275,15 +276,15 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         .map(|(path, r#mod)| (path.as_path(), r#mod)),
                 )
                 .collect();
-            let phase2 = if stop_before_task().is_some() {
+            let phase2 = if stopped_before_task().is_some() {
                 Default::default()
             } else {
                 time("configs", || mpe.execute_configs(&config_entries))
             };
-            enter_stage(Stage::Features);
+            enter_stage(StartupStage::Features);
             unloadable.configs = phase2.files;
             if let Some(error) = phase2.ended
-                && stop_before_task().is_none()
+                && stopped_before_task().is_none()
             {
                 return Err(unloadable
                     .reporting(anyhow::Error::from(error))
@@ -369,9 +370,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 Err(err) => {
                     // No task to record a stop for: the command line names
                     // none, or one a config that never ran would have added.
-                    if let Some(exit) = stop_before_task() {
+                    if let Some(exit) = stopped_before_task() {
                         unloadable.warn();
-                        return Ok(end_stopped(&exit));
+                        return Ok(report_stop(&exit));
                     }
                     // `--help`, `--version` and a bare `aspect` all land here:
                     // Clap renders them itself rather than failing, and none
@@ -412,11 +413,29 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 }
             };
 
+            // A stop that came by now runs nothing more: the task the
+            // command names, if it names one, is recorded as stopped.
+            if let Some(exit) = stopped_before_task() {
+                unloadable.warn();
+                let names_a_task = !matches!(
+                    matches.subcommand_name(),
+                    Some(
+                        cmd::VERSION_COMMAND
+                            | cmd::HELP_COMMAND
+                            | cmd::DESCRIBE_COMMAND
+                            | cmd::FEATURE_COMMAND
+                    )
+                ) && cmd::group_without_task(&matches).is_none();
+                return match names_a_task.then(|| cmd.dispatch(matches)) {
+                    Some(Ok(dispatch)) => record_stopped(&mut mpe, &cmd, &dispatch, &exit),
+                    _ => Ok(report_stop(&exit)),
+                };
+            }
+
             // Everything past here either reports the CLI's own surface or
             // dispatches a task; see `Unloadable` for which may run degraded.
             if !unloadable.is_empty() {
-                // A stopped run is recorded as the stop, below.
-                if runs_without_tasks(matches.subcommand_name()) || stop_before_task().is_some() {
+                if runs_without_tasks(matches.subcommand_name()) {
                     unloadable.warn();
                 } else if let Some(err) = unloadable.into_error() {
                     return Err(err);
@@ -515,9 +534,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             let tui_opens =
                 !cmd.tasks[dispatch.task_id].internal() && tui_takes_command(&cmd, &dispatch);
             if tui_opens {
-                let mut with_internal = cmd
-                    .build_with(&cli_version, true, cmd::Surface::Parse)
-                    .map_err(anyhow::Error::from)?;
+                let mut with_internal =
+                    match cmd.build_with(&cli_version, true, cmd::Surface::Parse) {
+                        Ok(with_internal) => with_internal,
+                        Err(err) => return stopped_or(&mut mpe, &cmd, &dispatch, err.into()),
+                    };
                 let typed = args();
                 let mut tui_argv: Vec<std::ffi::OsString> = vec![
                     typed[0].clone(),
@@ -526,31 +547,17 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     "--".into(),
                 ];
                 tui_argv.extend(typed[1..].iter().cloned());
-                let matches = with_internal
+                let tui = with_internal
                     .try_get_matches_from_mut(tui_argv)
-                    .map_err(|err| {
-                        anyhow::anyhow!("the terminal UI could not be started: {err}")
-                    })?;
-                dispatch = step("dispatch", || cmd.dispatch(matches))?;
+                    .map_err(|err| anyhow::anyhow!("the terminal UI could not be started: {err}"))
+                    .and_then(|matches| Ok(step("dispatch", || cmd.dispatch(matches))?));
+                dispatch = match tui {
+                    Ok(tui) => tui,
+                    Err(err) => return stopped_or(&mut mpe, &cmd, &dispatch, err),
+                };
             }
 
-            // The task's command line for its record, as typed, without
-            // `--tui`.
-            let argv: Vec<String> = args()
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            let typed = typed_for_record(raw_args());
-            mpe.set_task_command_line(
-                argv,
-                cmd.secret_flags(dispatch.task_id),
-                cmd.value_short_flags(dispatch.task_id),
-            );
-            mpe.set_task_typed(typed);
-            // The run's secrets (its secret flags' values too, now its flags
-            // are known), which everything it shows is redacted of, whether
-            // or not it keeps a history entry.
-            axl_runtime::out::add_secrets(mpe.task_secret_values());
+            set_command_line(&mpe, &cmd, dispatch.task_id);
 
             // A bridged run whose TUI was gone before it began: nothing
             // would watch it, so nothing of it runs (no feature, no Bazel),
@@ -569,30 +576,36 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 return Ok(ExitCode::from(130));
             }
 
-            if let Some(exit) = stop_before_task() {
-                return record_stopped(&mut mpe, &dispatch, &exit);
+            if let Some(exit) = stopped_before_task() {
+                return record_stopped(&mut mpe, &cmd, &dispatch, &exit);
             }
 
             // Resolve the `Console` feature's templates before anything is
             // printed, so they frame the whole run. Templates it cannot use
             // are a config error.
-            let console = mpe
-                .resolve_console(dispatch.task_id, &dispatch.task_name, |f, h| {
+            let console =
+                match mpe.resolve_console(dispatch.task_id, &dispatch.task_name, |f, h| {
                     dispatch.feature_args(f, h)
-                })
-                .map_err(|e| anyhow::Error::from(e).context(ConfigError))?;
+                }) {
+                    Ok(console) => console,
+                    Err(e) => {
+                        let err = anyhow::Error::from(e).context(ConfigError);
+                        return stopped_or(&mut mpe, &cmd, &dispatch, err);
+                    }
+                };
 
             // Print the "Running <task>" header before feature
             // implementations run so any diagnostic output from feature
             // initialization (auth WARNINGs, tip blocks, etc.) is
             // framed by the header.
-            mpe.print_running_task_header(
+            if let Err(e) = mpe.print_running_task_header(
                 &console,
                 dispatch.task_id,
                 &dispatch.task_name,
                 dispatch.task_name_meaningful,
-            )
-            .map_err(anyhow::Error::from)?;
+            ) {
+                return stopped_or(&mut mpe, &cmd, &dispatch, e.into());
+            }
 
             let internal_task = cmd.tasks[dispatch.task_id].internal();
             // Phase 3: run enabled feature impls. An internal task (the TUI)
@@ -607,10 +620,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     mpe.execute_features_with_args(|f, h| dispatch.feature_args(f, h))
                 })
             };
-            if let Some(exit) = stop_before_task() {
-                return record_stopped(&mut mpe, &dispatch, &exit);
+            if let Err(e) = features {
+                return stopped_or(&mut mpe, &cmd, &dispatch, e.into());
             }
-            features.map_err(anyhow::Error::from)?;
 
             // Phase 3.5: install exporters from any registered via
             // `ctx.telemetry.exporters.add(...)`. Replays buffered spans
@@ -641,12 +653,18 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     }
                 }
             }
-            step("exporters", || trace::install_late_exporters(exporters))?;
+            if let Err(err) = step("exporters", || trace::install_late_exporters(exporters)) {
+                return stopped_or(&mut mpe, &cmd, &dispatch, err);
+            }
 
             report_startup(root_span, &dispatch.task_kind);
 
-            // Phase 4: execute the selected task.
-            enter_stage(Stage::Task);
+            // Phase 4: execute the selected task, unless a stop came first:
+            // one from here on is the task's.
+            enter_stage(StartupStage::Task);
+            if let Some(exit) = stopped_before_task() {
+                return record_stopped(&mut mpe, &cmd, &dispatch, &exit);
+            }
             let task_start = std::time::Instant::now();
             let exit = mpe.execute_tasks_with_args(
                 dispatch.task_id,
@@ -680,6 +698,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             panic!("{:?}", err)
         }
     };
+    let result = ended_start_up(result);
     // A full-screen feature that did not give the terminal back.
     axl_runtime::engine::release_terminal();
     // Cleanup the task left running, and a Bazel client a stop never
@@ -1474,6 +1493,20 @@ fn bridged_until(
 /// at a prompt or in a pure computation has nothing to wait for.
 const PROMPT_GRACE: Duration = Duration::from_secs(1);
 
+/// The longest a stop that came before the task began waits for the
+/// children start-up bound to the root (a config's, a feature's) to end
+/// before start-up is ended: past their SIGTERM rung
+/// ([`axl_runtime::engine::children::CHILD_GRACE`]), with a margin for it
+/// to land.
+const START_UP_CHILD_WAIT: Duration =
+    Duration::from_millis(axl_runtime::engine::children::CHILD_GRACE.as_millis() as u64 + 500);
+
+/// How long the backstop waits for a start-up a stop reached before its
+/// task began to record the run ([`START_UP_STOPPED`]), on a second stop
+/// that came before it could: long enough for start-up to reach its next
+/// step, as the first stop ended what it was running.
+const STOPPED_START_UP_WAIT: Duration = Duration::from_millis(300);
+
 /// How long a stop waits for a run starting the program it hands itself
 /// over to (`exec()`) to have it running, or to fail to: a spawn takes
 /// far less.
@@ -1511,7 +1544,7 @@ fn signal_watcher_test_delay() -> Option<Duration> {
 /// (`stopped_in` in the task's record).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-enum Stage {
+enum StartupStage {
     /// Reading the AXL files and discovering the tasks (phase 1, and what
     /// leads to it).
     Load = 1,
@@ -1520,36 +1553,47 @@ enum Stage {
     /// From the configs until the task begins: reading the command line and
     /// running the features (phase 3).
     Features = 3,
-    /// The task itself (phase 4).
+    /// The task itself (phase 4): start-up is over.
     Task = 4,
 }
 
-impl Stage {
-    fn from_u8(n: u8) -> Option<Stage> {
-        [Stage::Load, Stage::Configs, Stage::Features, Stage::Task]
-            .into_iter()
-            .find(|s| *s as u8 == n)
+impl StartupStage {
+    fn from_u8(n: u8) -> Option<StartupStage> {
+        match n {
+            1 => Some(StartupStage::Load),
+            2 => Some(StartupStage::Configs),
+            3 => Some(StartupStage::Features),
+            4 => Some(StartupStage::Task),
+            _ => None,
+        }
     }
 
-    /// The stage's name in a record's `stopped_in`.
-    fn name(self) -> &'static str {
+    /// The stage's name in a record's `stopped_in`; None once the task
+    /// began.
+    fn name(self) -> Option<&'static str> {
         match self {
-            Stage::Load => "load",
-            Stage::Configs => "configs",
-            Stage::Features => "features",
-            Stage::Task => "task",
+            StartupStage::Load => Some("load"),
+            StartupStage::Configs => Some("configs"),
+            StartupStage::Features => Some("features"),
+            StartupStage::Task => None,
         }
     }
 }
 
 /// The stage the run is in ([`enter_stage`]).
-static STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Stage::Load as u8);
+static STAGE: AtomicU8 = AtomicU8::new(StartupStage::Load as u8);
 
 /// The stage the first stop came in ([`note_stop_stage`]), 0 for none yet.
-static STOP_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static STOP_STAGE: AtomicU8 = AtomicU8::new(0);
 
-fn enter_stage(stage: Stage) {
-    STAGE.store(stage as u8, std::sync::atomic::Ordering::SeqCst);
+/// Set once start-up has ended a run a stop reached before its task began:
+/// its record written, when it has one ([`record_stopped`]), or its stop
+/// reported ([`report_stop`]). The backstop waits for it
+/// ([`STOPPED_START_UP_WAIT`]).
+static START_UP_STOPPED: AtomicBool = AtomicBool::new(false);
+
+fn enter_stage(stage: StartupStage) {
+    STAGE.store(stage as u8, Ordering::SeqCst);
 }
 
 /// Note the stage the run is in as the one the first stop came in. Called
@@ -1557,7 +1601,6 @@ fn enter_stage(stage: Stage) {
 /// (a no-op then, but where no handler notes it). Async-signal-safe:
 /// atomics alone.
 fn note_stop_stage() {
-    use std::sync::atomic::Ordering;
     let _ = STOP_STAGE.compare_exchange(
         0,
         STAGE.load(Ordering::SeqCst),
@@ -1567,8 +1610,13 @@ fn note_stop_stage() {
 }
 
 /// The stage the first stop came in, if one came.
-fn stop_stage() -> Option<Stage> {
-    Stage::from_u8(STOP_STAGE.load(std::sync::atomic::Ordering::SeqCst))
+fn stage_of_stop() -> Option<StartupStage> {
+    StartupStage::from_u8(STOP_STAGE.load(Ordering::SeqCst))
+}
+
+/// Whether the first stop came before the task began.
+fn stop_came_before_task() -> bool {
+    stage_of_stop().is_some_and(|stage| stage != StartupStage::Task)
 }
 
 /// The exit a stop that came before the task began ends the run with, if
@@ -1577,38 +1625,102 @@ fn stop_stage() -> Option<Stage> {
 /// ([`axl_runtime::engine::cancellation::settle_noted_stop`]), so a step
 /// that a Ctrl+C cut short (a config's child ended by it) never reads as
 /// having ended on its own. Start-up asks this after each step until the
-/// task begins.
-fn stop_before_task() -> Option<TaskExit> {
+/// task begins, and on every way out before it.
+fn stopped_before_task() -> Option<TaskExit> {
     let signals = Signals::global();
     axl_runtime::engine::cancellation::settle_noted_stop(signals);
     signals.kind()?;
-    (stop_stage() != Some(Stage::Task)).then(|| signals.exit_for())
+    stop_came_before_task().then(|| signals.exit_for())
 }
 
-/// Print `exit`'s message as the task runner would, and the code the run
+/// End a run a stop reached before its task began, with no record: print
+/// `exit`'s message as the task runner would, and return the code the run
 /// exits with.
-fn end_stopped(exit: &TaskExit) -> ExitCode {
-    exit.report(exit);
+fn report_stop(exit: &TaskExit) -> ExitCode {
+    exit.report_message();
+    START_UP_STOPPED.store(true, Ordering::SeqCst);
     ExitCode::from(exit.code)
 }
 
 /// End the run of `dispatch`'s task, which a stop reached before it began:
-/// its record kept as a stopped run's (cancelled, `exit`'s code, the stage
-/// the stop came in), nothing of the task run.
+/// `exit`'s message printed, and the run recorded as stopped (cancelled,
+/// `exit`'s code, the stage the stop came in) with its command line,
+/// nothing of the task run.
 fn record_stopped(
     mpe: &mut MultiPhaseEval<'_, '_, '_>,
+    cmd: &Cmd<'_, '_>,
     dispatch: &cmd::Dispatch,
     exit: &TaskExit,
 ) -> Result<ExitCode, anyhow::Error> {
-    let code = end_stopped(exit);
-    mpe.record_unstarted(
+    exit.report_message();
+    set_command_line(mpe, cmd, dispatch.task_id);
+    let recorded = mpe.record_unstarted(
         dispatch.task_id,
         dispatch.task_name.clone(),
         dispatch.task_uuid.clone(),
         exit.code,
-        stop_stage().map(Stage::name),
-    )?;
-    Ok(code)
+        stage_of_stop().and_then(StartupStage::name),
+    );
+    START_UP_STOPPED.store(true, Ordering::SeqCst);
+    recorded?;
+    Ok(ExitCode::from(exit.code))
+}
+
+/// `err`, which ended start-up once the task it was for was known
+/// (`dispatch`), unless a stop came before the task began: the run is
+/// then recorded as stopped ([`record_stopped`]) instead.
+fn stopped_or(
+    mpe: &mut MultiPhaseEval<'_, '_, '_>,
+    cmd: &Cmd<'_, '_>,
+    dispatch: &cmd::Dispatch,
+    err: anyhow::Error,
+) -> Result<ExitCode, anyhow::Error> {
+    match stopped_before_task() {
+        Some(exit) => record_stopped(mpe, cmd, dispatch, &exit),
+        None => Err(err),
+    }
+}
+
+/// The run's end as start-up left it (`result`), unless a stop came before
+/// the task began and start-up ended without running it: the run then
+/// exits with the stop's code, whatever the command did meanwhile (printed
+/// a version, help, an error). The stop is reported unless start-up did
+/// already ([`START_UP_STOPPED`]); an error that is not the stop is printed
+/// first.
+fn ended_start_up(result: Result<ExitCode, anyhow::Error>) -> Result<ExitCode, anyhow::Error> {
+    if StartupStage::from_u8(STAGE.load(Ordering::SeqCst)) == Some(StartupStage::Task) {
+        return result;
+    }
+    let Some(exit) = stopped_before_task() else {
+        return result;
+    };
+    if START_UP_STOPPED.load(Ordering::SeqCst) {
+        return Ok(ExitCode::from(exit.code));
+    }
+    if let Err(err) = &result
+        && TaskExit::from_anyhow(err, Signals::global()).is_none()
+    {
+        errln!("error: {}", strip_error_prefix(&format!("{err:?}")));
+    }
+    Ok(report_stop(&exit))
+}
+
+/// The task `task_id`'s command line for its record, as typed, without
+/// `--tui`, and the run's secrets (its secret flags' values too, now its
+/// flags are known), which everything it shows is redacted of, whether or
+/// not it keeps a history entry.
+fn set_command_line(mpe: &MultiPhaseEval<'_, '_, '_>, cmd: &Cmd<'_, '_>, task_id: usize) {
+    let argv: Vec<String> = args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    mpe.set_task_command_line(
+        argv,
+        cmd.secret_flags(task_id),
+        cmd.value_short_flags(task_id),
+    );
+    mpe.set_task_typed(typed_for_record(raw_args()));
+    axl_runtime::out::add_secrets(mpe.task_secret_values());
 }
 
 /// Record every Ctrl+C / SIGTERM into the run's cancellation state, and own
@@ -1619,19 +1731,24 @@ fn record_stopped(
 /// returning as the children go. This task then gives the body a deadline:
 /// [`body_grace`], or [`PROMPT_GRACE`] when nothing was bound to the root at
 /// the signal (a prompt, a pure computation), since there is nothing to wait
-/// for; none for a stop that came before the task began ([`stop_stage`]),
-/// whose start-up ends at its next step and records the run as stopped
-/// ([`stop_before_task`]); held, while a bridged child (the TUI's run) is
-/// still stopping on its own ladder, until it is gone (and [`PROMPT_GRACE`]
-/// more, for the body to see it) or [`bridged_grace`] has passed since it
-/// was asked to stop ([`bridged_until`]). Past it the body is ended at its
-/// next blocking call with 128 + the signal, hooks and defers still
-/// running. Then, or on a second signal at any point, the
-/// backstop: pass the signal on to the runs the TUI shows (bridged
-/// children) and give them [`BRIDGED_END_WAIT`] to end their records, kill
-/// every child still alive, end the task's record as a stopped run
-/// (bounded, [`axl_runtime::engine::history::end_forced`]), before what
-/// is left to pass on, and exit.
+/// for. A stop that came before the task began ([`stage_of_stop`]) has no
+/// body to wait for: the deadline is the moment the children start-up bound
+/// to the root (a config's, a feature's) are gone, so a config's waits on
+/// them return how they ended, and at most [`START_UP_CHILD_WAIT`]; start-up
+/// then ends at its next blocking call or evaluation step and records the
+/// run as stopped ([`stopped_before_task`]). Held, while a bridged child
+/// (the TUI's run) is still stopping on its own ladder, until it is gone
+/// (and [`PROMPT_GRACE`] more, for the body to see it) or [`bridged_grace`]
+/// has passed since it was asked to stop ([`bridged_until`]). Past it the
+/// body is ended at its next blocking call with 128 + the signal, hooks and
+/// defers still running. Then, or on a second signal at any point, the
+/// backstop: give a start-up a stop reached before its task began
+/// [`STOPPED_START_UP_WAIT`] to record the run ([`START_UP_STOPPED`]), pass
+/// the signal on to the runs the TUI shows (bridged children) and give them
+/// [`BRIDGED_END_WAIT`] to end their records, kill every child still alive,
+/// end the task's record as a stopped run (bounded,
+/// [`axl_runtime::engine::history::end_forced`]), before what is left to
+/// pass on, and exit.
 ///
 /// On CI the bazel client is never SIGKILLed: a SIGKILL landing during sandbox
 /// cleanup strands `_moved_trash_dir` and poisons the next command on the
@@ -1673,10 +1790,8 @@ fn install_signal_watcher() {
             }
         }
 
-        // Before the task began there is no body to wait for: start-up
-        // ends at its next step, or the next blocking call of a config or
-        // feature.
-        let grace = if stop_stage() != Some(Stage::Task) {
+        let before_task = stop_came_before_task();
+        let grace = if before_task {
             Duration::ZERO
         } else if signals.has_live_children() {
             body_grace(signals.on_ci())
@@ -1686,6 +1801,13 @@ fn install_signal_watcher() {
         let signalled = tokio::time::Instant::now();
         let deadline = async {
             tokio::time::sleep(grace).await;
+            if before_task {
+                while signals.has_live_children()
+                    && tokio::time::Instant::now() < signalled + START_UP_CHILD_WAIT
+                {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
             if signals.has_live_bridged() {
                 while signals.has_live_bridged()
                     && tokio::time::Instant::now()
@@ -1710,6 +1832,12 @@ fn install_signal_watcher() {
                 }
             }
         };
+        if before_task {
+            let until = tokio::time::Instant::now() + STOPPED_START_UP_WAIT;
+            while !START_UP_STOPPED.load(Ordering::SeqCst) && tokio::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         // The task does not end, so remove what its end would have, but for
         // the raw logs of the builds still running, named once stopped.
         let cut_off = axl_runtime::engine::temp_console::cut_off();
