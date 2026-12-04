@@ -3,13 +3,14 @@
 //! and `orion.Expr` views, what `ctx.targets` collects besides rules, and the
 //! host-backed methods (`ctx.apparent_name`, `ctx.match`, `ctx.map_kind`,
 //! `ctx.override`, `ctx.find`, `ctx.relative`, `ctx.extract`,
-//! `ctx.has_file`).
+//! `ctx.has_file`), and other languages' configuration in `configure`
+//! (`ctx.other_config`, `ctx.set_other_config`).
 
 use std::sync::Arc;
 
 use super::{Fixture, language_file};
 use crate::generate::{AttrValue, GenerateRequest, Provider, generate, with_worker};
-use crate::hooks::{ConfigureRequest, RuleRequest};
+use crate::hooks::{ConfigWrite, ConfigureRequest, OtherConfigs, RuleRequest};
 use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef};
 use crate::view::{BuildFileView, LoadView, RuleView};
 
@@ -44,7 +45,7 @@ impl Host for TestHost {
         )
     }
 
-    fn override_label(&self, lang: &str, imp: &str) -> Result<Option<String>, String> {
+    fn override_label(&self, lang: &str, imp: &str, _: &str) -> Result<Option<String>, String> {
         Ok((lang == "x" && imp == "o").then(|| "//over:ride".to_owned()))
     }
 
@@ -489,6 +490,89 @@ fn only_configure_may_write_ctx_data() {
             "{callback}: {}",
             err.message
         );
+    }
+}
+
+#[test]
+fn configure_reads_and_sets_other_languages_config() {
+    let src = language_file(
+        r#"
+def _configure(ctx):
+    proto = ctx.other_config("proto")
+    ctx.data["before"] = proto.strip
+    ctx.set_other_config("proto", "strip", "/" + ctx.rel)
+    ctx.data["after"] = ctx.other_config("proto").strip
+    ctx.data["missing"] = ctx.other_config("nope")
+"#,
+        "api = 0, configure = _configure",
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let spec = fx
+        .load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec;
+    let others = OtherConfigs {
+        names: Arc::new(vec!["proto".into(), "lang".into()]),
+        values: vec![
+            Arc::new(vec![
+                ("strip".into(), AttrValue::None),
+                ("on".into(), AttrValue::Bool(true)),
+            ]),
+            Arc::new(Vec::new()),
+        ],
+    };
+    let request = ConfigureRequest {
+        rel: "m".into(),
+        others: others.clone(),
+        ..Default::default()
+    };
+    let out = with_worker(|w| w.configure(&spec, &request)).unwrap();
+    assert_eq!(
+        out.data.entries().unwrap(),
+        vec![
+            ("before".into(), AttrValue::None),
+            ("after".into(), s("/m")),
+            ("missing".into(), AttrValue::None),
+        ]
+    );
+    assert_eq!(
+        out.writes,
+        vec![ConfigWrite {
+            lang: "proto".into(),
+            key: "strip".into(),
+            value: s("/m"),
+        }]
+    );
+    for (call, want) in [
+        ("ctx.other_config(\"lang\")", "names the calling language"),
+        (
+            "ctx.set_other_config(\"nope\", \"strip\", \"x\")",
+            "has no language",
+        ),
+        (
+            "ctx.set_other_config(\"proto\", \"nope\", \"x\")",
+            "declares no directive",
+        ),
+        (
+            "ctx.set_other_config(\"proto\", \"on\", \"x\")",
+            "does not take this value",
+        ),
+    ] {
+        let src = language_file(
+            &format!("def _configure(ctx):\n    {call}\n"),
+            "api = 0, configure = _configure",
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        let err = with_worker(|w| w.configure(&spec, &request)).unwrap_err();
+        assert!(err.message.contains(want), "{call}: {}", err.message);
     }
 }
 

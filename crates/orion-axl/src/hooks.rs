@@ -12,7 +12,11 @@
 //!   naming new ones), `ctx.index` (which directories the run indexes:
 //!   `all`, `lazy` or `none`) and `ctx.repo_root` (the repository root's
 //!   absolute path), and writes `ctx.data`, which starts as the parent
-//!   directory's.
+//!   directory's. `ctx.other_config(lang)` reads another language's typed
+//!   directive values and `ctx.set_other_config(lang, key, value)` sets one
+//!   for this directory and those below, as a Gazelle language sets another's
+//!   configuration (rules_buf's sets proto's `strip_import_prefix` at a buf
+//!   module's root); see [`OtherConfigs`].
 //!   What `ctx.data` holds when the callback returns is what the directory's
 //!   other callbacks and its subdirectories see; values inherited from the
 //!   parent are frozen ([`crate::data`]).
@@ -52,6 +56,7 @@
 //! `ctx.read_build_file`, and the `generate` and rule ctx `ctx.dir`. The
 //! methods ask the core (see [`crate::host`]).
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use allocative::Allocative;
@@ -103,13 +108,40 @@ pub struct ConfigureRequest {
     pub index: String,
     /// The repository root's absolute path, `ctx.repo_root`.
     pub repo_root: String,
+    /// The other languages' typed directive values, `ctx.other_config`.
+    pub others: OtherConfigs,
     pub host: HostRef,
 }
 
-/// What a `configure` call left in `ctx.data`, and what it said.
+/// The typed directive values of every language of the run as one
+/// `configure` call sees them: this directory's for a language that
+/// configured it earlier in run order, the values it starts from for one
+/// that configures it later. Gazelle's languages see each other's
+/// configuration the same way, as each language's `Configure` takes the
+/// parent's and makes it this directory's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtherConfigs {
+    /// The languages' names, in run order; the calling language's included.
+    pub names: Arc<Vec<String>>,
+    /// Each language's values, in the order of `names`.
+    pub values: Vec<Arc<Vec<(String, AttrValue)>>>,
+}
+
+/// A directive value one language's `configure` set for another, with
+/// `ctx.set_other_config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWrite {
+    pub lang: String,
+    pub key: String,
+    pub value: AttrValue,
+}
+
+/// What a `configure` call left in `ctx.data`, the values it set for other
+/// languages, in call order, and what it said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigureOutput {
     pub data: Data,
+    pub writes: Vec<ConfigWrite>,
     pub messages: Vec<Message>,
 }
 
@@ -231,9 +263,36 @@ pub struct ConfigureContext<'v> {
     build_file_names: Value<'v>,
     index: Value<'v>,
     repo_root: Value<'v>,
+    /// The calling language's name.
+    lang: String,
+    #[trace(static)]
+    #[allocative(skip)]
+    others: OtherConfigs,
+    #[trace(static)]
+    #[allocative(skip)]
+    writes: RefCell<Vec<ConfigWrite>>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
+}
+
+impl ConfigureContext<'_> {
+    /// The position of language `lang` in [`OtherConfigs`], or None.
+    fn other_index(&self, lang: &str) -> Option<usize> {
+        self.others.names.iter().position(|n| n == lang)
+    }
+
+    /// Language `i`'s values with this call's writes to it applied.
+    fn other_values(&self, i: usize) -> Vec<(String, AttrValue)> {
+        let lang = &self.others.names[i];
+        let mut values = self.others.values[i].to_vec();
+        for w in self.writes.borrow().iter().filter(|w| &w.lang == lang) {
+            if let Some(v) = values.iter_mut().find(|(k, _)| *k == w.key) {
+                v.1 = w.value.clone();
+            }
+        }
+        values
+    }
 }
 
 #[starlark_value(type = "orion.ConfigureContext")]
@@ -299,6 +358,74 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
             .downcast_ref::<ConfigureContext>()
             .expect("orion.ConfigureContext methods are called on one");
         Ok(this.host.0.apparent_name(module))
+    }
+
+    /// The typed directive values of language `lang` as a struct, as
+    /// `ctx.config` is the calling language's: this directory's when `lang`
+    /// runs before the calling language, else the values it starts from here.
+    /// None when the run has no language `lang`.
+    fn other_config<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] lang: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let this = this
+            .downcast_ref::<ConfigureContext>()
+            .expect("orion.ConfigureContext methods are called on one");
+        if lang == this.lang {
+            anyhow::bail!("ctx.other_config({lang:?}) names the calling language; read ctx.config");
+        }
+        Ok(match this.other_index(lang) {
+            Some(i) => alloc_struct(heap, &this.other_values(i)),
+            None => Value::new_none(),
+        })
+    }
+
+    /// Sets directive `key` of language `lang` to `value` in this directory,
+    /// for it and the directories below, as if this directory's BUILD file set
+    /// it before its own directives of `lang`; `ctx.other_config` sees it at
+    /// once. The value has the directive's type: a string, a list of strings,
+    /// or a bool.
+    fn set_other_config<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] lang: &str,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] value: Value<'v>,
+    ) -> anyhow::Result<NoneType> {
+        let this = this
+            .downcast_ref::<ConfigureContext>()
+            .expect("orion.ConfigureContext methods are called on one");
+        if lang == this.lang {
+            anyhow::bail!(
+                "ctx.set_other_config({lang:?}, ...) names the calling language; write ctx.data"
+            );
+        }
+        let Some(i) = this.other_index(lang) else {
+            anyhow::bail!("ctx.set_other_config: the run has no language {lang:?}");
+        };
+        let Some(current) = this.others.values[i].iter().find(|(k, _)| k == key) else {
+            anyhow::bail!("ctx.set_other_config: language {lang:?} declares no directive {key:?}");
+        };
+        let value = attr_value(value)?;
+        let same_type = matches!(
+            (&current.1, &value),
+            (
+                AttrValue::String(_) | AttrValue::None,
+                AttrValue::String(_) | AttrValue::None
+            ) | (AttrValue::Bool(_), AttrValue::Bool(_))
+                | (AttrValue::List(_), AttrValue::List(_))
+        );
+        if !same_type {
+            anyhow::bail!(
+                "ctx.set_other_config: directive {key:?} of language {lang:?} does not take this value"
+            );
+        }
+        this.writes.borrow_mut().push(ConfigWrite {
+            lang: lang.to_owned(),
+            key: key.to_owned(),
+            value,
+        });
+        Ok(NoneType)
     }
 
     /// The result of the language's extraction `key` on the file `path`,
@@ -570,10 +697,11 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: &str,
     ) -> anyhow::Result<NoneOr<String>> {
-        let found = RuleContext::of(this)
+        let this = RuleContext::of(this);
+        let found = this
             .host
             .0
-            .override_label(lang, imp)
+            .override_label(lang, imp, &this.lang)
             .map_err(anyhow::Error::msg)?;
         Ok(NoneOr::from_option(found))
     }
@@ -640,15 +768,20 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// What the `find` callbacks of the languages enabled in this directory
     /// report for import `imp` of language `lang`, in run order, each called
-    /// as `find(ctx, <this language>, orion.ImportSpec(lang, imp))` with its
-    /// own configuration. `self_import` is set as `ctx.find` sets it.
+    /// as `find(ctx, <asking language>, orion.ImportSpec(lang, imp))` with its
+    /// own configuration. The asking language is this one, or `provider`, as
+    /// Gazelle's `FindRulesByImportWithConfig` asks the finders on behalf of
+    /// the language whose rules it looks for. `self_import` is set as
+    /// `ctx.find` sets it.
     fn finders<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: &str,
+        #[starlark(require = named, default = NoneOr::None)] provider: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<FindResult>> {
         let this = RuleContext::of(this);
+        let asking = provider.into_option().unwrap_or_else(|| this.lang.clone());
         let heap = eval.heap();
         let mut out = Vec::new();
         for finder in this.finders.iter() {
@@ -673,7 +806,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             let result = eval
                 .eval_function(
                     callback.on(heap),
-                    &[ctx, heap.alloc(this.lang.as_str()), spec],
+                    &[ctx, heap.alloc(asking.as_str()), spec],
                     &[],
                 )
                 .map_err(|e| {
@@ -863,6 +996,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Some(callback) = language.callback(Hook::Configure) else {
             return Ok(ConfigureOutput {
                 data: request.data.clone(),
+                writes: Vec::new(),
                 messages: Vec::new(),
             });
         };
@@ -902,6 +1036,9 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             ),
             index: heap.alloc(request.index.as_str()),
             repo_root: heap.alloc(request.repo_root.as_str()),
+            lang: language.name.clone(),
+            others: request.others.clone(),
+            writes: RefCell::default(),
             host: request.host.clone(),
         });
         match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
@@ -920,6 +1057,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             } {
                 Ok(data) => Ok(ConfigureOutput {
                     data,
+                    writes: ctx
+                        .downcast_ref::<ConfigureContext>()
+                        .map(|c| c.writes.take())
+                        .unwrap_or_default(),
                     messages: self.log.take(),
                 }),
                 Err(e) => Err(self.error(language, Hook::Configure, e.to_string())),

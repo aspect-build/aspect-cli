@@ -46,6 +46,8 @@ pub struct Languages {
     /// The kinds the languages declare, which any language of the run may
     /// emit.
     pub declared: Arc<Vec<String>>,
+    /// The languages' names, in run order.
+    pub names: Arc<Vec<String>>,
 }
 
 /// Gazelle's own load, which its generic kinds use.
@@ -119,6 +121,7 @@ impl Languages {
             });
         }
         out.declared = Arc::new(out.builtins.keys().cloned().collect());
+        out.names = Arc::new(specs.iter().map(|s| s.name.clone()).collect());
         Ok(out)
     }
 

@@ -69,8 +69,8 @@ use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue,
     Extracted, FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
-    Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, Pipeline, Provider,
-    RuleRequest, RuleView, Worker, with_worker,
+    Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, OtherConfigs, Pipeline,
+    Provider, RuleRequest, RuleView, Worker, with_worker,
 };
 use orion_extract::{Cache, FileJob, Outcome};
 
@@ -1114,10 +1114,15 @@ impl Host for RuleHost {
         self.names.get(module).cloned().unwrap_or_default()
     }
 
-    fn override_label(&self, lang: &str, imp: &str) -> Result<Option<String>, String> {
+    fn override_label(
+        &self,
+        lang: &str,
+        imp: &str,
+        from_lang: &str,
+    ) -> Result<Option<String>, String> {
         Ok(self
             .resolve
-            .find(lang, imp, &self.lang)
+            .find(lang, imp, from_lang)
             .map(|l| l.to_string()))
     }
 
@@ -2656,6 +2661,15 @@ fn render_generated(
 /// Each language's configuration of directory `rel`, from its parent's:
 /// typed directive values, then the `configure` callback. What the callbacks
 /// read through their hosts goes to `rec`.
+///
+/// A callback sees the other languages' values as Gazelle's languages see
+/// each other's configuration (see [`orion_axl::OtherConfigs`]), and a value
+/// it sets with `ctx.set_other_config` is this directory's: it replaces the
+/// value of a language configured earlier in run order, and is the value a
+/// later language starts from, before its own directives here. Unlike
+/// Gazelle, where a language that runs first writes into the parent
+/// directory's configuration, a write never reaches the parent directory or
+/// its other subdirectories.
 fn configure_languages(
     run: &Run,
     rel: &str,
@@ -2669,7 +2683,12 @@ fn configure_languages(
     let mut errs = Vec::new();
     let directives = file.map(|f| f.directives.as_slice()).unwrap_or(&[]);
     let view = file.map(|f| build_file_view(f, &run.root));
-    let mut out = Vec::with_capacity(run.langs.langs.len());
+    let n = run.langs.langs.len();
+    let mut out: Vec<Arc<LangConfig>> = Vec::with_capacity(n);
+    // The values each language not yet configured starts from: its parent's,
+    // with what earlier callbacks set for it.
+    let mut bases: Vec<Arc<Vec<(String, AttrValue)>>> =
+        parent.iter().map(|p| p.values.clone()).collect();
     for (li, lang) in run.langs.langs.iter().enumerate() {
         let own: Vec<Directive> = directives
             .iter()
@@ -2677,11 +2696,20 @@ fn configure_languages(
             .cloned()
             .collect();
         let values = if own.is_empty() {
-            parent[li].values.clone()
+            bases[li].clone()
         } else {
-            let (values, e) = typed_values(&lang.spec.directives, &parent[li].values, &own);
+            let (values, e) = typed_values(&lang.spec.directives, &bases[li], &own);
             errs.extend(e);
             Arc::new(values)
+        };
+        let others = OtherConfigs {
+            names: run.langs.names.clone(),
+            values: out
+                .iter()
+                .map(|c| c.values.clone())
+                .chain(std::iter::once(values.clone()))
+                .chain(bases[li + 1..].iter().cloned())
+                .collect(),
         };
         let request = ConfigureRequest {
             rel: rel.to_owned(),
@@ -2695,6 +2723,7 @@ fn configure_languages(
             build_file_names: build_file_names.to_vec(),
             index: run.index.to_owned(),
             repo_root: run.root.to_string_lossy().into_owned(),
+            others,
             host: HostRef::new(ConfigureHost {
                 names: run.apparent.clone(),
                 files: run.files.clone(),
@@ -2705,6 +2734,22 @@ fn configure_languages(
         let data = match worker.configure(&lang.spec, &request) {
             Ok(o) => {
                 events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                for w in o.writes {
+                    let Some(target) = run.langs.names.iter().position(|n| *n == w.lang) else {
+                        continue;
+                    };
+                    if target < li {
+                        let c = &mut out[target];
+                        if let Some(values) = with_value(&c.values, &w.key, w.value) {
+                            *c = Arc::new(LangConfig {
+                                values,
+                                data: c.data.clone(),
+                            });
+                        }
+                    } else if let Some(values) = with_value(&bases[target], &w.key, w.value) {
+                        bases[target] = values;
+                    }
+                }
                 o.data
             }
             Err(e) => {
@@ -2720,6 +2765,17 @@ fn configure_languages(
         });
     }
     (out, events, errs)
+}
+
+/// `values` with `key` set to `value`, or None when it has no `key`.
+fn with_value(
+    values: &[(String, AttrValue)],
+    key: &str,
+    value: AttrValue,
+) -> Option<Arc<Vec<(String, AttrValue)>>> {
+    let mut values = values.to_vec();
+    values.iter_mut().find(|(k, _)| k == key)?.1 = value;
+    Some(Arc::new(values))
 }
 
 /// Runs each enabled language's `fix` on `file`, in run order, each seeing

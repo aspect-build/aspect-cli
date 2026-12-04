@@ -55,8 +55,8 @@ pub use generate::{
     GenerateRequest, Provider, Target, Worker, generate, with_worker,
 };
 pub use hooks::{
-    ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput,
-    LifecycleOutput, LifecycleRequest, ResolveOutput, RuleRequest,
+    ConfigWrite, ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput,
+    LifecycleOutput, LifecycleRequest, OtherConfigs, ResolveOutput, RuleRequest,
 };
 pub use host::{DirListing, FindAnswer, FindQuery, Found, Host, HostRef, NoHost};
 pub use language::{Callback, Hook, LanguageSpec};

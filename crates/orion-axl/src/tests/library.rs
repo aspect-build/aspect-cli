@@ -315,7 +315,7 @@ def _generate(ctx):
 struct ChainHost;
 
 impl Host for ChainHost {
-    fn override_label(&self, _lang: &str, imp: &str) -> Result<Option<String>, String> {
+    fn override_label(&self, _lang: &str, imp: &str, _: &str) -> Result<Option<String>, String> {
         Ok((imp == "over").then(|| "//over:ride".to_owned()))
     }
 
@@ -486,7 +486,7 @@ def _resolve(ctx, rule):
 struct AncestorHost;
 
 impl Host for AncestorHost {
-    fn override_label(&self, _lang: &str, _imp: &str) -> Result<Option<String>, String> {
+    fn override_label(&self, _lang: &str, _imp: &str, _: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
 

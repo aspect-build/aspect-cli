@@ -871,6 +871,16 @@ when it changes.
 - Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
   the callback returns is what the directory's other callbacks and its subdirectories
   see. Every other callback gets it frozen, so a write there fails the callback.
+- Another language's configuration, as a Gazelle language reads and sets another's
+  (rules_buf's sets proto's `strip_import_prefix` at a buf module's root):
+  `ctx.other_config(lang)` is language `lang`'s typed directive values as a struct
+  (this directory's when `lang` runs earlier, else the values it starts from here),
+  or `None` when the run has no language `lang`; `ctx.set_other_config(lang, key,
+  value)` sets one of its directives for this directory and those below, as if the
+  BUILD file set it before its own lines of `lang`, so they still win. Unlike
+  Gazelle, where a language running before the one it sets writes into the parent
+  directory's configuration (and so reaches the parent and its later
+  subdirectories), a write never leaves the directory's subtree.
 - A directory's data is a frozen layer over its parent's: the core freezes it once
   after `configure`, and every callback of the directory and every directory below it
   shares the values it did not replace, so a large table set at the root exists once
@@ -1074,8 +1084,11 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     through deferred providers fails the call, naming the chain. The default chain's
     index step passes the import's `multiple` and the caller's `unresolved`, or
     `"ignore"` for an optional import;
-  - `ctx.finders(lang, imp)`: what the `find` callbacks of the languages enabled in
-    the directory report, in run order, with `.self_import` set the same way;
+  - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the
+    languages enabled in the directory report, in run order, with `.self_import` set
+    the same way, each told this language, or `provider`, is asking, as Gazelle's
+    `FindRulesByImportWithConfig` asks them for the language whose rules it looks
+    up (buf resolves its breaking test's protos as proto does);
   - `ctx.is_self(label)`: whether a label names the rule being resolved;
   - `ctx.relative(label)`: the label as written in the rule's package.
 

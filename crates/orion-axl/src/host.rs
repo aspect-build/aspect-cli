@@ -88,7 +88,14 @@ pub trait Host: Send + Sync {
         Err("ctx.match is available only in generate".to_owned())
     }
 
-    fn override_label(&self, _lang: &str, _imp: &str) -> Result<Option<String>, String> {
+    /// The label a `resolve` or `resolve_regexp` directive in effect gives
+    /// import `imp` of language `lang` from a rule of language `from_lang`.
+    fn override_label(
+        &self,
+        _lang: &str,
+        _imp: &str,
+        _from_lang: &str,
+    ) -> Result<Option<String>, String> {
         Err("ctx.override is available only in imports and resolve".to_owned())
     }
 
