@@ -13,18 +13,22 @@
 //! `expected*.txt` files; the author writes the inputs, `arguments.txt` and the
 //! case's `corpus.json` entry. Settling:
 //!
-//! 1. removes the `.out` and `expected*.txt` files of an earlier settle;
-//! 2. runs the engine (the reference engine, from the CLI) on the inputs, and
+//! 1. runs the engine (the reference engine, from the CLI) on the inputs, and
 //!    refuses when the engine cannot run the case, is killed, or exits with any
 //!    code other than the one the caller expects (0 by default);
-//! 3. records the run: a `.in` input gets a `.out` with its content after the
-//!    run; a plain input the run changed becomes `<name>.in` with a `<name>.out`;
-//!    a plain input the run deleted becomes `<name>.in` alone; a BUILD file the
-//!    run created gets `<path>.out`. Other new files are left out and reported.
-//!    The cleaned stdout and stderr (when the case checks them) and a non-zero
-//!    exit code go to the `expected*.txt` files;
+//! 2. works out the record of the run: a `.in` input gets a `.out` with its
+//!    content after the run; a plain input the run changed becomes
+//!    `<name>.in` with a `<name>.out`; a plain input the run deleted becomes
+//!    `<name>.in` alone, both refused for an imported case; a BUILD file the
+//!    run created gets `<path>.out`. Other new files are left out and
+//!    reported. The cleaned stdout and stderr (when the case checks them) and
+//!    a non-zero exit code go to the `expected*.txt` files;
+//! 3. replaces the `.out` and `expected*.txt` files of an earlier settle with
+//!    that record;
 //! 4. runs the case again through the harness with the same engine and refuses
-//!    unless it passes.
+//!    unless it passes, putting the fixture back as it was.
+//!
+//! A refusal leaves the fixture as it was.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -146,9 +150,6 @@ pub fn settle(
     let dir = parity_dir.join(rel);
 
     let (inputs, owned) = inputs(&dir)?;
-    for rel in &owned {
-        fs::remove_file(dir.join(rel))?;
-    }
     let fixture = Fixture::load(&dir)?;
     if fixture.arguments != case.arguments {
         bail!(
@@ -200,13 +201,8 @@ pub fn settle(
         .map(|(rel, path)| Ok((rel, fs::read(&path)?)))
         .collect::<Result<_>>()?;
     let mut settled = Settled::default();
-    let mut write = |rel: String, content: &[u8]| -> Result<()> {
-        let path = dir.join(&rel);
-        fs::create_dir_all(path.parent().expect("below the fixture"))?;
-        fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
-        settled.written.push(rel);
-        Ok(())
-    };
+    let mut writes: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut write = |rel: String, content: &[u8]| writes.push((rel, content.to_vec()));
     for (path, input) in &inputs {
         let stem = if input.dot_in {
             input
@@ -218,7 +214,7 @@ pub fn settle(
             input.file.clone()
         };
         match after.get(path) {
-            Some(content) if input.dot_in => write(format!("{stem}.out"), content)?,
+            Some(content) if input.dot_in => write(format!("{stem}.out"), content),
             None if input.dot_in => {}
             Some(content) if *content == fixture.inputs[path] => {}
             _ if imported => bail!(
@@ -227,11 +223,11 @@ pub fn settle(
                 input.file
             ),
             _ => {
-                let to = format!("{}.in", input.file);
-                fs::rename(dir.join(&input.file), dir.join(&to))?;
-                settled.renamed.push((input.file.clone(), to));
+                settled
+                    .renamed
+                    .push((input.file.clone(), format!("{}.in", input.file)));
                 if let Some(content) = after.get(path) {
-                    write(format!("{stem}.out"), content)?;
+                    write(format!("{stem}.out"), content);
                 }
             }
         }
@@ -241,7 +237,7 @@ pub fn settle(
             continue;
         }
         if is_build_file(path) {
-            write(format!("{path}.out"), content)?;
+            write(format!("{path}.out"), content);
         } else {
             settled.ignored.push(path.clone());
         }
@@ -253,7 +249,7 @@ pub fn settle(
         ] {
             let cleaned = clean_output(text, &root);
             if !cleaned.is_empty() {
-                write(name.to_string(), format!("{cleaned}\n").as_bytes())?;
+                write(name.to_string(), format!("{cleaned}\n").as_bytes());
             }
         }
     }
@@ -261,21 +257,83 @@ pub fn settle(
         write(
             EXPECTED_EXIT_CODE.to_string(),
             format!("{}\n", out.exit_code).as_bytes(),
-        )?;
-    }
-    settled.written.sort();
-
-    let check = runner::run_case(engine, parity_dir, case);
-    if check.status != Status::Pass {
-        bail!(
-            "{}: the settled fixture does not pass against the {} engine: {:?} {:?}",
-            case.id,
-            engine.name(),
-            check.status,
-            check.error.as_deref().unwrap_or_default()
         );
     }
+
+    let earlier: Vec<(String, Vec<u8>)> = owned
+        .iter()
+        .map(|rel| Ok((rel.clone(), fs::read(dir.join(rel))?)))
+        .collect::<Result<_>>()?;
+    let written: Vec<String> = writes.iter().map(|(rel, _)| rel.clone()).collect();
+    let checked = apply(&dir, &owned, &settled.renamed, &writes).and_then(|()| {
+        let check = runner::run_case(engine, parity_dir, case);
+        if check.status != Status::Pass {
+            bail!(
+                "{}: the settled fixture does not pass against the {} engine: {:?} {:?}",
+                case.id,
+                engine.name(),
+                check.status,
+                check.error.as_deref().unwrap_or_default()
+            );
+        }
+        Ok(())
+    });
+    if let Err(e) = checked {
+        restore(&dir, &written, &settled.renamed, &earlier)
+            .with_context(|| format!("{}: putting the fixture back after: {e:#}", case.id))?;
+        return Err(e);
+    }
+    settled.written = written;
+    settled.written.sort();
     Ok(settled)
+}
+
+/// Replaces the fixture's `owned` files in `dir` with `writes`, after making
+/// the plain inputs `renamed` `.in` files.
+fn apply(
+    dir: &Path,
+    owned: &[String],
+    renamed: &[(String, String)],
+    writes: &[(String, Vec<u8>)],
+) -> Result<()> {
+    for rel in owned {
+        fs::remove_file(dir.join(rel))?;
+    }
+    for (from, to) in renamed {
+        fs::rename(dir.join(from), dir.join(to))?;
+    }
+    for (rel, content) in writes {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().expect("below the fixture"))?;
+        fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Undoes what [`apply`] did or began: removes the files `written`, renames
+/// the `.in` files of `renamed` back, and writes the `earlier` owned files
+/// again.
+fn restore(
+    dir: &Path,
+    written: &[String],
+    renamed: &[(String, String)],
+    earlier: &[(String, Vec<u8>)],
+) -> Result<()> {
+    for rel in written {
+        match fs::remove_file(dir.join(rel)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    for (from, to) in renamed {
+        if dir.join(to).exists() {
+            fs::rename(dir.join(to), dir.join(from))?;
+        }
+    }
+    for (rel, content) in earlier {
+        fs::write(dir.join(rel), content)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -403,6 +461,65 @@ mod tests {
         assert!(s.written.contains(&"expectedExitCode.txt".to_string()));
         let f = dir.path().join("fixtures/orion-regressions/case");
         assert_eq!(read(&f, "expectedExitCode.txt"), "1\n");
+    }
+
+    #[test]
+    fn a_refused_settle_leaves_the_fixture_as_it_was() {
+        let dir = parity_dir();
+        let f = dir.path().join("fixtures/orion-regressions/case");
+        write(&f, "sub/BUILD.bazel.out", "# earlier\n");
+        write(&f, "expectedStderr.txt", "earlier\n");
+        let before = || {
+            let mut files = Vec::new();
+            fixture::walk(&f, "", &mut files).unwrap();
+            files
+                .into_iter()
+                .map(|(rel, path)| (rel, fs::read(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let want = before();
+
+        // The reference rewrites the plain input BUILD.bazel, which an
+        // imported case cannot record.
+        let mut c = case("gazelle-go");
+        c.settled = Some("an older generator".into());
+        let err = settle(&FakeReference, dir.path(), &c, 0).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("changed or deleted input"),
+            "{err:#}"
+        );
+        assert_eq!(before(), want);
+
+        // The settled fixture fails its check, as the reference writes
+        // something else the second time.
+        let err = settle(
+            &Unsteady(std::sync::atomic::AtomicUsize::new(0)),
+            dir.path(),
+            &case(HAND_AUTHORED_SUITE),
+            0,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("does not pass"), "{err:#}");
+        assert_eq!(before(), want);
+    }
+
+    /// [`FakeReference`] on its first run; later runs write another root
+    /// BUILD file.
+    struct Unsteady(std::sync::atomic::AtomicUsize);
+    impl Engine for Unsteady {
+        fn name(&self) -> &str {
+            "unsteady"
+        }
+        fn skip_reason(&self, input: &EngineInput<'_>) -> Option<String> {
+            FakeReference.skip_reason(input)
+        }
+        fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
+            let out = FakeReference.run(input);
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                fs::write(input.root.join("BUILD.bazel"), "x(name = \"other\")\n").unwrap();
+            }
+            out
+        }
     }
 
     #[test]
