@@ -1818,6 +1818,11 @@ fn waiting_config() -> String {
     format!("load(\"@std//time.axl\", \"sleep\")\n\ndef config(ctx):\n{WAITS}")
 }
 
+/// How soon a run stopped in its start-up ends, at most: below a task's 5s
+/// grace, which a stop with a child alive would have waited out, and loose
+/// for loaded machines; the record is what these tests check.
+const STARTUP_STOP_WITHIN: Duration = Duration::from_millis(4500);
+
 /// The record of the one run whose history is in `root`, checked as a run
 /// a stop ended in start-up `stage`, with `code`, its task never run, and
 /// started with the CLI, before it said `ready` at `ready`.
@@ -1857,11 +1862,10 @@ fn spawn_until_ready(cmd: Command) -> (Watched, SystemTime) {
 /// run once the processes start-up spawned are gone, rather than after a
 /// task's grace (5s, with a child alive): the task never runs, the run exits
 /// 130, and the history keeps it as a stopped run, from the CLI's start,
-/// with the stage the stop came in. The time bound is loose, for loaded
-/// machines; the record is what is checked. The config holds a child, which a
-/// Ctrl+C ends; the file that waits while the AXL loads is the last one
-/// loaded (the root module's `use_task`), so little is left to load after
-/// the stop.
+/// with the stage the stop came in ([`STARTUP_STOP_WITHIN`]). The config
+/// holds a child, which a Ctrl+C ends; the file that waits while the AXL
+/// loads is the last one loaded (the root module's `use_task`), so little
+/// is left to load after the stop.
 #[test]
 fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
     let load = format!(
@@ -1877,7 +1881,7 @@ fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
         "load(\"@std//time.axl\", \"sleep\")\n\ndef _impl(ctx):\n{WAITS}\n\
          Waits = feature(implementation = _impl, summary = \"Test fixture.\")\n"
     );
-    let stages: [(&str, Vec<(&str, &str)>, Duration); 3] = [
+    let stages: [(&str, Vec<(&str, &str)>); 3] = [
         (
             "load",
             vec![
@@ -1887,13 +1891,8 @@ fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
                     "use_task(\".aspect/lib/waits.axl\", \"w\")\n",
                 ),
             ],
-            Duration::from_millis(4500),
         ),
-        (
-            "configs",
-            vec![(".aspect/config.axl", configs.as_str())],
-            Duration::from_millis(4500),
-        ),
+        ("configs", vec![(".aspect/config.axl", configs.as_str())]),
         (
             "features",
             vec![
@@ -1903,24 +1902,26 @@ fn a_stop_during_start_up_is_recorded_as_stopped_in_its_stage() {
                     "use_feature(\".aspect/lib/waits.axl\", \"Waits\")\n",
                 ),
             ],
-            Duration::from_millis(4500),
         ),
     ];
-    for (stage, files, within) in stages {
+    for (stage, files) in stages {
         let dir = tempfile::tempdir().expect("temp dir");
         let (run, ready_at) = spawn_until_ready(start_up_in(dir.path(), &["t"], &files, &[]));
         run.signal(libc::SIGINT);
         let (status, seen, took) = run.finish_timed();
         assert_eq!(status.code(), Some(130), "{stage}: {seen}");
-        assert!(took < within, "{stage}: took {took:?} to end: {seen}");
+        assert!(
+            took < STARTUP_STOP_WITHIN,
+            "{stage}: took {took:?} to end: {seen}"
+        );
         assert_stopped_in(dir.path(), stage, 130, ready_at, &seen);
     }
 }
 
 /// A file whose own code runs long as the AXL loads (a loop at its top
 /// level, which never blocks) ends at the evaluator's next check: one
-/// Ctrl+C, or a second once the first is seen, end the run at once, and the task, whose
-/// file loaded first, is kept as stopped while loading.
+/// Ctrl+C, or a second once the first is seen, end the run at once, and
+/// the task, whose file loaded first, is kept as stopped while loading.
 #[test]
 fn a_stop_ends_a_long_running_file_as_it_loads() {
     let spins = "print(\"ready\")\n\ndef _impl(ctx):\n    return 0\n\n\
@@ -1945,7 +1946,7 @@ fn a_stop_ends_a_long_running_file_as_it_loads() {
         let (status, seen, took) = run.finish_timed();
         assert_eq!(status.code(), Some(130), "{stops} stop(s): {seen}");
         assert!(
-            took < Duration::from_millis(4500),
+            took < STARTUP_STOP_WITHIN,
             "{stops} stop(s): took {took:?} to end: {seen}"
         );
         assert_stopped_in(dir.path(), "load", 130, ready_at, &seen);

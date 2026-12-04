@@ -915,9 +915,9 @@ impl RecordFile {
         Ok(file)
     }
 
-    /// Write `record`, a run that ended before it began, at `dir/task.json`
-    /// once, whole: with the git details of `git_root` that come within
-    /// [`GIT_WAIT`].
+    /// Write `record`, a run that ended before its task began, at
+    /// `dir/task.json` once, whole: with the git details of `git_root` that
+    /// come within [`GIT_WAIT`].
     pub fn write_ended(
         dir: &Path,
         record: TaskRecord,

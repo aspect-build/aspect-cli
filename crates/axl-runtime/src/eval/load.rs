@@ -20,11 +20,13 @@ use crate::module::Mod;
 /// How many of the evaluator's periodic checks (one per thousand loop turns
 /// and calls, and one as a module ends) a file being loaded gets once the
 /// run is forced to end ([`crate::engine::cancellation::Signals::should_unwind`]),
-/// before it is cancelled: about ten thousand, far more than a file's
-/// top level spends defining its tasks, so the files loaded after a stop
-/// (the builtin tasks among them) still load and register, and only one
-/// whose own code runs long (a loop at its top level) is ended.
-const FORCED_LOAD_CHECKS: u32 = 10;
+/// before it is cancelled: about ten thousand, far more than a file's top
+/// level spends defining its tasks, so the files loaded after a stop (the
+/// builtin tasks among them) still load and register, and only one whose
+/// own code runs long (a loop at its top level) is ended. A blocking call at
+/// a file's top level (`sleep`) ends at once after the force, as any
+/// blocking call does.
+const LOAD_CHECKS_PAST_FORCE: u32 = 10;
 
 /// State of a path in the loader's module cache.
 ///
@@ -252,7 +254,7 @@ impl<'m> AxlLoader<'m> {
             eval.extra = Some(&self.env);
             // A file whose own code runs long (a loop at its top level) ends
             // with the run when it is forced to, as a body does, once it has
-            // run [`FORCED_LOAD_CHECKS`] checks past the force: one that
+            // run [`LOAD_CHECKS_PAST_FORCE`] checks past the force: one that
             // loads in that, as task files do, still loads and registers.
             let signals = &self.env.signals;
             let checks_forced = std::cell::Cell::new(0u32);
@@ -261,7 +263,7 @@ impl<'m> AxlLoader<'m> {
                     return false;
                 }
                 checks_forced.set(checks_forced.get() + 1);
-                checks_forced.get() > FORCED_LOAD_CHECKS
+                checks_forced.get() > LOAD_CHECKS_PAST_FORCE
             }));
             eval.eval_module(ast, &self.globals)?;
             drop(eval);

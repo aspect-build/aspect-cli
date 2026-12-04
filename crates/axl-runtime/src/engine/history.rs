@@ -423,7 +423,8 @@ pub fn record_closing_line() {
 const FORCED_WRITE_WAIT: Duration = Duration::from_millis(500);
 
 /// Set while [`History::begin_task`] makes the task's record, until it is
-/// published as [`RUNNING`]: a forced exit ([`end_forced`]) waits for it.
+/// published as [`RUNNING`], and while [`History::keep_unstarted_run`]
+/// writes an unstarted run's: a forced exit ([`end_forced`]) waits for it.
 static BEGINNING: AtomicBool = AtomicBool::new(false);
 
 /// Set once a forced exit began ([`end_forced`]): a record begun after it
@@ -434,12 +435,13 @@ static FORCED_EXIT: AtomicBool = AtomicBool::new(false);
 /// The exit code a forced exit ends the record with, set before [`FORCED_EXIT`].
 static FORCED_CODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// How long `begin_task` stalls before it makes its record, in a unit test
-/// of a record begun past [`FORCED_WRITE_WAIT`].
+/// How long `begin_task` and `keep_unstarted_run` stall before they make
+/// their records, in unit tests of a forced exit that comes meanwhile.
 #[cfg(test)]
 static BEGIN_STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// [`BEGINNING`] cleared when dropped, however `begin_task` returns.
+/// [`BEGINNING`] cleared when dropped, however `begin_task` or
+/// `keep_unstarted_run` returns.
 struct Beginning;
 
 impl Drop for Beginning {
@@ -453,9 +455,10 @@ impl Drop for Beginning {
 /// running is ended as a stopped run, `cancelled`, with `exit_code`, when
 /// it ended, how long it ran and its git details, so no surface reads it
 /// as abandoned.
-/// A record being begun ([`BEGINNING`]) is waited for, and none is begun
-/// from then on ([`FORCED_EXIT`]); one begun too slowly for the wait is ended by
-/// [`History::begin_task`] itself as it is published. Written on a thread
+/// A record being begun ([`BEGINNING`], by [`History::begin_task`] or
+/// [`History::keep_unstarted_run`]) is waited for, and none is begun from
+/// then on ([`FORCED_EXIT`]); one `begin_task` began too slowly for the wait
+/// is ended by it as it is published. Written on a thread
 /// of its own, all of it within [`FORCED_WRITE_WAIT`]: a record whose
 /// folder lock or file is slow to get, or that cannot be written, is left
 /// as it was rather than hold up the exit. Nothing where no record is
@@ -1781,11 +1784,12 @@ impl History {
         }
     }
 
-    /// Cap the records at the end of a run whose entry is `current`, which
-    /// started no prune (it kept no build's files, or another task had
-    /// pruned): runs like it add records, so it caps them, unless one did
-    /// within `every`; and only past a cap, which the entries' names alone
-    /// tell ([`over_a_cap`]), does it look at them.
+    /// Cap the records at the end of a run whose entry is `current`, unless
+    /// it started a prune, which caps them too: runs that start none (they
+    /// keep no build's files, or another task had pruned) add records, so
+    /// each caps them, unless one did within `every`; and only past a cap,
+    /// which the entries' names alone tell ([`over_a_cap`]), does it look at
+    /// them.
     fn cap_records(&self, current: &Path) {
         let pruned = self.pruning.lock().unwrap().is_some();
         if !pruned && claim_marker(&self.root, RECORDS_PRUNED_MARKER, self.retention.every) {

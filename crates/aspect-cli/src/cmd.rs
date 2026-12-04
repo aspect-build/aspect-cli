@@ -4918,6 +4918,79 @@ mod tests {
         );
     }
 
+    /// Every builtin task still loads and registers when the AXL is loaded
+    /// after a stop forced the run to end, as in a stop that comes while a
+    /// workspace's scripts load: a builtin file's top level stays within
+    /// the evaluator checks a file gets past the force (the loader's
+    /// `LOAD_CHECKS_PAST_FORCE`). Run in a process of its own (this test
+    /// binary again), as the force is the process's.
+    #[test]
+    fn every_builtin_task_registers_when_loaded_after_a_forced_stop() {
+        const CHILD: &str = "ASPECT_CMD_FORCED_LOAD_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cmd::tests::every_builtin_task_registers_when_loaded_after_a_forced_stop",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        use axl_runtime::eval::{Loader, ModuleEnv, MultiPhaseEval};
+        use axl_runtime::module::{AXL_ROOT_MODULE_NAME, ModEvaluator};
+        use axl_runtime::{SignalKind, SignalOrigin, Signals};
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().to_path_buf();
+        let evaluator = ModEvaluator::new(root.clone());
+        let root_mod = evaluator
+            .evaluate(AXL_ROOT_MODULE_NAME.to_string(), root.clone())
+            .unwrap();
+        let modules: Vec<Mod> =
+            crate::builtins::expand_builtins(root.clone(), root.join("builtins"))
+                .unwrap()
+                .into_iter()
+                .map(|(name, dir)| evaluator.evaluate(name, dir).unwrap())
+                .collect();
+        let builtin_tasks = || -> Vec<String> {
+            ModuleEnv::with(|env| -> anyhow::Result<Vec<String>> {
+                let loader = Loader::new(
+                    "test".to_string(),
+                    root.clone(),
+                    root.clone(),
+                    None,
+                    &modules,
+                );
+                let mut mpe = MultiPhaseEval::new(env, &loader);
+                let failures = mpe.eval(&[], &root_mod, &modules);
+                assert!(failures.is_empty(), "{:?}", failures.files);
+                let mut kinds: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
+                kinds.sort();
+                Ok(kinds)
+            })
+            .unwrap()
+        };
+        let plain = builtin_tasks();
+        assert!(plain.iter().any(|k| k == "build"), "{plain:?}");
+        let signals = Signals::global();
+        signals.record(SignalKind::Interrupt, SignalOrigin::Process);
+        signals.force();
+        assert!(signals.should_unwind());
+        assert_eq!(builtin_tasks(), plain);
+    }
+
     #[test]
     fn positional_requiredness_follows_the_minimum_and_the_default() {
         let required = Arg::Positional {

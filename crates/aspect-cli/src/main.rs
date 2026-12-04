@@ -1799,20 +1799,21 @@ fn note_task_command_line_and_secrets(
 /// [`STARTUP_CHILD_SETTLE`] more, so a config's wait on one usually returns
 /// how it ended, and at most [`STARTUP_CHILD_WAIT`]; start-up then ends at
 /// its next blocking call or evaluation step and records the run as stopped
-/// ([`settled_startup_stop`]). Held, while a bridged child (the TUI's run) is still
-/// stopping on its own ladder, until it is gone (and [`PROMPT_GRACE`] more,
-/// for the body to see it) or [`bridged_grace`] has passed since it was
-/// asked to stop ([`bridged_until`]). Past it the body is ended at its next
-/// blocking call with 128 + the signal, hooks and defers still running.
-/// Then, or on a second signal at any point, the backstop: end a start-up a
-/// stop reached before its task began at once, if it was not already, and
-/// give it what is left of the [`exit_drain`] from that end to record the
-/// run ([`STOPPED_RUN_ENDED`]), or [`SECOND_STOP_LOADING_WAIT`] while it is
-/// still loading, exiting with the record's code; pass the signal on to the runs
-/// the TUI shows (bridged children) and give them [`BRIDGED_END_WAIT`] to
-/// end their records, kill every child still alive, end the task's record as
-/// a stopped run (bounded, [`axl_runtime::engine::history::end_forced`]),
-/// before what is left to pass on, and exit.
+/// ([`settled_startup_stop`]). Held, while a bridged child (the TUI's run)
+/// is still stopping on its own ladder, until it is gone (and
+/// [`PROMPT_GRACE`] more, for the body to see it) or [`bridged_grace`] has
+/// passed since it was asked to stop ([`bridged_until`]). Past it the body
+/// is ended at its next blocking call with 128 + the signal, hooks and
+/// defers still running. Then, or on a second signal at any point, the
+/// backstop: end a start-up a stop reached before its task began at once, if
+/// it was not already, and give it what is left of the [`exit_drain`] from
+/// that end to record the run ([`STOPPED_RUN_ENDED`]), or
+/// [`SECOND_STOP_LOADING_WAIT`] while it is still loading, exiting with the
+/// record's code; pass the signal on to the runs the TUI shows (bridged
+/// children) and give them [`BRIDGED_END_WAIT`] to end their records, kill
+/// every child still alive, end the task's record as a stopped run (bounded,
+/// [`axl_runtime::engine::history::end_forced`]), before what is left to
+/// pass on, and exit.
 ///
 /// On CI the bazel client is never SIGKILLed: a SIGKILL landing during sandbox
 /// cleanup strands `_moved_trash_dir` and poisons the next command on the
@@ -1927,9 +1928,10 @@ fn install_signal_watcher() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
-        // A run start-up recorded as stopped exits with the code its record
-        // has, the first stop's, whatever the second was.
-        let code = if before_task && STOPPED_RUN_ENDED.load(Ordering::SeqCst) {
+        // A run stopped before its task began exits with the code its
+        // record has, or would have had, the first stop's, whatever the
+        // second was.
+        let code = if before_task {
             first_stop_kind().exit_code()
         } else {
             kind.exit_code()
