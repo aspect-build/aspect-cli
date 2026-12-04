@@ -727,8 +727,12 @@ pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
                     && call.list.len() == 1
                     && let Some(l) = crate::rule::string_value(&call.list[0])
                 {
-                    let l = Label::parse(&l)
-                        .map_err(|e| format!("failed to parse include label {l:?}: {e}"))?;
+                    let l = Label::parse(&l).map_err(|e| {
+                        format!(
+                            "failed to parse include label {}: {e}",
+                            orion_axl::go_quote::quote(&l)
+                        )
+                    })?;
                     queue.insert(0, Path::new(&l.pkg).join(&l.name));
                 }
                 continue;

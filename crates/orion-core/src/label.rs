@@ -68,7 +68,12 @@ impl Label {
 
     fn parse_as(s: &str, check: bool) -> Result<Label, ParseError> {
         let orig = s;
-        let err = |what: &str| Err(ParseError(format!("label parse error: {what}: {orig:?}")));
+        let err = |what: &str| {
+            Err(ParseError(format!(
+                "label parse error: {what}: {}",
+                orion_axl::go_quote::quote(orig)
+            )))
+        };
         let mut s = s;
         let mut relative = true;
         let mut canonical = false;
@@ -243,6 +248,28 @@ mod tests {
         );
         assert_eq!(l.rel("r", "naïve/x").to_string(), ":x");
         assert!(Label::parse_unchecked(":").is_err());
+    }
+
+    #[test]
+    fn errors_quote_as_go_does() {
+        for (input, err) in [
+            ("//a:\u{1}", "name has invalid characters: \"//a:\\x01\""),
+            (
+                "//:n\u{e9}'",
+                "name has invalid characters: \"//:n\u{e9}'\"",
+            ),
+            (
+                "//a\u{a0}",
+                "package has invalid characters: \"//a\\u00a0\"",
+            ),
+            ("//p:", "empty name: \"//p:\""),
+        ] {
+            assert_eq!(
+                Label::parse(input).unwrap_err().to_string(),
+                format!("label parse error: {err}"),
+                "{input:?}"
+            );
+        }
     }
 
     #[test]

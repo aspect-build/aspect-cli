@@ -16,6 +16,7 @@
 //!   edits `fix` and `resolve` make, and the conversion between plain values
 //!   and Starlark values; [`select`] the expression values `orion.Select`
 //!   and `orion.Glob`.
+//! - [`go_quote`] is Go's `strconv.Quote`, behind `orion.go_quote`.
 //! - [`report`] collects what callbacks print and report.
 //! - [`host`] is how a callback asks the core questions about the whole run;
 //!   [`fs`] holds the ctx methods that read the file system through it.
@@ -35,6 +36,7 @@ pub mod data_file;
 pub mod driver;
 mod fs;
 pub mod generate;
+pub mod go_quote;
 pub mod hooks;
 pub mod host;
 pub mod language;

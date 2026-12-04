@@ -7,7 +7,8 @@
 //! `orion.GenerateContext`, `orion.FixContext`, `orion.RuleContext`,
 //! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
 //! `orion.BuildFile`, `orion.Rule`, `orion.Load`, `orion.Expr`, `orion.Run`,
-//! `orion.Dir`), and `orion.data_file` with its type `orion.DataFile`. The record constructors (`orion.Import`, `orion.ImportSpec`,
+//! `orion.Dir`), `orion.data_file` with its type `orion.DataFile`, and
+//! `orion.go_quote`. The record constructors (`orion.Import`, `orion.ImportSpec`,
 //! `orion.FindResult`, ...) are types too.
 //!
 //! Every constructor validates its arguments, so a mistake fails at the
@@ -337,6 +338,13 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// the module root. The file must exist; it is read only when a callback
     /// first calls the value's `json()`, which decodes it as `json.decode`
     /// does and shares the frozen result with every later call.
+    /// Go's `strconv.Quote(s)`, as Gazelle's `%q` messages print `s`: Starlark's
+    /// `%r` escapes every character outside ASCII, where Go keeps the
+    /// printable ones.
+    fn go_quote(#[starlark(require = pos)] s: &str) -> anyhow::Result<String> {
+        Ok(crate::go_quote::quote(s))
+    }
+
     fn data_file<'v>(
         #[starlark(require = pos)] path: &str,
         eval: &mut Evaluator<'v, '_, '_>,

@@ -32,6 +32,7 @@ fn paths_labels_and_naming_follow_go_and_gazelle() {
 load("@orion//paths.axl", "paths")
 load("@orion//labels.axl", "labels")
 load("@orion//naming.axl", "naming")
+load("@orion//orion.axl", "orion")
 
 def check(got, want):
     if got != want:
@@ -67,6 +68,11 @@ check(labels.parse_error("//p\\q:n"), 'label parse error: package has invalid ch
 check(labels.parse_error("//p:\tn\x01"), 'label parse error: name has invalid characters: "//p:\\tn\\x01"')
 check(labels.parse_error("//p:"), 'label parse error: empty name: "//p:"')
 check(labels.parse_error("//"), 'label parse error: empty package and name: "//"')
+check(labels.parse_error("//p:n\u00a0"), 'label parse error: name has invalid characters: "//p:n\\u00a0"')
+check(labels.format(labels.parse("@r")), "@r")
+check(labels.format(labels.parse("@@r")), "@@r//:r")
+check(labels.format(labels.parse("/n")), ":/n")
+check(orion.go_quote("é\u00ad'"), '"é\\u00ad\'"')
 check(labels.relative("//a:b", "", "a"), ":b")
 check(labels.relative("//a:b", "", "c"), "//a:b")
 check(labels.relative("@r//a:b", "", "a"), "@r//a:b")
