@@ -9,7 +9,9 @@ State that aspect-gazelle keeps for the whole run lives here in four places:
   the nearest `package.json` (`pkg`) and every directory above with one
   (`pkg_dirs`).
 - The index: each source rule provides its files' import paths and its
-  `declare module` names (`js_module_types`), every file of a directory
+  `declare module` names (`js_module_types`), each symbol naming its file,
+  so a rule that the merge leaves without the file does not provide it
+  (`orion.Symbol(..., file = ...)`); every file of a directory
   provides its own import paths (`js_files`), so a raw file reference
   resolves to the file's label, and each `package_json` library provides its
   file's (`js_package_json`).
@@ -601,7 +603,7 @@ def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
     ))
 
 def _source_provides(rel: str, sources: list[str], out_dir: str, decl_dir: str, root_dir: str) -> list[typing.Any]:
-    """`sourceFileImports`: what a source rule's files can be imported as."""
+    """`sourceFileImports`: what a source rule's files can be imported as, once per source, each symbol naming the source it comes from."""
     out = []
     seen = {}
     for src in sources:
@@ -619,9 +621,9 @@ def _source_provides(rel: str, sources: list[str], out_dir: str, decl_dir: str, 
                 # out_dir, root_dir and declaration_dir paths hold what a source emits, never the source itself.
                 if n > 0 and imp == s and _is_transpiled_file(s):
                     continue
-                if imp not in seen:
-                    seen[imp] = True
-                    out.append(orion.Symbol(LANG, imp))
+                if (imp, src) not in seen:
+                    seen[(imp, src)] = True
+                    out.append(orion.Symbol(LANG, imp, file = src))
     return out
 
 def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
@@ -651,7 +653,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
             errors.append("%s: syntax error: %s" % (source_path, e))
         for i in r["imports"]:
             _add_import(imports, i)
-        modules.extend(r["modules"])
+        modules.extend([(m, f) for m in r["modules"]])
     for e in sorted(errors):
         print(e)
     if tsc != None and tsconfig.is_react(tsc["jsx"]) and [s for s in sources if _is_tsx_ext(paths.ext(s))]:
@@ -710,8 +712,8 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     decl_dir = attrs.get("declaration_dir") if type(attrs.get("declaration_dir")) == "string" else out_dir
     root_dir = attrs.get("root_dir") if type(attrs.get("root_dir")) == "string" else "."
     provides = _source_provides(ctx.rel, all_sources, paths.clean(out_dir), paths.clean(decl_dir), paths.clean(root_dir))
-    for m in modules:
-        provides.append(orion.Symbol(MODULE_TYPES_LANG, m))
+    for m, f in modules:
+        provides.append(orion.Symbol(MODULE_TYPES_LANG, m, file = f))
     info = {
         "group": gname,
         "imports": _sorted_imports(imports),
@@ -986,7 +988,7 @@ def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
         else:
             print("//%s cannot include %s in its ts_config: %s" % (ctx.rel, paths.join(scope, PACKAGE_JSON), err))
     for name, attrs, info in pending:
-        provides = [orion.Symbol(LANG, paths.join(ctx.rel, attrs["src"]))]
+        provides = [orion.Symbol(LANG, paths.join(ctx.rel, attrs["src"]), file = attrs["src"])]
         ctx.targets.add("ts_config", name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
         _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
 
@@ -1094,7 +1096,7 @@ def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typin
         if scope not in requested and not _unregenerated_descendant_uses(ctx, scope, name, regenerated):
             continue
         _check_package_json_library_name(ctx, f, name, source_rules)
-        provides = [orion.Symbol(PACKAGE_JSON_LANG, imp) for imp in _import_paths(paths.join_pkg(ctx.rel, f))]
+        provides = [orion.Symbol(PACKAGE_JSON_LANG, imp, file = f) for imp in _import_paths(paths.join_pkg(ctx.rel, f))]
         ctx.targets.add("js_library", name, attrs = {"srcs": [f], "visibility": [":__subpackages__"]}, provides = provides)
         emitted[name] = True
     for r in ctx.build_file.rules if ctx.build_file != None else []:
@@ -1274,7 +1276,7 @@ def _index_dirs(ctx: orion.GenerateContext, rels: list[str]) -> None:
     ctx.index_dirs([r for r in rels if r and not r.startswith("/") and not paths.clean(r).startswith("..")])
 
 def _proto_provides(rel: str, proto_srcs: list[str], r: orion.Rule | None) -> list[typing.Any]:
-    """`protoLibraryImports`: the modules a `ts_proto_library` generates, by its `gen_connect_es` and `gen_connect_query` attributes."""
+    """`protoLibraryImports`: the modules a `ts_proto_library` generates, by its `gen_connect_es` and `gen_connect_query` attributes, each naming the `.proto` file of `proto_srcs` it comes from."""
     out = []
     connect = r != None and r.attr("gen_connect_es") == True
     query = {}
@@ -1289,7 +1291,7 @@ def _proto_provides(rel: str, proto_srcs: list[str], r: orion.Rule | None) -> li
             if type(services) == "list":
                 outputs.extend([paths.join(rel, "%s-%s_connectquery" % (proto.removesuffix(".proto"), s)) for s in services if type(s) == "string"])
         for o in outputs:
-            out.extend([orion.Symbol(LANG, o), orion.Symbol(LANG, o + ".js"), orion.Symbol(LANG, o + ".d.ts")])
+            out.extend([orion.Symbol(LANG, o + ext, file = src) for ext in ["", ".js", ".d.ts"]])
     return out
 
 # Indexing existing rules
@@ -1321,7 +1323,7 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
         lang = LANG
         if ctx.data["cfg"]["tsconfig_package_deps"] and _is_package_json_library(rule, ["js_library"]):
             lang = PACKAGE_JSON_LANG
-        return orion.Indexed(imports = [orion.ImportSpec(lang, s.imp) for s in provides])
+        return orion.Indexed(imports = [orion.ImportSpec(lang, imp) for imp in {s.imp: True for s in provides}])
     return None
 
 # Resolution

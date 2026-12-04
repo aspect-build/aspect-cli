@@ -1,0 +1,9 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "lib",
+    # keep
+    srcs = ["a.go"],
+    importpath = "example.com/m/lib",
+    visibility = ["//visibility:public"],
+)

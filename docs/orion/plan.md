@@ -515,8 +515,13 @@ rule's `provides` to the same standard (`orion_core::provides`):
   marked `# keep` takes no private data from the generated rule, as in Gazelle, so
   it has no `provides` and its `imports` hook indexes it.
 
-Decisions:
+JS names the file of each import path, `declare module` name, `ts_config` source,
+`package.json` library and `ts_proto_library` output it declares. Decisions:
 
+- **Index from the merged rule, not the generator.** Where aspect-gazelle's JS
+  over-claims, Orion indexes only what the rule holds, and an import of a file a
+  pinned rule lacks resolves as any other file no rule provides, to the raw file;
+  known differences.
 - **A value the core cannot read keeps the generator's symbols.** Dropping them
   for a name or a macro call would leave an import the rule does satisfy
   unresolved, a false negative; keeping them is what the reference does. A
@@ -2114,6 +2119,36 @@ whose reference output varies between runs.
   referencing it by JSX or by `new URL("a.png", import.meta.url)` under
   `js_assets jsx` or `js_assets url`, where aspect-gazelle keeps the later
   reference and both write `assets = ["a.png"]`. Upstream: none filed yet.
+- **A rule provides only the files it holds after the merge.** aspect-gazelle's JS
+  `Imports` indexes a generated rule by the sources its generator chose
+  (`ts_project_info.sources`), whatever the merge left in the rule, so a rule whose
+  `srcs` or `assets` is pinned is indexed as providing files it does not hold, and
+  an importer depends on a target without the file. Orion indexes it by the files
+  the merged rule holds (see [Index and resolve](#index-and-resolve)), as Gazelle's
+  own languages do. Repros, against the prebuilt-v0.0.30 binary:
+  - a `ts_project` whose `srcs` is marked `# keep` and lists only `index.ts`, which
+    imports `./data.json`, and `app/main.ts` importing `../lib/data.json`
+    (`orion-regressions/js_index_pinned_srcs_data_file`): aspect-gazelle writes
+    `deps = ["//lib"]` for `//app` and nothing for `//lib`, whose import counts as a
+    self-import; Orion writes `deps = ["//lib:data.json"]` for `//app` and `deps =
+    [":data.json"]` for `//lib`.
+  - a `ts_project` whose `assets` is marked `# keep` and lists only `other.svg`,
+    with `# gazelle:js_asset_files *.svg` matching `lib/logo.svg`, and
+    `app/main.ts` importing `../lib/logo.svg`
+    (`orion-regressions/js_index_kept_assets_asset_files`): aspect-gazelle writes
+    `deps = ["//lib"]` for `//app`; Orion writes `deps = ["//lib:logo.svg"]`.
+
+  The boundaries, settled by the reference, where both index the generated files:
+  `orion-regressions/js_index_owned_srcs_data_file` and
+  `orion-regressions/js_index_owned_assets_asset_files`, the same trees with the
+  attribute not pinned, where `lib` lists the file and `app` depends on `//lib`.
+  The same rule pinned in other ways agrees with the references:
+  `orion-regressions/js_index_pinned_js_library_asset_files` (a `js_library` with
+  pinned `srcs` and a `js_asset_files` match, which both fail on, the shape
+  aspect-gazelle #491 refuses), `orion-regressions/go_index_pinned_srcs` (a Go
+  rule is found by its `importpath` whatever `srcs` holds) and
+  `orion-regressions/python_index_pinned_srcs` (Gazelle indexes the merged
+  `srcs`). Upstream: none filed yet.
 - **Reference output that varies between runs.** In proto package mode, when an
   empty `.proto` file forms a second proto package in a directory and its rule would
   take the existing package's rule name, Gazelle builds the package list by Go map
