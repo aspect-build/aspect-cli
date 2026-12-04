@@ -22,7 +22,9 @@ remove). A single hunk can carry multiple non-adjacent edits when the
 unified-diff context window groups them: `hunk_edit_blocks(hunk)`
 splits each contiguous run of `+`/`-` ops into its own block, so each
 distinct edit gets its own focused review-comment suggestion rather
-than one big one that swallows the surrounding context lines.
+than one big one that swallows the surrounding context lines. A block
+is in the lines of the file the patch applies to (its old side), the
+lines a suggestion on the PR head replaces.
 
 The shape returned by `parse(patch_text)`:
 
@@ -197,126 +199,80 @@ def parse(patch_text: str) -> list:
         files.append({"file": path.removeprefix("b/"), "hunks": hunks})
     return files
 
-def hunk_edit_blocks(hunk):
-    """Split a hunk into discrete edit blocks for one-suggestion-per-edit posting.
+def hunk_edit_blocks(hunk: dict) -> list:
+    """The review-comment suggestions that make `hunk`'s edits, one per
+    contiguous run of `+`/`-` lines where it can.
 
-    A unified-diff hunk groups every change within the configured
-    context window into a single `@@` region. shellcheck's
-    `--format=diff` (and `git diff`'s default `--unified=3`) routinely
-    pulls multiple unrelated edits into one hunk because they sit
-    within a few lines of each other. Posting one PR-comment
-    `suggestion` block for the whole hunk swallows all the
-    intervening context lines, so reviewers see a wall of `-`/`+`
-    lines that mostly look identical — visually noisy and slow to
-    accept.
+    A suggestion replaces lines of the file the patch applies to (its old
+    side: the work tree, which is the PR head a review comment sits on), so
+    each block is in those lines:
 
-    `hunk_edit_blocks` walks the per-line ops and yields one block
-    per contiguous run of `add` / `remove` ops with no `context`
-    interspersed:
+        {
+            "start_line":  int,  # 1-based work-tree line, the first replaced
+            "end_line":    int,  # 1-based work-tree line, the last replaced
+            "replacement": str,  # the lines that take their place, joined
+            "removes":     int,  # `-` lines in the block
+            "adds":        int,  # `+` lines in the block
+        }
 
-        [
-            {
-                "start_line":  int,    # 1-based new-side line
-                "end_line":    int,    # 1-based new-side line, inclusive
-                "replacement": str,    # joined `+` lines, "" for pure-delete
-                "removes":     int,    # count of `-` lines in block
-                "adds":        int,    # count of `+` lines in block
-            },
-            ...
-        ]
-
-    Pure-add and pure-delete blocks are returned with the appropriate
-    field as 0; callers can filter on `removes > 0 and adds > 0` if
-    they only want straight replacements (the most common case for
-    linter fixes).
-
-    For pure-delete blocks the new-side range is the line *before* the
-    deletion (so the suggestion replaces a real line with itself,
-    effectively removing the deleted span); replacement is the empty
-    string.
-
-    Returns `[]` for hunks with only context (no real edits).
+    A run that only deletes or only inserts takes in the context line beside
+    it (the one above, else the one below) and keeps it in `replacement`, so
+    no suggestion is empty and an insertion has a line to sit on. Two runs
+    that take in the same context line make one block. A run is left out when
+    it changes no text (only a file's final newline, which no suggestion can
+    change) or has no context line beside it to take in (a `-U0` insertion or
+    deletion, or one that empties or fills the whole file).
     """
-    blocks = []
-    new_line = hunk["new_start"]
+    ops = hunk["ops"]
 
-    block_start = None  # 1-based new-side line where current block begins
-    block_adds = []
-    block_removes = 0
+    # The work-tree line each op sits on; a `+` line sits on the line it goes before.
+    line = hunk["old_start"] + 1 if hunk["old_count"] == 0 else hunk["old_start"]
+    lines = []
+    for op in ops:
+        lines.append(line)
+        if op["kind"] != "add":
+            line += 1
 
-    for op in hunk["ops"]:
-        kind = op["kind"]
-        if kind == "context":
-            # Close any open block on context boundary.
-            if block_start != None:
-                _close_block(blocks, block_start, block_adds, block_removes, new_line)
-                block_start = None
-                block_adds = []
-                block_removes = 0
-            new_line += 1
+    spans = []
+    first = None
+    for i, op in enumerate(ops + [{"kind": "context"}]):
+        if op["kind"] != "context":
+            if first == None:
+                first = i
             continue
-        if kind == "add":
-            if block_start == None:
-                block_start = new_line
-            block_adds.append(op["text"])
-            new_line += 1
+        if first == None:
             continue
-        if kind == "remove":
-            if block_start == None:
-                # Provisional anchor at `new_line`: this is the
-                # position the `-` line occupied on the new side, and
-                # also the position any following `+` in the block
-                # will land (since `remove` doesn't advance new_line).
-                # Mixed blocks (remove then add) end with the block
-                # correctly anchored at the new-side line that ends
-                # up holding the replacement.
-                #
-                # For PURE-delete blocks (no `+` at all), `_close_block`
-                # adjusts to `block_start - 1` — the deleted lines
-                # leave a gap on the new side, so the suggestion-block
-                # range anchors on the line above.
-                block_start = new_line
-            block_removes += 1
-
-            # `remove` doesn't advance new_line — the line is gone on the new side.
+        span = _block_span(ops, first, i)
+        first = None
+        if span == None:
             continue
+        if spans and span[0] < spans[-1][1]:
+            spans[-1] = (spans[-1][0], span[1])
+        else:
+            spans.append(span)
+    return [_block(ops[start:end], lines[start]) for start, end in spans]
 
-    # Close any block left open at end of hunk.
-    if block_start != None:
-        _close_block(blocks, block_start, block_adds, block_removes, new_line)
+def _block_span(ops: list, first: int, end: int) -> tuple | None:
+    """The ops `[start, end)` of the suggestion for the run of `+`/`-` ops
+    `ops[first:end]`, or None when it can't make one (`hunk_edit_blocks`)."""
+    removed = [op["text"] for op in ops[first:end] if op["kind"] == "remove"]
+    added = [op["text"] for op in ops[first:end] if op["kind"] == "add"]
+    if removed == added:
+        return None
+    if removed and added:
+        return (first, end)
+    if first > 0:
+        return (first - 1, end)
+    if end < len(ops):
+        return (first, end + 1)
+    return None
 
-    return blocks
-
-def _close_block(blocks, block_start, block_adds, block_removes, new_line):
-    """Append a block dict to `blocks`. Used by `hunk_edit_blocks` at
-    every context boundary and at end-of-hunk.
-
-    For mixed blocks (remove + add), `block_start` is already the
-    correct new-side line where the replacement lands — the remove
-    op sets it to the position the `-` occupied (which the `+` then
-    inherits). For pure-delete blocks, `block_start` points at the
-    first removed line's new-side position, which doesn't exist on
-    the new side anymore — adjust to the line above the gap.
-    """
-    adds = len(block_adds)
-    if adds > 0:
-        end_line = block_start + adds - 1
-        replacement = "\n".join(block_adds)
-    else:
-        # Pure delete — block_start currently points to the position
-        # of the first removed line. After the deletion the new side
-        # has nothing there, so anchor the suggestion on the line
-        # above the gap. (Edge case: if the first remove was at
-        # line 1, `block_start - 1` would be 0; clamp to 1 so we
-        # produce a valid GitHub anchor.)
-        if block_start > 1:
-            block_start = block_start - 1
-        end_line = block_start
-        replacement = ""
-    blocks.append({
-        "start_line": block_start,
-        "end_line": end_line,
-        "replacement": replacement,
-        "removes": block_removes,
-        "adds": adds,
-    })
+def _block(ops: list, start_line: int) -> dict:
+    """The `hunk_edit_blocks` block for `ops`, whose first work-tree line is `start_line`."""
+    return {
+        "start_line": start_line,
+        "end_line": start_line + len([op for op in ops if op["kind"] != "add"]) - 1,
+        "replacement": "\n".join([op["text"] for op in ops if op["kind"] != "remove"]),
+        "removes": len([op for op in ops if op["kind"] == "remove"]),
+        "adds": len([op for op in ops if op["kind"] == "add"]),
+    }

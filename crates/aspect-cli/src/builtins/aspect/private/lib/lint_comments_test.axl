@@ -142,6 +142,111 @@ dd if=/dev/null of=big.patch bs=1 seek=67108865 2>/dev/null
     _eq("a patch past the cap suggests nothing", patch_suggestions(fs, dir + "/big.patch"), [])
     _eq("a patch that isn't there suggests nothing", patch_suggestions(fs, dir + "/none.patch"), [])
 
+# `(name, work tree, what its suggestions applied give, fix patch)`. The
+# result is the patched file except where a suggestion can't express the fix:
+# a file's final newline, and an edit with no line beside it to anchor on.
+_SUGGESTION_CASES = [
+    ("one-line replace", "a\nb\nc\nd\ne\n", "a\nb\nC\nd\ne\n", "--- a/f\n+++ b/f\n@@ -1,5 +1,5 @@\n a\n b\n-c\n+C\n d\n e\n"),
+    ("pure deletion", "a\nb\nc\nd\ne\n", "a\nb\nd\ne\n", "--- a/f\n+++ b/f\n@@ -1,5 +1,4 @@\n a\n b\n-c\n d\n e\n"),
+    ("deletion of the first line", "a\nb\nc\n", "b\nc\n", "--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n-a\n b\n c\n"),
+    ("deletion of the first two lines", "a\nb\nc\nd\n", "c\nd\n", "--- a/f\n+++ b/f\n@@ -1,4 +1,2 @@\n-a\n-b\n c\n d\n"),
+    ("deletion of the last line", "a\nb\nc\n", "a\nb\n", "--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n a\n b\n-c\n"),
+    ("insertion at the top", "a\nb\n", "X\na\nb\n", "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n+X\n a\n b\n"),
+    ("insertion in the middle", "a\nb\nc\n", "a\nX\nY\nb\nc\n", "--- a/f\n+++ b/f\n@@ -1,3 +1,5 @@\n a\n+X\n+Y\n b\n c\n"),
+    ("insertion at the end", "a\nb\n", "a\nb\nX\n", "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n b\n+X\n"),
+    ("two lines become three", "a\nb\nc\nd\ne\nf\n", "a\nB1\nB2\nB3\nd\ne\nf\n", "--- a/f\n+++ b/f\n@@ -1,6 +1,7 @@\n a\n-b\n-c\n+B1\n+B2\n+B3\n d\n e\n f\n"),
+    ("three lines become one", "a\nb\nc\nd\ne\nf\n", "a\nBCD\ne\nf\n", "--- a/f\n+++ b/f\n@@ -1,6 +1,4 @@\n a\n-b\n-c\n-d\n+BCD\n e\n f\n"),
+    (
+        "blocks after a line-count change",
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+        "1\n3\n4\n5a\n5b\n6\nseven\n8\n9\n10\n",
+        "--- a/f\n+++ b/f\n@@ -1,10 +1,10 @@\n 1\n-2\n 3\n 4\n-5\n+5a\n+5b\n 6\n-7\n+seven\n 8\n 9\n 10\n",
+    ),
+    ("deletions one line apart", "a\nb\nc\nd\n", "b\nd\n", "--- a/f\n+++ b/f\n@@ -1,4 +1,2 @@\n-a\n b\n-c\n d\n"),
+    ("insertion at the top, deletion one line on", "a\nb\nc\n", "X\na\nc\n", "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n+X\n a\n-b\n c\n"),
+    (
+        "multiple hunks",
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n",
+        "1\n2\nnew\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\ntwenty-six\n27\n28\n29\n30\n",
+        "--- a/f\n+++ b/f\n@@ -1,5 +1,6 @@\n 1\n 2\n+new\n 3\n 4\n 5\n@@ -11,7 +12,6 @@\n 11\n 12\n 13\n-14\n 15\n 16\n 17\n@@ -23,7 +23,7 @@\n 23\n 24\n 25\n-26\n+twenty-six\n 27\n 28\n 29\n",
+    ),
+    ("CRLF", "a\r\nb\r\nc\r\nd\r\n", "a\r\nB\r\nc\r\nX\r\nd\r\n", "--- a/f\n+++ b/f\n@@ -1,4 +1,5 @@\n a\r\n-b\r\n+B\r\n c\r\n+X\r\n d\r\n"),
+    ("no final newline", "a\nb\nc", "a\nB\nc", "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\\ No newline at end of file\n"),
+    ("no final newline, last line", "a\nb\nc", "a\nb\nC", "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n b\n-c\n\\ No newline at end of file\n+C\n\\ No newline at end of file\n"),
+    ("a final newline alone suggests nothing", "a\nb", "a\nb", "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n"),
+    ("a final newline is out of reach", "a\nb", "a\nB", "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+B\n"),
+    ("zero-context replace", "a\nb\nc\n", "a\nB\nc\n", "--- a/f\n+++ b/f\n@@ -2 +2 @@\n-b\n+B\n"),
+    ("zero-context insertion has no anchor", "a\nb\n", "a\nb\n", "--- a/f\n+++ b/f\n@@ -1,0 +2 @@\n+X\n"),
+    ("zero-context deletion has no anchor", "a\nb\nc\n", "a\nb\nc\n", "--- a/f\n+++ b/f\n@@ -2 +1,0 @@\n-b\n"),
+    ("deleting every line has no anchor", "a\nb\n", "a\nb\n", "--- a/f\n+++ b/f\n@@ -1,2 +0,0 @@\n-a\n-b\n"),
+    ("an empty file has no anchor", "", "", "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\n"),
+]
+
+def _split_lines(text):
+    """`text`'s lines without their `\\n`, and whether it ends in one."""
+    if not text:
+        return [], False
+    if text.endswith("\n"):
+        return text[:-1].split("\n"), True
+    return text.split("\n"), False
+
+def _suggested_lines(body, fence):
+    """The lines a suggestion `body` opening with `fence` puts in place of the
+    ones it covers: none for an empty block, as hosts read it."""
+    if not body.startswith(fence + "\n") or not body.endswith("```"):
+        fail("not a suggestion block: %r" % body)
+    content = body[len(fence) + 1:-3]
+    return content.removesuffix("\n").split("\n") if content else []
+
+def _github_edit(block):
+    """`(first, last, lines)` a GitHub suggestion for `block` makes when
+    committed: a RIGHT-side review comment on `[start_line, line]` whose
+    ```suggestion body replaces exactly those PR head lines."""
+    body = suggestion_block(block["replacement"], current = block["end_line"], start_line = block["start_line"], end_line = block["end_line"], vcs = "github")
+    return block["start_line"], block["end_line"], _suggested_lines(body, "```suggestion")
+
+def _gitlab_edit(block):
+    """`(first, last, lines)` a GitLab suggestion for `block` makes when
+    applied: a discussion on line `end_line` whose ```suggestion:-X+Y body
+    replaces lines `end_line - X` through `end_line + Y`."""
+    current = block["end_line"]
+    body = suggestion_block(block["replacement"], current = current, start_line = block["start_line"], end_line = block["end_line"], vcs = "gitlab")
+    fence = body.partition("\n")[0]
+    above, _, below = fence.removeprefix("```suggestion:-").partition("+")
+    return current - int(above), current + int(below), _suggested_lines(body, fence)
+
+def _apply_edits(text, edits):
+    """`text` with every `(first, last, lines)` edit applied, or why not: two
+    edits cover a line in common (a host takes one, then the other no longer
+    applies) or one reaches past the file."""
+    lines, newline = _split_lines(text)
+    edits = sorted(edits)
+    for i, (first, last, _) in enumerate(edits):
+        if first < 1 or last < first or last > len(lines):
+            return "suggestion on lines %d-%d of a %d-line file" % (first, last, len(lines))
+        if i and first <= edits[i - 1][1]:
+            return "suggestions overlap at line %d" % first
+    for first, last, new in reversed(edits):
+        lines = lines[:first - 1] + new + lines[last:]
+    return "\n".join(lines) + ("\n" if newline and lines else "")
+
+def _test_suggestions_apply(ctx: TaskContext):
+    """Every case's suggestions, committed on GitHub and applied on GitLab,
+    turn the work tree into the fixed file."""
+    fs = ctx.std.fs
+    dir = fs.mkdtemp()
+    ctx.defer(fs.remove_dir_all, dir)
+    wrong = []
+    for name, before, want, patch in _SUGGESTION_CASES:
+        path = dir + "/fix.patch"
+        fs.write(path, patch)
+        blocks = [b for f, b in patch_suggestions(fs, path) if f == "f"]
+        for host, edit in (("GitHub", _github_edit), ("GitLab", _gitlab_edit)):
+            got = _apply_edits(before, [edit(b) for b in blocks])
+            if got != want:
+                wrong.append("%s (%s): got %r, want %r" % (name, host, got, want))
+    _eq("suggestions applied", wrong, [])
+
 def _test_impl(ctx):
     m = build_marker("gl-123", "lint-bk", "ShellCheck", "a/b.sh", 42, "SC2164")
     _eq("marker shape", m, "<!-- aspect-lint:gl-123:lint-bk:ShellCheck:a/b.sh:42:SC2164 -->")
@@ -172,6 +277,7 @@ def _test_impl(ctx):
     _test_diff_window()
     _test_can_attempt_comment()
     _test_patch_suggestions(ctx)
+    _test_suggestions_apply(ctx)
 
     print("lint_comments.axl: OK")
     return 0
