@@ -39,6 +39,10 @@ _BATCH_LIMIT = 1024 * 1024
 
 _TIMEOUT_MS = 10000
 
+# How long a credential helper may take, Bazel's `--credential_helper_timeout`
+# default.
+_CREDENTIAL_HELPER_TIMEOUT_MS = 10000
+
 # gRPC status codes, as AXL's gRPC clients raise them: an untyped error
 # carrying tonic's rendering of the status, which quotes the code's
 # description (`status: '<description>'`).
@@ -91,9 +95,13 @@ def http_uri(uri: str) -> str:
         return "grpcs://" + uri
     return uri
 
-def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {}, read: bool = True, write: bool = True):
+def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {}, read: bool = True, write: bool = True, authorization = None):
     """A handle on the remote cache at `uri` (`grpc://`, `grpcs://`,
     `http://`, `https://`).
+
+    `authorization`, when given, is called once, before the first call
+    connects, for the `authorization` header to add to `headers`; "" turns
+    the cache off for the run, quietly (the function says why).
 
     `get(key)` returns the JSON-decoded result stored under the synthetic
     action digest `key` (`file_key`, `manifest_key`), or None, and always
@@ -124,10 +132,10 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
         else:
             _break(what, err)
 
-    def _connect():
-        ac = v2.ActionCacheClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
-        cas = v2.ContentAddressableStorageClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
-        bs = bytestream.ByteStreamClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
+    def _connect(metadata: dict):
+        ac = v2.ActionCacheClient(uri = target, headers = metadata, timeout = _TIMEOUT_MS)
+        cas = v2.ContentAddressableStorageClient(uri = target, headers = metadata, timeout = _TIMEOUT_MS)
+        bs = bytestream.ByteStreamClient(uri = target, headers = metadata, timeout = _TIMEOUT_MS)
         ac.connect(None)
         cas.connect(None)
         bs.connect(None)
@@ -138,7 +146,14 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
         if not state["read"] and not state["write"]:
             return None
         if state["clients"] == None:
-            err, clients = catch(_connect)
+            metadata = dict(headers)
+            if authorization:
+                metadata["authorization"] = authorization()
+                if not metadata["authorization"]:
+                    state["read"] = False
+                    state["write"] = False
+                    return None
+            err, clients = catch(_connect, metadata)
             if err:
                 _break("connect", err)
                 return None
@@ -309,43 +324,71 @@ def _needs_credentials(rc, uri: str) -> bool:
         return True
     return bool([f for f in _AUTH_FLAGS if rc.flag_value(f, command = "build")])
 
-def _aspect_login(ctx: TaskContext, uri: str) -> str | None:
-    """The `authorization` value for a cache whose host a deployment set up
-    with `aspect auth configure` owns: `Bearer <token>` of the login for it,
-    or "" when there is none or it can't be had. None when no configured
-    deployment owns the host.
+def _ask_credential_helper(ctx: TaskContext, argv: list[str], uri: str, timeout_ms: int) -> tuple:
+    """`(authorization, problem)`: the `Authorization` header value the
+    credential helper `argv` gives for `uri`, or "" and what went wrong.
 
-    The token comes from the CLI as Bazel's credential helper (`aspect get`),
-    the one Bazel sends that host, in a process of its own: a login whose
-    refresh is refused there (another organization, a token endpoint the
-    deployment doesn't advertise) ends that process, never this task. That
-    is warned about; a deployment nobody is logged in to is skipped
-    quietly."""
+    The helper is asked as Bazel asks it: `{"uri": ...}` on its stdin,
+    `{"headers": {name: [values]}}` read from its stdout. It gets no terminal
+    on any of the three, and is killed if it is still running after
+    `timeout_ms`. Its stdout, which carries the token, is never part of the
+    problem text."""
+
+    def _start():
+        child = ctx.std.process.command(argv[0]).args(argv[1:]) \
+            .stdin("piped").stdout("piped").stderr("piped").spawn()
+        stdin = child.stdin()
+        catch(lambda: stdin.write(json.encode({"uri": uri})))
+        catch(stdin.close)
+        return child
+
+    err, child = catch(_start)
+    if err:
+        return "", "%s could not be started: %s" % (argv[0], getattr(err, "message", err))
+    if child.try_wait(timeout_ms = timeout_ms) == None:
+        child.kill()
+        child.wait()
+        return "", "%s gave no answer within %d ms." % (argv[0], timeout_ms)
+    out = child.wait_with_output()
+    if not out.status.success:
+        return "", (out.stderr or "").strip() or "%s exited with code %s." % (argv[0], out.status.code)
+    response = json.try_decode(out.stdout or "", None)
+    headers = response.get("headers") if type(response) == "dict" else None
+    if type(headers) == "dict":
+        for name, values in headers.items():
+            if type(name) == "string" and name.lower() == "authorization" and type(values) == "list" and values and type(values[0]) == "string" and values[0]:
+                return values[0], ""
+    return "", "%s gave no token." % argv[0]
+
+def _aspect_login(ctx: TaskContext, uri: str) -> str:
+    """`Bearer <token>` of the Aspect login for the cache at `uri`, or ""
+    with a warning when it can't be had.
+
+    The token comes from the running CLI as Bazel's credential helper
+    (`<current exe> get`), the one Bazel sends that host, in a process of its
+    own: a login whose refresh is refused there (another organization, a
+    token endpoint the deployment doesn't advertise) ends that process, never
+    this task."""
+    authorization, problem = _ask_credential_helper(ctx, [ctx.std.env.current_exe(), "get"], uri, _CREDENTIAL_HELPER_TIMEOUT_MS)
+    if not authorization:
+        warn(ctx.std, "The remote result cache at %s needs your Aspect login, which failed; this run continues without it.\n%s" % (uri, problem))
+    return authorization
+
+def _owning_deployment(ctx: TaskContext, uri: str):
+    """The `DeploymentSummary` of the deployment set up with `aspect auth
+    configure` that owns the host of `uri`, or None."""
     err, deployment = catch(lambda: ctx.aspect.auth.deployment_for_host(endpoint_host(uri)))
     if err or deployment == None:
         return None
-    err, logged_in = catch(lambda: can_authenticate(ctx, ctx.aspect.auth.deployment_summary(deployment)))
-    if err or not logged_in:
-        debug(ctx.std, "remote result cache: nobody is logged in to the deployment that owns %s; skipping it" % uri)
-        return ""
-    err, out = catch(_credential_helper, ctx, uri)
-    response = json.try_decode(out.stdout or "", None) if not err and out.status.success else None
-    values = ((response or {}).get("headers") or {}).get("Authorization") if type(response) == "dict" else None
-    if type(values) != "list" or not values or type(values[0]) != "string":
-        why = getattr(err, "message", err) if err else (out.stderr or "").strip()
-        warn(ctx.std, "The remote result cache at %s needs your Aspect login, which failed; this run continues without it.\n%s" % (uri, why or "The CLI's credential helper gave no token."))
-        return ""
-    return values[0]
+    err, summary = catch(lambda: ctx.aspect.auth.deployment_summary(deployment))
+    return None if err else summary
 
-def _credential_helper(ctx: TaskContext, uri: str):
-    """The output of `aspect get` (the CLI as Bazel's credential helper)
-    asked for `uri`."""
-    child = ctx.std.process.command(ctx.std.env.current_exe()).args(["get"]) \
-        .stdin("piped").stdout("piped").stderr("piped").spawn()
-    stdin = child.stdin()
-    stdin.write(json.encode({"uri": uri}))
-    stdin.close()
-    return child.wait_with_output()
+def _scheme(uri: str) -> str:
+    """The scheme of a `--remote_cache` value, lowercased: `grpcs` for a bare
+    host, `unix` for both `unix:/path` and `unix:///path`."""
+    if uri.lower().startswith("unix:"):
+        return "unix"
+    return uri.partition("://")[0].lower() if "://" in uri else "grpcs"
 
 def _for_task(ctx: TaskContext):
     """The remote cache an `aspect lint` / `aspect format` run uses, or None.
@@ -357,11 +400,13 @@ def _for_task(ctx: TaskContext):
     `--remote_header` / `--remote_cache_header` metadata and
     `--remote_instance_name` go with it. An endpoint the result cache can't
     speak to is skipped: Bazel's HTTP cache (`http://`, `https://`), a
-    `unix://` socket, and a cache that needs credentials other than headers
+    `unix:` socket, and a cache that needs credentials other than headers
     (`_needs_credentials`). A cache a configured Aspect deployment owns gets
-    the Aspect login as its `authorization` (`_aspect_login`) unless the
-    headers carry one, and is skipped without it. As in Bazel, results are
-    read unless `--noremote_accept_cached` and written unless
+    the Aspect login as its `authorization` unless the headers carry one: it
+    is skipped quietly when nobody is logged in to the deployment, and the
+    token is asked of the credential helper (`_aspect_login`) only when the
+    run first needs the cache. As in Bazel, results are read unless
+    `--noremote_accept_cached` and written unless
     `--noremote_upload_local_results`."""
     if ctx.args.result_cache not in ["on", "verify"]:
         return None
@@ -373,8 +418,7 @@ def _for_task(ctx: TaskContext):
     uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
     if not uri:
         return None
-    scheme = uri.partition("://")[0].lower() if "://" in uri else "grpcs"
-    if scheme not in ["grpc", "grpcs"]:
+    if _scheme(uri) not in ["grpc", "grpcs"]:
         debug(ctx.std, "remote result cache: %s isn't a gRPC endpoint; skipping it" % uri)
         return None
     read = rc.bool_flag("--remote_accept_cached", command = "build") != False
@@ -382,20 +426,25 @@ def _for_task(ctx: TaskContext):
     if not read and not write:
         return None
     headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
-    login = None if "authorization" in headers else _aspect_login(ctx, uri)
-    if login:
-        headers["authorization"] = login
-    elif login == "":
-        return None
+    deployment = None if "authorization" in headers else _owning_deployment(ctx, uri)
+    authorization = None
+    if deployment:
+        err, logged_in = catch(can_authenticate, ctx, deployment)
+        if err or not logged_in:
+            debug(ctx.std, "remote result cache: nobody is logged in to the deployment that owns %s; skipping it" % uri)
+            return None
+        authorization = lambda: _aspect_login(ctx, uri)
     elif _needs_credentials(rc, uri):
         debug(ctx.std, "remote result cache: %s takes credentials the result cache doesn't send (only headers are sent); skipping it" % uri)
         return None
     instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
-    return _open(ctx, uri, instance_name = instance_name, headers = headers, read = read, write = write)
+    return _open(ctx, uri, instance_name = instance_name, headers = headers, read = read, write = write, authorization = authorization)
 
+testonly_ask_credential_helper = _ask_credential_helper
 testonly_headers = _headers
 testonly_is_not_found = _is_not_found
 testonly_is_refusal = _is_refusal
+testonly_scheme = _scheme
 testonly_upload_uuid = _upload_uuid
 
 remote_cache = namespace(

@@ -145,11 +145,12 @@ Bazel calls use: the bazelrc read with the task's flags, so `--remote`, a
 Workflows environment and `--bazel-flag=--remote_cache=...` all count, with its
 `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
 metadata. A cache an Aspect deployment owns (see `aspect auth configure`) gets
-the Aspect login, the token Bazel gets from the CLI as its credential helper;
-when nobody is logged in to it, or the login can't be refreshed, the run goes
-on without the remote tier (the latter with a warning). The remote tier skips
-a cache it can't reach: Bazel's HTTP cache (`http://`, `https://`), a `unix://`
-socket, and one that takes a `--credential_helper` for its host, Google
+the Aspect login, the token Bazel gets from the CLI as its credential helper,
+asked for when a run first needs the cache (with Bazel's 10 second
+credential-helper timeout); when nobody is logged in to it, or the login can't
+be had, the run goes on without the remote tier (the latter with a warning).
+The remote tier skips a cache it can't reach: Bazel's HTTP cache (`http://`,
+`https://`), a `unix:` socket, and one that takes a `--credential_helper` for its host, Google
 credentials or TLS certificates. As in Bazel, results are read unless the
 bazelrc says `--noremote_accept_cached` and written unless it says
 `--noremote_upload_local_results`, so read-only CI or developer machines just

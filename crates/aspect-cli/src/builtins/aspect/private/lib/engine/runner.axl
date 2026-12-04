@@ -1,8 +1,8 @@
 """Run `engine.axl` linters and formatters over work-tree files, caching per file.
 
-`runner.new(ctx, git_root, files, cache = "on", remote = None)` takes the
-repository's file index (`lib/git_files.axl`, git-root-relative, the whole
-repository) and returns a handle whose `format(formatter, paths)` runs one
+`runner.new(ctx, git_root, files, cache = "on", remote = None, bases = [])`
+takes the repository's file index (`lib/git_files.axl`, git-root-relative, the
+whole repository) and returns a handle whose `format(formatter, paths)` runs one
 formatter, and `lint(linter, paths)` one linter, over the given subset of it.
 Tools run with the git root as their working directory and git-root-relative
 paths, in batches of the module's `batch_size` (and under the OS argument
@@ -238,9 +238,10 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
     runs and nothing is recorded) or "verify" (every file runs, and a result
     that differs from the recorded one is a mismatch). `remote` is a
     `remote_cache.open(...)` handle, or None for the local cache alone;
-    `remote_cache.for_task` gives one only for "on" and "verify". `bases` are commits whose manifests are tried after HEAD's
-    first parents: the merge-base a change set was taken against, which a
-    long branch's first parents don't reach."""
+    `remote_cache.for_task` gives one only for "on" and "verify". `bases`
+    are commits whose manifests are tried after HEAD's first parents: the
+    merge-base a change set was taken against, which a long branch's first
+    parents don't reach."""
     oids = {f.path: f.oid for f in files}
     resolver = tools.new(ctx)
     parallelism = max(ctx.std.env.available_parallelism(), 1)
@@ -468,9 +469,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
 def _result_cache_arg(modules: str, reuse: str):
     """The `--result-cache` arg of a task whose engine modules are the task
     arg `modules` ("linters", "formatters"); `reuse` says what a recorded
-    result spares.
-    `runner.new` takes its value as `cache`, and `remote_cache.for_task`
-    reads it."""
+    result spares. `runner.new` takes its value as `cache`, and
+    `remote_cache.for_task` reads it."""
     return args.string(
         default = "on",
         values = ["on", "local", "off", "verify"],

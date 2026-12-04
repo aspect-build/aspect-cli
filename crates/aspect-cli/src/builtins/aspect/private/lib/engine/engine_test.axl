@@ -9,7 +9,7 @@ Run with: aspect dev test-engine
 load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
-load("./remote_cache.axl", "remote_cache", "testonly_headers", "testonly_is_not_found", "testonly_is_refusal", "testonly_upload_uuid")
+load("./remote_cache.axl", "remote_cache", "testonly_ask_credential_helper", "testonly_headers", "testonly_is_not_found", "testonly_is_refusal", "testonly_scheme", "testonly_upload_uuid")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
 
@@ -151,6 +151,29 @@ def _test_remote_uri_and_headers(_ctx):
     _eq("grpcs kept", remote_cache.http_uri("grpcs://cache"), "grpcs://cache")
     _eq("bare host is TLS", remote_cache.http_uri("cache.example.com"), "grpcs://cache.example.com")
     _eq("headers", testonly_headers(["X-Key=a=b", "bad", "y=1"]), {"x-key": "a=b", "y": "1"})
+    _eq("bare host", testonly_scheme("cache.example.com:443"), "grpcs")
+    _eq("grpc", testonly_scheme("GRPC://cache:9092"), "grpc")
+    _eq("unix, one slash", testonly_scheme("unix:/tmp/cache.sock"), "unix")
+    _eq("unix, three slashes", testonly_scheme("unix:///tmp/cache.sock"), "unix")
+    _eq("http", testonly_scheme("https://cache"), "https")
+
+def _helper(script):
+    """A credential helper that runs `script` in sh, after checking that it
+    was asked the way Bazel asks."""
+    return ["/bin/sh", "-c", "read -r req; test \"$req\" = '{\"uri\":\"grpcs://cache\"}' || { echo \"bad request: $req\" >&2; exit 3; }; " + script]
+
+def _test_ask_credential_helper(ctx):
+    ask = lambda argv, timeout_ms = 5000: testonly_ask_credential_helper(ctx, argv, "grpcs://cache", timeout_ms)
+    _eq("token", ask(_helper("echo '{\"headers\":{\"Authorization\":[\"Bearer t\"]}}'")), ("Bearer t", ""))
+    _eq("header names are case-insensitive", ask(_helper("echo '{\"headers\":{\"authorization\":[\"Bearer t\"]}}'")), ("Bearer t", ""))
+    _eq("no headers", ask(_helper("echo '{\"headers\":{}}'")), ("", "/bin/sh gave no token."))
+    _eq("not JSON", ask(_helper("echo nope")), ("", "/bin/sh gave no token."))
+    _eq("an empty value", ask(_helper("echo '{\"headers\":{\"Authorization\":[\"\"]}}'")), ("", "/bin/sh gave no token."))
+    _eq("a failure says why", ask(_helper("echo 'not logged in' >&2; exit 1")), ("", "not logged in"))
+    _eq("a failure with no stderr", ask(_helper("exit 2")), ("", "/bin/sh exited with code 2."))
+    _eq("a hung helper is killed", ask(_helper("sleep 30"), timeout_ms = 300), ("", "/bin/sh gave no answer within 300 ms."))
+    token, problem = ask(["/nonexistent/helper"])
+    _eq("a missing helper", (token, problem.startswith("/nonexistent/helper could not be started")), ("", True))
 
 def _test_remote_status_codes(_ctx):
     not_found = "status: 'Some requested entity was not found', self: \"gone\""
@@ -194,6 +217,7 @@ _UNIT_TESTS = [
     _test_buildifier_parse,
     _test_remote_keys,
     _test_remote_uri_and_headers,
+    _test_ask_credential_helper,
     _test_remote_status_codes,
     _test_remote_upload_uuid,
     _test_remote_result_shapes,

@@ -869,6 +869,7 @@ fn a_bazelrc_cache_the_result_cache_cannot_speak_to_is_skipped() {
         format!("build --remote_cache=http://127.0.0.1:{port}"),
         format!("build --remote_cache=https://127.0.0.1:{port}"),
         "build --remote_cache=unix:///nonexistent/cache.sock".to_string(),
+        "build --remote_cache=unix:/nonexistent/cache.sock".to_string(),
         format!("build --remote_cache=grpc://127.0.0.1:{port} --google_default_credentials"),
         format!(
             "build --remote_cache=grpc://127.0.0.1:{port} --google_credentials=/nonexistent.json"
@@ -1197,6 +1198,16 @@ fn a_login_that_cannot_refresh_skips_the_cache_with_a_warning() {
     assert_eq!(
         text(&output).matches("remote result cache").count(),
         1,
+        "{}",
+        text(&output)
+    );
+
+    // The local log answers every file, so the login isn't asked for.
+    let output = m.lint(&["--strategy=soft"]);
+    assert_exit(&output, 0);
+    assert!(m.calls().is_empty(), "{:?}", m.calls());
+    assert!(
+        !text(&output).contains("remote result cache"),
         "{}",
         text(&output)
     );
