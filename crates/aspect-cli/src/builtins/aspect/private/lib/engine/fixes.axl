@@ -10,6 +10,7 @@ git (`unified_patch`), so every fix ends up in one format whatever the tool
 prints: a plain unified diff with `a/<path>` and `b/<path>` headers,
 `<path>` relative to the git root, and only `@@` hunks under them, which
 `lib/fix_patch.axl` applies and `lint.axl`'s `parse_patch_hunks` reads.
+`is_patch_of` checks that a patch has that shape for one file and no other.
 
 `patch_entries` splits each file's patch into one patch per hunk, each
 numbered as a patch of its own, so a strategy that keeps a fix only where it
@@ -120,6 +121,16 @@ def unified_patch(ctx, path: str, original: str, fixed: str, scratch: str) -> st
             body = "\n".join(lines[i:])
             return "--- a/%s\n+++ b/%s\n%s%s" % (path, path, body, "" if body.endswith("\n") else "\n")
     return None
+
+def is_patch_of(path: str, patch: str) -> bool:
+    """Whether `patch` has the shape `unified_patch` gives a fix to the file
+    `path` and changes no other file: it starts with exactly the
+    `--- a/<path>` and `+++ b/<path>` lines, and holds that section's hunks,
+    each as long as its counts, and nothing else."""
+    if not patch.startswith("--- a/%s\n+++ b/%s\n" % (path, path)) or not patch.endswith("\n"):
+        return False
+    diff = scan(patch.split("\n"))
+    return diff.problem == None and not diff.stray and len(diff.sections) == 1 and len(diff.sections[0].hunks) > 0
 
 def split_hunks(patch: str) -> list[str]:
     """`patch` (one file's, from `unified_patch`) as one patch per hunk,

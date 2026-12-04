@@ -246,9 +246,8 @@ patches have, so the strategy of the linter named there decides about each
 hunk on its own: under `hold-the-line`, a fix lands only where the lines
 it edits in the work tree (its context aside; for a pure insertion, the
 lines either side of it) are lines a finding would be kept on. A linter
-with a `fix` therefore needs a
-name without `.`, and a project-scoped linter can't take one, since fixes
-are cached per file.
+with a `fix` therefore needs a name without `.` or `/`, and a
+project-scoped linter can't take one, since fixes are cached per file.
 
 The built-in modules that fix:
 
@@ -282,7 +281,11 @@ untracked files.
   formatter just rewrote is a hit next time.
 - A fixer's entry, under a tool key of its own (distinct from the linter's
   check), holds the file's fix as a patch, or nothing when the tool had no
-  fix to make. A warm `aspect lint --fix` runs no fixer.
+  fix to make. A warm `aspect lint --fix` runs no fixer. A fix from the
+  remote cache is used only when it is a patch of its own file and no
+  other: exactly its `--- a/<path>` and `+++ b/<path>` lines, then that
+  file's hunks and nothing else. Anything else is a miss, and the fixer
+  runs.
 
 Only runs whose exit code `exit_codes` declares are recorded. Results live in
 an append-only log per tool key under the CLI cache directory

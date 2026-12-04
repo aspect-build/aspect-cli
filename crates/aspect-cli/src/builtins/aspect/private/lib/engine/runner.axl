@@ -29,14 +29,16 @@ it was read before the fixer ran, and the patch
 ("" for no fix) is what is recorded, per `(path, oid)` under a tool key of
 its own, distinct from the linter's. Fixes run on the files a run asks for,
 so they are never complete enough for a commit manifest: they are looked up
-and uploaded per file only.
+and uploaded per file only. A recorded fix from the remote cache that isn't
+a patch of its own file alone (`fixes.is_patch_of`) is a miss, so a cache
+entry can't make `--fix` change another file.
 """
 
 load("@aspect//engine.axl", "DIFF", "ENGINE_VERSION", "PROJECT", "SARIF", "STDIN", "tool_name")
 load("@aspect//tools.axl", "tools")
 load("@std//hash.axl", "sha256")
 load("@std//time.axl", "sleep_iter")
-load("./fixes.axl", "apply_diff", "unified_patch")
+load("./fixes.axl", "apply_diff", "is_patch_of", "unified_patch")
 load("./remote_cache.axl", "remote_cache")
 load("./result_cache.axl", "result_cache")
 load("../argv.axl", "ARGV_BUDGET_CHARS", "chunk_args")
@@ -267,17 +269,19 @@ def place(file: str, group: list[str]) -> str | None:
     found = [p for p in group if p == file or file.endswith("/" + p)]
     return found[0] if len(found) == 1 else None
 
-def _formatted(value) -> bool:
+def _formatted(_path: str, value) -> bool:
     """Whether `value` is a formatter's result: the file is formatted."""
     return value == 1
 
-def _findings(value) -> bool:
+def _findings(_path: str, value) -> bool:
     """Whether `value` is a linter's result: a list of findings."""
     return type(value) == "list" and all([type(d) == "dict" and type(d.get("file")) == "string" for d in value])
 
-def _patch(value) -> bool:
-    """Whether `value` is a fixer's result: a patch, "" for no fix."""
-    return type(value) == "string"
+def _patch(path: str, value) -> bool:
+    """Whether `value` is a fixer's result for the file `path`: "" for no
+    fix, or a patch of that file alone (`fixes.is_patch_of`), so a recorded
+    fix can't change another file."""
+    return type(value) == "string" and (value == "" or is_patch_of(path, value))
 
 def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = [], built = {}):
     """A runner over `files` (`git_files.File`s for the whole repository).
@@ -347,8 +351,9 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         """The recorded result of each of `matched` for its current content:
         from the local log, else from the remote cache, first through the
         manifest of the nearest commit (`_commits`) that has one (unless
-        `manifests` is False), then file by file. Remote results `valid`
-        rejects are misses; the rest are added to the local log."""
+        `manifests` is False), then file by file. Remote results that
+        `valid(path, value)` rejects are misses; the rest are added to the
+        local log."""
         found = {}
         missing = []
         for p in matched:
@@ -365,7 +370,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 break
             if type(entries) == "list":
                 for e in entries:
-                    if type(e) == "list" and len(e) == 3 and type(e[0]) == "string" and type(e[1]) == "string" and valid(e[2]) and store.get(e[0], e[1]) == None:
+                    if type(e) == "list" and len(e) == 3 and type(e[0]) == "string" and type(e[1]) == "string" and valid(e[0], e[2]) and store.get(e[0], e[1]) == None:
                         store.put(e[0], e[1], e[2])
                 state["manifests"][key] = commit
                 break
@@ -380,7 +385,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             if remote.failed():
                 break
             v = remote.get(remote_cache.file_key(key, p, oids[p]))
-            if v != None and valid(v):
+            if v != None and valid(p, v):
                 store.put(p, oids[p], v)
                 found[p] = v
         return found

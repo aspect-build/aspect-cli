@@ -169,7 +169,7 @@ def _linter(
     `has_fix` is set. A fix is cached per file like a finding, so it must
     depend only on the file, its path, `inputs` and the tool: a
     project-scoped linter takes none. The linter's name then can't hold a
-    `.`, since its patches carry it in their names.
+    `.` or a `/`, since its patches carry it in their names.
     """
     _check_exit_codes(name, exit_codes)
     if scope not in (FILE, PROJECT):

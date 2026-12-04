@@ -171,13 +171,13 @@ def _test_remote_uri_and_headers(_ctx):
     _eq("headers", testonly_headers(["X-Key=a=b", "bad", "y=1"]), {"x-key": "a=b", "y": "1"})
 
 def _test_remote_result_shapes(_ctx):
-    _eq("no findings", testonly_findings([]), True)
-    _eq("a finding", testonly_findings([{"file": "a.py", "line": 1}]), True)
-    _eq("not a list", testonly_findings({"file": "a.py"}), False)
-    _eq("not a dict", testonly_findings(["a.py"]), False)
-    _eq("no file", testonly_findings([{"line": 1}]), False)
-    _eq("formatted", testonly_formatted(1), True)
-    _eq("not formatted", testonly_formatted([]), False)
+    _eq("no findings", testonly_findings("a.py", []), True)
+    _eq("a finding", testonly_findings("a.py", [{"file": "a.py", "line": 1}]), True)
+    _eq("not a list", testonly_findings("a.py", {"file": "a.py"}), False)
+    _eq("not a dict", testonly_findings("a.py", ["a.py"]), False)
+    _eq("no file", testonly_findings("a.py", [{"line": 1}]), False)
+    _eq("formatted", testonly_formatted("a.py", 1), True)
+    _eq("not formatted", testonly_formatted("a.py", []), False)
 
 # Real output of ESLint 9, ktlint 1.5, RuboCop 1.50 and PMD 7.9, trimmed.
 _ESLINT_OUT = "[{\"filePath\": \"/repo/ws-js/src/a.js\", \"messages\": [{\"ruleId\": \"no-unused-vars\", \"severity\": 1, \"message\": \"'a' is assigned a value but never used.\", \"line\": 1, \"column\": 7, \"endLine\": 1, \"endColumn\": 8}, {\"ruleId\": \"no-undef\", \"severity\": 2, \"message\": \"'b' is not defined.\", \"line\": 2, \"column\": 5, \"endLine\": 2, \"endColumn\": 6}]}, {\"filePath\": \"/repo/ws-js/src/bad.js\", \"messages\": [{\"ruleId\": null, \"fatal\": true, \"severity\": 2, \"message\": \"Parsing error: The keyword 'let' is reserved\", \"line\": 1, \"column\": 1}]}]"
@@ -379,7 +379,7 @@ def _test_fix_modules(_ctx):
     _eq("rubocop", rubocop.linter("//:r").fix.args(["/r/a.rb"])[:2], ["--stdin", "/r/a.rb"])
     _eq("no fix", (pmd.linter("//:p", rulesets = []).fix, ty.linter().fix), (None, None))
     _eq("fix defaults", (engine.fix(args = lambda f: f).output, engine.fix(args = lambda f: f).exit_codes), (engine.DIFF, [0]))
-    _eq("patch values", (testonly_patch(""), testonly_patch("--- a/x"), testonly_patch([])), (True, True, False))
+    _eq("patch values", (testonly_patch("x", ""), testonly_patch("x", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"), testonly_patch("x", "--- a/x"), testonly_patch("x", [])), (True, True, False, False))
 
 def _test_ruff_has_fix(_ctx):
     out = json.encode({"runs": [{"tool": {"driver": {"name": "ruff"}}, "results": [
@@ -537,6 +537,47 @@ def _test_fix_skips_vanished_files(ctx):
         _eq("%s: the fix of what the fixer was given" % output, run.patches["going.txt"], run.patches["ok.txt"].replace("ok.txt", "going.txt"))
     ctx.std.fs.remove_dir_all(root)
 
+def _test_fix_from_the_remote_cache_is_of_its_own_file(ctx):
+    """A fix from the remote cache is used only when it is a patch of the
+    file it is recorded for and no other: one whose header names another
+    file, or that has text after its hunks (another file's section), is a
+    miss, and the fixer runs."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-remote-fix-")
+    ctx.std.fs.write(root + "/a.txt", "TODO\n")
+    _git(ctx, root, "init", "-q")
+    _git(ctx, root, "add", "-A")
+    files = git_files.index(ctx, root, root)
+    linter = engine.linter(
+        name = "fake",
+        tool = engine.target("//:fake"),
+        srcs = ["**/*.txt"],
+        check = lambda files: files,
+        fix = engine.fix(args = lambda files: files, output = engine.STDIN),
+    )
+    command = lambda args, cwd: ctx.std.process.command("perl").args(["-pe", "s/TODO/DONE/"]).current_dir(cwd)
+    built = {"//:fake": struct(runnable = struct(command = command), identity = "perl")}
+    fresh = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-TODO\n+DONE\n"
+    recorded = fresh.replace("DONE", "REMOTE")
+    other = "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+y\n"
+    cases = [
+        ("its own file", recorded, 1, recorded),
+        ("no fix", "", 1, None),
+        ("another file", other, 0, fresh),
+        ("another file after its own", recorded + other, 0, fresh),
+        ("another file on the new side", recorded.replace("+++ b/a.txt", "+++ b/b.txt"), 0, fresh),
+        ("a longer path", recorded.replace("a.txt", "a.txt.orig"), 0, fresh),
+        ("a timestamp", recorded.replace("--- a/a.txt", "--- a/a.txt\t2020-01-01"), 0, fresh),
+        ("text after the hunks", recorded + "Index: b.txt\n", 0, fresh),
+        ("a hunk short of its count", "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-TODO\n+REMOTE\n", 0, fresh),
+        ("no hunk", "--- a/a.txt\n+++ b/a.txt\n", 0, fresh),
+    ]
+    for label, value, cached, patch in cases:
+        ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+        remote = struct(get = lambda _key, value = value: value, put = lambda _key, _value: None, failed = lambda: False, upload = False)
+        run = runner.new(ctx, root, files, remote = remote, built = built).fix(linter, ["a.txt"])
+        _eq(label, (run.cached, run.patches.get("a.txt")), (cached, patch))
+    ctx.std.fs.remove_dir_all(root)
+
 def _test_patch_archive_entry(_ctx):
     _eq("native: its name", testonly_patch_archive_entry({"path": "/tmp/x/fake-1.patch", "name": "a b/c.py.AspectRulesLintruff.1.patch", "root": "/r"}), "a b/c.py.AspectRulesLintruff.1.patch")
     _eq("rules_lint under bazel-out", testonly_patch_archive_entry({"path": "/e/bazel-out/k8-fastbuild/bin/pkg/x.AspectRulesLintRuff.patch", "name": "x.AspectRulesLintRuff.patch"}), "pkg/x.AspectRulesLintRuff.patch")
@@ -581,6 +622,7 @@ _UNIT_TESTS = [
     _test_fixes_apply_hunk_by_hunk,
     _test_fix_skips_files_that_arent_utf8,
     _test_fix_skips_vanished_files,
+    _test_fix_from_the_remote_cache_is_of_its_own_file,
     _test_patch_archive_entry,
 ]
 
