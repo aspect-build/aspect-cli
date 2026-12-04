@@ -560,6 +560,15 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("jsonc", Vec::new(), filter, NoneOr::None)
     }
 
+    /// A strict JSON document, as Go's `encoding/json` accepts one: a struct
+    /// with `value` (the document, its objects' keys in file order, or None)
+    /// and `error` (why it does not parse, or `""`).
+    fn json_document(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("json_document", Vec::new(), filter, NoneOr::None)
+    }
+
     /// A YAML file's first document, untyped, as Go's `yaml.v2` decodes it
     /// into string fields: a struct with `value` (dicts, lists, scalars as
     /// their text, and None for a null or for a file that does not parse)

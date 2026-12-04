@@ -14,7 +14,7 @@
 //!   (aspect-gazelle's oxc import extractor), [`python`] `python_module`
 //!   (rules_python's import parser over the shared `python` grammar),
 //!   [`kotlin`] `kotlin_file` (aspect-gazelle's Kotlin parser over the
-//!   shared `kotlin` grammar), [`json`] `jsonc`, [`yaml`] `yaml_document`,
+//!   shared `kotlin` grammar), [`json`] `jsonc` and `json_document`, [`yaml`] `yaml_document`,
 //!   [`toml`] `toml_document`,
 //!   [`pnpm`] `pnpm_lock` and [`starlark`] `starlark_loads` (over
 //!   `starlark-cst`, the formatter's parser); [`query`] holds the `regex` and `raw` query kinds, and [`ast`]

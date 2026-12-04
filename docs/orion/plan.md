@@ -578,8 +578,8 @@ kind this CLI lacks fails to load, naming the kinds it has.
   `column`, `end_line` and `end_column`, 1-based, columns in bytes), filtered by the
   query's text predicates (`#eq?`, `#match?`, `#any-of?` and their negations);
 - planned behind the same interface: JSON (jq), YAML and TOML (yq) queries; until
-  then an extension reads the whole document with `jsonc`, `yaml_document` or
-  `toml_document` and walks it in AXL;
+  then an extension reads the whole document with `jsonc`, `json_document`,
+  `yaml_document` or `toml_document` and walks it in AXL;
 - each extraction takes a `filter` glob (matching the base name, or with a `/` the
   path relative to the package) and a query kind also a `prefilter`, text the content
   must contain, checked first because it is cheap, as in orion.
@@ -592,6 +592,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `c_preprocess` | includes (quoted or `<...>`, with their lines), the `#include`/`#define`/`#undef`/`#if` tree with conditions as expression records, `main` detection and parse errors, as gazelle_cc's parser reads them; evaluating conditions for a platform's macros is the extension's | version 1, gazelle_cc's own lexer and parser ported byte for byte rather than the shared `cpp` grammar, because gazelle_cc's lexer has quirks a grammar does not reproduce (an unanchored integer pattern reads `#define X -128` as `-12`). Checked against gazelle_cc's own parser (`examples/dump.rs`) on 7,623 files (the gazelle_cc fixtures, the cc tier-2 repositories and the C/C++ files under 256 KB of Go modules): equal on every file, includes, `main`, the tree, macro bodies and error messages alike |
 | `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1, aspect-gazelle's oxc visitor, lifted (see Grammars) |
 | `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, `goexlib/jsonc`'s strip and a strict JSON parser (see Grammars) |
+| `json_document` | a strict JSON document, as Go's `encoding/json` accepts one, with objects' keys in file order (a repeated key at its last position) so a reader can fold key case as Go's decoder does (rules_buf's `buf.yaml` in JSON form) | version 1, serde_json with an order-keeping visitor |
 | `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 2, reading YAML as `yaml_document` does (every document for version 9) |
 | `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
 | `toml_document` | a TOML file, untyped: tables as dicts (keys sorted), arrays as lists, strings, integers and booleans typed, floats and dates as their text | version 1 on the `toml` crate (TOML 1.1) |

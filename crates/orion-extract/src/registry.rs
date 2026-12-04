@@ -4,7 +4,7 @@
 //!
 //! A [`Kind`] is either a native extractor (`go_file`, `c_preprocess`,
 //! `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
-//! `yaml_document`, `toml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments) or a
+//! `json_document`, `yaml_document`, `toml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments) or a
 //! query kind (`regex`, `raw`, taking the query text, and `ast`, taking a
 //! grammar and a tree-sitter query). Adding one is a [`Kind`] implementation
 //! and a line in [`Registry::builtin`]: the engine, the cache and the AXL
@@ -176,7 +176,7 @@ pub struct Registry {
 impl Registry {
     /// The kinds this CLI ships: the `go_file`, `c_preprocess`,
     /// `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
-    /// `yaml_document`, `toml_document`, `pnpm_lock` and `starlark_loads`
+    /// `json_document`, `yaml_document`, `toml_document`, `pnpm_lock` and `starlark_loads`
     /// native extractors and
     /// the `regex`, `raw` and `ast` query kinds.
     pub fn builtin() -> &'static Registry {
@@ -190,6 +190,7 @@ impl Registry {
             r.register(Arc::new(crate::proto::ProtoFile));
             r.register(Arc::new(crate::js::JsModule));
             r.register(Arc::new(crate::json::Jsonc));
+            r.register(Arc::new(crate::json::JsonDocument));
             r.register(Arc::new(crate::pnpm::PnpmLock));
             r.register(Arc::new(crate::python::PythonModule));
             r.register(Arc::new(crate::kotlin::KotlinFile));
@@ -299,7 +300,7 @@ mod tests {
         assert!(err.contains("orion.extract.json is not available"), "{err}");
         assert!(
             err.contains(
-                "ast, c_preprocess, go_file, js_module, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, toml_document, yaml_document"
+                "ast, c_preprocess, go_file, js_module, json_document, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, toml_document, yaml_document"
             ),
             "{err}"
         );

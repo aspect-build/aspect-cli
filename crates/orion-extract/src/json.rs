@@ -1,3 +1,5 @@
+//! The JSON kinds.
+//!
 //! `jsonc`: a JSON document that may hold comments and trailing commas, read
 //! as aspect-gazelle reads `tsconfig.json` and `package.json`: through
 //! `github.com/goexlib/jsonc`'s `Strip`, then a JSON parser.
@@ -7,14 +9,23 @@
 //! that only whitespace and a comment separate from a `}` or `]`. Whatever
 //! remains must be one JSON value.
 //!
-//! The result, schema version 1, is a record:
+//! `json_document`: a strict JSON document, as Go's `encoding/json` accepts
+//! one: no comments or trailing commas, and invalid UTF-8 read as U+FFFD.
+//! Objects keep their keys in file order, a repeated key taking its last
+//! value at its last position, so a reader that folds key case, as Go's
+//! decoder does, sees the keys in the order that decides which one wins.
+//!
+//! The result of either, schema version 1, is a record:
 //!
 //! | field | value |
 //! | --- | --- |
-//! | `value` | the document: objects are dicts (keys sorted; a repeated key keeps its last value), arrays lists, numbers ints when they are integers that fit 64 bits and otherwise their text, or None when it does not parse |
+//! | `value` | the document: objects are dicts (`jsonc`: keys sorted, a repeated key keeping its last value; `json_document`: as above), arrays lists, numbers ints when they are integers that fit 64 bits and otherwise their text, or None when it does not parse |
 //! | `error` | why it does not parse, or `""` |
 
+use std::fmt;
 use std::sync::Arc;
+
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::grammar::Source;
 use crate::registry::{Kind, Run};
@@ -52,6 +63,105 @@ impl Run for Jsonc {
             ("value", value),
             ("error", Value::String(error)),
         ]))
+    }
+}
+
+/// `orion.extract.json_document`.
+pub struct JsonDocument;
+
+impl Kind for JsonDocument {
+    fn id(&self) -> &'static str {
+        "json_document"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn arity(&self) -> usize {
+        0
+    }
+
+    fn compile(&self, _args: &[String]) -> Result<Arc<dyn Run>, String> {
+        Ok(Arc::new(JsonDocument))
+    }
+}
+
+impl Run for JsonDocument {
+    fn run(&self, source: &Source) -> Result<Value, String> {
+        let text = String::from_utf8_lossy(source.content());
+        let (value, error) = match serde_json::from_str::<Ordered>(&text) {
+            Ok(Ordered(v)) => (v, String::new()),
+            Err(e) => (Value::None, e.to_string()),
+        };
+        Ok(Value::record([
+            ("value", value),
+            ("error", Value::String(error)),
+        ]))
+    }
+}
+
+/// A JSON value whose objects keep their keys in file order, as
+/// `json_document` returns it.
+struct Ordered(Value);
+
+impl<'de> Deserialize<'de> for Ordered {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(OrderedVisitor)
+    }
+}
+
+struct OrderedVisitor;
+
+impl<'de> Visitor<'de> for OrderedVisitor {
+    type Value = Ordered;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Ordered, E> {
+        Ok(Ordered(Value::None))
+    }
+
+    fn visit_bool<E>(self, b: bool) -> Result<Ordered, E> {
+        Ok(Ordered(Value::Bool(b)))
+    }
+
+    fn visit_i64<E>(self, n: i64) -> Result<Ordered, E> {
+        Ok(Ordered(Value::Int(n)))
+    }
+
+    fn visit_u64<E>(self, n: u64) -> Result<Ordered, E> {
+        Ok(Ordered(
+            i64::try_from(n).map_or_else(|_| Value::String(n.to_string()), Value::Int),
+        ))
+    }
+
+    fn visit_f64<E>(self, n: f64) -> Result<Ordered, E> {
+        let text = serde_json::Number::from_f64(n).map_or_else(|| n.to_string(), |x| x.to_string());
+        Ok(Ordered(Value::String(text)))
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Ordered, E> {
+        Ok(Ordered(Value::String(s.to_owned())))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Ordered, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Ordered(v)) = seq.next_element()? {
+            items.push(v);
+        }
+        Ok(Ordered(Value::List(items)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
+        let mut entries: Vec<(String, Value)> = Vec::new();
+        while let Some((k, Ordered(v))) = map.next_entry::<String, Ordered>()? {
+            entries.retain(|(e, _)| *e != k);
+            entries.push((k, v));
+        }
+        Ok(Ordered(Value::Map(entries)))
     }
 }
 
@@ -184,6 +294,47 @@ mod tests {
         assert_eq!(
             v.get("value").unwrap().get("a"),
             Some(&Value::String("x // y /* z */".into()))
+        );
+    }
+
+    fn strict(s: &str) -> Value {
+        JsonDocument.run(&Source::new(s.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn json_document_keeps_key_order_and_the_last_repeated_key() {
+        let v = strict(
+            "{\"b\": 1, \"a\": [true, null, 1.5], \"b\": \"x\", \"B\": 18446744073709551615}",
+        );
+        assert_eq!(v.get("error"), Some(&Value::String(String::new())));
+        assert_eq!(
+            v.get("value"),
+            Some(&Value::Map(vec![
+                (
+                    "a".into(),
+                    Value::List(vec![
+                        Value::Bool(true),
+                        Value::None,
+                        Value::String("1.5".into())
+                    ])
+                ),
+                ("b".into(), Value::String("x".into())),
+                ("B".into(), Value::String("18446744073709551615".into())),
+            ]))
+        );
+    }
+
+    #[test]
+    fn json_document_refuses_what_jsonc_strips() {
+        for bad in ["{\"a\": 1,}", "// c\n{}", "{} x", "\u{feff}{}"] {
+            let v = strict(bad);
+            assert_eq!(v.get("value"), Some(&Value::None), "{bad}");
+            assert_ne!(v.get("error"), Some(&Value::String(String::new())), "{bad}");
+        }
+        assert_eq!(strict(" null ").get("value"), Some(&Value::None));
+        assert_eq!(
+            strict(" null ").get("error"),
+            Some(&Value::String(String::new()))
         );
     }
 }
