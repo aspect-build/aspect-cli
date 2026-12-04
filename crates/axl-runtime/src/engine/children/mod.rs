@@ -98,9 +98,10 @@ pub(crate) struct Stop {
     /// A `try_wait` (or a wait) returned the child's exit, which every later
     /// `try_wait` returns too.
     reported: AtomicBool,
-    /// The child was reaped and its group then read as empty: gone for good.
-    /// Its group id may belong to an unrelated group from then on, so a
-    /// later probe of it says nothing about this child.
+    /// The child was reaped and then read as gone: for good. A group's id
+    /// may belong to an unrelated group from then on, so a later probe of it
+    /// says nothing about this child. A child outside any group latches here
+    /// on its reap.
     emptied: AtomicBool,
 }
 
@@ -130,12 +131,15 @@ impl Stop {
         !self.gone()
     }
 
-    /// A group whose leader was reaped while its token was never cancelled.
-    /// What it left running (a browser or clipboard daemon a detached opener
-    /// started) is stopped through the token or not at all, never by the
-    /// backstop.
+    /// A group whose leader has exited, reaped or not, while its token was
+    /// never cancelled. What it left running (a browser or clipboard daemon a
+    /// detached opener started) is stopped through the token or not at all,
+    /// never by the backstop. An opener nobody waited on long enough to reap
+    /// counts: its exit, not its reap, is what leaves the rest behind.
     pub(crate) fn left_behind(&self) -> bool {
-        self.group.is_some() && self.exited() && !self.token.is_cancelled()
+        self.group.is_some()
+            && !self.token.is_cancelled()
+            && (self.exited() || os::has_exited(self.pid))
     }
 
     pub(crate) fn is_bazel(&self) -> bool {
@@ -779,9 +783,10 @@ pub(crate) mod tests {
     /// The job is gone, or within half a second: on macOS a group can read
     /// as gone while a member is still exiting, so a wait on it can end while
     /// `kill(pid, 0)` still finds the job, until its exit completes a moment
-    /// later. A job the stop has not reached yet is still live by then: its
-    /// SIGTERM comes 1.5 seconds after the cancel. One still live is killed
-    /// so a failing test leaves nothing behind.
+    /// later. A stall could let the stop's SIGTERM land within that half
+    /// second, so a premature wait is caught by [`assert_outlasted_sigint`],
+    /// not here. One still live is killed so a failing test leaves nothing
+    /// behind.
     fn assert_job_gone(job: u32, message: &str) {
         let deadline = Instant::now() + Duration::from_millis(500);
         let mut alive = live(job);
@@ -793,6 +798,20 @@ pub(crate) mod tests {
             os::kill(Target::Pid(job));
         }
         assert!(!alive, "{message}");
+    }
+
+    /// The wait on a group whose job ignores SIGINT returned no sooner than
+    /// the SIGTERM rung, [`CHILD_GRACE`] after the cancel: only that rung can
+    /// end the job.
+    fn assert_outlasted_sigint(cancelled: Instant, job: u32, message: &str) {
+        let elapsed = cancelled.elapsed();
+        if elapsed < CHILD_GRACE && live(job) {
+            os::kill(Target::Pid(job));
+        }
+        assert!(
+            elapsed >= CHILD_GRACE,
+            "{message} ({elapsed:?} after the cancel)"
+        );
     }
 
     /// A cancelled group leader's wait returns only once its whole group has
@@ -807,10 +826,12 @@ pub(crate) mod tests {
             let token = CancellationToken::new();
             let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
             assert!(live(job), "the job runs before the cancel");
+            let cancelled = Instant::now();
             token.cancel();
             wait(&cell, &bound, Some(Duration::from_secs(10)))
                 .unwrap()
                 .expect("leader exits");
+            assert_outlasted_sigint(cancelled, job, "the wait returned while the job still ran");
             assert_job_gone(job, "the wait returned while the job still ran");
         });
     }
@@ -824,6 +845,7 @@ pub(crate) mod tests {
             let token = CancellationToken::new();
             let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
             assert!(live(job), "the job runs before the cancel");
+            let cancelled = Instant::now();
             token.cancel();
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut status = None;
@@ -831,6 +853,11 @@ pub(crate) mod tests {
                 status = wait(&cell, &bound, Some(Duration::from_millis(100))).unwrap();
             }
             assert!(status.is_some(), "leader exits");
+            assert_outlasted_sigint(
+                cancelled,
+                job,
+                "a timed wait returned while the job still ran",
+            );
             assert_job_gone(job, "a timed wait returned while the job still ran");
         });
     }
@@ -854,6 +881,7 @@ pub(crate) mod tests {
             }
             assert!(status.is_some(), "the leader exits on its own");
             assert!(live(job), "the job outlives its leader");
+            let cancelled = Instant::now();
             token.cancel();
             let again = poll();
             if again.is_none() {
@@ -863,6 +891,7 @@ pub(crate) mod tests {
             wait(&cell, &bound, Some(Duration::from_secs(10)))
                 .unwrap()
                 .expect("the leader's exit");
+            assert_outlasted_sigint(cancelled, job, "the wait returned while the job still ran");
             assert_job_gone(job, "the wait returned while the job still ran");
         });
     }
@@ -906,33 +935,45 @@ pub(crate) mod tests {
         });
     }
 
-    /// A group whose leader was reaped on a token nothing cancelled (a
-    /// detached opener) keeps what it left running: the backstop does not
-    /// kill it, nor does it hold the run's exit.
+    /// A group whose leader exited on a token nothing cancelled (a detached
+    /// opener) keeps what it left running, whether or not the leader was
+    /// reaped: the backstop does not kill it, nor does it hold the run's
+    /// exit.
     #[test]
-    fn the_backstop_spares_what_a_reaped_leader_left_on_an_uncancelled_token() {
+    fn the_backstop_spares_what_an_exited_leader_left_on_an_uncancelled_token() {
         with_runtime(|signals| {
-            let dir = tempfile::tempdir().unwrap();
-            let token = CancellationToken::new();
-            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while try_wait(cell.borrow_mut().as_mut().unwrap(), &bound)
-                .unwrap()
-                .is_none()
-                && Instant::now() < deadline
-            {
-                std::thread::sleep(Duration::from_millis(10));
+            for reaped in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let token = CancellationToken::new();
+                let (cell, bound, job) =
+                    spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+                let leader = cell.borrow().as_ref().unwrap().id();
+                let exited = || {
+                    if reaped {
+                        try_wait(cell.borrow_mut().as_mut().unwrap(), &bound)
+                            .unwrap()
+                            .is_some()
+                    } else {
+                        os::has_exited(leader)
+                    }
+                };
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !exited() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(bound.exited(), reaped);
+                let killed = signals.kill_all(false);
+                let spared = live(job);
+                let live_children = signals.has_live_children();
+                if spared {
+                    os::kill(Target::Pid(job));
+                }
+                // The unreaped leader is reaped once its job is gone.
+                let _ = try_wait(cell.borrow_mut().as_mut().unwrap(), &bound);
+                assert_eq!(killed, 0, "reaped: {reaped}");
+                assert!(spared, "reaped: {reaped}: the job outlives the backstop");
+                assert!(!live_children, "reaped: {reaped}");
             }
-            assert!(bound.exited());
-            let killed = signals.kill_all(false);
-            let spared = live(job);
-            let live_children = signals.has_live_children();
-            if spared {
-                os::kill(Target::Pid(job));
-            }
-            assert_eq!(killed, 0);
-            assert!(spared, "the job outlives the backstop");
-            assert!(!live_children);
         });
     }
 
