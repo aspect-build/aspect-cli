@@ -21,7 +21,9 @@
 //! - `fixtures/orion-regressions/<case>/`: hand-authored minimised regression
 //!   cases, with their own `corpus.json` entries. Their expected output is never
 //!   written by hand: `orion-parity settle --case <id>` runs the pinned reference
-//!   on the inputs and writes it ([`settle`]).
+//!   on the inputs and writes it ([`settle`]). The exception is a case of a
+//!   documented difference from the reference, recorded as a `reference_skew`:
+//!   its expected output is Orion's.
 //! - `corpus.json`: every case ([`corpus`]).
 //! - `repos.json`: the tier-2 repository manifest ([`repos`]), when present.
 //! - `tier2/` and `baselines/`: the tier-2 kinds table, invocations, case recipes,
@@ -68,7 +70,7 @@
 //! | `tags` | free-form labels; Gazelle's `tests/` cases carry `v1` and/or `v2`, the cores the reference runs them on |
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
-//! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`) |
+//! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`, and the reference engine skips it) |
 //! | `settled` | why the expected output is the pinned reference's, which `settle` wrote, rather than the imported suite's (optional) |
 //! | `retired` | why the case no longer runs: it tests only a behaviour Orion deliberately does not have, such as a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops, a non-goal or a documented difference (optional); `run` leaves it out |
 //!

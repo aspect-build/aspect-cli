@@ -461,11 +461,15 @@ Decisions, each taken where the reference and the right result part:
   would drop such a value, so this is stricter than the step, never looser. Then the
   pinned-`srcs` check: pinned `srcs` must hold every entry of the removed list
   still one of the target's files (the strict "held" of `pinnedSrcFiles`, read
-  structurally), kept entries of a list marked `# keep` itself included, since the
-  merge drops them too (`orion-regressions/js_kind_change_marked_assets_pinned`).
-  Last, `js_asset_files` matches on a rule that is kept, pins `srcs` or keeps
-  `assets`. The errors come in aspect-gazelle's order
-  (`orion-regressions/js_kind_change_glob_assets_asset_files`).
+  structurally), as in aspect-gazelle
+  (`orion-regressions/js_kind_change_marked_assets_pinned`). Orion counts the kept
+  entries of a list marked `# keep` itself too, since the merge drops them with
+  the list; aspect-gazelle counts only the entries not kept, so it drops an
+  imported kept entry without an error, where Orion fails: a known difference
+  (`orion-regressions/js_kind_change_marked_assets_kept_entry`,
+  `js_library_marked_assets_kept_entry`). Last, `js_asset_files` matches on a rule
+  that is kept, pins `srcs` or keeps `assets`. The errors come in aspect-gazelle's
+  order (`orion-regressions/js_kind_change_glob_assets_asset_files`).
 
 ### Index and resolve
 
@@ -1524,7 +1528,10 @@ How the runner works:
   minimised regression cases the loop's fixing agents add. The importer rewrites only
   the suites it imports, so it never touches this one. Its expected output is never
   written by hand: `orion-parity settle` runs the pinned reference on the inputs and
-  writes it, and the lander re-settles every case a change touches.
+  writes it, and the lander re-settles every case a change touches. The exception
+  is a case of a [known difference](#known-differences), recorded with a
+  `reference_skew` naming it: its expected output is Orion's, taken from an Orion
+  run, and `settle` refuses the case, as the reference engine skips it.
 
 **Tier 2: open-source repos, pinned by commit.**
 
@@ -1780,6 +1787,32 @@ Deliberate departures from a reference, each decided rather than left to parity:
     can't merge, such as `tsconfig = select({":cfg": ":a"})`, fails the same way.
   - On a rule that is already a `js_library`, aspect-gazelle deletes these
     attributes the same way; Orion removes or refuses them as above.
+- **Kept entries of a marked `assets` list count in the pinned-`srcs` check.** A
+  `# keep` line between `assets =` and its list marks the value, and the merge
+  drops a marked value whole, kept entries included (Gazelle v2's
+  `mergeAttrValues` returns nil for it, deleting the attribute). aspect-gazelle's
+  `dropJsLibraryAssets` collects only the entries not kept (`!rule.ShouldKeep(e)`)
+  for its pinned-`srcs` check, so a kept entry the target imports goes without an
+  error. Orion's `_check_pinned_assets` counts every entry and fails the run,
+  which writes nothing: losing a file the target imports and the user kept is worse
+  than the error. Repros, against the prebuilt-v0.0.30 binary, each with
+  `lib/index.d.ts` importing `./other.css`, a `lib/other.css`, and in
+  `lib/BUILD.bazel` a rule `lib` with `srcs = ["index.d.ts"],  # keep` and
+  `assets =`, then a `# keep` line, then `["other.css",  # keep]`:
+  - a `ts_project` (`orion-regressions/js_kind_change_marked_assets_kept_entry`):
+    aspect-gazelle exits 0 and writes `js_library(name = "lib", srcs =
+    ["index.d.ts"],  # keep)` with the `js_library` load in place of the
+    `ts_project` one; Orion exits 1 with `target "lib" in "//lib" has no transpiled
+    sources and resolves to a js_library, which has no "assets" attribute, and its
+    pinned "srcs" don't list its assets other.css; add them to "srcs", or remove
+    the imports that need them`.
+  - a `js_library`, its list also holding `"gone.css"`, which is no file
+    (`orion-regressions/js_library_marked_assets_kept_entry`): aspect-gazelle exits
+    0 and writes the same `js_library`, without `assets`; Orion exits 1 with the
+    same error.
+
+  aspect-gazelle could adopt the same check, counting the kept entries of a marked
+  list in `dropJsLibraryAssets`, a small follow-up there.
 
 ### Scoreboard and ratchet
 

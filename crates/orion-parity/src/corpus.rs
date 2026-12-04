@@ -44,8 +44,10 @@ pub struct Case {
     pub holdout: bool,
     /// Why the reference binary pinned in `orion/parity/reference/versions.json`
     /// does not reproduce this case's expected output, when it does not. The case
-    /// also carries the `reference-skew` tag; its expected output stays the
-    /// upstream suite's.
+    /// also carries the `reference-skew` tag, and the reference engine skips it,
+    /// so `settle` refuses it. An imported case's expected output stays the
+    /// upstream suite's; a hand-authored case's is Orion's, for a difference the
+    /// plan's known differences document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_skew: Option<String>,
     /// Why this imported case's expected output is the pinned reference's,
