@@ -13,8 +13,8 @@ off, where the plugin guesses every load's label as it does for another
 repository's.
 """
 
+load("@orion//labels.axl", "labels")
 load("@orion//orion.axl", "orion")
-load("./labels.axl", "labels")
 
 LANG = "starlark"
 KIND = "bzl_library"
@@ -136,18 +136,21 @@ def _origin(label: str) -> tuple:
 
 def _dep(ctx: orion.RuleContext, origin: tuple, imp: str) -> list[str]:
     """The plugin's labels for loaded module `imp` of the rule in repository and package `origin`."""
-    err, label = labels.parse(imp)
-    if err:
-        print("%s: import of %r is invalid: %s" % (ctx.label, imp, err))
+    err = labels.parse_error(imp)
+    if err != None:
+        print("%s: import of %s is invalid: %s" % (ctx.label, orion.go_quote(imp), err))
         return []
-    label = labels.abs(label, origin[0], origin[1])
+    label = labels.parse(imp)
+    if label.relative:
+        label = labels.Label(repo = origin[0], pkg = origin[1], name = label.name)
     if label.repo == "bazel_tools":
         return [imp]
     if label.repo != "":
         return [imp.removesuffix(".bzl")]
-    found = ctx.find(LANG, labels.string(label))
+    key = labels.format(label)
+    found = ctx.find(LANG, key)
     if not found:
-        print("%s: %r (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, imp, labels.string(label)))
+        print("%s: %s (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, orion.go_quote(imp), key))
     return [ctx.relative(m.label) for m in found]
 
 def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:

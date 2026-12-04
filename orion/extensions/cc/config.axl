@@ -250,10 +250,11 @@ def _platform(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], key: str,
     if arch not in KNOWN_ARCH:
         ctx.report("info", "gazelle_cc: invalid %s input for platform identifier '%s %s': unknown architecture %s, expected one of known values %s or an alias map[amd64:x86_64 arm:aarch32 arm64:aarch64]" % (key, args[0], args[1], arch, _go_list(KNOWN_ARCH)))
         return
-    constraint = labels.parse(args[2])
-    if constraint == None:
-        ctx.report("info", "gazelle_cc: invalid %s input for constraint label '%s': label parse error: label %r is invalid" % (key, args[1], args[2]))
+    err = labels.parse_error(args[2])
+    if err != None:
+        ctx.report("info", "gazelle_cc: invalid %s input for constraint label '%s': %s" % (key, args[1], err))
         return
+    constraint = labels.parse(args[2])
     macros, errors = _parse_macros(args[3:])
     if errors:
         ctx.report("info", "gazelle_cc: invalid %s input for platform macro definition '%s': %s" % (key, value, "\n".join(errors)))
