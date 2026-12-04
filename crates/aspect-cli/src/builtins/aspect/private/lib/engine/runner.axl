@@ -475,7 +475,7 @@ def _result_cache_arg(modules: str, reuse: str):
         default = "on",
         values = ["on", "local", "off", "verify"],
         description = (
-            "Where the %s from `%s` record and find results per file, keyed by its content and the tool's inputs, so that %s. " +
+            "Where the %s from `%s` record and find results per file, keyed by the file's content and the tool's inputs, so that %s. " +
             "'on' (default): this machine's own results, and those shared through the Bazel remote cache the task's Bazel calls use (the bazelrc's `--remote_cache`, with its `--remote_instance_name` and `--remote_header` metadata; a cache an Aspect deployment owns gets your Aspect login). " +
             "'local': this machine's own results only. " +
             "'off': run every file in scope and record nothing. " +
