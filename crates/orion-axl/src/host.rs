@@ -9,7 +9,7 @@
 //! | `ctx.apparent_name(module)` | all | the apparent name `MODULE.bazel` gives a module, or `""` |
 //! | `ctx.match(kind, name, attrs)` | `generate` | the rule of `ctx.build_file` a generated rule would merge into |
 //! | `ctx.override(lang, imp)` | `imports`, `resolve`, `find` | the label a `resolve` or `resolve_regexp` directive gives an import |
-//! | `ctx.find(lang, imp, provider = None)` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import |
+//! | `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import, deferred providers resolved |
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
 //! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to |
 //! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
@@ -49,6 +49,26 @@ pub struct Found {
     pub self_import: bool,
 }
 
+/// An index lookup of `ctx.find`: the providers language `provider`, or
+/// the calling language when None, indexed for import `imp` of language
+/// `lang`, for an import of several rules (`multiple`) or of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindQuery<'a> {
+    pub lang: &'a str,
+    pub imp: &'a str,
+    pub provider: Option<&'a str>,
+    pub multiple: bool,
+}
+
+/// What the index answers a [`FindQuery`]: the rules found, each deferred
+/// provider replaced by what it resolves to, and a message for each
+/// deferred provider's import that nothing provides.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FindAnswer {
+    pub found: Vec<Found>,
+    pub unresolved: Vec<String>,
+}
+
 /// The core's answers to a callback; see the module docs. Every method has a
 /// default that refuses, so a host answers only what its callback may ask.
 pub trait Host: Send + Sync {
@@ -72,18 +92,9 @@ pub trait Host: Send + Sync {
         Err("ctx.override is available only in imports and resolve".to_owned())
     }
 
-    fn find(&self, _lang: &str, _imp: &str) -> Result<Vec<Found>, String> {
-        Err("ctx.find is available only in resolve".to_owned())
-    }
-
-    /// The indexed rules language `provider` indexed that provide `imp` of
-    /// `lang`, as [`Host::find`] answers for the calling language.
-    fn find_provided(
-        &self,
-        _lang: &str,
-        _imp: &str,
-        _provider: &str,
-    ) -> Result<Vec<Found>, String> {
+    /// The index's answer to `query`; an error fails the callback, as an
+    /// import cycle through deferred providers does.
+    fn find(&self, _query: &FindQuery<'_>) -> Result<FindAnswer, String> {
         Err("ctx.find is available only in resolve".to_owned())
     }
 

@@ -68,9 +68,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue,
-    Extracted, FileEdit, Files, Finder, FixRequest, Found, GenerateRequest, Hook, Host, HostRef,
-    LanguageSpec, LifecycleRequest, LoadView, Message, Pipeline, RuleRequest, RuleView, Worker,
-    with_worker,
+    Extracted, FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
+    Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, Pipeline, Provider,
+    RuleRequest, RuleView, Worker, with_worker,
 };
 use orion_extract::{Cache, FileJob, Outcome};
 
@@ -81,9 +81,10 @@ use crate::config::{
 use crate::diff;
 use crate::directive::{Directive, Prefix};
 use crate::glob;
-use crate::index::{Record, RuleIndex};
+use crate::index::{Deferred, Origin, Record, RuleIndex};
 use crate::label::Label;
 use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
+use crate::lookup;
 use crate::merge::MergeOptions;
 use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file};
 use crate::pool;
@@ -768,8 +769,8 @@ struct Dir {
     events: Vec<Event>,
     /// `map_kind` lookup errors, reported with the walk's.
     walk_errors: Vec<String>,
-    /// The index records of the files languages provided here, indexed
-    /// before the directory's rules.
+    /// The index records of what languages provided here, indexed before
+    /// the directory's rules.
     provided: Vec<Record>,
     /// Its results in a cycle of a watch session.
     entries: memo::Entries,
@@ -1120,23 +1121,21 @@ impl Host for RuleHost {
             .map(|l| l.to_string()))
     }
 
-    fn find(&self, lang: &str, imp: &str) -> Result<Vec<Found>, String> {
-        self.find_provided(lang, imp, &self.lang)
-    }
-
-    fn find_provided(&self, lang: &str, imp: &str, provider: &str) -> Result<Vec<Found>, String> {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
         let Some(index) = &self.index else {
             return Err("ctx.find is available only in resolve".to_owned());
         };
-        let found = find_in(index, lang, imp, provider, &self.from);
+        let provider = q.provider.unwrap_or(&self.lang);
+        let answer = find_in(index, q.lang, q.imp, provider, &self.from, q.multiple);
         memo::note_lookup(&self.rec, || memo::Lookup {
-            lang: lang.to_owned(),
-            imp: imp.to_owned(),
+            lang: q.lang.to_owned(),
+            imp: q.imp.to_owned(),
             provider: provider.to_owned(),
             from: self.from.clone(),
-            found: found.clone(),
+            multiple: q.multiple,
+            answer: answer.clone(),
         });
-        Ok(found)
+        answer.map(|(a, _)| a)
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
@@ -1167,22 +1166,35 @@ impl Host for RuleHost {
     }
 }
 
-/// The rules of `index` language `provider` indexed that provide `imp` of
-/// language `lang`, as `ctx.find` answers a callback resolving `from`.
-fn find_in(index: &RuleIndex, lang: &str, imp: &str, provider: &str, from: &Label) -> Vec<Found> {
-    let spec = ImportSpec {
-        lang: lang.to_owned(),
-        imp: imp.to_owned(),
-    };
-    index
-        .find(&spec, provider)
+/// What `ctx.find` answers a callback resolving `from` for the rules of
+/// `index` language `provider` indexed that provide `imp` of language
+/// `lang` (see [`lookup::find`]), with the imports the deferred providers
+/// it met looked up.
+fn find_in(
+    index: &RuleIndex,
+    lang: &str,
+    imp: &str,
+    provider: &str,
+    from: &Label,
+    multiple: bool,
+) -> Result<(FindAnswer, Vec<ImportSpec>), String> {
+    let a = lookup::find(index, lang, imp, provider, from, multiple)?;
+    let found = a
+        .found
         .into_iter()
         .map(|r| Found {
             self_import: r.is_self_import(from),
             label: r.label.to_string(),
             embeds: r.embeds.iter().map(Label::to_string).collect(),
         })
-        .collect()
+        .collect();
+    Ok((
+        FindAnswer {
+            found,
+            unresolved: a.unresolved,
+        },
+        a.specs,
+    ))
 }
 
 /// Saves the extraction cache, which generation's reads of sources filled,
@@ -2789,9 +2801,9 @@ struct LangsOut {
     empty: Vec<Rule>,
     /// The directories languages asked to index, in order.
     index_dirs: Vec<String>,
-    /// Files `ctx.targets.provide` indexed: the language, the file and what
-    /// it provides.
-    provided: Vec<(usize, String, Vec<Symbol>)>,
+    /// What `ctx.targets.provide` indexed: the language, the provider and
+    /// what it provides.
+    provided: Vec<(usize, Provider, Vec<Symbol>)>,
     /// Edits `ctx.targets.edit_existing` asked for.
     edits: Vec<ExistingEdit>,
     /// Contributions for directories above.
@@ -2887,9 +2899,9 @@ fn generate_langs(
                     out.empty.push(r);
                 }
                 out.provided.extend(
-                    o.files
+                    o.provided
                         .into_iter()
-                        .map(|(name, symbols)| (li, name, symbols)),
+                        .map(|(provider, symbols)| (li, provider, symbols)),
                 );
                 out.edits.extend(o.edits);
                 for (target, key, value) in o.contributed {
@@ -2917,7 +2929,7 @@ struct GenOut {
     /// None when the directory has no BUILD file and nothing was generated.
     generated: Option<Generated>,
     index_dirs: Vec<String>,
-    /// The index records of the files languages provided.
+    /// The index records of what languages provided.
     provided: Vec<Record>,
     /// Contributions for directories above, this one's and those it passes
     /// on.
@@ -2972,9 +2984,39 @@ fn generate_dir(
     out.index_dirs = index_dirs;
     out.pending = pending;
     if c.index_libraries {
-        for (li, name, symbols) in provided {
+        for (li, provider, symbols) in provided {
+            let lang = langs.langs[li].spec.name.clone();
+            let (label, origin) = match provider {
+                Provider::Label(name) if name.starts_with("//") || name.starts_with('@') => {
+                    match Label::parse(&name) {
+                        Ok(mut l) => {
+                            if l.repo.is_empty() || l.repo == "@" {
+                                l.repo = c.repo_name.clone();
+                            }
+                            (l, Origin::Provided)
+                        }
+                        Err(e) => {
+                            out.events.push(Event::critical(
+                                &lang,
+                                format!("language `{lang}`: ctx.targets.provide: {e}"),
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                Provider::Label(name) => {
+                    (Label::new(&c.repo_name, &v.rel, &name), Origin::Provided)
+                }
+                Provider::Import(import) => (
+                    Label::new(&c.repo_name, &v.rel, ""),
+                    Origin::Deferred(Arc::new(Deferred {
+                        import,
+                        resolve: c.resolve.clone(),
+                    })),
+                ),
+            };
             out.provided.push(Record {
-                label: Label::new(&c.repo_name, &v.rel, &name),
+                label,
                 kind: String::new(),
                 imported_as: symbols
                     .into_iter()
@@ -2984,7 +3026,8 @@ fn generate_dir(
                     })
                     .collect(),
                 embeds: Vec::new(),
-                lang: langs.langs[li].spec.name.clone(),
+                lang,
+                origin,
             });
         }
     }
@@ -3295,6 +3338,7 @@ fn index_rule(
         imported_as,
         embeds,
         lang: lang.spec.name.clone(),
+        origin: Origin::Rule,
     });
 }
 

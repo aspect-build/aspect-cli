@@ -52,13 +52,13 @@ pub use data::Data;
 pub use driver::{DirInfo, Driver, Pipeline};
 pub use generate::{
     AttrValue, CallbackError, Contribution, ExistingEdit, Extracted, Files, GenerateOutput,
-    GenerateRequest, Target, Worker, generate, with_worker,
+    GenerateRequest, Provider, Target, Worker, generate, with_worker,
 };
 pub use hooks::{
     ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput,
     LifecycleOutput, LifecycleRequest, ResolveOutput, RuleRequest,
 };
-pub use host::{DirListing, Found, Host, HostRef, NoHost};
+pub use host::{DirListing, FindAnswer, FindQuery, Found, Host, HostRef, NoHost};
 pub use language::{Callback, Hook, LanguageSpec};
 pub use loader::{ExtensionRef, Extensions, LoadedLanguage, load};
 pub use orion_extract::go_quote;

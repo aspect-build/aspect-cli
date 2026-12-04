@@ -685,3 +685,115 @@ fn a_rescan_reads_a_new_gitignore_file_a_gitignore_file_leaves_out() {
     );
     assert!(!s.read("BUILD.bazel").contains("\"gen\""));
 }
+
+/// A language where `<name>.lib` is a `lib` providing `x:<name>`,
+/// `<sym>--<lang>--<imp>.reexport` a deferred provider of `y:<sym>`, whatever
+/// `<lang>:<imp>` resolves to in its directory, and `<sym>.use` a `use`
+/// importing `y:<sym>` once and as an import of several.
+const DEFERRED: &str = r#"load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx):
+    for f in ctx.sources.src:
+        name, ext = f.path.rsplit(".", 1)
+        if ext == "lib":
+            ctx.targets.add("lib", name, provides = [orion.Symbol("x", name)])
+        elif ext == "reexport":
+            sym, lang, imp = name.split("--")
+            ctx.targets.provide(orion.Import(lang, imp), [orion.Symbol("y", sym)])
+        else:
+            ctx.targets.add("use", "use_" + name, attrs = {
+                "dep": orion.Import("y", name),
+                "deps": [orion.Import("y", name, multiple = True)],
+            })
+
+def _resolve(ctx, rule):
+    resolution.resolve_rule(ctx, rule, unresolved = "error")
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib"), orion.kind(name = "use", resolve = ["dep", "deps"])],
+    sources = {"src": orion.match.extensions(".lib", ".reexport", ".use")},
+    generate = _generate,
+    resolve = _resolve,
+)
+"#;
+
+#[test]
+fn what_a_deferred_provider_resolves_through_resolves_its_importers_again() {
+    let (_dir, specs) = inline_language(DEFERRED);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("a/liba.lib", ""),
+            ("r/s--x--liba.reexport", ""),
+            ("c/s.use", ""),
+        ],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//a:liba\""));
+
+    s.write("b/libb.lib", "");
+    std::fs::rename(
+        s.root.join("r/s--x--liba.reexport"),
+        s.root.join("r/s--x--libb.reexport"),
+    )
+    .unwrap();
+    let c = s.cycle(
+        "the deferred provider's import changes",
+        &[
+            "b",
+            "b/libb.lib",
+            "r/s--x--liba.reexport",
+            "r/s--x--libb.reexport",
+        ],
+    );
+    assert!(!c.regenerated.contains(&"c".to_owned()), "{c:?}");
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//b:libb\""));
+
+    s.remove("b");
+    s.write("a/libb.lib", "");
+    let c = s.cycle(
+        "the rule it resolved to moves",
+        &["b", "b/libb.lib", "a/libb.lib"],
+    );
+    assert!(!c.regenerated.contains(&"c".to_owned()), "{c:?}");
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//a:libb\""));
+
+    s.write(
+        "r/BUILD.bazel",
+        "# gazelle:resolve x lang libb //over:ride\n",
+    );
+    s.cycle("a resolve directive in its directory", &["r/BUILD.bazel"]);
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//over:ride\""));
+
+    s.write("r/ping--y--pong.reexport", "");
+    s.write("r/pong--y--ping.reexport", "");
+    s.write("c/ping.use", "");
+    let c = s.cycle(
+        "an import cycle",
+        &[
+            "r/ping--y--pong.reexport",
+            "r/pong--y--ping.reexport",
+            "c/ping.use",
+        ],
+    );
+    assert_ne!(c.output.exit_code, 0);
+    assert!(
+        c.output.stderr.contains("import cycle"),
+        "{}",
+        c.output.stderr
+    );
+
+    s.remove("r/pong--y--ping.reexport");
+    let c = s.cycle("the cycle is broken", &["r/pong--y--ping.reexport"]);
+    assert_eq!(c.output.exit_code, 0);
+    assert!(
+        c.output.stderr.contains("which nothing provides"),
+        "{}",
+        c.output.stderr
+    );
+}

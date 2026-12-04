@@ -7,18 +7,60 @@
 //! that provide it; an embedded rule is reachable only through the rule that
 //! embeds it.
 //!
+//! What `ctx.targets.provide` declares enters as records too, outside the
+//! rules: a provider named by label ([`Origin::Provided`]) or a deferred
+//! provider, an import to resolve ([`Origin::Deferred`]). Each is indexed by
+//! its own imports and takes no part in embedding. A provider named by label
+//! never replaces a rule of its label as a second rule of a label is
+//! dropped, and provides an import once with it.
+//!
 //! Resolution policy is not here: the default chain is AXL, `resolution` of
-//! `@orion//resolve.axl`, and reaches the index through `ctx.find`.
+//! `@orion//resolve.axl`, and reaches the index through `ctx.find`, which
+//! resolves the deferred providers it meets ([`crate::lookup`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use orion_axl::values::ImportSpec;
+use orion_axl::values::{Import, ImportSpec};
 
+use crate::config::ResolveConfig;
 use crate::label::Label;
+use crate::lookup;
 
-/// A rule in the index.
+/// What put a record in the index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// A rule.
+    Rule,
+    /// `ctx.targets.provide` naming a file or target: the record's label.
+    Provided,
+    /// `ctx.targets.provide` naming an import: a deferred provider, which
+    /// provides whatever the import resolves to in the record's package.
+    Deferred(Arc<Deferred>),
+}
+
+/// A deferred provider: the import, and the `resolve` directives in effect
+/// in the directory that declared it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Deferred {
+    pub import: Import,
+    pub resolve: Arc<ResolveConfig>,
+}
+
+/// Hashes the import only; equal providers have equal imports.
+impl Hash for Deferred {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let i = &self.import;
+        (&i.lang, &i.imp, i.optional, i.multiple, i.ancestor, &i.src).hash(state);
+    }
+}
+
+/// A rule in the index, or a provider `ctx.targets.provide` declared.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Record {
+    /// The rule's label; a deferred provider's is its package's, with no
+    /// name.
     pub label: Label,
     pub kind: String,
     /// The imports other rules may name it by.
@@ -27,6 +69,16 @@ pub struct Record {
     pub embeds: Vec<Label>,
     /// The language that indexed it.
     pub lang: String,
+    pub origin: Origin,
+}
+
+/// A provider of an import in the index.
+#[derive(Debug, Clone)]
+pub enum Provider<'a> {
+    /// A rule, or a target or file `ctx.targets.provide` named.
+    Found(FindResult),
+    /// A deferred provider, its record.
+    Deferred(&'a Record, &'a Arc<Deferred>),
 }
 
 /// A rule an import resolves to.
@@ -53,6 +105,8 @@ pub struct RuleIndex {
     imports: BTreeMap<Label, Vec<ImportSpec>>,
     embedded: BTreeSet<Label>,
     by_import: BTreeMap<ImportSpec, Vec<usize>>,
+    /// The deferred providers resolved so far.
+    pub(crate) resolved: lookup::Cache,
 }
 
 impl RuleIndex {
@@ -66,11 +120,16 @@ impl RuleIndex {
         &self.records
     }
 
-    /// Builds the lookup tables. A second record with a label already indexed
-    /// is dropped with a message in `log`.
+    /// Builds the lookup tables. A second rule with a label already indexed
+    /// is dropped with a message in `log`. A provider named by label
+    /// provides an import once with a rule or another provider of its label.
     pub fn finish(&mut self, log: &mut Vec<String>) {
         let mut kept = Vec::with_capacity(self.records.len());
         for r in std::mem::take(&mut self.records) {
+            if r.origin != Origin::Rule {
+                kept.push(r);
+                continue;
+            }
             if self.by_label.contains_key(&r.label) {
                 log.push(format!("multiple rules found with label {}", r.label));
                 kept.push(r);
@@ -83,16 +142,31 @@ impl RuleIndex {
         self.records = kept;
         let mut done = BTreeSet::new();
         for i in 0..self.records.len() {
-            self.collect_embeds(i, &mut done);
-        }
-        for (i, r) in self.records.iter().enumerate() {
-            if self.embedded.contains(&r.label) {
-                continue;
+            if self.records[i].origin == Origin::Rule {
+                self.collect_embeds(i, &mut done);
             }
+        }
+        let any_named = self.records.iter().any(|r| r.origin == Origin::Provided);
+        for (i, r) in self.records.iter().enumerate() {
+            let imports = match r.origin {
+                Origin::Rule if self.embedded.contains(&r.label) => continue,
+                Origin::Rule => self.imports.get(&r.label),
+                _ => Some(&r.imported_as),
+            };
             let mut seen = BTreeSet::new();
-            for imp in self.imports.get(&r.label).into_iter().flatten() {
-                if seen.insert(imp.clone()) {
-                    self.by_import.entry(imp.clone()).or_default().push(i);
+            for imp in imports.into_iter().flatten() {
+                if !seen.insert(imp.clone()) {
+                    continue;
+                }
+                let providers = self.by_import.entry(imp.clone()).or_default();
+                let named = |o: &Origin| *o == Origin::Provided;
+                let twice = any_named
+                    && providers.iter().any(|&j| {
+                        let other = &self.records[j];
+                        other.label == r.label && (named(&r.origin) || named(&other.origin))
+                    });
+                if !twice {
+                    providers.push(i);
                 }
             }
         }
@@ -120,17 +194,34 @@ impl RuleIndex {
         }
     }
 
-    /// The rules of language `lang` that provide `imp`.
-    pub fn find(&self, imp: &ImportSpec, lang: &str) -> Vec<FindResult> {
+    /// The providers of `imp` language `lang` indexed, in index order.
+    pub fn providers<'a>(
+        &'a self,
+        imp: &ImportSpec,
+        lang: &'a str,
+    ) -> impl Iterator<Item = Provider<'a>> + 'a {
         self.by_import
             .get(imp)
             .into_iter()
             .flatten()
             .map(|&i| &self.records[i])
-            .filter(|r| r.lang == lang)
-            .map(|r| FindResult {
-                label: r.label.clone(),
-                embeds: self.embeds.get(&r.label).cloned().unwrap_or_default(),
+            .filter(move |r| r.lang == lang)
+            .map(|r| match &r.origin {
+                Origin::Deferred(d) => Provider::Deferred(r, d),
+                _ => Provider::Found(FindResult {
+                    label: r.label.clone(),
+                    embeds: self.embeds.get(&r.label).cloned().unwrap_or_default(),
+                }),
+            })
+    }
+
+    /// The rules and providers named by label of language `lang` that
+    /// provide `imp`, deferred providers left out.
+    pub fn find(&self, imp: &ImportSpec, lang: &str) -> Vec<FindResult> {
+        self.providers(imp, lang)
+            .filter_map(|p| match p {
+                Provider::Found(f) => Some(f),
+                Provider::Deferred(..) => None,
             })
             .collect()
     }
@@ -154,6 +245,7 @@ mod tests {
             imported_as: imps.iter().map(|i| spec("x", i)).collect(),
             embeds: embeds.iter().map(|e| Label::parse(e).unwrap()).collect(),
             lang: "x".into(),
+            origin: Origin::Rule,
         }
     }
 
@@ -173,5 +265,33 @@ mod tests {
         let inside = Label::new("", "a", "inner");
         assert!(ix.find(&spec("x", "a"), "x")[0].is_self_import(&inside));
         assert!(ix.find(&spec("x", "b"), "y").is_empty());
+    }
+
+    #[test]
+    fn a_provider_named_by_label_keeps_its_imports_and_a_rule_of_its_label_its_own() {
+        let mut ix = RuleIndex::default();
+        let named = |name: &str, imps: &[&str]| Record {
+            origin: Origin::Provided,
+            ..record("a", name, imps, &[])
+        };
+        ix.add(named("lib", &["fallback", "a/lib"]));
+        ix.add(named("lib", &["more"]));
+        ix.add(record("a", "lib", &["a/lib"], &["//a:inner"]));
+        ix.add(record("a", "inner", &["inner"], &[]));
+        let mut log = Vec::new();
+        ix.finish(&mut log);
+        assert!(log.is_empty(), "{log:?}");
+        let one = |imp: &str| -> Vec<String> {
+            ix.find(&spec("x", imp), "x")
+                .iter()
+                .map(|f| f.label.to_string())
+                .collect()
+        };
+        assert_eq!(one("a/lib"), ["//a:lib"], "found once");
+        assert_eq!(one("fallback"), ["//a:lib"]);
+        assert_eq!(one("more"), ["//a:lib"]);
+        assert_eq!(one("inner"), ["//a:lib"], "the rule's embeds still close");
+        let inside = Label::new("", "a", "inner");
+        assert!(ix.find(&spec("x", "fallback"), "x")[0].is_self_import(&inside));
     }
 }

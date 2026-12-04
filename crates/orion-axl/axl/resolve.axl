@@ -2,7 +2,7 @@
 
 Each step takes the `resolve` ctx and the placeholder and returns absolute labels, `[]` when the step resolves the import to nothing (the rule itself provides it), or None when the step does not know the import and the chain goes on.
 
-What the chain does with an import nothing resolves (`unresolved`) and with a single-valued import several rules provide (`ambiguous`) is the caller's choice: a severity, `"ignore"`, `"info"`, `"warning"`, `"error"` or `"critical"`, the last failing the run, as a callback's `fail()` does. `ambiguous` may also be `"first"`, the default, which takes the first label.
+What the chain does with an import nothing resolves (`unresolved`, which also applies to the import of a deferred provider the index step meets that nothing provides) and with a single-valued import several rules provide (`ambiguous`) is the caller's choice: a severity, `"ignore"`, `"info"`, `"warning"`, `"error"` or `"critical"`, the last failing the run, as a callback's `fail()` does. `ambiguous` may also be `"first"`, the default, which takes the first label.
 
 Labels are written as in the rule's package, as Gazelle's `Label.Rel` writes them: one of another repository stays absolute, and so does one written without a repository, such as a `resolve` directive's, when the rule's repository has a name. `main_repo = True` reads a label without a repository as one of the rule's own, as aspect-gazelle's languages do, so it is written relative too."""
 
@@ -27,9 +27,14 @@ def _providers(found: list[orion.FindResult]) -> list[str] | None:
         return None
     return [f.label for f in found if not f.self_import]
 
-def _index(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
-    """Step 3: the indexed rules of the language that provide the import, in index order, less the rule itself and rules embedding it."""
-    return _providers(ctx.find(imp.lang, imp.imp))
+def _index(ctx: orion.RuleContext, imp: orion.Import, unresolved: str = "ignore") -> list[str] | None:
+    """Step 3: the indexed rules of the language that provide the import, in index order, less the rule itself and rules embedding it, each deferred provider replaced by what it resolves to (see `ctx.find`); the import of a deferred provider that nothing provides is reported as `unresolved` unless `imp` is optional."""
+    return _providers(ctx.find(
+        imp.lang,
+        imp.imp,
+        multiple = imp.multiple,
+        unresolved = "ignore" if imp.optional else unresolved,
+    ))
 
 def _offline(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
     """Step 4: offline index files. Orion reads none yet, so this step never knows an import."""
@@ -102,7 +107,7 @@ def _resolve_import(ctx: orion.RuleContext, imp: orion.Import, unresolved: str =
     found = None
     for candidate in _candidates(ctx, imp):
         for step in _STEPS:
-            known = step(ctx, candidate)
+            known = _index(ctx, candidate, unresolved) if step == _index else step(ctx, candidate)
             if known != None:
                 break
         if known != None and (known or not imp.ancestor):

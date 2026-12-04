@@ -11,7 +11,8 @@
 //!   [`merge`] and [`merger`] merge generated rules into them and fix their
 //!   loads; [`label`] reads and writes labels.
 //! - [`language`] holds the run's languages and their kinds; [`index`]
-//!   stores and looks up the rules resolution finds; [`pool`] runs callbacks
+//!   stores and looks up the rules resolution finds, and [`lookup`]
+//!   answers `ctx.find`, resolving deferred providers; [`pool`] runs callbacks
 //!   on worker threads; [`repos`] reads the repository configuration,
 //!   which [`go_deps`] rebuilds under Bzlmod;
 //!   [`diff`] prints unified diffs.
@@ -29,6 +30,7 @@ pub mod go_deps;
 pub mod index;
 pub mod label;
 pub mod language;
+pub mod lookup;
 pub mod merge;
 pub mod merger;
 pub mod pool;

@@ -40,10 +40,11 @@
 //! never parsed),
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `orion.Rule`s with
-//! their private data), `ctx.targets` (`add`, `empty`, `provide` and
-//! `edit_existing`), and the methods `ctx.apparent_name`, `ctx.match`,
-//! `ctx.map_kind`, `ctx.alias_kind`, `ctx.dir`, `ctx.extract`,
-//! `ctx.has_file`, `ctx.list_dir` and `ctx.read_build_file` (see [`crate::host`]),
+//! their private data), `ctx.targets` (`add`, `empty`, `provide`, which
+//! may name a deferred provider, and `edit_existing`), and the methods
+//! `ctx.apparent_name`, `ctx.match`, `ctx.map_kind`, `ctx.alias_kind`,
+//! `ctx.dir`, `ctx.extract`, `ctx.has_file`, `ctx.list_dir` and
+//! `ctx.read_build_file` (see [`crate::host`]),
 //! `ctx.index_dirs(rels)` (directories whose rules resolution needs indexed,
 //! visited when indexing is lazy), `ctx.report`, and
 //! `ctx.contribute(ancestor_rel, key, value)` and `ctx.contributions(key)`,
@@ -197,6 +198,17 @@ pub struct Target {
     pub private: Vec<(String, AttrValue)>,
 }
 
+/// What `ctx.targets.provide` indexes as providing its symbols.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Provider {
+    /// A file or target of the directory, by name, or a target of any
+    /// package, by absolute label (`//pkg:name` or `@repo//pkg:name`).
+    Label(String),
+    /// A deferred provider: whatever the import resolves to in the
+    /// directory.
+    Import(Import),
+}
+
 /// An edit of a rule of the directory's BUILD file, made before generated
 /// rules merge into it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -213,9 +225,9 @@ pub struct ExistingEdit {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateOutput {
     pub targets: Vec<Target>,
-    /// Files of the directory indexed by `ctx.targets.provide`: each file's
-    /// name and what it provides, in call order.
-    pub files: Vec<(String, Vec<Symbol>)>,
+    /// What `ctx.targets.provide` indexed: each provider and what it
+    /// provides, in call order.
+    pub provided: Vec<(Provider, Vec<Symbol>)>,
     /// Edits of existing rules by `ctx.targets.edit_existing`, in call order.
     pub edits: Vec<ExistingEdit>,
     /// `(kind, name)` of each rule `ctx.targets.empty` marked for deletion.
@@ -351,14 +363,14 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Emitted {
             targets,
             empty,
-            files,
+            provided,
             edits,
             index_dirs,
             contributed,
         } = std::mem::take(&mut *emitted.lock().unwrap());
         Ok(GenerateOutput {
             targets,
-            files,
+            provided,
             edits,
             empty,
             index_dirs,
@@ -854,7 +866,7 @@ pub struct Targets {
 struct Emitted {
     targets: Vec<Target>,
     empty: Vec<(String, String)>,
-    files: Vec<(String, Vec<Symbol>)>,
+    provided: Vec<(Provider, Vec<Symbol>)>,
     edits: Vec<ExistingEdit>,
     index_dirs: Vec<String>,
     contributed: Vec<(String, String, AttrValue)>,
@@ -955,23 +967,39 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         Ok(starlark::values::none::NoneType)
     }
 
-    /// Index file `name` of the directory, by its label, as providing
-    /// `provides`, the way a generated rule's `provides` are indexed. Nothing
-    /// reaches the BUILD file; `ctx.find` returns the file's label. A file
-    /// provided twice is indexed with both lists.
+    /// Index `provider` as providing `provides`, the way a generated rule's
+    /// `provides` are indexed; nothing reaches the BUILD file. `provider`
+    /// is the name of a file or target of the directory, an absolute label
+    /// (`//pkg:name` or `@repo//pkg:name`) of a target of any package, or
+    /// an `orion.Import`: a deferred provider, which provides whatever the
+    /// import resolves to, resolved once for every importer in this
+    /// directory's scope, its `resolve` directives applying, through the
+    /// index of this language (see `ctx.find`). A provider named twice is
+    /// indexed with both lists.
     fn provide<'v>(
         this: Value<'v>,
-        #[starlark(require = pos)] name: &str,
+        #[starlark(require = pos)] provider: Value<'v>,
         #[starlark(require = pos)] provides: UnpackList<&'v Symbol>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
-        if name.is_empty() {
-            anyhow::bail!("ctx.targets.provide: the file name is empty");
-        }
+        let provider = if let Some(name) = provider.unpack_str() {
+            if name.is_empty() {
+                anyhow::bail!("ctx.targets.provide: the provider name is empty");
+            }
+            Provider::Label(name.to_owned())
+        } else if let Some(imp) = provider.downcast_ref::<Import>() {
+            Provider::Import(imp.clone())
+        } else {
+            anyhow::bail!(
+                "ctx.targets.provide: the provider is a `{}`, not a name, a label or an `orion.Import`",
+                provider.get_type()
+            );
+        };
         let this = Targets::of(this);
-        this.emitted.lock().unwrap().files.push((
-            name.to_owned(),
-            provides.items.into_iter().cloned().collect(),
-        ));
+        this.emitted
+            .lock()
+            .unwrap()
+            .provided
+            .push((provider, provides.items.into_iter().cloned().collect()));
         Ok(starlark::values::none::NoneType)
     }
 

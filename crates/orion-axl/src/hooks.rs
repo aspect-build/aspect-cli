@@ -44,7 +44,8 @@
 //! `ctx.files` (the regular files of its package) and `ctx.language` (the
 //! language's `name` and its `skip` and `fallback` callbacks, or None), with
 //! the primitives of resolution as methods: `ctx.override`, `ctx.find`
-//! (optionally of another `provider` language), `ctx.finders`, `ctx.is_self`
+//! (optionally of another `provider` language; the core resolves the
+//! deferred providers it meets), `ctx.finders`, `ctx.is_self`
 //! and `ctx.relative`. Every ctx has `ctx.apparent_name` and `ctx.report`;
 //! the `configure`, `generate` and rule ctx have `ctx.extract` and
 //! `ctx.has_file`, the `configure` ctx `ctx.list_dir` and
@@ -70,7 +71,7 @@ use crate::generate::{
     AttrValue, CallbackError, Worker, alloc_build_file, alloc_files, alloc_struct, attr_value,
     frozen_data,
 };
-use crate::host::HostRef;
+use crate::host::{FindQuery, HostRef};
 use crate::language::{Callback, Hook, LanguageSpec};
 use crate::report::Message;
 use crate::values::{FindResult, ImportSpec, Indexed};
@@ -581,19 +582,53 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// provide import `imp` of language `lang`, as `orion.FindResult`s with
     /// absolute labels, in index order. A result whose `self_import` is True
     /// is the rule being resolved, or one embedding it.
+    ///
+    /// A deferred provider (`ctx.targets.provide` with an `orion.Import`)
+    /// is replaced by the rules its import resolves to in the directory
+    /// that declared it. With `multiple`, every provider counts, each label
+    /// once. Without, for an import of one rule, the providers that are not
+    /// deferred win; when there are none, deferred providers declared in the
+    /// rule's package or above it come first, deepest first, and the first
+    /// that resolves to any rule gives the result. A deferred provider's import
+    /// that nothing provides is reported with severity `unresolved`
+    /// (`"ignore"`, `"info"`, `"warning"`, `"error"` or `"critical"`, which
+    /// fails the call), and an import cycle through deferred providers
+    /// fails the call.
     fn find<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: &str,
         #[starlark(require = named, default = NoneOr::None)] provider: NoneOr<String>,
+        #[starlark(require = named, default = true)] multiple: bool,
+        #[starlark(require = named, default = "ignore")] unresolved: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<FindResult>> {
-        let host = &RuleContext::of(this).host.0;
-        let found = match provider.into_option() {
-            None => host.find(lang, imp),
-            Some(p) => host.find_provided(lang, imp, &p),
+        if !matches!(unresolved, "ignore" | "critical") {
+            crate::report::Severity::parse(unresolved)?;
         }
-        .map_err(anyhow::Error::msg)?;
-        Ok(found
+        let host = &RuleContext::of(this).host.0;
+        let provider = provider.into_option();
+        let answer = host
+            .find(&FindQuery {
+                lang,
+                imp,
+                provider: provider.as_deref(),
+                multiple,
+            })
+            .map_err(anyhow::Error::msg)?;
+        match unresolved {
+            "ignore" => {}
+            "critical" if !answer.unresolved.is_empty() => {
+                anyhow::bail!("{}", answer.unresolved.join("\n"))
+            }
+            _ => {
+                for message in &answer.unresolved {
+                    crate::report::report(eval, unresolved, message, None)?;
+                }
+            }
+        }
+        Ok(answer
+            .found
             .into_iter()
             .map(|f| FindResult {
                 label: f.label,

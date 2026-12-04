@@ -8,9 +8,9 @@
 use std::sync::Arc;
 
 use super::{Fixture, language_file};
-use crate::generate::{AttrValue, GenerateRequest, generate, with_worker};
+use crate::generate::{AttrValue, GenerateRequest, Provider, generate, with_worker};
 use crate::hooks::{ConfigureRequest, RuleRequest};
-use crate::host::{Found, Host, HostRef};
+use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef};
 use crate::view::{BuildFileView, LoadView, RuleView};
 
 fn s(v: &str) -> AttrValue {
@@ -48,12 +48,15 @@ impl Host for TestHost {
         Ok((lang == "x" && imp == "o").then(|| "//over:ride".to_owned()))
     }
 
-    fn find(&self, _lang: &str, imp: &str) -> Result<Vec<Found>, String> {
-        Ok(vec![Found {
-            label: format!("//found:{imp}"),
-            embeds: vec![],
-            self_import: imp == "me",
-        }])
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        Ok(FindAnswer {
+            found: vec![Found {
+                label: format!("//found:{}", q.imp),
+                embeds: vec![],
+                self_import: q.imp == "me",
+            }],
+            unresolved: vec![],
+        })
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
@@ -283,12 +286,16 @@ impl Host for FilesHost {
         })
     }
 
-    fn find_provided(&self, _lang: &str, imp: &str, provider: &str) -> Result<Vec<Found>, String> {
-        Ok(vec![Found {
-            label: format!("//{provider}:{imp}"),
-            embeds: vec![],
-            self_import: false,
-        }])
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        let provider = q.provider.ok_or("the test asks for a provider")?;
+        Ok(FindAnswer {
+            found: vec![Found {
+                label: format!("//{provider}:{}", q.imp),
+                embeds: vec![],
+                self_import: false,
+            }],
+            unresolved: vec![],
+        })
     }
 }
 
@@ -298,6 +305,8 @@ def _generate(ctx):
     srcs = r.attr("srcs")
     g = srcs.concat[1].glob
     ctx.targets.provide("a.x", [orion.Symbol("lang_files", "a")])
+    ctx.targets.provide("//other:t", [orion.Symbol("lang_files", "b")])
+    ctx.targets.provide(orion.Import("lang_files", "c", multiple = True), [orion.Symbol("lang_files", "d")])
     ctx.targets.edit_existing("old", kind = "lib", remove = ["tsconfig"])
     ctx.targets.add("lib", "new", attrs = {
         "found": str(ctx.extract("cfg", "a/tsconfig.json").key),
@@ -374,15 +383,29 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
             ("match".into(), l(&["True", "False"])),
         ]
     );
+    let sym = |imp: &str| {
+        vec![crate::values::Symbol {
+            lang: "lang_files".into(),
+            imp: imp.into(),
+        }]
+    };
     assert_eq!(
-        out.files,
-        vec![(
-            "a.x".to_owned(),
-            vec![crate::values::Symbol {
-                lang: "lang_files".into(),
-                imp: "a".into()
-            }]
-        )]
+        out.provided,
+        vec![
+            (Provider::Label("a.x".into()), sym("a")),
+            (Provider::Label("//other:t".into()), sym("b")),
+            (
+                Provider::Import(crate::values::Import {
+                    lang: "lang_files".into(),
+                    imp: "c".into(),
+                    optional: false,
+                    multiple: true,
+                    ancestor: false,
+                    src: None,
+                }),
+                sym("d")
+            ),
+        ]
     );
     assert_eq!(
         out.edits,

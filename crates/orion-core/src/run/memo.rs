@@ -22,7 +22,11 @@
 //! as the previous cycle's is that index, and answers every lookup as it
 //! did; otherwise only lookups of the imports the changed records provide
 //! are asked again, or all of them when a changed record takes part in
-//! embedding or shares its label ([`Dirty`]).
+//! embedding or shares its label ([`Dirty`]). A lookup that met deferred
+//! providers is asked again too when the imports their resolution looked
+//! up are among those, and one that failed, on an import cycle, whenever
+//! the index changed; asked again, it must give the same answer through
+//! the same imports.
 //!
 //! A reused result is the result the stage would compute, so a cycle gives
 //! what a fresh run gives on the same tree.
@@ -31,10 +35,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use orion_axl::values::ImportSpec;
-use orion_axl::{Contribution, Found};
+use orion_axl::{Contribution, FindAnswer};
 
 use crate::config::{Config, LangConfig};
-use crate::index::{Record, RuleIndex};
+use crate::index::{Origin, Record, RuleIndex};
 use crate::label::Label;
 use crate::walk::{self, DirInfo};
 
@@ -50,14 +54,16 @@ pub(super) enum Read {
     Dir(String),
 }
 
-/// An index lookup of a callback and the rules it found.
+/// An index lookup of a callback, what it answered, and the imports the
+/// deferred providers it met looked up.
 #[derive(Debug, Clone)]
 pub(super) struct Lookup {
     pub lang: String,
     pub imp: String,
     pub provider: String,
     pub from: Label,
-    pub found: Vec<Found>,
+    pub multiple: bool,
+    pub answer: Result<(FindAnswer, Vec<ImportSpec>), String>,
 }
 
 /// What the callbacks of one directory's stage read through their hosts.
@@ -119,14 +125,17 @@ impl Reads {
             return self.lookups.is_empty();
         };
         self.lookups.iter().all(|l| {
-            let clean = match dirty {
-                Dirty::All => false,
-                Dirty::Specs(specs) => !specs.contains(&ImportSpec {
-                    lang: l.lang.clone(),
-                    imp: l.imp.clone(),
-                }),
+            let clean = match (dirty, &l.answer) {
+                (Dirty::All, _) => false,
+                (Dirty::Specs(specs), Err(_)) => specs.is_empty(),
+                (Dirty::Specs(specs), Ok((_, nested))) => {
+                    !specs.contains(&ImportSpec {
+                        lang: l.lang.clone(),
+                        imp: l.imp.clone(),
+                    }) && !nested.iter().any(|s| specs.contains(s))
+                }
             };
-            clean || find_in(ix, &l.lang, &l.imp, &l.provider, &l.from) == l.found
+            clean || find_in(ix, &l.lang, &l.imp, &l.provider, &l.from, l.multiple) == l.answer
         })
     }
 }
@@ -243,11 +252,11 @@ enum Dirty {
 impl Dirty {
     /// The imports an index of `now` may answer differently than one of
     /// `prev`: those of the records only one has. An index answers an import
-    /// with the records providing it, in order, and their embeds, and a
-    /// record of a label already indexed is dropped; so a changed record
-    /// that embeds or is embedded, that shares its label with another, or
-    /// a change in the order of the records both have, may change any
-    /// answer.
+    /// with the records providing it, in order, and their embeds, and a rule
+    /// of a label already indexed is dropped; so a changed rule that embeds
+    /// or is embedded, that shares its label with another rule, or a change
+    /// in the order of the records both have, may change any answer. What
+    /// `ctx.targets.provide` declares takes no part in either.
     fn between(prev: &[Record], now: &[Record]) -> Dirty {
         let mut count: HashMap<&Record, i64> = HashMap::new();
         for r in prev {
@@ -268,11 +277,16 @@ impl Dirty {
         if changed.is_empty() {
             return Dirty::Specs(HashSet::new());
         }
-        let labels: HashSet<&Label> = changed.iter().map(|r| &r.label).collect();
+        let rule = |r: &Record| r.origin == Origin::Rule;
+        let labels: HashSet<&Label> = changed
+            .iter()
+            .filter(|r| rule(r))
+            .map(|r| &r.label)
+            .collect();
         let tangled = changed.iter().any(|r| !r.embeds.is_empty())
             || prev.iter().chain(now).any(|r| {
                 r.embeds.iter().any(|e| labels.contains(e))
-                    || (count[r] == 0 && labels.contains(&r.label))
+                    || (count[r] == 0 && rule(r) && labels.contains(&r.label))
             });
         if tangled {
             return Dirty::All;
@@ -668,6 +682,7 @@ mod tests {
                 .map(|e| Label::parse(&format!("//p:{e}")).unwrap())
                 .collect(),
             lang: "l".into(),
+            origin: Origin::Rule,
         }
     }
 
@@ -725,9 +740,46 @@ mod tests {
         );
         let twin = record("a", "v", &[]);
         assert_eq!(
-            specs(Dirty::between(&prev, &[a, b, twin])),
+            specs(Dirty::between(&prev, &[a.clone(), b.clone(), twin])),
             None,
             "a label indexed twice"
+        );
+        let provided = |imp: &str, origin: Origin, label: Label| Record {
+            origin,
+            label,
+            ..record("a", imp, &[])
+        };
+        let deferred = |imp: &str| {
+            provided(
+                imp,
+                Origin::Deferred(Arc::new(crate::index::Deferred {
+                    import: orion_axl::values::Import {
+                        lang: "l".into(),
+                        imp: imp.into(),
+                        optional: false,
+                        multiple: false,
+                        ancestor: false,
+                        src: None,
+                    },
+                    resolve: Arc::default(),
+                })),
+                Label::new("", "p", ""),
+            )
+        };
+        let named_a = provided("u", Origin::Provided, a.label.clone());
+        let declared = vec![a.clone(), deferred("d1"), deferred("d2")];
+        assert_eq!(
+            specs(Dirty::between(
+                &declared,
+                &[a.clone(), deferred("d1"), deferred("d3")]
+            )),
+            Some(vec!["d2".into(), "d3".into()]),
+            "deferred providers of one package share its label"
+        );
+        assert_eq!(
+            specs(Dirty::between(&prev, &[a, b, named_a])),
+            Some(vec!["u".into()]),
+            "a provider named by a rule's label"
         );
     }
 }

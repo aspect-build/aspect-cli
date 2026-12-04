@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::{Fixture, language_file};
 use crate::generate::{AttrValue, GenerateRequest, generate, with_worker};
 use crate::hooks::{Finder, FixRequest, LifecycleRequest, RuleRequest};
-use crate::host::{Found, Host, HostRef};
+use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef};
 use crate::language::Hook;
 use crate::loader::Loader;
 use crate::report::{Message, Severity};
@@ -319,8 +319,8 @@ impl Host for ChainHost {
         Ok((imp == "over").then(|| "//over:ride".to_owned()))
     }
 
-    fn find(&self, _lang: &str, imp: &str) -> Result<Vec<Found>, String> {
-        Ok(match imp {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
+        let found = match q.imp {
             "indexed" => vec![Found {
                 label: "//ix:a".into(),
                 embeds: vec![],
@@ -332,6 +332,10 @@ impl Host for ChainHost {
                 self_import: true,
             }],
             _ => vec![],
+        };
+        Ok(FindAnswer {
+            found,
+            unresolved: vec![],
         })
     }
 
@@ -475,7 +479,10 @@ def _resolve(ctx, rule):
     );
 }
 
-/// A host whose index knows `a/cfg` and `cfg` once each, and `two` twice.
+/// A host whose index knows `a/cfg` and `cfg` once each, and `two` twice;
+/// `deferred` as a deferred provider does, one rule for an import of one
+/// and two for an import of several, and `lost` as one whose import nothing
+/// provides.
 struct AncestorHost;
 
 impl Host for AncestorHost {
@@ -483,18 +490,25 @@ impl Host for AncestorHost {
         Ok(None)
     }
 
-    fn find(&self, _lang: &str, imp: &str) -> Result<Vec<Found>, String> {
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
         let found = |label: &str| Found {
             label: label.into(),
             embeds: vec![],
             self_import: false,
         };
-        Ok(match imp {
+        let found = match q.imp {
             "a/cfg" => vec![found("//a:cfg")],
             "cfg" => vec![found("//:cfg")],
             "two" => vec![found("//x:one"), found("//x:two")],
+            "deferred" if q.multiple => vec![found("//d:near"), found("//d:far")],
+            "deferred" => vec![found("//d:near")],
             _ => vec![],
-        })
+        };
+        let unresolved = match q.imp {
+            "lost" => vec!["deferred lost".to_owned()],
+            _ => vec![],
+        };
+        Ok(FindAnswer { found, unresolved })
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
@@ -552,6 +566,52 @@ fn ancestor_imports_resolve_to_the_nearest_candidate() {
             ("one".into(), s("//x:one"))
         ]
     );
+}
+
+#[test]
+fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_they_miss() {
+    let out = resolve_in_a_b(
+        r#"{
+            "one": orion.Import("lang", "deferred"),
+            "all": [orion.Import("lang", "deferred", multiple = True)],
+            "lost": [orion.Import("lang", "lost")],
+            "quiet": [orion.Import("lang", "lost", optional = True)],
+        }"#,
+        r#"unresolved = "warning", ambiguous = "error""#,
+    )
+    .unwrap();
+    let s = |v: &str| AttrValue::String(v.into());
+    assert_eq!(
+        out.attrs,
+        vec![
+            ("one".into(), s("//d:near")),
+            (
+                "all".into(),
+                AttrValue::List(vec![s("//d:near"), s("//d:far")])
+            ),
+            ("lost".into(), AttrValue::List(vec![])),
+            ("quiet".into(), AttrValue::List(vec![])),
+        ]
+    );
+    let warning = |message: &str| Message::Report {
+        severity: Severity::Warning,
+        message: message.into(),
+        path: None,
+    };
+    assert_eq!(
+        out.messages,
+        vec![
+            warning("deferred lost"),
+            warning("//a/b:me: no rule provides import \"lost\" of language lang"),
+        ]
+    );
+    let err = resolve_in_a_b(
+        r#"{"lost": [orion.Import("lang", "lost")]}"#,
+        r#"unresolved = "critical""#,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("deferred lost"), "{}", err.message);
+    assert!(!err.message.contains("no rule provides"), "{}", err.message);
 }
 
 #[test]
