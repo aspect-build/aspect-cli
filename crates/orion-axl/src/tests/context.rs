@@ -452,6 +452,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         vec![crate::values::Symbol {
             lang: "lang_files".into(),
             imp: imp.into(),
+            file: None,
         }]
     };
     assert_eq!(
@@ -690,4 +691,48 @@ fn a_source_is_extracted_when_first_read_and_only_then() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_symbol_names_its_file_for_a_rule_only() {
+    let add = r#"
+def _generate(ctx):
+    s = orion.Symbol("x", "p/a", file = "a.x")
+    t = orion.Symbol("x", "p/b")
+    ctx.targets.add("lib", "lib", provides = [s, t])
+    print(s, s.file, t, t.file)
+"#;
+    let provide = r#"
+def _generate(ctx):
+    ctx.targets.provide("a.x", [orion.Symbol("x", "p/a", file = "a.x")])
+"#;
+    let kwargs = r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#;
+    let fx = Fixture::new(&[
+        ("add.axl", &language_file(add, kwargs)),
+        ("provide.axl", &language_file(provide, kwargs)),
+    ]);
+    let spec = |file: &str| fx.load(file, &["lang"]).unwrap().languages[0].spec.clone();
+    let out = generate(&spec("add.axl"), &GenerateRequest::default()).unwrap();
+    let symbol = |imp: &str, file: Option<&str>| crate::values::Symbol {
+        lang: "x".into(),
+        imp: imp.into(),
+        file: file.map(str::to_owned),
+    };
+    assert_eq!(
+        out.targets[0].provides,
+        [symbol("p/a", Some("a.x")), symbol("p/b", None)]
+    );
+    assert_eq!(
+        out.messages,
+        [crate::report::Message::Print(
+            r#"orion.Symbol("x", "p/a", file = "a.x") a.x orion.Symbol("x", "p/b") None"#.into()
+        )]
+    );
+    let err = generate(&spec("provide.axl"), &GenerateRequest::default()).unwrap_err();
+    assert!(
+        err.message
+            .contains("names a file, which only `ctx.targets.add` takes"),
+        "{}",
+        err.message
+    );
 }

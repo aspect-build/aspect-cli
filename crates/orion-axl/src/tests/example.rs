@@ -80,7 +80,8 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 ],
                 provides: vec![Symbol {
                     lang: "example".into(),
-                    imp: "lib/strings".into()
+                    imp: "lib/strings".into(),
+                    file: None,
                 }],
                 insert_at: None,
                 change_kind: false,

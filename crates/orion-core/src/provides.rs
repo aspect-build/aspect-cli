@@ -1,0 +1,571 @@
+//! Which of a generated rule's `provides` the rule, as merged, backs.
+//!
+//! A language declares what a generated rule provides from the files it chose
+//! for the rule, but the merge may keep what the existing rule holds instead:
+//! an attribute marked `# keep`, a value it cannot merge (a `glob()`, a
+//! `select()` not keyed by platform), or an attribute the kind does not
+//! merge. Such a rule lacks some of the files the generator chose, and an
+//! import of one of them must not resolve to it. So a symbol naming a `file`
+//! (`orion.Symbol(lang, imp, file = ...)`) is indexed only while the merged
+//! rule may hold that file in an attribute the generated rule lists it in
+//! ([`file_attrs`], recorded before the merge). Such an attribute holds the
+//! file when:
+//!
+//! - the merged rule lacks it, or merges it after resolution and owns its
+//!   value there (the ownership query's `resolve` state is owned or partial):
+//!   the merge after resolution sets the generated value, which lists it;
+//! - otherwise, its value as merged may hold the file ([`Held`]): a string or
+//!   a list holds the files its strings name in the rule's package (a plain
+//!   path, `:name`, `//pkg:name` or `//pkg` of this package, in the main
+//!   repository), through `+`, parentheses and the branches of a
+//!   `select()`; a `glob()` holds the files its patterns match and its
+//!   excludes do not; any other value, such as a name, another call or a list
+//!   entry that is not a string, may hold any file.
+//!
+//! A symbol of no file, or of a file the generated rule lists in no
+//! attribute, is always indexed. A rule marked `# keep` takes no private data
+//! from the generated rule, so it has no `provides` and is indexed through
+//! its language's `imports` hook, as Gazelle indexes it.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use orion_axl::ownership::State;
+use orion_axl::values::Symbol;
+use starlark_cst::{CallExpr, Expr};
+
+use crate::glob;
+use crate::merge::ownership;
+use crate::rule::{KindInfo, Rule};
+
+/// For each file a symbol of `r`'s `provides` names, the attributes of `r`,
+/// a generated rule of package `rel`, that name it; files no attribute names
+/// are left out.
+pub fn file_attrs(r: &Rule, rel: &str) -> BTreeMap<String, Vec<String>> {
+    let files: BTreeSet<&str> = r
+        .private
+        .provides
+        .iter()
+        .filter_map(|s| s.file.as_deref())
+        .collect();
+    if files.is_empty() {
+        return BTreeMap::new();
+    }
+    let held: Vec<(String, Held)> = r
+        .attr_names()
+        .into_iter()
+        .filter_map(|k| {
+            let value = r.attr(&k)?;
+            Some((k, Held::of(value, rel)))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for f in files {
+        let attrs: Vec<String> = held
+            .iter()
+            .filter(|(_, h)| h.names(f))
+            .map(|(k, _)| k.clone())
+            .collect();
+        if !attrs.is_empty() {
+            out.insert(f.to_owned(), attrs);
+        }
+    }
+    out
+}
+
+/// The symbols of `r`'s `provides` that `r`, a merged rule of package `rel`
+/// whose kind `info` describes, backs, in order, each import once: a symbol
+/// of a file `r` lacks is left out, and so another symbol of its import
+/// naming a file `r` holds is what keeps the import.
+pub fn backed<'a>(r: &'a Rule, rel: &str, info: &KindInfo) -> Vec<&'a Symbol> {
+    let p = &r.private;
+    let mut attrs: BTreeMap<&str, Option<Held>> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    p.provides
+        .iter()
+        .filter(|s| {
+            let held = match s.file.as_deref() {
+                Some(f) => p.file_attrs.get(f).is_none_or(|names| {
+                    names.iter().any(|k| {
+                        attrs
+                            .entry(k)
+                            .or_insert_with(|| merged_value(r, k, rel, info))
+                            .as_ref()
+                            .is_none_or(|h| h.may_hold(f))
+                    })
+                }),
+                None => true,
+            };
+            held && seen.insert((&s.lang, &s.imp))
+        })
+        .collect()
+}
+
+/// What attribute `key` of merged rule `r` holds once the merges are done:
+/// `None` when it ends up the generated value, which lists every file
+/// [`file_attrs`] found in it, else its value as merged.
+fn merged_value<'a>(r: &'a Rule, key: &str, rel: &str, info: &KindInfo) -> Option<Held<'a>> {
+    let value = r.attr(key)?;
+    let resolved = info.resolve.iter().any(|a| a == key)
+        && ownership(r, key, info)
+            .is_some_and(|o| matches!(o.resolve, State::Owned | State::Partial));
+    (!resolved).then(|| Held::of(value, rel))
+}
+
+/// The files of a package an attribute value may hold, as its syntax tells.
+#[derive(Debug, Default)]
+struct Held<'a> {
+    /// The value may hold any file.
+    any: bool,
+    /// The files its strings name.
+    files: HashSet<&'a str>,
+    /// The patterns and excludes of its `glob()`s.
+    globs: Vec<(Vec<&'a str>, Vec<&'a str>)>,
+}
+
+impl<'a> Held<'a> {
+    /// What `e`, a value of an attribute of a rule of package `rel`, holds.
+    fn of(e: &'a Expr, rel: &str) -> Self {
+        let mut h = Held::default();
+        h.add(e, rel);
+        h
+    }
+
+    fn add(&mut self, e: &'a Expr, rel: &str) {
+        match e {
+            Expr::String(_) => {
+                if let Some(f) = e.as_str().and_then(|s| package_file(rel, s)) {
+                    self.files.insert(f);
+                }
+            }
+            Expr::List(l) => l.list.iter().for_each(|x| self.add(x, rel)),
+            Expr::Paren(p) => self.add(&p.x, rel),
+            Expr::Binary(b) if b.op == "+" => {
+                self.add(&b.x, rel);
+                self.add(&b.y, rel);
+            }
+            Expr::Call(c) if c.x.as_ident() == Some("select") => {
+                for arg in &c.list {
+                    match arg {
+                        Expr::Dict(d) => {
+                            for kv in &d.list {
+                                match kv {
+                                    Expr::KeyValue(kv) => self.add(&kv.value, rel),
+                                    _ => self.any = true,
+                                }
+                            }
+                        }
+                        Expr::Assign(a) if a.lhs.as_ident() == Some("no_match_error") => {}
+                        _ => self.any = true,
+                    }
+                }
+            }
+            Expr::Call(c) if c.x.as_ident() == Some("glob") => match glob_patterns(c) {
+                Some(g) => self.globs.push(g),
+                None => self.any = true,
+            },
+            _ => self.any = true,
+        }
+    }
+
+    /// Whether the value certainly names `f`: a string of it, or a glob
+    /// matching it.
+    fn names(&self, f: &str) -> bool {
+        self.files.contains(f)
+            || self.globs.iter().any(|(include, exclude)| {
+                include.iter().any(|p| glob::matches(p, f))
+                    && !exclude.iter().any(|p| glob::matches(p, f))
+            })
+    }
+
+    /// Whether the value may hold `f`.
+    fn may_hold(&self, f: &str) -> bool {
+        self.any || self.names(f)
+    }
+}
+
+/// The patterns and excludes of a `glob()` call whose arguments are all
+/// string lists (the first two positional, or `include` and `exclude`),
+/// besides `allow_empty` and `exclude_directories`; `None` for another call,
+/// or for a pattern holding `[`, `{` or `\`, which doublestar reads as a
+/// class, alternatives or an escape where Bazel matches it literally.
+fn glob_patterns(c: &CallExpr) -> Option<(Vec<&str>, Vec<&str>)> {
+    fn strings(e: &Expr) -> Option<Vec<&str>> {
+        let Expr::List(l) = e else { return None };
+        l.list
+            .iter()
+            .map(|x| x.as_str().filter(|p| !p.contains(['[', '{', '\\'])))
+            .collect()
+    }
+    let (mut include, mut exclude) = (None, None);
+    for (i, arg) in c.list.iter().enumerate() {
+        match arg {
+            Expr::Assign(a) => match a.lhs.as_ident()? {
+                "include" => include = Some(strings(&a.rhs)?),
+                "exclude" => exclude = Some(strings(&a.rhs)?),
+                "allow_empty" | "exclude_directories" => {}
+                _ => return None,
+            },
+            _ if i == 0 => include = Some(strings(arg)?),
+            _ if i == 1 => exclude = Some(strings(arg)?),
+            _ => return None,
+        }
+    }
+    Some((include?, exclude.unwrap_or_default()))
+}
+
+/// The file of package `rel` that `s`, an entry of a rule's attribute,
+/// names, read by its structure: a path (`@icons/logo.svg`, with no `//`,
+/// is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` the package, in
+/// the main repository (no repository, or `@//` and `@@//`). `None` for a
+/// label of another package or repository.
+fn package_file<'s>(rel: &str, s: &'s str) -> Option<&'s str> {
+    let rest = match s.strip_prefix('@') {
+        None => s,
+        Some(r) => match r.find("//") {
+            None => return Some(s),
+            Some(i) if r[..i].trim_start_matches('@').is_empty() => &r[i..],
+            Some(_) => return None,
+        },
+    };
+    if let Some(name) = rest.strip_prefix(':') {
+        return Some(name);
+    }
+    let Some(label) = rest.strip_prefix("//") else {
+        return Some(rest);
+    };
+    let (pkg, name) = match label.split_once(':') {
+        Some((pkg, name)) => (pkg, name),
+        None => (label, label.rsplit('/').next().unwrap_or(label)),
+    };
+    (pkg == rel).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::merge::{MergeOptions, merge_rules};
+    use crate::rule::File;
+    use orion_axl::values::SelectMerge;
+    use std::path::Path;
+
+    fn sym(imp: &str, file: Option<&str>) -> Symbol {
+        Symbol {
+            lang: "x".into(),
+            imp: imp.into(),
+            file: file.map(str::to_owned),
+        }
+    }
+
+    fn rules(src: &str) -> Vec<Rule> {
+        File::from_data(Path::new("BUILD"), "", src.as_bytes().to_vec())
+            .unwrap()
+            .rules
+    }
+
+    fn info(mergeable: &[&str], resolve: &[&str]) -> KindInfo {
+        KindInfo {
+            mergeable: mergeable.iter().map(|s| s.to_string()).collect(),
+            resolve: resolve.iter().map(|s| s.to_string()).collect(),
+            ..KindInfo::default()
+        }
+    }
+
+    /// The imports `generated`, providing a symbol for each of `files` and
+    /// the symbol `sym` of no file, still provides once merged into
+    /// `existing` (or alone, when it is empty) as a rule of package `pkg` of
+    /// a kind `info` describes.
+    fn provided(
+        pkg: &str,
+        generated: &str,
+        files: &[&str],
+        existing: &str,
+        info: &KindInfo,
+    ) -> Vec<String> {
+        let mut g = rules(generated).remove(0);
+        g.private.provides = files.iter().map(|f| sym(f, Some(f))).collect();
+        g.private.provides.push(sym("sym", None));
+        g.private.file_attrs = file_attrs(&g, pkg);
+        let merged = if existing.is_empty() {
+            g
+        } else {
+            let mut dst = rules(existing).remove(0);
+            let mut log = Vec::new();
+            merge_rules(
+                &g,
+                &mut dst,
+                &info.mergeable,
+                SelectMerge::Platforms,
+                "BUILD",
+                MergeOptions::default(),
+                &mut log,
+            );
+            dst
+        };
+        backed(&merged, pkg, info)
+            .into_iter()
+            .map(|s| s.imp.clone())
+            .collect()
+    }
+
+    const GEN: &str = r#"x(name = "lib", srcs = ["a.ts", "b.json"])"#;
+
+    #[test]
+    fn a_generated_rule_provides_every_file() {
+        let i = info(&["srcs"], &[]);
+        assert_eq!(
+            provided("p", GEN, &["a.ts", "b.json"], "", &i),
+            ["a.ts", "b.json", "sym"]
+        );
+    }
+
+    /// A rule marked `# keep` takes no `provides`; its language's `imports`
+    /// hook indexes it.
+    #[test]
+    fn a_kept_list_provides_only_the_files_it_names() {
+        let i = info(&["srcs"], &[]);
+        for (existing, want) in [
+            (
+                r#"x(name = "lib", srcs = ["a.ts"])"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (r#"x(name = "lib", srcs = ["a.ts"])  # keep"#, &[][..]),
+            (
+                "x(\n    name = \"lib\",\n    # keep\n    srcs = [\"a.ts\"],\n)",
+                &["a.ts", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", "other.ts"],  # keep
+)"#,
+                &["a.ts", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["c.ts"] + (["b.json"]),  # keep
+)"#,
+                &["b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = [":a.ts", "//p:b.json"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["//q:a.ts", "@other//p:b.json"],  # keep
+)"#,
+                &["sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["@//p:a.ts", "@@//p:b.json"],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts", MORE],  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+        ] {
+            assert_eq!(
+                provided("p", GEN, &["a.ts", "b.json"], existing, &i),
+                want,
+                "{existing}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_the_merge_keeps_provides_what_it_may_hold() {
+        let i = info(&["srcs"], &[]);
+        for (existing, want) in [
+            (
+                r#"x(name = "lib", srcs = glob(["*.ts"]))"#,
+                &["a.ts", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = glob(["*"], exclude = ["*.ts"]))"#,
+                &["b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = glob(include = ["*.json"], allow_empty = True))"#,
+                &["b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = glob(["{a,b}.*"]))"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = glob(PATTERNS))"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = ["a.ts"] + glob(["*.json"]))"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = SRCS,  # keep
+)"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = select({"//c": ["a.ts"], "//conditions:default": []}))"#,
+                &["a.ts", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = select(BRANCHES))"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+            (
+                r#"x(name = "lib", srcs = files("a.ts"))"#,
+                &["a.ts", "b.json", "sym"][..],
+            ),
+        ] {
+            assert_eq!(
+                provided("p", GEN, &["a.ts", "b.json"], existing, &i),
+                want,
+                "{existing}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_attribute_the_kind_does_not_merge_keeps_its_value() {
+        let existing = r#"x(name = "lib", srcs = ["a.ts"])"#;
+        let i = info(&[], &[]);
+        assert_eq!(
+            provided("p", GEN, &["a.ts", "b.json"], existing, &i),
+            ["a.ts", "sym"]
+        );
+    }
+
+    #[test]
+    fn an_attribute_the_merge_after_resolution_owns_holds_the_generated_files() {
+        let existing = r#"x(name = "lib", srcs = ["a.ts"])"#;
+        let i = info(&[], &["srcs"]);
+        assert_eq!(
+            provided("p", GEN, &["a.ts", "b.json"], existing, &i),
+            ["a.ts", "b.json", "sym"]
+        );
+        let kept = r#"x(name = "lib", srcs = ["a.ts"],  # keep
+)"#;
+        assert_eq!(
+            provided("p", GEN, &["a.ts", "b.json"], kept, &i),
+            ["a.ts", "sym"]
+        );
+    }
+
+    #[test]
+    fn a_value_the_merge_drops_comes_back_generated() {
+        let existing =
+            "x(\n    name = \"lib\",\n    srcs =\n        # keep\n        [\"a.ts\"],\n)";
+        let i = info(&["srcs"], &[]);
+        assert_eq!(
+            provided("p", GEN, &["a.ts", "b.json"], existing, &i),
+            ["a.ts", "b.json", "sym"]
+        );
+    }
+
+    #[test]
+    fn a_file_in_any_attribute_it_is_listed_in_is_held() {
+        let generated = r#"x(name = "lib", srcs = ["a.ts"], assets = ["logo.svg", "a.ts"])"#;
+        let existing = r#"x(name = "lib", srcs = [],  # keep
+    assets = [],  # keep
+)"#;
+        let i = info(&["srcs", "assets"], &[]);
+        assert_eq!(
+            provided("p", generated, &["a.ts", "logo.svg"], existing, &i),
+            ["sym"]
+        );
+        let assets_kept = r#"x(name = "lib", assets = ["a.ts"],  # keep
+)"#;
+        assert_eq!(
+            provided("p", generated, &["a.ts", "logo.svg"], assets_kept, &i),
+            ["a.ts", "sym"]
+        );
+    }
+
+    #[test]
+    fn a_file_the_generated_rule_lists_nowhere_is_provided() {
+        let existing = r#"x(name = "lib", srcs = [],  # keep
+)"#;
+        let i = info(&["srcs"], &[]);
+        assert_eq!(
+            provided("p", GEN, &["a.ts", "out/a.js"], existing, &i),
+            ["out/a.js", "sym"]
+        );
+    }
+
+    #[test]
+    fn an_import_of_two_files_stays_while_the_rule_holds_either() {
+        let mut g = rules(r#"x(name = "lib", srcs = ["a.js", "a.ts"])"#).remove(0);
+        g.private.provides = vec![sym("a", Some("a.ts")), sym("a", Some("a.js"))];
+        g.private.file_attrs = file_attrs(&g, "p");
+        let i = info(&["srcs"], &[]);
+        let merged = |existing: &str| -> Vec<String> {
+            let mut dst = rules(existing).remove(0);
+            merge_rules(
+                &g,
+                &mut dst,
+                &i.mergeable,
+                SelectMerge::Platforms,
+                "BUILD",
+                MergeOptions::default(),
+                &mut Vec::new(),
+            );
+            backed(&dst, "p", &i)
+                .into_iter()
+                .map(|s| format!("{} {}", s.imp, s.file.as_deref().unwrap_or("")))
+                .collect()
+        };
+        assert_eq!(
+            merged(r#"x(name = "lib", srcs = ["a.ts"])"#),
+            ["a a.ts"],
+            "once"
+        );
+        let js_kept = r#"x(name = "lib", srcs = ["a.js"],  # keep
+)"#;
+        assert_eq!(merged(js_kept), ["a a.js"]);
+        let none_kept = r#"x(name = "lib", srcs = [],  # keep
+)"#;
+        assert!(merged(none_kept).is_empty());
+    }
+
+    #[test]
+    fn files_are_found_by_how_the_generated_rule_names_them() {
+        let generated = r#"x(name = "lib", srcs = [":a.ts", "//p:b.json", "//q:c.ts"], data = glob(["*.txt"]))"#;
+        let g = {
+            let mut g = rules(generated).remove(0);
+            g.private.provides = ["a.ts", "b.json", "c.ts", "d.txt"]
+                .iter()
+                .map(|f| sym(f, Some(f)))
+                .collect();
+            g
+        };
+        let got = file_attrs(&g, "p");
+        let want: BTreeMap<String, Vec<String>> =
+            [("a.ts", "srcs"), ("b.json", "srcs"), ("d.txt", "data")]
+                .into_iter()
+                .map(|(f, a)| (f.to_owned(), vec![a.to_owned()]))
+                .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn package_files_are_read_by_structure() {
+        for (s, want) in [
+            ("a.ts", Some("a.ts")),
+            ("sub/a.ts", Some("sub/a.ts")),
+            ("@icons/logo.svg", Some("@icons/logo.svg")),
+            (":a.ts", Some("a.ts")),
+            ("//p:a.ts", Some("a.ts")),
+            ("//p", Some("p")),
+            ("//q/p", None),
+            ("//q:a.ts", None),
+            ("@//p:a.ts", Some("a.ts")),
+            ("@@//p:a.ts", Some("a.ts")),
+            ("@r//p:a.ts", None),
+            ("@@r//p:a.ts", None),
+        ] {
+            assert_eq!(package_file("p", s), want, "{s}");
+        }
+        assert_eq!(package_file("", "//:a.ts"), Some("a.ts"));
+    }
+}

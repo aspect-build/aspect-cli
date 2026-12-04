@@ -89,6 +89,7 @@ use crate::lookup;
 use crate::merge::MergeOptions;
 use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file};
 use crate::pool;
+use crate::provides;
 use crate::rule::{File, KindInfo, Load, Rule, expr_from_value, generic_kind};
 use crate::walk::{self, DirCache, Visit, WalkConfig, WalkMode, Walker};
 
@@ -3059,6 +3060,7 @@ fn generate_langs(
                     r.private.change_kind = t.change_kind;
                     r.private.lacks = t.lacks;
                     r.private.provides = t.provides;
+                    r.private.file_attrs = provides::file_attrs(&r, &v.rel);
                     r.private.data = t.private;
                     out.rules.push(r);
                 }
@@ -3460,7 +3462,8 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
 }
 
 /// Adds `r`, a rule of directory `rel`, to the index when its language says
-/// how it is imported: a generated rule by its `provides`, else through the
+/// how it is imported: a generated rule by the `provides` it still backs as
+/// merged ([`provides::backed`]), else through the
 /// `imports` hook of the language that generated it or, for a rule of a kind
 /// another language declares, of that language, as Gazelle indexes a rule
 /// by its kind.
@@ -3493,10 +3496,9 @@ fn index_rule(
     }
     let label = Label::new(&c.repo_name, rel, &r.name());
     let (imported_as, embeds) = if r.private.lang == Some(li) && !r.private.provides.is_empty() {
-        let imps = r
-            .private
-            .provides
-            .iter()
+        let info = state.kind_info(&run.langs.kinds, r).unwrap_or_default();
+        let imps = provides::backed(r, rel, &info)
+            .into_iter()
             .map(|s| ImportSpec {
                 lang: s.lang.clone(),
                 imp: s.imp.clone(),

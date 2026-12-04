@@ -482,10 +482,55 @@ Decisions, each taken where the reference and the right result part:
 
 **Sources of records**, in precedence order:
 
-1. rules in this repo, from `provides` declared at generate time or a language's
-   `imports` hook for existing rules;
+1. rules in this repo, from `provides` declared at generate time, as the merged rule
+   backs them (below), or a language's `imports` hook for existing rules;
 2. offline index files, in an Orion format of our own;
 3. `find` hooks.
+
+**The index records what a rule holds after the merge**, not what its generator
+chose for it. Gazelle indexes each rule of the merged file by calling the language's
+`Imports` on it, and its languages read the merged attributes (Go's `importpath`,
+Python's `srcs`), so a `# keep` on `srcs` decides what the rule provides. Orion's
+`imports` hooks see the merged rule the same way. aspect-gazelle's JS reads the
+sources its generator chose, kept in the rule's private data, so a rule whose
+`srcs` or `assets` the merge pins is indexed as providing files it lacks, and an
+importer depends on a target without the file. Orion's core holds a generated
+rule's `provides` to the same standard (`orion_core::provides`):
+
+- A symbol may name the file it comes from, `orion.Symbol(lang, imp, file = ...)`,
+  a path relative to the package. Before the merge, the core records the attributes
+  of the generated rule that list each such file. After it, the symbol is indexed
+  only while one of those attributes of the merged rule may hold the file.
+- An attribute the merged rule lacks, or whose value the merge after resolution
+  owns (the ownership query's `resolve` state is owned or partial), ends up the
+  generated value, so it holds every file listed in it.
+- Otherwise the merged value decides. A string or a list holds the files its
+  strings name in the package: a plain path, `:name`, or `//pkg:name` and `//pkg`
+  of this package in the main repository, through `+`, parentheses and the branches
+  of a `select()`. A `glob()` of string lists holds the files its patterns match
+  and its excludes do not. Any other value, such as a name (`SRCS`), another call,
+  or a list entry that is not a string, may hold any file, so its symbols stay.
+- A symbol of no file (a Go import path, a Kotlin package, an orion symbol), or of
+  a file the generated rule lists in no attribute, is always indexed. A rule
+  marked `# keep` takes no private data from the generated rule, as in Gazelle, so
+  it has no `provides` and its `imports` hook indexes it.
+
+Decisions:
+
+- **A value the core cannot read keeps the generator's symbols.** Dropping them
+  for a name or a macro call would leave an import the rule does satisfy
+  unresolved, a false negative; keeping them is what the reference does. A
+  `glob()` is read, its patterns matched with the core's doublestar matcher, unless
+  one holds `[`, `{` or `\`, which doublestar reads as a class, alternatives or an
+  escape where Bazel matches it literally.
+- **A label entry names only itself.** `:assets` in a pinned `srcs` may be a
+  `filegroup` holding the file, but the core reads labels as files, as
+  aspect-gazelle's `ExpandSrcs` and `pinnedSrcFiles` do; the import then depends on
+  the file itself, which still builds.
+- **Watch mode and lazy indexing need nothing new.** Which symbols a rule backs is
+  a function of the merged rule and its kind, both part of what the index stage
+  reuses a directory's records by, so an edit of a kept `srcs` merges and indexes
+  the directory again; a directory only indexed has no generated rules.
 
 **Default resolution chain** for an import placeholder: `resolution` of
 `@orion//resolve.axl`, AXL over Rust's index lookup. Each step is a function a
@@ -1234,9 +1279,11 @@ expression inside parentheses) and `.keep`
       declares, merged and loaded as that language declares it (as a Gazelle
       language may generate any kind of the binary), or a generic kind of the core
       (`alias`, `filegroup`), which Gazelle's languages emit without declaring. The
-      emitting language resolves the rule. It is indexed by its `provides`, or
-      without them through the `imports` hook of the language that declares its
-      kind, as Gazelle indexes a rule by its kind.
+      emitting language resolves the rule. It is indexed by its `provides`, a
+      symbol naming a `file` only while the merged rule holds the file (see
+      [Index and resolve](#index-and-resolve)), or without them through the
+      `imports` hook of the language that declares its kind, as Gazelle indexes a
+      rule by its kind.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
       `orion.Expr` values, `orion.Import(...)` placeholders, `orion.Select(branches)`
       (a `select`; `+` concatenates it with lists and other selects, written as
@@ -1469,9 +1516,13 @@ file relative to the repository root. The stages are in Pipeline.
   package and its ancestors (see Index and resolve); `multiple` and `ancestor`
   exclude each other.
 
-`orion.Symbol(lang, imp)`
+`orion.Symbol(lang, imp, file = None)`
 
 - Used in `provides`.
+- `file`, a path relative to the package, is the file `imp` names the rule by: the
+  rule provides `imp` only while it holds the file after the merge (see
+  [Index and resolve](#index-and-resolve)). `ctx.targets.provide` refuses it, as no
+  rule holds the files of a provider declared there.
 
 ### Errors
 

@@ -8,7 +8,8 @@
 //! source files and directories, changing imports, adding directives,
 //! editing generated BUILD files by hand, renaming packages, paths only
 //! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
-//! above, a failing cycle, a batch of only the session's own writes, a
+//! above, an edit of a kept `srcs` that changes what a rule provides, a
+//! failing cycle, a batch of only the session's own writes, a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
 //! out), a driver of the repository's own that skips resolution, and an
 //! extension's data file (`orion.data_file`) changing. Some
@@ -796,4 +797,77 @@ fn what_a_deferred_provider_resolves_through_resolves_its_importers_again() {
         "{}",
         c.output.stderr
     );
+}
+
+/// A language where the `<name>.x` files of a directory are the `srcs` of
+/// its `lib`, which provides `x:<dir>/<name>` for each, naming the file, and
+/// `<dir>--<name>.use` is a `use` importing `x:<dir>/<name>`.
+const FILES: &str = r#"load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx):
+    libs = []
+    for f in ctx.sources.src:
+        name, ext = f.path.rsplit(".", 1)
+        if ext == "x":
+            libs.append(f.path)
+        else:
+            d, imp = name.split("--")
+            ctx.targets.add("use", "use_" + name, attrs = {"dep": orion.Import("x", d + "/" + imp)})
+    if libs:
+        provides = [orion.Symbol("x", ctx.rel + "/" + f.removesuffix(".x"), file = f) for f in libs]
+        ctx.targets.add("lib", "lib", attrs = {"srcs": sorted(libs)}, provides = provides)
+
+def _resolve(ctx, rule):
+    resolution.resolve_rule(ctx, rule)
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs"]),
+        orion.kind(name = "use", resolve = ["dep"]),
+    ],
+    sources = {"src": orion.match.extensions(".x", ".use")},
+    generate = _generate,
+    resolve = _resolve,
+)
+"#;
+
+#[test]
+fn an_edit_of_kept_srcs_indexes_the_rule_again() {
+    let (_dir, specs) = inline_language(FILES);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("a/one.x", ""),
+            ("a/two.x", ""),
+            ("c/a--two.use", ""),
+        ],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//a:lib\""));
+
+    let kept =
+        |srcs: &str| format!("lib(\n    name = \"lib\",\n    # keep\n    srcs = [{srcs}],\n)\n");
+    s.write("a/BUILD.bazel", &kept("\"one.x\""));
+    s.cycle("srcs kept without two.x", &["a/BUILD.bazel"]);
+    assert!(!s.read("c/BUILD.bazel").contains("dep ="));
+
+    s.write("a/BUILD.bazel", &kept("\"one.x\", \"two.x\""));
+    s.cycle("two.x added to the kept srcs", &["a/BUILD.bazel"]);
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//a:lib\""));
+
+    s.write("a/BUILD.bazel", &kept("\"one.x\""));
+    s.cycle("two.x removed again", &["a/BUILD.bazel"]);
+    assert!(!s.read("c/BUILD.bazel").contains("dep ="));
+
+    s.write(
+        "a/BUILD.bazel",
+        "lib(\n    name = \"lib\",\n    srcs = [\"one.x\"],\n)\n",
+    );
+    s.cycle("the keep removed", &["a/BUILD.bazel"]);
+    assert!(s.read("c/BUILD.bazel").contains("dep = \"//a:lib\""));
 }

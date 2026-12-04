@@ -249,24 +249,27 @@ impl<'v> StarlarkValue<'v> for Import {
     }
 }
 
-/// Something a generated rule provides to the index: `orion.Symbol(lang, imp)`.
+/// Something a generated rule provides to the index: `orion.Symbol(lang,
+/// imp, file = None)`. With `file`, the rule provides `imp` only while it
+/// holds that file after the merge (see `orion_core::provides`).
 #[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Display,
-    ProvidesStaticType,
-    NoSerialize,
-    Allocative,
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, ProvidesStaticType, NoSerialize, Allocative,
 )]
-#[display("orion.Symbol({lang:?}, {imp:?})")]
 pub struct Symbol {
     pub lang: String,
     pub imp: String,
+    /// The package-relative path of the file `imp` names the rule by.
+    pub file: Option<String>,
+}
+
+impl std::fmt::Display for Symbol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "orion.Symbol({:?}, {:?}", self.lang, self.imp)?;
+        if let Some(file) = &self.file {
+            write!(f, ", file = {file:?}")?;
+        }
+        write!(f, ")")
+    }
 }
 
 starlark_simple_value!(Symbol);
@@ -277,12 +280,16 @@ impl<'v> StarlarkValue<'v> for Symbol {
         match attr {
             "lang" => Some(heap.alloc(self.lang.as_str())),
             "imp" => Some(heap.alloc(self.imp.as_str())),
+            "file" => Some(match &self.file {
+                Some(file) => heap.alloc(file.as_str()),
+                None => Value::new_none(),
+            }),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["lang".to_owned(), "imp".to_owned()]
+        vec!["lang".to_owned(), "imp".to_owned(), "file".to_owned()]
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {

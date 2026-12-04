@@ -922,6 +922,11 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// and later languages' `generate` (through `ctx.other_gen`) read it with
     /// `rule.private(key)`. Its values are those of attributes.
     ///
+    /// `provides` is what the index finds the rule by. A symbol naming a
+    /// `file` counts only while the rule, as merged into the BUILD file,
+    /// holds that file in an attribute this call lists it in (see
+    /// `orion_core::provides`).
+    ///
     /// With `change_kind`, an existing rule of the same name that merges as
     /// another kind (through `map_kind` and `alias_kind`) takes `kind`
     /// before the merge, instead of the merge refusing it. `lacks` names
@@ -1000,7 +1005,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// applying, through the index of this language (see `ctx.find`). An
     /// import of one rule takes the rules that provide it before any
     /// provider declared so. A provider named twice is indexed with both
-    /// lists.
+    /// lists. A symbol here names no `file`, which only a rule can hold.
     fn provide<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] provider: Value<'v>,
@@ -1019,6 +1024,11 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                 provider.get_type()
             );
         };
+        if let Some(s) = provides.items.iter().find(|s| s.file.is_some()) {
+            anyhow::bail!(
+                "ctx.targets.provide: {s} names a file, which only `ctx.targets.add` takes: a symbol's file counts while its rule holds the file, and a provider declared here is no rule"
+            );
+        }
         let this = Targets::of(this);
         this.emitted
             .lock()

@@ -91,6 +91,10 @@ pub struct Private {
     pub lacks: Vec<String>,
     /// What the rule provides to the index.
     pub provides: Vec<Symbol>,
+    /// For each file a symbol of `provides` names, the attributes the
+    /// generated rule lists it in, which decide whether the merged rule still
+    /// provides it (see [`crate::provides`]).
+    pub file_attrs: BTreeMap<String, Vec<String>>,
     /// Attributes holding `orion.Import` placeholders, set when the rule is
     /// resolved.
     pub pending: Vec<(String, AttrValue)>,

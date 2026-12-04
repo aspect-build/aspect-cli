@@ -243,14 +243,25 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         })
     }
 
-    /// Something a generated rule provides to the index.
+    /// Something a generated rule provides to the index. `file`, a path
+    /// relative to the rule's package, is the file `imp` names the rule by:
+    /// the rule then provides `imp` only while it holds the file after the
+    /// merge, as read from the attributes the rule lists the file in (a
+    /// pinned `srcs` may not hold every file the generator chose). A symbol
+    /// of no file, such as a Go import path, is always provided.
+    /// `ctx.targets.provide` takes no `file`, as no rule holds its files.
     #[allow(non_snake_case)]
     #[starlark(as_type = Symbol)]
     fn Symbol(
         #[starlark(require = pos)] lang: String,
         #[starlark(require = pos)] imp: String,
+        #[starlark(require = named, default = NoneOr::None)] file: NoneOr<String>,
     ) -> anyhow::Result<Symbol> {
-        Ok(Symbol { lang, imp })
+        Ok(Symbol {
+            lang,
+            imp,
+            file: file.into_option(),
+        })
     }
 
     /// An import of `imp` in language `lang`, as an index key.
