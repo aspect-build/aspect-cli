@@ -213,24 +213,7 @@ def _parse_label(value: str, refused: str) -> str:
     err = labels.parse_error(v)
     if err != None:
         fail(refused + err)
-    repo = ""
-    if v.startswith("@"):
-        i = v.find("//")
-        if i < 0:
-            fail("invalid label %r" % value)
-        repo = v[:i]
-        v = v[i:]
-    if v.startswith("//"):
-        rest = v[2:]
-        pkg, name = (rest.split(":", 1) + [""])[:2] if ":" in rest else (rest, paths.base(rest))
-        if name == pkg.rsplit("/", 1)[-1] and pkg != "":
-            return "%s//%s" % (repo, pkg)
-        return "%s//%s:%s" % (repo, pkg, name)
-    if v.startswith(":"):
-        return v
-    if v == "" or "/" in v and ":" not in v and v.startswith("/"):
-        fail("invalid label %r" % value)
-    return ":" + v if ":" not in v else v
+    return labels.format(labels.parse(v))
 
 def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
     """`readDirectives`: each JS directive of the directory, in file order."""
@@ -262,7 +245,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             g = find_group(c, group)
             if g == None:
                 fail("Invalid js_visibility: Target %r not found in %r" % (group, c["rel"]))
-            g["visibility"] = [_parse_label(l, "Invalid js_visibility: invalid label %r for visibility: " % l) for l in labels]
+            g["visibility"] = [_parse_label(l, "Invalid js_visibility: invalid label %s for visibility: " % orion.go_quote(l)) for l in labels]
         elif key == "js_pnpm_lockfile":
             c["lock_rel"] = c["rel"]
             c["lock_path"] = paths.clean(value)
