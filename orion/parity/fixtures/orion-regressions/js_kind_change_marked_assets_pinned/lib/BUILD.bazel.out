@@ -1,0 +1,16 @@
+# A # keep line between `=` and the value marks the value, which the merge
+# drops with its kept entries, so the imported logo.svg goes too and the
+# pinned srcs don't hold it.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "lib",
+    srcs = ["index.d.ts"],  # keep
+    assets =
+        # keep
+        [
+            "logo.svg",
+            "other.css",  # keep
+        ],
+)

@@ -17,8 +17,9 @@
 //! by its [`Verdict`], which [`merge_attr_values`] acts on and [`ownership`]
 //! reports to languages as the ownership query (`rule.ownership(key,
 //! phase)`), with the attributes the rule's kind merges in each phase, so the
-//! two cannot disagree. Where a `# keep` comment lands, and so what it marks,
-//! is described in [`orion_axl::ownership`].
+//! two cannot disagree. The kind-change step ([`crate::kind_change`]) acts on
+//! the same answer. Where a `# keep` comment lands, and so what it marks, is
+//! described in [`orion_axl::ownership`].
 //!
 //! The fixes languages run on existing files use the same shapes:
 //! [`flatten_expr`] (Gazelle's `FlattenExpr`) makes such a value one sorted
@@ -221,8 +222,11 @@ fn entry_lists<'a>(e: &'a Expr, out: &mut Vec<&'a ListExpr>) {
 /// has no such attribute. Each phase's state comes from the attribute's
 /// [`Verdict`] in that phase's merge, `info`'s attributes for it and the
 /// rule's own mark, in that order of precedence: the attribute's mark, an
-/// attribute the phase does not merge, the rule's mark, the value. The kept
-/// entries are reported whatever the states.
+/// attribute the phase does not merge, the rule's mark, the value. The
+/// kind-change step's state is the merge before resolution's for an
+/// attribute it merges, whatever `info` says, and is what
+/// [`crate::kind_change`] acts on. The kept entries are reported whatever
+/// the states.
 ///
 /// A state is what the merge does when the generated rule has the
 /// attribute. Without a generated value, the merge reads the existing one as
@@ -235,10 +239,10 @@ fn entry_lists<'a>(e: &'a Expr, out: &mut Vec<&'a ListExpr>) {
 pub fn ownership(rule: &Rule, key: &str, info: &KindInfo) -> Option<Ownership> {
     let assign = rule.attr_assign(key)?;
     let kept_entries = kept_entries(&assign.rhs);
-    let state = |attrs: &[String], selects: SelectMerge| {
+    let state = |merged: bool, selects: SelectMerge| {
         if is_kept(&assign.comments) {
             State::Kept(KeptBy::Attr)
-        } else if !attrs.iter().any(|a| a == key) {
+        } else if !merged {
             State::Unmanaged
         } else if rule.should_keep() {
             State::Kept(KeptBy::Rule)
@@ -251,9 +255,11 @@ pub fn ownership(rule: &Rule, key: &str, info: &KindInfo) -> Option<Ownership> {
             }
         }
     };
+    let merges = |attrs: &[String]| attrs.iter().any(|a| a == key);
     Some(Ownership {
-        generate: state(&info.mergeable, SelectMerge::Platforms),
-        resolve: state(&info.resolve, info.select_merge),
+        generate: state(merges(&info.mergeable), SelectMerge::Platforms),
+        resolve: state(merges(&info.resolve), info.select_merge),
+        kind_change: state(true, SelectMerge::Platforms),
         kept_entries,
     })
 }
@@ -1474,6 +1480,7 @@ x(
             Ownership {
                 generate: Kept(Rule),
                 resolve: Unmanaged,
+                kind_change: Kept(Rule),
                 kept_entries: vec![]
             }
         );
@@ -1580,7 +1587,9 @@ x(
     /// Each phase's merge does what the ownership query says: for every
     /// kind the extensions declare, under each `select_merge` mode, for each
     /// attribute the kind merges and one it does not, every value form, on
-    /// a rule marked `# keep` or not, with a generated list and with none.
+    /// a rule marked `# keep` or not, with a generated list and with none;
+    /// and the kind-change step's answer is what the merge before
+    /// resolution does with the attribute alone and no generated value.
     #[test]
     fn the_merge_agrees_with_the_ownership_query() {
         let show = |e: Option<&Expr>| {
@@ -1624,12 +1633,17 @@ x(
                             let assign = old.attr_assign(attr).unwrap();
                             let marked_value =
                                 !is_kept(&assign.comments) && is_kept(assign.rhs.comments());
-                            for phase in [Phase::Generate, Phase::Resolve] {
+                            let alone = vec![attr.to_owned()];
+                            for phase in [Phase::Generate, Phase::Resolve, Phase::KindChange] {
                                 let (merged, phase_selects) = match phase {
                                     Phase::Generate => (&info.mergeable, SelectMerge::Platforms),
                                     Phase::Resolve => (&info.resolve, info.select_merge),
+                                    Phase::KindChange => (&alone, SelectMerge::Platforms),
                                 };
                                 for (generated, src) in [(true, &with), (false, &without)] {
+                                    if phase == Phase::KindChange && generated {
+                                        continue;
+                                    }
                                     let state = if generated {
                                         o.state(phase)
                                     } else {

@@ -913,9 +913,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// attributes `kind` does not have. Before the merge the core removes
     /// the existing rule's values of the attributes `kind` lacks: those in
     /// `lacks`, and on a kind change those the old kind merges and `kind`
-    /// does not. A value the user owns (kept, or not a plain list or
-    /// literal) fails the run instead, naming the rule and attribute; a
-    /// rule marked `# keep` keeps its kind. See `orion_core::kind_change`.
+    /// does not. A value the merge would keep (`rule.ownership(key, phase =
+    /// "kind_change")` is not `"owned"`) fails the run instead, naming the
+    /// rule and attribute; a rule marked `# keep` is left as it is. See
+    /// `orion_core::kind_change`.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,

@@ -65,7 +65,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use orion_axl::ownership::Ownership;
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
@@ -668,9 +667,9 @@ fn rule_view(r: &Rule, kind: &str, info: Option<&KindInfo>) -> Arc<RuleView> {
         ownership: r
             .attr_keys()
             .into_iter()
-            .filter_map(|k| {
-                let o = r.ownership(&k, info)?;
-                (o != Ownership::UNMANAGED).then_some((k, o))
+            .map(|k| {
+                let o = r.ownership(&k, info).expect("a listed key is an attribute");
+                (k, o)
             })
             .collect(),
         keep: r.should_keep(),

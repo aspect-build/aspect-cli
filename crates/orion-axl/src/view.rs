@@ -208,9 +208,8 @@ pub struct RuleView {
     pub args: Vec<AttrValue>,
     /// The private data the rule was generated with.
     pub private: Vec<(String, AttrValue)>,
-    /// The answer of the ownership query for each attribute some merge
-    /// manages, marked `# keep` or with kept entries; an attribute missing
-    /// here is unmanaged, with no kept entries.
+    /// The answer of the ownership query for each attribute; an attribute
+    /// missing here is unmanaged in every phase, with no kept entries.
     pub ownership: Vec<(String, Ownership)>,
     /// Whether the rule itself is marked `# keep`.
     pub keep: bool,
@@ -609,8 +608,9 @@ fn rule_methods(registry: &mut MethodsBuilder) {
     }
 
     /// What `phase`'s merge (`"generate"`, before resolution, the default,
-    /// or `"resolve"`, after it) does with attribute `key`, or None when the
-    /// rule has no such attribute: a struct of `state` (`"owned"`,
+    /// `"resolve"`, after it, or `"kind_change"`, the kind-change step's
+    /// merge of an attribute the new kind lacks) does with attribute `key`,
+    /// or None when the rule has no such attribute: a struct of `state` (`"owned"`,
     /// `"partial"`, `"kept"` or `"unmanaged"`), `kept_by` (why a kept value is
     /// kept: `"attr"`, `"rule"` or `"value"`, else None) and `kept_entries`
     /// (the entries marked `# keep`, each a plain value or an `orion.Expr`).
@@ -622,7 +622,9 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         let phase = Phase::parse(phase).ok_or_else(|| {
-            anyhow::anyhow!("ownership: phase must be \"generate\" or \"resolve\", got {phase:?}")
+            anyhow::anyhow!(
+                "ownership: phase must be \"generate\", \"resolve\" or \"kind_change\", got {phase:?}"
+            )
         })?;
         let Some(o) = Rule::of(this).view.ownership(key) else {
             return Ok(Value::new_none());

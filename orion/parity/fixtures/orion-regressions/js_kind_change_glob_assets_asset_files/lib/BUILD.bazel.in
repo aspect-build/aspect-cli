@@ -1,0 +1,10 @@
+# assets that can't be removed are reported before a js_asset_files match
+# the pinned srcs can't take.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "lib",
+    srcs = ["index.d.ts"],  # keep
+    assets = glob(["*.svg"]),
+)

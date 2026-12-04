@@ -925,9 +925,9 @@ lang = orion.language(
 /// The kind-change step compares the existing and generated kinds as the
 /// merge matches them, through `map_kind` chains and `alias_kind`
 /// wrappers, drops the values the generator owns of attributes the new kind
-/// lacks (with `lacks`, also without a kind change), leaves a kept rule's
-/// kind alone, and fails a run with a value it cannot remove, which then
-/// writes nothing.
+/// lacks (with `lacks`, also without a kind change), leaves a kept rule as
+/// it is, and fails a run with a value it cannot remove, which then writes
+/// nothing.
 #[test]
 fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() {
     const CHAIN: &str =
@@ -953,11 +953,10 @@ fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() 
     let root = tmp.path().canonicalize().unwrap();
     let mut files = vec![("WORKSPACE".to_owned(), String::new())];
     for (dir, directives, kind, lacks, _, _) in &cases {
-        // A kept rule with values a `bin` lacks is refused, tested below.
         let attrs = if kind.starts_with("# keep") {
-            ""
+            "    assets = [],\n"
         } else {
-            "    assets = [\"x.json\"],\n    opt = \"o\",\n"
+            "    assets = [\"x.json\"],\n    opt = OPT,\n"
         };
         files.push((
             format!("{dir}/BUILD.bazel"),
@@ -988,6 +987,8 @@ fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() 
                 build.contains("opt") && !build.contains("x.json"),
                 "{dir}:\n{build}"
             );
+        } else if *dir == "kept" {
+            assert!(build.contains("assets = []"), "{dir}:\n{build}");
         } else {
             assert_eq!(build.contains("x.json"), *keeps, "{dir}:\n{build}");
             assert_eq!(build.contains("opt"), *keeps, "{dir}:\n{build}");
@@ -996,22 +997,17 @@ fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() 
 
     std::fs::write(
         root.join("plain/BUILD.bazel"),
-        "lib(\n    name = \"n\",\n    srcs = [\"old.src\"],\n    assets = [\"x.json\"],  # keep\n    opt = OPT,\n)\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("kept/BUILD.bazel"),
-        "# keep\nlib(\n    name = \"n\",\n    srcs = [\"old.src\"],\n    assets = [],\n)\n",
+        "lib(\n    name = \"n\",\n    srcs = [\"old.src\"],\n    assets = [\"x.json\"],  # keep\n    opt = glob([\"*\"]),\n)\n",
     )
     .unwrap();
     std::fs::write(root.join("chain_mid/b.src"), "").unwrap();
     let before = read_tree(&root);
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert!(!out.stderr.contains("//kept"), "{}", out.stderr);
     for (dir, attr, why) in [
         ("plain", "assets", "the attribute is marked # keep"),
         ("plain", "opt", "its value is not a plain list"),
-        ("kept", "assets", "the rule is marked # keep"),
     ] {
         assert!(
             out.stderr.contains(&format!(
@@ -1022,6 +1018,62 @@ fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() 
         );
     }
     assert_eq!(read_tree(&root), before);
+}
+
+/// When a `ts_project` becomes a `js_library`, JS reports `assets` the kind
+/// change can't remove before a `js_asset_files` match its pinned `srcs`
+/// can't take, as aspect-gazelle does, and leaves a rule marked `# keep`, a
+/// `ts_project` still, as it is.
+#[test]
+fn js_kind_change_errors_and_kept_rules() {
+    let js = repo_languages(&[("extensions/js", "js.axl", "js")]);
+    let ts_project = |marks: &str, attrs: &str| {
+        format!(
+            "load(\"@aspect_rules_ts//ts:defs.bzl\", \"ts_project\")\n\n{marks}ts_project(\n    name = \"lib\",\n{attrs})\n"
+        )
+    };
+    let dts = ("lib/index.d.ts", "export declare const x: number;\n");
+    let glob = ts_project(
+        "",
+        "    srcs = [\"index.d.ts\"],  # keep\n    assets = glob([\"*.svg\"]),\n",
+    );
+    let kept = ts_project(
+        "# keep\n",
+        "    srcs = [\"index.ts\"],\n    declaration = True,\n    tsconfig = TS,\n",
+    );
+    let cases: [(Vec<(&str, &str)>, i32, &str); 2] = [
+        (
+            vec![
+                dts,
+                ("lib/x.png", ""),
+                ("BUILD.bazel", "# gazelle:js_asset_files **/*.png\n"),
+                ("lib/BUILD.bazel", &glob),
+            ],
+            1,
+            "gazelle can't remove its \"assets\" because they are kept or not a plain list",
+        ),
+        (vec![dts, ("lib/BUILD.bazel", &kept)], 0, ""),
+    ];
+    for (files, code, want) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("MODULE.bazel", "")]);
+        write_tree(&root, &files);
+        let before = read_tree(&root);
+        let opts = Options {
+            aspect_gazelle: true,
+            ..options(&root)
+        };
+        let out = run(&js, &opts);
+        assert_eq!(out.exit_code, code, "{}", out.stderr);
+        assert!(
+            out.stderr.contains(want),
+            "want {want:?} in:\n{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("js_asset_files"), "{}", out.stderr);
+        assert_eq!(read_tree(&root), before);
+    }
 }
 
 /// A tree of `n` directories, each with a source and a use of its parent's.

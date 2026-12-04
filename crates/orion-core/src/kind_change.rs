@@ -13,51 +13,48 @@
 //! 1. The attributes the new kind lacks are the ones the language names in
 //!    `lacks`, and on a kind change also those the old kind's merge info
 //!    merges (before or after resolution) and the new kind's does not.
-//! 2. Each such attribute of the existing rule goes when the generator owns
-//!    its value: a plain list none of whose entries is marked `# keep`, or a
-//!    string, a number, `True`, `False` or `None`. A value marked `# keep`
-//!    itself, on a line of its own between `=` and the value, goes as the
-//!    merge drops it. Everything else is the user's and survives: a value
-//!    under a rule or attribute `# keep`, a list with a kept entry, and any
-//!    other value (a name, a `glob()`, a `select()`, a concatenation, a
-//!    dict), which the generator cannot have written.
+//! 2. Each such attribute fares as the ownership query's kind-change answer
+//!    says ([`crate::merge::ownership`], [`Phase::KindChange`]): as the merge
+//!    before resolution fares with an attribute it merges and the generated
+//!    rule lacks. An owned value goes: a list none of whose entries is marked
+//!    `# keep`, a value itself marked `# keep` (a `# keep` line between `=`
+//!    and the value, which the merge drops with its entries), a scalar, a
+//!    name, a tuple or a dict. Any other value survives: one under an attribute
+//!    `# keep`, a list with a kept entry, or a value the merge can't merge,
+//!    such as a `glob()`, a `select()` not keyed by platform, a list plus
+//!    either, or two lists.
 //! 3. A surviving value fails the step, naming the rule and the attribute,
 //!    and leaves the rule as it was: the step works on a copy and keeps it
 //!    only when every value could go, so a failed generation leaves nothing
 //!    half-changed (and a failed run writes nothing).
-//! 4. Otherwise the rule takes the new kind, unless it is marked `# keep`:
-//!    a kept rule keeps its kind, and the generated rule then meets a rule of
-//!    its name and another kind, which the merge leaves alone.
+//! 4. Otherwise the rule takes the new kind.
+//!
+//! A rule marked `# keep` is left as it is, as the merge leaves it: it keeps
+//! its kind and every attribute, and the generated rule then meets a rule of
+//! its name and another kind, which the merge leaves alone.
 //!
 //! The comparison of the two kinds and the old kind's merge info come from the
 //! caller, which looks them up as the ownership query does.
 
-use orion_axl::ownership::is_kept;
-use starlark_cst::Expr;
+use orion_axl::ownership::{KeptBy, Phase, State};
 
 use crate::rule::{KindInfo, Rule};
 
 /// Why a value of an attribute the new kind lacks survives the step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Survives {
-    /// The rule is marked `# keep`.
-    KeptRule,
     /// The attribute is marked `# keep`.
     KeptAttr,
     /// An entry of the list is marked `# keep`.
     KeptEntry,
-    /// The value is neither a plain list nor a literal scalar.
-    NotAList,
+    /// The merge can't merge the value.
+    Unmergeable,
 }
 
 impl Survives {
     /// The reason and the way out, as the error states them.
     fn reason(self) -> (&'static str, &'static str) {
         match self {
-            Survives::KeptRule => (
-                "the rule is marked # keep",
-                "remove the rule's # keep, or the attribute",
-            ),
             Survives::KeptAttr => (
                 "the attribute is marked # keep",
                 "remove its # keep, or the attribute",
@@ -66,7 +63,7 @@ impl Survives {
                 "an entry of it is marked # keep",
                 "remove the entry's # keep, or the attribute",
             ),
-            Survives::NotAList => (
+            Survives::Unmergeable => (
                 "its value is not a plain list",
                 "make it a plain list, or remove the attribute",
             ),
@@ -100,9 +97,13 @@ pub struct Change<'a> {
 
 /// Applies `change` to `existing`: the rule with every value of an attribute
 /// the new kind lacks removed and its kind changed, `Ok(None)` when nothing
-/// changes, or every value that survives, in attribute name order, when the
-/// rule cannot be reconciled. See the module docs.
+/// changes (as for a rule marked `# keep`), or every value that survives, in
+/// attribute name order, when the rule cannot be reconciled. See the module
+/// docs.
 pub fn reconcile(existing: &Rule, change: Change<'_>) -> Result<Option<Rule>, Vec<Refusal>> {
+    if existing.should_keep() {
+        return Ok(None);
+    }
     let lacked = lacked_attrs(existing, &change);
     let refusals: Vec<Refusal> = lacked
         .iter()
@@ -116,15 +117,14 @@ pub fn reconcile(existing: &Rule, change: Change<'_>) -> Result<Option<Rule>, Ve
     if !refusals.is_empty() {
         return Err(refusals);
     }
-    let retype = change.changes_kind && !existing.should_keep();
-    if lacked.is_empty() && !retype {
+    if lacked.is_empty() && !change.changes_kind {
         return Ok(None);
     }
     let mut r = existing.clone();
     for a in &lacked {
         r.del_attr(a);
     }
-    if retype {
+    if change.changes_kind {
         r.set_kind(change.kind);
     }
     Ok(Some(r))
@@ -146,22 +146,18 @@ fn lacked_attrs(existing: &Rule, change: &Change<'_>) -> Vec<String> {
         .collect()
 }
 
-/// Why the value of attribute `key` of `r` survives the step, or `None` when
-/// the generator owns it and it goes.
+/// Why the value of attribute `key` of `r`, a rule not marked `# keep`,
+/// survives the step, or `None` when the generator owns it and it goes: the
+/// ownership query's kind-change answer, whatever the kind merges.
 fn survives(r: &Rule, key: &str) -> Option<Survives> {
-    if r.should_keep() {
-        return Some(Survives::KeptRule);
-    }
-    let assign = r.attr_assign(key)?;
-    if is_kept(&assign.comments) {
-        return Some(Survives::KeptAttr);
-    }
-    match &assign.rhs {
-        Expr::List(l) => (!is_kept(&l.comments) && l.list.iter().any(|e| is_kept(e.comments())))
-            .then_some(Survives::KeptEntry),
-        Expr::String(_) | Expr::Literal(_) => None,
-        Expr::Ident(i) if matches!(i.name.as_str(), "True" | "False" | "None") => None,
-        _ => Some(Survives::NotAList),
+    match r
+        .ownership(key, &KindInfo::default())?
+        .state(Phase::KindChange)
+    {
+        State::Kept(KeptBy::Attr) => Some(Survives::KeptAttr),
+        State::Kept(KeptBy::Value) => Some(Survives::Unmergeable),
+        State::Partial => Some(Survives::KeptEntry),
+        State::Kept(KeptBy::Rule) | State::Owned | State::Unmanaged => None,
     }
 }
 
@@ -297,13 +293,16 @@ mod tests {
                 "assets = [\n        \"a.svg\",  # keep\n        \"b.svg\",\n    ],",
                 Survives::KeptEntry,
             ),
-            ("assets = glob([\"*.svg\"]),", Survives::NotAList),
+            ("assets = glob([\"*.svg\"]),", Survives::Unmergeable),
             (
-                "assets = [\"a.svg\"] + select({\"//conditions:default\": []}),",
-                Survives::NotAList,
+                "assets = [\"a.svg\"] + select({\":cfg\": []}),",
+                Survives::Unmergeable,
             ),
-            ("assets = ASSETS,", Survives::NotAList),
-            ("tsconfig = {\"compilerOptions\": {}},", Survives::NotAList),
+            ("assets = [\"a.svg\"] + [\"b.svg\"],", Survives::Unmergeable),
+            (
+                "tsconfig = select({\":cfg\": \":a\"}),",
+                Survives::Unmergeable,
+            ),
         ];
         for (attr, why) in cases {
             let r = rule(&format!(
@@ -325,13 +324,21 @@ mod tests {
         }
     }
 
+    /// What the merge owns goes, as the merge removes it: a list with no
+    /// kept entry, a value marked `# keep` itself with its kept entries, and
+    /// any value the merge reads as platform strings, such as a scalar, a
+    /// name, a tuple or a dict.
     #[test]
-    fn owned_values_of_every_literal_shape_go() {
+    fn owned_values_go() {
         let (old, new) = (ts(), js());
         for attr in [
             "assets = [],",
-            "assets =\n        # keep\n        [\"a.svg\"],",
+            "assets =\n        # keep\n        [\n            \"a.svg\",\n            \"b.svg\",  # keep\n        ],",
+            "assets = ASSETS,",
+            "assets = (\"a.svg\",),",
             "tsconfig = \":tsconfig\",",
+            "tsconfig = TS,",
+            "tsconfig = {\"compilerOptions\": {}},",
             "declaration = False,",
             "declaration = None,",
             "declaration = 1,",
@@ -344,20 +351,21 @@ mod tests {
         }
     }
 
+    /// A kept rule keeps its kind and every attribute, even one `lacks`
+    /// names, so nothing is refused.
     #[test]
-    fn a_kept_rule_keeps_its_kind_and_refuses_lacked_values() {
+    fn a_kept_rule_is_left_as_it_is() {
         let (old, new) = (ts(), js());
-        let bare = rule("# keep\nts_project(name = \"lib\", srcs = [\"a.ts\"], data = [\"d\"])\n");
-        assert!(reconcile(&bare, change(&old, &new, &[])).unwrap().is_none());
-        let r =
-            rule("# keep\nts_project(name = \"lib\", srcs = [\"a.ts\"], assets = [\"a.svg\"])\n");
-        assert_eq!(
-            reconcile(&r, change(&old, &new, &[])).unwrap_err(),
-            vec![Refusal {
-                attr: "assets".into(),
-                why: Survives::KeptRule
-            }]
+        let lacks = ["assets".to_string()];
+        let r = rule(
+            "# keep\nts_project(name = \"lib\", srcs = [\"a.ts\"], assets = [\"a.svg\"], declaration = True)\n",
         );
+        assert!(reconcile(&r, change(&old, &new, &lacks)).unwrap().is_none());
+        let c = Change {
+            changes_kind: false,
+            ..change(&old, &new, &lacks)
+        };
+        assert!(reconcile(&r, c).unwrap().is_none());
     }
 
     #[test]

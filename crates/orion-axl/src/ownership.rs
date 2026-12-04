@@ -1,8 +1,9 @@
 //! Who manages an attribute of an existing rule, and the `# keep` marks that
 //! decide it: the types of the ownership query, which orion-core computes for
-//! each merge, before and after resolution, from the rule's kind info and the
-//! same verdict its merge acts on (`orion_core::merge::ownership`), and which
-//! callbacks read as `rule.ownership(key, phase = "generate")`.
+//! each merge, before and after resolution, and for the kind-change step,
+//! from the rule's kind info and the same verdict its merge acts on
+//! (`orion_core::merge::ownership`), and which callbacks read as
+//! `rule.ownership(key, phase = "generate")`.
 //!
 //! A `# keep` mark is a comment `# keep` or `# keep: <reason>` that the parser
 //! attached to a node: a whole-line comment before it, or an end-of-line
@@ -55,21 +56,26 @@ pub fn remove_keep(comments: &Comments) -> Comments {
 }
 
 /// The merge an ownership answer is about: the one before resolution, which
-/// merges a kind's `mergeable` attributes as platform strings, or the one
-/// after it, which merges its `resolve` attributes as its `select_merge`
-/// says.
+/// merges a kind's `mergeable` attributes as platform strings, the one after
+/// it, which merges its `resolve` attributes as its `select_merge` says, or
+/// the kind-change step (`orion_core::kind_change`), which merges an
+/// attribute the new kind lacks as the merge before resolution merges an
+/// attribute only the existing rule has, whatever the rule's kind merges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Generate,
     Resolve,
+    KindChange,
 }
 
 impl Phase {
-    /// The phase a callback names: `"generate"` or `"resolve"`.
+    /// The phase a callback names: `"generate"`, `"resolve"` or
+    /// `"kind_change"`.
     pub fn parse(name: &str) -> Option<Phase> {
         match name {
             "generate" => Some(Phase::Generate),
             "resolve" => Some(Phase::Resolve),
+            "kind_change" => Some(Phase::KindChange),
             _ => None,
         }
     }
@@ -108,7 +114,7 @@ pub enum State {
     /// The rule's kind does not merge the attribute in this phase, so the
     /// merge leaves it as it is, whatever it holds: a hand-written `assets`
     /// on a `js_library`, `deps` before resolution, or any attribute of a
-    /// kind no language declares.
+    /// kind no language declares. Never the kind-change step's answer.
     Unmanaged,
 }
 
@@ -142,17 +148,18 @@ impl State {
 pub struct Ownership {
     pub generate: State,
     pub resolve: State,
+    pub kind_change: State,
     /// The entries marked `# keep`, in file order: those of the value's list
     /// and of its `select()` branches. Reported whatever the state.
     pub kept_entries: Vec<ExprValue>,
 }
 
 impl Ownership {
-    /// An attribute no merge touches and with no kept entries, as an
-    /// attribute of a rule whose kind no language declares.
+    /// An attribute no merge touches and with no kept entries.
     pub const UNMANAGED: Ownership = Ownership {
         generate: State::Unmanaged,
         resolve: State::Unmanaged,
+        kind_change: State::Unmanaged,
         kept_entries: Vec::new(),
     };
 
@@ -161,6 +168,7 @@ impl Ownership {
         match phase {
             Phase::Generate => self.generate,
             Phase::Resolve => self.resolve,
+            Phase::KindChange => self.kind_change,
         }
     }
 }

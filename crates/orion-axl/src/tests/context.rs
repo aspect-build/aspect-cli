@@ -308,6 +308,7 @@ def _ownership(r):
         str(len(srcs.kept_entries)),
         r.ownership("srcs", phase = "resolve").state,
         r.ownership("deps", phase = "resolve").kept_by,
+        r.ownership("srcs", phase = "kind_change").state,
         str(r.ownership("none")),
         str(len(entries)),
         str(entries[2].keep),
@@ -383,6 +384,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
                 Ownership {
                     generate: State::Owned,
                     resolve: State::Unmanaged,
+                    kind_change: State::Partial,
                     kept_entries: Vec::new(),
                 },
             ),
@@ -391,6 +393,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
                 Ownership {
                     generate: State::Kept(KeptBy::Attr),
                     resolve: State::Kept(KeptBy::Rule),
+                    kind_change: State::Kept(KeptBy::Attr),
                     kept_entries: kept,
                 },
             ),
@@ -433,6 +436,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
                     "0",
                     "unmanaged",
                     "rule",
+                    "partial",
                     "None",
                     "3",
                     "True",

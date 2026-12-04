@@ -525,7 +525,7 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
     return src
 
 def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, which the core removes or refuses (`lacks`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -561,14 +561,12 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     attrs = {}
     all_sources = sorted(sources.keys())
     existing = _existing(ctx, name)
-    assets_refused = False
     keeps_assets = False
     if kind == "js_library" and existing != None:
         keeps_assets = _keeps_assets(ctx, existing)
         if not keeps_assets and "assets" in existing.attrs:
-            assets_refused = _assets_survive(existing)
-            if not assets_refused:
-                _check_pinned_assets(ctx, existing, name, all_sources, custom_assets)
+            _check_assets_removable(ctx, existing, name)
+            _check_pinned_assets(ctx, existing, name, all_sources, custom_assets)
     if kind == "ts_project":
         src_files = [s for s in all_sources if s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s)))]
         asset_files = [s for s in all_sources if not (s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s))))]
@@ -576,7 +574,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         if asset_files:
             attrs["assets"] = asset_files
     else:
-        if custom_assets and existing != None and not assets_refused and (existing.keep or _srcs_pinned(existing) or (keeps_assets and "assets" in existing.attrs)):
+        if custom_assets and existing != None and (existing.keep or _srcs_pinned(existing) or (keeps_assets and "assets" in existing.attrs)):
             fail("Source rule generation error: target %s has no transpiled sources and resolves to %s, and its existing rule is kept, has pinned \"srcs\" or has \"assets\", so the %s matches %s can't be added to its \"srcs\"; narrow the %s glob so it doesn't match here, or let gazelle own the rule by removing its \"# keep\", pinned \"srcs\" or \"assets\"" % (
                 go_quote(name),
                 "js_library",
@@ -620,17 +618,20 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     return name
 
 def _keeps_assets(ctx, existing: orion.Rule) -> bool:
-    """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind a `map_kind` maps `js_library` to, itself included, may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` or the kind change (`dropJsLibraryAssets`)."""
+    """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind a `map_kind` maps `js_library` to, itself included, may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` (`dropJsLibraryAssets`)."""
     return existing.kind == ctx.map_kind("js_library")
 
-def _assets_survive(existing: orion.Rule) -> bool:
-    """Whether the core cannot remove `existing`'s `assets`, which it then reports as a generation error: the rule, the attribute or an entry is marked `# keep`, or the value is neither a plain list nor a literal scalar."""
-    o = existing.ownership("assets")
-    v = existing.expr("assets")
-    return existing.keep or o.kept_by == "attr" or len(o.kept_entries) > 0 or (v.list == None and type(v.literal) not in ["string", "int", "bool", "NoneType"])
+def _check_assets_removable(ctx, existing: orion.Rule, name: str) -> None:
+    """Fails unless the kind change removes `existing`'s `assets`, as `dropJsLibraryAssets` does: the core must own the value (`ownership(phase = "kind_change")`; a rule, attribute or entry `# keep`, or a value the merge can't merge, survives it), and the value must be a plain list, whose entries `_check_pinned_assets` reads. Any other value, such as a name, a tuple or `None`, could hold a file the target still needs, so it fails the run rather than go."""
+    if existing.ownership("assets", phase = "kind_change").state == "owned" and existing.expr("assets").list != None:
+        return
+    fail("Source rule generation error: target %s in %s has no transpiled sources and resolves to a js_library, which has no \"assets\" attribute, and gazelle can't remove its \"assets\" because they are kept or not a plain list; move them into \"srcs\" marked # keep, or remove them" % (
+        go_quote(name),
+        go_quote("//" + ctx.rel),
+    ))
 
 def _check_pinned_assets(ctx, existing: orion.Rule, name: str, sources: list[str], custom_assets: dict[str, bool]) -> None:
-    """Fails when `existing` pins its `srcs` and they don't hold an `assets` entry the core removes that is still one of the target's `sources`, so the file is not silently dropped (`dropJsLibraryAssets`). `js_asset_files` matches are left to that directive's own check."""
+    """Fails when `existing` pins its `srcs` and they don't hold an entry of its `assets`, a plain list the core removes whole, that is still one of the target's `sources`, so the file is not silently dropped (`dropJsLibraryAssets`). `js_asset_files` matches are left to that directive's own check."""
     if not _srcs_pinned(existing):
         return
     current = []

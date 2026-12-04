@@ -396,20 +396,25 @@ name, before `map_kind` renames either:
    change those the old kind merges (before or after resolution) and the new kind
    does not. The core has no rule schemas, so the kinds' merge info stands in for
    them.
-3. **Remove what the generator owns.** Each such attribute goes when its value is a
-   plain list with no entry marked `# keep`, or a string, number, `True`, `False` or
-   `None`. A value marked `# keep` itself (a `# keep` line between `=` and the value)
-   goes too, as the merge drops it.
-4. **Fail on what the user owns.** A value under a rule or attribute `# keep`, a list
-   with a kept entry, or any other value (a name, a `glob()`, a `select()`, a
-   concatenation, a dict) survives; the run fails with an error from the generating
-   language naming the rule, the attribute and the reason. The step works on a copy
-   of the rule and keeps it only when every value could go, so nothing is
-   half-changed, and a failed run writes nothing.
-5. **Change the kind**, unless the rule is marked `# keep`: a kept rule keeps its kind
-   and everything else, and the generated rule then meets a rule of its name and
-   another kind, which the merge leaves alone. Then the merge runs as usual with the
-   new kind, and `map_kind` renames the rule as it renames every rule.
+3. **Remove what the generator owns.** Each such attribute fares as the ownership
+   query's `"kind_change"` answer says, which is what the merge before resolution
+   does with an attribute it merges and the generated rule lacks
+   (`orion_core::merge::ownership`; a test holds the two together). An owned value
+   goes: a list with no entry marked `# keep`, a value marked `# keep` itself (a
+   `# keep` line between `=` and the value, which the merge drops with its entries),
+   a scalar, a name, a tuple or a dict.
+4. **Fail on what the user owns.** A value under an attribute `# keep`, a list with a
+   kept entry, or a value the merge can't merge (a `glob()`, a `select()` not keyed
+   by platform, a list plus either, two lists) survives; the run fails with an error
+   from the generating language naming the rule, the attribute and the reason. The
+   step works on a copy of the rule and keeps it only when every value could go, so
+   nothing is half-changed, and a failed run writes nothing.
+5. **Change the kind.** Then the merge runs as usual with the new kind, and
+   `map_kind` renames the rule as it renames every rule.
+
+A rule marked `# keep` skips every step, as the merge skips it: it keeps its kind and
+every attribute, nothing is refused, and the generated rule then meets a rule of its
+name and another kind, which the merge leaves alone.
 
 Decisions, each taken where the reference and the right result part:
 
@@ -417,30 +422,50 @@ Decisions, each taken where the reference and the right result part:
   aspect-gazelle turns a kept `ts_project` into a `js_library` and deletes its
   tsconfig attributes. Parity does not need it (the tier-1 cases with a kept rule
   have `assets`, which both fail on), so Orion respects the keep; a known difference.
-- **A kept rule with values the new kind lacks fails the run**, as a kept value
-  does. aspect-gazelle fails on kept `assets` (`bad_js_library_kept_rule_assets`),
-  and the reason is the same for every attribute the new kind lacks: the value
-  can't stay on a rule of the new kind, and the keep forbids removing it.
+- **A kept rule is left alone, values the new kind lacks included.** It keeps its
+  kind, so it is no rule of the new kind, and nothing is refused: a kept
+  `ts_project` with `declaration` stays as it is (an orion-core e2e test, since
+  aspect-gazelle turns it into a `js_library`; see the known differences). JS still
+  fails on a kept rule's `assets`, below, as aspect-gazelle does, since tier-1
+  parity holds it to that error (`bad_js_library_kept_rule_assets`,
+  `orion-regressions/js_kind_change_kept_rule`).
+- **The step removes what the merge removes.** One answer, the ownership query's
+  `"kind_change"` phase, decides what goes, so the step, the merge and the
+  languages that ask cannot disagree: a name such as `tsconfig = TS` goes, as the
+  merge drops it (`orion-regressions/js_kind_change_name_tsconfig`).
 - **Survivors fail rather than vanish.** aspect-gazelle deletes the tsconfig
   attributes of a former `ts_project` whatever their `# keep` and shape, and leaves
   `isolated_typecheck`, which no `js_library` has, on the rule. Orion treats every
-  attribute the new kind lacks as aspect-gazelle treats `assets`: owned values go,
-  kept or user-written values fail the run. Known differences.
+  attribute the new kind lacks alike: owned values go, kept or unmergeable values
+  fail the run. Known differences.
 - **The unused mapped load stays.** After a mapped `ts_project` becomes a
   `js_library`, its `load` of the mapped kind is left unused, as in Gazelle, whose
   load fixing only touches the files of the kinds in use. Output parity needs it
   (`js_library_mapped_ts_project` expects the load), and an unused load is not an
   error, so Orion matches the reference here rather than recording a difference.
 - **Which rules lose `assets` is JS policy.** The core removes what `lacks` names
-  from any rule; JS asks for `assets` unless the existing rule is of the kind
-  `js_library` is mapped to, which may accept them, as aspect-gazelle decides with
-  one `map_kind` step. (An `alias_kind` wrapper never gets this far: it collides
-  with the target's name, `orion-regressions/js_kind_change_alias_kind`.) JS keeps
-  its own checks: pinned `srcs` that don't hold a removed entry still one of the
-  target's files (the strict "held" of `pinnedSrcFiles`, read structurally), and
-  `js_asset_files` matches on a rule that is kept, pins `srcs` or keeps `assets`. It
-  skips both when the core will refuse `assets`, so the error is the one
-  aspect-gazelle reports first.
+  from any rule; JS asks for `assets` unless the existing rule is of the kind a
+  `map_kind` maps `js_library` to, itself included, which may accept them, as
+  aspect-gazelle decides with one `map_kind` step
+  (`orion-regressions/js_kind_change_identity_map_kind`). `ctx.map_kind` returns
+  `None` for a kind no directive maps, so a kind mapped to itself is told from one
+  not mapped. (An `alias_kind` wrapper never gets this far: it collides with the
+  target's name, `orion-regressions/js_kind_change_alias_kind`.)
+- **JS removes only a plain list of `assets`, and checks it first.** Before the core
+  step, JS asks the core whether `assets` survives (`rule.ownership("assets", phase
+  = "kind_change")`) and fails with aspect-gazelle's error when it does, or when the
+  value is not a plain list: a name, a tuple, a string, a number or `None` could
+  hold a file the target still needs, or is a mistake, and the pinned-`srcs` check
+  can't read it, so the run fails rather than drop it, as aspect-gazelle does
+  (`orion-regressions/js_kind_change_name_assets`, `_scalar_assets`). The merge
+  would drop such a value, so this is stricter than the step, never looser. Then the
+  pinned-`srcs` check: pinned `srcs` must hold every entry of the removed list
+  still one of the target's files (the strict "held" of `pinnedSrcFiles`, read
+  structurally), kept entries of a list marked `# keep` itself included, since the
+  merge drops them too (`orion-regressions/js_kind_change_marked_assets_pinned`).
+  Last, `js_asset_files` matches on a rule that is kept, pins `srcs` or keeps
+  `assets`. The errors come in aspect-gazelle's order
+  (`orion-regressions/js_kind_change_glob_assets_asset_files`).
 
 ### Index and resolve
 
@@ -993,8 +1018,11 @@ when it changes.
 
 **The ownership query.** `rule.ownership(key, phase = "generate")` says what one
 merge does with an attribute of an existing rule: `phase = "generate"`, the merge
-before resolution, of the kind's `mergeable` attributes, or `phase = "resolve"`, the
-merge after it, of its `resolve` attributes as its `select_merge` says. The core
+before resolution, of the kind's `mergeable` attributes, `phase = "resolve"`, the
+merge after it, of its `resolve` attributes as its `select_merge` says, or
+`phase = "kind_change"`, the [kind-change step](#kind-change), which merges an
+attribute the new kind lacks as the merge before resolution merges one the generated
+rule lacks, whatever the rule's kind merges (never `"unmanaged"`). The core
 computes it from the rule's kind info and the same verdict its merge acts on
 (`orion_core::merge::ownership`), so no language reads `# keep` comments or works out
 from a value's shape or the kind what the merge will do. The kind info is the one the
@@ -1146,10 +1174,11 @@ expression inside parentheses) and `.keep`
     - `change_kind`: an existing rule of the same name that merges as another kind
       takes `kind` instead of the merge refusing it, and loses the values of the
       attributes the old kind merges and `kind` does not; see
-      [Kind change](#kind-change). A rule marked `# keep` keeps its kind.
+      [Kind change](#kind-change). A rule marked `# keep` is left as it is.
     - `lacks`: attributes `kind` does not have, whose values the existing rule of the
       same name loses before the merge, with or without a kind change. A value the
-      user owns (kept, or neither a plain list nor a literal) fails the run instead.
+      merge would keep (`rule.ownership(key, phase = "kind_change")` is not
+      `"owned"`) fails the run instead.
   - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
     existing rule is emptied first, then the emitted one merges, as in Gazelle.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
@@ -1732,7 +1761,8 @@ Deliberate departures from a reference, each decided rather than left to parity:
   `# keep` over `ts_project(name = "lib", srcs = ["index.ts"])`, loaded from
   `@aspect_rules_ts//ts:defs.bzl`. aspect-gazelle writes `js_library(name = "lib",
   srcs = ["index.ts"])` under the `# keep`, with the `js_library` load in place of
-  the `ts_project` one; Orion leaves the file as it is.
+  the `ts_project` one; Orion leaves the file as it is. With `declaration = True` on
+  the rule too, aspect-gazelle also deletes it; Orion leaves it, refusing nothing.
 - **Attributes a `js_library` lacks are removed or refused, as `assets` is.** When a
   `ts_project` becomes a `js_library`, aspect-gazelle deletes its tsconfig attributes
   (`tsconfig`, `declaration` and the rest it reflects) whatever their `# keep` or
@@ -1746,12 +1776,10 @@ Deliberate departures from a reference, each decided rather than left to parity:
   - `declaration = True,  # keep`: aspect-gazelle writes a `js_library` without it;
     Orion fails with `rule //lib becomes a js_library, which has no attribute
     "declaration", and its "declaration" can't be removed because the attribute is
-    marked # keep` and writes nothing. A tsconfig attribute whose value is a name or
-    a dict, and one on a kept rule, fail the same way.
+    marked # keep` and writes nothing. A tsconfig attribute whose value the merge
+    can't merge, such as `tsconfig = select({":cfg": ":a"})`, fails the same way.
   - On a rule that is already a `js_library`, aspect-gazelle deletes these
     attributes the same way; Orion removes or refuses them as above.
-  - `assets = "logo.svg"`, a string where Bazel wants a list: aspect-gazelle fails,
-    since it removes only a plain list; Orion removes it, as it removes any literal.
 
 ### Scoreboard and ratchet
 
