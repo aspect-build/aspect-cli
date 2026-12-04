@@ -20,20 +20,29 @@ runs=5
 out=target/orion-parity/bench.jsonl
 repos=()
 while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --runs) runs="$2"; shift 2 ;;
-    --out) out="$2"; shift 2 ;;
-    *) repos+=("$1"); shift ;;
-  esac
+    case "$1" in
+    --runs)
+        runs="$2"
+        shift 2
+        ;;
+    --out)
+        out="$2"
+        shift 2
+        ;;
+    *)
+        repos+=("$1")
+        shift
+        ;;
+    esac
 done
 if [[ ${#repos[@]} -eq 0 ]]; then
-  repos=(
-    cockroachdb-cockroach
-    vitruviansoftware-vitruvian-core
-    michelangelo-ai-michelangelo
-    pflow-xyz-go-pflow
-    bazel-contrib-publish-to-bcr
-  )
+    repos=(
+        cockroachdb-cockroach
+        vitruviansoftware-vitruvian-core
+        michelangelo-ai-michelangelo
+        pflow-xyz-go-pflow
+        bazel-contrib-publish-to-bcr
+    )
 fi
 
 cargo build --profile profiling --locked -q -p orion-parity
@@ -43,10 +52,10 @@ for r in "${repos[@]}"; do repo_args+=(--repo "$r"); done
 "$parity" tier2 fetch "${repo_args[@]}" >/dev/null
 
 mkdir -p "$(dirname "$out")"
-: > "$out"
+: >"$out"
 status=0
 for r in "${repos[@]}"; do
-  "$parity" tier2 bench --repo "$r" --runs "$runs" --out "$out" || status=1
+    "$parity" tier2 bench --repo "$r" --runs "$runs" --out "$out" || status=1
 done
 python3 -I orion/parity/perf/summarize.py "$out"
 exit "$status"
