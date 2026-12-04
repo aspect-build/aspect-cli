@@ -233,11 +233,6 @@ impl TaskCatalog {
         TaskCatalog { files }
     }
 
-    /// Its files, by label.
-    pub fn files(&self) -> &[CatalogFile] {
-        &self.files
-    }
-
     /// The catalog stored as `json` ([`Self::to_json`]).
     pub fn from_json(json: &[u8]) -> serde_json::Result<TaskCatalog> {
         serde_json::from_slice(json)
