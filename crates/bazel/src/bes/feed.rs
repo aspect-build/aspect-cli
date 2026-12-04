@@ -75,11 +75,12 @@ pub struct FileSink {
     /// other sink, is unscrubbed of them; the CLI's flag redaction still
     /// applies there.
     pub scrub_secrets: Vec<String>,
-    /// Write each event as a screen shows it, the copy a screen shows (the
-    /// task history's): its command lines, options, build metadata and
-    /// workspace status redacted as any shown command line is
-    /// ([`super::redact::redact_event_shown`]), before `scrub_secrets`.
-    pub shown: bool,
+    /// Write each event as a screen shows it, for the copy a screen shows
+    /// (the task history's): its command lines, options, action command
+    /// lines, build metadata, workspace status and make variables redacted
+    /// as any shown command line is ([`super::redact::redact_event_shown`]),
+    /// before `scrub_secrets`.
+    pub redact_as_shown: bool,
 }
 
 impl FileSink {
@@ -91,7 +92,7 @@ impl FileSink {
             trim: false,
             flush_each: false,
             scrub_secrets: vec![],
-            shown: false,
+            redact_as_shown: false,
         }
     }
 }
@@ -120,21 +121,21 @@ struct Mirror {
     flush_each: bool,
     /// [`FileSink::scrub_secrets`], each with its search built once.
     scrubber: super::redact::Scrubber,
-    /// [`FileSink::shown`].
-    shown: bool,
+    /// [`FileSink::redact_as_shown`].
+    redact_as_shown: bool,
 }
 
 /// What a sink writes of `envelope`: the event as a screen shows it, with
-/// `shown` ([`FileSink::shown`]), then scrubbed of `scrubber`'s secrets; the
+/// `redact_as_shown` ([`FileSink::redact_as_shown`]), then scrubbed of `scrubber`'s secrets; the
 /// bytes as they came where neither changes them, None to leave it out.
 fn kept_bytes<'e>(
     envelope: &'e BuildEventEnvelope,
-    shown: bool,
+    redact_as_shown: bool,
     scrubber: &super::redact::Scrubber,
 ) -> Option<std::borrow::Cow<'e, [u8]>> {
     use super::redact::Scrubbed;
     use std::borrow::Cow;
-    let rewritten = shown
+    let rewritten = redact_as_shown
         .then(|| super::redact::redact_event_shown(&envelope.event))
         .flatten()
         .map(|event| event.encode_to_vec());
@@ -188,9 +189,9 @@ impl Mirror {
             return;
         };
         let mut frame = Vec::new();
-        let (shown, scrubber) = (self.shown, &self.scrubber);
+        let (redact_as_shown, scrubber) = (self.redact_as_shown, &self.scrubber);
         push(&mut trim, &mut |envelope| {
-            let Some(encoded) = kept_bytes(&envelope, shown, scrubber) else {
+            let Some(encoded) = kept_bytes(&envelope, redact_as_shown, scrubber) else {
                 return;
             };
             prost::encoding::encode_varint(encoded.len() as u64, &mut frame);
@@ -215,7 +216,7 @@ impl Mirrors {
                     trim: sink.trim.then(Trim::new),
                     flush_each: sink.flush_each,
                     scrubber: super::redact::Scrubber::new(sink.scrub_secrets),
-                    shown: sink.shown,
+                    redact_as_shown: sink.redact_as_shown,
                 })
                 .collect(),
         };
@@ -250,7 +251,7 @@ impl Mirrors {
             if m.trim.is_some() {
                 m.write_trimmed(|trim, out| trim.push(envelope.clone(), &mut |e| out(e)));
             } else {
-                match kept_bytes(envelope, m.shown, &m.scrubber) {
+                match kept_bytes(envelope, m.redact_as_shown, &m.scrubber) {
                     Some(std::borrow::Cow::Borrowed(_)) => m.write(bytes),
                     Some(std::borrow::Cow::Owned(kept)) => {
                         let mut frame = Vec::with_capacity(kept.len() + 5);
@@ -1128,7 +1129,7 @@ mod tests {
                     trim: true,
                     flush_each: false,
                     scrub_secrets: vec![],
-                    shown: false,
+                    redact_as_shown: false,
                 },
                 FileSink::new(whole_path, whole_signal),
             ],
@@ -1164,7 +1165,7 @@ mod tests {
                 trim: true,
                 flush_each: false,
                 scrub_secrets: vec![],
-                shown: false,
+                redact_as_shown: false,
             }],
         );
         rig.attempt(&first);

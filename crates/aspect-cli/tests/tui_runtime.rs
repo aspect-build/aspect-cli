@@ -1895,12 +1895,13 @@ readback = task(implementation = _readback, summary = "x", keep_history = False,
 /// `--announce-bazel-*` lines), `ui.jsonl`, the copy of the build's events,
 /// nor what the run tells the TUI. Each is hidden as the same flag typed
 /// would be, the override's prefix kept, a value given as the next word
-/// too; and nothing else is: an env var's value hidden only for being off
-/// the allowlist is not scrubbed from the rest of the kept events (the
-/// target `//pkgalpha:x` keeps its name).
+/// too, and one too short to scrub by value (`rcSh7`) hidden where the
+/// events copy holds a command line; and nothing else is: an env var's
+/// value hidden only for being off the allowlist is not scrubbed from the
+/// rest of the kept events (the target `//pkgalpha:x` keeps its name).
 #[test]
 fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
-    const SECRETS: [&str; 7] = [
+    const SECRETS: [&str; 8] = [
         "rcDefineTok11",
         "rcMetaSec22",
         "rcCoptPw33",
@@ -1908,6 +1909,7 @@ fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
         "rcGoogCreds55",
         "rcUrlTok66",
         "rcPairPw77",
+        "rcSh7",
     ];
     let dir = with_task("");
     std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
@@ -1920,6 +1922,7 @@ fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
          build --google_credentials=/tmp/rcGoogCreds55.json\n\
          build --bes_results_url=https://results.example.com/inv?token=rcUrlTok66&x=1\n\
          build --define=MODE=opt\n\
+         build --define=SHORT_TOKEN=rcSh7\n\
          build --action_env=CC_NAME=pkgalpha\n\
          build --test_arg --password --test_arg rcPairPw77\n\
          build --scenario=success\n",

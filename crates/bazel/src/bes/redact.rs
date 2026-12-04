@@ -26,7 +26,9 @@
 //! named like a secret, [`redact_url_creds`]). A flag carried in another's
 //! value (`--bazel-flag=--remote_header=…`) is redacted as itself, and so is
 //! the flag an rc entry is restated as (`--default_override=N:section=<flag>`,
-//! [`map_override_payload`]), the wrapper kept.
+//! [`map_override_payload`]), the wrapper kept. A command line's arguments
+//! are read together, so a header's or an env var's value given as the next
+//! one is hidden too, and so is a fetched URL's login.
 //!
 //! Anything that shows or keeps a command line (the task history, the
 //! `--announce-bazel-*` lines, the terminal UI, check runs, the exported
@@ -35,9 +37,10 @@
 //! holds (`--define=API_TOKEN=…`, [`secret_name`]), which the stream keeps
 //! for its backend, and a value given as the next argument. The copy of the
 //! stream a screen shows (the task history's) gets those rules too, by
-//! structure ([`redact_event_shown`]), and is scrubbed by value of the
-//! secrets they hide ([`hidden_values`], [`scrub_encoded`]), wherever else
-//! in it they are.
+//! structure ([`redact_event_shown`]: command lines, parsed options, action
+//! command lines, build metadata, workspace status, make variables), and is
+//! scrubbed by value of the secrets they hide that are long enough to find
+//! elsewhere in it ([`scrubbed_values`], [`scrub_encoded`]).
 
 use axl_proto::build_event_stream::BuildEvent;
 use axl_proto::build_event_stream::build_event::Payload;
@@ -233,147 +236,158 @@ fn effective_allow_env<'a>(user_patterns: &'a [String]) -> Vec<&'a str> {
 /// if any field was modified (caller can skip re-encode on false).
 ///
 /// Only a small set of event payload types carry sensitive values, so the
-/// common case is a cheap payload-kind check that returns false immediately.
+/// common case is a cheap payload-kind check that returns false
+/// immediately; a fetch the event names (its id, its children) has its
+/// URL's credentials hidden whatever its kind ([`redact_fetch_ids`]). A
+/// command line's arguments are read together, so a header's or an env
+/// var's value given as the next one (`--remote_header x-api-key=…`) is
+/// hidden as its flag's, in a structured option's `--name value` too.
 pub fn redact_event(event: &mut BuildEvent) -> bool {
+    let fetched = redact_fetch_ids(event);
     let Some(payload) = event.payload.as_mut() else {
-        return false;
+        return fetched;
     };
-    match payload {
-        Payload::Started(started) => {
-            // options_description is a free-form shell-style summary of non-
-            // default options, including quoted values with embedded spaces
-            // (`--repo_env='JAVA_HOME=../bazel_tools/jdk'`). Token-level
-            // redaction here would need a real shell-quote-aware tokenizer,
-            // which is brittle and error-prone — a miss leaks a secret.
-            //
-            // StructuredCommandLine and OptionsParsed carry the same flags in
-            // structured form, which we do redact precisely. No consumer in
-            // this codebase reads options_description, so clearing it is the
-            // simplest safe choice.
-            if started.options_description.is_empty() {
-                false
-            } else {
-                started.options_description = String::new();
-                true
-            }
-        }
-        Payload::UnstructuredCommandLine(ucl) => {
-            let user_patterns = collect_allow_env(ucl.args.iter().map(|s| s.as_str()));
-            let allow_env = effective_allow_env(&user_patterns);
-            redact_string_vec(&mut ucl.args, &allow_env)
-        }
-        Payload::StructuredCommandLine(cl) => {
-            let user_patterns = collect_allow_env_from_command_line(cl);
-            let allow_env = effective_allow_env(&user_patterns);
-            redact_command_line(cl, &allow_env)
-        }
-        Payload::OptionsParsed(op) => {
-            // ALLOW_ENV can appear in any of the four lists; collect from all.
-            let user_patterns: Vec<String> = {
-                let mut v = collect_allow_env(op.startup_options.iter().map(|s| s.as_str()));
-                v.extend(collect_allow_env(
-                    op.explicit_startup_options.iter().map(|s| s.as_str()),
-                ));
-                v.extend(collect_allow_env(op.cmd_line.iter().map(|s| s.as_str())));
-                v.extend(collect_allow_env(
-                    op.explicit_cmd_line.iter().map(|s| s.as_str()),
-                ));
-                v
-            };
-            let allow_env = effective_allow_env(&user_patterns);
-            let a = redact_string_vec(&mut op.startup_options, &allow_env);
-            let b = redact_string_vec(&mut op.explicit_startup_options, &allow_env);
-            let c = redact_string_vec(&mut op.cmd_line, &allow_env);
-            let d = redact_string_vec(&mut op.explicit_cmd_line, &allow_env);
-            a || b || c || d
-        }
-        Payload::WorkspaceStatus(ws) => {
-            // Workspace status is user-provided via the workspace_status_command.
-            // Keys (usually BUILD_*, STABLE_*) aren't secrets; values typically
-            // carry git info. Strip URL credentials but leave values intact —
-            // redacting them entirely would break the Aspect Web UI which reads
-            // these for display.
-            let mut modified = false;
-            for item in ws.item.iter_mut() {
-                if let Cow::Owned(s) = redact_url_creds(&item.value) {
-                    item.value = s;
-                    modified = true;
+    fetched
+        | match payload {
+            Payload::Started(started) => {
+                // options_description is a free-form shell-style summary of non-
+                // default options, including quoted values with embedded spaces
+                // (`--repo_env='JAVA_HOME=../bazel_tools/jdk'`). Token-level
+                // redaction here would need a real shell-quote-aware tokenizer,
+                // which is brittle and error-prone — a miss leaks a secret.
+                //
+                // StructuredCommandLine and OptionsParsed carry the same flags in
+                // structured form, which we do redact precisely. No consumer in
+                // this codebase reads options_description, so clearing it is the
+                // simplest safe choice.
+                if started.options_description.is_empty() {
+                    false
+                } else {
+                    started.options_description = String::new();
+                    true
                 }
             }
-            modified
-        }
-        Payload::BuildMetadata(bm) => {
-            // User-provided --build_metadata=KEY=VALUE entries. Two passes:
-            //
-            //   1. Only scrub URL creds from keys known to carry git URLs.
-            //      Doing it unconditionally risks false positives on arbitrary
-            //      metadata values that happen to contain `://...@`.
-            //   2. Special-case EXPLICIT_COMMAND_LINE: some CI runners stuff
-            //      the original command line into metadata as a JSON-encoded
-            //      list of strings. Decode, redact each flag, re-encode —
-            //      otherwise nested secrets (--remote_header=, --action_env=)
-            //      slip through untouched.
-            //
-            // Users who put a bare secret in `--build_metadata=X=secret`
-            // accepted that risk by passing it explicitly; we don't have
-            // enough signal to redact arbitrary values.
-            let mut modified = false;
-            for key in KNOWN_GIT_REPO_URL_KEYS {
-                if let Some(value) = bm.metadata.get_mut(*key) {
-                    if let Cow::Owned(s) = redact_url_creds(value) {
-                        *value = s;
+            Payload::UnstructuredCommandLine(ucl) => {
+                let user_patterns = collect_allow_env(ucl.args.iter().map(|s| s.as_str()));
+                let allow_env = effective_allow_env(&user_patterns);
+                redact_string_vec(&mut ucl.args, &allow_env)
+            }
+            Payload::StructuredCommandLine(cl) => {
+                let user_patterns = collect_allow_env_from_command_line(cl);
+                let allow_env = effective_allow_env(&user_patterns);
+                redact_command_line(cl, &allow_env)
+            }
+            Payload::OptionsParsed(op) => {
+                // ALLOW_ENV can appear in any of the four lists; collect from all.
+                let user_patterns: Vec<String> = {
+                    let mut v = collect_allow_env(op.startup_options.iter().map(|s| s.as_str()));
+                    v.extend(collect_allow_env(
+                        op.explicit_startup_options.iter().map(|s| s.as_str()),
+                    ));
+                    v.extend(collect_allow_env(op.cmd_line.iter().map(|s| s.as_str())));
+                    v.extend(collect_allow_env(
+                        op.explicit_cmd_line.iter().map(|s| s.as_str()),
+                    ));
+                    v
+                };
+                let allow_env = effective_allow_env(&user_patterns);
+                let a = redact_string_vec(&mut op.startup_options, &allow_env);
+                let b = redact_string_vec(&mut op.explicit_startup_options, &allow_env);
+                let c = redact_string_vec(&mut op.cmd_line, &allow_env);
+                let d = redact_string_vec(&mut op.explicit_cmd_line, &allow_env);
+                a || b || c || d
+            }
+            Payload::WorkspaceStatus(ws) => {
+                // Workspace status is user-provided via the workspace_status_command.
+                // Keys (usually BUILD_*, STABLE_*) aren't secrets; values typically
+                // carry git info. Strip URL credentials but leave values intact —
+                // redacting them entirely would break the Aspect Web UI which reads
+                // these for display.
+                let mut modified = false;
+                for item in ws.item.iter_mut() {
+                    if let Cow::Owned(s) = redact_url_creds(&item.value) {
+                        item.value = s;
                         modified = true;
                     }
                 }
+                modified
             }
-            if let Some(raw) = bm.metadata.get_mut(EXPLICIT_COMMAND_LINE_KEY) {
-                // Parse ALLOW_ENV from the embedded command line first so user
-                // overrides apply to this payload (same self-describing pattern
-                // as the command-line events).
-                if let Ok(mut tokens) = serde_json::from_str::<Vec<String>>(raw) {
-                    let user_patterns = collect_allow_env(tokens.iter().map(|s| s.as_str()));
-                    let allow_env = effective_allow_env(&user_patterns);
-                    let mut tokens_modified = false;
-                    for t in tokens.iter_mut() {
-                        if let Cow::Owned(new) = redact_flag(t, &allow_env) {
-                            *t = new;
-                            tokens_modified = true;
-                        }
-                    }
-                    if tokens_modified {
-                        if let Ok(encoded) = serde_json::to_string(&tokens) {
-                            *raw = encoded;
+            Payload::BuildMetadata(bm) => {
+                // User-provided --build_metadata=KEY=VALUE entries. Two passes:
+                //
+                //   1. Only scrub URL creds from keys known to carry git URLs.
+                //      Doing it unconditionally risks false positives on arbitrary
+                //      metadata values that happen to contain `://...@`.
+                //   2. Special-case EXPLICIT_COMMAND_LINE: some CI runners stuff
+                //      the original command line into metadata as a JSON-encoded
+                //      list of strings. Decode, redact each flag, re-encode —
+                //      otherwise nested secrets (--remote_header=, --action_env=)
+                //      slip through untouched.
+                //
+                // Users who put a bare secret in `--build_metadata=X=secret`
+                // accepted that risk by passing it explicitly; we don't have
+                // enough signal to redact arbitrary values.
+                let mut modified = false;
+                for key in KNOWN_GIT_REPO_URL_KEYS {
+                    if let Some(value) = bm.metadata.get_mut(*key) {
+                        if let Cow::Owned(s) = redact_url_creds(value) {
+                            *value = s;
                             modified = true;
                         }
                     }
                 }
+                if let Some(raw) = bm.metadata.get_mut(EXPLICIT_COMMAND_LINE_KEY) {
+                    // Parse ALLOW_ENV from the embedded command line first so user
+                    // overrides apply to this payload (same self-describing pattern
+                    // as the command-line events).
+                    if let Ok(mut tokens) = serde_json::from_str::<Vec<String>>(raw) {
+                        let user_patterns = collect_allow_env(tokens.iter().map(|s| s.as_str()));
+                        let allow_env = effective_allow_env(&user_patterns);
+                        if redact_string_vec(&mut tokens, &allow_env) {
+                            if let Ok(encoded) = serde_json::to_string(&tokens) {
+                                *raw = encoded;
+                                modified = true;
+                            }
+                        }
+                    }
+                }
+                modified
             }
-            modified
+            _ => false,
         }
-        _ => false,
-    }
 }
 
 /// `event` as a copy of the stream that a screen shows (the task
 /// history's) keeps it, when that differs from the stream ([`redact_event`]
-/// having run): a command line, its options as parsed, the build metadata
-/// and the workspace status redacted as any shown command line is
+/// having run, which hides a fetched URL's credentials too): a command line
+/// (an option given as two arguments, `--test_arg x`, read as two), its
+/// options as parsed, an action's command line, the build metadata, the
+/// workspace status and a configuration's make variables (every
+/// `--define`) redacted as any shown command line is
 /// ([`redact_shown_args`]; an entry as its `key=value` setting). None for
-/// any other event, which is not copied, and for one with nothing more to
-/// hide.
+/// any other event, and for one with nothing more to hide; an action's is
+/// only copied when it changes.
 pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
     let shown = |v: &[String]| redact_shown_args(v.iter().map(String::as_str));
-    if !matches!(
-        event.payload,
-        Some(
-            Payload::UnstructuredCommandLine(_)
-                | Payload::StructuredCommandLine(_)
-                | Payload::OptionsParsed(_)
-                | Payload::BuildMetadata(_)
-                | Payload::WorkspaceStatus(_)
-        )
-    ) {
-        return None;
+    match event.payload.as_ref()? {
+        Payload::Action(action) => {
+            let new = shown(&action.command_line);
+            if new == action.command_line {
+                return None;
+            }
+            let mut event = event.clone();
+            if let Some(Payload::Action(action)) = event.payload.as_mut() {
+                action.command_line = new;
+            }
+            return Some(event);
+        }
+        Payload::UnstructuredCommandLine(_)
+        | Payload::StructuredCommandLine(_)
+        | Payload::OptionsParsed(_)
+        | Payload::BuildMetadata(_)
+        | Payload::WorkspaceStatus(_)
+        | Payload::Configuration(_) => {}
+        _ => return None,
     }
     let mut event = event.clone();
     let changed = match event.payload.as_mut()? {
@@ -390,19 +404,15 @@ pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
                         changed |= replace_all(&mut chunks.chunk, new);
                     }
                     Some(SectionType::OptionList(list)) => {
-                        let combined: Vec<String> = list
-                            .option
-                            .iter()
-                            .map(|o| o.combined_form.clone())
-                            .collect();
-                        for (opt, new) in list.option.iter_mut().zip(shown(&combined)) {
-                            let prefix = format!("--{}=", opt.option_name);
-                            let token = format!("{prefix}{}", opt.option_value);
-                            let value = redact_shown_args([token.as_str()])
-                                .remove(0)
-                                .split_off(prefix.len());
-                            changed |= set(&mut opt.option_value, value);
-                            changed |= set(&mut opt.combined_form, new);
+                        let new = redact_options(&list.option, |args| {
+                            redact_shown_args(args.iter().copied())
+                        });
+                        for (opt, combined) in list.option.iter_mut().zip(new) {
+                            if combined != opt.combined_form {
+                                let value = option_value_of(&opt.option_name, &combined);
+                                changed |= set(&mut opt.option_value, value);
+                                changed |= set(&mut opt.combined_form, combined);
+                            }
                         }
                     }
                     None => {}
@@ -462,7 +472,14 @@ pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
             }
             changed
         }
-        _ => return None,
+        Payload::Configuration(config) => {
+            let mut changed = false;
+            for (key, value) in config.make_variable.iter_mut() {
+                changed |= hide_entry(key, value);
+            }
+            changed
+        }
+        _ => false,
     };
     changed.then_some(event)
 }
@@ -534,15 +551,13 @@ fn collect_allow_env_from_command_line(cl: &CommandLine) -> Vec<String> {
     out
 }
 
-fn redact_string_vec(v: &mut Vec<String>, allow_env: &[&str]) -> bool {
-    let mut modified = false;
-    for s in v.iter_mut() {
-        if let Cow::Owned(new) = redact_flag(s, allow_env) {
-            *s = new;
-            modified = true;
-        }
-    }
-    modified
+/// `v`, a command line's arguments, by the stream's rules
+/// ([`redact_command_args`]), a value given as the next argument included.
+/// True if any changed.
+fn redact_string_vec(v: &mut [String], allow_env: &[&str]) -> bool {
+    let args: Vec<&str> = v.iter().map(String::as_str).collect();
+    let new = redact_command_args(&args, allow_env);
+    replace_all(v, new)
 }
 
 fn redact_command_line(cl: &mut CommandLine, allow_env: &[&str]) -> bool {
@@ -553,15 +568,17 @@ fn redact_command_line(cl: &mut CommandLine, allow_env: &[&str]) -> bool {
         };
         match section_type {
             SectionType::ChunkList(cl) => {
-                if redact_string_vec(&mut cl.chunk, allow_env) {
-                    modified = true;
-                }
+                modified |= redact_string_vec(&mut cl.chunk, allow_env);
             }
             SectionType::OptionList(ol) => {
-                for opt in ol.option.iter_mut() {
-                    if redact_option(opt, allow_env) {
+                let new = redact_options(&ol.option, |args| redact_command_args(args, allow_env));
+                for (opt, combined) in ol.option.iter_mut().zip(new) {
+                    let value = redact_option_value(&opt.option_name, &opt.option_value, allow_env);
+                    if let Cow::Owned(value) = value {
+                        opt.option_value = value;
                         modified = true;
                     }
+                    modified |= set(&mut opt.combined_form, combined);
                 }
             }
         }
@@ -569,19 +586,61 @@ fn redact_command_line(cl: &mut CommandLine, allow_env: &[&str]) -> bool {
     modified
 }
 
-fn redact_option(opt: &mut CmdOption, allow_env: &[&str]) -> bool {
-    let name = opt.option_name.as_str();
-    let new_value = redact_option_value(name, &opt.option_value, allow_env);
-    let new_combined = redact_flag(&opt.combined_form, allow_env);
-
-    let mut modified = false;
-    if let Cow::Owned(s) = new_value {
-        opt.option_value = s;
-        modified = true;
+/// The combined forms of `options` redacted by `redact`, one per option,
+/// read as the arguments Bazel was given: an option given as two
+/// (`--test_arg x`, `--remote_header x-api-key=…`) is written as one string
+/// with a space, which is split into its two for `redact` and joined back.
+fn redact_options(
+    options: &[CmdOption],
+    redact: impl FnOnce(&[&str]) -> Vec<String>,
+) -> Vec<String> {
+    let mut args: Vec<&str> = vec![];
+    let mut counts = vec![];
+    for opt in options {
+        let combined = opt.combined_form.as_str();
+        let flag_len = opt.option_name.len() + 2;
+        let split = combined.starts_with("--")
+            && combined.get(2..flag_len) == Some(opt.option_name.as_str())
+            && combined.as_bytes().get(flag_len) == Some(&b' ');
+        if split {
+            args.extend([&combined[..flag_len], &combined[flag_len + 1..]]);
+            counts.push(2);
+        } else {
+            args.push(combined);
+            counts.push(1);
+        }
     }
-    if let Cow::Owned(s) = new_combined {
-        opt.combined_form = s;
-        modified = true;
+    let mut redacted = redact(&args).into_iter();
+    counts
+        .into_iter()
+        .map(|n| redacted.by_ref().take(n).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// The value an option's redacted combined form `combined` gives it: what
+/// follows `--<name>=` or `--<name> `, or the whole value hidden where
+/// neither starts it.
+fn option_value_of(name: &str, combined: &str) -> String {
+    let flag = format!("--{name}");
+    combined
+        .strip_prefix(&flag)
+        .and_then(|rest| rest.strip_prefix(['=', ' ']))
+        .map_or_else(|| REDACTED.to_owned(), str::to_owned)
+}
+
+/// The URL of each fetch `event` names (its own id's, its children's) with
+/// its credentials hidden ([`redact_url_creds`]), as a `--registry` or a
+/// repository's URL may hold them. True if any changed.
+fn redact_fetch_ids(event: &mut BuildEvent) -> bool {
+    use axl_proto::build_event_stream::build_event_id::Id;
+    let mut modified = false;
+    for id in event.id.iter_mut().chain(event.children.iter_mut()) {
+        if let Some(Id::Fetch(fetch)) = id.id.as_mut()
+            && let Cow::Owned(url) = redact_url_creds(&fetch.url)
+        {
+            fetch.url = url;
+            modified = true;
+        }
     }
     modified
 }
@@ -642,21 +701,50 @@ const STRONG_SECRET_WORDS: &[&str] = &[
     "token",
     "password",
     "passwd",
+    "passphrase",
+    "passcode",
     "secret",
     "credential",
+    "creds",
     "session",
 ];
+
+/// Words that mark a name only as a whole word: as part of one they are
+/// too often something else (`BYPASS`, `PATH`).
+const WHOLE_SECRET_WORDS: &[&str] = &["pass", "pat", "jwt", "keyfile"];
+
+/// Names that read as a secret's but are none: the working directory's
+/// variables (`PWD`).
+const NOT_SECRET_NAMES: &[&str] = &["pwd", "oldpwd"];
+
+/// The Bazel flags that take no value (booleans, expansions), generated from
+/// `bazel help` for the CLI's flag passthrough.
+static NO_VALUE_FLAGS: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        include_str!("../../../aspect-cli/src/builtins/aspect/bazel/no_value_flags.axl")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect()
+    });
 
 /// Whether a flag's or a setting's `name` reads as one that may hold a
 /// secret. Its words are split at each character that is no letter or
 /// digit, and where a lowercase letter meets an uppercase one, lowercased,
 /// trailing digits dropped (`GITHUB_TOKEN2`, `API_KEY2`). One reads as a
-/// secret's when it holds a [`STRONG_SECRET_WORDS`] word anywhere, is
-/// `pass` (`KEYSTORE_PASS`), or, with or without a plural `s`, ends with
-/// one of [`SECRET_WORDS`] (`API_TOKEN`, `apiKey`, `-DPASSWORD`,
+/// secret's when it holds a [`STRONG_SECRET_WORDS`] word anywhere
+/// (`GPG_PASSPHRASE`, `AWS_CREDS`), is one of [`WHOLE_SECRET_WORDS`]
+/// (`KEYSTORE_PASS`, `GH_PAT`, `JWT`), or, with or without a plural `s`,
+/// ends with one of [`SECRET_WORDS`] (`API_TOKEN`, `apiKey`, `-DPASSWORD`,
 /// `NPM_AUTHTOKEN`). A word that only starts with a weaker one is none
-/// (`COMMIT_AUTHOR`, `bes_keywords`).
+/// (`COMMIT_AUTHOR`, `bes_keywords`), and so are [`NOT_SECRET_NAMES`].
 fn secret_name(name: &str) -> bool {
+    let bare = name.trim_start_matches('-');
+    if NOT_SECRET_NAMES
+        .iter()
+        .any(|n| bare.eq_ignore_ascii_case(n))
+    {
+        return false;
+    }
     let mut words: Vec<String> = vec![String::new()];
     let mut after_lower = false;
     for c in name.chars() {
@@ -672,7 +760,7 @@ fn secret_name(name: &str) -> bool {
         let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
         let single = word.strip_suffix('s').unwrap_or(word);
         !word.is_empty()
-            && (word == "pass"
+            && (WHOLE_SECRET_WORDS.contains(&word)
                 || STRONG_SECRET_WORDS.iter().any(|w| word.contains(w))
                 || SECRET_WORDS
                     .iter()
@@ -707,10 +795,14 @@ pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Str
 ///   value of the next arg that is the same flag again (`--test_arg=x`,
 ///   or `--test_arg` `x`);
 /// - a bare secret-named flag (`--password`, `--bes-header`) hides the next
-///   arg when that is a word, not a flag nor a label (`//pkg`, `@repo`), so
-///   a boolean one (`--google_default_credentials`) before a target pattern
-///   hides nothing; a header or env-passthrough flag's value keeps what the
+///   arg when that is a word, not a flag, a label (`//pkg`, `@repo`) nor a
+///   value always safe to show (`true`), unless Bazel takes no value for it
+///   ([`NO_VALUE_FLAGS`]: `--google_default_credentials foo:bar` hides
+///   nothing); a header or env-passthrough flag's value keeps what the
 ///   stream's rules leave of it (`Authorization:<REDACTED>`).
+///
+/// A value always safe to show (`SAFE_ENV_VALUES`: `true`, `0`) is never
+/// hidden for its name (`--google_default_credentials=true`).
 fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
     let mut owner: Option<String> = None;
     let mut bare: Option<String> = None;
@@ -738,6 +830,8 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                     && (owned_by.as_deref() == Some(flag.as_str())
                         || (secret_name(flag)
                             && !stream_takes_value(flag.trim_start_matches('-'))
+                            && !NO_VALUE_FLAGS.contains(flag.as_str())
+                            && !SAFE_ENV_VALUES.contains(&option)
                             && !option.starts_with("//")
                             && !option.starts_with('@')))
                 {
@@ -761,25 +855,34 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The shortest value [`hidden_values`] gives: a shorter one would match
+/// The shortest value [`scrubbed_values`] gives: a shorter one would match
 /// too much of a scrubbed copy that is not it.
-const MIN_HIDDEN_VALUE: usize = 8;
+const MIN_SCRUBBED_VALUE: usize = 8;
 
 /// The values [`redact_shown_args`] hides in `args` that are secrets
-/// whatever else holds them: a header's value, a URL's credentials, a
-/// secret-named setting's value; not an env var's hidden only for being off
-/// the allowlist (`--action_env=CC=clang`), and none shorter than
-/// [`MIN_HIDDEN_VALUE`]. For a copy of what Bazel was given that is
+/// whatever else holds them, for a copy of what Bazel was given that is
 /// scrubbed by value ([`Scrubber`]), such as the task history's copy of the
 /// build event stream, where they may also be in an action's command line
-/// or Bazel's own output.
-pub fn hidden_values<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+/// or Bazel's own output: a header's value, a URL's credentials, a
+/// secret-named setting's value. Not an env var's hidden only for being off
+/// the allowlist (`--action_env=CC=clang`), none shorter than
+/// [`MIN_SCRUBBED_VALUE`], none that starts with `-` (a flag taken as a
+/// value, `--test_arg=--verbose`), and no whole argument taken as a value
+/// that reads as a target pattern (`foo/bar:baz`, `//pkg/...`): scrubbed
+/// wherever they are, those would rewrite text that is no secret.
+pub fn scrubbed_values<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let args: Vec<&str> = args.into_iter().collect();
     let shown = redact_shown_with(&args, &["*"]);
     let mut out: Vec<String> = vec![];
     for (arg, shown) in args.iter().zip(&shown) {
-        for value in redacted_spans(arg, shown) {
-            if value.len() >= MIN_HIDDEN_VALUE && !out.iter().any(|v| v == value) {
+        let option = crate::rc::override_payload(arg).unwrap_or(arg);
+        for value in replaced_texts(arg, shown) {
+            let pattern = value == option && (value.contains(':') || value.contains("..."));
+            if value.len() >= MIN_SCRUBBED_VALUE
+                && !value.starts_with('-')
+                && !pattern
+                && !out.iter().any(|v| v == value)
+            {
                 out.push(value.to_owned());
             }
         }
@@ -793,7 +896,7 @@ pub fn hidden_values<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String>
 /// starts `original`, the text after the last ends it, and each between is
 /// taken at its first place after the span before it. Nothing where
 /// `redacted` is no such copy of `original`.
-fn redacted_spans<'a>(original: &'a str, redacted: &str) -> Vec<&'a str> {
+fn replaced_texts<'a>(original: &'a str, redacted: &str) -> Vec<&'a str> {
     let pieces: Vec<&str> = redacted.split(REDACTED).collect();
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
         return vec![];
@@ -848,7 +951,8 @@ fn map_override_payload<'a>(
 /// [`redact_flag`] leaves it, and a flag whose name ends in `_env` takes
 /// the env-passthrough rule, `allow_env` included, but for a variable whose
 /// name reads as a secret's, hidden whatever `allow_env` lets through; a URL
-/// is never read as a name.
+/// is never read as a name, and a value always safe to show
+/// (`SAFE_ENV_VALUES`) is kept.
 fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     let Some((name, value)) = arg.split_once('=') else {
         return Cow::Borrowed(arg);
@@ -857,9 +961,11 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     if HEADER_OPTION_NAMES.contains(&bare) {
         return Cow::Borrowed(arg);
     }
+    let safe = |v: &str| SAFE_ENV_VALUES.contains(&v);
     if name.starts_with("--") && name.to_lowercase().ends_with("_env") {
-        if let Some((key, _)) = value.split_once('=')
+        if let Some((key, val)) = value.split_once('=')
             && secret_name(key)
+            && !safe(val)
         {
             return Cow::Owned(format!("{name}={key}={REDACTED}"));
         }
@@ -869,6 +975,9 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         };
     }
     if secret_name(name) {
+        if safe(value) {
+            return Cow::Borrowed(arg);
+        }
         return Cow::Owned(format!("{name}={REDACTED}"));
     }
     if value.starts_with('-') && value.contains('=') {
@@ -877,9 +986,10 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
             Cow::Borrowed(_) => Cow::Borrowed(arg),
         };
     }
-    if let Some((inner, _)) = value.split_once('=')
+    if let Some((inner, val)) = value.split_once('=')
         && !inner.contains("://")
         && secret_name(inner)
+        && !safe(val)
     {
         return Cow::Owned(format!("{name}={inner}={REDACTED}"));
     }
@@ -1262,7 +1372,7 @@ pub enum Scrubbed {
 /// `encoded`, one build event's bytes, scrubbed of `scrubber`'s secrets: the
 /// values a run must show nowhere (a typed variable's, a secret flag's, and
 /// those a shown command line hides as secrets whatever holds them,
-/// [`hidden_values`]) wherever in the event they are, for a copy of the
+/// [`scrubbed_values`]) wherever in the event they are, for a copy of the
 /// stream a screen shows (the task history's), after
 /// [`redact_event_shown`]. Found by its bytes first, so an event
 /// without one costs a scan alone; one with is decoded by its descriptors
@@ -2252,8 +2362,8 @@ mod tests {
     /// setting's value, each 8 characters or more; not an env var's hidden
     /// only for being off the allowlist, nor anything it keeps.
     #[test]
-    fn hidden_values_are_the_secrets_a_shown_command_line_hides() {
-        let got = hidden_values([
+    fn scrubbed_values_are_the_secrets_a_shown_command_line_hides() {
+        let got = scrubbed_values([
             "--default_override=0:build=--define=API_TOKEN=rcToken1",
             "--build_metadata=SECRET=metaVal2",
             "--remote_header=Authorization: Bearer hdr3",
@@ -2445,6 +2555,12 @@ mod tests {
             "CREDENTIALSFILE",
             "SESSIONID",
             "JSESSIONID",
+            "GPG_PASSPHRASE",
+            "AWS_CREDS",
+            "GH_PAT",
+            "PASSCODE",
+            "KEYFILE",
+            "JWT",
         ] {
             assert!(secret_name(name), "{name}");
         }
@@ -2455,6 +2571,12 @@ mod tests {
             "keyword",
             "authorName",
             "PASSTHROUGH",
+            "BYPASS",
+            "COMPASS",
+            "DBPASS",
+            "PATH",
+            "PWD",
+            "--OLDPWD",
             "MODE",
             "BUILD_USER",
             "jobs",
@@ -2530,19 +2652,19 @@ mod tests {
         );
     }
 
-    /// `redacted_spans` reads back the spans a redaction replaced, and nothing
+    /// `replaced_texts` reads back the spans a redaction replaced, and nothing
     /// from text that is no such copy.
     #[test]
-    fn replaced_reads_back_what_each_marker_stands_for() {
+    fn replaced_texts_are_what_each_marker_stands_for() {
         let r = REDACTED;
-        assert_eq!(redacted_spans("a=b", "a=b"), Vec::<&str>::new());
-        assert_eq!(redacted_spans("k=secret", &format!("k={r}")), ["secret"]);
+        assert_eq!(replaced_texts("a=b", "a=b"), Vec::<&str>::new());
+        assert_eq!(replaced_texts("k=secret", &format!("k={r}")), ["secret"]);
         assert_eq!(
-            redacted_spans("x://s1@h?t=s2&y=1", &format!("x://{r}@h?t={r}&y=1")),
+            replaced_texts("x://s1@h?t=s2&y=1", &format!("x://{r}@h?t={r}&y=1")),
             ["s1", "s2"]
         );
-        assert_eq!(redacted_spans("abc", &format!("zz{r}")), Vec::<&str>::new());
-        assert_eq!(redacted_spans("ab", &format!("ab{r}b")), Vec::<&str>::new());
+        assert_eq!(replaced_texts("abc", &format!("zz{r}")), Vec::<&str>::new());
+        assert_eq!(replaced_texts("ab", &format!("ab{r}b")), Vec::<&str>::new());
     }
 
     /// A query or fragment parameter named like a secret, or a signature's,
@@ -2615,5 +2737,309 @@ mod tests {
         ] {
             assert_eq!(redact_url_creds(&url), want, "{url}");
         }
+    }
+
+    /// Bazel 9.3.3's structured command line writes an option given as two
+    /// arguments as one string with a space (`--test_arg pw1`), and an rc
+    /// entry as `--default_override` with the entry in `option_value`. The
+    /// copy a screen shows reads them as the arguments they were, a value
+    /// shorter than any scrubbed included, takes each option's value from
+    /// its redacted combined form, and honours the user's `ALLOW_ENV`.
+    #[test]
+    fn a_structured_option_is_shown_as_the_arguments_bazel_was_given() {
+        use axl_proto::command_line::{CommandLineSection, OptionList, command_line_section};
+        let r = REDACTED;
+        let option = |combined: &str, name: &str, value: &str| CmdOption {
+            combined_form: combined.into(),
+            option_name: name.into(),
+            option_value: value.into(),
+            ..Default::default()
+        };
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::StructuredCommandLine(CommandLine {
+                sections: vec![CommandLineSection {
+                    section_type: Some(command_line_section::SectionType::OptionList(OptionList {
+                        option: vec![
+                            option("--test_arg --password", "test_arg", "--password"),
+                            option("--test_arg pw1", "test_arg", "pw1"),
+                            option("--action_env TYVAR=v", "action_env", "TYVAR=v"),
+                            option(
+                                "--google_credentials /p.json",
+                                "google_credentials",
+                                "/p.json",
+                            ),
+                            option(
+                                "--default_override=1:build=--define=API_TOKEN=rcPwLong11",
+                                "default_override",
+                                "1:build=--define=API_TOKEN=rcPwLong11",
+                            ),
+                            option(
+                                "--build_metadata=ALLOW_ENV=KEEPME",
+                                "build_metadata",
+                                "ALLOW_ENV=KEEPME",
+                            ),
+                            option(
+                                "--action_env=KEEPME=visible",
+                                "action_env",
+                                "KEEPME=visible",
+                            ),
+                            option("--nokeep_going", "keep_going", "false"),
+                        ],
+                    })),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let Some(Payload::StructuredCommandLine(cl)) =
+            redact_event_shown(&event).and_then(|e| e.payload)
+        else {
+            panic!("a structured command line");
+        };
+        let Some(SectionType::OptionList(list)) = &cl.sections[0].section_type else {
+            panic!("options");
+        };
+        let got: Vec<(&str, &str)> = list
+            .option
+            .iter()
+            .map(|o| (o.combined_form.as_str(), o.option_value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("--test_arg --password", "--password"),
+                (&format!("--test_arg {r}")[..], r),
+                (
+                    &format!("--action_env TYVAR={r}")[..],
+                    &format!("TYVAR={r}")[..]
+                ),
+                (&format!("--google_credentials {r}")[..], r),
+                (
+                    &format!("--default_override=1:build=--define=API_TOKEN={r}")[..],
+                    &format!("1:build=--define=API_TOKEN={r}")[..],
+                ),
+                ("--build_metadata=ALLOW_ENV=KEEPME", "ALLOW_ENV=KEEPME"),
+                ("--action_env=KEEPME=visible", "KEEPME=visible"),
+                ("--nokeep_going", "false"),
+            ]
+        );
+    }
+
+    /// A configuration's make variables carry every `--define`; the copy a
+    /// screen shows hides a secret-named one's value and keeps the rest.
+    #[test]
+    fn a_configurations_make_variables_are_shown_redacted() {
+        use axl_proto::build_event_stream::Configuration;
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::Configuration(Configuration {
+                make_variable: [
+                    ("API_TOKEN".to_string(), "mv1".to_string()),
+                    ("COMPILATION_MODE".to_string(), "fastbuild".to_string()),
+                ]
+                .into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let Some(Payload::Configuration(config)) =
+            redact_event_shown(&event).and_then(|e| e.payload)
+        else {
+            panic!("a configuration");
+        };
+        assert_eq!(config.make_variable["API_TOKEN"], REDACTED);
+        assert_eq!(config.make_variable["COMPILATION_MODE"], "fastbuild");
+    }
+
+    /// The command line a CI runner keeps in `EXPLICIT_COMMAND_LINE` is
+    /// shown as any command line is.
+    #[test]
+    fn an_explicit_command_line_entry_is_shown_redacted() {
+        let event = ProtoBuildEvent {
+            payload: Some(Payload::BuildMetadata(ProtoBuildMetadata {
+                metadata: [(
+                    EXPLICIT_COMMAND_LINE_KEY.to_string(),
+                    r#"["--define=API_TOKEN=e1","--test_arg","--password","--test_arg","e2","--jobs=4"]"#
+                        .to_string(),
+                )]
+                .into(),
+            })),
+            ..Default::default()
+        };
+        let Some(Payload::BuildMetadata(bm)) = redact_event_shown(&event).and_then(|e| e.payload)
+        else {
+            panic!("build metadata");
+        };
+        let tokens: Vec<String> =
+            serde_json::from_str(&bm.metadata[EXPLICIT_COMMAND_LINE_KEY]).expect("JSON");
+        assert_eq!(
+            tokens,
+            [
+                format!("--define=API_TOKEN={REDACTED}"),
+                "--test_arg".into(),
+                "--password".into(),
+                "--test_arg".into(),
+                REDACTED.into(),
+                "--jobs=4".into(),
+            ]
+        );
+    }
+
+    /// The stream to a BES backend hides a header's or an env var's value
+    /// given as the next argument, in an unstructured command line and in a
+    /// structured option's `--name value`; and a fetched URL's credentials
+    /// in the fetches an event names.
+    #[test]
+    fn the_stream_hides_a_value_given_as_the_next_argument_and_fetch_creds() {
+        use axl_proto::build_event_stream::build_event_id::{FetchId, Id};
+        use axl_proto::build_event_stream::{BuildEventId, Fetch};
+        use axl_proto::command_line::{CommandLineSection, OptionList, command_line_section};
+        let r = REDACTED;
+        let mut ev = ProtoBuildEvent {
+            payload: Some(Payload::UnstructuredCommandLine(ProtoUnstructured {
+                args: vec![
+                    "--remote_header".into(),
+                    "x-api-key=SECRET".into(),
+                    "--action_env".into(),
+                    "TOKEN=s2".into(),
+                ],
+            })),
+            ..Default::default()
+        };
+        assert!(redact_event(&mut ev));
+        let Some(Payload::UnstructuredCommandLine(ucl)) = &ev.payload else {
+            panic!("payload");
+        };
+        assert_eq!(
+            ucl.args,
+            [
+                "--remote_header".to_string(),
+                format!("x-api-key={r}"),
+                "--action_env".into(),
+                format!("TOKEN={r}"),
+            ]
+        );
+
+        let mut ev = ProtoBuildEvent {
+            payload: Some(Payload::StructuredCommandLine(CommandLine {
+                sections: vec![CommandLineSection {
+                    section_type: Some(command_line_section::SectionType::OptionList(OptionList {
+                        option: vec![CmdOption {
+                            combined_form: "--remote_header x-api-key=SECRET".into(),
+                            option_name: "remote_header".into(),
+                            option_value: "x-api-key=SECRET".into(),
+                            ..Default::default()
+                        }],
+                    })),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(redact_event(&mut ev));
+        let Some(Payload::StructuredCommandLine(cl)) = &ev.payload else {
+            panic!("payload");
+        };
+        let Some(SectionType::OptionList(list)) = &cl.sections[0].section_type else {
+            panic!("options");
+        };
+        assert_eq!(
+            list.option[0].combined_form,
+            format!("--remote_header x-api-key={r}")
+        );
+        assert_eq!(list.option[0].option_value, format!("x-api-key={r}"));
+
+        let fetch = |url: &str| BuildEventId {
+            id: Some(Id::Fetch(FetchId {
+                url: url.into(),
+                ..Default::default()
+            })),
+        };
+        let mut ev = ProtoBuildEvent {
+            id: Some(fetch("https://u:p1@registry.example/m?token=t1")),
+            children: vec![fetch("https://u:p2@registry.example/n")],
+            payload: Some(Payload::Fetch(Fetch::default())),
+            ..Default::default()
+        };
+        assert!(redact_event(&mut ev));
+        let url = |id: &Option<BuildEventId>| match id.as_ref().and_then(|i| i.id.as_ref()) {
+            Some(Id::Fetch(f)) => f.url.clone(),
+            _ => panic!("a fetch id"),
+        };
+        assert_eq!(
+            url(&ev.id),
+            format!("https://{r}@registry.example/m?token={r}")
+        );
+        assert_eq!(
+            url(&ev.children.first().cloned()),
+            format!("https://{r}@registry.example/n")
+        );
+    }
+
+    /// An action's command line is shown as any command line is, copied
+    /// only when that changes it.
+    #[test]
+    fn an_actions_command_line_is_shown_redacted() {
+        use axl_proto::build_event_stream::ActionExecuted;
+        let action = |command_line: Vec<String>| ProtoBuildEvent {
+            payload: Some(Payload::Action(ActionExecuted {
+                command_line,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let Some(Payload::Action(shown)) =
+            redact_event_shown(&action(vec!["cc".into(), "-DPASSWORD=a1".into()]))
+                .and_then(|e| e.payload)
+        else {
+            panic!("an action");
+        };
+        assert_eq!(
+            shown.command_line,
+            ["cc".to_string(), format!("-DPASSWORD={REDACTED}")]
+        );
+        assert!(redact_event_shown(&action(vec!["cc".into(), "-O2".into()])).is_none());
+    }
+
+    /// Nothing that is no secret is hidden or scrubbed for following a
+    /// secret-named flag: a boolean Bazel flag takes no value, a flag or a
+    /// target pattern taken as a value is never scrubbed, a value always
+    /// safe to show is kept, and the working directory's variables are no
+    /// secrets.
+    #[test]
+    fn boolean_flags_safe_values_and_patterns_are_not_hidden_nor_scrubbed() {
+        let r = REDACTED;
+        assert_eq!(
+            redact_shown_args([
+                "--google_default_credentials",
+                "foo/bar:baz",
+                "--google_default_credentials=true",
+                "--define=USE_AUTH=1",
+                "--action_env=PWD=/home/runner/work",
+            ]),
+            [
+                "--google_default_credentials",
+                "foo/bar:baz",
+                "--google_default_credentials=true",
+                "--define=USE_AUTH=1",
+                &format!("--action_env=PWD={r}")[..],
+            ]
+        );
+        assert_eq!(
+            scrubbed_values([
+                "--google_default_credentials",
+                "foo/bar:baz",
+                "--test_arg=--password",
+                "--test_arg=--verbose_failures",
+                "--action_env=PWD=/home/runner/work",
+                "--action_env=OLDPWD=/home/runner/old",
+                "--password",
+                "pkg/sub:target",
+                "--password",
+                "//pkg/...",
+            ]),
+            Vec::<String>::new()
+        );
     }
 }

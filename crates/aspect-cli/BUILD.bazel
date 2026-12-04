@@ -645,6 +645,14 @@ release(
     ],
 )
 
+# The Bazel flags that take no value, which the shown command line's
+# redaction (`bazel::bes::redact`) reads so a boolean flag never takes the
+# next word as its value.
+exports_files(
+    ["src/builtins/aspect/bazel/no_value_flags.axl"],
+    visibility = ["//crates/bazel:__pkg__"],
+)
+
 # The recorded Bazel failures (each case's build events, console and
 # goldens), which the summary's test reads beside the run view's replay.
 filegroup(

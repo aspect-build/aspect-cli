@@ -16,6 +16,7 @@ rust_library(
     compile_data = [
         "src/command/runinfo.bzl",
         "src/label_cases.json",
+        "//crates/aspect-cli:src/builtins/aspect/bazel/no_value_flags.axl",
     ],
     crate_features = ["starlark"],
     proc_macro_deps = [
