@@ -3470,7 +3470,15 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
         };
         (f, KindState::of(c))
     };
-    let regular: HashSet<&str> = v.regular_files.iter().map(String::as_str).collect();
+    // Bazel resolves a name a rule of the package has to the rule, even when
+    // a regular file shares it.
+    let rules: HashSet<String> = file.rules.iter().map(Rule::name).collect();
+    let regular: HashSet<&str> = v
+        .regular_files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !rules.contains(*f))
+        .collect();
     for r in &file.rules {
         index_rule(
             run,
@@ -3490,8 +3498,9 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>
 }
 
 /// Adds `r`, a rule of directory `rel`, whose package's regular files, by
-/// path from the package, are `files` and, as a set, `regular`, to the index
-/// when its language says how it is imported: a generated rule by the `provides` it still backs as
+/// path from the package, are `files` and, as a set less those a rule of the
+/// package is named like, `regular`, to the index when its language says how
+/// it is imported: a generated rule by the `provides` it still backs as
 /// merged, with those it lacks ([`provides::backing`]), else through the
 /// `imports` hook of the language that generated it or, for a rule of a kind
 /// another language declares, of that language, as Gazelle indexes a rule

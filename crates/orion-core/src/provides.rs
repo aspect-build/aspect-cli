@@ -17,13 +17,15 @@
 //! - otherwise, its value as merged may hold the file ([`Held`]): a string or
 //!   a list holds the files its strings name in the rule's package (a plain
 //!   path, `:name`, `//pkg:name` or `//pkg` of this package, in the main
-//!   repository) that are regular files the walk lists there, through `+` of
-//!   lists, parentheses and the branches of a `select()`; a `glob()` holds
-//!   the files its patterns match and its excludes do not. Any other value
-//!   may hold any file: a string naming no regular file of the package (a
-//!   `filegroup`, a target a macro creates under a name of its own, such as
-//!   `:jsons_files`) or a label of another package or repository, a `+` of
-//!   strings, a name, another call, or a list entry that is not a string.
+//!   repository) that are regular files the walk lists there and no rule of
+//!   the package is named like, through `+` of lists, parentheses and the
+//!   branches of a `select()`; a `glob()` holds the files its patterns match
+//!   and its excludes do not. Any other value may hold any file: a string
+//!   naming no such file (a rule, which Bazel resolves the name to even when
+//!   a file shares it, or a target a macro creates under a name of its own,
+//!   such as `:jsons_files`) or a label of another package or repository, a
+//!   `+` of strings, a name, another call, or a list entry that is not a
+//!   string.
 //!
 //! A symbol of no file, or of a file the generated rule lists in no
 //! attribute, is always indexed. An import whose every symbol names a file
@@ -96,9 +98,10 @@ pub struct Backing<'a> {
 
 /// What `r`, a merged rule of package `rel` whose kind `info` describes and
 /// whose package has the regular files `files`, by path from the package,
-/// backs of its `provides`: a symbol of a file `r` lacks is left out, so
-/// another symbol of its import naming a file `r` holds is what keeps the
-/// import, and an import with no such symbol is lacking.
+/// less those a rule of the package is named like, backs of its `provides`:
+/// a symbol of a file `r` lacks is left out, so another symbol of its import
+/// naming a file `r` holds is what keeps the import, and an import with no
+/// such symbol is lacking.
 pub fn backing<'a>(r: &'a Rule, rel: &str, info: &KindInfo, files: &HashSet<&str>) -> Backing<'a> {
     let p = &r.private;
     let mut attrs: BTreeMap<&str, Option<Held>> = BTreeMap::new();
