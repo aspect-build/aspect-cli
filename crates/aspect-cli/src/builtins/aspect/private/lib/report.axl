@@ -28,7 +28,9 @@ commands supersede them for every use an agent has, so this file omits them
 rather than duplicating a redaction pass that could drift out of step.
 
 This module loads nothing: it is imported by the results handle, so an import
-back into `bazel_results.axl` would be a cycle.
+back into `bazel_results.axl` would be a cycle. The build metadata and
+workspace status it publishes are redacted here, as the renderer shows them
+(`_shown`).
 
 Nothing here is rendered, so adding a field is always safe; renaming one is not.
 `schema_version` is the contract.
@@ -213,8 +215,8 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
             "num_builds": bz.get("num_builds", 0),
         },
         "metadata": {
-            "build_metadata": bz.get("metadata", {}) or {},
-            "workspace_status": bz.get("workspace_status", {}) or {},
+            "build_metadata": _shown(bz.get("metadata", {})),
+            "workspace_status": _shown(bz.get("workspace_status", {})),
         },
         "commands": {
             "repro": _commands(data.get("repro_commands")),
@@ -237,6 +239,14 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
             "failed_actions_dropped": _dropped(bz.get("failed_actions_total", 0), len(failed_actions)),
         },
     }
+
+def _shown(kv):
+    """`kv`, a build's metadata or workspace status, each value as
+    `bazel.redact_flags` shows the setting `key=value`: hidden where the key
+    reads as a secret's or the value holds a URL's credentials."""
+    keys = [k for k in sorted(kv or {}) if kv[k] != None]
+    shown = bazel.redact_flags([str(k) + "=" + str(kv[k]) for k in keys])
+    return {k: s[len(str(k)) + 1:] for k, s in zip(keys, shown)}
 
 def _dropped(total, shown):
     """Rows a cap removed, floored at 0 — several totals are aggregates that can

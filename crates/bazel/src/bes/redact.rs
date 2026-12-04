@@ -23,16 +23,21 @@
 //! A single flag ([`redact_flag`]) is redacted in its `--name=value` form,
 //! which is how BEP spells every flag: a header's value, an env var's not on
 //! the allowlist, a URL's credentials (its login and any query parameter
-//! named like a secret, [`strip_url_creds`]). A flag carried in another's
+//! named like a secret, [`redact_url_creds`]). A flag carried in another's
 //! value (`--bazel-flag=--remote_header=…`) is redacted as itself, and so is
 //! the flag an rc entry is restated as (`--default_override=N:section=<flag>`,
-//! [`on_option`]), the wrapper kept. Anything that shows or keeps a command
-//! line (the task history, the `--announce-bazel-*` lines, the terminal UI,
-//! check runs, through [`redact_shown_args`], [`redactor`] and
+//! [`map_override_payload`]), the wrapper kept.
+//!
+//! Anything that shows or keeps a command line (the task history, the
+//! `--announce-bazel-*` lines, the terminal UI, check runs, the exported
+//! telemetry, through [`redact_shown_args`], [`redactor`] and
 //! `bazel.redact_flags`) also hides what any setting named like a secret
-//! holds (`--define=API_TOKEN=…`), which the stream keeps for its backend; a
-//! copy of the stream that a screen shows is scrubbed of those values too
-//! ([`shown_secrets`], [`scrub_encoded`]).
+//! holds (`--define=API_TOKEN=…`, [`secret_name`]), which the stream keeps
+//! for its backend, and a value given as the next argument. The copy of the
+//! stream a screen shows (the task history's) gets those rules too, by
+//! structure ([`redact_event_shown`]), and is scrubbed by value of the
+//! secrets they hide ([`hidden_values`], [`scrub_encoded`]), wherever else
+//! in it they are.
 
 use axl_proto::build_event_stream::BuildEvent;
 use axl_proto::build_event_stream::build_event::Payload;
@@ -290,7 +295,7 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
             // these for display.
             let mut modified = false;
             for item in ws.item.iter_mut() {
-                if let Cow::Owned(s) = strip_url_creds(&item.value) {
+                if let Cow::Owned(s) = redact_url_creds(&item.value) {
                     item.value = s;
                     modified = true;
                 }
@@ -315,7 +320,7 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
             let mut modified = false;
             for key in KNOWN_GIT_REPO_URL_KEYS {
                 if let Some(value) = bm.metadata.get_mut(*key) {
-                    if let Cow::Owned(s) = strip_url_creds(value) {
+                    if let Cow::Owned(s) = redact_url_creds(value) {
                         *value = s;
                         modified = true;
                     }
@@ -347,6 +352,149 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
         }
         _ => false,
     }
+}
+
+/// `event` as a copy of the stream that a screen shows (the task
+/// history's) keeps it, when that differs from the stream ([`redact_event`]
+/// having run): a command line, its options as parsed, the build metadata
+/// and the workspace status redacted as any shown command line is
+/// ([`redact_shown_args`]; an entry as its `key=value` setting). None for
+/// any other event, which is not copied, and for one with nothing more to
+/// hide.
+pub fn redact_event_shown(event: &BuildEvent) -> Option<BuildEvent> {
+    let shown = |v: &[String]| redact_shown_args(v.iter().map(String::as_str));
+    if !matches!(
+        event.payload,
+        Some(
+            Payload::UnstructuredCommandLine(_)
+                | Payload::StructuredCommandLine(_)
+                | Payload::OptionsParsed(_)
+                | Payload::BuildMetadata(_)
+                | Payload::WorkspaceStatus(_)
+        )
+    ) {
+        return None;
+    }
+    let mut event = event.clone();
+    let changed = match event.payload.as_mut()? {
+        Payload::UnstructuredCommandLine(ucl) => {
+            let new = shown(&ucl.args);
+            replace_all(&mut ucl.args, new)
+        }
+        Payload::StructuredCommandLine(cl) => {
+            let mut changed = false;
+            for section in &mut cl.sections {
+                match section.section_type.as_mut() {
+                    Some(SectionType::ChunkList(chunks)) => {
+                        let new = shown(&chunks.chunk);
+                        changed |= replace_all(&mut chunks.chunk, new);
+                    }
+                    Some(SectionType::OptionList(list)) => {
+                        let combined: Vec<String> = list
+                            .option
+                            .iter()
+                            .map(|o| o.combined_form.clone())
+                            .collect();
+                        for (opt, new) in list.option.iter_mut().zip(shown(&combined)) {
+                            let prefix = format!("--{}=", opt.option_name);
+                            let token = format!("{prefix}{}", opt.option_value);
+                            let value = redact_shown_args([token.as_str()])
+                                .remove(0)
+                                .split_off(prefix.len());
+                            changed |= set(&mut opt.option_value, value);
+                            changed |= set(&mut opt.combined_form, new);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            changed
+        }
+        Payload::OptionsParsed(op) => {
+            let all: Vec<&str> = [
+                &op.startup_options,
+                &op.explicit_startup_options,
+                &op.cmd_line,
+                &op.explicit_cmd_line,
+            ]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+            let user_patterns = collect_allow_env(all.iter().copied());
+            let allow_env = effective_allow_env(&user_patterns);
+            let mut changed = false;
+            for list in [
+                &mut op.startup_options,
+                &mut op.explicit_startup_options,
+                &mut op.cmd_line,
+                &mut op.explicit_cmd_line,
+            ] {
+                let args: Vec<&str> = list.iter().map(String::as_str).collect();
+                let new = redact_shown_with(&args, &allow_env);
+                changed |= replace_all(list, new);
+            }
+            changed
+        }
+        Payload::BuildMetadata(bm) => {
+            let mut changed = false;
+            for (key, value) in bm.metadata.iter_mut() {
+                if key == EXPLICIT_COMMAND_LINE_KEY
+                    && let Ok(tokens) = serde_json::from_str::<Vec<String>>(value)
+                {
+                    let new = shown(&tokens);
+                    if new != tokens
+                        && let Ok(encoded) = serde_json::to_string(&new)
+                    {
+                        *value = encoded;
+                        changed = true;
+                    }
+                    continue;
+                }
+                changed |= hide_entry(key, value);
+            }
+            changed
+        }
+        Payload::WorkspaceStatus(ws) => {
+            let mut changed = false;
+            for item in &mut ws.item {
+                changed |= hide_entry(&item.key, &mut item.value);
+            }
+            changed
+        }
+        _ => return None,
+    };
+    changed.then_some(event)
+}
+
+/// Hide `value`, a workspace status or build metadata entry's, as
+/// [`redact_shown_args`] hides the setting `key=value`. True if it changed.
+fn hide_entry(key: &str, value: &mut String) -> bool {
+    let setting = format!("{key}={value}");
+    let shown = redact_shown_args([setting.as_str()]).remove(0);
+    match shown.strip_prefix(&format!("{key}=")) {
+        Some(new) if new != value => {
+            *value = new.to_owned();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Set each of `old` to its counterpart in `new`; true if any differed.
+fn replace_all(old: &mut [String], new: Vec<String>) -> bool {
+    old.iter_mut()
+        .zip(new)
+        .fold(false, |changed, (o, n)| set(o, n) || changed)
+}
+
+/// Set `old` to `new`; true if they differed.
+fn set(old: &mut String, new: String) -> bool {
+    if *old == new {
+        return false;
+    }
+    *old = new;
+    true
 }
 
 /// Extract ALLOW_ENV patterns from a structured command line by walking the
@@ -439,33 +587,40 @@ fn redact_option(opt: &mut CmdOption, allow_env: &[&str]) -> bool {
 }
 
 /// A whole command-line arg list by the stream's rules, each arg scrubbed by
-/// [`redact_flag`], the first pass of [`redact_shown_args`]. The `ALLOW_ENV`
-/// allowlist is collected from the same args (`--build_metadata=ALLOW_ENV=…`),
-/// so callers needn't thread it.
-///
-/// A header or env-passthrough flag with no `=` takes the next argument as
-/// its value, which is redacted as that flag's would be.
-fn redact_command_args<'a>(args: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
-    let user_patterns = collect_allow_env(args.clone());
-    let allow_env = effective_allow_env(&user_patterns);
+/// [`redact_flag`] with `allow_env` (the env-passthrough allowlist): the
+/// first pass of [`redact_shown_args`]. A header or env-passthrough flag
+/// with no `=` takes the next argument as its value, which is redacted as
+/// that flag's would be, an rc entry's (`--default_override=N:section=`)
+/// alike.
+fn redact_command_args(args: &[&str], allow_env: &[&str]) -> Vec<String> {
     let mut takes_value: Option<&str> = None;
-    args.into_iter()
-        .map(|a| {
+    args.iter()
+        .map(|&a| {
             if let Some(name) = takes_value.take() {
-                return redact_option_value(name, a, &allow_env).into_owned();
+                return map_override_payload(a, |value| {
+                    redact_option_value(name, value, allow_env)
+                })
+                .into_owned();
             }
-            if let Some(name) = a.strip_prefix("--")
-                && (HEADER_OPTION_NAMES.contains(&name) || ENV_VAR_OPTION_NAMES.contains(&name))
+            let option = crate::rc::override_payload(a).unwrap_or(a);
+            if let Some(name) = option.strip_prefix("--")
+                && stream_takes_value(name)
             {
                 takes_value = Some(name);
             }
-            redact_flag(a, &allow_env).into_owned()
+            redact_flag(a, allow_env).into_owned()
         })
         .collect()
 }
 
-/// Words that mark a setting's name as one whose value may be a secret
-/// ([`secret_name`]).
+/// Whether the stream's rules read the next argument after `--<name>` (a
+/// header or env-passthrough flag given with no `=`) as its value.
+fn stream_takes_value(name: &str) -> bool {
+    HEADER_OPTION_NAMES.contains(&name) || ENV_VAR_OPTION_NAMES.contains(&name)
+}
+
+/// Words that mark a setting's name as one that may hold a secret when one
+/// of the name's words ends with one ([`secret_name`]).
 const SECRET_WORDS: &[&str] = &[
     "header",
     "token",
@@ -481,12 +636,25 @@ const SECRET_WORDS: &[&str] = &[
     "session",
 ];
 
+/// The [`SECRET_WORDS`] that mark a name wherever in one of its words they
+/// are (`TOKENFILE`, `CREDENTIALSFILE`, `JSESSIONID`).
+const STRONG_SECRET_WORDS: &[&str] = &[
+    "token",
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "session",
+];
+
 /// Whether a flag's or a setting's `name` reads as one that may hold a
-/// secret: one of its words (split at each character that is no letter or
-/// digit, and where a lowercase letter meets an uppercase one), lowercased,
-/// with or without a plural `s`, ends with one of `SECRET_WORDS`
-/// (`API_TOKEN`, `apiKey`, `-DPASSWORD`, `NPM_AUTHTOKEN`,
-/// `google_credentials`). A word that only starts with one is none
+/// secret. Its words are split at each character that is no letter or
+/// digit, and where a lowercase letter meets an uppercase one, lowercased,
+/// trailing digits dropped (`GITHUB_TOKEN2`, `API_KEY2`). One reads as a
+/// secret's when it holds a [`STRONG_SECRET_WORDS`] word anywhere, is
+/// `pass` (`KEYSTORE_PASS`), or, with or without a plural `s`, ends with
+/// one of [`SECRET_WORDS`] (`API_TOKEN`, `apiKey`, `-DPASSWORD`,
+/// `NPM_AUTHTOKEN`). A word that only starts with a weaker one is none
 /// (`COMMIT_AUTHOR`, `bes_keywords`).
 fn secret_name(name: &str) -> bool {
     let mut words: Vec<String> = vec![String::new()];
@@ -500,38 +668,81 @@ fn secret_name(name: &str) -> bool {
         }
         after_lower = c.is_lowercase();
     }
-    words.iter().filter(|w| !w.is_empty()).any(|word| {
+    words.iter().any(|word| {
+        let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
         let single = word.strip_suffix('s').unwrap_or(word);
-        SECRET_WORDS
-            .iter()
-            .any(|w| word.ends_with(w) || single.ends_with(w))
+        !word.is_empty()
+            && (word == "pass"
+                || STRONG_SECRET_WORDS.iter().any(|w| word.contains(w))
+                || SECRET_WORDS
+                    .iter()
+                    .any(|w| word.ends_with(w) || single.ends_with(w)))
     })
 }
 
 /// A command line as anything that shows or keeps it may: Bazel's command
-/// line in the task history and in the `--announce-bazel-command` line, the
-/// terminal UI's Details tab (through `bazel.redact_flags`). The stream's
-/// rules ([`redact_flag`]), then what a setting named like a secret
-/// (`SECRET_WORDS`) holds hidden, whatever flag carries it
-/// (`hide_secret_setting`): `--client_secret=x`, `--define=API_TOKEN=x`,
-/// `--test_arg=--password=x`, `--copt=-DKEY=x`, `--test_arg=--token x`, and
-/// a positional `API_TOKEN=x` (a workspace status or build metadata entry,
-/// given as `key=value`), which the stream keeps for its backend. A flag
-/// whose value is a secret-named flag with none of its own
-/// (`--test_arg=--password`) hides the next arg's value when that is the
-/// same flag again (`--test_arg=hunter2`). A bare flag never takes the next
-/// arg: a boolean one (`--google_default_credentials`) has none. An rc entry
-/// (`--default_override=N:section=<option>`) is hidden as its option typed
-/// would be ([`on_option`]). One string out per string in.
-pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
-    let user_patterns = collect_allow_env(args.clone());
-    let allow_env = effective_allow_env(&user_patterns);
+/// line in the task history and in the `--announce-bazel-*` lines, the
+/// terminal UI and check runs (through `bazel.redact_flags`). The stream's
+/// rules ([`redact_flag`]), then what a setting named like a secret holds
+/// hidden ([`secret_name`]), which the stream keeps for its backend; the
+/// `ALLOW_ENV` allowlist read from the args themselves. One string out per
+/// string in; an rc entry (`--default_override=N:section=<option>`) is
+/// hidden as its option typed would be ([`map_override_payload`]).
+pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let args: Vec<&str> = args.into_iter().collect();
+    let user_patterns = collect_allow_env(args.iter().copied());
+    redact_shown_with(&args, &effective_allow_env(&user_patterns))
+}
+
+/// [`redact_shown_args`] with `allow_env` as the allowlist. What it hides
+/// besides the stream's rules (`hide_secret_setting`): a secret-named
+/// setting's value whatever flag carries it (`--client_secret=x`,
+/// `--define=API_TOKEN=x`, `--test_arg=--password=x`, `--copt=-DKEY=x`,
+/// `--test_arg=--token x`, `--bazel-flag=--define=API_TOKEN=x`), and a
+/// positional `API_TOKEN=x` (a workspace status or build metadata entry,
+/// given as `key=value`). A value may come as the next arg too:
+///
+/// - a flag whose value is a secret-named flag with none of its own
+///   (`--test_arg=--password`, or `--test_arg` `--password`) hides the
+///   value of the next arg that is the same flag again (`--test_arg=x`,
+///   or `--test_arg` `x`);
+/// - a bare secret-named flag (`--password`, `--bes-header`) hides the next
+///   arg when that is a word, not a flag nor a label (`//pkg`, `@repo`), so
+///   a boolean one (`--google_default_credentials`) before a target pattern
+///   hides nothing; a header or env-passthrough flag's value keeps what the
+///   stream's rules leave of it (`Authorization:<REDACTED>`).
+fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
     let mut owner: Option<String> = None;
-    redact_command_args(args)
+    let mut bare: Option<String> = None;
+    redact_command_args(args, allow_env)
         .into_iter()
         .map(|arg| {
+            let after = bare.take();
             let owned_by = owner.take();
-            on_option(&arg, |option| {
+            map_override_payload(&arg, |option| {
+                let flag_like = option.starts_with('-');
+                if flag_like && !option.contains(['=', ' ']) {
+                    if let Some(flag) = &after
+                        && !secret_name(flag)
+                        && secret_name(option)
+                    {
+                        owner = Some(flag.clone());
+                    } else if owned_by.as_deref() == Some(option) {
+                        owner = owned_by.clone();
+                    }
+                    bare = Some(option.to_owned());
+                    return Cow::Borrowed(option);
+                }
+                if let Some(flag) = &after
+                    && !flag_like
+                    && (owned_by.as_deref() == Some(flag.as_str())
+                        || (secret_name(flag)
+                            && !stream_takes_value(flag.trim_start_matches('-'))
+                            && !option.starts_with("//")
+                            && !option.starts_with('@')))
+                {
+                    return Cow::Owned(REDACTED.to_owned());
+                }
                 let (name, value) = option.split_once('=').unwrap_or((option, ""));
                 if option.contains('=') && owned_by.as_deref() == Some(name) {
                     return Cow::Owned(format!("{name}={REDACTED}"));
@@ -543,27 +754,32 @@ pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str> + Clone) ->
                 {
                     owner = Some(name.to_string());
                 }
-                hide_secret_setting(option, &allow_env)
+                hide_secret_setting(option, allow_env)
             })
             .into_owned()
         })
         .collect()
 }
 
-/// The values [`redact_shown_args`] hides in `args`, each as it was, but
-/// for those always safe to show (`SAFE_ENV_VALUES`): for a copy of what
-/// Bazel was given that is scrubbed by value ([`Scrubber`]), such as the
-/// task history's copy of the build event stream, which holds them in more
-/// than its command line (an option's echo, a build metadata entry).
-pub fn shown_secrets<'a>(args: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
-    let shown = redact_shown_args(args.clone());
+/// The shortest value [`hidden_values`] gives: a shorter one would match
+/// too much of a scrubbed copy that is not it.
+const MIN_HIDDEN_VALUE: usize = 8;
+
+/// The values [`redact_shown_args`] hides in `args` that are secrets
+/// whatever else holds them: a header's value, a URL's credentials, a
+/// secret-named setting's value; not an env var's hidden only for being off
+/// the allowlist (`--action_env=CC=clang`), and none shorter than
+/// [`MIN_HIDDEN_VALUE`]. For a copy of what Bazel was given that is
+/// scrubbed by value ([`Scrubber`]), such as the task history's copy of the
+/// build event stream, where they may also be in an action's command line
+/// or Bazel's own output.
+pub fn hidden_values<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let args: Vec<&str> = args.into_iter().collect();
+    let shown = redact_shown_with(&args, &["*"]);
     let mut out: Vec<String> = vec![];
-    for (arg, shown) in args.into_iter().zip(&shown) {
-        for value in replaced(arg, shown) {
-            if !value.is_empty()
-                && !SAFE_ENV_VALUES.contains(&value)
-                && !out.iter().any(|v| v == value)
-            {
+    for (arg, shown) in args.iter().zip(&shown) {
+        for value in redacted_spans(arg, shown) {
+            if value.len() >= MIN_HIDDEN_VALUE && !out.iter().any(|v| v == value) {
                 out.push(value.to_owned());
             }
         }
@@ -577,7 +793,7 @@ pub fn shown_secrets<'a>(args: impl IntoIterator<Item = &'a str> + Clone) -> Vec
 /// starts `original`, the text after the last ends it, and each between is
 /// taken at its first place after the span before it. Nothing where
 /// `redacted` is no such copy of `original`.
-fn replaced<'a>(original: &'a str, redacted: &str) -> Vec<&'a str> {
+fn redacted_spans<'a>(original: &'a str, redacted: &str) -> Vec<&'a str> {
     let pieces: Vec<&str> = redacted.split(REDACTED).collect();
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
         return vec![];
@@ -608,7 +824,10 @@ fn replaced<'a>(original: &'a str, redacted: &str) -> Vec<&'a str> {
 /// CLI restates an rc-file entry; `redact(arg)` for any other token. Every
 /// rule that reads one flag goes through it, so an rc entry is redacted
 /// exactly as the same flag typed on the command line.
-fn on_option<'a>(arg: &'a str, redact: impl FnOnce(&'a str) -> Cow<'a, str>) -> Cow<'a, str> {
+fn map_override_payload<'a>(
+    arg: &'a str,
+    redact: impl FnOnce(&'a str) -> Cow<'a, str>,
+) -> Cow<'a, str> {
     let Some(option) = crate::rc::override_payload(arg) else {
         return redact(arg);
     };
@@ -620,15 +839,16 @@ fn on_option<'a>(arg: &'a str, redact: impl FnOnce(&'a str) -> Cow<'a, str>) -> 
 }
 
 /// `arg`, a `name=value` flag or setting (not a `--default_override`, which
-/// [`on_option`] unwraps first), with what a secret-named setting in it
-/// holds hidden: its whole value when `name` reads as a secret's; else,
-/// when its value is a setting (`API_TOKEN=x`, `--password=x`, `-DKEY=x`)
-/// or a flag and its value (`--token x`) whose name reads as one, that
-/// setting's value. A header flag keeps the name [`redact_flag`] leaves it,
-/// and a flag whose name ends in `_env` takes the env-passthrough rule,
-/// `allow_env` included, but for a variable whose name reads as a
-/// secret's, hidden whatever `allow_env` lets through; a URL is never read
-/// as a name.
+/// [`map_override_payload`] unwraps first), with what a secret-named
+/// setting in it holds hidden: its whole value when `name` reads as a
+/// secret's; else, when its value is a flag (`--bazel-flag=--define=…`,
+/// `--copt=-DKEY=x`), that flag as itself; else, when its value is a
+/// setting (`API_TOKEN=x`) or a flag and its value (`--token x`) whose name
+/// reads as one, that setting's value. A header flag keeps the name
+/// [`redact_flag`] leaves it, and a flag whose name ends in `_env` takes
+/// the env-passthrough rule, `allow_env` included, but for a variable whose
+/// name reads as a secret's, hidden whatever `allow_env` lets through; a URL
+/// is never read as a name.
 fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     let Some((name, value)) = arg.split_once('=') else {
         return Cow::Borrowed(arg);
@@ -651,6 +871,12 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     if secret_name(name) {
         return Cow::Owned(format!("{name}={REDACTED}"));
     }
+    if value.starts_with('-') && value.contains('=') {
+        return match hide_secret_setting(value, allow_env) {
+            Cow::Owned(v) => Cow::Owned(format!("{name}={v}")),
+            Cow::Borrowed(_) => Cow::Borrowed(arg),
+        };
+    }
     if let Some((inner, _)) = value.split_once('=')
         && !inner.contains("://")
         && secret_name(inner)
@@ -666,24 +892,17 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     Cow::Borrowed(arg)
 }
 
-/// Build a redactor closure that redacts a single flag string as
-/// [`redact_shown_args`] does: the stream's rules ([`redact_flag`]), then a
-/// secret-named setting's value hidden (`hide_secret_setting`).
+/// Build a redactor closure that redacts a list of flags as
+/// [`redact_shown_args`] does, a value given as the next flag included.
 ///
 /// The `ALLOW_ENV` allowlist is collected once from `flags` (which should be
 /// the full set the closure will be applied across, so inline
 /// `--build_metadata=ALLOW_ENV=…` is honored). Use when flags are redacted
-/// one at a time rather than as a list — e.g. the `--announce-bazel-rc`
-/// disclosure, which renders each rc option individually. With no list
-/// around it, a flag's value given as the next flag (`--test_arg=--password`
-/// then `--test_arg=hunter2`) is not hidden.
-pub fn redactor<'a>(flags: impl IntoIterator<Item = &'a str>) -> impl Fn(&str) -> String {
+/// a part at a time, e.g. the `--announce-bazel-rc` disclosure, which
+/// renders each rc file's sections apart.
+pub fn redactor<'a>(flags: impl IntoIterator<Item = &'a str>) -> impl Fn(&[&str]) -> Vec<String> {
     let user_patterns = collect_allow_env(flags);
-    move |flag: &str| {
-        let allow_env = effective_allow_env(&user_patterns);
-        let redacted = redact_flag(flag, &allow_env);
-        on_option(&redacted, |option| hide_secret_setting(option, &allow_env)).into_owned()
-    }
+    move |part: &[&str]| redact_shown_with(part, &effective_allow_env(&user_patterns))
 }
 
 /// Scrub a single flag string (`--name=value` / `--name value` / positional).
@@ -695,16 +914,17 @@ pub fn redactor<'a>(flags: impl IntoIterator<Item = &'a str>) -> impl Fn(&str) -
 /// - Other `--name=value`: strip URL creds from VALUE, or, when VALUE is a
 ///   flag itself (`--bazel-flag=--remote_header=…`), redact it as one.
 /// - `--default_override=N:section=<option>`: `<option>` by the rules above
-///   ([`on_option`]), since that is how the CLI restates rc-file entries.
+///   ([`map_override_payload`]), since that is how the CLI restates rc-file
+///   entries.
 pub fn redact_flag<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
-    on_option(arg, |option| redact_one_flag(option, allow_env))
+    map_override_payload(arg, |option| redact_one_flag(option, allow_env))
 }
 
 /// [`redact_flag`] for a token that is not a `--default_override`.
 fn redact_one_flag<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     // Positional / non-flag: only URL-creds scrub.
     if !arg.starts_with("--") {
-        return strip_url_creds(arg);
+        return redact_url_creds(arg);
     }
     let Some(eq) = arg.find('=') else {
         // `--flag` with no value — nothing to redact.
@@ -731,7 +951,7 @@ fn redact_one_flag<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         };
     }
     // Other flags: strip URL creds from the value.
-    match strip_url_creds(value) {
+    match redact_url_creds(value) {
         Cow::Owned(v) => Cow::Owned(format!("--{}={}", name, v)),
         Cow::Borrowed(_) => Cow::Borrowed(arg),
     }
@@ -755,7 +975,7 @@ fn redact_option_value<'a>(name: &str, value: &'a str, allow_env: &[&str]) -> Co
     if ENV_VAR_OPTION_NAMES.contains(&name) {
         return redact_env_value(value, allow_env);
     }
-    strip_url_creds(value)
+    redact_url_creds(value)
 }
 
 /// For `KEY=VALUE` env-passthrough values: redact VALUE unless KEY is on the
@@ -764,7 +984,7 @@ fn redact_option_value<'a>(name: &str, value: &'a str, allow_env: &[&str]) -> Co
 fn redact_env_value<'a>(value: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     let Some(eq) = value.find('=') else {
         // No KEY=VALUE shape — just strip URL creds from the whole thing.
-        return strip_url_creds(value);
+        return redact_url_creds(value);
     };
     let key = &value[..eq];
     let val = &value[eq + 1..];
@@ -774,13 +994,13 @@ fn redact_env_value<'a>(value: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     }
     if is_allowed_env(key, allow_env) {
         // Allowlisted — keep the value, but still scrub URL creds from it.
-        return match strip_url_creds(val) {
+        return match redact_url_creds(val) {
             Cow::Owned(v) => Cow::Owned(format!("{}={}", key, v)),
             Cow::Borrowed(_) => Cow::Borrowed(value),
         };
     }
     if KNOWN_GIT_REPO_URL_KEYS.contains(&key) {
-        return match strip_url_creds(val) {
+        return match redact_url_creds(val) {
             Cow::Owned(v) => Cow::Owned(format!("{}={}", key, v)),
             Cow::Borrowed(_) => Cow::Borrowed(value),
         };
@@ -808,10 +1028,10 @@ fn redact_header_value(value: &str) -> String {
 /// Hide the credentials of every URL in `s`: its login,
 /// `scheme://user:password@host/...` becoming `scheme://<REDACTED>@host/...`
 /// (see [`login_end`] for where a login ends), and the value of each query
-/// or fragment parameter named like a secret ([`query_secrets`]),
-/// `?token=t&x=1` becoming `?token=<REDACTED>&x=1`. No-op when no URL in it
-/// has either.
-pub fn strip_url_creds(s: &str) -> Cow<'_, str> {
+/// or fragment parameter named like a secret
+/// ([`secret_query_value_spans`]), `?token=t&x=1` becoming
+/// `?token=<REDACTED>&x=1`. No-op when no URL in it has either.
+pub fn redact_url_creds(s: &str) -> Cow<'_, str> {
     let mut hidden: Vec<std::ops::Range<usize>> = vec![];
     let mut search = 0;
     while let Some(found) = s[search..].find("://") {
@@ -820,24 +1040,22 @@ pub fn strip_url_creds(s: &str) -> Cow<'_, str> {
             .find(char::is_whitespace)
             .map_or(s.len(), |i| start + i);
         search = start;
-        let mut rest = start;
         if let Some(at) = login_end(&s[start..end]) {
             hidden.push(start..start + at);
             // A `://` within a login is none of its own.
             search = start + at;
-            rest = start + at;
         }
         hidden.extend(
-            query_secrets(&s[rest..end])
+            secret_query_value_spans(&s[start..end])
                 .into_iter()
-                .map(|r| rest + r.start..rest + r.end),
+                .map(|r| start + r.start..start + r.end),
         );
     }
     if hidden.is_empty() {
         return Cow::Borrowed(s);
     }
-    // A URL in a parameter's value is read again on its own: its spans may
-    // repeat or overlap those of the URL around it.
+    // A URL in a parameter's value is read again on its own: its spans
+    // repeat those of the URL around it.
     hidden.sort_by_key(|r| r.start);
     let mut out = String::with_capacity(s.len());
     let mut copied = 0;
@@ -852,13 +1070,15 @@ pub fn strip_url_creds(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Where in `url`, a URL's text after its login, the values of its query
+/// Where in `url`, a URL's text after its `://`, the values of its query
 /// and fragment parameters named like a secret are, in order: those from
 /// its first `?` or `#` on, split at each `?`, `&`, `;` or `#` (a URL in a
-/// parameter's value has its parameters read too), whose names read as a
-/// secret's (`SECRET_WORDS`: `token`, `access_token`, `api_key`) or a
-/// signature's (`sig`, `X-Amz-Signature`), none empty or already redacted.
-fn query_secrets(url: &str) -> Vec<std::ops::Range<usize>> {
+/// parameter's value has its parameters read too), whose names, percent
+/// decoded (`%74oken`), read as a secret's ([`secret_name`]: `token`,
+/// `access_token`, `api_key`, `sessionid`) or a signature's (`sig`,
+/// `X-Amz-Signature`), none empty. A login holds no `?` or `#` with a `=`
+/// after it ([`login_end`]), so none is read as a parameter.
+fn secret_query_value_spans(url: &str) -> Vec<std::ops::Range<usize>> {
     const SEPARATORS: [char; 4] = ['?', '&', ';', '#'];
     let Some(from) = url.find(['?', '#']) else {
         return vec![];
@@ -868,18 +1088,45 @@ fn query_secrets(url: &str) -> Vec<std::ops::Range<usize>> {
     while at <= url.len() {
         let next = url[at..].find(SEPARATORS).map_or(url.len(), |i| at + i);
         if let Some((name, value)) = url[at..next].split_once('=') {
+            let name = percent_decoded(name);
             let lower = name.to_lowercase();
             if !value.is_empty()
-                && value != REDACTED
-                && (secret_name(name) || lower == "sig" || lower.contains("signature"))
+                && (secret_name(&name) || lower == "sig" || lower.contains("signature"))
             {
-                let start = at + name.len() + 1;
-                spans.push(start..next);
+                spans.push(next - value.len()..next);
             }
         }
         at = next + 1;
     }
     spans
+}
+
+/// `s` with each `%XX` escape decoded, as a URL's query reads it; a byte
+/// sequence that is no UTF-8 is replaced, an escape that is no hex pair
+/// kept.
+fn percent_decoded(s: &str) -> Cow<'_, str> {
+    if !s.contains('%') {
+        return Cow::Borrowed(s);
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).and_then(|&b| hex(b)),
+                bytes.get(i + 2).and_then(|&b| hex(b)),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Where the login of the URL whose text after `://` is `url` ends: the
@@ -1013,9 +1260,11 @@ pub enum Scrubbed {
 }
 
 /// `encoded`, one build event's bytes, scrubbed of `scrubber`'s secrets: the
-/// values a run must show nowhere (a typed variable's, a secret flag's)
-/// that reached Bazel's own command line, for a copy of the stream a screen
-/// shows (the task history's). Found by its bytes first, so an event
+/// values a run must show nowhere (a typed variable's, a secret flag's, and
+/// those a shown command line hides as secrets whatever holds them,
+/// [`hidden_values`]) wherever in the event they are, for a copy of the
+/// stream a screen shows (the task history's), after
+/// [`redact_event_shown`]. Found by its bytes first, so an event
 /// without one costs a scan alone; one with is decoded by its descriptors
 /// and every string and bytes field replaced, a map's keys too, however
 /// deep ([`redaction_ranges`]: a secret inside another redacts the whole).
@@ -1444,7 +1693,7 @@ mod tests {
     #[test]
     fn strips_url_creds_with_user_and_password() {
         assert_eq!(
-            strip_url_creds("grpcs://alice:swordfish@bes.example.com:443"),
+            redact_url_creds("grpcs://alice:swordfish@bes.example.com:443"),
             "grpcs://<REDACTED>@bes.example.com:443"
         );
     }
@@ -1452,7 +1701,7 @@ mod tests {
     #[test]
     fn strips_url_creds_user_only() {
         assert_eq!(
-            strip_url_creds("https://token@github.com/acme/repo.git"),
+            redact_url_creds("https://token@github.com/acme/repo.git"),
             "https://<REDACTED>@github.com/acme/repo.git"
         );
     }
@@ -1460,14 +1709,14 @@ mod tests {
     #[test]
     fn leaves_url_without_creds_untouched() {
         let s = "grpcs://bes.example.com:443";
-        assert!(matches!(strip_url_creds(s), Cow::Borrowed(_)));
-        assert_eq!(strip_url_creds(s), s);
+        assert!(matches!(redact_url_creds(s), Cow::Borrowed(_)));
+        assert_eq!(redact_url_creds(s), s);
     }
 
     #[test]
     fn leaves_non_url_strings_untouched() {
         let s = "hello world";
-        assert!(matches!(strip_url_creds(s), Cow::Borrowed(_)));
+        assert!(matches!(redact_url_creds(s), Cow::Borrowed(_)));
     }
 
     fn default_allow() -> Vec<&'static str> {
@@ -1642,7 +1891,7 @@ mod tests {
             "--remote_header=Authorization: Bearer t0ken", // value redacted, name kept
             "//foo:bar",
         ];
-        let out = redact_command_args(args.iter().copied());
+        let out = stream_args(&args);
         assert_eq!(
             out,
             vec![
@@ -1674,7 +1923,7 @@ mod tests {
             "//foo:bar",
         ];
         assert_eq!(
-            redact_command_args(args.iter().copied()),
+            stream_args(&args),
             vec![
                 "--remote_header".to_string(),
                 format!("Authorization:{REDACTED}"),
@@ -1689,10 +1938,27 @@ mod tests {
             ]
         );
         assert_eq!(
-            redact_command_args(["build", "--remote_header"]),
+            stream_args(&["build", "--remote_header"]),
             vec!["build", "--remote_header"],
             "a flag at the end, its value missing"
         );
+        assert_eq!(
+            stream_args(&[
+                "--default_override=0:build=--remote_header",
+                "--default_override=0:build=Authorization: Bearer t0ken",
+            ]),
+            vec![
+                "--default_override=0:build=--remote_header".to_string(),
+                format!("--default_override=0:build=Authorization:{REDACTED}"),
+            ],
+            "rc entries as two arguments"
+        );
+    }
+
+    /// [`redact_command_args`] with the allowlist the args give.
+    fn stream_args(args: &[&str]) -> Vec<String> {
+        let user_patterns = collect_allow_env(args.iter().copied());
+        redact_command_args(args, &effective_allow_env(&user_patterns))
     }
 
     /// An allowlisted variable (`ALLOW_ENV=MY_*`) named like a secret is
@@ -1794,7 +2060,7 @@ mod tests {
                 format!("a=https://h.example b=https://{r}@h2.example"),
             ),
         ] {
-            assert_eq!(strip_url_creds(url), want, "{url}");
+            assert_eq!(redact_url_creds(url), want, "{url}");
         }
     }
 
@@ -1811,7 +2077,7 @@ mod tests {
                 .flat_map(|t| pieces.iter().map(move |p| format!("{t}{p}")))
                 .collect();
             for t in &texts {
-                let out = strip_url_creds(t);
+                let out = redact_url_creds(t);
                 assert!(t.contains('@') || out == t.as_str(), "{t:?} -> {out:?}");
             }
         }
@@ -1820,48 +2086,69 @@ mod tests {
     #[test]
     fn url_creds_are_only_in_the_authority() {
         assert_eq!(
-            strip_url_creds("https://ci.example.com?user=me@corp.com"),
+            redact_url_creds("https://ci.example.com?user=me@corp.com"),
             "https://ci.example.com?user=me@corp.com"
         );
         assert_eq!(
-            strip_url_creds("https://h.example#a@b"),
+            redact_url_creds("https://h.example#a@b"),
             "https://h.example#a@b"
         );
         assert_eq!(
-            strip_url_creds("https://u:p@h.example?x=1"),
+            redact_url_creds("https://u:p@h.example?x=1"),
             format!("https://{REDACTED}@h.example?x=1")
         );
     }
 
     /// The closure seeds its allowlist from all flags it's told about, then
-    /// redacts one flag at a time (the shape `--announce-bazel-rc` needs),
-    /// as a shown command line is: a secret-named setting hidden too,
-    /// allowlisted or not, an rc entry's alike.
+    /// redacts a part of them at a time (the shape `--announce-bazel-rc`
+    /// needs), as a shown command line is: a secret-named setting hidden
+    /// too, allowlisted or not, an rc entry's alike, and a value given as
+    /// the next flag.
     #[test]
-    fn redactor_scrubs_per_flag_and_honors_inline_allowlist() {
+    fn redactor_redacts_a_part_at_a_time_with_the_whole_allowlist() {
         let redact = redactor(["--build_metadata=ALLOW_ENV=MY_*"]);
+        let r = REDACTED;
         assert_eq!(
-            redact("--remote_header=Authorization: Bearer t"),
-            "--remote_header=Authorization:<REDACTED>"
+            redact(&[
+                "--remote_header=Authorization: Bearer t",
+                "--action_env=DB_PASSWORD=hunter2",
+                "--action_env=MY_VAR=abc",
+                "--action_env=MY_TOKEN=abc",
+                "--define=API_TOKEN=abc",
+                "--define=MODE=opt",
+            ]),
+            [
+                format!("--remote_header=Authorization:{r}"),
+                format!("--action_env=DB_PASSWORD={r}"),
+                "--action_env=MY_VAR=abc".into(),
+                format!("--action_env=MY_TOKEN={r}"),
+                format!("--define=API_TOKEN={r}"),
+                "--define=MODE=opt".into(),
+            ]
         );
         assert_eq!(
-            redact("--action_env=DB_PASSWORD=hunter2"),
-            "--action_env=DB_PASSWORD=<REDACTED>"
+            redact(&[
+                "--remote_header",
+                "Authorization: Bearer t",
+                "--action_env",
+                "SOMEVAR=x",
+                "--test_arg",
+                "--password",
+                "--test_arg",
+                "hunter2",
+            ]),
+            [
+                "--remote_header".to_string(),
+                format!("Authorization:{r}"),
+                "--action_env".into(),
+                format!("SOMEVAR={r}"),
+                "--test_arg".into(),
+                "--password".into(),
+                "--test_arg".into(),
+                r.into(),
+            ],
+            "values given as the next flag, as an rc file's line may"
         );
-        assert_eq!(redact("--action_env=MY_VAR=abc"), "--action_env=MY_VAR=abc");
-        assert_eq!(
-            redact("--action_env=MY_TOKEN=abc"),
-            "--action_env=MY_TOKEN=<REDACTED>"
-        );
-        assert_eq!(
-            redact("--define=API_TOKEN=abc"),
-            "--define=API_TOKEN=<REDACTED>"
-        );
-        assert_eq!(
-            redact("--default_override=0:build=--define=API_TOKEN=abc"),
-            "--default_override=0:build=--define=API_TOKEN=<REDACTED>"
-        );
-        assert_eq!(redact("--define=MODE=opt"), "--define=MODE=opt");
     }
 
     /// Each secret an rc file may hold is hidden in its
@@ -1961,37 +2248,178 @@ mod tests {
     }
 
     /// What a shown command line hides, value by value, for a copy scrubbed
-    /// by value: none of what it keeps, nor a value always safe to show.
+    /// by value: a header's value, a URL's credentials, a secret-named
+    /// setting's value, each 8 characters or more; not an env var's hidden
+    /// only for being off the allowlist, nor anything it keeps.
     #[test]
-    fn shown_secrets_are_the_values_a_shown_command_line_hides() {
-        let got = shown_secrets([
-            "--default_override=0:build=--define=API_TOKEN=rcTok1",
-            "--build_metadata=SECRET=meta2",
+    fn hidden_values_are_the_secrets_a_shown_command_line_hides() {
+        let got = hidden_values([
+            "--default_override=0:build=--define=API_TOKEN=rcToken1",
+            "--build_metadata=SECRET=metaVal2",
             "--remote_header=Authorization: Bearer hdr3",
-            "--bes_results_url=https://u:pw4@r.example/i?token=url5&x=1&key=url6",
+            "--bes_results_url=https://u:pwd4pwd4@r.example/i?token=urlVal05&x=1&key=urlVal06",
             "--define=USE_AUTH=true",
-            "--define=MODE=opt",
+            "--define=SESSION_TIMEOUT=3600",
+            "--action_env=CC_NAME=pkgalpha",
+            "--repo_env=CC=clang",
+            "--action_env=HOME=/home/runner",
+            "--define=MODE=optimized",
             "--jobs=4",
-            "--define=API_TOKEN=rcTok1",
+            "--define=API_TOKEN=rcToken1",
             "--test_arg=--password",
-            "--test_arg=pair7",
+            "--test_arg=pairVal7",
         ]);
         assert_eq!(
             got,
             [
-                "rcTok1",
-                "meta2",
+                "rcToken1",
+                "metaVal2",
                 " Bearer hdr3",
-                "u:pw4",
-                "url5",
-                "url6",
-                "pair7"
+                "u:pwd4pwd4",
+                "urlVal05",
+                "urlVal06",
+                "pairVal7"
             ]
         );
     }
 
-    /// A name reads as a secret's when one of its words ends with a secret
-    /// word, not when one only starts with one.
+    /// The copy of the stream a screen shows is redacted by structure, as
+    /// a shown command line is, in every command line, option list,
+    /// metadata entry and status item; an event with nothing more to hide,
+    /// or of another kind, is left as the stream has it.
+    #[test]
+    fn an_event_is_redacted_as_shown_by_structure() {
+        use axl_proto::build_event_stream::{OptionsParsed, WorkspaceStatus, workspace_status};
+        use axl_proto::command_line::{
+            ChunkList, CommandLineSection, OptionList, command_line_section,
+        };
+        let r = REDACTED;
+        let event = |payload| ProtoBuildEvent {
+            payload: Some(payload),
+            ..Default::default()
+        };
+        let shown = |payload| redact_event_shown(&event(payload)).and_then(|e| e.payload);
+
+        let Some(Payload::UnstructuredCommandLine(ucl)) =
+            shown(Payload::UnstructuredCommandLine(ProtoUnstructured {
+                args: vec![
+                    "--default_override=0:build=--define=API_TOKEN=t1".into(),
+                    "--action_env=CC_NAME=pkgalpha".into(),
+                    "//pkgalpha:x".into(),
+                ],
+            }))
+        else {
+            panic!("an unstructured command line");
+        };
+        assert_eq!(
+            ucl.args,
+            [
+                format!("--default_override=0:build=--define=API_TOKEN={r}"),
+                format!("--action_env=CC_NAME={r}"),
+                "//pkgalpha:x".into(),
+            ]
+        );
+
+        let Some(Payload::StructuredCommandLine(cl)) =
+            shown(Payload::StructuredCommandLine(CommandLine {
+                sections: vec![
+                    CommandLineSection {
+                        section_type: Some(command_line_section::SectionType::ChunkList(
+                            ChunkList {
+                                chunk: vec!["bazel".into(), "--define=API_TOKEN=t2".into()],
+                            },
+                        )),
+                        ..Default::default()
+                    },
+                    CommandLineSection {
+                        section_type: Some(command_line_section::SectionType::OptionList(
+                            OptionList {
+                                option: vec![CmdOption {
+                                    combined_form:
+                                        "--default_override=0:build=--copt=-DPASSWORD=t3".into(),
+                                    option_name: "default_override".into(),
+                                    option_value: "0:build=--copt=-DPASSWORD=t3".into(),
+                                    ..Default::default()
+                                }],
+                            },
+                        )),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }))
+        else {
+            panic!("a structured command line");
+        };
+        let Some(SectionType::ChunkList(chunks)) = &cl.sections[0].section_type else {
+            panic!("chunks");
+        };
+        assert_eq!(chunks.chunk[1], format!("--define=API_TOKEN={r}"));
+        let Some(SectionType::OptionList(list)) = &cl.sections[1].section_type else {
+            panic!("options");
+        };
+        assert_eq!(
+            list.option[0].combined_form,
+            format!("--default_override=0:build=--copt=-DPASSWORD={r}")
+        );
+        assert_eq!(
+            list.option[0].option_value,
+            format!("0:build=--copt=-DPASSWORD={r}")
+        );
+
+        let Some(Payload::OptionsParsed(op)) = shown(Payload::OptionsParsed(OptionsParsed {
+            cmd_line: vec![
+                "--test_arg".into(),
+                "--password".into(),
+                "--test_arg".into(),
+                "t4".into(),
+            ],
+            explicit_cmd_line: vec!["--google_credentials=/k/t5.json".into()],
+            ..Default::default()
+        })) else {
+            panic!("options parsed");
+        };
+        assert_eq!(op.cmd_line[3], r);
+        assert_eq!(op.explicit_cmd_line[0], format!("--google_credentials={r}"));
+
+        let Some(Payload::BuildMetadata(bm)) = shown(Payload::BuildMetadata(ProtoBuildMetadata {
+            metadata: [
+                ("SECRET".to_string(), "t6".to_string()),
+                ("COMMIT_AUTHOR".to_string(), "Ada".to_string()),
+            ]
+            .into(),
+        })) else {
+            panic!("build metadata");
+        };
+        assert_eq!(bm.metadata["SECRET"], r);
+        assert_eq!(bm.metadata["COMMIT_AUTHOR"], "Ada");
+
+        let Some(Payload::WorkspaceStatus(ws)) = shown(Payload::WorkspaceStatus(WorkspaceStatus {
+            item: vec![workspace_status::Item {
+                key: "STABLE_API_TOKEN".into(),
+                value: "t7".into(),
+            }],
+        })) else {
+            panic!("workspace status");
+        };
+        assert_eq!(ws.item[0].value, r);
+
+        assert!(
+            redact_event_shown(&event(Payload::UnstructuredCommandLine(
+                ProtoUnstructured {
+                    args: vec!["--jobs=4".into(), "//pkgalpha:x".into()],
+                }
+            )))
+            .is_none(),
+            "nothing more to hide"
+        );
+        assert!(redact_event_shown(&ProtoBuildEvent::default()).is_none());
+    }
+
+    /// A name reads as a secret's by its words: one holding a strong secret
+    /// word anywhere, one that is `pass`, or one ending with a secret word,
+    /// trailing digits dropped and camelCase split; not one that only
+    /// starts with a weaker word.
     #[test]
     fn secret_names_are_read_by_word() {
         for name in [
@@ -2003,10 +2431,20 @@ mod tests {
             "credential_helper",
             "google_credentials",
             "apiKey",
+            "authValue",
             "NPM_AUTHTOKEN",
             "AUTHORIZATION",
             "X-Amz-Security-Token",
             "SESSION_ID",
+            "GITHUB_TOKEN2",
+            "KEYSTORE_PASS",
+            "API_KEY2",
+            "PASSWORD1",
+            "secret2",
+            "TOKENFILE",
+            "CREDENTIALSFILE",
+            "SESSIONID",
+            "JSESSIONID",
         ] {
             assert!(secret_name(name), "{name}");
         }
@@ -2015,6 +2453,8 @@ mod tests {
             "COMMIT_AUTHOR_EMAIL",
             "bes_keywords",
             "keyword",
+            "authorName",
+            "PASSTHROUGH",
             "MODE",
             "BUILD_USER",
             "jobs",
@@ -2024,19 +2464,85 @@ mod tests {
         }
     }
 
-    /// `replaced` reads back the spans a redaction replaced, and nothing
+    /// A secret given in a flag's value that is a flag itself, or as the
+    /// next argument (a pair split across two, typed or from an rc file),
+    /// is hidden; a target after a boolean flag is not.
+    #[test]
+    fn shown_args_hide_a_secret_in_a_flag_value_or_the_next_argument() {
+        let r = REDACTED;
+        assert_eq!(
+            redact_shown_args([
+                "--bazel-flag=--define=API_TOKEN=b1",
+                "--bazel-flag=--define=MODE=opt",
+            ]),
+            [
+                format!("--bazel-flag=--define=API_TOKEN={r}"),
+                "--bazel-flag=--define=MODE=opt".into(),
+            ]
+        );
+        assert_eq!(
+            redact_shown_args([
+                "--test_arg",
+                "--password",
+                "--test_arg",
+                "p1",
+                "--test_arg",
+                "p2"
+            ]),
+            [
+                "--test_arg",
+                "--password",
+                "--test_arg",
+                r,
+                "--test_arg",
+                "p2"
+            ],
+            "only the value after the secret flag"
+        );
+        assert_eq!(
+            redact_shown_args([
+                "--default_override=0:build=--test_arg",
+                "--default_override=0:build=--password",
+                "--default_override=0:build=--test_arg",
+                "--default_override=0:build=p3",
+            ])[3],
+            format!("--default_override=0:build={r}")
+        );
+        assert_eq!(
+            redact_shown_args(["--test_arg=--password", "--test_arg", "p4"])[2],
+            r
+        );
+        assert_eq!(
+            redact_shown_args(["--test_arg", "--password", "--test_arg=p5"])[2],
+            format!("--test_arg={r}")
+        );
+        assert_eq!(
+            redact_shown_args(["--bes-header", "x-token=abc", "--password", "hunter2"]),
+            ["--bes-header", r, "--password", r]
+        );
+        assert_eq!(
+            redact_shown_args(["--google_default_credentials", "//pkg:x", "@repo//:y"]),
+            ["--google_default_credentials", "//pkg:x", "@repo//:y"]
+        );
+        assert_eq!(
+            redact_shown_args(["--keep_going", "word"]),
+            ["--keep_going", "word"]
+        );
+    }
+
+    /// `redacted_spans` reads back the spans a redaction replaced, and nothing
     /// from text that is no such copy.
     #[test]
     fn replaced_reads_back_what_each_marker_stands_for() {
         let r = REDACTED;
-        assert_eq!(replaced("a=b", "a=b"), Vec::<&str>::new());
-        assert_eq!(replaced("k=secret", &format!("k={r}")), ["secret"]);
+        assert_eq!(redacted_spans("a=b", "a=b"), Vec::<&str>::new());
+        assert_eq!(redacted_spans("k=secret", &format!("k={r}")), ["secret"]);
         assert_eq!(
-            replaced("x://s1@h?t=s2&y=1", &format!("x://{r}@h?t={r}&y=1")),
+            redacted_spans("x://s1@h?t=s2&y=1", &format!("x://{r}@h?t={r}&y=1")),
             ["s1", "s2"]
         );
-        assert_eq!(replaced("abc", &format!("zz{r}")), Vec::<&str>::new());
-        assert_eq!(replaced("ab", &format!("ab{r}b")), Vec::<&str>::new());
+        assert_eq!(redacted_spans("abc", &format!("zz{r}")), Vec::<&str>::new());
+        assert_eq!(redacted_spans("ab", &format!("ab{r}b")), Vec::<&str>::new());
     }
 
     /// A query or fragment parameter named like a secret, or a signature's,
@@ -2093,9 +2599,21 @@ mod tests {
                 "https://h.example/a=token?page=2&sort=asc#top".into(),
                 "https://h.example/a=token?page=2&sort=asc#top".into(),
             ),
+            (
+                "https://h/?next=https://i/?token=t6".into(),
+                format!("https://h/?next=https://i/?token={r}"),
+            ),
+            (
+                "https://h/?%74oken=t7&%73essionid=s1&x%3D=1".into(),
+                format!("https://h/?%74oken={r}&%73essionid={r}&x%3D=1"),
+            ),
+            (
+                "https://h/?sessionid=s2&JSESSIONID=s3".into(),
+                format!("https://h/?sessionid={r}&JSESSIONID={r}"),
+            ),
             ("token=t5 no url".into(), "token=t5 no url".into()),
         ] {
-            assert_eq!(strip_url_creds(&url), want, "{url}");
+            assert_eq!(redact_url_creds(&url), want, "{url}");
         }
     }
 }

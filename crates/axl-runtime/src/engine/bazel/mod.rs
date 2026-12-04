@@ -2086,8 +2086,10 @@ fn register_functions(globals: &mut GlobalsBuilder) {
     /// env var's not on the `ALLOW_ENV` allowlist, a URL's login and query
     /// parameters named like a secret), and what a setting named like a
     /// secret holds, whatever flag carries it (`--define=API_TOKEN=x`,
-    /// `--test_arg=--password=x`, and the next `--test_arg=` after a bare
-    /// `--test_arg=--password`); an rc entry
+    /// `--test_arg=--password=x`, `--bazel-flag=--define=API_TOKEN=x`), a
+    /// value given as the next argument (`--password x`, and the next
+    /// `--test_arg` after `--test_arg=--password`, either written as one
+    /// argument or two); an rc entry
     /// (`--default_override=N:section=<flag>`) as its flag. A `key=value`
     /// string is redacted as such a setting, so a workspace status or build
     /// metadata entry passed as one comes back with its value hidden when

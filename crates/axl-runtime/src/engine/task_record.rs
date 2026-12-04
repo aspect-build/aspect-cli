@@ -1033,8 +1033,8 @@ impl RecordFile {
             r.duration_ms = Some(duration.as_millis() as u64);
             r.exit_code = exit_code;
             // URL credentials go at once, as the command line's are shown.
-            r.conclusion = bazel::bes::redact::strip_url_creds(&conclusion).into_owned();
-            r.error = bazel::bes::redact::strip_url_creds(&error).into_owned();
+            r.conclusion = bazel::bes::redact::redact_url_creds(&conclusion).into_owned();
+            r.error = bazel::bes::redact::redact_url_creds(&error).into_owned();
             r.cancelled = cancelled;
             if git.is_some() {
                 r.git = git;
@@ -1511,11 +1511,12 @@ mod tests {
     }
 
     /// Each spelling of a secret flag hides its value, and no other flag's
-    /// (`--pins`, one after `--`) is taken for it. The names read as no
-    /// secret's, so the shown rule's name test plays no part.
+    /// (`--pins`, one after `--`) is taken for it. Those names read as no
+    /// secret's, so the shown rule's name test plays no part; a secret flag
+    /// whose name reads as one (`--token`) is hidden once, by both.
     #[test]
     fn secret_flags_are_redacted_in_every_spelling() {
-        let secrets = s(&["--pin", "-p", "--deploy:pin"]);
+        let secrets = s(&["--pin", "-p", "--deploy:pin", "--token"]);
         let argv = s(&[
             "aspect",
             "deploy",
@@ -1527,6 +1528,9 @@ mod tests {
             "-pjkl",
             "--pins=keep",
             "--deploy:pin=mno",
+            "--token",
+            "tok1",
+            "--token=tok2",
             "--remote_header",
             "Authorization: Bearer x",
             "--",
@@ -1546,6 +1550,9 @@ mod tests {
                 format!("-p{r}"),
                 "--pins=keep".into(),
                 format!("--deploy:pin={r}"),
+                "--token".into(),
+                r.into(),
+                format!("--token={r}"),
                 "--remote_header".into(),
                 format!("Authorization:{r}"),
                 "--".into(),

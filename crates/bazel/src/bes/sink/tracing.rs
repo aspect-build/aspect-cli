@@ -18,6 +18,10 @@
 //! The same loop records the [`BesMetrics`] from test and build-metrics
 //! events, with the command from `Started` and the outcome from
 //! `BuildFinished` on the build durations.
+//!
+//! A command line (the parsed options', an action's) is exported as any
+//! shown command line is redacted, and a fetched URL without its
+//! credentials (`crate::bes::redact`).
 
 use std::{
     collections::HashMap,
@@ -88,14 +92,19 @@ fn consume<T: Tracer>(
 
         match (payload, id) {
             (_, Id::Fetch(id)) => {
-                tracing::event!(name: "fetch", Level::INFO, url = id.url);
+                tracing::event!(
+                    name: "fetch",
+                    Level::INFO,
+                    url = %crate::bes::redact::redact_url_creds(&id.url)
+                );
             }
             (Payload::OptionsParsed(opt), Id::OptionsParsed(_)) => {
                 tracing::event!(
                     name: "options_parsed",
                     Level::INFO,
                     build_tool = opt.tool_tag,
-                    command_line = ?opt.cmd_line
+                    command_line =
+                        ?crate::bes::redact::redact_shown_args(opt.cmd_line.iter().map(String::as_str))
                 );
             }
             (Payload::Action(action), Id::ActionCompleted(id)) => match action_span(action, id) {
@@ -195,7 +204,12 @@ fn action_span(action: &ActionExecuted, id: &ActionCompletedId) -> Option<Comple
         KeyValue::new("success", action.success),
         KeyValue::new("mnemonic", action.r#type.clone()),
         KeyValue::new("exit_code", i64::from(action.exit_code)),
-        KeyValue::new("command_line", string_array(&action.command_line)),
+        KeyValue::new(
+            "command_line",
+            string_array(&crate::bes::redact::redact_shown_args(
+                action.command_line.iter().map(String::as_str),
+            )),
+        ),
     ];
     attributes.extend(
         [
@@ -618,6 +632,51 @@ mod tests {
             points,
             [point("bazel.build.duration", &["success=true"], 1.0)]
         );
+    }
+
+    /// What is exported of a command line or a fetched URL is redacted: an
+    /// action's `-DPASSWORD=…`, a parsed option's `--define=API_TOKEN=…`,
+    /// a URL's login and query token.
+    #[test]
+    fn command_lines_and_urls_are_exported_redacted() {
+        use axl_proto::build_event_stream::{
+            Fetch, OptionsParsed,
+            build_event_id::{FetchId, OptionsParsedId},
+        };
+        let spans = export(vec![
+            event(
+                Id::ActionCompleted(ActionCompletedId::default()),
+                Payload::Action(ActionExecuted {
+                    command_line: vec!["cc".into(), "-DPASSWORD=otelSecret1".into()],
+                    start_time: Some(ts(1, 0)),
+                    end_time: Some(ts(2, 0)),
+                    ..Default::default()
+                }),
+            ),
+            event(
+                Id::OptionsParsed(OptionsParsedId::default()),
+                Payload::OptionsParsed(OptionsParsed {
+                    cmd_line: vec!["--define=API_TOKEN=otelSecret2".into()],
+                    ..Default::default()
+                }),
+            ),
+            event(
+                Id::Fetch(FetchId {
+                    url: "https://u:otelSecret3@h.example/x?token=otelSecret4".into(),
+                    ..Default::default()
+                }),
+                Payload::Fetch(Fetch::default()),
+            ),
+        ]);
+        let exported = format!("{spans:?}");
+        for shown in [
+            "-DPASSWORD=<REDACTED>",
+            "API_TOKEN=<REDACTED>",
+            "https://<REDACTED>@h.example/x?token=<REDACTED>",
+        ] {
+            assert!(exported.contains(shown), "{shown} in {exported}");
+        }
+        assert!(!exported.contains("otelSecret"), "{exported}");
     }
 
     #[test]

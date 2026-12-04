@@ -1661,7 +1661,7 @@ impl History {
     pub fn link(&self, label: &str, url: &str) {
         if let Some(file) = self.task_record.lock().unwrap().as_ref() {
             let secrets = self.secret_values();
-            let url = bazel::bes::redact::strip_url_creds(url);
+            let url = bazel::bes::redact::redact_url_creds(url);
             let text = task_record::scrub(&[label.to_owned(), url.into_owned()], &secrets);
             file.update(|r| {
                 let link = Link {

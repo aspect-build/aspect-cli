@@ -3527,6 +3527,7 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
     extra_meta = []
     keys = metadata_keys or []
     show_all = keys == ["*"]
+    shown = shown_kv(meta)
     for k, v in meta.items():
         if k in RENDER_META_STANDARD_KEYS:
             continue
@@ -3535,7 +3536,7 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
         if k == "TAGS" or k.startswith("TAG_"):
             continue
         if show_all or k in keys:
-            extra_meta.append({"key": html_escape(k), "value": html_escape(v)})
+            extra_meta.append({"key": html_escape(k), "value": html_escape(shown.get(k, v))})
 
     return {
         "last_update": last_update,
@@ -3569,6 +3570,15 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
         "pinned_metadata": extra_meta,
         "tips": [decorate_tip(t) for t in (render_ctx.get("tips") if render_ctx else None) or []],
     }
+
+def shown_kv(kv):
+    """`kv`, a build's workspace status or build metadata, as anything that
+    shows it may: each value as `bazel.redact_flags` shows the setting
+    `key=value`, hidden when the key reads as a secret's (`SECRET`,
+    `STABLE_API_TOKEN`) or the value holds a URL's credentials."""
+    keys = [k for k in sorted(kv or {}) if kv[k] != None]
+    shown = bazel.redact_flags([str(k) + "=" + str(kv[k]) for k in keys])
+    return {k: s[len(str(k)) + 1:] for k, s in zip(keys, shown)}
 
 def build_kv_rows(kv):
     """Convert key->value dict into sorted [{key, value}] rows; values coerced to
@@ -4400,8 +4410,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         # sections only.
         "invocation_rows": build_invocation_detail_rows(data, start_date, finish_date),
         "aspect_runner_rows": build_aspect_runner_rows(std) if std else [],
-        "workspace_status_rows": build_kv_rows(data["bazel"].get("workspace_status", {})),
-        "build_metadata_rows": build_kv_rows(data["bazel"].get("metadata", {})),
+        "workspace_status_rows": build_kv_rows(shown_kv(data["bazel"].get("workspace_status", {}))),
+        "build_metadata_rows": build_kv_rows(shown_kv(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),

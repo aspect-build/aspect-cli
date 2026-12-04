@@ -1894,16 +1894,20 @@ readback = task(implementation = _readback, summary = "x", keep_history = False,
 /// and never reach the TUI: not in the record's flags, `output.*` (the
 /// `--announce-bazel-*` lines), `ui.jsonl`, the copy of the build's events,
 /// nor what the run tells the TUI. Each is hidden as the same flag typed
-/// would be, the override's prefix kept, and nothing else is.
+/// would be, the override's prefix kept, a value given as the next word
+/// too; and nothing else is: an env var's value hidden only for being off
+/// the allowlist is not scrubbed from the rest of the kept events (the
+/// target `//pkgalpha:x` keeps its name).
 #[test]
 fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
-    const SECRETS: [&str; 6] = [
+    const SECRETS: [&str; 7] = [
         "rcDefineTok11",
         "rcMetaSec22",
         "rcCoptPw33",
         "rcCredHelper44",
         "rcGoogCreds55",
         "rcUrlTok66",
+        "rcPairPw77",
     ];
     let dir = with_task("");
     std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
@@ -1916,6 +1920,8 @@ fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
          build --google_credentials=/tmp/rcGoogCreds55.json\n\
          build --bes_results_url=https://results.example.com/inv?token=rcUrlTok66&x=1\n\
          build --define=MODE=opt\n\
+         build --action_env=CC_NAME=pkgalpha\n\
+         build --test_arg --password --test_arg rcPairPw77\n\
          build --scenario=success\n",
     )
     .expect(".bazelrc");
@@ -1924,7 +1930,7 @@ fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
     let mut cmd = cli(dir.path());
     cmd.args([
         "build",
-        "//x",
+        "//pkgalpha:x",
         "--announce-bazel-rc=true",
         "--announce-bazel-command=true",
     ])
@@ -1986,6 +1992,16 @@ fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
     for name in ["task.json", "output.log", "ui.jsonl", "build_events.binpb"] {
         assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
     }
+    let events = kept
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "build_events.binpb"))
+        .map(|p| std::fs::read(p).expect("build_events.binpb"))
+        .unwrap_or_default();
+    assert!(
+        events.windows(12).any(|w| w == b"//pkgalpha:x"),
+        "the target kept whole: {}",
+        String::from_utf8_lossy(&events)
+    );
     let streams = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

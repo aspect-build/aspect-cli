@@ -2496,7 +2496,28 @@ def _test_default_preset_renders_operator_configured_rows(ctx):
     _eq("pinned key rendered", "**BRANCH:**" in summary, True)
     _eq("empty pinned value skipped", "`` " not in summary, True)
 
+def _test_check_runs_and_the_report_hide_secrets(ctx):
+    """A check run, a Buildkite annotation and the uploaded report show no
+    secret: not a flag's (`_make_results_passed`'s command line holds a
+    token, a URL's login and a header), nor a build metadata or workspace
+    status entry named like a secret, which are shown with their values
+    hidden; what is no secret stays."""
+    data = _make_results_passed()
+    data["bazel"]["metadata"]["SECRET"] = "metaSecretVal1"
+    data["bazel"]["metadata"]["DEPLOY_URL"] = "https://u:urlPassVal2@h.example/x?token=urlTokVal3"
+    data["bazel"]["workspace_status"]["STABLE_API_TOKEN"] = "wsTokenVal4"
+    secrets = ["ghp_deadbeef", "swordfish", "Bearer secret", "metaSecretVal1", "urlPassVal2", "urlTokVal3", "wsTokenVal4"]
+    for ci in ["github", "buildkite"]:
+        out = render_check_output(ctx, data, "passed", _render_ctx(), _links(ci = ci), metadata_keys = ["*"])
+        text = out["summary"] + "\n" + out["text"]
+        _eq("no secret in the " + ci + " check run", [s for s in secrets if s in text], [])
+        _eq("the " + ci + " check run keeps what is no secret", ["Derek Cormier" in text, "aspect-runner" in text, "GITHUB_SHA=abc123def" in text], [True, True, True])
+    report = json.encode(build_report(data, "passed", command = "test"))
+    _eq("no secret in the report", [s for s in secrets if s in report], [])
+    _eq("the report keeps what is no secret", ["Derek Cormier" in report, "aspect-runner" in report], [True, True])
+
 _UNIT_TESTS = [
+    _test_check_runs_and_the_report_hide_secrets,
     _test_results_kinds_locked,
     _test_results_kinds_all_processed,
     _test_try_template_engines_return_ok_text_tuple,

@@ -1280,6 +1280,7 @@ fn tee_requested_bep_file(file_sinks: &mut Vec<FileSink>, path: PathBuf, trim: b
         trim,
         flush_each: false,
         scrub_secrets: vec![],
+        shown: false,
     });
 }
 
@@ -1719,7 +1720,7 @@ impl Build {
         let (recorded_targets, recorded_flags) = (targets.clone(), flags.clone());
         // Read before both move into the command, for the history's copy of
         // the stream (below).
-        let hidden_flag_values = bazel::bes::redact::shown_secrets(
+        let hidden_flag_values = bazel::bes::redact::hidden_values(
             startup_flags.iter().chain(&flags).map(String::as_str),
         );
 
@@ -1808,6 +1809,7 @@ impl Build {
                     trim: trim_downstream,
                     flush_each: false,
                     scrub_secrets: vec![],
+                    shown: false,
                 });
             } else {
                 grpc_sinks.push(sink);
@@ -1820,12 +1822,15 @@ impl Build {
         if build_events && let Some(path) = requested_bep_path {
             tee_requested_bep_file(&mut file_sinks, path, trim_downstream);
         }
-        // The history keeps the whole stream, redacted, and scrubbed of the
-        // run's secrets that reached Bazel's command line (a typed variable's
-        // value, a secret flag's) and of what any shown command line hides of
-        // Bazel's (`hidden_flag_values`: a secret-named setting's value, an
-        // rc entry's alike), as the TUI shows it live and reopened from this
-        // copy; every other sink gets the stream as Bazel sent it. Bazel's
+        // The history keeps the whole stream as a screen shows it (`shown`:
+        // its command lines, options, build metadata and workspace status
+        // redacted as any shown command line is), scrubbed of the run's
+        // secrets that reached Bazel's command line (a typed variable's value,
+        // a secret flag's) and of the secrets a shown command line hides of
+        // Bazel's (`hidden_flag_values`: a header's value, a URL's
+        // credentials, a secret-named setting's value, an rc entry's alike),
+        // as the TUI shows it live and reopened from this copy; every other
+        // sink gets the stream as Bazel sent it. Bazel's
         // own file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
         // A bridged child that keeps no history writes it to the run folder
@@ -1845,12 +1850,9 @@ impl Build {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),
                 scrub_secrets: crate::out::secrets()
                     .into_iter()
-                    .chain(
-                        hidden_flag_values
-                            .into_iter()
-                            .filter(|v| crate::engine::task_record::scrubs(v)),
-                    )
+                    .chain(hidden_flag_values)
                     .collect(),
+                shown: true,
                 ..FileSink::new(
                     path.to_string_lossy().into_owned(),
                     Arc::new(FileSignal::new()),
