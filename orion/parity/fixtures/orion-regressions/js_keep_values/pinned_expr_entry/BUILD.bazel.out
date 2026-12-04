@@ -1,0 +1,13 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+EXTRA = ["b.ts"]
+
+ts_project(
+    name = "pinned_expr_entry",
+    srcs = [
+        "a.ts",
+        EXTRA[0],
+    ],  # keep
+    assets = ["logo.svg"],
+    deps = ["//q"],
+)

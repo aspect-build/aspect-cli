@@ -360,9 +360,8 @@ def _expand_srcs(files: list[str], value: typing.Any) -> list[str] | None:
             return out
         v = work.pop(0)
         if type(v) == "orion.Expr":
-            lit = v.literal
-            if type(lit) == "list":
-                v = lit
+            if v.list != None:
+                v = v.list
             elif v.concat != None:
                 work = v.concat + work
                 continue
@@ -383,11 +382,11 @@ def _expand_srcs(files: list[str], value: typing.Any) -> list[str] | None:
     return out
 
 def _srcs_pinned(r: orion.Rule) -> bool:
-    """`srcsArePinned`: `srcs` is not a list, or its assignment is marked `# keep`. Stricter than the merge, which replaces a name such as `SRCS` and merges platform `select()`s."""
+    """`srcsArePinned`: `srcs` is not a list expression, or its assignment is marked `# keep`. Stricter than the merge, which replaces a name such as `SRCS` and merges platform `select()`s."""
     o = r.ownership("srcs")
     if o == None:
         return False
-    return o.kept_by == "attr" or type(r.attr("srcs")) != "list"
+    return o.kept_by == "attr" or r.expr("srcs").list == None
 
 def _kept_srcs(r: orion.Rule) -> list[str]:
     """`keptSrcs`: the strings marked `# keep` of `srcs`, a list unless pinned."""

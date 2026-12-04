@@ -1,0 +1,6 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "select_default",
+    srcs = select({"//conditions:default": ["a.ts"]}),
+)
