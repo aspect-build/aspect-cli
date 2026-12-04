@@ -409,7 +409,7 @@ def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
     if r == None:
         return
     for kind in sorted(SOURCE_KINDS):
-        if ctx.map_kind(kind) == r.kind:
+        if _mapped_kind(ctx, kind) == r.kind:
             ctx.targets.empty(kind, name)
             return
 
@@ -480,15 +480,19 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
             src_label = ":" + source_rules[LIBRARY]
         _add_package_rule(ctx, cfg, package_name, data_files, src_label)
 
+def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
+    """`kind` as the `map_kind` directive in effect renames it."""
+    return ctx.map_kind(kind) or kind
+
 def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
     existing = _existing(ctx, name)
-    if existing == None or existing.kind in [ctx.map_kind(k) for k in ["ts_project"] + SOURCE_KINDS]:
+    if existing == None or existing.kind in [_mapped_kind(ctx, k) for k in ["ts_project"] + SOURCE_KINDS]:
         return
     fail(("failed to generate target %s of kind %s: a target of kind %s with the same name already exists. " +
           "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +
           "For example:\n\t# aspect:js_project_naming_convention {dirname}_js\n\t# aspect:js_tests_naming_convention {dirname}_js_tests") % (
         go_quote("//%s:%s" % (ctx.rel, name)),
-        go_quote(ctx.map_kind("ts_project")),
+        go_quote(_mapped_kind(ctx, "ts_project")),
         go_quote(existing.kind),
     ))
 
@@ -616,8 +620,8 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     return name
 
 def _keeps_assets(ctx, existing: orion.Rule) -> bool:
-    """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind `js_library` is mapped to may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` or the kind change (`dropJsLibraryAssets`)."""
-    return existing.kind != "js_library" and existing.kind == ctx.map_kind("js_library")
+    """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind a `map_kind` maps `js_library` to, itself included, may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` or the kind change (`dropJsLibraryAssets`)."""
+    return existing.kind == ctx.map_kind("js_library")
 
 def _assets_survive(existing: orion.Rule) -> bool:
     """Whether the core cannot remove `existing`'s `assets`, which it then reports as a generation error: the rule, the attribute or an entry is marked `# keep`, or the value is neither a plain list nor a literal scalar."""

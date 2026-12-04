@@ -11,7 +11,7 @@
 //! | `ctx.override(lang, imp)` | `imports`, `resolve`, `find` | the label a `resolve` or `resolve_regexp` directive gives an import |
 //! | `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import, deferred providers resolved |
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
-//! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to |
+//! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to, or None |
 //! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
 //! | `ctx.dir(rel, ignore_errors = False)` | `generate`, a rule's callbacks | the files the walk lists in another directory |
 //! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
@@ -106,8 +106,9 @@ pub trait Host: Send + Sync {
         Err("ctx.find is available only in resolve".to_owned())
     }
 
-    /// The kind a `map_kind` directive in effect maps `kind` to, or `kind`.
-    fn map_kind(&self, _kind: &str) -> Result<String, String> {
+    /// The kind a `map_kind` directive in effect maps `kind` to, or `None`
+    /// when none maps it.
+    fn map_kind(&self, _kind: &str) -> Result<Option<String>, String> {
         Err("ctx.map_kind is available only in generate".to_owned())
     }
 

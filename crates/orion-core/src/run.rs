@@ -1175,11 +1175,8 @@ impl Host for GenerateHost {
         Ok(self.files.has_file(path))
     }
 
-    fn map_kind(&self, kind: &str) -> Result<String, String> {
-        Ok(self
-            .kind_map
-            .get(kind)
-            .map_or_else(|| kind.to_owned(), |m| m.kind_name.clone()))
+    fn map_kind(&self, kind: &str) -> Result<Option<String>, String> {
+        Ok(self.kind_map.get(kind).map(|m| m.kind_name.clone()))
     }
 
     fn alias_kind(&self, kind: &str) -> Result<Option<String>, String> {

@@ -280,12 +280,8 @@ impl Host for FilesHost {
         Ok(path == "a/package.json")
     }
 
-    fn map_kind(&self, kind: &str) -> Result<String, String> {
-        Ok(if kind == "lib" {
-            "my_lib".into()
-        } else {
-            kind.into()
-        })
+    fn map_kind(&self, kind: &str) -> Result<Option<String>, String> {
+        Ok((kind == "lib").then(|| "my_lib".into()))
     }
 
     fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, String> {
@@ -331,7 +327,7 @@ def _generate(ctx):
         "found": str(ctx.extract("cfg", "a/tsconfig.json").key),
         "missing": str(ctx.extract("cfg", "a/none.json")),
         "has": [str(ctx.has_file("a/package.json")), str(ctx.has_file("a/x.json"))],
-        "kind": ctx.map_kind("lib"),
+        "kind": [ctx.map_kind("lib"), str(ctx.map_kind("bin"))],
         "repo": ctx.repo_name,
         "list": srcs.concat[0].literal,
         "glob": g.patterns + g.excludes,
@@ -421,7 +417,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
             ("found".into(), s("cfg")),
             ("missing".into(), s("None")),
             ("has".into(), l(&["True", "False"])),
-            ("kind".into(), s("my_lib")),
+            ("kind".into(), l(&["my_lib", "None"])),
             ("repo".into(), s("repo")),
             ("list".into(), l(&["a.x"])),
             ("glob".into(), l(&["**/*.x", "b.x"])),

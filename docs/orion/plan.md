@@ -1106,7 +1106,8 @@ expression inside parentheses) and `.keep`
     would merge into, as the merge matches (name and kind, then `match_attrs`, then
     `match_any`), or `None`. A language that names its rule after the existing one,
     as Gazelle's proto does, makes the name other languages see the final one;
-  - `ctx.map_kind(kind)`: the kind a `map_kind` directive in effect maps a kind to;
+  - `ctx.map_kind(kind)`: the kind a `map_kind` directive in effect maps a kind to,
+    or `None` when none maps it;
   - `ctx.alias_kind(kind)`: the kind an `alias_kind` directive in effect declares
     `kind` a wrapper of, or `None`, for a language that checks an existing rule's
     kind itself, as rules_python's `kindMatches` does;

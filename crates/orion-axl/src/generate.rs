@@ -620,16 +620,18 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The kind a `map_kind` directive in effect in the directory maps
-    /// `kind` to, or `kind` itself.
+    /// `kind` to, or None when none maps it, so a kind mapped to itself is
+    /// told from one not mapped.
     fn map_kind<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
-    ) -> anyhow::Result<String> {
-        GenerateContext::of(this)
+    ) -> anyhow::Result<NoneOr<String>> {
+        let mapped = GenerateContext::of(this)
             .host
             .0
             .map_kind(kind)
-            .map_err(anyhow::Error::msg)
+            .map_err(anyhow::Error::msg)?;
+        Ok(NoneOr::from_option(mapped))
     }
 
     /// The BUILD file at `path`, relative to the repository root, as an

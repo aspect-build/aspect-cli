@@ -84,7 +84,7 @@ def _binary_name(f: str) -> str:
 def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
     """`CheckCollisionErrors`: fails when a rule named `name` exists whose kind is not the library's, `map_kind` applied."""
     existing = _existing(ctx, name)
-    mapped = ctx.map_kind(KT_JVM_LIBRARY)
+    mapped = ctx.map_kind(KT_JVM_LIBRARY) or KT_JVM_LIBRARY
     if existing == None or existing.kind == mapped:
         return
     target = labels.format(labels.Label(pkg = ctx.rel, name = name))

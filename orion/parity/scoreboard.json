@@ -575,6 +575,7 @@
     "orion-regressions/js_kind_change_alias_kind": "pass",
     "orion-regressions/js_kind_change_chained_map_kind": "pass",
     "orion-regressions/js_kind_change_failed_generation": "pass",
+    "orion-regressions/js_kind_change_identity_map_kind": "pass",
     "orion-regressions/js_kind_change_kept_rule": "pass",
     "orion-regressions/js_kind_change_same_mapped_kind": "pass",
     "orion-regressions/js_literal_none_attrs": "pass",

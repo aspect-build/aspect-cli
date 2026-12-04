@@ -71,9 +71,13 @@ def import_spec(project_root: str, pkg: str, src: str) -> str:
     module = filename.removesuffix(".py")
     return module if python_pkg == "" else python_pkg + "." + module
 
+def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
+    """`kind` as the `map_kind` directive in effect renames it."""
+    return ctx.map_kind(kind) or kind
+
 def _kind_matches(ctx: orion.GenerateContext, kind: str, expected: str) -> bool:
     """`kindMatches`: whether a rule of `kind` is the plugin's `expected` kind, through `map_kind` or `alias_kind`."""
-    return kind == ctx.map_kind(expected) or ctx.alias_kind(kind) == expected
+    return kind == _mapped_kind(ctx, expected) or ctx.alias_kind(kind) == expected
 
 def _attr_strings(rule: orion.Rule, key: str) -> list[str]:
     """`AttrStrings`: the strings of a list expression, whatever else it holds, or none."""
@@ -402,7 +406,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
                 bin_name = paths.base(f).removesuffix(".py")
                 err = _collision(ctx, bin_name, PY_BINARY)
                 if err != None:
-                    ctx.report("info", 'failed to generate target "%s" of kind "%s": %s' % (_label(ctx.rel, bin_name), ctx.map_kind(PY_BINARY), err))
+                    ctx.report("info", 'failed to generate target "%s" of kind "%s": %s' % (_label(ctx.rel, bin_name), _mapped_kind(ctx, PY_BINARY), err))
                     continue
                 t = new_target(PY_BINARY, bin_name)
                 for v in vis:
@@ -421,7 +425,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
         pyi = _pyi_srcs(ctx, cfg, list(srcs.keys()))
         err = _collision(ctx, name, PY_LIBRARY)
         if err != None:
-            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_library_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), ctx.map_kind(PY_LIBRARY), err))
+            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_library_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), _mapped_kind(ctx, PY_LIBRARY), err))
         t = new_target(PY_LIBRARY, name)
         for v in vis:
             t["visibility"][v] = True
@@ -450,7 +454,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
         name = render(cfg["binary_naming"], PACKAGE_NAME, package_name)
         err = _collision(ctx, name, PY_BINARY)
         if err != None:
-            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_binary_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), ctx.map_kind(PY_BINARY), err))
+            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_binary_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), _mapped_kind(ctx, PY_BINARY), err))
         t = new_target(PY_BINARY, name)
         t["main"] = BINARY_ENTRYPOINT
         for v in vis:
@@ -464,7 +468,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
         parsed = _parse(ctx, cfg, own, [CONFTEST])
         err = _collision(ctx, CONFTEST_TARGET, PY_LIBRARY)
         if err != None:
-            collisions.append('failed to generate target "%s" of kind "%s": %s. ' % (_label(ctx.rel, CONFTEST_TARGET), ctx.map_kind(PY_LIBRARY), err))
+            collisions.append('failed to generate target "%s" of kind "%s": %s. ' % (_label(ctx.rel, CONFTEST_TARGET), _mapped_kind(ctx, PY_LIBRARY), err))
         t = new_target(PY_LIBRARY, CONFTEST_TARGET)
         t["srcs"][CONFTEST] = True
         _finish(t, parsed, _pyi_srcs(ctx, cfg, [CONFTEST]))
@@ -478,7 +482,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
         parsed = _parse(ctx, cfg, own, list(srcs.keys()))
         err = _collision(ctx, name, PY_TEST)
         if err != None:
-            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_test_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), ctx.map_kind(PY_TEST), err))
+            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_test_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), _mapped_kind(ctx, PY_TEST), err))
         t = new_target(PY_TEST, name)
         for s in srcs:
             t["srcs"][s] = True
