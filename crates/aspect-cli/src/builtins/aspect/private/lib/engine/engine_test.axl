@@ -311,6 +311,12 @@ def _test_split_and_name(ctx):
         "--- a/f.py\n+++ b/f.py\n@@ -1,1 +1,1 @@\n-a\n+A\n",
         "--- a/f.py\n+++ b/f.py\n@@ -9,1 +9,1 @@\n-b\n+B\n",
     ])
+    grows = "--- a/g.py\n+++ b/g.py\n@@ -1,1 +1,3 @@ def f():\n-a\n+A\n+B\n+C\n@@ -9,2 +11,1 @@\n-b\n-c\n+D\n@@ -20 +21 @@\n-e\n+E\n"
+    _eq("each hunk numbered as a patch of its own", split_hunks(grows), [
+        "--- a/g.py\n+++ b/g.py\n@@ -1,1 +1,3 @@ def f():\n-a\n+A\n+B\n+C\n",
+        "--- a/g.py\n+++ b/g.py\n@@ -9,2 +9,1 @@\n-b\n-c\n+D\n",
+        "--- a/g.py\n+++ b/g.py\n@@ -20,1 +20,1 @@\n-e\n+E\n",
+    ])
     name = patch_name("pkg/my.file.py", "ruff", 2)
     _eq("name", name, "pkg/my.file.py.AspectRulesLintruff.2.patch")
     _eq("linter from the name", detect_lint_tool(name), "ruff")
@@ -321,18 +327,16 @@ def _test_split_and_name(ctx):
     ctx.std.fs.remove_dir_all(out)
 
 def _test_unified_patch(ctx):
-    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-diff-")
     scratch = ctx.std.fs.mkdtemp(prefix = "aspect-engine-diff-scratch-")
-    ctx.std.fs.create_dir_all(root + "/pkg")
-    ctx.std.fs.write(root + "/pkg/a.sh", "#!/bin/sh\n" + "".join(["l%d\n" % i for i in range(1, 20)]))
-    ctx.std.process.command("chmod").args(["+x", root + "/pkg/a.sh"]).spawn().wait()
-    fixed = ctx.std.fs.read_to_string(root + "/pkg/a.sh").replace("l2\n", "L2\n").replace("l15\n", "L15\n")
-    patch = unified_patch(ctx, root, "pkg/a.sh", fixed, scratch)
+    original = "#!/bin/sh\n" + "".join(["l%d\n" % i for i in range(1, 20)])
+    fixed = original.replace("l2\n", "L2\n").replace("l15\n", "L15\n")
+    patch = unified_patch(ctx, "pkg/a b.sh", original, fixed, scratch)
     lines = patch.split("\n")
-    _eq("normalized header, no mode lines", lines[:3], ["--- a/pkg/a.sh", "+++ b/pkg/a.sh", "@@ -1,6 +1,6 @@"])
+    _eq("normalized header", lines[:3], ["--- a/pkg/a b.sh", "+++ b/pkg/a b.sh", "@@ -1,6 +1,6 @@"])
     _eq("two hunks", len(split_hunks(patch)), 2)
-    _eq("no change", unified_patch(ctx, root, "pkg/a.sh", ctx.std.fs.read_to_string(root + "/pkg/a.sh"), scratch), "")
-    ctx.std.fs.remove_dir_all(root)
+    _eq("no change", unified_patch(ctx, "pkg/a.sh", original, original, scratch), "")
+    _eq("binary", unified_patch(ctx, "pkg/a.sh", "a\u0000b\n", "A\u0000b\n", scratch), None)
+    _eq("copies removed", ctx.std.fs.read_dir(scratch), [])
     ctx.std.fs.remove_dir_all(scratch)
 
 def _test_patch_strategy(ctx):
@@ -355,6 +359,16 @@ def _test_patch_strategy(ctx):
     changed = [{"file": "g.py", "lines": [1], "hunk_lines": [0, 1, 2, 3, 4]}, {"file": "h.py", "lines": [4], "hunk_lines": [1, 2, 3, 4, 5, 6, 7]}]
     kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHoldTheLine, {}), changed)
     _eq("hold-the-line judges a fix by its edits, not its context", [e["name"] for e in kept], ["h.py.AspectRulesLintruff.1.patch"])
+
+    # Lines a change and its findings are on are the work tree's, the old
+    # side of a fix: a hunk after one that removes five lines, and a removal
+    # of the first line hold-the-line keeps (a change on line 10), are kept.
+    shifted = "--- a/s.py\n+++ b/s.py\n@@ -1,8 +1,3 @@\n-i1\n-i2\n-i3\n-i4\n-i5\n c6\n c7\n c8\n@@ -47,7 +42,7 @@\n c47\n c48\n c49\n-x\n+X\n c51\n c52\n c53\n"
+    removal = "--- a/d.py\n+++ b/d.py\n@@ -4,7 +4,6 @@\n c4\n c5\n c6\n-d7\n c8\n c9\n c10\n"
+    entries = patch_entries(ctx, out, "/r", "ruff", {"s.py": shifted, "d.py": removal})
+    changed = [{"file": "s.py", "lines": [49], "hunk_lines": [46, 47, 48, 49, 50, 51, 52]}, {"file": "d.py", "lines": [9], "hunk_lines": [6, 7, 8, 9, 10, 11, 12]}]
+    kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHoldTheLine, {}), changed)
+    _eq("hold-the-line reads a fix's work-tree lines", [e["name"] for e in kept], ["d.py.AspectRulesLintruff.1.patch", "s.py.AspectRulesLintruff.2.patch"])
     ctx.std.fs.remove_dir_all(out)
 
 def _test_fix_modules(_ctx):
@@ -493,6 +507,36 @@ def _test_fix_skips_files_that_arent_utf8(ctx):
     _eq("only the UTF-8 file is fixed", (run.failures, sorted(run.patches.keys())), ([], ["ok.txt"]))
     ctx.std.fs.remove_dir_all(root)
 
+def _test_fix_skips_vanished_files(ctx):
+    """A file that is gone by the time its fixer runs gets no fix, rather
+    than failing the run, whether the fixer reads it on stdin or is given
+    its path; one that goes while the fixer runs gets the fix of the
+    content the fixer was given."""
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-vanished-")
+    for name in ("ok.txt", "gone.txt", "going.txt"):
+        ctx.std.fs.write(root + "/" + name, "TODO\n")
+    _git(ctx, root, "init", "-q")
+    _git(ctx, root, "add", "-A")
+    files = git_files.index(ctx, root, root)
+    ctx.std.fs.remove_file(root + "/gone.txt")
+    diff = "for f; do f=${f#$PWD/}; printf -- '--- a/%s\\n+++ b/%s\\n@@ -1 +1 @@\\n-TODO\\n+DONE\\n' \"$f\" \"$f\"; done"
+    for output, script in ((engine.STDIN, "perl -pe s/TODO/DONE/"), (engine.DIFF, diff)):
+        ctx.std.fs.write(root + "/going.txt", "TODO\n")
+        linter = engine.linter(
+            name = "fake",
+            tool = engine.target("//:fake"),
+            srcs = ["**/*.txt"],
+            check = lambda files: files,
+            fix = engine.fix(args = lambda files: files, output = output),
+        )
+        command = lambda args, cwd, script = script: ctx.std.process.command("sh").args(["-c", "rm -f going.txt; " + script, "fixer"] + args).current_dir(cwd)
+        built = {"//:fake": struct(runnable = struct(command = command), identity = output)}
+        run = runner.new(ctx, root, files, cache = "off", built = built).fix(linter, ["going.txt", "gone.txt", "ok.txt"])
+        _eq("%s: no fix for a file that is gone" % output, (run.failures, sorted(run.patches.keys())), ([], ["going.txt", "ok.txt"]))
+        _eq("%s: the fix of what the fixer was given" % output, run.patches["going.txt"], run.patches["ok.txt"].replace("ok.txt", "going.txt"))
+    ctx.std.fs.remove_dir_all(root)
+
 def _test_patch_archive_entry(_ctx):
     _eq("native: its name", testonly_patch_archive_entry({"path": "/tmp/x/fake-1.patch", "name": "a b/c.py.AspectRulesLintruff.1.patch", "root": "/r"}), "a b/c.py.AspectRulesLintruff.1.patch")
     _eq("rules_lint under bazel-out", testonly_patch_archive_entry({"path": "/e/bazel-out/k8-fastbuild/bin/pkg/x.AspectRulesLintRuff.patch", "name": "x.AspectRulesLintRuff.patch"}), "pkg/x.AspectRulesLintRuff.patch")
@@ -536,6 +580,7 @@ _UNIT_TESTS = [
     _test_runner_fix,
     _test_fixes_apply_hunk_by_hunk,
     _test_fix_skips_files_that_arent_utf8,
+    _test_fix_skips_vanished_files,
     _test_patch_archive_entry,
 ]
 

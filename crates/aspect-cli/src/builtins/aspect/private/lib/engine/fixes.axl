@@ -5,17 +5,18 @@ A fixer's output comes back as each file's fixed content: a tool that
 prints a unified diff has each file's section applied to that file's
 content here (`apply_diff`), exactly, with no fuzz or offset, so a diff that
 doesn't match the content is refused rather than guessed at. The engine
-then diffs the fixed content against the work-tree file itself with git
-(`unified_patch`), so every fix ends up in one format whatever the tool
+then diffs the fixed content against the content the fixer was given with
+git (`unified_patch`), so every fix ends up in one format whatever the tool
 prints: a plain unified diff with `a/<path>` and `b/<path>` headers,
 `<path>` relative to the git root, and only `@@` hunks under them, which
 `lib/fix_patch.axl` applies and `lint.axl`'s `parse_patch_hunks` reads.
 
-`patch_entries` splits each file's patch into one patch per hunk, so a
-strategy that keeps a fix only where it lands on a changed line keeps or
-drops each hunk on its own, and names each one in rules_lint's output shape,
-`<path>.AspectRulesLint<linter>.<n>.patch`, so every consumer of the lint
-task's patches reads the linter from the name as it does for rules_lint's.
+`patch_entries` splits each file's patch into one patch per hunk, each
+numbered as a patch of its own, so a strategy that keeps a fix only where it
+lands on a changed line keeps or drops each hunk on its own. It names each
+one in rules_lint's output shape, `<path>.AspectRulesLint<linter>.<n>.patch`,
+so every consumer of the lint task's patches reads the linter from the name
+as it does for rules_lint's.
 """
 
 load("../git_diff.axl", "run_git_diff")
@@ -96,18 +97,21 @@ def apply_diff(diff: str, originals: dict[str, str], resolve: typing.Callable[[s
         out[path] = apply_section(originals[path], lines, section)
     return out
 
-def unified_patch(ctx, git_root: str, path: str, fixed: str, scratch: str) -> str | None:
-    """The patch that turns the work-tree file `path` (git-root-relative)
-    into `fixed`: `--- a/<path>`, `+++ b/<path>` and git's hunks, with
-    three lines of context and the Myers algorithm whatever the user's git
-    config says. "" when `fixed` is the file's content; None when git
-    can't diff them. `scratch` is a directory for the fixed copy."""
-    copy = scratch + "/fixed"
-    ctx.std.fs.write(copy, fixed)
-    out = run_git_diff(ctx, git_root, "--no-index", "--unified=3", "--diff-algorithm=myers", "--inter-hunk-context=0", "--", path, copy)
-    ctx.std.fs.remove_file(copy)
-    if out.status.code == 0:
+def unified_patch(ctx, path: str, original: str, fixed: str, scratch: str) -> str | None:
+    """The patch that turns `original`, the content of the file `path`
+    (git-root-relative), into `fixed`: `--- a/<path>`, `+++ b/<path>` and
+    git's hunks, with three lines of context and the Myers algorithm
+    whatever the user's git config says. "" when the two are the same; None
+    when git can't diff them (one reads as binary). `scratch` is a
+    directory for copies of the two."""
+    if original == fixed:
         return ""
+    old, new = scratch + "/original", scratch + "/fixed"
+    ctx.std.fs.write(old, original)
+    ctx.std.fs.write(new, fixed)
+    out = run_git_diff(ctx, scratch, "--no-index", "--unified=3", "--diff-algorithm=myers", "--inter-hunk-context=0", "--", old, new)
+    ctx.std.fs.remove_file(old)
+    ctx.std.fs.remove_file(new)
     if out.status.code != 1:
         return None
     lines = out.stdout.split("\n")
@@ -115,21 +119,23 @@ def unified_patch(ctx, git_root: str, path: str, fixed: str, scratch: str) -> st
         if line.startswith("@@ "):
             body = "\n".join(lines[i:])
             return "--- a/%s\n+++ b/%s\n%s%s" % (path, path, body, "" if body.endswith("\n") else "\n")
-        if line.startswith("Binary files "):
-            return None
-
-    # Only the copy's mode differs.
-    return ""
+    return None
 
 def split_hunks(patch: str) -> list[str]:
     """`patch` (one file's, from `unified_patch`) as one patch per hunk,
-    each under the file's header lines."""
+    each under the file's header lines. Each hunk's new-side start is the
+    one it has as a patch of its own, without the lines the hunks before it
+    add or remove, so a reader of its new side (a PR suggestion's anchor)
+    gets the work tree's line numbers."""
     lines = patch.split("\n")
     out = []
     for section in scan(lines).sections:
         header = lines[section.start:section.start + 2]
+        shift = 0
         for h in section.hunks:
-            out.append("\n".join(header + lines[h.first:h.end]) + "\n")
+            at = "@@ -%d,%d +%d,%d @@%s" % (h.old_start, h.old_count, h.new_start - shift, h.new_count, lines[h.first][3:].partition(" @@")[2])
+            out.append("\n".join(header + [at] + lines[h.first + 1:h.end]) + "\n")
+            shift += h.new_count - h.old_count
     return out
 
 def patch_name(path: str, linter: str, n: int) -> str:

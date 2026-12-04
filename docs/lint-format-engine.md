@@ -235,14 +235,17 @@ ruff = engine.linter(
 - `exit_codes` lists the exit codes that mean the tool ran. Any other fails
   the run, as a linter's does, and nothing of its batch is recorded.
 
-The engine diffs each fixed file against the work tree itself with git
-(three lines of context, whatever the git config says), so every patch has
+The engine reads each file once before its fixer runs (a file it can't
+read as UTF-8, or that is gone, gets no fix), hands a `STDIN` fixer a copy
+of that content, and diffs each fixed file against it with git (three
+lines of context, whatever the git config says), so every patch has
 one shape whatever the tool prints: `--- a/<path>` and `+++ b/<path>`
 relative to the git root, then the hunks. It writes one patch per hunk,
 named `<path>.AspectRulesLint<linter>.<n>.patch`, the shape rules_lint's
 patches have, so the strategy of the linter named there decides about each
-hunk on its own: under `hold-the-line`, a fix lands only where its edited
-lines (its context aside) are lines a finding would be kept on. A linter
+hunk on its own: under `hold-the-line`, a fix lands only where the lines
+it edits in the work tree (its context aside; for a pure insertion, the
+lines either side of it) are lines a finding would be kept on. A linter
 with a `fix` therefore needs a
 name without `.`, and a project-scoped linter can't take one, since fixes
 are cached per file.

@@ -3020,7 +3020,10 @@ def test_lint_per_linter_strategy(tc: int) -> int:
     return tc
 
 def test_parse_patch_hunks(tc: int) -> int:
-    """Coverage for lint.parse_patch_hunks: hunk spans, and no hunk for a count past its body."""
+    """Coverage for lint.parse_patch_hunks: each edit's work-tree lines, and no span for a count past its body."""
+    spans = lambda p: [(h["file"], h["start_line"], h["end_line"]) for h in parse_patch_hunks(p)]
+
+    # An insertion is about the lines either side of it, context aside.
     patch = "\n".join([
         "--- a/src/x.ts",
         "+++ b/src/x.ts",
@@ -3029,16 +3032,16 @@ def test_parse_patch_hunks(tc: int) -> int:
         "+added one",
         "+added two",
     ])
-    hunks = parse_patch_hunks(patch)
-    tc = test_case(tc, len(hunks) == 1, "parse_patch_hunks: one hunk")
-    tc = test_case(tc, hunks[0]["file"] == "src/x.ts", "parse_patch_hunks: strips b/ prefix")
-    tc = test_case(tc, hunks[0]["start_line"] == 1, "parse_patch_hunks: start line")
-    tc = test_case(tc, hunks[0]["end_line"] == 3, "parse_patch_hunks: end line = start + count - 1")
+    tc = test_case(tc, spans(patch) == [("src/x.ts", 1, 2)], "parse_patch_hunks: an insertion spans its neighbours, b/ stripped")
+    tc = test_case(tc, spans("--- a/i\n+++ b/i\n@@ -5,0 +6,2 @@\n+a\n+b\n") == [("i", 5, 6)], "parse_patch_hunks: a contextless insertion goes after its old start")
 
-    # `,B` omitted means a single line.
-    single = parse_patch_hunks("--- a/y\n+++ b/y\n@@ -5 +7 @@\n-y\n+z")
-    tc = test_case(tc, len(single) == 1 and single[0]["start_line"] == 7, "parse_patch_hunks: implicit count start")
-    tc = test_case(tc, single[0]["end_line"] == 7, "parse_patch_hunks: implicit count spans one line")
+    # A replacement or removal spans the work-tree lines it takes out, on
+    # the old side, whatever earlier hunks did to the new side's numbering.
+    tc = test_case(tc, spans("--- a/y\n+++ b/y\n@@ -5 +7 @@\n-y\n+z") == [("y", 5, 5)], "parse_patch_hunks: implicit count, old side")
+    removal = "--- a/d\n+++ b/d\n@@ -4,7 +4,6 @@\n c4\n c5\n c6\n-d7\n-d8\n c9\n c10\n c11\n"
+    tc = test_case(tc, spans(removal) == [("d", 7, 8)], "parse_patch_hunks: a removal spans the removed lines")
+    two = "--- a/t\n+++ b/t\n@@ -1,8 +1,9 @@\n-a\n+A\n c2\n c3\n c4\n+new\n c5\n c6\n c7\n-h\n+H\n"
+    tc = test_case(tc, spans(two) == [("t", 1, 1), ("t", 4, 5), ("t", 8, 8)], "parse_patch_hunks: one span per edit, context left out")
 
     # A declared count far larger than the patch body yields no hunk. Callers
     # expand hunks one entry per line, so a span from a truncated or malformed
@@ -3048,11 +3051,11 @@ def test_parse_patch_hunks(tc: int) -> int:
 
     # A `+++ ` line inside a hunk's body is an added line, not a header.
     inner = parse_patch_hunks("--- a/w\n+++ b/w\n@@ -1,1 +1,2 @@\n a\n+++ added\n@@ -5 +6 @@\n-x\n+y\n")
-    tc = test_case(tc, [(h["file"], h["start_line"], h["end_line"]) for h in inner] == [("w", 1, 2), ("w", 6, 6)], "parse_patch_hunks: a body's `+++` line is no header")
+    tc = test_case(tc, [(h["file"], h["start_line"], h["end_line"]) for h in inner] == [("w", 1, 2), ("w", 5, 5)], "parse_patch_hunks: a body's `+++` line is no header")
 
-    # Non-numeric and non-positive counts are skipped outright.
+    # Non-numeric counts, and counts the body doesn't hold, are skipped outright.
     tc = test_case(tc, parse_patch_hunks("--- a/q\n+++ b/q\n@@ -1,1 +x,y @@\n+a") == [], "parse_patch_hunks: non-numeric skipped")
-    tc = test_case(tc, parse_patch_hunks("--- a/q\n+++ b/q\n@@ -1,1 +1,0 @@\n+a") == [], "parse_patch_hunks: zero count skipped")
+    tc = test_case(tc, parse_patch_hunks("--- a/q\n+++ b/q\n@@ -1,1 +1,0 @@\n+a") == [], "parse_patch_hunks: a body past its count skipped")
 
     # No +++ header → nothing to attribute hunks to.
     tc = test_case(tc, parse_patch_hunks("@@ -1,1 +1,5 @@\n+a") == [], "parse_patch_hunks: no file header → []")

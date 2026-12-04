@@ -44,7 +44,7 @@ load("./private/lib/git_files.axl", "git_files")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/lint_results.axl", "detect_lint_tool", lint_accumulate = "accumulate", lint_conclusion = "conclusion", lint_init_data = "init_data", lint_strategy_label = "strategy_label")
-load("./private/lib/patch.axl", "hunk_edit_blocks", patch_parse = "parse")
+load("./private/lib/patch.axl", patch_parse = "parse")
 load("./private/lib/repro_commands.axl", "build_aspect_command", "explicit_flags", "flavor_allows", "print_repro_and_fix", "repro_flavor_args", "repro_prefix", "task_cli_path")
 load("./private/lib/sarif.axl", "format_location", "get_sarif_summary", "parse_sarif", "sarif_diagnostics", "scope_files")
 load("./private/lib/tar.axl", "mtree_escape", "tar_create")
@@ -113,31 +113,45 @@ def filter_hunks(diagnostics, changed_files):
         result.append(d)
     return result
 
+def _hunk_edit_spans(hunk):
+    """The work-tree lines each edit of `hunk` (a run of `-`/`+` lines, its
+    context left out) is about, as `(start, end)`, 1-based inclusive: the
+    lines it removes or replaces, or for a pure insertion, the lines either
+    side of it."""
+    spans = []
+    line = hunk["old_start"] + 1 if hunk["old_count"] == 0 else hunk["old_start"]
+    start = None
+    for op in hunk["ops"] + [{"kind": "context"}]:
+        if op["kind"] != "context":
+            if start == None:
+                start = line
+            if op["kind"] == "remove":
+                line += 1
+            continue
+        if start != None:
+            spans.append((start, line - 1) if line > start else (max(start - 1, 1), start))
+            start = None
+        line += 1
+    return spans
+
 def parse_patch_hunks(content):
     """Extract the (file, line) span of every edit in a unified diff.
 
-    Returns `{file, start_line, end_line}` per edit block (`patch.axl`'s
-    `hunk_edit_blocks`: a run of `-`/`+` lines, its context left out) with
-    new-side lines, from `patch.axl`'s `parse`: `file` is the post-fix side
-    without its `b/` prefix, lines 1-based inclusive, a removal at the line
-    above it. A hunk adding no lines is left out. A malformed hunk drops
-    every hunk of its own file and of the files after it, so only the files
-    before it keep theirs (an empty list when it is in the first); callers
-    treat an empty list as "leave the patch alone". A span is what its
-    hunk's body holds, so a malformed count can't make one span more lines
-    than the patch has.
+    Returns `{file, start_line, end_line}` per edit (`_hunk_edit_spans`)
+    from `patch.axl`'s `parse`, in the lines of the file the patch applies
+    to (its old side, the work tree a change set and findings are on):
+    `file` is the post-fix side without its `b/` prefix, lines 1-based
+    inclusive. A malformed hunk drops every hunk of its own file and of the
+    files after it, so only the files before it keep theirs (an empty list
+    when it is in the first); callers treat an empty list as "leave the
+    patch alone". A span is what its hunk's body holds, so a malformed count
+    can't make one span more lines than the patch has.
     """
     hunks = []
     for f in patch_parse(content):
         for h in f["hunks"]:
-            if h["new_count"] <= 0:
-                continue
-            for b in hunk_edit_blocks(h):
-                hunks.append({
-                    "file": f["file"],
-                    "start_line": b["start_line"],
-                    "end_line": b["end_line"],
-                })
+            for start, end in _hunk_edit_spans(h):
+                hunks.append({"file": f["file"], "start_line": start, "end_line": end})
     return hunks
 
 def _filter_patches_by_strategy(ctx, patches, strategy_for, changed_files):
@@ -146,12 +160,13 @@ def _filter_patches_by_strategy(ctx, patches, strategy_for, changed_files):
     `patches` holds `{"path", "name"}` entries, and `"root"` for one whose
     paths are relative to a directory other than the task's; the linter
     comes from the `.AspectRulesLint<linter>` mnemonic in `name`, which the
-    native linters' patches carry too. Synthesizes a diagnostic at every line of
-    each edit's post-fix range (`parse_patch_hunks`, context left out, as a
-    finding sits on the lines it is about) and keeps the patch iff any survives that
-    linter's strategy filter. Unparseable patches default-keep (no hunks, so
-    nothing to filter); unreadable patches (transient FUSE read failure) drop
-    with a warning, since downstream tar/apply would fail on them anyway.
+    native linters' patches carry too. Synthesizes a diagnostic at every
+    work-tree line an edit is about (`parse_patch_hunks`, context left out,
+    as a finding sits on the lines it is about) and keeps the patch iff any
+    survives that linter's strategy filter. Unparseable patches default-keep
+    (no hunks, so nothing to filter); unreadable patches (transient FUSE
+    read failure) drop with a warning, since downstream tar/apply would fail
+    on them anyway.
     soft/hard keep all; hold-the-file keeps patches touching a changed file;
     hold-the-line keeps a patch with an edit on a line it keeps a finding on.
     """

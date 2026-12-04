@@ -24,7 +24,8 @@ work tree that is exactly HEAD's uploads HEAD's manifest. `cache = "verify"`
 runs every file and reports where a recorded result differs.
 
 A fixer never writes a file. Its output becomes each file's fixed content
-(`fixes.axl`), which is diffed against the file into a patch, and the patch
+(`fixes.axl`), which is diffed into a patch against the file's content as
+it was read before the fixer ran, and the patch
 ("" for no fix) is what is recorded, per `(path, oid)` under a tool key of
 its own, distinct from the linter's. Fixes run on the files a run asks for,
 so they are never complete enough for a commit manifest: they are looked up
@@ -585,16 +586,16 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             mismatches = sorted(mismatches),
         )
 
-    def _fixed_contents(linter, group: list[str], result: ProcessResult) -> dict[str, str | None] | None:
+    def _fixed_contents(linter, group: list[str], originals: dict[str, str], result: ProcessResult) -> dict[str, str | None] | None:
         """The fixed content of each file of `group` the fixer changed, from
-        one run's output (`engine.fix` `output`): None for a file whose diff
+        one run's output (`engine.fix` `output`) and each file's content as
+        the fixer was given it (`originals`): None for a file whose diff
         doesn't apply. None when a module's output function returns
         something other than a dict."""
         mode = linter.fix.output
         if mode == STDIN:
             path = group[0]
-            original = ctx.std.fs.read_to_string(git_root + "/" + path)
-            if result.stdout == "" and original != "":
+            if result.stdout == "" and originals[path] != "":
                 return {}
             return {path: result.stdout}
 
@@ -606,8 +607,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             return place(relative_path(name, git_root), group)
 
         if mode == DIFF:
-            originals = {p: ctx.std.fs.read_to_string(git_root + "/" + p) for p in group}
-            return apply_diff(result.stdout, originals, resolve)
+            return apply_diff(result.stdout, {p: originals[p] for p in group}, resolve)
         out = {}
         reported = linter.fix.output(result.stdout, result.stderr)
         if type(reported) != "dict":
@@ -622,9 +622,10 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         """Run `linter`'s fixer over the files among `paths` its `srcs`
         match, taking each file's patch from the cache when its current
         content was fixed before. Nothing in the work tree is written: each
-        file's fix comes back as a patch (`fixes.unified_patch`). A file
-        that can't be read as UTF-8 gets no fix, and the fixer doesn't run
-        on it."""
+        file's fix comes back as a patch (`fixes.unified_patch`) against the
+        file's content as it was read before the fixer ran, which a STDIN
+        fixer gets from a copy. A file that can't be read then, as UTF-8 or
+        at all, gets no fix, and the fixer doesn't run on it."""
         matched = [p for p in select(paths, linter.srcs) if p in oids]
         if not matched or linter.fix == None:
             return FixRun(name = linter.name, matched = len(matched), cached = 0, patches = {}, failures = [])
@@ -642,29 +643,38 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 if recorded.get(p):
                     patches[p] = recorded[p]
 
-        # Neither a file that isn't UTF-8 nor a fixer's output for it reads
-        # as text: it gets no fix, and none is recorded.
-        unreadable = [p for p in todo if catch(ctx.std.fs.read_to_string, git_root + "/" + p, types = [std.io.Error])[0] != None]
-        todo = [p for p in todo if p not in unreadable]
+        # A file that is gone, or isn't UTF-8 (nor then a fixer's output for
+        # it), gets no fix, and none is recorded.
+        originals = {}
+        for p in todo:
+            err, content = catch(ctx.std.fs.read_to_string, git_root + "/" + p, types = [std.io.Error])
+            if err == None:
+                originals[p] = content
+        unreadable = [p for p in todo if p not in originals]
+        todo = [p for p in todo if p in originals]
         stdin = linter.fix.output == STDIN
         groups = [[p] for p in todo] if stdin else batches(todo, linter.batch_size)
+        scratch = ctx.std.fs.mkdtemp(prefix = "aspect-engine-fix-") if groups else None
         if groups:
             commands = [_command(linter.tool, linter.fix.args(_tool_files(linter.tool, g))) for g in groups]
-            stdins = [git_root + "/" + g[0] for g in groups] if stdin else None
+            stdins = None
+            if stdin:
+                stdins = ["%s/stdin-%d" % (scratch, i) for i in range(len(groups))]
+                for copy, g in zip(stdins, groups):
+                    ctx.std.fs.write(copy, originals[g[0]])
             results = _run_pool(ctx, commands, git_root, parallelism, stdins)
         else:
             results = []
         failures = []
         computed = []
         mismatches = []
-        scratch = ctx.std.fs.mkdtemp(prefix = "aspect-engine-fix-") if groups else None
         for group, result in zip(groups, results):
             fixed = None
             why = None
             if result.exit_code not in linter.fix.exit_codes:
                 why = _tail(result.stderr or result.stdout)
             else:
-                fixed = _fixed_contents(linter, group, result)
+                fixed = _fixed_contents(linter, group, originals, result)
                 if fixed == None:
                     why = "its module's fix output function returned no dict"
                 else:
@@ -675,7 +685,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             by_file = {}
             if fixed != None:
                 for p in group:
-                    patch = unified_patch(ctx, git_root, p, fixed[p], scratch) if p in fixed else ""
+                    patch = unified_patch(ctx, p, originals[p], fixed[p], scratch) if p in fixed else ""
                     if patch == None:
                         why = "git can't diff %s against its fix" % p
                         break

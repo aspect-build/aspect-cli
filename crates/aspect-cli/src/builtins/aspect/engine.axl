@@ -124,8 +124,9 @@ def _fix(
       naming each file it fixed as the tool reported it.
 
     `exit_codes` lists the exit codes that mean the tool ran; any other is a
-    tool failure. The engine diffs each fixed file against the work tree
-    itself, so a fix depends on nothing the tool prints but the content.
+    tool failure. The engine diffs each fixed file against the content it
+    read before the fixer ran, so a fix depends on nothing the tool prints
+    but the content.
     """
     if type(output) == "string" and output not in (DIFF, STDIN):
         fail("engine.fix: output must be engine.DIFF, engine.STDIN or a function, got %r" % output)
