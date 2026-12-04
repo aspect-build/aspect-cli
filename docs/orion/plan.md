@@ -1888,7 +1888,10 @@ the boundary is pinned.
     same error.
 
   aspect-gazelle could adopt the same check, counting the kept entries of a marked
-  list in `dropJsLibraryAssets`, a small follow-up there. Upstream: none filed yet.
+  list in `dropJsLibraryAssets`, a small follow-up there. The boundary,
+  `orion-regressions/js_kind_change_marked_assets_kept_entry_unimported`, is the
+  same `ts_project` with a kept entry the target does not import, which both drop
+  and exit 0 on. Upstream: none filed yet.
 - **No warning for a `package_json` library the run leaves missing.** With
   `js_tsconfig_package_deps`, a `ts_config` in a package without its own
   `package.json` depends on the `package_json` library of the package holding the
@@ -1927,7 +1930,10 @@ the boundary is pinned.
     aspect-gazelle exits 0 and merges both generated rules into it, so the group's
     target and the library are one rule, `visibility` added.
 
-  Both repros exit 1 in Orion with that error. Upstream: none filed yet.
+  Both repros exit 1 in Orion with that error. The boundary,
+  `orion-regressions/js_package_json_library_group_named_package_json_unneeded`, is
+  the group with no package below needing the library, which both generate alike.
+  Upstream: none filed yet.
 
 - **A file specifier is never read as an npm package.** When no rule provides a
   path, aspect-gazelle's `FindRulesByImportWithConfig` cross-resolves it as a
