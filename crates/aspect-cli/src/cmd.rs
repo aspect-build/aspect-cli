@@ -151,6 +151,12 @@ fn builtin_about(name: &str) -> &'static str {
         .map_or("", |b| b.about)
 }
 
+/// Whether `name` is one of the binary's own commands
+/// ([`BUILTIN_COMMANDS`]), which run no task.
+pub fn is_builtin_command(name: &str) -> bool {
+    BUILTIN_COMMANDS.iter().any(|c| c.name == name)
+}
+
 /// Whether `name` is a built-in command that reports the CLI's own identity
 /// (`version`, `help`) and so may run against a workspace that did not fully
 /// load.

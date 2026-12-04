@@ -415,21 +415,25 @@ interrupted `aspect build` ends with bazel's 8. A task still running a few
 seconds after the signal is ended at its next blocking call with exit 130 (143
 for SIGTERM): post-task hooks, `ctx.defer` callbacks and the bookend still run,
 and `catch` never swallows it. A second Ctrl+C ends everything at once.
+
 A stop that comes before the task begins, while the CLI loads its AXL
 files or runs the `config.axl` files or the features, gets no grace: the
 rest of the start-up is skipped and the task never runs. What a config or
 feature is running ends at its next blocking call or evaluation step, once
 the processes it spawned have ended on the stop (at most about 2s, their
-SIGTERM rung), so its waits on them return how they ended. The task
-history keeps the run as stopped (`cancelled`, exit 130 or 143), started
-when the CLI did, with the start-up stage the stop came in (`stopped_in`:
-`load`, `configs` or `features`); a second Ctrl+C ends what start-up is
-running at once, but start-up still writes the record within the first
-Ctrl+C's exit window. A command that runs no task (`version`, `help`) exits with the
-stop's code too. A run stopped before the CLI knows its task keeps no
-record: a command line that names no task (`--help`, a typo), one naming a
-task a config that never ran would have added, or a start-up still loading
-its AXL files when the exit window ends.
+SIGTERM rung), so its waits on them return how they ended; an AXL file
+being loaded ends at its next evaluation step. The task history keeps the
+run as stopped (`cancelled`, exit 130 or 143), started when the CLI did,
+with the start-up stage the stop came in (`stopped_in`: `load`, `configs`
+or `features`). A second Ctrl+C ends what start-up is running at once;
+start-up still writes the record within the first Ctrl+C's exit window,
+or within a second while it is still loading. A command that runs no task
+(`version`, `help`) exits with the stop's code too, and a deliberate exit
+or error that ended start-up keeps its own. A run stopped before the CLI
+knows its task keeps no record: a command line that names no task
+(`--help`, a typo), a task a config that never ran would have added, a
+task whose own file the stop cut short as it loaded, or a start-up still
+fetching or reading its modules when the exit window ends.
 
 The whole vocabulary is eight names: `ctx.cancellation.root`,
 `ctx.cancellation.new()` (a token nothing cancels but you), `tok.child()`,

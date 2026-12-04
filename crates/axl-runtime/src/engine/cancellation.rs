@@ -15,8 +15,9 @@
 //! signal, ends a body that has not returned: every blocking builtin runs
 //! under [`Signals::block`], so the body then ends at its next blocking call
 //! the way `ctx.std.process.exit(130, "interrupted")` would, and post-task
-//! hooks, `ctx.defer` callbacks and the bookend still run. Nothing in the
-//! runtime ever calls back into AXL on a signal.
+//! hooks, `ctx.defer` callbacks and the bookend still run; code that blocks
+//! on nothing ends at the evaluator's next check, a file being loaded
+//! included. Nothing in the runtime ever calls back into AXL on a signal.
 //!
 //! The run's [`Signals`] travels with its context: `Env.signals` for every
 //! builtin that has an evaluator, the `ctx` values for the attribute getters,

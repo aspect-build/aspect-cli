@@ -241,6 +241,9 @@ impl<'m> AxlLoader<'m> {
             eval.set_print_handler(&crate::out::TOLERANT_PRINT_HANDLER);
             eval.set_loader(self);
             eval.extra = Some(&self.env);
+            // A file whose own code runs long (a loop at its top level) ends
+            // with the run when it is forced to, as a body does.
+            eval.set_check_cancelled(Box::new(|| self.env.signals.should_unwind()));
             eval.eval_module(ast, &self.globals)?;
             drop(eval);
             module

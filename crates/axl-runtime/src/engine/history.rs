@@ -1011,7 +1011,7 @@ pub fn read_entry(dir: &Path) -> Kept {
 pub struct TaskStart {
     /// When the run started, for a record made after its start (a run a
     /// stop ended before its task began); now when None.
-    pub at: Option<SystemTime>,
+    pub started: Option<SystemTime>,
     pub name: String,
     pub kind: String,
     pub group: Vec<String>,
@@ -1179,7 +1179,7 @@ impl History {
     }
 
     /// [`begin`](Self::begin) the task invocation `task_id`, as started at
-    /// `start.at` (now, by default), and make its entry with its record,
+    /// `start.started` (now, by default), and make its entry with its record,
     /// `task.json`, in it. An entry that cannot be made
     /// leaves the task without one, quietly: a history is a convenience, and
     /// a task with no build to keep files for should not warn about it.
@@ -1194,7 +1194,7 @@ impl History {
         }
         #[cfg(test)]
         std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
-        let at = start.at.unwrap_or_else(SystemTime::now);
+        let at = start.started.unwrap_or_else(SystemTime::now);
         self.begin_at(task_id, at);
         let dir = match self.current.lock().unwrap().as_ref() {
             Some(invocation) => invocation.dir.clone(),
