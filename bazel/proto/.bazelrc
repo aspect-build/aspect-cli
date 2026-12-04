@@ -1,6 +1,11 @@
 common --experimental_proto_descriptor_sets_include_source_info
 common --nocheck_visibility
 
+# Bazel's MODULE.bazel patches grpc-java and googleapis to add loads, but those
+# overrides apply only when Bazel is the root module. Autoload the two symbols
+# this build needs from them.
+common --incompatible_autoload_externally=+ProtoInfo,+py_test
+
 # The configs the aspect-cli repo's `.aspect/config.axl` requests (that config
 # also applies here): `--config=ci` on CI, `--config=release` for delivery.
 common:ci --keep_going
