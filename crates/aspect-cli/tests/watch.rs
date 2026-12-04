@@ -292,12 +292,12 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
         session.wait_for_runs(3);
         std::fs::write(repository.join("data.txt"), "2").expect("editing data.txt");
         // Longer than a batch takes to settle and a run takes to start.
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_secs(3));
         assert_eq!(
             invocations(&session.state()).len(),
             3,
             "{verb}: no run for the directory the link left:\n{}",
-            session.stderr
+            session.cli.stderr
         );
         std::fs::write(moved.join("data.txt"), "1").expect("editing data.txt");
         session.wait_for_runs(4);
@@ -332,7 +332,7 @@ fn gazelle_does_not_watch_local_repositories() {
     session.wait_for_bazel(2);
     std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
     // Longer than a batch takes to settle and a run takes to start.
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(std::time::Duration::from_secs(3));
     let (_status, stderr, runs) = session.interrupt();
     assert_eq!(
         runs.len(),
