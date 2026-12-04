@@ -64,7 +64,11 @@ buildifier = format.alias(
 )
 
 def config(ctx: ConfigContext):
-    # Set --config=ci on all bazel commands on all CI environments.
+    # Set --config=ci on all bazel commands on all CI environments. Like any
+    # --config, `ci` (and `release` below) must be defined in the workspace's
+    # .bazelrc, or the task fails as Bazel would; set
+    # ctx.traits[BazelTrait].undefined_configs = "warn" to drop an undefined
+    # one with a warning instead.
     if bool(ctx.std.env.var("CI")):
         ctx.traits[BazelTrait].extra_flags.extend([
             "--config=ci",

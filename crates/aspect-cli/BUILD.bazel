@@ -497,6 +497,27 @@ rust_test(
     ],
 )
 
+# A `--config` the task's command cannot expand, against basil: refused as
+# Bazel refuses it, exit 2, before Bazel runs.
+rust_test(
+    name = "undefined_config_test",
+    srcs = ["tests/undefined_config.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/undefined_config.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_test(
     name = "watch_test",
     srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS + SESSION_SRCS,

@@ -520,6 +520,28 @@ fn cancellation_token(
     }
 }
 
+/// `flags` with each given the origin its label in `origins` names (see
+/// `parse_rc`); all left unspecified when `origins` is empty.
+fn with_origins(
+    mut flags: Vec<bazel::rc::RcOption>,
+    origins: &[String],
+) -> anyhow::Result<Vec<bazel::rc::RcOption>> {
+    if origins.is_empty() {
+        return Ok(flags);
+    }
+    if origins.len() != flags.len() {
+        anyhow::bail!(
+            "flag_origins names {} origins for {} flags; give one per flag",
+            origins.len(),
+            flags.len()
+        );
+    }
+    for (flag, label) in flags.iter_mut().zip(origins) {
+        flag.origin = bazel::rc::Origin::from_label(label).map_err(|e| anyhow::anyhow!(e))?;
+    }
+    Ok(flags)
+}
+
 #[starlark_module]
 pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// The active `Bazelrc` set via `use_rc`, or `None` if none is active.
@@ -1418,7 +1440,25 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   `(flag, version_condition)` tuple, or `(flag, version_condition, command)`
     ///   naming the section (`"build"` for an option only build-like commands
     ///   accept; default `always`, which every command reads).
-    /// * `skip_config_if_missing` - `--config` names to drop if undefined.
+    /// * `skip_config_if_missing` - `--config` names the expansion drops where
+    ///   the command reads no section defining them, wherever requested.
+    ///   `check_configs` ignores it.
+    /// * `skip_other_command_configs` - Drop a config some section defines
+    ///   but no section the expanding command reads, unless the request chain
+    ///   starts in that command's own section (`query --config=…`, or a flag
+    ///   scoped to it), which stays strict as in Bazel: what a task's sidecar
+    ///   commands need. `check_configs` ignores it.
+    /// * `flag_origins` - Where each of `flags` came from, one label per
+    ///   flag, for the error a `--config` the rc cannot expand raises to
+    ///   name: `"command_line"`, `"command_line:<arg>:<typed as>"` for one
+    ///   typed with a task arg (`command_line:bazel_flags:--bazel-flag`),
+    ///   `"trait:<field>"` for one set in a trait field
+    ///   (`BazelTrait.extra_flags`), `"hook:<field>"` for one a hook in a
+    ///   trait field returned (`BazelTrait.task_flags`),
+    ///   `"transform:<field>"` for one a flag transform made
+    ///   (`BazelTrait.flags`), `"configured_arg:<arg>"` for a task arg's
+    ///   value a `config.axl` assigned. Empty, or `""` or `"unspecified"`
+    ///   for one flag, for none; any other label fails.
     /// * `version` - Bazel version for evaluating version-gated options. When
     ///   unset, the running Bazel is probed (only if a gated option exists).
     ///
@@ -1441,6 +1481,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         >,
         #[starlark(require = named, default = UnpackList::default())]
         skip_config_if_missing: UnpackList<String>,
+        #[starlark(require = named, default = false)] skip_other_command_configs: bool,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
         #[starlark(require = named, default = NoneOr::None)] version: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<bazel::rc::Bazelrc> {
@@ -1449,9 +1493,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             .into_option()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| env.bazel_root_dir.clone());
-        let rc = bazel::rc::Bazelrc::new(root, &startup_flags.items, &flags.items)
-            .map_err(|e| anyhow::anyhow!("{}", e))?
-            .with_skip_config_if_missing(skip_config_if_missing.items);
+        let flags = with_origins(flags.items, &flag_origins.items)?;
+        let rc = bazel::rc::Bazelrc::new(root, &startup_flags.items, &flags)?
+            .with_skip_config_if_missing(skip_config_if_missing.items)
+            .with_skip_other_command_configs(skip_other_command_configs);
         let version = resolve_rc_version(&env.signals, version.into_option(), &rc)?;
         Ok(rc.with_version(version))
     }
@@ -1463,6 +1508,9 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// * `startup_flags` - Startup flags carried by the bazelrc.
     /// * `flags` - Command flags, same `str | (str, str) | (str, str, str)` shape as `parse_rc`.
     /// * `version` - Bazel version for evaluating version-gated options.
+    /// * `skip_config_if_missing`, `skip_other_command_configs`,
+    ///   `flag_origins` - As for `parse_rc`: what a merged rc drops, and
+    ///   where each flag came from.
     fn new_rc<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = UnpackList::default())] startup_flags: UnpackList<
@@ -1472,8 +1520,17 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             bazel::rc::RcOption,
         >,
         #[starlark(require = named, default = NoneOr::None)] version: NoneOr<String>,
+        #[starlark(require = named, default = UnpackList::default())]
+        skip_config_if_missing: UnpackList<String>,
+        #[starlark(require = named, default = false)] skip_other_command_configs: bool,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
     ) -> anyhow::Result<bazel::rc::Bazelrc> {
-        let rc = bazel::rc::Bazelrc::blank(&flags.items)
+        let flags = with_origins(flags.items, &flag_origins.items)?;
+        let rc = bazel::rc::Bazelrc::blank(&flags)
+            .with_skip_config_if_missing(skip_config_if_missing.items)
+            .with_skip_other_command_configs(skip_other_command_configs)
             .with_startup_flags(startup_flags.items)
             .with_version(
                 version

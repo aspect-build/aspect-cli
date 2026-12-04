@@ -12,8 +12,9 @@ alone); require-cached then denies every cache miss before anything runs.
 ## Setup: a writable remote cache
 
 The command reads from — and the baseline writes to — a remote cache. This
-example's `.bazelrc` points at `grpc://127.0.0.1:9092`, so bring up a local cache
-there (or swap in your own endpoint):
+example's `.bazelrc` sets none: add
+`common --remote_cache=grpc://127.0.0.1:9092` to it and bring up a local cache
+there (or use your own endpoint):
 
 ```bash
 # any REAPI cache works; e.g. bazel-remote:
@@ -37,7 +38,7 @@ results for the mainline tree. That happens as a byproduct of **normal CI** —
 just run your tests with cache upload (here, do it once to seed the baseline):
 
 ```bash
-bazel test //... --remote_upload_local_results
+cli2 test //... --bazel-flag=--remote_upload_local_results
 ```
 
 There is **no `--seed` and no RBE.** The one rule that makes it work:
@@ -45,10 +46,10 @@ There is **no `--seed` and no RBE.** The one rule that makes it work:
 > The baseline and the probe must use the **same Bazel flags**, so they compute
 > the same action digests (cache keys). `aspect cache diff` resolves flags from
 > the same rc/config your `bazel test` / `aspect test` uses, so they match
-> automatically. (This example ships a minimal `.aspect/config.axl` for exactly
-> this reason — to keep its flags identical on both sides. A flag that changes an
-> action's environment, e.g. `--action_env=FOO`, must be present on *both* sides
-> or neither.)
+> automatically. (Inside this checkout the repo's own `.aspect/config.axl`
+> applies here too and injects `--action_env` flags, which is why the baseline
+> above runs through the CLI. A flag that changes an action's environment, e.g.
+> `--action_env=FOO`, must be present on *both* sides or neither.)
 
 Seed on a **clean/fresh checkout** (or a clean `--output_base`): on a warm base
 `bazel test` finds everything locally cached, executes nothing, and uploads
@@ -99,11 +100,12 @@ require-cached; precise builds with `bazel build`, which can't execute
 **non-test** actions. Exception: actions tagged `no-remote` / `local` /
 `no-cache` bypass the remote path, so they run locally and read as affected.
 
-> Shared-cache note: the `.bazelrc` here points at a remote cache. `precise`
+> Shared-cache note: `precise`
 > uploads, so on a shared cache a repeated edit to a fixed value can later read
 > as a hit. Use fresh values for repeat demos, or a private/local cache.
 
 ## Requirements
 
-- A writable remote cache (`--remote_cache` in `.bazelrc`). No RBE.
+- A writable remote cache (`--remote_cache`, e.g. in this example's
+  `.bazelrc`). No RBE.
 - The dev CLI: `cli2` (alias for `target/debug/aspect-cli`).

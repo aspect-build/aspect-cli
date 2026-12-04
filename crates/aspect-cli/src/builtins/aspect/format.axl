@@ -363,7 +363,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     # Single pre-task setup phase (status surface, rc parse, health checks);
     # returns the rc (a failed health check fails the task inside).
-    rc = ph.setup(ctx.args.formatter_target, "format_results")
+    rc = ph.setup(ctx.args.formatter_target, "format_results", checked_command = "run")
 
     exclude_patterns = list(ctx.args.exclude_patterns)
     include_patterns = list(ctx.args.include_patterns)

@@ -1,5 +1,14 @@
 /// Shell-like tokenizer per Bazel spec §4.
+#[cfg(test)]
 pub(crate) fn tokenize(line: &str) -> Vec<String> {
+    tokenize_with_offsets(line)
+        .into_iter()
+        .map(|(_, token)| token)
+        .collect()
+}
+
+/// [`tokenize`], each token with the byte offset into `line` where it starts.
+pub(crate) fn tokenize_with_offsets(line: &str) -> Vec<(usize, String)> {
     #[derive(PartialEq)]
     enum State {
         Normal,
@@ -7,14 +16,18 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
         DoubleQuoted,
     }
 
-    let mut tokens: Vec<String> = Vec::new();
+    let mut tokens: Vec<(usize, String)> = Vec::new();
     let mut current = String::new();
     let mut state = State::Normal;
-    let mut chars = line.chars().peekable();
+    let mut chars = line.char_indices().peekable();
     // Whether current token has started (non-whitespace seen since last boundary)
     let mut in_token = false;
+    let mut start = 0;
 
-    while let Some(ch) = chars.next() {
+    while let Some((at, ch)) = chars.next() {
+        if !in_token && state == State::Normal && !matches!(ch, ' ' | '\t' | '#') {
+            start = at;
+        }
         match state {
             State::Normal => match ch {
                 '#' => {
@@ -23,7 +36,7 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
                 }
                 ' ' | '\t' => {
                     if in_token {
-                        tokens.push(std::mem::take(&mut current));
+                        tokens.push((start, std::mem::take(&mut current)));
                         in_token = false;
                     }
                 }
@@ -38,7 +51,7 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
                 '\\' => {
                     in_token = true;
                     // Consume next char as literal; if EOL, dangling backslash is dropped
-                    if let Some(next) = chars.next() {
+                    if let Some((_, next)) = chars.next() {
                         current.push(next);
                     }
                     // else: dangling \ at EOL, silently drop
@@ -54,7 +67,7 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
                 }
                 '\\' => {
                     // Backslash escape inside single quotes
-                    if let Some(next) = chars.next() {
+                    if let Some((_, next)) = chars.next() {
                         current.push(next);
                     }
                 }
@@ -68,7 +81,7 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
                 }
                 '\\' => {
                     // Backslash escape inside double quotes
-                    if let Some(next) = chars.next() {
+                    if let Some((_, next)) = chars.next() {
                         current.push(next);
                     }
                 }
@@ -81,7 +94,7 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
 
     // Handle unterminated quote or trailing token
     if in_token || !current.is_empty() {
-        tokens.push(current);
+        tokens.push((start, current));
     }
 
     tokens

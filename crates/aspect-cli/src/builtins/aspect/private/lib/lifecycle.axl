@@ -979,7 +979,7 @@ def pick_task_status(data, kind_key, had_failure, terminal):
             return "failed" if terminal else "failing"
     return "passed" if terminal else "running"
 
-def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []):
+def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = [], checked_command = ""):
     """Run the `setup` phase - all pre-task work - and return the task's
     `Bazelrc`.
 
@@ -995,7 +995,9 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
          surface body from `data`. Runs before the steps that can fail
          (rc parse, health check) so failures surface on a created check run.
       3. Bazel setup: `bazel_rc.setup` resolves flags, parses `.bazelrc`,
-         sets the result with `ctx.bazel.use_rc`, and returns it.
+         sets the result with `ctx.bazel.use_rc`, and returns it. A refused
+         `--config` or an rc Bazel would refuse ends the task here, with
+         Bazel's message and exit code (2, or 37 for an unreadable rc file).
       4. `health_check` hooks - must run after step 3 (they read its startup flags). On unhealthy, concludes
          the surface ("Health check failed") and ends the task with the
          message and no traceback — never returns.
@@ -1010,10 +1012,16 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
                    surface body and the health-failure terminal.
       command:     rc sections to expand ("build"/"test").
       base_flags:  default flags for `bazel_rc.setup`.
+      checked_command: the command whose rc sections the `--config`s are
+                   checked against, when not `command`: `"run"` for a task
+                   that builds a target to run it (see `resolve_rc` in
+                   `bazel/rc.axl`).
 
     Returns:
       Bazelrc: the parsed rc (also set with `ctx.bazel.use_rc`). Does not
-      return when a health check fails (step 4).
+      return when step 3 refuses the rc (the post-task `close` hook that
+      `phases.new` registers then concludes the surface as failed) or when a
+      health check fails (step 4).
     """
     append_runner_job_history(ctx)
 
@@ -1031,7 +1039,7 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
     )
 
     # Must precede the health checks, which inspect the rc's startup flags.
-    rc = bazel_rc.setup(ctx, command, base_flags = base_flags)
+    rc = bazel_rc.setup(ctx, command, base_flags = base_flags, checked_command = checked_command)
 
     # Health checks last. A non-None result is fatal: concludes the surface
     # and fails the task — never returns.
@@ -1118,7 +1126,7 @@ def _new(ctx, data):
     Methods:
       ph.ctx  — the bound TaskContext (for helpers that also need ctx directly).
       ph.data — the bound data dict. Kept a stable reference across `reset`.
-      ph.setup(subject, kind, command="build", base_flags=[]) -> Bazelrc
+      ph.setup(subject, kind, command="build", base_flags=[], checked_command="") -> Bazelrc
       ph.update(status, progress, kind="", data=None, priority=True, phase=None,
                 final=False, conclusion="", exit_code=0, subject="")
                 — `data=None` uses the held dict; pass `data={}` for a data-less
@@ -1136,8 +1144,8 @@ def _new(ctx, data):
 
     surface = _new_surface()
 
-    def setup(subject, kind, command = "build", base_flags = []):
-        return _setup(ctx, surface, subject, kind, data, command, base_flags)
+    def setup(subject, kind, command = "build", base_flags = [], checked_command = ""):
+        return _setup(ctx, surface, subject, kind, data, command, base_flags, checked_command)
 
     def setup_surface(subject, kind):
         _setup_surface(ctx, surface, subject, kind, data)
