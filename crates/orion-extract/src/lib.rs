@@ -23,7 +23,8 @@
 //! - [`cache`] keeps results by content hash and extraction, in memory
 //!   across runs and on disk with bincode.
 //! - [`glob`] matches paths with doublestar globs, for extraction filters
-//!   and the walk's patterns.
+//!   and the walk's patterns; [`bazel_glob`] reads, matches and expands a
+//!   BUILD file's `glob()` as Bazel does.
 //! - [`go_quote`] is Go's `strconv.Quote`, for errors that quote what they
 //!   refuse as a reference generator does.
 //! - [`value`] is the plain data an extraction returns.
@@ -33,6 +34,7 @@
 //! `docs/orion/plan.md` is the design.
 
 pub mod ast;
+pub mod bazel_glob;
 pub mod cache;
 pub mod cc;
 pub mod engine;
