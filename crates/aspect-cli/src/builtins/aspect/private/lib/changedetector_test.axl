@@ -11,8 +11,14 @@ def _test_missing_execution_log_is_safe(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-test-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
     path = directory + "/missing.binpb"
-    _eq("failed build without log", changedetector.take_execution_outputs(ctx, path, False), [])
-    _eq("successful build without log", changedetector.take_execution_outputs(ctx, path, True), None)
+    _eq("missing log (the sink failed)", changedetector.take_execution_outputs(ctx, path), None)
+    ctx.std.fs.write(path, "")
+    _eq("empty log: no actions ran", changedetector.take_execution_outputs(ctx, path), [])
+    _eq("log removed", ctx.std.fs.exists(path), False)
+
+    # The delimited reader stops at the first entry it cannot read.
+    ctx.std.fs.write(path, "not an execution log")
+    _eq("corrupt log reads as the entries before the damage", changedetector.take_execution_outputs(ctx, path), [])
 
 def _entrypoint(args = [], environment = {}, inherited_environment = [], manifest = None, default_outputs = []):
     """A `bazel.run.Runnable` stand-in with the fields the detector reads."""
@@ -621,6 +627,120 @@ def _test_detector_preserves_launch_state_across_failed_build(ctx):
     result = detector.changes(_entrypoint(args = ["serve", "--debug"], manifest = manifest_path), [], [], [])
     _eq("real launch change still restarts", result.restart_required, True)
 
+def _failed_build_detector(ctx, manifest_lines, root = "/repo"):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-failed-build-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    manifest_path = directory + "/app.runfiles_manifest"
+    ctx.std.fs.write(manifest_path, "".join([line + "\n" for line in manifest_lines]))
+    serve = _entrypoint(args = ["serve"], manifest = manifest_path)
+    detector = changedetector.new(ctx, "//:app", root)
+    detector.capture_baseline(serve)
+    return detector, serve
+
+def _test_failed_build_outputs_join_the_next_delta(ctx):
+    detector, serve = _failed_build_detector(ctx, [
+        "_main/app.js /repo/app.js",
+        "_main/gen.js /tmp/output/execroot/_main/bazel-out/k8/bin/gen.js",
+        "_main/other.js /tmp/output/execroot/_main/bazel-out/k8/bin/other.js",
+    ])
+
+    # The failed build rebuilt gen.js before failing; the fix does not
+    # rebuild it again, so only the failed build's log shows it.
+    detector.begin_build()
+    detector.record_build_failure([], [], ["bazel-out/k8/bin/gen.js"], exit_code = 1)
+    detector.begin_build()
+    result = detector.changes(serve, [], [], ["bazel-out/k8/bin/unrelated"])
+    _eq("rebuilt output listed", (result.runfiles, result.changes_unknown), ({"_main/gen.js": {}}, False))
+
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("failed builds counted once", result.runfiles, {})
+
+def _test_failed_build_output_changes_reach_outputs_changed(ctx):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-failed-output-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    manifest_path = directory + "/app.runfiles_manifest"
+    ctx.std.fs.write(manifest_path, "_main/app.js /repo/app.js\n")
+    serve = _entrypoint(args = ["serve"], manifest = manifest_path, default_outputs = ["/tmp/output/execroot/_main/bazel-out/k8/bin/app"])
+    detector = changedetector.new(ctx, "//:app", "/repo")
+    detector.capture_baseline(serve)
+
+    detector.begin_build()
+    detector.record_build_failure([], [], ["bazel-out/k8/bin/app"], exit_code = 1)
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("default output rebuilt by a failed build", (result.outputs_changed, result.changes_unknown), (True, False))
+
+def _test_rc_and_lockfile_edits_keep_a_failed_build_precise(ctx):
+    # A watch build ignores rc files, and lockfiles reach the build through
+    # repositories rather than this target's analysis-time writes.
+    detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js"])
+    detector.begin_build()
+    detector.record_build_failure([".bazelrc", "pnpm-lock.yaml", "MODULE.bazel.lock", "app.js"], [], [], exit_code = 1)
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("precise", (result.changes_unknown, result.runfiles), (False, {"_main/app.js": {"is_source": True}}))
+
+def _test_failed_then_fixed_sends_exact_entries(ctx):
+    detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js", "_main/lib.js /repo/lib.js"])
+
+    detector.begin_build()
+    detector.record_build_failure(["app.js"], [], [], exit_code = 1)
+    detector.begin_build()
+    detector.record_build_failure(["app.js"], [], [], exit_code = 1)
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("only the edited file", result.runfiles, {"_main/app.js": {"is_source": True}})
+    _eq("not a restart", (result.changes_unknown, result.outputs_changed, result.restart_required), (False, False, False))
+
+def _test_failed_build_removals_join_the_next_delta(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-removed-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(root) if ctx.std.fs.exists(root) else None)
+    ctx.std.fs.create_dir_all(root + "/assets")
+    ctx.std.fs.write(root + "/assets/icon.svg", "v1")
+    detector, serve = _failed_build_detector(ctx, ["_main/assets %s/assets" % root], root = root)
+
+    # Batch 1 deletes logo.svg (twice reported) and icon.svg, and touches a
+    # file outside the runfiles; icon.svg comes back before the fix.
+    detector.begin_build()
+    detector.record_build_failure([], ["assets/logo.svg", "assets/logo.svg", "assets/icon.svg", "notes.txt"], [], exit_code = 1)
+    detector.begin_build()
+    result = detector.changes(serve, ["assets/icon.svg"], [], [])
+    _eq("removal from a failed build sent", result.runfiles.get("_main/assets/logo.svg", "absent"), None)
+    _eq("restored file is not a removal", result.runfiles.get("_main/assets/icon.svg", "absent"), {"is_source": True})
+    _eq("nothing else", sorted(result.runfiles.keys()), ["_main/assets/icon.svg", "_main/assets/logo.svg"])
+
+def _test_unknown_failed_builds_restart(ctx):
+    failed = {"execution_outputs": [], "exit_code": 1}
+    for label, events, kwargs in [
+        ("failed build whose log could not be read", ["app.js"], {"execution_outputs": None, "exit_code": 1}),
+        ("rescan during a failed build", ["app.js"], failed | {"rescan": True}),
+        # A crashed or killed Bazel server can cut the log short.
+        ("Bazel crash (exit 37)", ["app.js"], failed | {"exit_code": 37}),
+        ("killed Bazel server (137)", ["app.js"], failed | {"exit_code": 137}),
+        ("unknown exit code", ["app.js"], failed | {"exit_code": None}),
+        # A BUILD edit can rewrite outputs Bazel writes without a spawn
+        # (launchers, generated configs), which the log does not list.
+        ("BUILD edit during a failed build", ["app.js", "web/BUILD.bazel"], failed),
+        ("Starlark edit during a failed build", ["tools/defs.bzl"], failed),
+        ("Starlark config edit during a failed build", ["tools/config.scl"], failed),
+        ("included module file edit during a failed build", ["deps/node.MODULE.bazel"], failed),
+        ("WORKSPACE.bzlmod edit during a failed build", ["WORKSPACE.bzlmod"], failed),
+        (".bazelignore edit during a failed build", [".bazelignore"], failed),
+    ]:
+        detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js"])
+        detector.begin_build()
+        detector.record_build_failure(events, [], **kwargs)
+        detector.begin_build()
+        result = detector.changes(serve, [], [], [])
+        _eq(label, (result.changes_unknown, result.runfiles), (True, None))
+
+    detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js"])
+    detector.begin_build()
+    _eq("rescan", detector.changes(serve, [], [], [], rescan = True).runfiles, None)
+    detector.begin_build()
+    _eq("successful build without a log", detector.changes(serve, [], [], None).runfiles, None)
+
 _UNIT_TESTS = [
     _test_missing_execution_log_is_safe,
     _test_manifest_parses_source_and_generated_origins,
@@ -657,6 +777,12 @@ _UNIT_TESTS = [
     _test_runinfo_changes_entrypoint_state,
     _test_detector_separates_unknown_deltas_from_restart_reasons,
     _test_detector_preserves_launch_state_across_failed_build,
+    _test_failed_build_outputs_join_the_next_delta,
+    _test_failed_build_output_changes_reach_outputs_changed,
+    _test_rc_and_lockfile_edits_keep_a_failed_build_precise,
+    _test_failed_then_fixed_sends_exact_entries,
+    _test_failed_build_removals_join_the_next_delta,
+    _test_unknown_failed_builds_restart,
 ]
 
 def _test_impl(ctx):

@@ -33,26 +33,38 @@ def _restart_outcome(result: struct) -> struct:
         return watch_result.outcome(watch_result.RESTART)
     return watch_result.outcome(watch_result.KEEP, status = "unchanged")
 
-def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, on_fatal = None) -> struct:
+def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, on_fatal = None, can_spawn = None) -> struct:
     """Own a watched child and delegate build results to its update mode.
 
     A candidate may activate immediately after spawn or connect later. Once
     active it owns update interpretation. Optional candidates remain available
-    for the child's lifetime; required candidates fail the watch if their
-    connection deadline expires. Attachment, negotiation, initialization, or
+    for the child's lifetime. A required candidate fails the watch when its
+    connection deadline expires, its negotiation or initialization fails, or
+    it requests a fallback, unless it carries a `fallback` factory: then the
+    watch continues with a fresh child and the candidate that factory makes.
+    For optional candidates, attachment, negotiation, initialization, or
     explicit fallback permanently selects process restarts, while an update
     failure retries with a fresh child.
 
+    `can_spawn` says whether `spawn` has something to run; it is False after a
+    failed build. A switch to process restarts or to a fallback noticed then
+    leaves the running child alone and restarts it after the next successful
+    build; a child that has exited by then takes the switch when it next
+    starts.
+
     A child that exited on its own is started again only by a successful build
     that changed something it uses (its runfiles, default outputs or launch
-    state), that follows a failed build, or whose changes cannot be known (a
-    watcher rescan, a build without its execution log), whatever its update
-    mode. A build that changed none of those keeps it stopped, so a program
-    that writes files it does not use does not rerun itself, and what it
-    left running in its process group keeps running until the next restart
-    or the watch's end. This includes a restart deferred while it was
+    state), counting what the failed builds before it changed, or whose
+    changes cannot be known (a watcher rescan, an unreadable execution log,
+    an analysis file edited during a failed build, a build that did not fail
+    normally), whatever its update mode.
+    A build that changed none of those keeps it stopped, so a program that
+    writes files it does not use does not rerun itself, and what it left
+    running in its process group keeps running until the next restart or
+    the watch's end. This includes a restart deferred while it was
     running (a failed build-start notification to a child that had just
-    exited): the child it was meant to replace is gone. An incremental build
+    exited, or a switch to process restarts or a fallback noticed after a
+    failed build): the child it was meant to replace is gone. An incremental build
     protocol client of the `sources` scope is judged the same way once
     exited, by its runfiles, outputs and launch state, not by the workspace
     sources it received while running: its own code is in its runfiles. A
@@ -71,13 +83,29 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         "pending_started_at": None,
         "protocol": None,
         "protocol_disabled": False,
-        # Set by build-start or update failures; acted on after a successful build.
+        # A required candidate's `fallback`, once its connection has failed,
+        # and the replacement it made for the next spawn.
+        "fallback": None,
+        "fallback_next": None,
+        # Set by build-start or update failures, or by a switch to process
+        # restarts or a fallback noticed after a failed build; acted on after a
+        # successful build while the child still runs.
         "deferred_restart": False,
+        # Whether a switch to process restarts or a fallback restarted the
+        # child after the current build started, so it already runs that
+        # build's outputs.
+        "switched_during_build": False,
     }
 
     def new_candidates():
         if state["protocol_disabled"]:
             return []
+        if state["fallback_next"] != None:
+            replacement = state["fallback_next"]
+            state["fallback_next"] = None
+            return [replacement]
+        if state["fallback"] != None:
+            return [state["fallback"]()]
         return candidate_factory() if candidate_factory != None else []
 
     def close_pending():
@@ -101,12 +129,38 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
                 _stop_child(child)
                 state[key] = None
 
+    def restart_or_defer(description) -> bool:
+        """Restart now and return True, or, when the last build left nothing
+        to run, close the protocol, keep the running child, and restart after
+        the next successful build."""
+        if can_spawn == None or can_spawn():
+            restart()
+            state["switched_during_build"] = state["child"] != None
+            return True
+        close_protocol(description)
+        close_pending()
+        state["deferred_restart"] = True
+        return False
+
     def restart_without_protocol(description):
         state["protocol_disabled"] = True
         close_protocol(description)
-        restart()
+        restart_or_defer(description)
 
     def fail_required_candidate(candidate, phase: str, detail) -> None:
+        fallback = getattr(candidate, "fallback", None)
+        if fallback != None:
+            # The first replacement is made now, so the warning can name it
+            # before it is spawned; later restarts make their own.
+            state["fallback"] = fallback
+            state["fallback_next"] = fallback()
+            using = state["fallback_next"].name
+            if can_spawn == None or can_spawn():
+                warn(ctx.std, "%s %s failed; using %s for the rest of the watch: %s" % (candidate.name, phase, using, detail))
+            else:
+                warn(ctx.std, "%s %s failed; using %s when the target next starts: %s" % (candidate.name, phase, using, detail))
+            restart_or_defer(detail)
+            return
         message = "target requires %s, but %s failed: %s" % (candidate.name, phase, detail)
         stop()
         if on_fatal != None:
@@ -202,6 +256,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         poll_candidates()
 
     def build_started():
+        state["switched_during_build"] = False
         protocol = state["protocol"]
         if protocol == None:
             return
@@ -229,6 +284,11 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         if state["deferred_restart"] and result.success:
             state["deferred_restart"] = False
             restart()
+            return None
+        if state["switched_during_build"] and result.success:
+            # A switch noticed after this build finished already started the
+            # child on its outputs; another restart would only repeat that.
+            state["switched_during_build"] = False
             return None
 
         protocol = state["protocol"]
