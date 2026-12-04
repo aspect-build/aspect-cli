@@ -60,7 +60,7 @@
         "reason": {"type": "string", "minLength": 1, "description": "What Orion does in this case, and why."},
         "reference": {"type": "string", "minLength": 1, "description": "What the reference does instead, and why that is wrong."},
         "upstream": {"type": "string", "pattern": "^(none filed yet|https://github\\.com/aspect-build/aspect-gazelle/(issues|pull)/[0-9]+)$", "description": "The aspect-gazelle issue or pull request about the difference, or exactly 'none filed yet'."},
-        "matching": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "The ids of the cases of the nearest inputs where Orion still matches the reference, each in the corpus without a reference_skew."}
+        "matching": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "The ids of the cases of the nearest inputs where Orion still matches the reference, each a tier-1 case of the corpus that is not retired and has no reference_skew."}
        }
       }
      ]

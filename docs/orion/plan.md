@@ -1764,11 +1764,13 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   of the commit that recorded the case, or of the commit it names. `--record-from <findings.json>` records the
   findings of an earlier session the same way, for a finding Orion no longer shows
   once it is fixed.
-- **Accepted differences.** A recorded case whose difference is deliberate (Orion is
-  right and the reference is buggy, or this plan documents the difference) carries
-  `accepted` with the reason; `tier2 run` skips it, as tier 1 leaves out a retired
-  case. An open finding stays a failing case, with a `note` on what is known of its
-  cause.
+- **Accepted differences.** A recorded case whose reference output varies between
+  runs carries `accepted` with the reason; `tier2 run` skips it, as tier 1 leaves out
+  a retired case, and fails unless [Known differences](#known-differences) names it
+  by id. It needs no matching case, as no settled reference output pins its
+  boundary. A deliberate difference a finding shows, where the reference's output is
+  reproducible, becomes a tier-1 known difference with matching cases instead. An
+  open finding stays a failing case, with a `note` on what is known of its cause.
 - **Nightly.** `orion/fuzz.sh` runs a time-boxed session (`ORION_FUZZ_TIME`, 30
   minutes by default) on the repositories that are not held out, seeded with the
   UTC date so each night explores new steps, last in `orion/nightly.sh`. It exits 1
@@ -1810,9 +1812,12 @@ what Orion does and why (`reason`), what the reference does and why that is wron
 (`reference`), the same `upstream` link, and `matching`, the cases of the nearest
 inputs where Orion still matches the reference, settled by the reference, so the
 boundary is pinned. The harness enforces the pairing: a case with a
-`reference_skew` carries the `reference-skew` tag, each `matching` case exists and
-has no `reference_skew` (`orion-parity` refuses a corpus otherwise), and `run`
-fails unless this section names every such case and its `matching` cases by id.
+`reference_skew` carries the `reference-skew` tag, each `matching` case exists, is a
+tier-1 case that `run` runs (not retired) and has no `reference_skew`
+(`orion-parity` refuses a corpus otherwise), and `run` fails unless this section
+names every such case and its `matching` cases by id. `tier2 run` likewise fails
+unless this section names every tier-3 case that carries `accepted` (see Tier 3),
+whose reference output varies between runs.
 
 - **buf before proto.** At a buf module root, rules_buf sets proto's
   `strip_import_prefix` to the root. In Gazelle a directory's proto settings are its
@@ -2055,6 +2060,16 @@ fails unless this section names every such case and its `matching` cases by id.
   referencing it by JSX or by `new URL("a.png", import.meta.url)` under
   `js_assets jsx` or `js_assets url`, where aspect-gazelle keeps the later
   reference and both write `assets = ["a.png"]`. Upstream: none filed yet.
+- **Reference output that varies between runs.** In proto package mode, when an
+  empty `.proto` file forms a second proto package in a directory and its rule would
+  take the existing package's rule name, Gazelle builds the package list by Go map
+  iteration, so either package's rule wins from run to run; Orion refuses to emit a
+  rule twice.
+  Two recorded tier-3 cases, which `tier2 run` skips (`accepted`):
+  `atoms-co-splitter/fuzz/s101-51`, where the empty `util0.proto` forms the second
+  package and both rules would be named `private_proto`, and
+  `atoms-co-splitter/fuzz/s7103-1133`, from the same cause. Upstream (Gazelle):
+  none filed yet.
 
 ### Scoreboard and ratchet
 

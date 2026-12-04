@@ -20,7 +20,9 @@
 //!
 //! The repositories' tier-3 cases ([`crate::tier3`]) run here too, on their
 //! recorded input patches, and the summary counts them apart from the tier-2
-//! cases. One with an `accepted` difference is skipped, with the reason.
+//! cases. One with an `accepted` difference is skipped, with the reason, and
+//! `run` fails unless `docs/orion/plan.md` names it among the known
+//! differences ([`Manifest::check_documented`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -63,6 +65,9 @@ pub fn command(
     let start = Instant::now();
     let dir = tier2_dir(parity_dir);
     let manifest = Manifest::load(&dir.join("cases.json"))?;
+    manifest
+        .check_documented(&crate::corpus::read_plan(parity_dir)?)
+        .context("checking docs/orion/plan.md")?;
     let kinds = KindsTable::load(&dir.join("kinds.json"))?;
     let selected = sel.apply(&repos.repos)?;
     let engine = engine::by_name(engine_name, parity_dir)?;

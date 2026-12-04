@@ -40,9 +40,10 @@
 //!   the case's name: its input is the patch [`fuzz_input_path`] names, applied
 //!   to the checkout. It also records `signature`, the triage signature of the
 //!   finding it was minimised from; `origin`, the `orion-parity fuzz` command that
-//!   replays that finding; optionally `accepted`, why the reference's output is
-//!   a deliberate difference, which makes `tier2 run` skip the case; and
-//!   optionally `note`, what is known about an open finding.
+//!   replays that finding; optionally `accepted`, why the reference's output
+//!   varies between runs, which makes `tier2 run` skip the case and which
+//!   the plan's known differences must name ([`Manifest::check_documented`]);
+//!   and optionally `note`, what is known about an open finding.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -153,6 +154,23 @@ impl Manifest {
         self.repos.iter().find(|r| r.id == id)
     }
 
+    /// Checks that `plan`, the text of `docs/orion/plan.md`, names each case
+    /// with an `accepted` difference in its known differences
+    /// ([`crate::corpus::check_plan_names`]). An accepted case records output
+    /// of the reference that varies between runs, so unlike a tier-1 known
+    /// difference it has no matching case: no settled reference output pins
+    /// its boundary.
+    pub fn check_documented(&self, plan: &str) -> Result<()> {
+        let ids: Vec<&str> = self
+            .repos
+            .iter()
+            .flat_map(|r| &r.cases)
+            .filter(|c| c.accepted.is_some())
+            .map(|c| c.id.as_str())
+            .collect();
+        crate::corpus::check_plan_names(plan, &ids)
+    }
+
     /// Replaces or adds `repo`, keeping the repositories sorted by id.
     pub fn put(&mut self, repo: RepoCases) {
         self.repos.retain(|r| r.id != repo.id);
@@ -177,4 +195,32 @@ pub fn baseline_path(case_id: &str) -> String {
 /// Where a tier-3 case's input patch lives, relative to `orion/parity`.
 pub fn fuzz_input_path(repo: &str, name: &str) -> String {
     format!("tier3/{repo}/{name}.patch")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(accepted: &str) -> Manifest {
+        serde_json::from_str(&format!(
+            r#"{{"version":1,"seed":1,"budgets":{{}},"repos":[{{"id":"r","commit":"c",
+            "reference":"x","languages":["go"],"arguments":[],"budget":1,"cases":[
+            {{"id":"r/fuzz/s1-2","mutation":"fuzz","path":"s1-2","input":"d"{accepted}}},
+            {{"id":"r/fuzz/s1-3","mutation":"fuzz","path":"s1-3","input":"d"}}]}}]}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn plan_names_each_accepted_case() {
+        let plan = |section: &str| {
+            format!("### Known differences\n\n{section}\n\n### Scoreboard\n\n`r/fuzz/s1-2`\n")
+        };
+        let m = manifest(r#","accepted":"varies between runs""#);
+        assert!(m.check_documented(&plan("- `r/fuzz/s1-2`")).is_ok());
+        let err = m.check_documented(&plan("- `r/fuzz/s1-20`")).unwrap_err();
+        assert!(err.to_string().contains("do not name r/fuzz/s1-2"), "{err}");
+        assert!(m.check_documented("`r/fuzz/s1-2`").is_err());
+        assert!(manifest("").check_documented("").is_ok());
+    }
 }

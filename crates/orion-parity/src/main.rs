@@ -40,7 +40,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use orion_parity::corpus::{Case, Corpus};
+use orion_parity::corpus::{self, Case, Corpus};
 use orion_parity::engine;
 use orion_parity::groups;
 use orion_parity::repos::Repos;
@@ -272,15 +272,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 /// names every known difference of `corpus` and its matching cases
 /// ([`Corpus::check_documented`]). A missing plan names none.
 fn check_documented(parity_dir: &std::path::Path, corpus: &Corpus) -> Result<()> {
-    let path = parity_dir.join("../../docs/orion/plan.md");
-    let plan = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
-    };
     corpus
-        .check_documented(&plan)
-        .with_context(|| format!("checking {}", path.display()))
+        .check_documented(&corpus::read_plan(parity_dir)?)
+        .context("checking docs/orion/plan.md")
 }
 
 fn run(

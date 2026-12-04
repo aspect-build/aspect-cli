@@ -2,7 +2,7 @@
 //! judged. The schema is `orion/parity/schema/corpus.schema.json`; the crate docs
 //! describe each field. [`Corpus::validate`] checks what the schema cannot, and
 //! [`Corpus::check_documented`] that `docs/orion/plan.md` lists every known
-//! difference with its fixtures.
+//! difference with its fixtures ([`read_plan`], [`check_plan_names`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -96,7 +96,8 @@ pub struct KnownDifference {
     pub upstream: String,
     /// The ids of the cases of the nearest inputs where Orion still matches
     /// the reference, which pin the boundary of the difference: at least one,
-    /// each a case of the corpus without a `reference_skew`.
+    /// each a tier-1 case of the corpus that `run` runs (not retired) and
+    /// without a `reference_skew`.
     pub matching: Vec<String>,
 }
 
@@ -213,8 +214,8 @@ impl Corpus {
 
     /// Checks the invariants the schema cannot express, among them that every
     /// case with a `reference_skew` carries [`REFERENCE_SKEW_TAG`], and that each
-    /// case a [`KnownDifference`] names as `matching` exists and has no
-    /// `reference_skew`.
+    /// case a [`KnownDifference`] names as `matching` exists, runs (a tier-1
+    /// case not retired) and has no `reference_skew`.
     pub fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             bail!(
@@ -253,6 +254,10 @@ impl Corpus {
                             None => bail!("{}: matching case {m} is not in the corpus", case.id),
                             Some(c) if c.reference_skew.is_some() => bail!(
                                 "{}: matching case {m} has a reference_skew; name a case settled by the reference",
+                                case.id
+                            ),
+                            Some(c) if c.tier != 1 || c.retired.is_some() => bail!(
+                                "{}: matching case {m} never runs, being retired or not tier 1; name a tier-1 case that `run` runs",
                                 case.id
                             ),
                             Some(_) => {}
@@ -296,8 +301,7 @@ impl Corpus {
     /// Checks that `plan`, the text of `docs/orion/plan.md`, names each case of
     /// a [`KnownDifference`] and each of its `matching` cases in its
     /// [`KNOWN_DIFFERENCES_HEADING`] section, so no difference goes
-    /// undocumented. A case id is named when it appears whole, as written in
-    /// `corpus.json`, not as the start of a longer id.
+    /// undocumented ([`check_plan_names`]).
     pub fn check_documented(&self, plan: &str) -> Result<()> {
         let mut ids: Vec<&str> = Vec::new();
         for case in &self.cases {
@@ -309,20 +313,42 @@ impl Corpus {
                 }
             }
         }
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let section = known_differences_section(plan)
-            .with_context(|| format!("the plan has no {KNOWN_DIFFERENCES_HEADING:?} section"))?;
-        let missing: Vec<&str> = ids.into_iter().filter(|id| !names(&section, id)).collect();
-        if !missing.is_empty() {
-            bail!(
-                "the plan's known differences do not name {}; list each difference there with its fixtures",
-                missing.join(", ")
-            );
-        }
-        Ok(())
+        check_plan_names(plan, &ids)
     }
+}
+
+/// The text of `docs/orion/plan.md`, two levels above `parity_dir`, or an
+/// empty string when there is none, which names no case.
+pub fn read_plan(parity_dir: &Path) -> Result<String> {
+    let path = parity_dir.join("../../docs/orion/plan.md");
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
+    }
+}
+
+/// Checks that `plan`'s [`KNOWN_DIFFERENCES_HEADING`] section names each of
+/// `ids`. A case id is named when it appears whole, as written in the corpus
+/// or the tier-2 manifest, not as the start of a longer id.
+pub fn check_plan_names(plan: &str, ids: &[&str]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let section = known_differences_section(plan)
+        .with_context(|| format!("the plan has no {KNOWN_DIFFERENCES_HEADING:?} section"))?;
+    let missing: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| !names(&section, id))
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "the plan's known differences do not name {}; list each difference there with its fixtures",
+            missing.join(", ")
+        );
+    }
+    Ok(())
 }
 
 /// The lines of `plan`'s [`KNOWN_DIFFERENCES_HEADING`] section, up to the next
@@ -488,6 +514,15 @@ mod tests {
         assert!(err("[]").contains("needs a matching case"));
         assert!(err(r#"["s/gone"]"#).contains("s/gone is not in the corpus"));
         assert!(err(r#"["s/a"]"#).contains("s/a has a reference_skew"));
+        let retired = format!(
+            r#"{{"version":1,"cases":[
+            {{"id":"s/old","tier":1,"source":{{"fixture":"o"}},"languages":["js"],"reference":"r","arguments":[],"retired":"a dropped API"}},
+            {{"id":"s/a","tier":1,"source":{{"fixture":"f"}},"languages":["js"],"reference":"r","arguments":[],
+            "reference_skew":{},"tags":["reference-skew"]}}]}}"#,
+            difference(NONE_FILED, r#"["s/old"]"#)
+        );
+        let e = format!("{:#}", parse(&retired).unwrap_err());
+        assert!(e.contains("matching case s/old never runs"), "{e}");
         assert!(
             parse(&case(
                 "s/a",

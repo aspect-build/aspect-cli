@@ -25,9 +25,9 @@
 //! `orion/parity/tier3/<repo>/s<seed>-<step>.patch`; `tier2 settle` records
 //! the reference's output on it as for any tier-2 case; and `tier2 run` runs it
 //! with no reference, so the PR job holds Orion to it. Its `signature` makes
-//! later sessions count the same difference as known. A case whose difference
-//! is deliberate (Orion is right, or the plan documents the difference)
-//! carries `accepted` with the reason, and `tier2 run` skips it; an open one
+//! later sessions count the same difference as known. A case whose reference
+//! output varies between runs carries `accepted` with the reason, which the
+//! plan's known differences must name, and `tier2 run` skips it; an open one
 //! may carry a `note`.
 //!
 //! # Files
