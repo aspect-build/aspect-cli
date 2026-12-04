@@ -5,11 +5,12 @@
 //! run. An exit code the module doesn't declare fails the task and records
 //! nothing.
 //!
-//! Spawns the real CLI in a scratch git repository.
+//! Spawns the real CLI in a scratch git repository, with basil standing in
+//! for Bazel.
 
 mod common;
 
-use common::{aspect_cli, base_env, multitool_host, serve};
+use common::{aspect_cli, base_env, basil_bin, multitool_host, serve};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -51,13 +52,16 @@ while ! grep -qxF -- "$path" "$FAKEFMT_LOG.done" && [ $i -lt 300 ]; do sleep 0.1
 printf 'edit  \n' >> "$path"
 "##;
 
+/// A tool whose interpreter does not exist, so it never starts.
+const BROKEN: &[u8] = b"#!/nonexistent/interpreter\n";
+
 const MODULE: &str = r#"
 load("@aspect//engine.axl", "engine")
 
-def _fakefmt(name, batch_size = 64, ok = None, flags = []):
+def _fakefmt(name, batch_size = 64, ok = None, flags = [], tool = "fakefmt"):
     return engine.formatter(
         name = name,
-        tool = engine.binary("fakefmt"),
+        tool = engine.binary(tool),
         srcs = ["**/*.txt"],
         inputs = ["**/fakefmt.cfg"],
         format = lambda files: flags + files,
@@ -75,6 +79,9 @@ fakefmt_checked = _fakefmt("fakefmt_checked", ok = lambda exit_code, stdout, std
 
 # Rewrites every file, then fails.
 fakefmt_crash = _fakefmt("fakefmt_crash", flags = ["--crash"])
+
+# Never starts, one file per run.
+fakefmt_broken = _fakefmt("fakefmt_broken", batch_size = 1, tool = "brokenfmt")
 "#;
 
 struct Repo {
@@ -104,17 +111,25 @@ fn head(root: &Path) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A `config.axl` that loads the fakefmt modules and sets `body` (indented
-/// into `config(ctx)`).
+/// Aliases of `format`: `fmt-txt` formats every file, and `fmt-bzl` builds
+/// and runs `//:fmt`.
+const ALIASES: &str = r#"
+fmt_txt = format.alias(summary = "Format every file.", defaults = {"scope": "all"})
+fmt_bzl = format.alias(summary = "Format with //:fmt.", defaults = {"formatter_target": "//:fmt"})
+"#;
+
+/// A `config.axl` that loads the fakefmt modules, adds the `ALIASES` and
+/// sets `body` (indented into `config(ctx)`).
 fn config_axl(body: &str) -> String {
     format!(
-        "load(\"./fakefmt.axl\", \"fakefmt\", \"fakefmt_checked\", \"fakefmt_crash\", \"fakefmt_single\")\n\ndef config(ctx):\n    {body}\n"
+        "load(\"@aspect//format.axl\", \"format\")\nload(\"./fakefmt.axl\", \"fakefmt\", \"fakefmt_broken\", \"fakefmt_checked\", \"fakefmt_crash\", \"fakefmt_single\")\n\n{ALIASES}\ndef config(ctx):\n    ctx.tasks.add(fmt_txt)\n    ctx.tasks.add(fmt_bzl)\n    {body}\n"
     )
 }
 
 /// A git repository whose `config.axl` sets `config_body` (indented into
-/// `config(ctx)`), with `fakefmt` pinned in `.aspect/tools.lock.json` and
-/// `a.txt`, `sub/b.txt` and `c.md` committed with trailing spaces.
+/// `config(ctx)`), with `fakefmt` and `brokenfmt` pinned in
+/// `.aspect/tools.lock.json` and `a.txt`, `sub/b.txt` and `c.md` committed
+/// with trailing spaces.
 fn repo(config_body: &str) -> Repo {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path().join("repo");
@@ -125,18 +140,26 @@ fn repo(config_body: &str) -> Repo {
     std::fs::write(aspect.join("fakefmt.axl"), MODULE).unwrap();
     std::fs::write(aspect.join("config.axl"), config_axl(config_body)).unwrap();
     let (os, cpu) = multitool_host();
-    let sha256: String = Sha256::digest(FAKEFMT)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let lock = serde_json::json!({
-        "fakefmt": {"binaries": [{
+    let (base, _) = serve(vec![
+        ("/fakefmt", FAKEFMT.to_vec()),
+        ("/brokenfmt", BROKEN.to_vec()),
+    ]);
+    let pin = |name: &str, bytes: &[u8]| {
+        let sha256: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        serde_json::json!({"binaries": [{
             "kind": "file",
-            "url": format!("{}/fakefmt", serve(vec![("/fakefmt", FAKEFMT.to_vec())]).0),
+            "url": format!("{base}/{name}"),
             "sha256": sha256,
             "os": os,
             "cpu": cpu,
-        }]},
+        }]})
+    };
+    let lock = serde_json::json!({
+        "fakefmt": pin("fakefmt", FAKEFMT),
+        "brokenfmt": pin("brokenfmt", BROKEN),
     });
     std::fs::write(aspect.join("tools.lock.json"), lock.to_string()).unwrap();
     std::fs::write(root.join("a.txt"), "a  \n").unwrap();
@@ -154,23 +177,40 @@ fn repo(config_body: &str) -> Repo {
 }
 
 impl Repo {
-    /// `aspect format <args>` in `cwd` (relative to the root) with `env`
-    /// added, clearing the call logs first.
-    fn format_with(&self, cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+    /// `aspect <task> <args>` in `cwd` (relative to the root) with `env`
+    /// added, clearing the call logs first. Bazel is basil, which logs its
+    /// arguments to `bazel.log` beside the repository and builds nothing.
+    fn run_with(&self, task: &str, cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
         let _ = std::fs::remove_file(&self.log);
         let _ = std::fs::remove_file(self.log.with_extension("log.done"));
+        let _ = std::fs::remove_file(self.bazel_log());
         Command::new(aspect_cli())
-            .arg("format")
+            .arg(task)
             .args(args)
             .current_dir(self.root.join(cwd))
             .env_clear()
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", &self.cache)
             .env("HOME", self.root.parent().unwrap().join("home"))
+            .env("BAZEL_REAL", basil_bin())
+            .env("BASIL_ARGV_LOG", self.bazel_log())
             .env("FAKEFMT_LOG", &self.log)
             .envs(env.iter().copied())
             .output()
             .expect("spawn aspect-cli")
+    }
+
+    fn format_with(&self, cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.run_with("format", cwd, args, env)
+    }
+
+    fn bazel_log(&self) -> PathBuf {
+        self.root.parent().unwrap().join("bazel.log")
+    }
+
+    /// The arguments of every Bazel call since the last run, one per line.
+    fn bazel_calls(&self) -> String {
+        std::fs::read_to_string(self.bazel_log()).unwrap_or_default()
     }
 
     fn format_in(&self, cwd: &str, args: &[&str]) -> Output {
@@ -562,4 +602,108 @@ fn a_value_that_is_not_a_formatter_is_rejected_in_config() {
         stderr.contains(r#"arg "formatters": value `["fakefmt"]` does not match arg type"#),
         "{stderr}"
     );
+}
+
+/// A tool that cannot start is a tool failure named once, with the reason,
+/// not a traceback; the other formatters still run, and the batches' output
+/// folder is removed.
+#[test]
+fn a_formatter_that_cannot_start_fails_with_the_reason() {
+    let repo = repo(r#"ctx.tasks["format"].args.formatters = [fakefmt_broken, fakefmt]"#);
+    let tmp = repo.root.parent().unwrap().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let output = repo.format_with(".", &["--scope=all"], &[("TMPDIR", tmp.to_str().unwrap())]);
+    assert_exit(&output, 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .contains("ERROR: fakefmt_broken could not start on 2 files: failed to spawn command "),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("could not start").count(), 1, "{stderr}");
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
+    let left: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().starts_with("aspect-engine-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// `git diff` shows no untracked file, so the report adds those the
+/// formatters changed.
+#[test]
+fn an_untracked_file_a_formatter_changed_is_reported() {
+    let repo = repo(FORMATTERS);
+    repo.write("a.txt", "a\n");
+    repo.write("sub/b.txt", "b\n");
+    git(&repo.root, &["commit", "-qam", "format"]);
+    repo.write("new.txt", "new  \n");
+    repo.write("sub/new.txt", "new\n");
+
+    let positional = repo.format(&["new.txt"]);
+    assert_exit(&positional, 0);
+    let stderr = String::from_utf8_lossy(&positional.stderr);
+    assert!(
+        stderr.contains("1 file was modified:\n  - new.txt\n"),
+        "{stderr}"
+    );
+
+    repo.write("new.txt", "new  \n");
+    repo.write("a.txt", "a  \n");
+    let all = repo.format_in("sub", &["--scope=all", "--severity=fail"]);
+    assert_exit(&all, 0);
+    assert!(
+        String::from_utf8_lossy(&all.stderr).contains("No files were modified."),
+        "sub/new.txt is already formatted: {}",
+        String::from_utf8_lossy(&all.stderr)
+    );
+
+    let all = repo.format(&["--scope=all", "--severity=fail"]);
+    assert_exit(&all, 1);
+    let stderr = String::from_utf8_lossy(&all.stderr);
+    assert!(
+        stderr.contains("2 files were modified:\n  - a.txt\n  - new.txt\n"),
+        "{stderr}"
+    );
+}
+
+/// An alias of `format` takes the formatters config.axl sets for it, and
+/// without a formatter target of its own runs no Bazel.
+#[test]
+fn an_alias_runs_the_formatters_set_for_it() {
+    let repo = repo(r#"ctx.tasks["fmt-txt"].args.formatters = [fakefmt]"#);
+    assert_exit(&repo.run_with("fmt-txt", ".", &[], &[]), 0);
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
+    assert_eq!(repo.bazel_calls(), "");
+
+    assert_exit(&repo.run_with("fmt-txt", ".", &[], &[]), 0);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+/// Without formatters, an alias builds and runs its formatter target, as
+/// `format` does; with them, a formatter target the alias sets still runs
+/// too. basil builds nothing, so the run ends looking for `//:fmt`.
+#[test]
+fn an_alias_with_a_formatter_target_builds_it_with_or_without_formatters() {
+    for body in [
+        "pass",
+        r#"ctx.tasks["fmt-bzl"].args.formatters = [fakefmt]"#,
+    ] {
+        let repo = repo(body);
+        let output = repo.run_with("fmt-bzl", ".", &["--scope=all"], &[]);
+        assert_exit(&output, 1);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("Traceback"), "{body}: {stderr}");
+        assert!(
+            stderr.contains("Failed to determine the formatter entrypoint: //:fmt was not built"),
+            "{body}: {stderr}"
+        );
+        assert!(
+            repo.bazel_calls().contains("//:fmt"),
+            "{body}: {}",
+            repo.bazel_calls()
+        );
+    }
 }

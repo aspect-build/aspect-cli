@@ -9,11 +9,13 @@ With `formatters` set in config.axl (`engine.formatter(...)` values), those
 run directly as pinned binaries through `lib/engine/runner.axl`, skipping files
 whose current content they already formatted, and the formatter target is
 built and run too only when it was chosen explicitly (see
-`_uses_bazel_formatter`). Those formatters run only on the files git lists,
-generated ones excepted, so outside a git repository the task fails; one
-warning names the positional paths that give them no file (the first ten),
-and why. Another names the files a formatter changed again when run on its
-own output, which stay uncached.
+`_uses_bazel_formatter`), running after them. The report of modified files
+adds the untracked files they changed, which `git diff` leaves out. Those
+formatters run only on the files git lists, generated ones excepted, so
+outside a git repository the task fails; one warning names the positional
+paths that give them no file (the first ten), and why. Another names the
+files a formatter changed again when run on its own output, which stay
+uncached.
 
 Usage:
     # Format changed files (default)
@@ -218,7 +220,8 @@ def _append_fix_commands(ctx, data):
          change-detection flags.
       3. Vanilla-bazel alternate `bazel run <formatter_target> -- ...`, bounded
          at _BAZEL_ALT_MAX_CHARS (truncates with `# +N more`); skipped under the
-         Aspect `tools/bazel` wrapper.
+         Aspect `tools/bazel` wrapper, and when `formatters` are set, whose
+         part of the fix `bazel run` would leave undone.
     """
     affected = (data.get("format", {}) or {}).get("affected_files", []) or []
     if not affected:
@@ -261,7 +264,7 @@ def _append_fix_commands(ctx, data):
     # Vanilla-bazel alternate. Skipped under the `tools/bazel` wrapper — there
     # `bazel run` re-routes through `aspect run`, so "vanilla" would mislead.
     # Only --run-in=cwd maps to a Bazel flag (--run_in_cwd); other modes drop.
-    if data["format"]["formatter_target"] and not has_tools_bazel_wrapper(ctx):
+    if data["format"]["formatter_target"] and not ctx.args.formatters and not has_tools_bazel_wrapper(ctx):
         run_flags = ["--run_in_cwd"] if ctx.args.run_in == "cwd" else []
         bazel_run_args = [ctx.args.formatter_target] + list(ctx.args.formatter_args) + affected
         data["fix_commands"].append(phases.ReproFixCommand(
@@ -426,13 +429,14 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
       pattern filters.
 
     A formatter's unsettled files (see `lib/engine/runner.axl`) get a
-    warning too. Returns the task's conclusion when a formatter failed,
-    else None."""
+    warning too. Returns `(conclusion, untracked)`: the task's conclusion
+    when a formatter failed, else None, and the untracked files the
+    formatters changed, which `git diff` cannot show."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root, generated = True)
     if files == None:
-        return _emit_final(ph, 1, message = "The formatters from config.axl run on the files git lists, and `git ls-files` failed in %s." % git_root)
+        return _emit_final(ph, 1, message = "The formatters from config.axl run on the files git lists, and git could not list or hash them in %s." % git_root), []
     formattable = [f.path for f in files if not f.generated]
     if positional:
         scope, unmatched = _expand_folders(scope, formattable)
@@ -463,11 +467,17 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
                 formatter.name,
             ))
         failures.extend(result.failures)
+    untracked = {f.path: True for f in files if f.untracked}
+    changed = [p for p in run.changed() if p in untracked]
     if not failures:
-        return None
+        return None, changed
     not_run = {}
+    not_started = {}
     for f in failures:
-        if not f.ran:
+        if f.error:
+            key = (f.tool, f.error)
+            not_started[key] = not_started.get(key, 0) + len(f.files)
+        elif not f.ran:
             not_run[f.tool] = not_run.get(f.tool, 0) + len(f.files)
         elif f.rejected:
             error(ctx.std, "%s exited with code %d on %s, and the module's `ok` check rejected its output:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
@@ -475,13 +485,15 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
             error(ctx.std, "%s ended on a signal on %s:\n%s" % (f.tool, pluralize(len(f.files), "file"), f.stderr))
         else:
             error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
+    for (tool, reason), n in not_started.items():
+        error(ctx.std, "%s could not start on %s: %s" % (tool, pluralize(n, "file"), reason))
     for tool, n in not_run.items():
         error(ctx.std, "%s did not run on %s: the task was cancelled." % (tool, pluralize(n, "file")))
     codes = [f.exit_code for f in failures if f.exit_code > 0]
     code = codes[0] if codes else 1
     data["format"]["formatter_error"] = True
     data["format"]["formatter_error_code"] = code
-    return _emit_final(ph, code)
+    return _emit_final(ph, code), changed
 
 def _build_bazel_formatter(ctx, ph, data):
     """Build `--formatter-target` and resolve how to run it.
@@ -739,8 +751,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             phase = phases.Phase(name = "format", description = "Format files", emoji = "✨"),
         )
 
+    native_untracked = []
     if native:
-        done = _run_native_formatters(ctx, ph, native, native_scope, include_patterns, exclude_patterns, positional = bool(explicit_files), outside = native_outside)
+        done, native_untracked = _run_native_formatters(ctx, ph, native, native_scope, include_patterns, exclude_patterns, positional = bool(explicit_files), outside = native_outside)
         if done:
             return done
 
@@ -779,7 +792,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         phase = phases.Phase(name = "diff", description = "Detect formatter-induced changes", emoji = "📋"),
     )
     formatter_diff = _diff_against(ctx, pre_snap)
-    if not formatter_diff:
+    if not formatter_diff and not native_untracked:
         # CLI verdict is descriptive past-tense ("N files were modified"),
         # distinct from the prescriptive CI status pane phrasing.
         if explicit_files:
@@ -795,6 +808,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # don't undo changes (still in the tree), just stop unexpected files failing.
     name_out, _, _ = _git_diff_capture(ctx, "--name-only", pre_snap if pre_snap else "HEAD")
     affected_raw = [f for f in name_out.strip().split("\n") if f]
+    affected_raw += [f for f in native_untracked if f not in affected_raw]
     affected = affected_raw
     if include_patterns and not explicit_files:
         affected = [f for f in affected if match_any(include_patterns, f)]
@@ -829,7 +843,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     # Optionally archive the diff as a CI artifact. Scope it to `affected` so it
     # matches the failure-decision basis — in --scope=all the formatter rewrites
-    # filtered files too, which shouldn't appear in the uploaded patch.
+    # filtered files too, which shouldn't appear in the uploaded patch. Untracked
+    # files have no diff, so a run that changed only those uploads nothing.
     if ctx.args.upload_format_diff:
         if filtered_count > 0:
             upload_diff, _, _ = _git_diff_capture(
@@ -843,12 +858,13 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
         # Upload as a CI artifact; URL surfaced in data for the renderer.
         # artifacts.upload handles CI detection/naming/transport, "" no-op off-CI.
-        data["format"]["patch_url"] = artifacts.upload(
-            ctx,
-            kind = "format_diff",
-            name = "format.patch",
-            content = upload_diff,
-        )
+        if upload_diff:
+            data["format"]["patch_url"] = artifacts.upload(
+                ctx,
+                kind = "format_diff",
+                name = "format.patch",
+                content = upload_diff,
+            )
 
     # Verdict from --severity (resolved at entry).
     data["applied"] = True

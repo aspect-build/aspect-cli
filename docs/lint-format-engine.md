@@ -6,7 +6,9 @@ file, so an unchanged file is never formatted twice. The engine defines
 linters the same way, for `aspect lint`.
 
 The Bazel path stays: `aspect format --formatter-target=...` keeps working,
-alone or next to native formatters in the same run.
+alone or next to native formatters in the same run. With both, the target is
+built first, the native formatters run, then the target runs, and the report
+of modified files covers what either changed.
 
 ## Configuration
 
@@ -23,6 +25,11 @@ load("@aspect//engine/shfmt.axl", "shfmt")
 def config(ctx):
     ctx.tasks["format"].args.formatters = [ruff.formatter, shfmt.formatter, buildifier.formatter]
 ```
+
+An alias of `format` (`format.alias(...)`) has formatters of its own, set the
+same way under its name: `ctx.tasks["<alias>"].args.formatters = [...]`. An
+alias whose `defaults` set `formatter_target` builds and runs that target
+too.
 
 ## Writing a module
 
@@ -64,7 +71,8 @@ ruff = namespace(
   are pure: the engine owns processes, batching, parallelism and the cache.
 - `exit_codes` maps the exit codes that mean the tool worked to `"clean"` or
   `"findings"`. Any other exit code is a tool failure, and its batch is never
-  cached.
+  cached; so is a batch the tool could not start on (a missing executable or
+  interpreter).
 - `ok` (formatters only, optional) is a function
   `(exit_code, stdout, stderr) -> bool` for a tool whose exit code alone
   doesn't tell a finished run from one that did nothing: ktlint `--format`
@@ -140,4 +148,6 @@ positional paths, the changed files under the current directory
 through `--include-pattern` and `--exclude-pattern`. A positional path that
 gives no such file (an ignored or generated file, a path that doesn't exist
 or is outside the repository) is not formatted, and one warning names such
-paths (the first ten) and why.
+paths (the first ten) and why. The report of modified files lists the
+untracked files the formatters changed too, though the uploaded
+`format.patch` (a `git diff`) holds only tracked files.

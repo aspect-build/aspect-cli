@@ -3,8 +3,9 @@
 `runner.new(ctx, git_root, files, cache = True)` takes the repository's file
 index (`lib/git_files.axl`, git-root-relative, the whole repository, generated
 files included) and returns a handle whose `format(formatter, paths)` runs one
-formatter over the given subset of it. Generated files count toward a
-module's `inputs` but are never run on. Tools run with the git root as their
+formatter over the given subset of it, and whose `changed()` lists the files
+the formatters have changed so far. Generated files count toward a module's
+`inputs` but are never run on. Tools run with the git root as their
 working directory and git-root-relative paths, in batches of the module's
 `batch_size` (and under the OS argument limit),
 `ctx.std.env.available_parallelism()` at a time.
@@ -21,8 +22,8 @@ second pass changes again (an edit made during the run, or a formatter that
 is not idempotent) stays unrecorded and runs again next time, so a result
 cache shared between machines never holds unformatted content as formatted.
 With `cache = False` nothing is recorded, so the second pass is skipped. A
-batch whose exit code the module does not declare, or whose output its `ok`
-check rejects, fails, and nothing of it is recorded.
+batch that could not start, whose exit code the module does not declare, or
+whose output its `ok` check rejects, fails, and nothing of it is recorded.
 """
 
 load("@aspect//engine.axl", "ENGINE_VERSION")
@@ -41,19 +42,25 @@ _FILES_PLACEHOLDER = "{files}"
 _UNHASHED = ""
 
 ProcessResult = record(
-    # False for a command that never started (the task was cancelled first).
+    # False for a command that never started: the task was cancelled first,
+    # or starting it failed (`error`).
     ran = bool,
     # Exit code; -1 when the process ended on a signal or never ran.
     exit_code = int,
     stdout = str,
     stderr = str,
+    # Why the command could not start (a missing executable or interpreter,
+    # a binary for another platform); empty when it started or was cancelled.
+    error = field(str, default = ""),
 )
 
 BatchFailure = record(
     tool = str,
-    # Same meaning as `ProcessResult.ran` and `ProcessResult.exit_code`.
+    # Same meaning as `ProcessResult.ran`, `ProcessResult.exit_code` and
+    # `ProcessResult.error`.
     ran = bool,
     exit_code = int,
+    error = field(str, default = ""),
     # True when the module declares `exit_code` but its `ok` check rejected
     # the run's output.
     rejected = field(bool, default = False),
@@ -124,18 +131,35 @@ def batches(paths: list[str], size: int) -> list[list[str]]:
         out.extend(chunk_args(paths[i:i + size]))
     return out
 
+def _spawn(ctx: TaskContext, argv: list[str], cwd: str, out: str, err: str):
+    return ctx.std.process.command(argv[0]).args(argv[1:]) \
+        .current_dir(cwd) \
+        .stdin("null") \
+        .stdout(ctx.std.fs.create(out)) \
+        .stderr(ctx.std.fs.create(err)) \
+        .spawn()
+
 def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism: int) -> list[ProcessResult]:
     """Run each argv in `commands` with `cwd` as working directory, at most
     `parallelism` at once, and return their results in order.
 
-    Output goes through files in a temporary directory, so a child never
-    blocks on a full pipe while the others are polled. Once the task is
-    cancelled nothing new starts; a command that never started gets
-    `ran = False`."""
+    Output goes through files in a temporary directory, removed before this
+    returns, so a child never blocks on a full pipe while the others are
+    polled. A command that fails to start gets `ran = False` and the reason
+    in `error`, and the others still run. Once the task is cancelled nothing
+    new starts; a command that never started gets `ran = False`."""
     if not commands:
         return []
-    results = [None] * len(commands)
     tmp = ctx.std.fs.mkdtemp(prefix = "aspect-engine-")
+    failed, results = catch(_poll_pool, ctx, commands, cwd, parallelism, tmp)
+    catch(ctx.std.fs.remove_dir_all, tmp, types = [std.io.Error])
+    if failed:
+        fail(failed)
+    return results
+
+def _poll_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism: int, tmp: str) -> list[ProcessResult]:
+    """`_run_pool`'s loop, writing output under `tmp`."""
+    results = [None] * len(commands)
     pending = list(range(len(commands)))
     running = []
     for _tick in sleep_iter(2):
@@ -146,13 +170,11 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
         for i in start:
             out = "%s/%d.out" % (tmp, i)
             err = "%s/%d.err" % (tmp, i)
-            child = ctx.std.process.command(commands[i][0]).args(commands[i][1:]) \
-                .current_dir(cwd) \
-                .stdin("null") \
-                .stdout(ctx.std.fs.create(out)) \
-                .stderr(ctx.std.fs.create(err)) \
-                .spawn()
-            running.append((i, child, out, err))
+            failed, child = catch(_spawn, ctx, commands[i], cwd, out, err)
+            if failed:
+                results[i] = ProcessResult(ran = False, exit_code = -1, stdout = "", stderr = "", error = failed.message)
+            else:
+                running.append((i, child, out, err))
         still = []
         for i, child, out, err in running:
             status = child.try_wait()
@@ -169,7 +191,6 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
         running = still
         if not running and not pending:
             break
-    ctx.std.fs.remove_dir_all(tmp)
     return [r or ProcessResult(ran = False, exit_code = -1, stdout = "", stderr = "") for r in results]
 
 def _tail(text: str, lines: int = 20) -> str:
@@ -180,6 +201,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
     from `git_files.index(..., generated = True)`). With `cache = False`
     every file runs and nothing is recorded."""
     oids = {f.path: f.oid for f in files}
+    listed = dict(oids)
     generated = {f.path: True for f in files if f.generated}
     resolver = tools.new(ctx)
     parallelism = max(ctx.std.env.available_parallelism(), 1)
@@ -217,6 +239,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
                     tool = formatter.name,
                     ran = result.ran,
                     exit_code = result.exit_code,
+                    error = result.error,
                     rejected = rejected,
                     files = group,
                     stderr = _tail(result.stderr or result.stdout),
@@ -266,7 +289,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
                     rewritten.append(p)
             if rewritten and cache:
                 again, again_failures = run_batches(formatter, exe, rewritten)
-                failures.extend([f for f in again_failures if f.ran])
+                failures.extend([f for f in again_failures if f.ran or f.error])
                 second = rehash(rewritten)
                 for p in again:
                     if p not in second:
@@ -284,7 +307,12 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
             failures = failures,
         )
 
-    return struct(format = format)
+    def changed() -> list[str]:
+        """The files whose content the formatters have changed so far, by
+        path; a file whose hashing failed is left out."""
+        return [p for p in sorted(oids.keys()) if oids[p] not in (listed[p], _UNHASHED)]
+
+    return struct(format = format, changed = changed)
 
 runner = namespace(
     BatchFailure = BatchFailure,

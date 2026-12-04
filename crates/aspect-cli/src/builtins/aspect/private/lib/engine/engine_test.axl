@@ -136,6 +136,19 @@ def _test_run_pool(ctx):
     ctx.std.fs.write(cwd + "/marker", "")
     _eq("runs in cwd", testonly_run_pool(ctx, [["ls"]], cwd, 1)[0].stdout, "marker\n")
 
+def _test_run_pool_reports_a_command_that_cannot_start(ctx):
+    cwd = ctx.std.fs.mkdtemp(prefix = "aspect-engine-pool-")
+    missing = cwd + "/missing"
+    results = testonly_run_pool(ctx, [[missing], ["sh", "-c", "echo ok"], [missing]], cwd, 2)
+    _eq("ran", [r.ran for r in results], [False, True, False])
+    _eq("the others run", results[1].stdout, "ok\n")
+    for r in [results[0], results[2]]:
+        if missing not in r.error or r.exit_code != -1:
+            fail("a command that cannot start: got %r" % (r,))
+    _eq("no error when it ran", results[1].error, "")
+    left = [e.path for e in ctx.std.fs.read_dir(ctx.std.env.temp_dir())]
+    _eq("output folder removed", [p for p in left if "aspect-engine-" in p and "-pool-" not in p and "-cache-" not in p], [])
+
 def _test_constructors_validate(_ctx):
     f = engine.formatter(name = "f", tool = engine.binary("t"), srcs = ["**/*.x"], format = lambda files: files)
     _eq("formatter default exit codes", f.exit_codes, {0: "clean"})
@@ -160,12 +173,18 @@ _UNIT_TESTS = [
     _test_result_cache_repairs_a_torn_log,
     _test_result_cache_write_failures_are_ignored,
     _test_run_pool,
+    _test_run_pool_reports_a_command_that_cannot_start,
     _test_constructors_validate,
 ]
 
 def _test_impl(ctx):
+    """Run every test with the temporary directory pointed at a folder of
+    its own, removed afterwards."""
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-engine-test-")
+    ctx.std.env.set_var("TMPDIR", tmp)
     for t in _UNIT_TESTS:
         t(ctx)
+    ctx.std.fs.remove_dir_all(tmp)
     print("engine: OK (%d tests)" % len(_UNIT_TESTS))
     return 0
 

@@ -2,9 +2,9 @@
 
 `git_files.index(ctx, git_root, cwd)` returns a `git_files.File` for every
 regular file under `cwd` that git tracks and that is still on disk, plus every
-untracked file `.gitignore` doesn't ignore. Submodules and symlinks are
-skipped, and so is any file with one of `GENERATED_ATTRIBUTES` set in
-`.gitattributes`, unless the call passes `generated = True`: then those files
+untracked file `.gitignore` doesn't ignore, with `File.untracked` set.
+Submodules and symlinks are skipped, and so is any file with one of
+`GENERATED_ATTRIBUTES` set in `.gitattributes`, unless the call passes `generated = True`: then those files
 are listed too, with `File.generated` set, for a caller that must see every
 file content can depend on (a tool's config inputs) but act only on the
 others. Paths are git-root-relative.
@@ -50,6 +50,8 @@ File = record(
     # True when one of `GENERATED_ATTRIBUTES` is set on the file; only
     # `index(..., generated = True)` lists such files.
     generated = field(bool, default = False),
+    # True when git does not track the file.
+    untracked = field(bool, default = False),
 )
 
 StageEntry = record(
@@ -179,9 +181,10 @@ def _index(ctx: TaskContext, git_root: str | None, cwd: str, generated: bool = F
     modified = _git_stdout(ctx, git_root, ["ls-files", "-z", "--modified"] + specs)
     if staged == None or untracked == None or deleted == None or modified == None:
         return None
+    untracked = parse_ls_files(untracked)
     known, to_hash = plan_index(
         parse_ls_files_stage(staged),
-        parse_ls_files(untracked),
+        untracked,
         parse_ls_files(deleted),
         parse_ls_files(modified),
     )
@@ -196,7 +199,8 @@ def _index(ctx: TaskContext, git_root: str | None, cwd: str, generated: bool = F
             return None
         keep = {p: True for p in parse_ls_files(kept)}
         marked = {p: True for p in known if p not in keep}
-    return [File(path = p, oid = known[p], generated = p in marked) for p in sorted(known.keys())]
+    others = {p: True for p in untracked}
+    return [File(path = p, oid = known[p], generated = p in marked, untracked = p in others) for p in sorted(known.keys())]
 
 git_files = namespace(
     File = File,
