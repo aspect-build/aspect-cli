@@ -12,15 +12,17 @@
 //! flags — the source-tree path only exists on the build machine.
 //!
 //! The extraction directory is named by [`content_hash`] of the embedded
-//! tree, which is taken on every start.
+//! tree, which is taken on every start. A debug build takes the same hash of
+//! the source tree, so either way [`Builtins::tree`] changes with any file of
+//! it; the task index ([`task_index_path`]) is named by it.
 //!
 //! Extraction is crash-safe: writes go to a temp directory and are
 //! published with an atomic `rename`, gated by a `.complete` marker
 //! written last. See [`extract_aspect_builtins`] for the full protocol.
 
-#[cfg(any(not(debug_assertions), feature = "bazel", test))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 #[cfg(any(not(debug_assertions), feature = "bazel"))]
 use include_dir::{Dir, DirEntry, include_dir};
@@ -28,23 +30,49 @@ use include_dir::{Dir, DirEntry, include_dir};
 #[cfg(any(not(debug_assertions), feature = "bazel"))]
 static ASPECT_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/builtins/aspect");
 
+/// The builtin module, ready to load.
+pub struct Builtins {
+    /// Each builtin module's name and root.
+    pub roots: Vec<(String, PathBuf)>,
+    /// The [`content_hash`] of the tree they were taken from.
+    pub tree: String,
+}
+
 #[cfg(all(debug_assertions, not(feature = "bazel")))]
-pub fn expand_builtins(
-    _root_dir: PathBuf,
-    _broot: PathBuf,
-) -> std::io::Result<Vec<(String, PathBuf)>> {
+pub fn expand_builtins(_root_dir: PathBuf, _broot: PathBuf) -> std::io::Result<Builtins> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    Ok(vec![(
-        axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
-        manifest_dir.join("src/builtins/aspect"),
-    )])
+    let root = manifest_dir.join("src/builtins/aspect");
+    let mut files = vec![];
+    read_tree(&root, Path::new(""), &mut files)?;
+    files.sort();
+    let files: Vec<(PathBuf, &[u8])> = files.iter().map(|(p, c)| (p.clone(), &c[..])).collect();
+    Ok(Builtins {
+        roots: vec![(
+            axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
+            root,
+        )],
+        tree: content_hash(&files),
+    })
+}
+
+/// Every file under `dir`, by its path relative to the tree's root (`rel`
+/// being `dir`'s), with its contents.
+#[cfg(all(debug_assertions, not(feature = "bazel")))]
+fn read_tree(dir: &Path, rel: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let rel = rel.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            read_tree(&entry.path(), &rel, out)?;
+        } else {
+            out.push((rel, std::fs::read(entry.path())?));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(any(not(debug_assertions), feature = "bazel"))]
-pub fn expand_builtins(
-    _root_dir: PathBuf,
-    broot: PathBuf,
-) -> std::io::Result<Vec<(String, PathBuf)>> {
+pub fn expand_builtins(_root_dir: PathBuf, broot: PathBuf) -> std::io::Result<Builtins> {
     let files: Vec<(PathBuf, &[u8])> = ASPECT_DIR
         .find("**/*")
         .unwrap()
@@ -53,11 +81,115 @@ pub fn expand_builtins(
             DirEntry::Dir(_) => None,
         })
         .collect();
-    let aspect_dir = extract_aspect_builtins(&broot, &content_hash(&files), &files)?;
-    Ok(vec![(
-        axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
-        aspect_dir,
-    )])
+    let tree = content_hash(&files);
+    let aspect_dir = extract_aspect_builtins(&broot, &tree, &files)?;
+    Ok(Builtins {
+        roots: vec![(
+            axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
+            aspect_dir,
+        )],
+        tree,
+    })
+}
+
+/// How long a task index nobody rewrote is kept: indexes of other CLI
+/// versions and builds pile up otherwise.
+const TASK_INDEX_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Where the task index ([`axl_runtime::eval::TaskIndex`]) of the builtin
+/// tree `tree` is kept, under `broot`. The index records what this binary's
+/// runtime made of the tree, so its name changes with the tree, the CLI
+/// `version` and the running executable (its path, size and modification
+/// time), and nothing else: a repository's or a user's files are not in it.
+/// `None` when the executable cannot be inspected, which leaves every run
+/// without an index.
+pub fn task_index_path(broot: &Path, tree: &str, version: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let meta = std::fs::metadata(&exe).ok()?;
+    let exe = Executable {
+        path: &exe,
+        len: meta.len(),
+        modified: meta.modified().ok()?,
+    };
+    Some(
+        broot
+            .join("task-index")
+            .join(task_index_name(tree, version, &exe)),
+    )
+}
+
+/// What names the running executable to [`task_index_name`].
+struct Executable<'a> {
+    path: &'a Path,
+    len: u64,
+    modified: SystemTime,
+}
+
+/// The file name of the task index of `tree` as CLI `version` built as
+/// `exe` evaluates it; see [`task_index_path`].
+fn task_index_name(tree: &str, version: &str, exe: &Executable<'_>) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (tree, version, exe.path, exe.len, exe.modified).hash(&mut hasher);
+    format!("{:016x}.idx", hasher.finish())
+}
+
+/// The builtin task files a repository's configs needed last time, by
+/// `use_task` label: for its next run to evaluate in phase 1, where their
+/// parse runs ahead on other threads, rather than defer
+/// (`MultiPhaseEval::defer_tasks`). Kept at `path`, in the repository's part
+/// of the CLI cache, for the task index `index` names; a list kept for
+/// another index is no list. Only ever a hint: whichever way a file is
+/// evaluated, a run sees the same tasks.
+pub fn read_eager_task_files(path: &Path, index: &str) -> HashSet<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashSet::new();
+    };
+    let mut lines = text.lines();
+    if lines.next() != Some(index) {
+        return HashSet::new();
+    }
+    lines.map(str::to_owned).collect()
+}
+
+/// Keep `labels` at `path` for [`read_eager_task_files`], by a rename.
+/// Best-effort: without it a run only defers more.
+pub fn write_eager_task_files(path: &Path, index: &str, labels: &HashSet<String>) {
+    let mut sorted: Vec<&str> = labels.iter().map(String::as_str).collect();
+    sorted.sort();
+    let mut text = format!("{index}\n");
+    for label in sorted {
+        text.push_str(label);
+        text.push('\n');
+    }
+    let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+    if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Remove the task indexes beside `kept` older than [`TASK_INDEX_KEEP`].
+/// Best-effort: another CLI may be removing them too.
+pub fn prune_task_indexes(kept: &Path) {
+    let Some(dir) = kept.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > TASK_INDEX_KEEP);
+        if path != kept && old {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// A name for the tree `files` that changes whenever a path or its contents
@@ -68,7 +200,6 @@ pub fn expand_builtins(
 /// picks the input, and a different rustc hashing the same tree differently
 /// costs one re-extraction. Each field is hashed with its length, so moving
 /// bytes between a path and the contents beside it changes the name.
-#[cfg(any(not(debug_assertions), feature = "bazel", test))]
 fn content_hash(files: &[(PathBuf, &[u8])]) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
@@ -219,6 +350,99 @@ mod tests {
         let mut renamed = sample_files();
         renamed[2].0 = PathBuf::from("fmt.axl");
         assert_ne!(content_hash(&files), content_hash(&renamed));
+    }
+
+    #[test]
+    fn the_task_index_is_named_by_the_tree_the_version_and_the_executable() {
+        let path = PathBuf::from("/bin/aspect-cli");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let exe = Executable {
+            path: &path,
+            len: 10,
+            modified,
+        };
+        let name = task_index_name("tree", "1.0", &exe);
+        assert_eq!(name, task_index_name("tree", "1.0", &exe), "stable");
+        assert!(name.ends_with(".idx"), "{name}");
+        let other_path = PathBuf::from("/other/aspect-cli");
+        for (what, other) in [
+            ("tree", task_index_name("tree2", "1.0", &exe)),
+            ("version", task_index_name("tree", "1.1", &exe)),
+            (
+                "path",
+                task_index_name(
+                    "tree",
+                    "1.0",
+                    &Executable {
+                        path: &other_path,
+                        ..exe
+                    },
+                ),
+            ),
+            (
+                "size",
+                task_index_name("tree", "1.0", &Executable { len: 11, ..exe }),
+            ),
+            (
+                "modification time",
+                task_index_name(
+                    "tree",
+                    "1.0",
+                    &Executable {
+                        modified: modified + Duration::from_secs(1),
+                        ..exe
+                    },
+                ),
+            ),
+        ] {
+            assert_ne!(name, other, "a new {what} names a new index");
+        }
+    }
+
+    #[test]
+    fn eager_task_files_read_back_only_for_their_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".eager-task-files");
+        assert!(
+            read_eager_task_files(&path, "a.idx").is_empty(),
+            "none kept"
+        );
+        let labels: HashSet<String> = ["lint.axl", "build.axl"].map(str::to_owned).into();
+        write_eager_task_files(&path, "a.idx", &labels);
+        assert_eq!(read_eager_task_files(&path, "a.idx"), labels);
+        assert!(
+            read_eager_task_files(&path, "b.idx").is_empty(),
+            "kept for another index"
+        );
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            1,
+            "no temp file left"
+        );
+    }
+
+    #[test]
+    fn only_old_task_indexes_are_pruned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join("kept.idx");
+        let fresh = tmp.path().join("fresh.idx");
+        let old = tmp.path().join("old.idx");
+        let old_kept = tmp.path().join("old-kept.idx");
+        for path in [&kept, &fresh, &old, &old_kept] {
+            fs::write(path, "").unwrap();
+        }
+        let long_ago = SystemTime::now() - TASK_INDEX_KEEP - Duration::from_secs(60);
+        for path in [&old, &old_kept] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        prune_task_indexes(&old_kept);
+        assert!(kept.exists() && fresh.exists() && old_kept.exists());
+        assert!(!old.exists());
     }
 
     #[test]

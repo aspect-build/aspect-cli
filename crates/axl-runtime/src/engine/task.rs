@@ -42,7 +42,9 @@ pub const MAX_TASK_GROUPS: usize = 5;
 pub const TUI_LONG: &str = "tui";
 
 /// How the TUI shows a task's runs (the `display=` kwarg).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Allocative)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Allocative, serde::Serialize, serde::Deserialize,
+)]
 pub enum TaskDisplay {
     /// In the TUI's pane, until the run starts a Bazel build, which moves it
     /// to its run view (`"pane"`, the default).

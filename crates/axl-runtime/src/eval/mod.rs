@@ -8,6 +8,7 @@ mod multi_phase;
 mod outcome;
 mod prefetch;
 pub mod task;
+mod task_index;
 
 pub use api::get_globals;
 pub use error::EvalError;
@@ -19,3 +20,4 @@ pub use multi_phase::{
     AxlFileFailure, AxlFileRole, FinishedEval, ModuleEnv, MultiPhaseEval, PhaseFailures, TimingMode,
 };
 pub use task::FrozenTaskModuleLike;
+pub use task_index::{IndexedFile, TaskIndex};

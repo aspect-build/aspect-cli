@@ -117,6 +117,19 @@ impl<'m> AxlLoader<'m> {
         }
     }
 
+    /// The modules `@<name>//` loads resolve against.
+    pub(crate) fn modules(&self) -> &'m [Mod] {
+        self.modules
+    }
+
+    /// The file at `path`, if it has been loaded. Never loads it.
+    pub(crate) fn loaded_module(&self, path: &Path) -> Option<FrozenModule> {
+        match self.loaded_modules.borrow().get(path)? {
+            LoadState::Loaded(m) => Some(m.clone()),
+            LoadState::Loading => None,
+        }
+    }
+
     /// The first trait type a loaded module exports for which `pred` holds,
     /// visiting modules in path order so the pick is deterministic.
     pub(crate) fn find_exported_trait(

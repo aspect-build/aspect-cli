@@ -8,7 +8,6 @@ use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::FrozenValue;
-use starlark::values::NoSerialize;
 use starlark::values::ProvidesStaticType;
 use starlark::values::StarlarkValue;
 use starlark::values::UnpackValue;
@@ -27,7 +26,7 @@ use starlark::values::typing::TypeCompiled;
 /// depends on whether it precedes the command: `bazel --output_base=/tmp build`
 /// vs `bazel build --keep_going`. A task wrapping another tool declares one
 /// bucket per slot so it can forward each to the right place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Allocative)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Allocative, serde::Serialize, serde::Deserialize)]
 pub enum PassthroughPosition {
     /// Flags typed before the task name (Bazel's startup-option slot).
     PreCommand,
@@ -55,7 +54,9 @@ impl PassthroughPosition {
     }
 }
 
-#[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative)]
+/// Serializable but for [`Arg::Custom`], whose type and default are Starlark
+/// values: serializing one fails.
+#[derive(Clone, Debug, ProvidesStaticType, Allocative, serde::Serialize, serde::Deserialize)]
 pub enum Arg {
     String {
         required: bool,
@@ -194,6 +195,7 @@ pub enum Arg {
     /// module's heap, so every value config.axl assigns is checked against it,
     /// parameterized types like `list[MyRecord]` and
     /// `typing.Callable[[str], str]` included.
+    #[serde(skip)]
     Custom {
         #[allocative(skip)]
         typ: TypeCompiled<FrozenValue>,
