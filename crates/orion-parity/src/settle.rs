@@ -10,8 +10,8 @@
 //! imported case may not rename an input.
 //!
 //! In a settled fixture, settling owns every `.out` file and the three
-//! `expected*.txt` files; the author writes the inputs, `arguments.txt` and the
-//! case's `corpus.json` entry. Settling:
+//! `expected*.txt` files; the author writes the inputs, `arguments.txt`, a
+//! root `MODULE.aspect` and the case's `corpus.json` entry. Settling:
 //!
 //! 1. runs the engine (the reference engine, from the CLI) on the inputs, and
 //!    refuses when the engine cannot run the case, is killed, or exits with any
@@ -101,7 +101,7 @@ fn inputs(dir: &Path) -> Result<(BTreeMap<String, Input>, Vec<String>)> {
             owned.push(rel);
             continue;
         }
-        if name == ARGUMENTS {
+        if name == ARGUMENTS || rel == fixture::MODULE {
             continue;
         }
         let logical = fixture::undot_test(&rel);
@@ -413,6 +413,7 @@ mod tests {
         write(dir.path(), &format!("{f}/keep.txt"), "kept\n");
         write(dir.path(), &format!("{f}/gone.txt"), "gone\n");
         write(dir.path(), &format!("{f}/sub/a.go"), "package a\n");
+        write(dir.path(), &format!("{f}/MODULE.aspect"), "# config\n");
         dir
     }
 
@@ -461,6 +462,11 @@ mod tests {
         assert_eq!(read(&f, "BUILD.bazel.in"), "# old\n");
         assert_eq!(read(&f, "BUILD.bazel.out"), "x(name = \"root\")\n");
         assert_eq!(read(&f, "keep.txt"), "kept\n");
+        assert_eq!(
+            read(&f, "MODULE.aspect"),
+            "# config\n",
+            "config, not an input"
+        );
         assert_eq!(
             read(&f, "expectedStdout.txt"),
             "wrote %WORKSPACEPATH%/BUILD.bazel\n"
