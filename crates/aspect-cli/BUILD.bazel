@@ -517,6 +517,25 @@ rust_test(
     ],
 )
 
+# Short options in an rc file (`build -c opt`), against basil: one
+# `--default_override` per token, never the `-c=opt` Bazel refuses.
+rust_test(
+    name = "rc_short_options_test",
+    srcs = ["tests/rc_short_options.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/rc_short_options.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
 rust_test(
     name = "watch_test",
     srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS + SESSION_SRCS,

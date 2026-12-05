@@ -1163,7 +1163,9 @@ struct DefaultOverride<'a> {
     /// `expand_configs` consumes every `--config=` request, so no config is active on the
     /// command line Bazel receives for a `{section}:{config}` override to key off.
     command: &'a str,
-    /// The option, in the single-token `--flag=value` form Bazel requires here.
+    /// One argv token of the option: Bazel parses each payload as a single token and never
+    /// re-splits it on whitespace (see [`partition_expand_all`] for how a two-token option is
+    /// rendered).
     option: &'a str,
 }
 
@@ -1268,25 +1270,35 @@ type RenderedFlag = (String, Option<String>);
 /// entry keeps its `version_condition` so version-gated options aren't silently promoted
 /// to unconditional.
 ///
-/// A two-token option (`--flag value`, parsed as a bare-flag `RcOption` followed by its value
-/// `RcOption`) is folded into the canonical `--flag=value` form for its single
-/// `--default_override=0:<section>=--flag=value` entry. Bazel parses each override value as one
-/// option token and does not re-split it on whitespace, so a space-joined `--flag value`
-/// payload is rejected as a single unrecognized option. Two payloads *do* pair when they land
-/// in one parse bucket — a run of override tokens sharing an rc index, read a section at a
-/// time ([`override_chunks`]) — and leave the bare flag an `Expected value after --flag` error
-/// when they do not. The fold makes the emitted form independent of that bucketing. (Probed
-/// against Bazel 9.0.1 and 9.3.0.) Regular flags need no such fold — they pass through as
-/// adjacent argv tokens, which Bazel pairs natively.
+/// Bazel parses each override payload as one argv token and does not re-split it on
+/// whitespace, so a two-token option (a bare-flag `RcOption` followed by its value `RcOption`)
+/// is rendered in one of two ways:
 ///
-/// Accepted trade-off: a bare token following a boolean flag is folded as if it were the flag's
-/// value, even when it is really a non-option argument. Bazel's bazelrc supports non-option args
-/// in rc lines (e.g. `build --keep_going //:all`, where `//:all` is a default target prepended
-/// to the command line); under this fold that becomes `--keep_going=//:all` and the target is
-/// lost. Telling the two apart needs a per-flag "takes a value" registry we don't have, and the
-/// value-flag case (`--remote_download_outputs minimal`) is by far the common one — so we do
-/// not support non-option arguments in rc lines that ride the override transport. Put default
-/// targets on the command line; a caller flag (which stays literal) can still carry one.
+/// - A long option (`--flag value`) is folded into the canonical `--flag=value` form for its
+///   single `--default_override=0:<section>=--flag=value` entry. Bazel would pair two
+///   payloads as well, but the CLI's own readers look at one token per option:
+///   [`crate::command::flags::effective_value`] matches only `--name=`, the per-token
+///   redactors (`redact_flag`, and `_redact_arg` in AXL) key on `--remote_header=` and its
+///   kin, and [`take_flag`] matches a payload of `name=value`. Split in two, the value
+///   would be invisible to those readers and missed by those redactors.
+/// - A short option (`-c opt`, `-j 8`) cannot be folded: Bazel rejects `-c=opt` as `Invalid
+///   options syntax`. It is rendered as one override per token, as Bazel's own client does,
+///   and the two pair because the CLI emits every override under one rc index, so a section's
+///   payloads always share a bucket ([`override_chunks`]). (Probed against Bazel 7.7.3, 8.9.0
+///   and 9.3.3.)
+///
+/// Regular flags need neither - they pass through as adjacent argv tokens, which Bazel pairs
+/// natively.
+///
+/// Accepted trade-off: a bare token following a boolean long flag is folded as if it were the
+/// flag's value, even when it is really a non-option argument. Bazel's bazelrc supports
+/// non-option args in rc lines (e.g. `build --keep_going //:all`, where `//:all` is a default
+/// target prepended to the command line); under this fold that becomes `--keep_going=//:all`
+/// and the target is lost. Telling the two apart needs a per-flag "takes a value" registry we
+/// don't have, and the value-flag case (`--remote_download_outputs minimal`) is by far the
+/// common one - so we do not support non-option arguments in rc lines that ride the override
+/// transport. Put default targets on the command line; a caller flag (which stays literal) can
+/// still carry one.
 fn partition_expand_all(
     opts: &[RcOption],
     is_caller: impl Fn(&RcOption) -> bool,
@@ -1299,7 +1311,7 @@ fn partition_expand_all(
         let section = opt.section();
         if section == "common" || !is_caller(opt) {
             let mut value = opt.value.clone();
-            if let Some(next) = opts.get(i + 1).filter(|next| is_two_token_pair(opt, next)) {
+            if let Some(next) = opts.get(i + 1).filter(|next| folds_to_eq_form(opt, next)) {
                 value = format!("{}={}", opt.value, next.value);
                 i += 1;
             }
@@ -1320,17 +1332,18 @@ fn partition_expand_all(
     (overrides, flags)
 }
 
-/// Whether `flag` is a bare option whose value is the immediately following `value` option —
-/// the two-token `--flag value` form. Mirrors `flag_value_list`'s next-token pairing: `flag`
-/// must start with `-` and carry no `=`, `value` must not start with `-`, and both must share
-/// the same command section, source and version condition (i.e. originate from the same rc
-/// line).
+/// Whether `flag` is a bare long option whose value is the immediately following `value`
+/// option - the two-token `--flag value` form that [`partition_expand_all`] folds into
+/// `--flag=value`. Mirrors `flag_value_list`'s next-token pairing: `flag` must start with `--`
+/// and carry no `=`, `value` must not start with `-`, and both must share the same command
+/// section, source and version condition (i.e. originate from the same rc line). A short
+/// option such as `-c` never matches, because Bazel has no `-c=opt` form.
 ///
-/// Purely positional — it cannot tell a value-taking flag from a boolean flag trailed by a
+/// Purely positional - it cannot tell a value-taking flag from a boolean flag trailed by a
 /// non-option argument, so `--keep_going //:all` also matches. See `partition_expand_all` for
 /// why that trade-off is accepted (non-option args cannot ride the override transport).
-fn is_two_token_pair(flag: &RcOption, value: &RcOption) -> bool {
-    flag.value.starts_with('-')
+fn folds_to_eq_form(flag: &RcOption, value: &RcOption) -> bool {
+    flag.value.starts_with("--")
         && !flag.value.contains('=')
         && !value.value.starts_with('-')
         && flag.command == value.command
@@ -1387,10 +1400,11 @@ pub fn flag_values_in(tokens: &[&str], name: &str) -> Vec<String> {
 /// turn, so a `build` payload beats a `common` one however the tokens are ordered, and only
 /// within one section does the later bucket win. (Probed against Bazel 9.0.1 and 9.3.0.)
 ///
-/// None of this is a live path: `partition_expand_all` folds a two-token option into
-/// `--flag=value` before rendering, and emits a single rc index, so the CLI never splits a
-/// pair. It matters because this function is `pub` and is the single authority on "has this
-/// flag been requested?", so it must not read a value out of a shape Bazel would reject.
+/// The CLI itself never splits a pair: `partition_expand_all` folds a two-token long option
+/// into `--flag=value`, and renders a short one (`-c opt`) as two payloads under one rc index,
+/// which share a bucket. It matters because this function is `pub` and is the single
+/// authority on "has this flag been requested?", so it must not read a value out of a shape
+/// Bazel would reject.
 pub fn last_flag_value(args: &[String], name: &str, command: &str) -> Option<String> {
     let tokens: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Some(literal) = flag_values_in(&tokens, name).pop() {
@@ -2656,8 +2670,7 @@ mod runcommand_tests {
     #[test]
     fn partition_folds_two_token_common_override_to_eq_form() {
         // `common:ci --remote_download_outputs minimal` must become ONE override in
-        // the canonical `=` form — Bazel does not re-split the override value on
-        // whitespace, so two overrides (or a space-joined one) are both rejected.
+        // the canonical `=` form, so the pair does not depend on Bazel's bucketing.
         let (overrides, _) = partition_expand_all(
             &common_ci(&["--remote_download_outputs", "minimal"]),
             |_| false,
@@ -2668,6 +2681,63 @@ mod runcommand_tests {
                 "--default_override=0:common=--remote_download_outputs=minimal".to_string(),
                 None
             )]
+        );
+    }
+
+    /// The `RcOption`s one rc line in `section` parses into.
+    fn rc_line(section: &str, values: &[&str]) -> Vec<RcOption> {
+        values
+            .iter()
+            .map(|v| RcOption {
+                value: v.to_string(),
+                command: section.to_string(),
+                ..RcOption::default()
+            })
+            .collect()
+    }
+
+    /// Bazel rejects `-c=opt` as `Invalid options syntax`, so a short option and its value
+    /// stay two payloads, one per token, as Bazel's own client renders them. A long option
+    /// in the same list still folds.
+    #[test]
+    fn partition_renders_a_short_option_pair_one_override_per_token() {
+        let opts: Vec<RcOption> = [
+            rc_line("build", &["-c", "opt"]),
+            rc_line("common", &["-c", "dbg"]),
+            rc_line("build", &["-j", "8"]),
+            rc_line("build", &["-k"]),
+            rc_line("build", &["-s"]),
+            rc_line("test", &["-t-"]),
+            rc_line("build", &["--jobs", "4"]),
+        ]
+        .concat();
+        let (overrides, flags) = partition_expand_all(&opts, |_| false);
+        let rendered: Vec<&str> = overrides.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(
+            rendered,
+            [
+                "--default_override=0:build=-c",
+                "--default_override=0:build=opt",
+                "--default_override=0:common=-c",
+                "--default_override=0:common=dbg",
+                "--default_override=0:build=-j",
+                "--default_override=0:build=8",
+                "--default_override=0:build=-k",
+                "--default_override=0:build=-s",
+                "--default_override=0:test=-t-",
+                "--default_override=0:build=--jobs=4",
+            ]
+        );
+        assert!(flags.is_empty(), "{flags:?}");
+
+        // A caller's `common`-scoped short option rides the transport the same way.
+        let (overrides, _) = partition_expand_all(&rc_line("common", &["-c", "opt"]), |_| true);
+        assert_eq!(
+            overrides,
+            vec![
+                ("--default_override=0:common=-c".to_string(), None),
+                ("--default_override=0:common=opt".to_string(), None),
+            ]
         );
     }
 
@@ -3283,9 +3353,8 @@ build:opt --compilation_mode=opt
 
     #[test]
     fn two_token_common_option_folds_into_single_eq_override() {
-        // Regression: `common:ci --remote_download_outputs minimal` was emitted as
-        // two `--default_override` flags, stranding `minimal` as its own
-        // (unrecognized) option. It must fold into one canonical `=`-form override.
+        // `common:ci --remote_download_outputs minimal` folds into one canonical
+        // `=`-form override.
         let dir = make_workspace();
         let root = dir.path();
         fs::write(
@@ -3301,6 +3370,61 @@ build:opt --compilation_mode=opt
                 &"--default_override=0:common=--remote_download_outputs=minimal".to_string()
             ),
             "expected a single `=`-form override, got {command_flags:?}",
+        );
+    }
+
+    /// Short options in rc lines reach Bazel one override per token, the form its own
+    /// client restates them in and the only one it parses: `-c=opt` is `Invalid options
+    /// syntax`. The readers pair them back up, and a config the caller requests stays
+    /// literal.
+    #[test]
+    fn short_option_rc_lines_render_one_override_per_token() {
+        let resolve = |bazelrc: &str, caller: &[&str]| {
+            let dir = make_workspace();
+            fs::write(dir.path().join(".bazelrc"), bazelrc).unwrap();
+            let rc = Bazelrc::new(dir.path(), ISOLATE, &flags(caller)).unwrap();
+            rc.resolve_for_command("build").unwrap().1
+        };
+
+        let command_flags = resolve("build -c opt\ncommon -k\nbuild -j 8\n", &[]);
+        assert_eq!(
+            command_flags,
+            [
+                "--default_override=0:common=-k",
+                "--default_override=0:build=-c",
+                "--default_override=0:build=opt",
+                "--default_override=0:build=-j",
+                "--default_override=0:build=8",
+            ]
+        );
+        assert_eq!(
+            last_flag_value(&command_flags, "-c", "build"),
+            Some("opt".to_string())
+        );
+        assert_eq!(
+            last_flag_value(&command_flags, "-j", "build"),
+            Some("8".to_string())
+        );
+
+        let command_flags = resolve("build:dbg -c dbg\nbuild --config=dbg\n", &[]);
+        assert_eq!(
+            command_flags,
+            [
+                "--default_override=0:build=-c",
+                "--default_override=0:build=dbg"
+            ],
+            "an rc-requested config renders under the section that requested it"
+        );
+        assert_eq!(
+            last_flag_value(&command_flags, "-c", "build"),
+            Some("dbg".to_string())
+        );
+
+        let command_flags = resolve("build:dbg -c dbg\n", &["--config=dbg"]);
+        assert_eq!(
+            command_flags,
+            ["-c", "dbg"],
+            "a caller-requested config stays literal"
         );
     }
 
