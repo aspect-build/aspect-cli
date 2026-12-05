@@ -9,7 +9,8 @@
 //! - a directory's listings (the [`DirInfo`]s of its visit) by identity, as
 //!   the directory cache lists a directory again only when a path in it
 //!   changed;
-//! - configurations, sources and contributions by value;
+//! - configurations, sources, contributions and the directories below in
+//!   which a language generated a rule by value;
 //! - the results of an earlier stage by the identity of the entry that holds
 //!   them, so a stage reuses its result only when the stage before reused
 //!   its own.
@@ -31,7 +32,7 @@
 //! A reused result is the result the stage would compute, so a cycle gives
 //! what a fresh run gives on the same tree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use orion_axl::report::CodedFailure;
@@ -44,7 +45,7 @@ use crate::index::{Origin, Record, RuleIndex};
 use crate::label::Label;
 use crate::walk::{self, DirInfo};
 
-use super::{Event, Generated, LangSources, Pending, Visited, find_in};
+use super::{Below, Event, Generated, LangSources, Pending, Visited, find_in};
 
 /// A path a callback read through its host, relative to the repository
 /// root.
@@ -207,6 +208,7 @@ pub(super) struct GenerateEntry {
     update: bool,
     srcs: Arc<Vec<LangSources>>,
     contributions: Vec<Arc<Vec<Contribution>>>,
+    generated_dirs: Arc<BTreeSet<String>>,
     reads: Reads,
     pub events: Vec<Event>,
     pub walk_errors: Vec<Coded>,
@@ -214,6 +216,9 @@ pub(super) struct GenerateEntry {
     pub index_dirs: Vec<String>,
     pub provided: Vec<Record>,
     pub pending: Vec<Pending>,
+    /// The directories in which a language generated a rule, this one and
+    /// those below, as generation passes them up.
+    pub generated_dirs_out: Arc<BTreeSet<String>>,
 }
 
 /// An updated directory's BUILD file merged before resolution.
@@ -465,13 +470,15 @@ impl Memo {
         config: &Config,
         update: bool,
         srcs: &Arc<Vec<LangSources>>,
-        contributions: &[Arc<Vec<Contribution>>],
+        below: &Below<'_>,
     ) -> Option<Arc<GenerateEntry>> {
         let e = self.prev.generate.get(rel)?;
         let hit = same_infos(&e.infos, infos)
             && e.update == update
             && (Arc::ptr_eq(&e.srcs, srcs) || e.srcs == *srcs)
-            && e.contributions == contributions
+            && e.contributions == below.contributions
+            && (Arc::ptr_eq(&e.generated_dirs, below.generated_dirs)
+                || e.generated_dirs == *below.generated_dirs)
             && e.config == *config
             && e.reads.same(&self.changed, None);
         hit.then(|| e.clone())
@@ -484,7 +491,7 @@ impl Memo {
         config: &Config,
         update: bool,
         srcs: &Arc<Vec<LangSources>>,
-        contributions: &[Arc<Vec<Contribution>>],
+        below: &Below<'_>,
         rec: &Rec,
         out: &super::GenOut,
     ) -> Arc<GenerateEntry> {
@@ -493,7 +500,8 @@ impl Memo {
             config: config.clone(),
             update,
             srcs: srcs.clone(),
-            contributions: contributions.to_vec(),
+            contributions: below.contributions.to_vec(),
+            generated_dirs: below.generated_dirs.clone(),
             reads: Reads::of(rec),
             events: out.events.clone(),
             walk_errors: out.walk_errors.clone(),
@@ -501,6 +509,7 @@ impl Memo {
             index_dirs: out.index_dirs.clone(),
             provided: out.provided.clone(),
             pending: out.pending.clone(),
+            generated_dirs_out: out.generated_dirs.clone(),
         })
     }
 

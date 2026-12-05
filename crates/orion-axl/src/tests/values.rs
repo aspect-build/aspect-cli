@@ -1,6 +1,7 @@
 //! The expression values (`orion.Select`, `orion.Glob`), generic kinds,
-//! contributions between directories, the repository rules `configure`
-//! sees, and the file system reads of `configure` and `generate`.
+//! contributions between directories, the directories below in which a
+//! language generated a rule, the repository rules `configure` sees, and the
+//! file system reads of `configure` and `generate`.
 
 use std::sync::Arc;
 
@@ -227,6 +228,41 @@ def _generate(ctx):
         "{}",
         err.message
     );
+}
+
+#[test]
+fn generates_rules_answers_for_the_directories_below() {
+    let spec = load(
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#,
+        r#"
+def _generate(ctx):
+    if ctx.rel != "a":
+        ctx.generates_rules("a/b")
+    got = [d for d in ["a/b", "a/b/c", "a/bc", "a/d"] if ctx.generates_rules(d)]
+    ctx.targets.add("lib", "n", attrs = {"got": got})
+"#,
+    );
+    let request = |rel: &str| GenerateRequest {
+        rel: rel.into(),
+        generated_dirs: Arc::new(["a/b/c".to_owned(), "a/bc".to_owned()].into()),
+        ..Default::default()
+    };
+    for rel in ["a", ""] {
+        let out = generate(&spec, &request(rel)).unwrap();
+        assert_eq!(
+            out.targets[0].attrs[0],
+            ("got".into(), strs(&["a/b/c", "a/bc"])),
+            "{rel}"
+        );
+    }
+    for rel in ["a/b", "a/b/c", "a/bc", "b"] {
+        let err = generate(&spec, &request(rel)).unwrap_err();
+        assert!(
+            err.message.contains("is not a directory below"),
+            "{rel}: {}",
+            err.message
+        );
+    }
 }
 
 #[test]

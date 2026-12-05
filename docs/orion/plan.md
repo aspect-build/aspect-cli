@@ -306,7 +306,8 @@ gives.
     directory configured again to the same values keeps its previous configuration,
     so its `ctx.data` layer, which compares by identity, stays the one below it saw;
   - extract: same listings and enabled languages;
-  - generate: same listings, configuration, sources and contributions from below;
+  - generate: same listings, configuration, sources, contributions from below and
+    directories below in which a language generated a rule;
   - merge: the same generation; index: the same merge, configuration and listings;
   - resolve: the same merge, and each recorded index lookup (`ctx.find`) finding the
     same rules in the new index, which is how a change of providers reaches the
@@ -1645,7 +1646,15 @@ expression inside parentheses) and `.keep`
     `filepath.WalkDir` does;
   - `ctx.contributions(key)`: what the language's `generate` contributed under `key`
     in directories below, as structs with `rel` (the contributing directory) and
-    `value`, ordered by `rel`, then by call.
+    `value`, ordered by `rel`, then by call;
+  - `ctx.generates_rules(rel)`: whether a language generated a rule in directory
+    `rel`, which must be below this one. Directories generate after every directory
+    below them, so the answer is final. Such a directory is a package once the run
+    writes, as is one with a BUILD file (`ctx.dir(rel).build_file_name`), since the
+    run writes a BUILD file wherever it generates a rule; JS asks both to tell the
+    subdirectories of a package from subpackages. A cycle of a watch session that
+    reads back a BUILD file it created answers alike, where whether the run creates
+    the file would not.
 - Emits:
   - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {}, change_kind = False, lacks = [], map_kind_key = None)`.
     - `name` may be empty, for a rule without one, such as `package`.

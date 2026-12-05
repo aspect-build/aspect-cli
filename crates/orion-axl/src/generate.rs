@@ -50,9 +50,12 @@
 //! `ctx.index_dirs(rels)` (directories whose rules resolution needs indexed,
 //! visited when indexing is lazy), `ctx.report`, and
 //! `ctx.contribute(ancestor_rel, key, value)` and `ctx.contributions(key)`,
-//! which pass values from a directory up to the directories above it. The other callbacks are
+//! which pass values from a directory up to the directories above it, and
+//! `ctx.generates_rules(rel)`, whether a language generated a rule in a
+//! directory below. The other callbacks are
 //! in [`crate::hooks`].
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use allocative::Allocative;
@@ -116,6 +119,9 @@ pub struct GenerateRequest {
     /// What directories below contributed to this one, `ctx.contributions`,
     /// ordered by contributing directory, then by call.
     pub contributions: Arc<Vec<Contribution>>,
+    /// The directories below this one, relative to the repository root, in
+    /// which a language generated a rule, `ctx.generates_rules`.
+    pub generated_dirs: Arc<BTreeSet<String>>,
     /// The kinds the run's other languages declare, which the language may
     /// emit too; the core merges such a rule as the declaring language's kind.
     pub run_kinds: Arc<Vec<String>>,
@@ -384,6 +390,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             emitted: emitted.clone(),
             host: request.host.clone(),
             contributions: request.contributions.clone(),
+            generated_dirs: request.generated_dirs.clone(),
             view: request.build_file.clone(),
         });
         let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
@@ -542,6 +549,10 @@ pub struct GenerateContext<'v> {
     #[trace(static)]
     #[allocative(skip)]
     contributions: Arc<Vec<Contribution>>,
+    /// The directories below in which a language generated a rule.
+    #[trace(static)]
+    #[allocative(skip)]
+    generated_dirs: Arc<BTreeSet<String>>,
     /// The BUILD file `ctx.match` returns rules of.
     #[trace(static)]
     #[allocative(skip)]
@@ -738,6 +749,29 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
             value,
         ));
         Ok(starlark::values::none::NoneType)
+    }
+
+    /// Whether a language generated a rule in directory `rel`, relative to
+    /// the repository root, which must be below this one. A directory
+    /// generates after every directory below it, so this is known for each
+    /// of them. Such a directory is a package once the run writes, as is one
+    /// with a BUILD file (`ctx.dir(rel).build_file_name`), since the run
+    /// writes a BUILD file wherever it generates a rule.
+    fn generates_rules<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] rel: &str,
+    ) -> anyhow::Result<bool> {
+        let this = GenerateContext::of(this);
+        let here = this.rel.unpack_str().unwrap_or_default();
+        let below = if here.is_empty() {
+            !rel.is_empty()
+        } else {
+            rel.strip_prefix(here).is_some_and(|r| r.starts_with('/'))
+        };
+        if !below {
+            anyhow::bail!("ctx.generates_rules: {rel:?} is not a directory below {here:?}");
+        }
+        Ok(this.generated_dirs.contains(rel))
     }
 
     /// What directories below this one contributed under `key`: a list of

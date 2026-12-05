@@ -8,7 +8,8 @@
 //! source files and directories, changing imports, adding directives,
 //! editing generated BUILD files by hand, renaming packages, paths only
 //! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
-//! above, an edit of a kept `srcs` that changes what a rule provides, a
+//! above, the directories below in which a rule is generated
+//! (`ctx.generates_rules`), an edit of a kept `srcs` that changes what a rule provides, a
 //! failing cycle, a batch of only the session's own writes, a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
 //! out), a driver of the repository's own that skips resolution, and an
@@ -465,6 +466,66 @@ fn contributions_reads_and_failures_match_a_fresh_run() {
         &["a/bad.src", "b"],
     );
     assert!(!s.read("BUILD.bazel").contains("\"b\""));
+}
+
+/// A language whose root rule lists the directories below in which a rule
+/// is generated (`ctx.generates_rules`), out of a fixed few.
+const CREATING: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    if ctx.rel == "":
+        ctx.targets.add("index", "all", attrs = {
+            "generated": [d for d in ["a", "a/b", "c"] if ctx.generates_rules(d)],
+        })
+        return
+    srcs = [s.path for s in ctx.sources.src]
+    if srcs:
+        ctx.targets.add("lib", ctx.rel.split("/")[-1], attrs = {"srcs": srcs})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs"]),
+        orion.kind(name = "index", mergeable = ["generated"]),
+    ],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+)
+"#;
+
+#[test]
+fn generated_rules_below_match_a_fresh_run() {
+    let (_dir, specs) = inline_language(CREATING);
+    let mut s = Session::new(
+        specs,
+        &[("WORKSPACE", ""), ("BUILD.bazel", ""), ("a/b/b.src", "")],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("BUILD.bazel").contains(r#"generated = ["a/b"]"#));
+
+    s.write("a/a.src", "");
+    let c = s.cycle("a directory gets its first rule", &["a/a.src"]);
+    assert!(
+        c.regenerated.contains(&String::new()),
+        "{:?}",
+        c.regenerated
+    );
+    assert!(s.read("BUILD.bazel").contains(r#""a/b","#));
+    assert!(s.read("BUILD.bazel").contains(r#""a","#));
+
+    s.write("c/c.txt", "");
+    s.cycle("a directory with no rule stays out", &["c", "c/c.txt"]);
+    assert!(!s.read("BUILD.bazel").contains(r#""c""#));
+
+    s.remove("a/a.src");
+    s.remove("a/BUILD.bazel");
+    s.cycle(
+        "a directory that loses its rule drops out",
+        &["a/a.src", "a/BUILD.bazel"],
+    );
+    assert!(s.read("BUILD.bazel").contains(r#"generated = ["a/b"]"#));
 }
 
 /// A language whose `resolve` reports an error of severity `failing` for

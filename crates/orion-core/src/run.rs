@@ -19,9 +19,11 @@
 //! 4. **Generate**, a directory after every directory below it, directories
 //!    with no such ordering concurrently: each language's `fix`, then each
 //!    language in run order generates rules, seeing the rules earlier
-//!    languages generated as `ctx.other_gen` and what its own `generate`
-//!    contributed below as `ctx.contributions`, and `map_kind` applies. The
-//!    directories languages ask to index with `ctx.index_dirs` come back.
+//!    languages generated as `ctx.other_gen`, what its own `generate`
+//!    contributed below as `ctx.contributions` and the directories below in
+//!    which a language generated a rule (`ctx.generates_rules`), and
+//!    `map_kind` applies. The directories languages ask to index with
+//!    `ctx.index_dirs` come back.
 //! 5. **Merge** the generated rules into the BUILD files before resolution.
 //! 6. **Index** the rules of the directories, updated or only indexed.
 //! 7. **Visit** the directories lazy indexing asked for, which the driver
@@ -2704,22 +2706,26 @@ impl Pipeline for Session {
                         .as_slice()
                 });
                 let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
+                let generated_dirs = gather_generated_dirs(deps[k].iter().map(|&j| {
+                    &done[j]
+                        .get()
+                        .expect("a child generates first")
+                        .0
+                        .generated_dirs
+                }));
                 let v = &d.visit;
+                let below = Below {
+                    contributions: &contributions,
+                    generated_dirs: &generated_dirs,
+                };
                 let Some(memo) = &self.memo else {
                     let file = taken[k].lock().unwrap().take();
-                    let mut out =
-                        generate_dir(&self.run, v, file, &d.srcs, &contributions, worker, &None);
+                    let mut out = generate_dir(&self.run, v, file, &d.srcs, &below, worker, &None);
                     out.pending.extend(up);
                     return (out, None, false);
                 };
-                let carried = memo.generated(
-                    &v.rel,
-                    &v.infos,
-                    &v.config,
-                    v.update,
-                    &d.srcs,
-                    &contributions,
-                );
+                let carried =
+                    memo.generated(&v.rel, &v.infos, &v.config, v.update, &d.srcs, &below);
                 let (mut out, entry, hit) = match carried {
                     Some(e) => {
                         let out = GenOut {
@@ -2729,21 +2735,15 @@ impl Pipeline for Session {
                             index_dirs: e.index_dirs.clone(),
                             provided: e.provided.clone(),
                             pending: e.pending.clone(),
+                            generated_dirs: e.generated_dirs_out.clone(),
                         };
                         (out, e, true)
                     }
                     None => {
                         let rec: Rec = Some(Arc::default());
-                        let out =
-                            generate_dir(&self.run, v, None, &d.srcs, &contributions, worker, &rec);
+                        let out = generate_dir(&self.run, v, None, &d.srcs, &below, worker, &rec);
                         let e = memo.generate_entry(
-                            &v.infos,
-                            &v.config,
-                            v.update,
-                            &d.srcs,
-                            &contributions,
-                            &rec,
-                            &out,
+                            &v.infos, &v.config, v.update, &d.srcs, &below, &rec, &out,
                         );
                         (out, e, false)
                     }
@@ -3333,7 +3333,12 @@ fn render_generated(
     let fixer = LoadFixer::new(&run.langs.loads(root));
     let n_langs = run.langs.langs.len();
     let dirs = &st.dirs;
-    type Out = (Vec<Event>, Option<Vec<u8>>, Vec<Pending>);
+    type Out = (
+        Vec<Event>,
+        Option<Vec<u8>>,
+        Vec<Pending>,
+        Arc<BTreeSet<String>>,
+    );
     let outs: Vec<Out> = pool::run(
         updated.len(),
         &deps,
@@ -3344,20 +3349,30 @@ fn render_generated(
                 .iter()
                 .map(|&j| done[j].get().expect("a child generates first").2.as_slice());
             let (contributions, mut up) = gather_contributions(&d.visit.rel, n_langs, children);
+            let generated_dirs = gather_generated_dirs(
+                deps[k]
+                    .iter()
+                    .map(|&j| &done[j].get().expect("a child generates first").3),
+            );
             let mut events = Vec::new();
             let out = generate_langs(
                 run,
                 &d.visit,
                 d.visit.file(),
                 &d.srcs,
-                &contributions,
+                &Below {
+                    contributions: &contributions,
+                    generated_dirs: &generated_dirs,
+                },
                 worker,
                 &mut events,
                 &None,
             );
             up.extend(out.pending);
+            let generated_dirs =
+                with_generated_dir(&generated_dirs, &d.visit.rel, !out.rules.is_empty());
             if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
-                return (events, None, up);
+                return (events, None, up, generated_dirs);
             }
             let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
             f.profile = run.profile.clone();
@@ -3373,7 +3388,7 @@ fn render_generated(
                 f.insert_rule(r);
             }
             fixer.fix(&mut f);
-            (events, Some(f.format()), up)
+            (events, Some(f.format()), up, generated_dirs)
         },
     );
     for &i in ids {
@@ -3381,7 +3396,7 @@ fn render_generated(
             st.rep.report(e);
         }
     }
-    for (k, (events, content, _)) in outs.into_iter().enumerate() {
+    for (k, (events, content, _, _)) in outs.into_iter().enumerate() {
         for e in events {
             st.rep.report(e);
         }
@@ -3587,6 +3602,51 @@ fn gather_contributions<'a>(
     (mine, up)
 }
 
+/// The directories below a directory in which a language generated a rule:
+/// those of its `children`, each holding its own and those below it. A
+/// child's set is shared when no other child has one.
+fn gather_generated_dirs<'a>(
+    children: impl Iterator<Item = &'a Arc<BTreeSet<String>>>,
+) -> Arc<BTreeSet<String>> {
+    let mut sets = children.filter(|c| !c.is_empty());
+    let Some(first) = sets.next() else {
+        return Arc::default();
+    };
+    let Some(second) = sets.next() else {
+        return first.clone();
+    };
+    let mut all = (**first).clone();
+    for c in std::iter::once(second).chain(sets) {
+        all.extend(c.iter().cloned());
+    }
+    Arc::new(all)
+}
+
+/// `below`, the directories under `rel` in which a language generated a
+/// rule, with `rel` itself when `generated` is true.
+fn with_generated_dir(
+    below: &Arc<BTreeSet<String>>,
+    rel: &str,
+    generated: bool,
+) -> Arc<BTreeSet<String>> {
+    if !generated {
+        return below.clone();
+    }
+    let mut all = (**below).clone();
+    all.insert(rel.to_owned());
+    Arc::new(all)
+}
+
+/// What the directories below a directory pass its generation: each
+/// language's contributions, and the directories in which a language
+/// generated a rule (`ctx.generates_rules`), which, unlike whether the run
+/// creates a BUILD file there, a cycle reading back its own writes leaves
+/// as it was.
+pub(super) struct Below<'a> {
+    pub contributions: &'a [Arc<Vec<Contribution>>],
+    pub generated_dirs: &'a Arc<BTreeSet<String>>,
+}
+
 /// What the languages generating one directory emitted.
 #[derive(Default)]
 struct LangsOut {
@@ -3603,16 +3663,17 @@ struct LangsOut {
 
 /// Runs each enabled language's `generate` in directory `v`, whose BUILD
 /// file is `file`, in run order, each seeing the rules the languages before
-/// it generated and marked empty, and its own `contributions` from
-/// directories below. Failures and what the callbacks said go to `events`;
-/// what they read through their hosts to `rec`.
+/// it generated and marked empty, its own contributions from directories
+/// below and the directories below in which a language generated a rule
+/// (`below`). Failures and what the callbacks said go to `events`; what
+/// they read through their hosts to `rec`.
 #[allow(clippy::too_many_arguments)]
 fn generate_langs(
     run: &Run,
     v: &Visit<Config>,
     file: Option<&File>,
     srcs: &[LangSources],
-    contributions: &[Arc<Vec<Contribution>>],
+    below: &Below<'_>,
     worker: &mut Worker,
     events: &mut Vec<Event>,
     rec: &Rec,
@@ -3653,7 +3714,8 @@ fn generate_langs(
                 .iter()
                 .map(|r| rule_view(r, r.kind(), r.private.kind.as_deref(), c.globs))
                 .collect(),
-            contributions: contributions.get(li).cloned().unwrap_or_default(),
+            contributions: below.contributions.get(li).cloned().unwrap_or_default(),
+            generated_dirs: below.generated_dirs.clone(),
             run_kinds: langs.declared.clone(),
             host: HostRef::new(GenerateHost {
                 names: run.apparent.clone(),
@@ -3754,10 +3816,13 @@ struct GenOut {
     /// Contributions for directories above, this one's and those it passes
     /// on.
     pending: Vec<Pending>,
+    /// The directories in which a language generated a rule: this one, when
+    /// one did, and those below.
+    generated_dirs: Arc<BTreeSet<String>>,
 }
 
 /// Fixes and generates updated directory `v` and applies `map_kind`;
-/// `contributions` are each language's from directories below. `taken` is
+/// `below` is what the directories below pass it. `taken` is
 /// the directory's BUILD file when the run took it from the listing (see
 /// [`Walker::take_file`]); otherwise generation works on a copy of the
 /// listing's. What the callbacks read through their hosts goes to `rec`.
@@ -3766,7 +3831,7 @@ fn generate_dir(
     v: &Visit<Config>,
     taken: Option<File>,
     srcs: &[LangSources],
-    contributions: &[Arc<Vec<Contribution>>],
+    below: &Below<'_>,
     worker: &mut Worker,
     rec: &Rec,
 ) -> GenOut {
@@ -3779,6 +3844,7 @@ fn generate_dir(
         index_dirs: Vec::new(),
         provided: Vec::new(),
         pending: Vec::new(),
+        generated_dirs: below.generated_dirs.clone(),
     };
     let mut file = taken.or_else(|| v.file().cloned());
     if let Some(f) = &mut file {
@@ -3795,7 +3861,7 @@ fn generate_dir(
         v,
         file.as_ref(),
         srcs,
-        contributions,
+        below,
         worker,
         &mut out.events,
         rec,
@@ -3854,6 +3920,7 @@ fn generate_dir(
             });
         }
     }
+    out.generated_dirs = with_generated_dir(below.generated_dirs, &v.rel, !rules_gen.is_empty());
     if file.is_none() && rules_gen.is_empty() {
         return out;
     }
