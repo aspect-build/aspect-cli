@@ -3,7 +3,10 @@
 //! own, never on its stdout.
 //!
 //! The parent makes a pipe, puts its write end on the child's fd [`FD`] and
-//! names it in [`VAR`] (`{"pid": <parent>, "fd": 3, "cols": C, "rows": R}`).
+//! names it in [`VAR`] (`{"pid": <parent>, "fd": 3, "cols": C, "rows": R,
+//! "dir": D, "bg": B}`: the run folder `dir` where one could be made,
+//! [`make_run_dir`], and `bg`, `light` or `dark`, where the parent's
+//! terminal said its background, which the child's colours take).
 //! The child (`main`, before any thread exists) takes the variable out of
 //! its environment and judges it ([`judge`]): heeded only when `pid` is its
 //! parent and the descriptor is open. Accepted ([`accept`]), the descriptor
@@ -71,22 +74,36 @@ pub const FD: RawFd = 3;
 /// The file in a run's history entry that keeps every message it sent.
 pub const UI_LOG: &str = "ui.jsonl";
 
-/// What [`VAR`] says: who started this process, where to write, and the
-/// size of the screen it shows this run in.
+/// What [`VAR`] says: who started this process, where to write, the size
+/// of the screen it shows this run in, and that screen's background where
+/// its terminal said it (`bg`, `light` or `dark`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offer {
     pub pid: i32,
     pub fd: RawFd,
     pub cols: u16,
     pub rows: u16,
+    pub bg: Option<aspect_theme::Appearance>,
 }
 
 /// [`VAR`]'s value for a child of `pid`, the bridge on [`FD`], a screen of
-/// `cols` by `rows`, and `dir` its run folder ([`make_run_dir`]).
-pub fn offer_value(pid: u32, cols: u16, rows: u16, dir: Option<&Path>) -> String {
+/// `cols` by `rows`, `dir` its run folder ([`make_run_dir`]), and `bg` the
+/// background this process's terminal said it has
+/// ([`crate::theme::learnt_background`]), so the child's colours are the
+/// screen's.
+pub fn offer_value(
+    pid: u32,
+    cols: u16,
+    rows: u16,
+    dir: Option<&Path>,
+    bg: Option<aspect_theme::Appearance>,
+) -> String {
     let mut offer = serde_json::json!({"pid": pid, "fd": FD, "cols": cols, "rows": rows});
     if let Some(dir) = dir.and_then(Path::to_str) {
         offer["dir"] = dir.into();
+    }
+    if let Some(bg) = bg {
+        offer["bg"] = bg.name().into();
     }
     offer.to_string()
 }
@@ -208,6 +225,11 @@ pub fn parse(value: &str) -> Option<Offer> {
         fd: i32::try_from(int("fd")?).ok().filter(|&fd| fd == FD)?,
         cols: u16::try_from(int("cols")?).ok().filter(|&c| c > 0)?,
         rows: u16::try_from(int("rows")?).ok().filter(|&r| r > 0)?,
+        bg: match json.get("bg").and_then(|b| b.as_str()) {
+            Some("light") => Some(aspect_theme::Appearance::Light),
+            Some("dark") => Some(aspect_theme::Appearance::Dark),
+            _ => None,
+        },
     };
     Some(offer)
 }
@@ -408,9 +430,11 @@ static ACCEPTED: OnceLock<Accepted> = OnceLock::new();
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// Become `offer`'s bridged child: its descriptor closed on exec, so no
-/// process this one starts inherits it, and the CLI's own output routed into
-/// the bridge's feed from now on ([`route`]). Once; a second offer is
-/// ignored.
+/// process this one starts inherits it, the CLI's own output routed into
+/// the bridge's feed from now on ([`route`]), and the background the TUI's
+/// terminal said it has taken as this process's terminal's
+/// ([`crate::theme::learn_background`]), as the TUI's screen shows its
+/// output. Once; a second offer is ignored.
 pub fn accept(offer: Offer) {
     // SAFETY: setting the close-on-exec flag of a descriptor this process
     // was handed for its own use.
@@ -420,11 +444,17 @@ pub fn accept(offer: Offer) {
     // SAFETY: the descriptor is open ([`judge`]) and is this process's to
     // own from now on.
     let out = unsafe { File::from_raw_fd(offer.fd) };
-    let _ = ACCEPTED.set(Accepted {
-        offer,
-        writer: Mutex::new(Writer::new(out)),
-        feed: Arc::new(Feed::default()),
-    });
+    if ACCEPTED
+        .set(Accepted {
+            offer,
+            writer: Mutex::new(Writer::new(out)),
+            feed: Arc::new(Feed::default()),
+        })
+        .is_ok()
+        && let Some(bg) = offer.bg
+    {
+        crate::theme::learn_background(bg);
+    }
 }
 
 /// The offer this process accepted, if it is a bridged child.
@@ -1339,7 +1369,7 @@ mod tests {
     #[test]
     fn a_run_folder_is_heeded_only_as_made() {
         use std::os::unix::fs::PermissionsExt;
-        let of = |dir: &Path| run_dir_of(&offer_value(42, 80, 24, Some(dir)));
+        let of = |dir: &Path| run_dir_of(&offer_value(42, 80, 24, Some(dir), None));
         let made = make_run_dir().expect("a run folder");
         assert!(
             made.file_name()
@@ -1353,7 +1383,7 @@ mod tests {
             0o700
         );
         assert_eq!(of(&made), Some(made.clone()));
-        assert_eq!(run_dir_of(&offer_value(42, 80, 24, None)), None);
+        assert_eq!(run_dir_of(&offer_value(42, 80, 24, None, None)), None);
 
         let scratch = tempfile::tempdir().unwrap();
         let other = scratch.path().join("elsewhere");
@@ -1399,16 +1429,29 @@ mod tests {
                 fd: 3,
                 cols: 120,
                 rows: 40,
+                bg: None,
             })
         );
+        for bg in [
+            None,
+            Some(aspect_theme::Appearance::Light),
+            Some(aspect_theme::Appearance::Dark),
+        ] {
+            assert_eq!(
+                parse(&offer_value(42, 120, 40, None, bg)),
+                Some(Offer {
+                    pid: 42,
+                    fd: 3,
+                    cols: 120,
+                    rows: 40,
+                    bg,
+                })
+            );
+        }
         assert_eq!(
-            parse(&offer_value(42, 120, 40, None)),
-            Some(Offer {
-                pid: 42,
-                fd: 3,
-                cols: 120,
-                rows: 40,
-            })
+            parse(r#"{"pid": 42, "fd": 3, "cols": 120, "rows": 40, "bg": "any"}"#).map(|o| o.bg),
+            Some(None),
+            "a background that is neither light nor dark is none"
         );
         for bad in [
             "",

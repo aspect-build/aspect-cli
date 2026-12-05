@@ -131,10 +131,21 @@ fn read_all(mut read: std::io::PipeReader) -> std::thread::JoinHandle<String> {
 /// `aspect <args>` in `dir` as this test's bridged child: its output, and
 /// the bridge's messages, one JSON object a line.
 fn bridged(dir: &std::path::Path, args: &[&str]) -> (Output, Vec<serde_json::Value>) {
+    bridged_with(dir, args, &[])
+}
+
+/// [`bridged`], with `env` set too (an `ASPECT_BRIDGE` in it replacing
+/// the offer's).
+fn bridged_with(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Output, Vec<serde_json::Value>) {
     let (read, write) = std::io::pipe().expect("pipe");
     let mut cmd = cli(dir);
     cmd.args(args)
-        .env("ASPECT_BRIDGE", bridge_var(std::process::id()));
+        .env("ASPECT_BRIDGE", bridge_var(std::process::id()))
+        .envs(env.iter().copied());
     on_fd_3(&mut cmd, &write);
     let child = cmd
         .stdout(Stdio::piped())
@@ -325,6 +336,299 @@ fn a_bridged_child_reports_on_its_bridge_alone() {
     );
     let ui = std::fs::read_to_string(entry.join("ui.jsonl")).unwrap_or_default();
     assert!(ui.contains(r#""t":"task""#), "{ui}");
+}
+
+/// What the TUI shows of `messages`' lines ([`child_lines`]).
+#[derive(Debug, Default)]
+struct ChildLines {
+    /// Whether any of the CLI's own lines (`cli` messages and frames'
+    /// `cli`) is coloured.
+    cli_coloured: bool,
+    /// The URLs the CLI's own lines link to.
+    cli_links: Vec<String>,
+    /// The URLs Bazel's console's lines (frames' `lines`) link to.
+    bazel_links: Vec<String>,
+    /// Every line's text, plain and coloured, the CLI's and Bazel's.
+    texts: Vec<String>,
+}
+
+/// What the TUI shows of `messages`' lines.
+fn child_lines(messages: &[serde_json::Value]) -> ChildLines {
+    let urls = |links: &serde_json::Value| -> Vec<String> {
+        links
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l[2].as_str().map(str::to_owned))
+            .collect()
+    };
+    let strings = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut got = ChildLines::default();
+    for m in messages {
+        let entries = match m["t"].as_str() {
+            Some("cli") => &m["lines"],
+            Some("frame") => &m["cli"],
+            _ => continue,
+        };
+        for entry in entries.as_array().into_iter().flatten() {
+            let coloured = entry[2].as_str().unwrap_or_default();
+            got.cli_coloured |= coloured.contains("\x1b[");
+            got.cli_links.extend(urls(&entry[1]));
+            got.texts
+                .push(entry[0].as_str().unwrap_or_default().to_owned());
+            got.texts.push(coloured.to_owned());
+        }
+        if m["t"] == "frame" {
+            for links in m["links"].as_array().into_iter().flatten() {
+                got.bazel_links.extend(urls(links));
+            }
+            got.texts.extend(strings(&m["lines"]));
+            got.texts.extend(strings(&m["colours"]));
+        }
+    }
+    got
+}
+
+/// The messages of the run in `dir`'s history recorded last, as its
+/// `ui.jsonl` keeps them for the TUI to reopen it from.
+fn last_ui_log(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    let entry = records(dir)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .max_by_key(|e| e.file_name().map(|n| n.to_owned()))
+        .expect("a record");
+    std::fs::read_to_string(entry.join("ui.jsonl"))
+        .expect("ui.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect()
+}
+
+/// A bridged child's lines reach the TUI through pipes but show on its
+/// screen, so they are coloured and linked as on a terminal: the CLI's own
+/// lines keep their colour, and a path to a file of the workspace is a
+/// link, in a line the task prints and in Bazel's console (basil's), in
+/// the messages the TUI shows live and in the `ui.jsonl` it reopens the
+/// run from. `NO_COLOR` still takes the colour off and leaves the links;
+/// on Terminal.app no URL is written beside a link, as the TUI marks and
+/// opens links itself.
+#[test]
+fn a_bridged_childs_lines_keep_their_colour_and_links() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("see src/a.ts:3:4")
+    return 0
+
+prints = task(implementation = _impl, summary = "x")
+"#,
+    );
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::create_dir_all(dir.path().join("src")).expect("src");
+    std::fs::write(dir.path().join("src/a.ts"), "x\n").expect("src/a.ts");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=console_noise")
+    ctx.traits[BazelTrait].extra_flags.append("--basil-scratch={}")
+"#,
+            dir.path().join("basil").display()
+        ),
+    )
+    .expect("config.axl");
+    let credentials = dir.path().join("credentials.json");
+    let base = [
+        ("BAZEL_REAL", common::basil_bin()),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+        ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+    ];
+    let file = format!(
+        "vscode://file{}",
+        dir.path()
+            .canonicalize()
+            .expect("canonical")
+            .join("src/a.ts")
+            .display()
+    );
+    let linked = |urls: &[String]| urls.iter().any(|u| u.starts_with(&file));
+    for (extra, coloured) in [
+        (None, true),
+        (Some(("NO_COLOR", "1")), false),
+        (Some(("TERM_PROGRAM", "Apple_Terminal")), true),
+    ] {
+        let env: Vec<(&str, &str)> = base.iter().copied().chain(extra).collect();
+        for (args, bazel) in [(&["prints"][..], false), (&["build", "//..."], true)] {
+            let (output, live) = bridged_with(dir.path(), args, &env);
+            let what = format!("{extra:?} {args:?}");
+            assert!(output.status.success(), "{what}: {output:?}\n{live:?}");
+            for (how, messages) in [("live", live), ("reopened", last_ui_log(dir.path()))] {
+                let got = child_lines(&messages);
+                assert_eq!(
+                    got.cli_coloured, coloured,
+                    "{what} {how}: the CLI's lines coloured: {messages:?}"
+                );
+                let links = if bazel {
+                    &got.bazel_links
+                } else {
+                    &got.cli_links
+                };
+                assert!(linked(links), "{what} {how}: linked to {file}: {links:?}");
+                assert!(
+                    !got.texts.iter().any(|t| t.contains("vscode://")),
+                    "{what} {how}: a URL written beside a link: {:?}",
+                    got.texts
+                );
+            }
+        }
+    }
+}
+
+/// A bridged child takes the TUI's screen as its terminal: its stdout takes
+/// colour as its stderr does, so a program its task runs is told to colour
+/// its output (`FORCE_COLOR`), and its theme reads the background the TUI's
+/// terminal said (the offer's `bg`), unknown with none. `COLORFGBG`, which
+/// is surer, still decides where it is set.
+#[test]
+fn a_bridged_child_colours_as_the_tui_screen_does() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("stdout colour: %s" % ctx.std.io.stdout.color)
+    print("background: %s" % ctx.std.theme.info()["background"])
+    ctx.std.process.command("sh").args(["-c", 'echo "force=$FORCE_COLOR"']).spawn().wait()
+    return 0
+
+shows = task(implementation = _impl, summary = "x")
+"#,
+    );
+    // `base_env`'s `COLORFGBG` (a known dark background) emptied, except in
+    // the case that sets its own.
+    for (bg, colorfgbg, want) in [
+        (Some("light"), "", "light"),
+        (Some("dark"), "", "dark"),
+        (Some("light"), "15;0", "dark"),
+        (None, "", "None"),
+    ] {
+        let mut offer = serde_json::json!({
+            "pid": std::process::id(), "fd": 3, "cols": 100, "rows": 30,
+        });
+        if let Some(bg) = bg {
+            offer["bg"] = bg.into();
+        }
+        let offer = offer.to_string();
+        let what = format!("bg {bg:?}, COLORFGBG {colorfgbg:?}");
+        let (output, messages) = bridged_with(
+            dir.path(),
+            &["shows"],
+            &[("ASPECT_BRIDGE", &offer), ("COLORFGBG", colorfgbg)],
+        );
+        assert!(output.status.success(), "{what}: {output:?}\n{messages:?}");
+        let lines = cli_texts(&messages);
+        for want in [
+            "stdout colour: True".to_owned(),
+            format!("background: {want}"),
+            "force=1".to_owned(),
+        ] {
+            assert!(lines.contains(&want), "{what}: {want}: {lines:?}");
+        }
+    }
+}
+
+/// Bazel's `ERROR:` lines as a bridged child's frames colour them.
+fn error_colours(messages: &[serde_json::Value]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m["t"] == "frame")
+        .flat_map(|m| {
+            let lines = m["lines"].as_array().cloned().unwrap_or_default();
+            let colours = m["colours"].as_array().cloned().unwrap_or_default();
+            lines.into_iter().zip(colours)
+        })
+        .filter(|(l, _)| l.as_str().is_some_and(|l| l.starts_with("ERROR:")))
+        .filter_map(|(_, c)| c.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Bazel's output coloured on request (`--color=yes`) where the CLI's
+/// stderr takes no colour (`CLICOLOR=0`) is coloured in a bridged child
+/// for the background the TUI's terminal said (the offer's `bg`), as a
+/// known light `COLORFGBG` colours it, not as an unknown one does.
+#[test]
+fn colour_on_request_in_a_bridged_child_takes_the_tuis_background() {
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=action_and_test_logs_console")
+    ctx.traits[BazelTrait].extra_flags.append("--basil-scratch={}")
+"#,
+            dir.path().join("basil").display()
+        ),
+    )
+    .expect("config.axl");
+    let credentials = dir.path().join("credentials.json");
+    let colours = |bg: Option<&str>, colorfgbg: &str| -> Vec<String> {
+        let mut offer = serde_json::json!({
+            "pid": std::process::id(), "fd": 3, "cols": 100, "rows": 30,
+        });
+        if let Some(bg) = bg {
+            offer["bg"] = bg.into();
+        }
+        let offer = offer.to_string();
+        let (_, messages) = bridged_with(
+            dir.path(),
+            &["build", "//pkg:all", "--color=yes"],
+            &[
+                ("BAZEL_REAL", common::basil_bin()),
+                (
+                    "ASPECT_CREDENTIALS_FILE",
+                    credentials.to_str().expect("utf-8"),
+                ),
+                ("ASPECT_BRIDGE", &offer),
+                ("CLICOLOR", "0"),
+                ("COLORFGBG", colorfgbg),
+            ],
+        );
+        let got = error_colours(&messages);
+        assert!(
+            !got.is_empty() && got.iter().all(|c| c.contains("\x1b[")),
+            "bg {bg:?}, COLORFGBG {colorfgbg:?}: coloured ERROR lines: {got:?}\n{messages:?}"
+        );
+        got
+    };
+    let learnt = colours(Some("light"), "");
+    // Bazel's own `ERROR:` in aspect-light's `error` role at 256 colours
+    // (`base_env`'s `TERM`); `ERROR: broken`, an action's output, keeps its own.
+    let own: Vec<&String> = learnt
+        .iter()
+        .filter(|c| c.contains("Executing genrule") || c.contains("did NOT complete"))
+        .collect();
+    assert!(
+        own.len() == 2 && own.iter().all(|c| c.starts_with("\x1b[1;38;5;161mERROR: ")),
+        "aspect-light's error colour: {learnt:?}"
+    );
+    assert!(
+        learnt
+            .iter()
+            .any(|c| c.starts_with("\x1b[1;31mERROR: ") && c.ends_with("broken")),
+        "the action's own colour: {learnt:?}"
+    );
+    assert_eq!(learnt, colours(None, "0;15"), "as a known light background");
+    assert_ne!(learnt, colours(None, ""), "not as an unknown one");
 }
 
 /// Neither `ASPECT_BRIDGE` nor the bridge's descriptor reaches what a

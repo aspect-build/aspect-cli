@@ -963,7 +963,9 @@ fn writable_methods(registry: &mut MethodsBuilder) {
     /// on a terminal whose `TERM` is not `dumb` (and, off Windows, is set), or
     /// with `CLICOLOR` or `CI` set. `std.io.stderr` also colors on a CI host
     /// whose log renders ANSI (GitHub Actions, Buildkite, CircleCI, GitLab
-    /// CI). Never on any other stream (files, a child's stdin).
+    /// CI). In a run the TUI started, `std.io.stdout` and `std.io.stderr`
+    /// count as on a terminal, as the TUI shows them on its screen. Never on
+    /// any other stream (files, a child's stdin).
     #[starlark(attribute)]
     fn color<'v>(this: values::Value) -> anyhow::Result<bool> {
         let io = this.downcast_ref_err::<Writable>().into_anyhow_result()?;

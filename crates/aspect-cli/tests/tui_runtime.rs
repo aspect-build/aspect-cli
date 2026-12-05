@@ -2010,7 +2010,8 @@ fn a_secret_that_is_a_protocol_word_breaks_no_message() {
 
 /// The CLI's help, a bare `aspect help` and a feature's (`aspect feature
 /// <name>`), in a bridged child goes through the CLI's own output, the
-/// feed the TUI reads, never straight to its stdout.
+/// feed the TUI reads, never straight to its stdout, coloured as the TUI's
+/// screen shows it.
 #[test]
 fn help_in_a_bridged_child_goes_through_the_feed() {
     let dir = with_task(TALKS);
@@ -2033,6 +2034,7 @@ fn help_in_a_bridged_child_goes_through_the_feed() {
         let sent = serde_json::to_string(&got.join().expect("bridge reader")).unwrap();
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
         assert!(sent.contains(said), "{args:?}: {sent}");
+        assert!(sent.contains("\\u001b["), "{args:?}: coloured: {sent}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
     }
 }
