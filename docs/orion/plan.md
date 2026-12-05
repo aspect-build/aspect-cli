@@ -2925,6 +2925,20 @@ finding that shows one of the differences below.
   `atoms.splitter.private` would both generate `private_proto`, and
   `atoms-co-splitter/fuzz/s7103-1133`, where the empty `core0.proto` and
   `atoms.splitter` would both generate `splitter_proto`.
+- **A directory argument named `..foo` is inside the repository.** Gazelle checks a
+  directory argument with `isDescendingDir`, which takes the argument's path from
+  the repository root, `filepath.Rel(root, dir)`, to be outside it whenever it
+  starts with `..` (`strings.HasPrefix(rel, "..")`), so it rejects a directory of
+  the repository whose name starts with `..`, such as `..foo`, as `..foo: not a
+  subdirectory of repo root <root>`. Orion rejects only a path that leaves the
+  root, one whose first component is `..`, and updates `..foo`. Repro, against the
+  pinned Gazelle v2 binary: a repository with `..foo/x.bzl` and the argument
+  `..foo` (`orion-regressions/dir_arg_dotdot_name`): Gazelle exits 1 with that
+  error and writes nothing; Orion writes `..foo/BUILD.bazel` with its
+  `bzl_library`. The boundary, settled by the reference, is the argument `..`
+  (`orion-regressions/dir_arg_parent`), which both reject with `..: not a
+  subdirectory of repo root <root>`. Upstream: none filed yet (bazel-gazelle).
+
 ### Scoreboard and ratchet
 
 - `orion/parity/scoreboard.json` holds pass and fail per case.
