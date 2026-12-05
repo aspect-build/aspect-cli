@@ -787,10 +787,13 @@ impl Bazelrc {
     /// are annotated with `[if <cond>]`.
     ///
     /// `root` is the workspace root and `home` the user's home directory; they
-    /// drive how source paths are displayed (see `shorten`). `redact` scrubs
-    /// each flag's value before it's printed — the caller passes the same
-    /// redaction the rest of the CLI uses, so secrets in `--remote_header=…` /
-    /// `--action_env=…` etc. don't leak into CI logs.
+    /// drive how source paths are displayed (see `shorten`). `redact` takes
+    /// one source's section (its flags in order, one string out per string
+    /// in) and hides what may be a secret before it's printed: the caller
+    /// passes the redaction the rest of the CLI shows command lines with, so
+    /// a secret in `--remote_header=…`, `--define=API_TOKEN=…` or a header's
+    /// value given as the next flag (`--remote_header` `Authorization: …`)
+    /// doesn't leak into CI logs.
     pub fn announce(
         &self,
         command: &str,
@@ -798,7 +801,7 @@ impl Bazelrc {
         max_width: usize,
         root: &Path,
         home: Option<&Path>,
-        redact: impl Fn(&str) -> String,
+        redact: impl Fn(&[&str]) -> Vec<String>,
     ) -> String {
         let (b, d, y, r) = match palette {
             Some(p) => (
@@ -810,12 +813,15 @@ impl Bazelrc {
             None => (String::new(), String::new(), String::new(), ""),
         };
 
-        let fmt_flag = |opt: &RcOption| -> String {
-            let value = redact(&opt.value);
-            match &opt.version_condition {
-                None => value,
-                Some(cond) => format!("{}[if {}]{} {}", y, cond, r, value),
-            }
+        let fmt_flags = |opts: &[&RcOption]| -> Vec<String> {
+            let values: Vec<&str> = opts.iter().map(|o| o.value.as_str()).collect();
+            opts.iter()
+                .zip(redact(&values))
+                .map(|(opt, value)| match &opt.version_condition {
+                    None => value,
+                    Some(cond) => format!("{}[if {}]{} {}", y, cond, r, value),
+                })
+                .collect()
         };
 
         // Display an rc source path relative to the most meaningful anchor:
@@ -917,10 +923,9 @@ impl Bazelrc {
                         .options
                         .get(key)
                         .map(|v| {
-                            v.iter()
-                                .filter(|o| o.source_index == source_idx)
-                                .map(|o| fmt_flag(o))
-                                .collect()
+                            let opts: Vec<&RcOption> =
+                                v.iter().filter(|o| o.source_index == source_idx).collect();
+                            fmt_flags(&opts)
                         })
                         .unwrap_or_default();
                     if flags.is_empty() {
@@ -939,10 +944,9 @@ impl Bazelrc {
                         .options
                         .get(key)
                         .map(|v| {
-                            v.iter()
-                                .filter(|o| o.source_index == source_idx)
-                                .map(|o| fmt_flag(o))
-                                .collect()
+                            let opts: Vec<&RcOption> =
+                                v.iter().filter(|o| o.source_index == source_idx).collect();
+                            fmt_flags(&opts)
                         })
                         .unwrap_or_default();
                     if flags.is_empty() {
@@ -1434,8 +1438,8 @@ type RenderedFlag = (String, Option<String>);
 ///   single `--default_override=0:<section>=--flag=value` entry. Bazel would pair two
 ///   payloads as well, but the CLI's own readers look at one token per option:
 ///   [`crate::command::flags::effective_value`] matches only `--name=`, the per-token
-///   redactors (`redact_flag`, and `_redact_arg` in AXL) key on `--remote_header=` and its
-///   kin, and [`take_flag`] matches a payload of `name=value`. Split in two, the value
+///   redactors (`redact_flag`, under `bazel.redact_flags` in AXL) key on `--remote_header=`
+///   and its kin, and [`take_flag`] matches a payload of `name=value`. Split in two, the value
 ///   would be invisible to those readers and missed by those redactors.
 /// - A short option (`-c opt`, `-j 8`) cannot be folded: Bazel rejects `-c=opt` as `Invalid
 ///   options syntax`. It is rendered as one override per token, as Bazel's own client does,
@@ -3407,7 +3411,9 @@ import {}
                 ("common", 2, "--curses=no"),
             ],
         );
-        let out = rc.announce("build", None, 200, root, Some(home), |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, Some(home), |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(out.contains("./.bazelrc"), "{out}");
         assert!(out.contains("~/.bazelrc"), "{out}");
         assert!(out.contains("/etc/bazel.bazelrc"), "{out}");
@@ -3426,7 +3432,9 @@ import {}
             &[Path::new("/work/repo-foo/.bazelrc")],
             &[("common", 0, "--jobs=4")],
         );
-        let out = rc.announce("build", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(out.contains("/work/repo-foo/.bazelrc"), "{out}");
         assert!(!out.contains("./"), "string-prefix must not anchor: {out}");
     }
@@ -3438,7 +3446,9 @@ import {}
         let home = Path::new("/home/dev");
         let root = Path::new("/home/dev/repo");
         let rc = rc_with(&[&root.join(".bazelrc")], &[("common", 0, "--jobs=4")]);
-        let out = rc.announce("build", None, 200, root, Some(home), |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, Some(home), |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(out.contains("./.bazelrc"), "{out}");
         assert!(
             !out.contains("~/repo"),
@@ -3454,15 +3464,42 @@ import {}
             &[("common", 0, "--remote_header=Authorization: Bearer s3cr3t")],
         );
         // Redactor that drops everything after the first '=' for env/header-like flags.
-        let redact = |flag: &str| -> String {
-            match flag.split_once('=') {
-                Some((name, _)) => format!("{name}=<REDACTED>"),
-                None => flag.to_string(),
-            }
+        let redact = |flags: &[&str]| -> Vec<String> {
+            flags
+                .iter()
+                .map(|flag| match flag.split_once('=') {
+                    Some((name, _)) => format!("{name}=<REDACTED>"),
+                    None => flag.to_string(),
+                })
+                .collect()
         };
         let out = rc.announce("build", None, 200, root, None, redact);
         assert!(out.contains("--remote_header=<REDACTED>"), "{out}");
         assert!(!out.contains("s3cr3t"), "secret leaked: {out}");
+    }
+
+    /// A section's flags are redacted together, so a value an rc line gives
+    /// as the next word (`--remote_header "Authorization: …"`) is hidden as
+    /// the flag's, and so is the value of the `--test_arg=` after
+    /// `--test_arg=--password`.
+    #[test]
+    fn announce_redacts_a_value_given_as_the_next_word() {
+        let root = Path::new("/work/repo");
+        let rc = rc_with(
+            &[&root.join(".bazelrc")],
+            &[
+                ("build", 0, "--remote_header"),
+                ("build", 0, "Authorization: Bearer s3cr3tA"),
+                ("build", 0, "--action_env"),
+                ("build", 0, "SOMEVAR=s3cr3tB"),
+                ("build", 0, "--test_arg=--password"),
+                ("build", 0, "--test_arg=s3cr3tC"),
+            ],
+        );
+        let redact = crate::bes::redact::redactor(rc.all_option_values());
+        let out = rc.announce("build", None, 200, root, None, redact);
+        assert!(!out.contains("s3cr3t"), "secret leaked: {out}");
+        assert!(out.contains("Authorization:<REDACTED>"), "{out}");
     }
 
     #[test]
@@ -3480,7 +3517,9 @@ import {}
                 ("test:ci", 0, "--flaky_test_attempts=2"),
             ],
         );
-        let out = rc.announce("test", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("test", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(
             out.contains("--disk_cache=/cache"),
             "inherited build flag missing: {out}"
@@ -3515,7 +3554,9 @@ import {}
                 ("test:ci", 0, "--remote_cache=C"),
             ],
         );
-        let out = rc.announce("test", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("test", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         let always_at = out.find("always:ci").expect("always:ci shown");
         let common_at = out.find("common:ci").expect("common:ci shown");
         let build_at = out.find("build:ci").expect("build:ci shown");
@@ -3538,7 +3579,9 @@ import {}
                 ("test", 0, "--test_output=errors"),
             ],
         );
-        let out = rc.announce("build", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(
             out.contains("--disk_cache=/cache"),
             "build flag missing: {out}"

@@ -300,7 +300,7 @@ load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "redact_flags", "usable_bb_clientd_root", bazel_init_data = "init_data")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
 load("./private/lib/delivery_api.axl", "delivery_api")
 load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data")
@@ -1830,7 +1830,7 @@ def _delivery_impl(ctx):
         _emit_final(ph, exit_code = 1)
         ctx.std.process.exit(1, msg)
 
-    _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, redact_flags(rc.expand(command = "build")), targets, forced_targets, mode, dry_run, track_state)
+    _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, bazel.redact_flags([f[0] if type(f) == "tuple" else f for f in rc.expand(command = "build")]), targets, forced_targets, mode, dry_run, track_state)
 
     # Phase 3 builds the deliverables for running through `ctx.bazel.run_all`;
     # each one's `Runnable` lands here by normalized label as it settles, for the
