@@ -48,6 +48,7 @@ pub mod children;
 pub mod config_context;
 pub mod config_theme;
 pub mod console;
+pub mod deferred_task;
 pub mod feature_context;
 pub mod feature_map;
 pub mod frozen_handler;

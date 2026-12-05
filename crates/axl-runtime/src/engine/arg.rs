@@ -27,7 +27,7 @@ use starlark::values::typing::TypeCompiled;
 /// depends on whether it precedes the command: `bazel --output_base=/tmp build`
 /// vs `bazel build --keep_going`. A task wrapping another tool declares one
 /// bucket per slot so it can forward each to the right place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Allocative)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Allocative, serde::Serialize, serde::Deserialize)]
 pub enum PassthroughPosition {
     /// Flags typed before the task name (Bazel's startup-option slot).
     PreCommand,
@@ -55,7 +55,7 @@ impl PassthroughPosition {
     }
 }
 
-#[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative)]
+#[derive(Clone, Debug, PartialEq, ProvidesStaticType, NoSerialize, Allocative)]
 pub enum Arg {
     String {
         required: bool,

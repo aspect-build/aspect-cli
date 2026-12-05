@@ -10,8 +10,16 @@
 //! An internal task ([`TaskMap::insert_internal`]: one of the CLI's own the
 //! CLI runs itself, never by its name) is kept apart: nothing `ctx.tasks`
 //! hands out or looks up holds it, so it takes no name from a repository.
+//!
+//! An entry may be a [`DeferredTask`], standing in for a task whose file has
+//! not been evaluated ([`TaskMap::set_deferred_loader`]). Starlark never sees one:
+//! looking a deferred task up evaluates its file first and puts the real
+//! tasks in their stand-ins' places, and iterating the map evaluates every
+//! deferred file. A stand-in answers to its key, so a lookup that fails
+//! fails as it would with every file evaluated. A real task that does not match its stand-in is an
+//! internal error ([`TaskMap::evaluate_deferred`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::{self, Display};
 
 use allocative::Allocative;
@@ -25,7 +33,8 @@ use starlark::values::{
     StarlarkValue, Trace, Tracer, Value, ValueLike, none::NoneType, starlark_value,
 };
 
-use super::task::{FrozenTask, Task};
+use super::deferred_task::{DeferredLoaderId, DeferredTask};
+use super::task::{FrozenTask, Task, TaskLike};
 
 /// Compute the canonical path key for a task.
 ///
@@ -43,6 +52,8 @@ pub fn task_key(group: &[String], name: &str) -> String {
 fn task_key_of(value: Value<'_>) -> Option<String> {
     if let Some(t) = value.downcast_ref::<Task>() {
         Some(task_key(t.group(), &t.kind()))
+    } else if let Some(t) = value.downcast_ref::<DeferredTask>() {
+        Some(task_key(TaskLike::group(t), &TaskLike::kind(t)))
     } else {
         value
             .downcast_ref::<FrozenTask>()
@@ -74,21 +85,101 @@ pub struct TaskMap<'v> {
     /// The internal tasks ([`TaskMap::insert_internal`]), not in `entries`.
     #[allocative(skip)]
     internal: RefCell<Vec<Value<'v>>>,
+    /// Evaluates the files of the [`DeferredTask`]s in `entries`.
+    #[allocative(skip)]
+    deferred_loader: Cell<Option<DeferredLoaderId>>,
 }
 
 impl<'v> TaskMap<'v> {
     pub fn new() -> Self {
-        TaskMap {
-            entries: RefCell::new(Vec::new()),
-            internal: RefCell::new(Vec::new()),
-        }
+        Self::from_values(Vec::new())
     }
 
     pub fn from_values(values: Vec<Value<'v>>) -> Self {
         TaskMap {
             entries: RefCell::new(values),
             internal: RefCell::new(Vec::new()),
+            deferred_loader: Cell::new(None),
         }
+    }
+
+    /// What evaluates the files of the [`DeferredTask`]s inserted from now
+    /// on, when they are needed.
+    pub fn set_deferred_loader(&self, loader: DeferredLoaderId) {
+        self.deferred_loader.set(Some(loader));
+    }
+
+    /// Evaluate deferred file `file` and put each of its tasks in its
+    /// stand-in's place, so no entry moves. A no-op once the file has been
+    /// evaluated. Tasks that do not match their stand-ins one for one fail
+    /// it, with an internal error: the task catalog the stand-ins came from
+    /// says otherwise, which its test keeps from shipping.
+    pub(crate) fn evaluate_deferred(&self, file: usize, heap: Heap<'v>) -> anyhow::Result<()> {
+        let at_stand_ins = |entries: &[Value<'v>]| -> Vec<usize> {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| {
+                    v.downcast_ref::<DeferredTask>()
+                        .is_some_and(|d| d.file == file)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        if at_stand_ins(&self.entries.borrow()).is_empty() {
+            return Ok(());
+        }
+        let loader = self
+            .deferred_loader
+            .get()
+            .and_then(DeferredLoaderId::loader)
+            .ok_or_else(|| anyhow!("a deferred task's file cannot be loaded on this thread"))?;
+        let real = loader.load(file, heap)?;
+        let mut entries = self.entries.borrow_mut();
+        let slots = at_stand_ins(&entries);
+        let matched = slots.len() == real.len()
+            && slots.iter().zip(&real).all(|(&slot, task)| {
+                let stand_in = entries[slot]
+                    .downcast_ref::<DeferredTask>()
+                    .expect("a slot holds a stand-in");
+                task.downcast_ref::<Task>()
+                    .is_some_and(|task| stand_in.describes(task))
+            });
+        if !matched {
+            return Err(anyhow!(loader.mismatch(file)));
+        }
+        for (slot, task) in slots.into_iter().zip(real) {
+            entries[slot] = task;
+        }
+        Ok(())
+    }
+
+    /// Evaluate every deferred file ([`Self::evaluate_deferred`]).
+    pub(crate) fn evaluate_all_deferred(&self, heap: Heap<'v>) -> anyhow::Result<()> {
+        loop {
+            let next = self
+                .entries
+                .borrow()
+                .iter()
+                .find_map(|v| v.downcast_ref::<DeferredTask>().map(|d| d.file));
+            match next {
+                Some(file) => self.evaluate_deferred(file, heap)?,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// `ctx.tasks[key]`: the first entry at `key`, its file evaluated first
+    /// when it is deferred. A stand-in answers to its key, so a key no entry
+    /// has fails, with the same suggestion, without evaluating anything.
+    fn lookup_key(&self, key: &str, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
+        let found = lookup(key, self.entries.borrow().iter().copied())?;
+        let Some(deferred) = found.downcast_ref::<DeferredTask>() else {
+            return Ok(found);
+        };
+        self.evaluate_deferred(deferred.file, heap)
+            .map_err(starlark::Error::new_other)?;
+        lookup(key, self.entries.borrow().iter().copied())
     }
 
     pub fn insert(&self, task: Value<'v>) {
@@ -102,6 +193,8 @@ impl<'v> TaskMap<'v> {
         self.internal.borrow_mut().push(task);
     }
 
+    /// The entries, [`DeferredTask`] stand-ins included: for Rust, never
+    /// for Starlark.
     pub fn values(&self) -> Vec<Value<'v>> {
         self.entries.borrow().clone()
     }
@@ -151,18 +244,20 @@ impl<'v> Freeze for TaskMap<'v> {
 
 #[starlark_value(type = "tasks")]
 impl<'v> StarlarkValue<'v> for TaskMap<'v> {
-    fn iterate_collect(&self, _heap: Heap<'v>) -> starlark::Result<Vec<Value<'v>>> {
+    fn iterate_collect(&self, heap: Heap<'v>) -> starlark::Result<Vec<Value<'v>>> {
+        self.evaluate_all_deferred(heap)
+            .map_err(starlark::Error::new_other)?;
         Ok(self.entries.borrow().clone())
     }
 
-    fn at(&self, index: Value<'v>, _heap: Heap<'v>) -> starlark::Result<Value<'v>> {
+    fn at(&self, index: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let key = index.unpack_str().ok_or_else(|| {
             starlark::Error::new_other(anyhow!(
                 "ctx.tasks key must be a string, got {}",
                 index.get_type()
             ))
         })?;
-        lookup(key, self.entries.borrow().iter().copied())
+        self.lookup_key(key, heap)
     }
 
     fn get_methods() -> Option<&'static Methods> {

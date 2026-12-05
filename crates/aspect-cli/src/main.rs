@@ -143,6 +143,13 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         spawn_telemetry();
     }
 
+    // Parsed beside the steps below, which do not need it, or in turn when
+    // no thread can be had.
+    let task_catalog = std::thread::Builder::new()
+        .name("task-catalog".into())
+        .spawn(builtins::task_catalog)
+        .ok();
+
     let mut _tracing = time("tracing", trace::init);
     // Debug lines from config.axl and other start-up AXL print before the
     // console resolves the level; an invalid value fails there.
@@ -188,6 +195,21 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     let builtins = step("builtins", || {
         builtins::expand_builtins(aspect_root.clone(), disk_store.builtins_path())
     })?;
+    // The builtin task files the embedded task catalog records are left out
+    // of phase 1 and evaluated only when needed (`MultiPhaseEval::defer_tasks`),
+    // except those the repository's configs needed last time.
+    let (task_catalog, eager_task_files) = step("read_task_catalog", || {
+        let catalog = match task_catalog {
+            Some(parsing) => parsing.join().ok().flatten(),
+            None => builtins::task_catalog(),
+        };
+        let path = disk_store.deps_path().join(".eager-task-files");
+        let eager = match &catalog {
+            Some(_) => builtins::read_eager_task_files(&path, &cargo_pkg_short_version()),
+            None => Default::default(),
+        };
+        (catalog, (path, eager))
+    });
     let module_roots = step_async("store", disk_store.expand_store(&root_mod, builtins)).await?;
 
     let modules = step("modules", || -> Result<Vec<Mod>, anyhow::Error> {
@@ -226,24 +248,38 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         let root_span = &parent_span;
         let cli_version = cargo_pkg_short_version();
 
+        // Never dropped, and this is required for memory safety: gRPC
+        // dispatch and wasm host functions hold bare `FrozenValue`s from
+        // loaded files, so the loader must outlive every server and wasm
+        // instance (see `axl_runtime::engine::frozen_handler`), and the task
+        // map evaluates deferred task files through it in any phase
+        // (`MultiPhaseEval::defer_tasks`). It is also cheaper: freeing every
+        // loaded file's frozen heap costs ~9ms per command. They hold only
+        // what module-level code built, which has no `ctx` and so owns no
+        // file or child; process exit releases them. The task heap, which
+        // can, is still dropped. The modules it resolves loads against live
+        // as long.
+        let modules: &'static [Mod] = Box::leak(modules.into_boxed_slice());
+        let root_mod: &'static Mod = Box::leak(Box::new(root_mod));
+        let user_config: Option<(std::path::PathBuf, &'static Mod)> =
+            user_config.map(|(path, r#mod)| (path, &*Box::leak(Box::new(r#mod))));
+        let loader: &'static Loader<'static> = Box::leak(Box::new(Loader::new(
+            cli_version.clone(),
+            aspect_root.clone(),
+            bazel_root.clone(),
+            git_root.clone(),
+            modules,
+        )));
+
         ModuleEnv::with(|env| -> Result<ExitCode, anyhow::Error> {
-            // Never dropped, and this is required for memory safety: gRPC
-            // dispatch and wasm host functions hold bare `FrozenValue`s from
-            // loaded files, so the loader must outlive every server and wasm
-            // instance (see `axl_runtime::engine::frozen_handler`). It is also
-            // cheaper: freeing every loaded file's frozen heap costs ~9ms per
-            // command. They hold only what module-level code built, which has
-            // no `ctx` and so owns no file or child; process exit releases
-            // them. The task heap, which can, is still dropped.
-            let loader = std::mem::ManuallyDrop::new(Loader::new(
-                cli_version.clone(),
-                aspect_root.clone(),
-                bazel_root.clone(),
-                git_root.clone(),
-                &modules,
-            ));
-            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let mut mpe = MultiPhaseEval::new(env, loader);
             mpe.load_internal_tasks(tui_may_open());
+            let deferring = task_catalog.is_some();
+            if let Some(catalog) = task_catalog {
+                step("defer_task_files", || {
+                    mpe.defer_tasks(catalog, &eager_task_files.1, builtins::READS_LIVE_TREE)
+                });
+            }
 
             // What the two phases could not load, and what that costs the
             // command the user typed — see `Unloadable` for the policy it
@@ -252,20 +288,21 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             let mut unloadable = Unloadable::default();
 
             // Phase 1: discover tasks and features.
-            let phase1 = time("discover", || mpe.eval(&scripts, &root_mod, &modules));
+            let phase1 = time("discover", || mpe.eval(&scripts, root_mod, modules));
             unloadable.scripts = phase1.files;
             if let Some(error) = phase1.ended {
                 return Err(unloadable.reporting(error.into()));
             }
+            let evaluated_in_phase1 = mpe.evaluated_deferred_files();
 
             // Phase 2: run config files.
             let config_entries: Vec<(&Path, &Mod)> = configs
                 .iter()
-                .map(|path| (path.as_path(), &root_mod))
+                .map(|path| (path.as_path(), root_mod))
                 .chain(
                     user_config
                         .iter()
-                        .map(|(path, r#mod)| (path.as_path(), r#mod)),
+                        .map(|(path, r#mod)| (path.as_path(), *r#mod)),
                 )
                 .collect();
             let phase2 = time("configs", || mpe.execute_configs(&config_entries));
@@ -275,6 +312,23 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     .reporting(anyhow::Error::from(error))
                     .context(ConfigError));
             }
+            // A config that failed may have evaluated files it would not
+            // have needed, so only a clean phase 2 is kept.
+            if deferring && unloadable.configs.is_empty() {
+                step("keep_eager_task_files", || {
+                    let (path, eager) = &eager_task_files;
+                    let wanted: Vec<String> = mpe
+                        .evaluated_deferred_files()
+                        .into_iter()
+                        .filter(|label| !evaluated_in_phase1.contains(label))
+                        .collect();
+                    if wanted.iter().any(|label| !eager.contains(label)) {
+                        let mut eager = eager.clone();
+                        eager.extend(wanted);
+                        builtins::write_eager_task_files(path, &cli_version, &eager);
+                    }
+                });
+            }
 
             // Build the CLI surface from current eval state.
             let cmd = Cmd {
@@ -283,7 +337,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 groups: mpe.task_groups(),
                 layout: command_list::Layout::of_process(),
                 aspect_root: &aspect_root,
-                modules: &modules,
+                modules,
             };
             // A name conflict or a reserved name is judged here, on the
             // finished surface, so it is one of the raise paths that has to
@@ -466,6 +520,14 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 return Ok(ExitCode::from(err.exit_code() as u8));
             }
             let mut dispatch = step("dispatch", || cmd.dispatch(matches))?;
+            // The task runs from its file, which is evaluated now if it was
+            // deferred, in its stand-in's place.
+            mpe.evaluate_deferred_task(dispatch.task_id)
+                .map_err(anyhow::Error::from)?;
+            let cmd = Cmd {
+                tasks: mpe.tasks(),
+                ..cmd
+            };
 
             // A bridged child asked to run a task that needs the terminal
             // (`task(display = "terminal")`) runs nothing: the TUI gives the

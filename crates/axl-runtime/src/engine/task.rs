@@ -42,7 +42,9 @@ pub const MAX_TASK_GROUPS: usize = 5;
 pub const TUI_LONG: &str = "tui";
 
 /// How the TUI shows a task's runs (the `display=` kwarg).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Allocative)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Allocative, serde::Serialize, serde::Deserialize,
+)]
 pub enum TaskDisplay {
     /// In the TUI's pane, until the run starts a Bazel build, which moves it
     /// to its run view (`"pane"`, the default).
@@ -147,10 +149,11 @@ pub trait TaskLike<'v> {
 /// Cast helper: borrow anything carrying a task as `&dyn TaskLike<'v>`.
 ///
 /// Implemented for `Task` / `FrozenTask` (trivial upcast) and for `Value<'v>`
-/// (downcasts to whichever variant the value holds). Lets callers iterate
-/// `TaskMap` entries without caring whether they are live or frozen. The
-/// `Value<'v>` impl panics on type mismatch — use `try_as_task` when the
-/// value's type is not statically guaranteed.
+/// (downcasts to whichever variant the value holds). Lets callers take a
+/// Starlark task value without caring whether it is live or frozen. The
+/// `Value<'v>` impl panics on any other value, a `TaskMap` entry's
+/// `DeferredTask` stand-in included. Use `try_as_task` when the value's
+/// type is not statically guaranteed.
 pub trait AsTaskLike<'v> {
     fn as_task(&self) -> &dyn TaskLike<'v>;
 }
@@ -176,7 +179,8 @@ impl<'v> AsTaskLike<'v> for Value<'v> {
 }
 
 /// Non-panicking variant of `AsTaskLike::as_task`. Returns `None` when the
-/// value is neither a `Task` nor a `FrozenTask`.
+/// value is neither a `Task` nor a `FrozenTask`: a `DeferredTask` stand-in,
+/// which only Rust sees, among others.
 pub fn try_as_task<'v>(value: Value<'v>) -> Option<&'v dyn TaskLike<'v>> {
     if let Some(t) = value.downcast_ref::<Task<'v>>() {
         return Some(t);
