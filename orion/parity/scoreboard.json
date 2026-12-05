@@ -654,6 +654,8 @@
     "orion-regressions/orion_named_provider_other_language": "pass",
     "orion-regressions/proto_attr_strings": "pass",
     "orion-regressions/proto_fix_rules_proto_loads": "pass",
+    "orion-regressions/proto_package_mode_one_package": "pass",
+    "orion-regressions/proto_package_mode_shared_rule_name": "pass",
     "orion-regressions/proto_search_lazy": "pass",
     "orion-regressions/python_attr_strings": "pass",
     "orion-regressions/python_files_below_build_error": "pass",

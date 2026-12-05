@@ -907,9 +907,10 @@
           "path": "s101-51",
           "input": "bcd74b7275abdaa0",
           "expected": "baselines/atoms-co-splitter/fuzz/s101-51.patch",
+          "exit_code": 1,
           "signature": "gazelle-v2: exit-code 0->1; failure proto/duplicate-rule <- garbage:proto",
           "origin": "orion-parity fuzz --seed 101 --repo atoms-co-splitter --step 51",
-          "accepted": "the reference's output varies between runs: under proto package mode, the empty util0.proto forms a second proto package whose rule name, private_proto, is the existing package's, and Gazelle builds the package list by Go map iteration, so either package's rule wins; Orion refuses to emit a rule twice"
+          "reference_skew": "orion-regressions/proto_package_mode_shared_rule_name"
         },
         {
           "id": "atoms-co-splitter/fuzz/s7103-1133",
@@ -917,9 +918,10 @@
           "path": "s7103-1133",
           "input": "0f196a965add4f57",
           "expected": "baselines/atoms-co-splitter/fuzz/s7103-1133.patch",
+          "exit_code": 1,
           "signature": "gazelle-v2: attr-differs go_library deps; attr-differs go_proto_library deps; attr-differs go_proto_library importpath; attr-differs go_test deps; attr-differs proto_library deps; attr-differs proto_library srcs; attr-extra go_proto_library compilers; attr-extra go_proto_library deps; attr-extra proto_library deps; exit-code 0->1; failure proto/duplicate-rule <- garbage:proto",
           "origin": "orion-parity fuzz --seed 7103 --repo atoms-co-splitter --step 1133",
-          "accepted": "same cause as atoms-co-splitter/fuzz/s101-51: two proto packages in package mode get one rule name, and the reference's output depends on Go map iteration"
+          "reference_skew": "orion-regressions/proto_package_mode_shared_rule_name"
         }
       ]
     },

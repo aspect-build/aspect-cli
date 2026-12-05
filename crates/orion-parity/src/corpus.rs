@@ -101,7 +101,8 @@ pub struct KnownDifference {
     /// What the reference does instead, and why that is wrong.
     pub reference: String,
     /// The aspect-gazelle issue or pull request about the difference, or
-    /// exactly [`NONE_FILED`].
+    /// exactly [`NONE_FILED`], or [`NONE_FILED`] naming the repository of a
+    /// difference in another reference, as `none filed yet (bazel-gazelle)`.
     pub upstream: String,
     /// The ids of the cases of the nearest inputs where Orion still matches
     /// the reference, which pin the boundary of the difference: at least one,
@@ -119,6 +120,24 @@ pub const KNOWN_DIFFERENCES_HEADING: &str = "### Known differences";
 /// The `upstream` of a [`KnownDifference`] nobody has reported yet.
 pub const NONE_FILED: &str = "none filed yet";
 
+/// Whether `upstream` is [`NONE_FILED`] alone or followed by the name of
+/// the repository the difference belongs to, in parentheses.
+fn none_filed(upstream: &str) -> bool {
+    let Some(rest) = upstream.strip_prefix(NONE_FILED) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix(" (")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(|repo| {
+                !repo.is_empty()
+                    && repo
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+}
+
 /// The URL prefixes an `upstream` link may have.
 const UPSTREAM_PREFIXES: [&str; 2] = [
     "https://github.com/aspect-build/aspect-gazelle/issues/",
@@ -135,7 +154,8 @@ impl ReferenceSkew {
     }
 
     /// Checks a [`KnownDifference`] on its own: every field set, and `upstream`
-    /// either [`NONE_FILED`] or an aspect-gazelle issue or pull request URL.
+    /// either [`NONE_FILED`], alone or naming a repository, or an
+    /// aspect-gazelle issue or pull request URL.
     /// [`Corpus::validate`] checks its `matching` cases against the corpus.
     fn validate(&self) -> Result<()> {
         match self {
@@ -155,9 +175,9 @@ impl ReferenceSkew {
                         .strip_prefix(p)
                         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
                 });
-                if d.upstream != NONE_FILED && !numbered {
+                if !none_filed(&d.upstream) && !numbered {
                     bail!(
-                        "reference_skew upstream {:?} must be an aspect-gazelle issue or pull request URL, or {NONE_FILED:?}",
+                        "reference_skew upstream {:?} must be an aspect-gazelle issue or pull request URL, or {NONE_FILED:?}, alone or followed by the repository in parentheses",
                         d.upstream
                     );
                 }
@@ -494,6 +514,7 @@ mod tests {
         for upstream in [
             "https://github.com/aspect-build/aspect-gazelle/issues/12",
             "https://github.com/aspect-build/aspect-gazelle/pull/3",
+            "none filed yet (bazel-gazelle)",
         ] {
             assert!(
                 parse(&case("s/a", &matched(upstream))).is_ok(),
@@ -503,6 +524,10 @@ mod tests {
         for upstream in [
             "",
             "none",
+            "none filed yet ()",
+            "none filed yet (bazel gazelle)",
+            "none filed yet(bazel-gazelle)",
+            "none filed yet bazel-gazelle",
             "https://github.com/aspect-build/aspect-gazelle/issues/",
             "https://github.com/aspect-build/aspect-gazelle/issues/12#x",
             "https://github.com/other/repo/issues/12",

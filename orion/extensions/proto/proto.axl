@@ -241,6 +241,37 @@ def _empty_rules(build_file: orion.BuildFile | None, known: list[str]) -> list[s
             empty.append(rule.name)
     return empty
 
+def _fail_on_shared_names(ctx: orion.GenerateContext, mode: str, generated: list[typing.Any]) -> None:
+    """Fails the run when two of the directory's proto packages would generate one rule name, which Gazelle settles by Go map iteration, so either package's rule wins from run to run; the error names the packages, their files and the rule, and how to tell them apart."""
+    group = ctx.config.proto_group or ""
+    by_name = {}
+    for name, r in generated:
+        by_name.setdefault(name, []).append(r.private[PACKAGE_KEY])
+    for name in sorted(by_name):
+        pkgs = by_name[name]
+        if len(pkgs) < 2:
+            continue
+        described = []
+        for pkg in pkgs:
+            files = ", ".join(sorted(pkg["files"].keys()))
+            if mode == "file":
+                described.append(files)
+            elif pkg["rule_name"] != "":
+                described.append("the protos with option %s = %s (%s)" % (group, orion.go_quote(pkg["rule_name"]), files))
+            elif pkg["name"] != "":
+                described.append("proto package %s (%s)" % (pkg["name"], files))
+            else:
+                described.append("the protos with no package statement (%s)" % files)
+        if mode == "file":
+            fix = "rename one of the files"
+        else:
+            other = "another %s option" % group if group != "" else "another package"
+            fix = "give one of them %s, or add `# gazelle:proto file` to the directory's BUILD file to generate a proto_library per file" % other
+        fail(
+            "//%s: %s would each generate proto_library %s; %s" % (ctx.rel, " and ".join(described), name, fix),
+            code = "duplicate-rule",
+        )
+
 def _generate(ctx: orion.GenerateContext) -> None:
     mode = ctx.data.get("mode", "default")
     if mode in _NO_RULES_MODES:
@@ -265,6 +296,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
             ctx.targets.empty("proto_library", name)
         else:
             generated.append((name, r))
+    _fail_on_shared_names(ctx, mode, generated)
     for name, r in sorted(generated, key = lambda g: g[0]):
         ctx.targets.add("proto_library", name, attrs = r.attrs, private = r.private)
     known = [s.path for s in ctx.sources.proto] + gen_files

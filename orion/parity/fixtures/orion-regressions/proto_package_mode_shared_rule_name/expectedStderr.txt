@@ -1,0 +1,1 @@
+//x: proto package example.x (a.proto, b.proto) and the protos with no package statement (empty.proto) would each generate proto_library x_proto; give one of them another package, or add `# gazelle:proto file` to the directory's BUILD file to generate a proto_library per file

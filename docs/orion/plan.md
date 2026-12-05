@@ -1797,7 +1797,7 @@ names them (see Tier 3).
 | `core/driver` | the driver failed |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
-| `<lang>/duplicate-rule` | `generate` emitted two rules of one name |
+| `<lang>/duplicate-rule` | `generate` emitted two rules of one name; for proto, two proto packages of a directory would generate one rule name (see [Known differences](#known-differences)) |
 | `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
@@ -2510,16 +2510,33 @@ finding that shows one of the differences below.
   `aspect-starters-js/fuzz/s9103-245`, `bazel-contrib-publish-to-bcr/fuzz/s9102-74`,
   `bazel-contrib-publish-to-bcr/fuzz/s9103-17`,
   `bazel-contrib-publish-to-bcr/fuzz/s9104-128`, `elide-dev-vscode/fuzz/s9102-20`.
-- **Reference output that varies between runs.** In proto package mode, when an
-  empty `.proto` file forms a second proto package in a directory and its rule would
-  take the existing package's rule name, Gazelle builds the package list by Go map
-  iteration, so either package's rule wins from run to run; Orion refuses to emit a
-  rule twice.
-  Two recorded tier-3 cases, which `tier2 run` skips (`accepted`):
-  `atoms-co-splitter/fuzz/s101-51`, where the empty `util0.proto` forms the second
-  package and both rules would be named `private_proto`, and
-  `atoms-co-splitter/fuzz/s7103-1133`, from the same cause. Upstream (Gazelle):
-  none filed yet.
+- **Two proto packages that would generate one rule name fail the run.** When two
+  groups of a directory's protos would generate a `proto_library` of one name, as an
+  empty `.proto` file, which has no package statement and so takes the directory's
+  name, does beside a package whose last component is the directory's name in proto
+  package mode, Orion fails the run with `proto/duplicate-rule` and writes nothing.
+  The error names the directory, each package with its files, and the rule, and
+  says how to tell them apart:
+
+  ```
+  //x: proto package example.x (a.proto, b.proto) and the protos with no package statement (empty.proto) would each generate proto_library x_proto; give one of them another package, or add `# gazelle:proto file` to the directory's BUILD file to generate a proto_library per file
+  ```
+
+  Gazelle generates a `proto_library` for each package under the one name: a new
+  BUILD file gets both, which Bazel rejects, and an existing rule of that name is
+  merged with one of them, picked by Go map iteration, so from run to run the rule
+  holds one package's files or the other's, and the other package's files are in no
+  rule (against the pinned binary, 11 of 12 runs gave the empty file's). The case is
+  `orion-regressions/proto_package_mode_shared_rule_name`; the boundary, settled by
+  the reference, is the same tree without `x/empty.proto`,
+  `orion-regressions/proto_package_mode_one_package`, where both leave the rule as
+  it is. Upstream: none filed yet (bazel-gazelle).
+  Tier-3 cases of it, settled with Orion's output (`reference_skew`
+  `orion-regressions/proto_package_mode_shared_rule_name`):
+  `atoms-co-splitter/fuzz/s101-51`, where the empty `util0.proto` and the package
+  `atoms.splitter.private` would both generate `private_proto`, and
+  `atoms-co-splitter/fuzz/s7103-1133`, where the empty `core0.proto` and
+  `atoms.splitter` would both generate `splitter_proto`.
 
 ### Scoreboard and ratchet
 
