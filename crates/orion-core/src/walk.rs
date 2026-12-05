@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::directive;
+use crate::errno::go_io_error;
 use crate::failure::{self, Coded};
 use crate::gitignore::GitIgnore;
 use crate::glob;
@@ -1045,17 +1046,6 @@ fn prefetch_worker<'scope, 'env: 'scope>(
         if grow {
             scope.spawn(move || prefetch_worker(cache, state, cond, scope));
         }
-    }
-}
-
-/// Go's text for an I/O error.
-pub(crate) fn go_io_error(e: &std::io::Error) -> String {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => "no such file or directory".to_owned(),
-        std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
-        std::io::ErrorKind::IsADirectory => "is a directory".to_owned(),
-        std::io::ErrorKind::NotADirectory => "not a directory".to_owned(),
-        _ => e.to_string(),
     }
 }
 

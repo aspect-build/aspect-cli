@@ -17,7 +17,7 @@
 //!   answers `ctx.find`, resolving deferred providers; [`pool`] runs callbacks
 //!   on worker threads; [`repos`] reads the repository configuration,
 //!   which [`go_deps`] rebuilds under Bzlmod;
-//!   [`diff`] prints unified diffs.
+//!   [`diff`] prints unified diffs, and `errno` words OS errors as Go does.
 //! - [`gazelle`] reads what a repository's Gazelle target runs and migrates
 //!   its arguments to directives.
 //! - [`failure`] names the cause of each error a run reports with a
@@ -28,6 +28,7 @@
 pub mod config;
 pub mod diff;
 pub mod directive;
+mod errno;
 pub mod failure;
 pub mod gazelle;
 pub mod gitignore;

@@ -88,6 +88,7 @@ use crate::config::{
 };
 use crate::diff;
 use crate::directive::{Directive, Prefix};
+use crate::errno;
 use crate::failure::{self, Coded};
 use crate::glob;
 use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
@@ -3209,7 +3210,7 @@ impl Pipeline for Session {
             if let Err(e) = std::fs::write(&p, st.patch.as_bytes()) {
                 st.rep.report(Event::error(Coded::new(
                     failure::EMIT,
-                    format!("open {}: {}", p.display(), walk::go_io_error(&e)),
+                    format!("open {}: {}", p.display(), errno::go_io_error(&e)),
                 )));
             }
         }
@@ -4455,11 +4456,11 @@ fn emit_content(
             }
             if let Some(parent) = f.path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
-                    format!("mkdir {}: {}", parent.display(), walk::go_io_error(&e))
+                    format!("mkdir {}: {}", parent.display(), errno::go_io_error(&e))
                 })?;
             }
             std::fs::write(&f.path, &content)
-                .map_err(|e| format!("open {}: {}", f.path.display(), walk::go_io_error(&e)))?;
+                .map_err(|e| format!("open {}: {}", f.path.display(), errno::go_io_error(&e)))?;
             if options.print0 {
                 out.stdout
                     .extend_from_slice(f.path.to_string_lossy().as_bytes());

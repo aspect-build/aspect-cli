@@ -1024,8 +1024,9 @@ const CC_UNRESOLVED_ONLY: &[(&str, &str)] = &[
 /// write the others and call `on_finish`, so the C/C++ language still logs
 /// gazelle_cc's `Found N error(s):` block, as Gazelle v2's error handler
 /// goes on after an error while it emits: a fix that cannot write
-/// `d/BUILD.bazel`, and a diff that cannot write its patch file. The
-/// pinned `gazelle -strict` logs the same lines (`gazelle: ` for `orion: `).
+/// `d/BUILD.bazel`, read-only or, on macOS, immutable (`chflags uchg`,
+/// `EPERM`), and a diff that cannot write its patch file. The pinned
+/// `gazelle -strict` logs the same lines (`gazelle: ` for `orion: `).
 #[test]
 fn a_write_error_under_strict_still_logs_the_held_errors() {
     use std::os::unix::fs::PermissionsExt;
@@ -1070,6 +1071,34 @@ fn a_write_error_under_strict_still_logs_the_held_errors() {
         "{:?}",
         out.failure_codes
     );
+
+    #[cfg(target_os = "macos")]
+    {
+        /// Clears the user immutable flag `chflags uchg` set on its path.
+        struct Immutable(PathBuf);
+        impl Drop for Immutable {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("chflags")
+                    .arg("nouchg")
+                    .arg(&self.0)
+                    .status();
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, CC_UNRESOLVED_ONLY);
+        let locked = Immutable(root.join("d/BUILD.bazel"));
+        let status = std::process::Command::new("chflags")
+            .arg("uchg")
+            .arg(&locked.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let out = run(&specs, &strict(&root));
+        let error = format!("open {}: operation not permitted", locked.0.display());
+        assert_eq!(out.stderr, block(&error));
+        assert_eq!(out.exit_code, 1);
+    }
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
