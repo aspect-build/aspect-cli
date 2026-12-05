@@ -3,10 +3,16 @@
 //! error number, such as `operation not permitted` for `EPERM`, where Rust
 //! words it its own way (`Operation not permitted (os error 1)`). The tables
 //! are Go's `errors` arrays of `syscall` for darwin and linux
-//! (`zerrors_<os>_arm64.go`, BSD-3-Clause, the same in every Go release the
-//! reference generators build with); on amd64 Go's table stops one entry
-//! short (`EQFULL` on darwin, `EHWPOISON` on linux), which then reads as
-//! `errno <n>`, as Go prints an error number its table lacks.
+//! (`zerrors_<os>_arm64.go`, BSD-3-Clause) as of Go 1.25; on amd64 Go's table
+//! stops one entry short (`EQFULL` on darwin, `EHWPOISON` on linux), which
+//! then reads as `errno <n>`, as Go prints an error number its table lacks.
+//!
+//! The reference generators build with different Go releases: Gazelle v2
+//! with go1.24.12, aspect-gazelle's prebuilt with go1.27.4. Their tables
+//! differ in one entry: go1.24.12's linux/amd64 table reads `ESTALE` (116)
+//! as `stale NFS file handle`, where Go 1.25's and both releases' linux/arm64
+//! tables read `stale file handle`. So on linux/amd64 Orion words `ESTALE`
+//! as aspect-gazelle does, not as Gazelle v2 does.
 
 /// Go's text for `e`: its error number's, for an error from the OS, else
 /// Rust's own text.
