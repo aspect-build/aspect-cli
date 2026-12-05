@@ -6,7 +6,8 @@
 //! - [`walk`] lists directories and decides which are visited and updated;
 //!   [`config`] builds each directory's configuration from its directives
 //!   ([`directive`]); [`glob`], from orion-extract, matches the walk's
-//!   patterns, and [`gitignore`] the `.gitignore` files it may honour.
+//!   patterns, and [`gitignore`] the `.gitignore` files it may honour, which
+//!   leave out only what git does not track (`tracked`).
 //! - [`rule`] edits BUILD files rule by rule on top of `bazel-starlark`;
 //!   [`kind_change`] reconciles an existing rule with a generated rule of
 //!   another kind before [`merge`] and [`merger`] merge generated rules into
@@ -47,6 +48,7 @@ pub mod repos;
 pub mod rule;
 pub mod run;
 mod snapshot;
+mod tracked;
 pub mod walk;
 pub mod watch;
 

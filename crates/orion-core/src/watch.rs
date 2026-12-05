@@ -44,6 +44,13 @@
 //! or an extension file the languages were loaded from, or a directory above
 //! one, loads the languages again too.
 //!
+//! Watchers leave `.git` out, so a cycle and a rescan also ask whether the
+//! git index changed, as a `git add -f` or `git rm --cached` of a file
+//! `.gitignore` files match does: when it did, git is asked again which
+//! files it tracks ([`crate::walk::DirCache::refresh_tracked`]), and the
+//! ignored paths its answer adds or drops change too. A change of the index
+//! alone shows at the next cycle or rescan.
+//!
 //! A watcher can lose an event without saying so (macOS FSEvents does under
 //! heavy I/O). [`Watch::rescan`] catches up without one: it asks the
 //! directory listings which paths may have changed status since the last
@@ -191,10 +198,13 @@ impl Watch {
         let started = SystemTime::now();
         self.expire_first();
         let changed: Vec<String> = changed.iter().filter_map(|p| self.rel(p)).collect();
-        let theirs: Vec<String> = changed
+        let mut theirs: Vec<String> = changed
             .into_iter()
             .filter(|c| !self.is_own(c) && !self.read_by_first(c))
             .collect();
+        if let Some(base) = &self.base {
+            theirs.extend(base.dir_cache().refresh_tracked());
+        }
         let own = self.base.is_some() && theirs.is_empty() && !rescan;
         if own && self.wrote.is_empty() {
             return Cycle {
@@ -300,8 +310,9 @@ impl Watch {
 
     /// Catches up with changes the watcher did not report: runs a cycle with
     /// the paths that changed status since the session last looked at the
-    /// whole tree (see the module docs), and returns it; None, having run
-    /// nothing, when no path changed or no cycle has set the session up yet.
+    /// whole tree (see the module docs), or when the git index changed, and
+    /// returns it; None, having run nothing, when neither did or no cycle has
+    /// set the session up yet.
     /// A cycle that only reads again files earlier cycles wrote runs nothing
     /// (`ran` false). Paths a cycle since then already had come back here,
     /// which redoes their directories to the same result.
@@ -312,7 +323,7 @@ impl Watch {
         let started = SystemTime::now();
         let changed = base.dir_cache().changed_since(since);
         self.verified = Some(started);
-        if changed.is_empty() {
+        if changed.is_empty() && !base.dir_cache().tracked_index_changed() {
             return None;
         }
         let paths: Vec<PathBuf> = changed.into_iter().map(PathBuf::from).collect();

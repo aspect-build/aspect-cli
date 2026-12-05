@@ -16,6 +16,7 @@ rust_library(
         "@crates//:blake3",
         "@crates//:libc",
         "@crates//:regex",
+        "@crates//:tracing",
     ],
 )
 

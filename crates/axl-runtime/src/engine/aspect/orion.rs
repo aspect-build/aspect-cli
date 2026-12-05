@@ -302,8 +302,8 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// repository root, names an AXL driver that composes the run's stages
     /// (an `orion.Run`) in place of `fix_update` of `@orion//driver.axl`.
     /// With `gitignore` (the default), what `.gitignore` files match is left
-    /// out, as `.bazelignore` and `REPO.bazel`'s `ignore_directories` always
-    /// leave theirs out. `format_profile` is the `Profile` (from
+    /// out, other than the files git tracks, as `.bazelignore` and
+    /// `REPO.bazel`'s `ignore_directories` always leave theirs out. `format_profile` is the `Profile` (from
     /// `@aspect//starlark_format/profile.axl`) BUILD files format with;
     /// without it, buildtools 2eb4fccefb52's, the Gazelle v2 reference's. A
     /// root BUILD file's `# aspect:format_profile <name>` directive replaces

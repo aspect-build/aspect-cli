@@ -22,6 +22,7 @@ orion-axl = { path = "../orion-axl" }
 orion-extract = { path = "../orion-extract" }
 regex = "1.11.3"
 starlark-cst = { path = "../starlark-cst" }
+tracing = "0.1.41"
 
 [dev-dependencies]
 tempfile = "3"

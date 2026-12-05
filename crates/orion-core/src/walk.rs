@@ -4,7 +4,12 @@
 //! A [`DirCache`] lists each directory once: its subdirectories and regular
 //! files, minus what `.bazelignore`, `REPO.bazel`'s `ignore_directories`,
 //! `exclude` and `.git` leave out, and when the run honours them, what
-//! `.gitignore` files match ([`crate::gitignore`]); its BUILD file, parsed, with
+//! `.gitignore` files match ([`crate::gitignore`]) other than the files git
+//! tracks and the directories that lead to them (the `tracked` module); in a
+//! directory the patterns leave out, all else is left out, as git leaves it.
+//! Git answers on a thread of its own while directories are listed; an entry
+//! listed before it answers is decided when the walk gets the listing
+//! ([`DirCache::get`]). Its BUILD file, parsed, with
 //! `directive_file` directives expanded; and its [`WalkConfig`], its parent's
 //! plus its own `build_file_name`, `generation_mode`, `exclude`, `follow` and
 //! `ignore` directives. A symbolic link is followed only where `follow`
@@ -51,6 +56,7 @@ use crate::gitignore::GitIgnore;
 use crate::glob;
 use crate::rule::{File, match_build_file};
 use crate::snapshot::{Snapshot, may_follow};
+use crate::tracked::Tracked;
 
 /// What `.bazelignore` and `REPO.bazel` leave out of the walk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -346,6 +352,10 @@ pub struct WalkConfig {
     pub valid_build_file_names: Vec<String>,
     /// The `.gitignore` patterns in effect, when the walk honours them.
     pub gitignore: Option<GitIgnore>,
+    /// Whether `.gitignore` patterns leave the directory out: it is listed
+    /// for the files git tracks in it (the `tracked` module), and they leave
+    /// out all else it holds, as git does.
+    pub gitignored: bool,
 }
 
 impl WalkConfig {
@@ -366,15 +376,17 @@ impl WalkConfig {
             follow: Vec::new(),
             valid_build_file_names: build_file_names.to_vec(),
             gitignore: gitignore.then(GitIgnore::default),
+            gitignored: false,
         }
     }
 
-    /// Whether a `.gitignore` pattern in effect leaves out `p`, a directory
-    /// when `is_dir`.
+    /// Whether `.gitignore` patterns leave out `p`, an entry of this
+    /// directory, a directory when `is_dir`: one in effect matches it, or
+    /// they leave out this directory.
     fn is_gitignored(&self, p: &str, is_dir: bool) -> bool {
         self.gitignore
             .as_ref()
-            .is_some_and(|g| g.excludes(p, is_dir))
+            .is_some_and(|g| self.gitignored || g.excludes(p, is_dir))
     }
 
     /// Whether the walk leaves out directory `p`.
@@ -501,6 +513,11 @@ pub struct DirInfo {
     /// Whether the directory could be read when it was listed: callbacks
     /// look up directories that do not exist, which list as empty.
     pub exists: bool,
+    /// Entries `.gitignore` patterns leave out, with whether each is a
+    /// directory, listed before git said which files it tracks:
+    /// [`DirCache::get`] adds those it tracks to `subdirs` and
+    /// `regular_files`.
+    undecided: Vec<(String, bool)>,
 }
 
 /// A message the walk reports.
@@ -547,16 +564,26 @@ pub struct DirCache {
     /// Where listings record what they list, while it is open and its
     /// session keeps it.
     snapshot: Arc<OnceLock<Weak<Snapshot>>>,
+    /// The files git tracks, which the listings keep where `.gitignore`
+    /// patterns leave them out.
+    tracked: Arc<Tracked>,
 }
 
 impl DirCache {
     /// A cache for the repository at `root`, parsing BUILD files with
-    /// `profile`.
+    /// `profile`. When `root_walk` honours `.gitignore` files, it starts
+    /// asking git which files it tracks, which the listings keep where the
+    /// patterns leave them out.
     pub fn new(
         root: &Path,
         root_walk: Arc<WalkConfig>,
         profile: impl bazel_starlark::IntoProfile,
     ) -> DirCache {
+        let tracked = if root_walk.gitignore.is_some() {
+            Tracked::start(root)
+        } else {
+            Tracked::none(root)
+        };
         DirCache {
             root: root.to_path_buf(),
             profile: profile.into_profile(),
@@ -564,7 +591,100 @@ impl DirCache {
             entries: Arc::default(),
             threads: 1,
             snapshot: Arc::default(),
+            tracked: Arc::new(tracked),
         }
+    }
+
+    /// This cache, keeping the tracked files `tracked` says.
+    #[cfg(test)]
+    fn with_tracked(mut self, tracked: Tracked) -> DirCache {
+        self.tracked = Arc::new(tracked);
+        self
+    }
+
+    /// Whether the walk lists `p`, an entry of a directory whose walk
+    /// configuration is `walk`, a directory when `is_dir`. An entry
+    /// `.gitignore` patterns leave out is listed when git tracks it, or a
+    /// file below it; `None` when git has not said yet, unless `wait`.
+    fn lists(&self, walk: &WalkConfig, p: &str, is_dir: bool, wait: bool) -> Option<bool> {
+        let excluded = if is_dir {
+            walk.is_excluded_dir(p)
+        } else {
+            walk.is_excluded_file(p)
+        };
+        if excluded {
+            Some(false)
+        } else if walk.is_gitignored(p, is_dir) {
+            self.tracked.keeps(p, is_dir, wait)
+        } else {
+            Some(true)
+        }
+    }
+
+    /// `info`, the listing of `rel`, with the entries it could not decide
+    /// on that git tracks added; the cache holds it from now on.
+    fn decide(&self, rel: &str, info: Arc<DirInfo>) -> Arc<DirInfo> {
+        let keeps = |(name, is_dir): &(String, bool)| {
+            self.tracked.keeps(&join(rel, name), *is_dir, true) == Some(true)
+        };
+        if !info.undecided.iter().any(keeps) {
+            return info;
+        }
+        let mut decided = (*info).clone();
+        let (kept, rest): (Vec<_>, Vec<_>) = decided.undecided.drain(..).partition(keeps);
+        decided.undecided = rest;
+        let snapshot = self.snapshot();
+        for (name, is_dir) in kept {
+            if is_dir {
+                decided.subdirs.push(name);
+            } else {
+                if let Some(s) = &snapshot {
+                    s.record_file(&self.root, &join(rel, &name));
+                }
+                decided.regular_files.push(name);
+            }
+        }
+        decided.subdirs.sort();
+        decided.regular_files.sort();
+        let decided = Arc::new(decided);
+        let mut entries = self.entries.lock().unwrap();
+        match entries.get_mut(rel) {
+            Some((cached, _)) if Arc::ptr_eq(cached, &info) => {
+                *cached = decided.clone();
+                decided
+            }
+            Some((cached, _)) => cached.clone(),
+            None => decided,
+        }
+    }
+
+    /// Asks git again which files it tracks when the index changed since it
+    /// last answered. Returns the paths, relative to the root, whose
+    /// listing that changes: each that git now tracks, or tracks a file
+    /// below, and did not before, or the other way round, and that the
+    /// `.gitignore` patterns leave out of its listed parent's listing. A
+    /// listing the cache drops ([`DirCache::invalidate`]) is listed again
+    /// with the new answer.
+    pub fn refresh_tracked(&self) -> Vec<String> {
+        let changed = self.tracked.refresh();
+        if changed.is_empty() {
+            return changed;
+        }
+        let entries = self.entries.lock().unwrap();
+        changed
+            .into_iter()
+            .filter(|p| {
+                entries.get(parent(p)).is_some_and(|(info, _)| {
+                    info.walk.is_gitignored(p, true) || info.walk.is_gitignored(p, false)
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the git index changed since git last said which files it
+    /// tracks.
+    pub fn tracked_index_changed(&self) -> bool {
+        self.tracked.index_changed()
     }
 
     /// Records what this cache and its clones list from now on in
@@ -703,7 +823,9 @@ impl DirCache {
 
     /// The directory `rel` and the errors listing it hit; its parent must have
     /// been listed. `log` gets what listing it logged, whether it is listed
-    /// now or was before; an unknown generation mode is fatal.
+    /// now or was before; an unknown generation mode is fatal. Entries a
+    /// listing made before git answered could not decide on are decided
+    /// here, waiting for git.
     pub fn get(
         &self,
         rel: &str,
@@ -713,7 +835,9 @@ impl DirCache {
             let entries = self.entries.lock().unwrap();
             if let Some((info, errs)) = entries.get(rel) {
                 log.extend(info.log.iter().cloned());
-                return Ok((info.clone(), errs.clone()));
+                let (info, errs) = (info.clone(), errs.clone());
+                drop(entries);
+                return Ok((self.decide(rel, info), errs));
             }
             if rel.is_empty() {
                 self.root_walk.clone()
@@ -727,15 +851,15 @@ impl DirCache {
         let mut logged = Vec::new();
         let (mut info, errs) = self.load(rel, &parent_walk, &mut logged)?;
         info.log = logged;
-        let entry = self
+        let (info, errs) = self
             .entries
             .lock()
             .unwrap()
             .entry(rel.to_owned())
             .or_insert_with(|| (Arc::new(info), errs))
             .clone();
-        log.extend(entry.0.log.iter().cloned());
-        Ok(entry)
+        log.extend(info.log.iter().cloned());
+        Ok((self.decide(rel, info), errs))
     }
 
     /// Drops what the cache knows of the paths `changed`, relative to the
@@ -887,20 +1011,20 @@ impl DirCache {
                     } else {
                         ty.is_dir()
                     };
-                    let listed = if info.walk.is_gitignored(&entry_rel, is_dir) {
-                        false
-                    } else if is_dir {
-                        !info.walk.is_excluded_dir(&entry_rel)
-                    } else {
-                        !info.walk.is_excluded_file(&entry_rel)
-                    };
-                    if listed {
+                    if self.lists(&info.walk, &entry_rel, is_dir, true) == Some(true) {
                         now.insert(name);
                     }
                 }
             }
-            let before: BTreeSet<&String> =
-                info.subdirs.iter().chain(&info.regular_files).collect();
+            let kept = info.undecided.iter().filter(|(name, is_dir)| {
+                self.tracked.keeps(&join(rel, name), *is_dir, true) == Some(true)
+            });
+            let before: BTreeSet<&String> = info
+                .subdirs
+                .iter()
+                .chain(&info.regular_files)
+                .chain(kept.map(|(name, _)| name))
+                .collect();
             for name in &now {
                 if !before.contains(name) {
                     found.push(join(rel, name));
@@ -989,6 +1113,7 @@ impl DirCache {
         let child = parent_walk.child(rel, file.as_ref(), &mut child_log);
         log.extend(child_log.into_iter().map(Logged::from));
         let mut walk = child?;
+        walk.gitignored = !rel.is_empty() && parent_walk.is_gitignored(rel, true);
         if let Some(g) = &walk.gitignore
             && listing.iter().any(|(n, _)| n == ".gitignore")
         {
@@ -1009,6 +1134,7 @@ impl DirCache {
         }
         let mut subdirs = Vec::new();
         let mut regular_files = Vec::new();
+        let mut undecided = Vec::new();
         for (name, ty) in entries {
             let entry_rel = join(rel, &name);
             let is_dir = if ty.is_symlink() && walk.should_follow(&entry_rel) {
@@ -1016,16 +1142,16 @@ impl DirCache {
             } else {
                 ty.is_dir()
             };
-            if walk.is_gitignored(&entry_rel, is_dir) {
-                continue;
-            }
-            if is_dir && !walk.is_excluded_dir(&entry_rel) {
-                subdirs.push(name);
-            } else if !is_dir && !walk.is_excluded_file(&entry_rel) {
-                if let Some(s) = &snapshot {
-                    s.record_file(&self.root, &entry_rel);
+            match self.lists(&walk, &entry_rel, is_dir, false) {
+                None => undecided.push((name, is_dir)),
+                Some(false) => {}
+                Some(true) if is_dir => subdirs.push(name),
+                Some(true) => {
+                    if let Some(s) = &snapshot {
+                        s.record_file(&self.root, &entry_rel);
+                    }
+                    regular_files.push(name);
                 }
-                regular_files.push(name);
             }
         }
         let gen_files = gen_files(&walk, file.as_ref());
@@ -1040,6 +1166,7 @@ impl DirCache {
                 deps,
                 log: Vec::new(),
                 exists,
+                undecided,
             },
             errs,
         ))
@@ -1982,6 +2109,181 @@ mod tests {
             Some(vec!["f.py".to_owned()])
         );
         assert!(cache.listing("a", true).is_some());
+    }
+
+    /// Runs git in `dir` with no system or global configuration.
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(["-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// The tree of a repository whose `.gitignore` leaves out `env/`,
+    /// `*.gen` and what is below a `dist*` directory but `distx/keep.go`,
+    /// git tracking `env/a.go`, `x.gen` and `distx/keep.go` and not
+    /// `env/b.go`, `env/sub/c.go`, `y.gen` or `distx/u.go`, and
+    /// `.git/info/exclude` leaving out `info.txt`, which the walk does not
+    /// read. The walk's patterns, read as go-git reads them, leave out
+    /// `distx` itself, which git's do not.
+    fn tracked_tree(dir: &Path) {
+        for (p, c) in [
+            ("WORKSPACE", ""),
+            (".gitignore", "env/\n*.gen\ndist*/**\n!distx/keep.go\n"),
+            ("distx/keep.go", ""),
+            ("distx/u.go", ""),
+            ("a.go", ""),
+            ("env/a.go", ""),
+            ("env/b.go", ""),
+            ("env/sub/c.go", ""),
+            ("x.gen", ""),
+            ("y.gen", ""),
+            ("info.txt", ""),
+        ] {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        }
+        git(dir, &["init", "-q"]);
+        git(dir, &["add", "."]);
+        git(dir, &["add", "-f", "env/a.go", "x.gen"]);
+        std::fs::write(dir.join(".git/info/exclude"), "info.txt\n").unwrap();
+    }
+
+    fn gitignore_cache(root: &Path) -> DirCache {
+        DirCache::new(
+            root,
+            Arc::new(WalkConfig::root(
+                root,
+                &[],
+                &["BUILD.bazel".to_owned()],
+                true,
+                &mut Vec::new(),
+            )),
+            bazel_starlark::Buildtools::default(),
+        )
+    }
+
+    fn listed(cache: &DirCache, rel: &str) -> (Vec<String>, Vec<String>) {
+        let info = cache.listing(rel, false).unwrap();
+        (info.subdirs.clone(), info.regular_files.clone())
+    }
+
+    #[test]
+    fn gitignore_files_leave_out_only_what_git_does_not_track() {
+        let dir = tempfile::tempdir().unwrap();
+        tracked_tree(dir.path());
+        let cache = gitignore_cache(dir.path());
+        assert_eq!(
+            listed(&cache, ""),
+            (
+                vec!["distx".to_owned(), "env".to_owned()],
+                [".gitignore", "WORKSPACE", "a.go", "info.txt", "x.gen"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+        assert_eq!(listed(&cache, "env"), (vec![], vec!["a.go".to_owned()]));
+        assert!(cache.listing("env/sub", false).is_none());
+        assert_eq!(listed(&cache, "distx").1, ["keep.go"]);
+    }
+
+    #[test]
+    fn a_root_below_the_top_of_the_work_tree_keeps_its_own_tracked_files() {
+        let dir = tempfile::tempdir().unwrap();
+        tracked_tree(&dir.path().join("ws"));
+        std::fs::remove_dir_all(dir.path().join("ws/.git")).unwrap();
+        std::fs::write(dir.path().join("top.gen"), "").unwrap();
+        git(dir.path(), &["init", "-q"]);
+        git(dir.path(), &["add", "."]);
+        git(
+            dir.path(),
+            &["add", "-f", "ws/env/a.go", "ws/x.gen", "top.gen"],
+        );
+        let cache = gitignore_cache(&dir.path().join("ws"));
+        assert_eq!(listed(&cache, "env"), (vec![], vec!["a.go".to_owned()]));
+        assert!(listed(&cache, "").1.contains(&"x.gen".to_owned()));
+        assert!(!listed(&cache, "").1.contains(&"y.gen".to_owned()));
+    }
+
+    #[test]
+    fn entries_listed_before_git_answers_are_decided_when_the_walk_gets_them() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            (".gitignore", "env/\n*.gen\n"),
+            ("env/a.go", ""),
+            ("env/b.go", ""),
+            ("x.gen", ""),
+            ("y.gen", ""),
+        ]);
+        let (answer, held) = std::sync::mpsc::channel::<()>();
+        let asking = std::thread::spawn(move || {
+            held.recv().unwrap();
+            crate::tracked::Answer::of_files(&["env/a.go", "x.gen"])
+        });
+        let cache = gitignore_cache(dir.path())
+            .with_tracked(Tracked::asking(dir.path(), asking))
+            .with_threads(2);
+        cache.prefetch(&[String::new()]);
+        {
+            let entries = cache.entries.lock().unwrap();
+            let root = &entries[""].0;
+            assert_eq!(root.regular_files, [".gitignore", "WORKSPACE"]);
+            assert_eq!(
+                root.undecided,
+                [
+                    ("env".to_owned(), true),
+                    ("x.gen".to_owned(), false),
+                    ("y.gen".to_owned(), false)
+                ]
+            );
+            assert!(!entries.contains_key("env"));
+        }
+        answer.send(()).unwrap();
+        let (root, _) = cache.get("", &mut Vec::new()).unwrap();
+        assert_eq!(root.subdirs, ["env"]);
+        assert_eq!(root.regular_files, [".gitignore", "WORKSPACE", "x.gen"]);
+        assert!(Arc::ptr_eq(
+            &root,
+            &cache.get("", &mut Vec::new()).unwrap().0
+        ));
+        assert_eq!(listed(&cache, "env"), (vec![], vec!["a.go".to_owned()]));
+    }
+
+    #[test]
+    fn a_change_of_what_git_tracks_names_the_entries_it_lists_or_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        tracked_tree(dir.path());
+        std::fs::write(dir.path().join("z.go"), "").unwrap();
+        let cache = gitignore_cache(dir.path());
+        listed(&cache, "env");
+        assert!(!cache.tracked_index_changed());
+        assert!(cache.refresh_tracked().is_empty());
+        git(dir.path(), &["add", "-f", "env/sub/c.go", "y.gen", "z.go"]);
+        git(dir.path(), &["rm", "-q", "--cached", "x.gen"]);
+        assert!(cache.tracked_index_changed());
+        let changed = cache.refresh_tracked();
+        assert_eq!(
+            changed,
+            ["env/sub", "x.gen", "y.gen"],
+            "env/sub/c.go's directory is not listed, and z.go is not ignored"
+        );
+        assert!(!cache.tracked_index_changed());
+        cache.invalidate(&changed);
+        let (subdirs, files) = listed(&cache, "");
+        assert!(files.contains(&"y.gen".to_owned()) && !files.contains(&"x.gen".to_owned()));
+        assert_eq!(subdirs, ["distx", "env"]);
+        assert_eq!(listed(&cache, "env").0, ["sub"]);
+        assert_eq!(listed(&cache, "env/sub").1, ["c.go"]);
+        assert!(cache.refresh_tracked().is_empty());
     }
 
     #[test]

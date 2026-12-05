@@ -185,7 +185,7 @@ It writes nothing and exits 1 when an argument has no equivalent, or when the la
 configure = task(
     category = "code",
     summary = "Generate and update BUILD files with Orion",
-    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`; they run in the order the modules are declared. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files match is left out unless `--gitignore=false` is given, as aspect-gazelle does and Gazelle does not; `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
+    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`; they run in the order the modules are declared. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, or, with `--strict`, reports an error; such a run writes nothing. A language can also report an error that fails the run only after every file is written or diffed, as the C/C++ language does for an include nothing provides under `# gazelle:cc_unresolved_deps error`.
 
@@ -221,7 +221,7 @@ With `--watch` it stays running: after each settled batch of file changes it upd
         ),
         "gitignore": args.boolean(
             default = True,
-            description = "Leave out the files and directories the repository's .gitignore files match, as aspect-gazelle does; --gitignore=false reads them too, as Gazelle does. .bazelignore and REPO.bazel's ignore_directories always leave theirs out.",
+            description = "Leave out the files and directories the workspace's .gitignore files match, other than files git tracks and the directories that hold them, as git ignores files; --gitignore=false reads them too, as Gazelle does. .bazelignore and REPO.bazel's ignore_directories always leave theirs out.",
         ),
         "watch": args.string(
             default = "false",

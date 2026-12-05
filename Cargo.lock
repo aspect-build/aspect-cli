@@ -3319,6 +3319,7 @@ dependencies = [
  "regex",
  "starlark-cst",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

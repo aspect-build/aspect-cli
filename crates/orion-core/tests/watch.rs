@@ -15,7 +15,9 @@
 //! made between a callback's listing of their directory and the walk's, writes in the first cycle's second
 //! on a file system with whole-second times (an HFS+ image, on macOS), a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
-//! out), `.gitignore` files added, edited and removed, a driver of the repository's own that skips resolution, and an
+//! out), `.gitignore` files added, edited and removed, `git add -f` and `git
+//! rm --cached` of an ignored file, seen at the next cycle and by a rescan,
+//! and a `.gitignore` edit that matches a tracked file, a driver of the repository's own that skips resolution, and an
 //! extension's data file (`orion.data_file`) changing. Some
 //! steps also pin which directories were generated again, so the cycles stay
 //! incremental.
@@ -101,11 +103,17 @@ fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// Copies the tree at `from` to `to`, empty directories too, which a git
+/// repository needs.
 fn copy_tree(from: &Path, to: &Path) {
-    for (rel, content) in read_tree(from) {
-        let p = to.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, content).unwrap();
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (p, q) = (e.path(), to.join(e.file_name()));
+        if p.is_dir() {
+            copy_tree(&p, &q);
+        } else {
+            std::fs::copy(&p, &q).unwrap();
+        }
     }
 }
 
@@ -1153,6 +1161,100 @@ fn edits_of_gitignore_files_match_a_fresh_run() {
     s.remove("a/.gitignore");
     s.cycle("the .gitignore below removed", &["a/.gitignore"]);
     assert!(s.read("a/BUILD.bazel").contains("\"a.src\""));
+}
+
+/// Runs git in `dir` with no system or global configuration.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A session over a git repository whose `.gitignore` leaves out `gen/`,
+/// git tracking all else, and the directory of its language.
+fn tracked_session() -> (tempfile::TempDir, Session) {
+    let (dir, specs) = inline_language(CONTRIBUTING);
+    let s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            (".gitignore", "gen/\n"),
+            ("a/a.src", ""),
+            ("a/gen/g.src", ""),
+        ],
+        index_all_gitignore,
+    );
+    git(&s.root, &["init", "-q"]);
+    git(&s.root, &["add", "."]);
+    (dir, s)
+}
+
+#[test]
+fn a_cycle_lists_what_git_add_and_git_rm_cached_change_in_the_index() {
+    let (_dir, mut s) = tracked_session();
+    s.cycle("the first cycle", &[]);
+    assert!(!s.read("BUILD.bazel").contains("\"gen\""));
+
+    git(&s.root, &["add", "-f", "a/gen/g.src"]);
+    s.cycle("an ignored file added to the index, no path reported", &[]);
+    assert!(s.read("BUILD.bazel").contains("\"gen\""));
+    assert!(s.read("a/gen/BUILD.bazel").contains("\"g.src\""));
+
+    git(&s.root, &["rm", "-q", "--cached", "a/gen/g.src"]);
+    s.cycle("the file dropped from the index", &[]);
+    assert!(!s.read("BUILD.bazel").contains("\"gen\""));
+}
+
+#[test]
+fn a_rescan_catches_up_with_a_change_of_the_index_alone() {
+    let (_dir, mut s) = tracked_session();
+    s.cycle("the first cycle", &[]);
+    assert_eq!(rescan_until_quiet(&mut s), Vec::<String>::new());
+    git(&s.root, &["add", "-f", "a/gen/g.src"]);
+    let fresh = s
+        .tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("rescan")
+        .join("repo");
+    copy_tree(&s.root, &fresh);
+    let c = s
+        .watch
+        .rescan()
+        .expect("the rescan finds the index changed");
+    assert!(c.ran, "{c:?}");
+    run(&s.specs, &(s.options)(&fresh));
+    assert_eq!(read_tree(&s.root), read_tree(&fresh));
+    assert!(s.read("BUILD.bazel").contains("\"gen\""));
+}
+
+#[test]
+fn a_gitignore_edit_keeps_what_git_tracks_that_it_now_matches() {
+    let (_dir, mut s) = tracked_session();
+    s.write(".gitignore", "*.log\n");
+    git(&s.root, &["add", "."]);
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("BUILD.bazel").contains("\"gen\""));
+
+    s.write(".gitignore", "gen/\nb/\n");
+    s.write("b/b.src", "");
+    s.cycle(
+        "a .gitignore that matches a tracked and an untracked directory",
+        &[".gitignore", "b/b.src"],
+    );
+    assert!(s.read("BUILD.bazel").contains("\"gen\""));
+    assert!(!s.read("BUILD.bazel").contains("\"b\""));
 }
 
 /// A language where `<name>.lib` is a `lib` providing `x:<name>`,

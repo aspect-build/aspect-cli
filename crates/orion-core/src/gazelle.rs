@@ -454,7 +454,7 @@ pub struct Migration {
 
 /// The note for a Gazelle target, whose generator reads the files
 /// `.gitignore` files match, which `aspect configure` leaves out by default.
-pub const GITIGNORE_NOTE: &str = "aspect configure leaves out what .gitignore files match, which Gazelle reads; add --gitignore=false to generate for those files too";
+pub const GITIGNORE_NOTE: &str = "aspect configure leaves out what .gitignore files match and git does not track, which Gazelle reads; add --gitignore=false to generate for those files too";
 
 /// The migration of the Gazelle target `target` (an absolute label) of the
 /// repository at `root`: what [`runner_args`] gives for its rule, as
