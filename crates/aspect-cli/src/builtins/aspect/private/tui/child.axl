@@ -696,13 +696,15 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
     its end folds it to a row (`end_build`), each timed by the message's
     `ms` where it has one (else `now_ms`), from the run's start; the lines
     it carries timed by their own (`times`), else by that `ms`
-    (`arrived_ms`), or by none where it has none; the run's task's start
-    by the `task`'s `ms` (`task_start_ms`, which the header counts from,
-    as the column and the closing line do), and the run's clock by a
-    message's `epoch_ms` (its wall clock as sent, so `bridge_epoch_ms`,
-    the wall clock at `ms` 0, is `epoch_ms - ms`). A field not of its
-    type is left out (`_field`), and a file a message names is followed
-    only in the task history (`_kept_file`)."""
+    (`arrived_ms`), or by none where it has none, but the command's echo,
+    timed at the run's start (`ms` 0), before anything it printed; the
+    run's task's start by the `task`'s `ms` (`task_start_ms`, which the
+    header counts from, as the column and the closing line do; the
+    runtime sends it as the task starts, before any hook), and its clock
+    by a message's `epoch_ms` (its wall clock as sent, so
+    `bridge_epoch_ms`, the wall clock at `ms` 0, is `epoch_ms - ms`). A
+    field not of its type is left out (`_field`), and a file a message
+    names is followed only in the task history (`_kept_file`)."""
     kind = message["t"]
     s["arrived_ms"] = None
     if type(message.get("ms")) == "int":
@@ -727,7 +729,6 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
     elif kind == "echo":
         echo = _echo_line(child, message)
         if echo != None:
-            # Timed at the run's start (`ms` 0), before anything it printed.
             add_lines(s, [echo], colours = [term_text.c("muted") + echo + "\x1b[0m"], cli = True, times = [(0, 1)])
             s["echo"] = echo
 

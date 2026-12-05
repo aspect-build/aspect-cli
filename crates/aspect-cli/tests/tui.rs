@@ -2289,6 +2289,102 @@ fn without_age(screen: &str) -> String {
         .join("\n")
 }
 
+/// The times of every CLI line `messages` carry, in order: each line's
+/// text and the `ms` its message's `times` runs give it.
+fn timed_cli_lines(messages: &[serde_json::Value]) -> Vec<(String, u64)> {
+    let mut timed = vec![];
+    for m in messages.iter().filter(|m| m["t"] == "cli") {
+        let lines = m["lines"].as_array().expect("lines");
+        let mut times = vec![];
+        for run in m["times"].as_array().expect("times") {
+            let (ms, n) = (
+                run[0].as_u64().expect("ms"),
+                run[1].as_u64().expect("count"),
+            );
+            times.extend(std::iter::repeat_n(ms, n as usize));
+        }
+        assert_eq!(times.len(), lines.len(), "{m}");
+        for (line, ms) in lines.iter().zip(times) {
+            timed.push((line[0].as_str().unwrap_or_default().to_owned(), ms));
+        }
+    }
+    timed
+}
+
+/// A pre-task hook that blocks (prints, waits, prints) runs after the
+/// task's start: the runtime sends `task` and the echo before any hook,
+/// so they come first, the hook's lines are timed after the task's start,
+/// no time goes back, and the task's last line, timed from the task's
+/// start, covers the hook's wait too, as the closing line counts it.
+#[test]
+fn a_blocking_pre_task_hook_is_timed_from_the_tasks_start() {
+    let dir = with_task(
+        r#"load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    print("task line 1")
+    sleep(1000)
+    print("task line 2")
+    return 0
+
+hooked = task(implementation = _impl, summary = "x")
+"#,
+    );
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        r#"load("@std//time.axl", "sleep")
+
+def _pre(ctx):
+    print("hook line 1")
+    sleep(1200)
+    print("hook line 2")
+
+def config(ctx: ConfigContext):
+    ctx.hooks.pre_task(_pre)
+"#,
+    )
+    .expect("config.axl");
+    let (output, messages) = bridged(dir.path(), &["hooked"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}\n{messages:?}");
+    let at = |t: &str| messages.iter().position(|m| m["t"] == t);
+    let (task_at, echo_at, cli_at) = (at("task"), at("echo"), at("cli"));
+    assert!(
+        task_at.is_some() && task_at < echo_at && echo_at < cli_at,
+        "task, then echo, before any line: {messages:?}"
+    );
+    let task_ms = messages[task_at.unwrap()]["ms"].as_u64().expect("ms");
+    let timed = timed_cli_lines(&messages);
+    let time_of = |prefix: &str| -> (String, u64) {
+        timed
+            .iter()
+            .find(|(l, _)| l.starts_with(prefix))
+            .cloned()
+            .unwrap_or_else(|| panic!("{prefix:?}: {timed:?}"))
+    };
+    let times: Vec<u64> = timed.iter().map(|(_, ms)| *ms).collect();
+    assert!(times.is_sorted(), "never back: {timed:?}");
+    assert!(time_of("hook line 1").1 >= task_ms, "{task_ms} {timed:?}");
+    let last = time_of("task line 2").1;
+    assert!(
+        last - task_ms >= 2100,
+        "the hook's wait counted: {task_ms} {timed:?}"
+    );
+    // The closing line's duration, as the time since the task's start its
+    // own line shows.
+    let (closing, closing_ms) = time_of("✓ Passed hooked task in ");
+    let said: f64 = closing
+        .rsplit(' ')
+        .next()
+        .and_then(|d| d.strip_suffix('s'))
+        .and_then(|d| d.parse().ok())
+        .unwrap_or_else(|| panic!("{closing:?}"));
+    let shown = (closing_ms - task_ms) as f64 / 1000.0;
+    assert!(
+        (said - shown).abs() < 0.2,
+        "{closing:?} against {shown}s since the task's start"
+    );
+}
+
 /// A task busy in its own code sends its lines late, all at once, yet each
 /// line carries when it was written (its message's `times`, runs of `[ms,
 /// count]`): lines a second of work apart are a second apart.
@@ -2314,22 +2410,7 @@ busy = task(implementation = _impl, summary = "x")
     );
     let (output, messages) = bridged(dir.path(), &["busy"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let mut timed: Vec<(String, u64)> = vec![];
-    for m in messages.iter().filter(|m| m["t"] == "cli") {
-        let lines = m["lines"].as_array().expect("lines");
-        let mut times = vec![];
-        for run in m["times"].as_array().expect("times") {
-            let (ms, n) = (
-                run[0].as_u64().expect("ms"),
-                run[1].as_u64().expect("count"),
-            );
-            times.extend(std::iter::repeat_n(ms, n as usize));
-        }
-        assert_eq!(times.len(), lines.len(), "{m}");
-        for (line, ms) in lines.iter().zip(times) {
-            timed.push((line[0].as_str().unwrap_or_default().to_owned(), ms));
-        }
-    }
+    let timed = timed_cli_lines(&messages);
     let steps: Vec<u64> = (0..4)
         .map(|i| {
             let want = format!("busy step {i}");

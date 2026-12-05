@@ -496,7 +496,7 @@ def _k_times(state: dict, key: str, page: int) -> bool:
     # A run with no times (read from its output files, or one ended or
     # read back with no timed line) says so rather than make them up; a
     # run going live turns the column on for the lines to come.
-    if not tui_log.has_line_times(state):
+    if not tui_log.can_time_lines(state):
         _say_note(state, "no line times kept for this run", warns = True, short = ["no times"])
         return False
     state["time_column"] = tui_log.next_time_column(state)
@@ -508,7 +508,7 @@ def _k_times(state: dict, key: str, page: int) -> bool:
 _TIME_COLUMN_LABELS = dict(zip(tui_log.TIME_COLUMN_MODES, ["hide times", "times", "clock"]))
 
 def _row_time_column(state: dict) -> list:
-    return ["t " + _TIME_COLUMN_LABELS[tui_log.next_time_column(state)]] if _own_output(state) and tui_log.has_line_times(state) else []
+    return ["t " + _TIME_COLUMN_LABELS[tui_log.next_time_column(state)]] if _own_output(state) and tui_log.can_time_lines(state) else []
 
 def _k_wrap(state: dict, key: str, page: int) -> bool:
     state["wrap"] = not state.get("wrap", True)

@@ -844,7 +844,7 @@ def _time_at(state: dict, line: int):
             hi = mid
     return times[lo - 1][1] if line >= 0 and lo > 0 else None
 
-def has_line_times(state: dict) -> bool:
+def can_time_lines(state: dict) -> bool:
     """Whether the shown run has times for its lines, or will: not one
     read from its output files, and some line came with one, or it is
     going live (not ended, nor read back, `past`), its lines yet to
@@ -857,9 +857,9 @@ def _column_mode(state: dict) -> str:
     """How the Output's own lines are timed now: `t`'s choice
     (`time_column`), the time of day only where the run said its clock
     (`bridge_epoch_ms`), else the time since its task started; "" where it
-    has no times (`has_line_times`)."""
+    has no times (`can_time_lines`)."""
     mode = state.get("time_column") or ""
-    if not mode or not has_line_times(state):
+    if not mode or not can_time_lines(state):
         return ""
     return "elapsed" if mode == "clock" and state.get("bridge_epoch_ms") == None else mode
 
@@ -875,7 +875,7 @@ def _column_shown(state: dict) -> bool:
     file open over them, the `?` list closed, its tab chosen)."""
     return _column_mode(state) != "" and state.get("latest_ms") != None and state.get("view") == None and not state.get("help") and state.get("tab", "output") == "output"
 
-def _task_started(state: dict) -> int:
+def _task_start_run_ms(state: dict) -> int:
     """When the run's task started, ms on the run's clock: what its header
     counts from too (`task_start_ms`, the `task` message's time once it
     came, else the run's start)."""
@@ -883,14 +883,14 @@ def _task_started(state: dict) -> int:
 
 def _time_text(state: dict, ms: int, mode: str, offset: int = 0) -> str:
     """A time `ms` on the run's clock as the time column writes it: since
-    the run's task started (`_task_started`, as the header and the closing
+    the run's task started (`_task_start_run_ms`, as the header and the closing
     line count it; `+1m03s`, `+` first, never below `+0s`), or the time of
     day (`14:02:11`, `offset` seconds ahead of UTC) from the run's clock
     (`bridge_epoch_ms`)."""
     if mode == "clock":
         _, hm, seconds, _ = local_parts(state["bridge_epoch_ms"] + ms, offset)
         return hm + ":" + ("0" if seconds < 10 else "") + str(seconds)
-    return "+" + _elapsed(max(0, ms - _task_started(state)))
+    return "+" + _elapsed(max(0, ms - _task_start_run_ms(state)))
 
 def time_column_width(state: dict) -> int:
     """The cells the time column takes before each Output row, its gap
@@ -940,14 +940,12 @@ def row_times(state: dict, listed: dict, start: int, end: int) -> list:
     base = state.get("log_base", 0)
     if listed["folded"]:
         src, head = state["fold_src"], state["fold_head"]
-        times = [None if head[r] >= 0 and head[r] != src[r] else _time_at(state, base + src[r]) for r in range(start, end)]
-    elif listed["kept"] == None:
-        times = [_time_at(state, base + r) for r in range(start, end)]
-    else:
-        kept, n = listed["kept"], listed["early_count"]
-        early = state.get("early") or []
-        times = [_time_at(state, base + kept[r] - n) if kept[r] >= n else early[kept[r]][2] for r in range(start, end)]
-    return times
+        return [None if head[r] >= 0 and head[r] != src[r] else _time_at(state, base + src[r]) for r in range(start, end)]
+    if listed["kept"] == None:
+        return [_time_at(state, base + r) for r in range(start, end)]
+    kept, n = listed["kept"], listed["early_count"]
+    early = state.get("early") or []
+    return [_time_at(state, base + kept[r] - n) if kept[r] >= n else early[kept[r]][2] for r in range(start, end)]
 
 # How long a note stays beside the keys at most; the next key ends it
 # sooner.
@@ -995,7 +993,7 @@ tui_log = namespace(
     folded_to_lines = folded_to_lines,
     folded_view = folded_view,
     folding = folding,
-    has_line_times = has_line_times,
+    can_time_lines = can_time_lines,
     held = held,
     listed_rows = listed_rows,
     live_note = live_note,

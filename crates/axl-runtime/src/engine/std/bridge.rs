@@ -1319,6 +1319,26 @@ fn exit_message(code: u8, cancelled: bool) -> serde_json::Value {
     serde_json::json!({"t": "exit", "code": code, "cancelled": cancelled, "closing_line_printed": printed})
 }
 
+/// Tell the TUI that this bridged child's task `id` started: `{"t":
+/// "task", "id": id}`, then its echo, `{"t": "echo", "cwd", "argv",
+/// "typed_argv"}` (the folder it runs in and its command line as the
+/// history keeps it, and as typed where the TUI's variables gave it
+/// values), sent by the runtime as the task starts, before any pre-task
+/// or idle hook runs: the `task` message's `ms` is the start its run's
+/// times count from. Nothing in a process that is no bridged child.
+pub fn task_started(id: &str, argv: Vec<String>, typed_argv: Vec<String>) {
+    if ACCEPTED.get().is_none() {
+        return;
+    }
+    let _ = send(serde_json::json!({"t": "task", "id": id}));
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|d| d.to_str().map(str::to_owned))
+        .unwrap_or_default();
+    let _ =
+        send(serde_json::json!({"t": "echo", "cwd": cwd, "argv": argv, "typed_argv": typed_argv}));
+}
+
 /// Send `{"t": "terminal"}` and end the bridge: the task this child was
 /// asked to run needs the terminal, which the TUI gives it instead.
 pub fn refuse_for_terminal() {
@@ -1367,9 +1387,9 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
     /// url]` by character, `coloured` the same text with its colour kept,
     /// `seq` its place in the order lines arrived, counted with
     /// `output_feed()`'s `seqs`, and `ms` when it ended, in the `ms` of the
-    /// bridge's messages. A line past 64 KiB is cut as it is written, ending short of
-    /// any part of the task's secret values the cut split. What is left at
-    /// the end goes to the TUI by itself.
+    /// bridge's messages. A line past 64 KiB is cut as it is written,
+    /// ending short of any part of the task's secret values the cut split.
+    /// What is left at the end goes to the TUI by itself.
     ///
     /// With `max_chars`, a line whose entry alone would take more than that
     /// as JSON is cut to fit, `…` where it was cut, its links dropped and its

@@ -14,15 +14,9 @@ carry `epoch_ms` too, the wall clock as each was sent (`epoch_ms - ms`
 the wall clock at `ms` 0). A message's lines carry their own times,
 `times`, as runs `[[ms, count], ...]` in order: when each line ended,
 which the CLI may send well after (a task busy in its own code drains
-them late); so a run read back times its lines and builds as they came:
+them late); so a run read back times its lines and builds as they came.
+The feature sends:
 
-- `task`, with `id`: the run's task ID, first;
-- `echo`, with `cwd`, `argv` and `typed_argv`: the folder the run runs in
-  and its command line as the task history keeps it (secrets redacted,
-  and a value the TUI's variables gave it), which the TUI shows as the
-  console's first line, as a shell would echo it; and, for a run the TUI
-  typed with variables, its words as typed, a word naming a variable kept
-  so (`$TOKEN`), which the TUI shows and recalls it by;
 - `frame`, with `lines` (Bazel's console's new lines, after its stages, a
   burst split over several frames), `links`, `colours`, `kinds`, `bazel`
   and `seqs` (each line's, at the same index), `times` (their runs, sent
@@ -63,7 +57,15 @@ them late); so a run read back times its lines and builds as they came:
 - `tips`, with `tips`: the task's tips as they stand
   (`SURFACE_TUI`'s), when they change.
 
-The runtime itself sends `build` (with `verb`, before it starts a Bazel
+The runtime itself sends `task`, with `id`, the run's task ID, as the
+task starts, before any pre-task or idle hook runs (its `ms` the start
+the run's times count from), then `echo`, with `cwd`, `argv` and
+`typed_argv`: the folder the run runs in and its command line as the
+task history keeps it (secrets redacted, and a value the TUI's variables
+gave it), which the TUI shows as the console's first line, as a shell
+would echo it, and, for a run the TUI typed with variables, its words as
+typed, a word naming a variable kept so (`$TOKEN`), which the TUI shows
+and recalls it by. It sends `build` (with `verb`, before it starts a Bazel
 build, test, run, coverage or mobile-install: the TUI gives the run its
 run view from there; and `option_origins`: the build's options and where
 each came from, as its history folder keeps them,
@@ -290,7 +292,6 @@ def _bridge_impl(ctx: FeatureContext):
     bridge = ctx.std.bridge
     if bridge == None:
         return
-    cwd = ctx.std.env.current_dir()
 
     state = {
         "followed": {},
@@ -362,8 +363,6 @@ def _bridge_impl(ctx: FeatureContext):
         bridge.send({"t": "end", "log": build.output_log or "", "log_kept": build.output_log_kept, "errors": build.output_collected_errors()})
 
     def _pre(task_ctx):
-        bridge.send({"t": "task", "id": task_ctx.task.id})
-        bridge.send({"t": "echo", "cwd": cwd, "argv": bridge.command_line(), "typed_argv": bridge.typed_command_line()})
         send_cli()
 
     def _idle(task_ctx):
