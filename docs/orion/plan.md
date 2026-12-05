@@ -1606,8 +1606,9 @@ expression inside parentheses) and `.keep`
 - Reads:
   - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
     `ctx.main_repo_names` (the names a label may give the main repository after a
-    single `@`: the root module's `repo_name`, else its `name`, and the WORKSPACE
-    `workspace` name unless a repository of the `MODULE.bazel` files takes it),
+    single `@`: the root module's `repo_name`, else its `name`, and the `workspace`
+    name of `WORKSPACE.bzlmod` when it exists, else of the WORKSPACE file, unless a
+    repository of the `MODULE.bazel` files takes it),
     `ctx.dir_name` (the directory's base name, and the repository root directory's
     own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
     `ctx.config`, `ctx.data`;
@@ -2780,7 +2781,13 @@ finding that shows one of the differences below.
     of the `MODULE.bazel` files takes it. Bazel makes the main repository visible by
     the `workspace` name whenever the WORKSPACE file is enabled (Bazel 7's default,
     Bazel 8 with `--enable_workspace`), and resolves a name the `MODULE.bazel` files
-    give first. Orion does not know whether the WORKSPACE file is enabled, so it
+    give first. Under Bzlmod, with or without a `MODULE.bazel`, Bazel reads
+    `WORKSPACE.bzlmod` in place of `WORKSPACE.bazel` and `WORKSPACE` when it exists,
+    so its `workspace` name is the one, and an empty one leaves none (checked with
+    Bazel 7.7.1 and 8.4.2 with `--enable_workspace`); Orion does the same, taking
+    Bzlmod to be enabled, Bazel 7's and 8's default (with `--noenable_bzlmod` Bazel
+    reads the WORKSPACE file beside a `WORKSPACE.bzlmod`). Orion does not know
+    whether the WORKSPACE file is enabled, so it
     accepts the name either way: where it is not, Bazel fails on the label itself,
     and accepting it only spares a run that would otherwise fail. Only this
     check reads those names:
@@ -2857,6 +2864,13 @@ finding that shows one of the differences below.
   With `bazel_dep(name = "y", repo_name = "foo")` too
   (`orion-regressions/js_other_package_asset_kept_assets_workspace_name_of_dep`),
   where Bazel 7 resolves `@foo` to dependency `y`, aspect-gazelle adds the same;
+  Orion fails the run. With `workspace(name = "baz")` in `WORKSPACE.bzlmod` and the
+  entry written `@baz//shared:s.svg`
+  (`orion-regressions/js_other_package_asset_kept_assets_workspace_bzlmod_name`),
+  aspect-gazelle adds `//shared:s.svg` to `deps`; Orion leaves the rule as it is.
+  With an empty `WORKSPACE.bzlmod` and the entry written `@foo//shared:s.svg`
+  (`orion-regressions/js_other_package_asset_kept_assets_workspace_name_hidden_by_workspace_bzlmod`),
+  where Bazel finds no repository visible as `@foo`, aspect-gazelle adds the same;
   Orion fails the run.
   The boundaries, settled by the reference, where both exit 0:
   `orion-regressions/js_other_package_asset_kept_rule` (the rule marked `# keep`,

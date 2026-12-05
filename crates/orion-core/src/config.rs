@@ -802,7 +802,25 @@ pub fn repo_name(root: &Path) -> Result<String, String> {
 
 /// The `workspace(name = ...)` of the WORKSPACE file, or empty.
 fn workspace_name(root: &Path) -> String {
-    let Ok(Some(f)) = parse_starlark(&workspace_file(root)) else {
+    workspace_name_in(&workspace_file(root))
+}
+
+/// The `workspace(name = ...)` of the WORKSPACE file Bazel reads under
+/// Bzlmod: `WORKSPACE.bzlmod` when it exists, which replaces
+/// `WORKSPACE.bazel` and `WORKSPACE` even when it names nothing, else
+/// [`workspace_file`]. Empty when the file names nothing.
+fn bzlmod_workspace_name(root: &Path) -> String {
+    let bzlmod = root.join("WORKSPACE.bzlmod");
+    if bzlmod.is_file() {
+        workspace_name_in(&bzlmod)
+    } else {
+        workspace_name(root)
+    }
+}
+
+/// The `workspace(name = ...)` of the WORKSPACE file `path`, or empty.
+fn workspace_name_in(path: &Path) -> String {
+    let Ok(Some(f)) = parse_starlark(path) else {
         return String::new();
     };
     calls(&f)
@@ -815,15 +833,19 @@ fn workspace_name(root: &Path) -> String {
 /// else its `name`, so under `module(name = "probe", repo_name = "p")` `@p`
 /// names it and `@probe` does not; none when the file has no `module` call
 /// or it names nothing. Bazel refuses a `bazel_dep` that takes the root
-/// module's apparent name, so no other repository has it. Also the
-/// WORKSPACE file's `workspace` name as written, which [`repo_name`] renames
-/// for Go when it is `com_google_googleapis`, with or without a
-/// `MODULE.bazel`: Bazel makes the main repository visible by it whenever
-/// the WORKSPACE file is enabled (Bazel 7's default, Bazel 8 with
-/// `--enable_workspace`), unless a repository the `MODULE.bazel` files name
-/// takes it ([`module_repo_names`]), which Bazel resolves first. Orion does
-/// not know whether the WORKSPACE file is enabled, so it returns the name
-/// either way; where the file is not enabled, Bazel fails on a label by it.
+/// module's apparent name, so no other repository has it. Also, with or
+/// without a `MODULE.bazel`, the `workspace` name of the WORKSPACE file
+/// Bazel reads under Bzlmod ([`bzlmod_workspace_name`]), as written, where
+/// [`repo_name`] renames `com_google_googleapis` for Go:
+/// Bazel makes the main repository visible by it whenever the WORKSPACE
+/// file is enabled (Bazel 7's default, Bazel 8 with `--enable_workspace`),
+/// unless a repository the `MODULE.bazel` files name takes it
+/// ([`module_repo_names`]), which Bazel resolves first. Orion does not know
+/// whether the WORKSPACE file is enabled, so it returns the name either way;
+/// where the file is not enabled, Bazel fails on a label by it. It takes
+/// Bzlmod to be enabled, Bazel 7's and 8's default: with `--noenable_bzlmod`
+/// Bazel reads `WORKSPACE.bazel` or `WORKSPACE` even beside a
+/// `WORKSPACE.bzlmod`.
 pub fn main_repo_names(root: &Path) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = parse_starlark(&root.join("MODULE.bazel"))?
         .and_then(|f| {
@@ -839,7 +861,7 @@ pub fn main_repo_names(root: &Path) -> Result<Vec<String>, String> {
         .filter(|n| !n.is_empty())
         .into_iter()
         .collect();
-    let workspace = workspace_name(root);
+    let workspace = bzlmod_workspace_name(root);
     if !workspace.is_empty()
         && !names.contains(&workspace)
         && !module_repo_names(root)?.contains(&workspace)
@@ -1249,6 +1271,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(main_repo_names(dir.path()).unwrap(), ["probe", "foo"]);
+    }
+
+    #[test]
+    fn main_repo_names_take_workspace_bzlmod_over_the_workspace_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = |files: &[(&str, &str)]| {
+            for f in [
+                "MODULE.bazel",
+                "WORKSPACE",
+                "WORKSPACE.bazel",
+                "WORKSPACE.bzlmod",
+            ] {
+                let _ = std::fs::remove_file(dir.path().join(f));
+            }
+            for (f, text) in files {
+                std::fs::write(dir.path().join(f), text).unwrap();
+            }
+            main_repo_names(dir.path()).unwrap()
+        };
+        let foo = ("WORKSPACE", "workspace(name = \"foo\")\n");
+        let baz = ("WORKSPACE.bzlmod", "workspace(name = \"baz\")\n");
+        assert_eq!(names(&[("MODULE.bazel", ""), foo]), ["foo"]);
+        assert_eq!(
+            names(&[("MODULE.bazel", ""), foo, ("WORKSPACE.bzlmod", "")]),
+            Vec::<String>::new()
+        );
+        assert_eq!(names(&[("MODULE.bazel", ""), foo, baz]), ["baz"]);
+        assert_eq!(names(&[foo, baz]), ["baz"]);
+        assert_eq!(names(&[baz]), ["baz"]);
+        assert_eq!(
+            names(&[foo, ("WORKSPACE.bazel", "workspace(name = \"bar\")\n"), baz]),
+            ["baz"]
+        );
+        assert_eq!(
+            names(&[("MODULE.bazel", "module(name = \"probe\")\n"), foo, baz]),
+            ["probe", "baz"]
+        );
+        assert_eq!(repo_name(dir.path()).unwrap(), "probe");
+        names(&[foo, baz]);
+        assert_eq!(repo_name(dir.path()).unwrap(), "foo");
     }
 
     #[test]

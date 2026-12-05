@@ -1919,6 +1919,7 @@ impl Base {
             ".bazelignore",
             "WORKSPACE",
             "WORKSPACE.bazel",
+            "WORKSPACE.bzlmod",
         ];
         let repins = || {
             self.options.build_file_names.iter().any(|n| n == rel)
