@@ -638,7 +638,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
     return source_rules
 
 def _held_files(ctx: orion.GenerateContext, held: dict[str, typing.Any]) -> dict[str, bool]:
-    """The workspace paths of the files the package's rules hold, kept in `held["files"]` and filled in on first use, as only an import of a subdirectory's file asks: what each existing rule the index reads as a `ts_project` or `js_library` (`_indexed_as_source`) is indexed as providing (`_rule_provides`), but for the rules named in `held["own"]`, those the run generates here, whose contents it decides. The merge leaves the others as they are, so the index holds what they list. `_add_project_rule` adds what each group's rule collects and holds once merged."""
+    """The workspace paths of the files the package's rules hold, kept in `held["files"]` and filled in on first use, as only an import of a subdirectory's file asks: what each existing rule the index reads as a `ts_project` or `js_library` is indexed as providing (`_rule_provides`), but for the rules named in `held["own"]`, those the run generates here, whose contents it decides. The index reads a rule by the kind the merge renames it to (`_merged_kind`, `_indexed_as_source`), so a rule holds a file here exactly when the index records it as holding the file, on this run and the next. The merge leaves the others as they are, so the index holds what they list. `_add_project_rule` adds what each group's rule collects and holds once merged."""
     if held["files"] != None:
         return held["files"]
     files = {}
@@ -647,13 +647,29 @@ def _held_files(ctx: orion.GenerateContext, held: dict[str, typing.Any]) -> dict
         return files
     own = {n: True for n in held["own"]}
     for r in ctx.build_file.rules:
-        if r.name not in own and _indexed_as_source(ctx, r.kind):
+        if r.name not in own and _indexed_as_source(ctx, _merged_kind(ctx, r.kind)):
             for p in _rule_provides(ctx, r) or []:
                 files[p.imp] = True
     return files
 
+def _merged_kind(ctx: orion.GenerateContext, kind: str) -> str:
+    """The kind the merge renames an existing rule of `kind` to, as the core's `lookup_map_kind` follows the chain of `map_kind` steps: its end, or `kind` itself when no directive maps it or the chain loops (a kind mapped to itself after the first step included), which leaves the rule as it is."""
+    seen = {}
+    k = kind
+    for _ in range(1000):
+        m = ctx.map_kind(k)
+        if m == None:
+            return k
+        if m in seen:
+            return kind
+        seen[m] = True
+        if m == k:
+            return k
+        k = m
+    return kind
+
 def _indexed_as_source(ctx: orion.GenerateContext, kind: str) -> bool:
-    """Whether the index reads an existing rule of `kind` as a `ts_project` or `js_library`, and so through `_imports`: the kind itself, an `alias_kind` wrapper of it, or a kind one `map_kind` step maps either to, as Gazelle's meta-resolver reads a mapped kind (a kind further down a `map_kind` chain is read as the kind mapped to it, which no language indexes)."""
+    """Whether the index reads a rule of `kind`, the kind the merge gives it (`_merged_kind`), as a `ts_project` or `js_library`, and so through `_imports`: the kind itself, an `alias_kind` wrapper of it, or a kind one `map_kind` step maps either to, as Gazelle's meta-resolver reads a mapped kind. A kind two or more steps down a chain is read as the kind one step before it, which no language indexes."""
     kind = ctx.alias_kind(kind) or kind
     return kind in ["ts_project", "js_library"] or kind in [ctx.map_kind(k) for k in ["ts_project", "js_library"]]
 

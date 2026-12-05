@@ -1,0 +1,14 @@
+load("//:my.bzl", "my_ts")
+
+# gazelle:map_kind ts_project my_ts //:my.bzl
+
+my_ts(
+    name = "imgs",
+    srcs = ["img/logo.svg"],
+)
+
+my_ts(
+    name = "root",
+    srcs = ["main.ts"],
+    deps = [":imgs"],
+)
