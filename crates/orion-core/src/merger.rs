@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use orion_axl::values::SelectMerge;
 
+use crate::failure::Note;
 use crate::merge::{Globs, MergeOptions, map_expr_strings, merge_rules};
 use crate::rule::{File, KindInfo, Load, Rule};
 use starlark_cst::Expr;
@@ -72,7 +73,7 @@ pub struct MergeArgs<'a> {
 
 /// Merges generated rules into `file`, as Gazelle's `MergeFile`. Messages go
 /// to `log`.
-pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
+pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
     let filename = file.path.to_string_lossy().into_owned();
     let merge_attrs = |info: &KindInfo| match args.phase {
         Phase::PreResolve => info.mergeable.clone(),

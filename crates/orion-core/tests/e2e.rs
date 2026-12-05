@@ -729,6 +729,77 @@ fn paths_join_a_linked_working_directory_as_gazelle_joins_them() {
     );
 }
 
+/// A language of `lib` rules of each directory's `.src` files that reports
+/// a coded `info` line about a file and a coded warning where it finds
+/// `note.src`; that fails a directory holding `bad.src`; and whose `resolve`
+/// reports an error.
+const DIAGNOSING: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = sorted([s.path for s in ctx.sources.src])
+    if "bad.src" in srcs:
+        fail("bad source in " + ctx.rel, code = "bad-source")
+    if "note.src" in srcs:
+        ctx.report("info", "noted", path = ctx.rel + "/note.src", code = ["seen", "also-seen"])
+        ctx.report("warning", "warned", code = "warned")
+        ctx.report("info", "uncoded")
+    if srcs:
+        ctx.targets.add("lib", ctx.rel.split("/")[-1], attrs = {"srcs": srcs})
+
+def _resolve(ctx, rule):
+    ctx.report("error", "resolved", code = "resolved")
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "data"])],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+    resolve = _resolve,
+)
+"#;
+
+/// A run's diagnostics: every coded message with its level and the
+/// directory it is about, the core's merge line among them.
+#[test]
+fn diagnostics_list_coded_messages() {
+    use orion_core::failure::{Diagnostic, Level};
+    let (_dir, specs) = inline_language(DIAGNOSING);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("a/note.src", ""),
+            ("b/x.src", ""),
+            (
+                "b/BUILD.bazel",
+                "lib(\n    name = \"b\",\n    srcs = [\"x.src\"],\n    data = glob([\"*.txt\"]),\n)\n",
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    let d = |level, code: &str, subject: Option<&str>| Diagnostic {
+        level,
+        code: code.into(),
+        subject: subject.map(str::to_owned),
+    };
+    assert_eq!(
+        out.diagnostics,
+        [
+            d(Level::Error, "lang/resolved", None),
+            d(Level::Warning, "lang/warned", None),
+            d(Level::Info, "core/unmergeable-expression", Some("b")),
+            d(Level::Info, "lang/also-seen", Some("a")),
+            d(Level::Info, "lang/seen", Some("a")),
+        ],
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.failure_codes, codes(&["lang/resolved"]));
+}
+
 #[test]
 fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();

@@ -92,7 +92,7 @@ def _collect_file_infos(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) 
         path = paths.join(cfg["repo_root"], ctx.rel, name)
         for e in info.errors:
             if cfg["parsing_errors"] == "warn":
-                ctx.report("info", path + ":" + e)
+                ctx.report("info", path + ":" + e, code = "source-parse-error")
             elif cfg["parsing_errors"] == "error":
                 ctx.report("failing", "  " + path + ":" + e, code = "source-parse-error")
         infos.append(fileinfo.file_info(cfg, envs, ctx.rel, name, info, subdir_kind))

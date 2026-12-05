@@ -13,6 +13,14 @@
 //! [`crate::Output::failure_codes`] holds the codes of a run's errors of
 //! severity error, failing or critical and of whatever else failed it. The
 //! codes are listed in `docs/orion/plan.md`, "Errors".
+//!
+//! [`crate::Output::diagnostics`] holds every coded message a run reported,
+//! warnings and coded `info` messages included, each as a [`Diagnostic`]
+//! with its [`Level`] and, where the reporter knew it, the directory it is
+//! about. The core codes its own messages that mirror a line a reference
+//! generator logs, such as [`UNMERGEABLE_EXPRESSION`], so the parity harness
+//! can hold a run's messages to the reference's by cause rather than by
+//! wording.
 
 /// The run cannot be set up: an option, `MODULE.bazel` or a directory to
 /// update is invalid.
@@ -53,6 +61,13 @@ pub const EMIT: &str = "core/emit";
 pub const DIFF: &str = "core/diff";
 /// The driver failed.
 pub const DRIVER: &str = "core/driver";
+/// A merged attribute whose existing value is an expression the merge
+/// cannot combine with the generated one, so it is left as it is: Gazelle's
+/// `could not merge expression` line.
+pub const UNMERGEABLE_EXPRESSION: &str = "core/unmergeable-expression";
+/// A second rule of a label the index already holds, which the index drops:
+/// Gazelle's `multiple rules found with label` line.
+pub const DUPLICATE_LABEL: &str = "core/duplicate-label";
 /// The name, under a language, of a callback failure without a code.
 pub const CALLBACK_ERROR: &str = "callback-error";
 /// The name, under a language, of an error a callback reported without a
@@ -65,12 +80,75 @@ pub fn qualified(owner: &str, name: &str) -> String {
     format!("{owner}/{name}")
 }
 
+/// How serious a reported message is, for [`Diagnostic`]: an error of
+/// severity error, failing or critical; a warning; or an `info` message,
+/// a line the run logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    Error,
+    Warning,
+    Info,
+}
+
+/// A coded message a run reported: its level, its code, and the directory
+/// it is about, relative to the repository root (`""` for the root), when
+/// the reporter knew it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Diagnostic {
+    pub level: Level,
+    pub code: String,
+    pub subject: Option<String>,
+}
+
+/// The directory a message about the path `rel` (relative to the
+/// repository root `root`, a file or a directory) is about: `rel` when it
+/// is a directory, else the directory holding it.
+pub fn subject_of(root: &std::path::Path, rel: &str) -> String {
+    if rel.is_empty() || root.join(rel).is_dir() {
+        return rel.to_owned();
+    }
+    rel.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned()
+}
+
+/// A line a stage logs, with the code of what it is about when it mirrors a
+/// line a reference generator logs, and the directory it is about, when the
+/// stage knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    pub code: Option<&'static str>,
+    pub subject: Option<String>,
+}
+
+impl Note {
+    /// A line that mirrors a reference generator's line of cause `code`.
+    pub fn coded(code: &'static str, text: String) -> Note {
+        Note {
+            text,
+            code: Some(code),
+            subject: None,
+        }
+    }
+}
+
+impl From<String> for Note {
+    fn from(text: String) -> Note {
+        Note {
+            text,
+            code: None,
+            subject: None,
+        }
+    }
+}
+
 /// An error and the codes of its causes: one, or several when it joins
-/// several errors into one message.
+/// several errors into one message; and the directory it is about, when
+/// known (see [`Diagnostic`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coded {
     pub codes: Vec<String>,
     pub text: String,
+    pub subject: Option<String>,
 }
 
 impl Coded {
@@ -78,15 +156,24 @@ impl Coded {
         Coded {
             codes: vec![code.to_owned()],
             text: text.into(),
+            subject: None,
         }
     }
 
-    /// `errors` as one error, their texts joined by newlines, or None when
-    /// there are none.
-    pub fn joined(errors: Vec<Coded>) -> Option<Coded> {
-        if errors.is_empty() {
-            return None;
+    /// This error, about the directory `rel`.
+    pub fn about(self, rel: &str) -> Coded {
+        Coded {
+            subject: Some(rel.to_owned()),
+            ..self
         }
+    }
+
+    /// `errors` as one error, their texts joined by newlines, about the
+    /// directory they are all about, if they are about one; None when there
+    /// are none.
+    pub fn joined(errors: Vec<Coded>) -> Option<Coded> {
+        let subject = errors.first()?.subject.clone();
+        let subject = subject.filter(|s| errors.iter().all(|e| e.subject.as_ref() == Some(s)));
         let mut codes = Vec::new();
         let mut texts = Vec::with_capacity(errors.len());
         for e in errors {
@@ -100,6 +187,7 @@ impl Coded {
         Some(Coded {
             codes,
             text: texts.join("\n"),
+            subject,
         })
     }
 }
@@ -124,6 +212,13 @@ mod tests {
         .unwrap();
         assert_eq!(joined.text, "a\nb\nc");
         assert_eq!(joined.codes, [BUILD_FILE, DIRECTIVE_FILE]);
+        assert_eq!(joined.subject, None);
+        let about = Coded::joined(vec![
+            Coded::new(BUILD_FILE, "a").about("x"),
+            Coded::new(DIRECTIVE_FILE, "b").about("x"),
+        ])
+        .unwrap();
+        assert_eq!(about.subject.as_deref(), Some("x"));
         assert_eq!(Coded::joined(Vec::new()), None);
         assert_eq!(
             qualified("js", "unknown-dependency"),

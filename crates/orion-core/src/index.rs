@@ -35,6 +35,7 @@ use orion_axl::host::LackingAttr;
 use orion_axl::values::{Import, ImportSpec};
 
 use crate::config::ResolveConfig;
+use crate::failure::{self, Note};
 use crate::label::Label;
 use crate::lookup;
 
@@ -175,7 +176,7 @@ impl RuleIndex {
     /// provider named by label provides an import once with a rule or
     /// another provider of its label and language, as the rule when there is
     /// one.
-    pub fn finish(&mut self, log: &mut Vec<String>) {
+    pub fn finish(&mut self, log: &mut Vec<Note>) {
         let mut kept = Vec::with_capacity(self.records.len());
         for r in std::mem::take(&mut self.records) {
             if r.origin != Origin::Rule {
@@ -183,7 +184,13 @@ impl RuleIndex {
                 continue;
             }
             if self.by_label.contains_key(&r.label) {
-                log.push(format!("multiple rules found with label {}", r.label));
+                log.push(Note {
+                    subject: Some(r.label.pkg.clone()),
+                    ..Note::coded(
+                        failure::DUPLICATE_LABEL,
+                        format!("multiple rules found with label {}", r.label),
+                    )
+                });
                 kept.push(r);
                 continue;
             }
@@ -516,7 +523,16 @@ mod tests {
         ix.add(record("b", "b", &["a/f.json"], &[]));
         let mut log = Vec::new();
         ix.finish(&mut log);
-        assert_eq!(log, ["multiple rules found with label //a"]);
+        assert_eq!(
+            log,
+            [Note {
+                subject: Some("a".to_owned()),
+                ..Note::coded(
+                    failure::DUPLICATE_LABEL,
+                    "multiple rules found with label //a".to_owned()
+                )
+            }]
+        );
         let found: Vec<String> = ix
             .lacking(&spec("x", "a/f.json"), "x")
             .map(|(f, l)| format!("{} {} {}", f.label, l.file, l.attrs[0].attr))

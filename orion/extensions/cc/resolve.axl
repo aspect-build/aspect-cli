@@ -285,7 +285,7 @@ def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, t
             continue
         status, label, msg = _resolve_include(ctx, rule, cfg, inc)
         if status == "ambiguous":
-            ctx.report("info", msg)
+            ctx.report("info", msg, code = "ambiguous-include")
         elif status == "missing_module":
             ctx.report("info", msg)
             continue
@@ -294,7 +294,7 @@ def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, t
         elif status == "unresolved":
             if not inc["system"]:
                 if cfg["unresolved_deps"] == "warn":
-                    ctx.report("info", msg)
+                    ctx.report("info", msg, code = "unresolved-include")
                 elif cfg["unresolved_deps"] == "error":
                     ctx.report("failing", "  " + msg, code = "unresolved-include")
             continue

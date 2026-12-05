@@ -1606,8 +1606,12 @@ moves `library = ":x",  # keep` to `embed` all the same.
 - `ctx.report(severity, message, path = None, code = None)` reports a message (see
   Errors). `path`, relative to the repository root (`""` for the root), names the
   file or directory it is about; the message is printed after that path made
-  absolute, as Gazelle prints a file's path. `code` names an error's cause with a
-  failure code. What a callback prints and reports keeps its order.
+  absolute, as Gazelle prints a file's path. `code` names the message's cause with
+  a failure code, or a list of them for a message that joins several; a coded
+  `info` or `warning` message is a diagnostic (see Errors), so a line that mirrors
+  one a reference logs, such as gazelle_cc's `could not find a library providing
+  header` under `cc_unresolved_deps warn`, carries the code of its cause. What a
+  callback prints and reports keeps its order.
 - In `configure` and `generate`, `ctx.list_dir(rel)` (a directory's `files` and
   `dirs`, sorted, a symbolic link counting as a file, or `None`) and
   `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
@@ -2034,6 +2038,17 @@ it (`orion_core::Output::failure_codes`, `crates/orion-core/src/failure.rs`); th
 harness reads them from the run, never from its messages, and a tier-3 finding's key
 names them (see Tier 3).
 
+**Diagnostics.** `orion_core::Output::diagnostics` lists every coded message a run
+reported, one per code: its level (error, for severity error, failing or critical;
+warning; or info, for a coded `info` message or core log line), its code and, where
+the reporter knew it, the directory it is about (a report's `path`, or its file's
+directory; the directory of a BUILD file, directive or label the core reports on).
+The core codes its own log lines that mirror a reference's:
+`core/unmergeable-expression` (Gazelle's `could not merge expression`) and
+`core/duplicate-label` (`multiple rules found with label`), and under
+`aspect_gazelle` the directive errors it logs rather than reports
+(`core/unknown-directive`, `core/invalid-directive`).
+
 | Code | Cause |
 | --- | --- |
 | `core/setup` | an option, `MODULE.bazel` or a directory to update is invalid |
@@ -2054,6 +2069,7 @@ names them (see Tier 3).
 | `core/emit` | a file cannot be written |
 | `core/diff` | diff mode found a BUILD file to change |
 | `core/driver` | the driver failed |
+| `core/unmergeable-expression`, `core/duplicate-label` | diagnostics only, never failures: an attribute value the merge leaves as it is, a second rule of a label the index holds |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
 | `<lang>/duplicate-rule` | `generate` emitted two rules of one name; for proto, two proto packages of a directory (in file mode, two files) would generate one rule name (see [Known differences](#known-differences)) |

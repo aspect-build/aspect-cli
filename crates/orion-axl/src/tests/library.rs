@@ -109,6 +109,7 @@ def _generate(ctx):
     print("first")
     ctx.report("warning", "second", path = "a/BUILD.bazel", code = "second-cause")
     print("third")
+    ctx.report("info", "fourth", code = ["a-cause", "b-cause"])
     ctx.index_dirs(["x/y", ""])
 "#;
 
@@ -133,9 +134,15 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
                 severity: Severity::Warning,
                 message: "second".into(),
                 path: Some("a/BUILD.bazel".into()),
-                code: Some("second-cause".into()),
+                codes: vec!["second-cause".into()],
             },
             Message::Print("third".into()),
+            Message::Report {
+                severity: Severity::Info,
+                message: "fourth".into(),
+                path: None,
+                codes: vec!["a-cause".into(), "b-cause".into()],
+            },
         ]
     );
     assert_eq!(out.index_dirs, vec!["x/y", ""]);
@@ -146,6 +153,8 @@ fn an_unknown_severity_an_invalid_code_and_an_absolute_index_dir_fail() {
     for body in [
         r#"ctx.report("fatal", "x")"#,
         r#"ctx.report("error", "x", code = "Bad")"#,
+        r#"ctx.report("info", "x", code = [])"#,
+        r#"ctx.report("info", "x", code = ["ok", 1])"#,
         r#"fail("x", code = [])"#,
         r#"fail("x", code = "a--b")"#,
         r#"ctx.index_dirs(["/abs"])"#,
@@ -301,7 +310,7 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
                 severity: Severity::Info,
                 message: s("fixed p"),
                 path: None,
-                code: None,
+                codes: vec![],
             }]
         );
         let started = w
@@ -518,7 +527,7 @@ def _resolve(ctx, rule):
             severity: Severity::Error,
             message: "//me:me: no rule provides import \"gone\" of language lang".into(),
             path: Some("me/a.x".into()),
-            code: Some("unresolved-import".into()),
+            codes: vec!["unresolved-import".into()],
         }]
     );
 }
@@ -643,7 +652,7 @@ fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_the
         severity: Severity::Warning,
         message: message.into(),
         path: None,
-        code: Some("unresolved-import".into()),
+        codes: vec!["unresolved-import".into()],
     };
     assert_eq!(
         out.messages,

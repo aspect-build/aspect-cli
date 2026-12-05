@@ -536,6 +536,11 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 stdout: Vec::new(),
                 stderr: format!("{e:#}\n"),
                 failure_codes: [orion_core::failure::LOAD.to_owned()].into(),
+                diagnostics: vec![orion_core::failure::Diagnostic {
+                    level: orion_core::failure::Level::Error,
+                    code: orion_core::failure::LOAD.to_owned(),
+                    subject: None,
+                }],
             })
         });
         Ok(OrionWatch {

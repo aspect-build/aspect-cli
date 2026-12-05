@@ -47,6 +47,7 @@ use orion_axl::values::SelectMerge;
 use orion_axl::view::ExprValue;
 use orion_extract::bazel_glob::{Glob, Tree};
 
+use crate::failure::{self, Note};
 use crate::label::Label;
 use crate::provides::package_file;
 use crate::rule::{File, KindInfo, Rule, string_value};
@@ -122,7 +123,7 @@ pub fn merge_rules(
     filename: &str,
     opts: MergeOptions,
     globs: Globs<'_>,
-    log: &mut Vec<String>,
+    log: &mut Vec<Note>,
 ) {
     if dst.should_keep() {
         return;
@@ -181,8 +182,11 @@ pub fn merge_rules(
     dst.private = src.private.clone();
 }
 
-fn could_not_merge(filename: &str, e: &Expr) -> String {
-    format!("{}: could not merge expression", position(filename, e))
+fn could_not_merge(filename: &str, e: &Expr) -> Note {
+    Note::coded(
+        failure::UNMERGEABLE_EXPRESSION,
+        format!("{}: could not merge expression", position(filename, e)),
+    )
 }
 
 /// `e`'s span in `filename`, as Gazelle prints it.
@@ -531,7 +535,7 @@ fn merge_attr_values(
     opts: MergeOptions,
     globs: Globs<'_>,
     filename: &str,
-    log: &mut Vec<String>,
+    log: &mut Vec<Note>,
 ) -> Result<Option<Expr>, ()> {
     let selects = if src.is_some() {
         selects
@@ -639,7 +643,7 @@ fn merge_glob(
     opts: MergeOptions,
     globs: Globs<'_>,
     filename: &str,
-    log: &mut Vec<String>,
+    log: &mut Vec<Note>,
 ) -> Result<Option<Expr>, ()> {
     let existing = Glob::from_call(p.glob);
     let generated = src.and_then(generated_glob);
@@ -739,15 +743,18 @@ fn report_lost_files(
     dst: &AssignExpr,
     tree: &Tree<'_>,
     filename: &str,
-    log: &mut Vec<String>,
+    log: &mut Vec<Note>,
 ) {
     let key = dst.lhs.as_ident().unwrap_or_default();
     let at = position(filename, &dst.rhs);
     let fix = format!("mark {key} # keep to keep the glob");
     let Some(existing) = existing else {
-        log.push(format!(
-            "{at}: {key}: the merge changes a glob whose arguments are not literals, so files it matched may drop out; {fix}"
-        ));
+        log.push(
+            format!(
+                "{at}: {key}: the merge changes a glob whose arguments are not literals, so files it matched may drop out; {fix}"
+            )
+            .into(),
+        );
         return;
     };
     let held = match merged {
@@ -769,9 +776,9 @@ fn report_lost_files(
     if lost.len() > LOST_FILES_SHOWN {
         named.push_str(&format!(" and {} more", lost.len() - LOST_FILES_SHOWN));
     }
-    log.push(format!(
-        "{at}: {key}: the merge drops {named}, which this glob matched; {fix}"
-    ));
+    log.push(
+        format!("{at}: {key}: the merge drops {named}, which this glob matched; {fix}").into(),
+    );
 }
 
 /// The files of `tree`'s package that `e`, a merged value, holds: the
@@ -1596,6 +1603,7 @@ mod tests {
             Globs::default(),
             &mut log,
         );
+        let log = log.into_iter().map(|n| n.text).collect();
         (String::from_utf8(f.format()).unwrap(), log)
     }
 
@@ -1621,6 +1629,7 @@ mod tests {
             Globs { mode, tree },
             &mut log,
         );
+        let log = log.into_iter().map(|n| n.text).collect();
         (String::from_utf8(f.format()).unwrap(), log)
     }
 
@@ -1672,6 +1681,22 @@ mod tests {
         let (got, log) = merged_globs(generated, user, GlobMode::User, Some(&tree));
         assert_eq!(got, user);
         assert_eq!(log, ["BUILD:3.12-3.27: could not merge expression"]);
+        let (src, mut dst) = (rules(generated).remove(0), file(user));
+        let mut notes = Vec::new();
+        merge_rules(
+            &src,
+            &mut dst.rules[0],
+            &["srcs".to_owned()],
+            SelectMerge::Platforms,
+            "BUILD",
+            MergeOptions::default(),
+            Globs {
+                mode: GlobMode::User,
+                tree: Some(&tree),
+            },
+            &mut notes,
+        );
+        assert_eq!(notes[0].code, Some(failure::UNMERGEABLE_EXPRESSION));
     }
 
     #[test]

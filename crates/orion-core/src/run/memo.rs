@@ -325,7 +325,7 @@ impl Dirty {
 pub(super) struct Finished {
     records: Vec<Record>,
     pub index: Arc<RuleIndex>,
-    pub log: Vec<String>,
+    pub log: Vec<crate::failure::Note>,
 }
 
 /// Each directory's entries of one cycle, by directory.

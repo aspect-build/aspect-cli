@@ -247,7 +247,7 @@ fn report_method<'v>(
     severity: &str,
     message: &str,
     path: NoneOr<String>,
-    code: NoneOr<String>,
+    code: NoneOr<Value<'v>>,
 ) -> anyhow::Result<NoneType> {
     crate::report::report(
         eval,
@@ -471,13 +471,14 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
 
     /// Report `message` with `severity` ("info", "warning", "error" or
     /// "failing"), about the file at `path` (relative to the repository
-    /// root) when given; `code` names an error's cause with a failure code.
+    /// root) when given; `code` names the message's cause with a failure
+    /// code, or a list of them for a message that joins several.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
-        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         report_method(eval, severity, message, path, code)
@@ -570,13 +571,14 @@ fn fix_context_methods(registry: &mut MethodsBuilder) {
 
     /// Report `message` with `severity` ("info", "warning", "error" or
     /// "failing"), about the file at `path` (relative to the repository
-    /// root) when given; `code` names an error's cause with a failure code.
+    /// root) when given; `code` names the message's cause with a failure
+    /// code, or a list of them for a message that joins several.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
-        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         report_method(eval, severity, message, path, code)
@@ -631,13 +633,14 @@ fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
 
     /// Report `message` with `severity` ("info", "warning", "error" or
     /// "failing"), about the file at `path` (relative to the repository
-    /// root) when given; `code` names an error's cause with a failure code.
+    /// root) when given; `code` names the message's cause with a failure
+    /// code, or a list of them for a message that joins several.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
-        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         report_method(eval, severity, message, path, code)
@@ -786,7 +789,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                         unresolved,
                         message,
                         None,
-                        Some(UNRESOLVED_IMPORT.to_owned()),
+                        Some(eval.heap().alloc(UNRESOLVED_IMPORT)),
                     )?;
                 }
             }
@@ -999,13 +1002,14 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// Report `message` with `severity` ("info", "warning", "error" or
     /// "failing"), about the file at `path` (relative to the repository
-    /// root) when given; `code` names an error's cause with a failure code.
+    /// root) when given; `code` names the message's cause with a failure
+    /// code, or a list of them for a message that joins several.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
-        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] code: NoneOr<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         report_method(eval, severity, message, path, code)

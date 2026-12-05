@@ -406,7 +406,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
                 bin_name = paths.base(f).removesuffix(".py")
                 err = _collision(ctx, bin_name, PY_BINARY)
                 if err != None:
-                    ctx.report("info", 'failed to generate target "%s" of kind "%s": %s' % (_label(ctx.rel, bin_name), _mapped_kind(ctx, PY_BINARY), err))
+                    ctx.report("info", 'failed to generate target "%s" of kind "%s": %s' % (_label(ctx.rel, bin_name), _mapped_kind(ctx, PY_BINARY), err), code = "name-clash")
                     continue
                 t = new_target(PY_BINARY, bin_name)
                 for v in vis:

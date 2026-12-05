@@ -1926,7 +1926,7 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
         joined = "".join(["\n\n" + e for _, e in errors])
         if cfg["validate"] == "error":
             fail("Failed to validate dependencies for target %s:%s\n" % (go_quote(ctx.label), joined), code = sorted({c: True for c, _ in errors}.keys()))
-        print("Warning: Failed to validate dependencies for target %s:%s" % (go_quote(ctx.label), joined))
+        ctx.report("info", "Warning: Failed to validate dependencies for target %s:%s" % (go_quote(ctx.label), joined), code = sorted({c: True for c, _ in errors}.keys()))
     for d in info["static_deps"]:
         add(deps, d)
     if rule.kind == "ts_project":

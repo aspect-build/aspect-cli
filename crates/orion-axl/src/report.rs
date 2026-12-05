@@ -19,9 +19,11 @@
 //! nothing.
 //!
 //! `code` names the cause of an error with a failure code, lowercase words
-//! joined by `-` (`unknown-dependency`), which the core qualifies with the
-//! language and returns with the run's output (`orion_core::failure`), so
-//! a caller tells causes apart without reading messages. Extension files get
+//! joined by `-` (`unknown-dependency`), or with a list of them for a
+//! message that joins several, which the core qualifies with the language
+//! and returns with the run's output (`orion_core::failure`), so a caller
+//! tells causes apart without reading messages. A coded `info` or `warning`
+//! message is returned too, as a diagnostic, not a failure. Extension files get
 //! this `fail` in place of Starlark's ([`register_fail`]): it fails as
 //! Starlark's does, with the same message, and carries the codes, one or a
 //! list for a failure that joins several errors, in the error
@@ -84,13 +86,13 @@ pub enum Message {
     Print(String),
     /// A message `ctx.report` reported. `path` is relative to the
     /// repository root; the core prints it absolute before the message, as
-    /// Gazelle prints a file's path. `code` is the failure code of its
-    /// cause, unqualified.
+    /// Gazelle prints a file's path. `codes` are the codes of its causes,
+    /// unqualified.
     Report {
         severity: Severity,
         message: String,
         path: Option<String>,
-        code: Option<String>,
+        codes: Vec<String>,
     },
 }
 
@@ -116,19 +118,21 @@ impl PrintHandler for Log {
     }
 }
 
-/// `ctx.report` on any ctx: checks the severity and the code and appends
-/// the message to the log of the worker running the call.
+/// `ctx.report` on any ctx: checks the severity and the code (a string or
+/// a list of them) and appends the message to the log of the worker running
+/// the call.
 pub(crate) fn report(
     eval: &Evaluator,
     severity: &str,
     message: &str,
     path: Option<String>,
-    code: Option<String>,
+    code: Option<Value>,
 ) -> anyhow::Result<()> {
     let severity = Severity::parse(severity)?;
-    if let Some(c) = &code {
-        check_code(c)?;
-    }
+    let codes = match code {
+        Some(c) => unpack_codes("ctx.report", c)?,
+        None => Vec::new(),
+    };
     let log = eval
         .extra
         .and_then(|e| e.downcast_ref::<Log>())
@@ -137,7 +141,7 @@ pub(crate) fn report(
         severity,
         message: message.to_owned(),
         path,
-        code,
+        codes,
     });
     Ok(())
 }
@@ -197,8 +201,9 @@ fn check_code(code: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The codes `fail`'s `code` names: a string, or a non-empty list of them.
-fn unpack_codes(code: Value) -> anyhow::Result<Vec<String>> {
+/// The codes the `code` argument of `caller` (`fail` or `ctx.report`)
+/// names: a string, or a non-empty list of them.
+fn unpack_codes(caller: &str, code: Value) -> anyhow::Result<Vec<String>> {
     let codes: Vec<String> = if let Some(c) = code.unpack_str() {
         vec![c.to_owned()]
     } else if let Some(list) = ListRef::from_value(code) {
@@ -206,15 +211,15 @@ fn unpack_codes(code: Value) -> anyhow::Result<Vec<String>> {
             .iter()
             .map(|v| {
                 v.unpack_str().map(str::to_owned).ok_or_else(|| {
-                    anyhow::anyhow!("fail: code must be a string or a list of strings")
+                    anyhow::anyhow!("{caller}: code must be a string or a list of strings")
                 })
             })
             .collect::<anyhow::Result<_>>()?
     } else {
-        anyhow::bail!("fail: code must be a string or a list of strings");
+        anyhow::bail!("{caller}: code must be a string or a list of strings");
     };
     if codes.is_empty() {
-        anyhow::bail!("fail: code is an empty list");
+        anyhow::bail!("{caller}: code is an empty list");
     }
     for c in &codes {
         check_code(c)?;
@@ -246,7 +251,7 @@ pub fn register_fail(builder: &mut GlobalsBuilder) {
             None => anyhow::Error::msg(message),
             Some(code) => anyhow::Error::new(CodedFailure {
                 message,
-                codes: unpack_codes(code).map_err(starlark::Error::from)?,
+                codes: unpack_codes("fail", code).map_err(starlark::Error::from)?,
             }),
         };
         Err(starlark::Error::new_kind(starlark::ErrorKind::Fail(cause)))

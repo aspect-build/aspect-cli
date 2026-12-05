@@ -268,6 +268,7 @@ fn session(engine: &Arc<OrionEngine>, input: &EngineInput<'_>) -> Result<Watch, 
                 stdout: out.stdout.into_bytes(),
                 stderr: out.stderr,
                 failure_codes: out.failure_codes.into_iter().collect(),
+                diagnostics: Vec::new(),
             })
     });
     Ok(Watch::new(load, Options { jobs: 0, ..options }))

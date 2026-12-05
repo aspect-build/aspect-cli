@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::directive;
 use crate::errno::go_io_error;
-use crate::failure::{self, Coded};
+use crate::failure::{self, Coded, Note};
 use crate::gitignore::GitIgnore;
 use crate::glob;
 use crate::rule::{File, match_build_file};
@@ -510,6 +510,17 @@ pub enum Logged {
     /// A line printed to stdout and also logged, as aspect-gazelle's runner
     /// reports a `.gitignore` it cannot read.
     StdoutAndLog(String),
+    /// A coded line logged ([`Note`]).
+    Note(Note),
+}
+
+impl From<Note> for Logged {
+    fn from(n: Note) -> Logged {
+        match n.code {
+            None => Logged::Log(n.text),
+            Some(_) => Logged::Note(n),
+        }
+    }
 }
 
 /// Each listed directory's information and the errors listing it gave, by
@@ -931,10 +942,13 @@ impl DirCache {
                     }
                 }
             }
-            Err(e) => errs.push(Coded::new(
-                failure::UNREADABLE_DIR,
-                format!("open {}: {}", dir.display(), go_io_error(&e)),
-            )),
+            Err(e) => errs.push(
+                Coded::new(
+                    failure::UNREADABLE_DIR,
+                    format!("open {}: {}", dir.display(), go_io_error(&e)),
+                )
+                .about(rel),
+            ),
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -960,7 +974,7 @@ impl DirCache {
             }
             match File::load(&path, rel, &self.profile) {
                 Ok(f) => file = Some(f),
-                Err(e) => errs.push(Coded::new(failure::BUILD_FILE, e.to_string())),
+                Err(e) => errs.push(Coded::new(failure::BUILD_FILE, e.to_string()).about(rel)),
             }
         }
         let mut deps = Vec::new();
@@ -968,7 +982,7 @@ impl DirCache {
             && let Err(e) =
                 expand_directive_files(f, &self.root, &mut deps, &|dep| self.note_read(dep))
         {
-            errs.push(Coded::new(failure::DIRECTIVE_FILE, e));
+            errs.push(Coded::new(failure::DIRECTIVE_FILE, e).about(rel));
         }
         let mut child_log = Vec::new();
         let child = parent_walk.child(rel, file.as_ref(), &mut child_log);
@@ -1247,7 +1261,7 @@ pub struct WalkResult<C> {
 /// the root), its path, its BUILD file and walk configuration, returns its
 /// configuration, its errors and the messages to log as it is configured, or
 /// a fatal error.
-pub type Configure<'a, C> = dyn FnMut(&C, &str, Option<&File>, &Arc<WalkConfig>) -> Result<(C, Vec<Coded>, Vec<String>), Coded>
+pub type Configure<'a, C> = dyn FnMut(&C, &str, Option<&File>, &Arc<WalkConfig>) -> Result<(C, Vec<Coded>, Vec<Note>), Coded>
     + 'a;
 
 /// The walk of one run: the directory cache and what was visited, which
@@ -1474,7 +1488,7 @@ impl<C: Clone> Walker<C> {
         let config = if !contained_by_parent && !self.visits.contains_key(rel) {
             let (c, errs, log) = configure(parent, rel, info.file.as_ref(), &wc)?;
             self.errors.extend(Coded::joined(errs));
-            self.log.extend(log.into_iter().map(Logged::Log));
+            self.log.extend(log.into_iter().map(Logged::from));
             self.configured.push(rel.to_owned());
             c
         } else {
@@ -1723,7 +1737,7 @@ mod tests {
             .into_iter()
             .flat_map(|v| v.4)
             .map(|l| match l {
-                Logged::Log(t) | Logged::StdoutAndLog(t) => t,
+                Logged::Log(t) | Logged::StdoutAndLog(t) | Logged::Note(Note { text: t, .. }) => t,
             })
             .collect();
         assert!(

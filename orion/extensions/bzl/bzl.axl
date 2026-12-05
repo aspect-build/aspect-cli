@@ -152,7 +152,7 @@ def _dep(ctx: orion.RuleContext, origin: tuple, imp: str) -> list[str]:
     key = labels.format(label)
     found = ctx.find(LANG, key)
     if not found:
-        ctx.report("info", "%s: %s (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, orion.go_quote(imp), key))
+        ctx.report("info", "%s: %s (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, orion.go_quote(imp), key), code = "unresolved-import")
     return [ctx.relative(m.label) for m in found]
 
 def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:

@@ -123,6 +123,10 @@ pub struct Output {
     /// error, failing or critical the run reported, and of whatever else
     /// failed it.
     pub failure_codes: BTreeSet<String>,
+    /// Every coded message the run reported, errors, warnings and coded
+    /// `info` messages, one per code, sorted and without repeats: what a
+    /// caller holds to another generator's messages by cause.
+    pub diagnostics: Vec<failure::Diagnostic>,
 }
 
 /// How serious an error is, as Gazelle's severities.
@@ -146,15 +150,24 @@ enum Event {
     Log(String),
     /// A line for stdout that is also logged.
     StdoutAndLog(String),
+    /// A log line with the codes of what it is about and the directory it
+    /// is about, if known: a coded `info` report, or a core message that
+    /// mirrors a line a reference generator logs.
+    Note {
+        text: String,
+        codes: Vec<String>,
+        subject: Option<String>,
+    },
     /// A line a callback printed.
     Print(String),
     /// An error, from a language when `lang` is set, with the failure
-    /// codes of its causes.
+    /// codes of its causes and the directory it is about, if known.
     Error {
         severity: Severity,
         lang: Option<String>,
         text: String,
         codes: Vec<String>,
+        subject: Option<String>,
     },
     /// The run fails without a message: diff mode found a file to change.
     Fail,
@@ -165,6 +178,7 @@ impl From<walk::Logged> for Event {
         match l {
             walk::Logged::Log(t) => Event::Log(t),
             walk::Logged::StdoutAndLog(t) => Event::StdoutAndLog(t),
+            walk::Logged::Note(n) => Event::logged(n, None),
         }
     }
 }
@@ -176,6 +190,20 @@ impl Event {
             lang: None,
             text: e.text,
             codes: e.codes,
+            subject: e.subject,
+        }
+    }
+
+    /// The event of a line a stage logged about the directory `rel`, if it
+    /// is about one: a note when it is coded, else a log line.
+    fn logged(n: failure::Note, rel: Option<&str>) -> Event {
+        match n.code {
+            None => Event::Log(n.text),
+            Some(code) => Event::Note {
+                text: n.text,
+                codes: vec![code.to_owned()],
+                subject: n.subject.or_else(|| rel.map(str::to_owned)),
+            },
         }
     }
 
@@ -195,17 +223,19 @@ impl Event {
             lang: Some(lang.to_owned()),
             text: text.into(),
             codes: vec![code.to_owned()],
+            subject: None,
         }
     }
 }
 
 /// The events of what a callback of language `lang` (None for the driver)
-/// said: prints as they are, `info` reports as log lines and warnings and
-/// errors with their severity, each after the absolute path of the file or
-/// directory it is about (`""` is the repository root). A report's code is
-/// qualified with the language, `driver` for the driver; an error, of
-/// severity error or failing, reported without one gets
-/// [`failure::REPORT_ERROR`].
+/// said: prints as they are, `info` reports as log lines (notes, when coded)
+/// and warnings and errors with their severity, each after the absolute
+/// path of the file or directory it is about (`""` is the repository root),
+/// which is the directory, or the file's, the event is about
+/// ([`failure::subject_of`]). A report's codes are qualified with the
+/// language, `driver` for the driver; an error, of severity error or
+/// failing, reported without one gets [`failure::REPORT_ERROR`].
 fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
     messages
         .into_iter()
@@ -215,43 +245,45 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                 severity,
                 message,
                 path,
-                code,
+                mut codes,
             } => {
-                let code = match (code, severity) {
-                    (None, orion_axl::Severity::Error | orion_axl::Severity::Failing) => {
-                        Some(failure::REPORT_ERROR.to_owned())
-                    }
-                    (code, _) => code,
-                };
-                let codes: Vec<String> = code
+                if codes.is_empty()
+                    && matches!(
+                        severity,
+                        orion_axl::Severity::Error | orion_axl::Severity::Failing
+                    )
+                {
+                    codes.push(failure::REPORT_ERROR.to_owned());
+                }
+                let codes: Vec<String> = codes
                     .iter()
                     .map(|c| failure::qualified(lang.unwrap_or("driver"), c))
                     .collect();
+                let subject = path.as_deref().map(|p| failure::subject_of(root, p));
                 let text = match path {
                     Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
                     Some(p) => format!("{}: {message}", root.join(p).display()),
                     None => message,
                 };
-                match severity {
-                    orion_axl::Severity::Info => Event::Log(text),
-                    orion_axl::Severity::Warning => Event::Error {
-                        severity: Severity::Warning,
-                        lang: lang.map(str::to_owned),
-                        text,
-                        codes,
-                    },
-                    orion_axl::Severity::Error => Event::Error {
-                        severity: Severity::Error,
-                        lang: lang.map(str::to_owned),
-                        text,
-                        codes,
-                    },
-                    orion_axl::Severity::Failing => Event::Error {
-                        severity: Severity::Failing,
-                        lang: lang.map(str::to_owned),
-                        text,
-                        codes,
-                    },
+                let severity = match severity {
+                    orion_axl::Severity::Info if codes.is_empty() => return Event::Log(text),
+                    orion_axl::Severity::Info => {
+                        return Event::Note {
+                            text,
+                            codes,
+                            subject,
+                        };
+                    }
+                    orion_axl::Severity::Warning => Severity::Warning,
+                    orion_axl::Severity::Error => Severity::Error,
+                    orion_axl::Severity::Failing => Severity::Failing,
+                };
+                Event::Error {
+                    severity,
+                    lang: lang.map(str::to_owned),
+                    text,
+                    codes,
+                    subject,
                 }
             }
         })
@@ -276,6 +308,7 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
         lang: Some(e.language.clone()),
         text: e.to_string(),
         codes,
+        subject: None,
     });
     events
 }
@@ -314,6 +347,7 @@ struct Reporter {
     stdout: Vec<u8>,
     stderr: String,
     codes: BTreeSet<String>,
+    diagnostics: BTreeSet<failure::Diagnostic>,
 }
 
 impl Reporter {
@@ -331,6 +365,18 @@ impl Reporter {
             stdout: Vec::new(),
             stderr: String::new(),
             codes: BTreeSet::new(),
+            diagnostics: BTreeSet::new(),
+        }
+    }
+
+    /// Records a diagnostic of `level` per code of `codes`.
+    fn diagnose(&mut self, level: failure::Level, codes: &[String], subject: &Option<String>) {
+        for code in codes {
+            self.diagnostics.insert(failure::Diagnostic {
+                level,
+                code: code.clone(),
+                subject: subject.clone(),
+            });
         }
     }
 
@@ -341,6 +387,14 @@ impl Reporter {
                 self.stdout.extend_from_slice(t.as_bytes());
                 self.stdout.push(b'\n');
                 self.line(&t);
+            }
+            Event::Note {
+                text,
+                codes,
+                subject,
+            } => {
+                self.diagnose(failure::Level::Info, &codes, &subject);
+                self.line(&text);
             }
             Event::Print(t) => {
                 self.stderr.push_str(&t);
@@ -355,7 +409,13 @@ impl Reporter {
                 lang,
                 text,
                 codes,
+                subject,
             } => {
+                let level = match severity {
+                    Severity::Warning => failure::Level::Warning,
+                    _ => failure::Level::Error,
+                };
+                self.diagnose(level, &codes, &subject);
                 match severity {
                     Severity::Critical => {
                         self.failed = true;
@@ -414,6 +474,7 @@ impl Reporter {
         self.line(&e.text);
         self.failed = true;
         self.stopped = true;
+        self.diagnose(failure::Level::Error, &e.codes, &e.subject);
         self.codes.extend(e.codes);
     }
 
@@ -455,6 +516,7 @@ impl Reporter {
             stdout: self.stdout,
             stderr: self.stderr,
             failure_codes: self.codes,
+            diagnostics: self.diagnostics.into_iter().collect(),
         }
     }
 }
@@ -2292,7 +2354,7 @@ impl Session {
         rel: &str,
         f: Option<&File>,
         wc: &Arc<WalkConfig>,
-    ) -> Result<(Config, Vec<Coded>, Vec<String>), Coded> {
+    ) -> Result<(Config, Vec<Coded>, Vec<failure::Note>), Coded> {
         let mut c = parent.clone();
         c.walk = wc.clone();
         c.valid_build_file_names = wc.valid_build_file_names.clone();
@@ -2311,12 +2373,15 @@ impl Session {
             }
             let unknown = crate::language::directive_errors(f, &self.known);
             if self.options.aspect_gazelle && !self.options.strict {
-                log.extend(unknown);
+                log.extend(unknown.into_iter().map(|e| failure::Note {
+                    subject: Some(rel.to_owned()),
+                    ..failure::Note::coded(failure::UNKNOWN_DIRECTIVE, e)
+                }));
             } else {
                 errs.extend(
                     unknown
                         .into_iter()
-                        .map(|e| Coded::new(failure::UNKNOWN_DIRECTIVE, e)),
+                        .map(|e| Coded::new(failure::UNKNOWN_DIRECTIVE, e).about(rel)),
                 );
             }
             let (core, logged) = configure_core(
@@ -2328,9 +2393,12 @@ impl Session {
             );
             errs.extend(
                 core.into_iter()
-                    .map(|e| Coded::new(failure::INVALID_DIRECTIVE, e)),
+                    .map(|e| Coded::new(failure::INVALID_DIRECTIVE, e).about(rel)),
             );
-            log.extend(logged);
+            log.extend(logged.into_iter().map(|e| failure::Note {
+                subject: Some(rel.to_owned()),
+                ..failure::Note::coded(failure::INVALID_DIRECTIVE, e)
+            }));
         }
         Ok((c, errs, log))
     }
@@ -3045,7 +3113,7 @@ impl Pipeline for Session {
                     }
                 };
                 for l in log {
-                    st.rep.report(Event::Log(l));
+                    st.rep.report(Event::logged(l, None));
                 }
                 st.finished = Some(ix.clone());
                 ix
@@ -4217,7 +4285,7 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
                 },
                 &mut log,
             );
-            events.extend(log.into_iter().map(Event::Log));
+            events.extend(log.into_iter().map(|n| Event::logged(n, Some(&v.rel))));
             f
         }
     };
@@ -4547,7 +4615,7 @@ fn resolve_dir(
     drop(kind_info);
     v.empty = empty;
     v.mapped_kind_info = mapped_kind_info;
-    events.extend(log.into_iter().map(Event::Log));
+    events.extend(log.into_iter().map(|n| Event::logged(n, Some(&v.rel))));
     (v, events)
 }
 
