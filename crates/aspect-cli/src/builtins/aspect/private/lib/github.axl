@@ -5,7 +5,8 @@ HTTP failure contract (every helper below):
   - Transport errors (DNS/TLS/refused/reset/timeout) surface as
     `(False, 0, "transport error: ...")`, never a Starlark exception.
   - Transient failures (transport, 5xx, 429) retry up to 3x with
-    exponential backoff (250→500→1000 ms); 4xx is not retried.
+    exponential backoff (250→500→1000 ms) unless the caller passes a lower
+    `max_attempts`; 4xx is not retried.
   - Retry is gated on method idempotency: GET/PUT/PATCH/DELETE retry;
     POST runs exactly once (avoids duplicate resources on retry).
 
@@ -106,15 +107,15 @@ def _is_retryable_http(success, status):
 _HTTP_MAX_ATTEMPTS = 3
 _HTTP_BACKOFF_BASE_MS = 250
 
-def _retry_http(fn):
+def _retry_http(fn, max_attempts = _HTTP_MAX_ATTEMPTS):
     """Run `fn()` returning `(success, status, body)`, retrying transient
-    failures up to `_HTTP_MAX_ATTEMPTS` with exponential backoff. Returns
+    failures up to `max_attempts` in all with exponential backoff. Returns
     `(success, status, body, attempts)`."""
     result = fn()
     attempts = 1
     success, status, _ = result
     backoff_ms = _HTTP_BACKOFF_BASE_MS
-    for _ in range(_HTTP_MAX_ATTEMPTS - 1):
+    for _ in range(max_attempts - 1):
         if not _is_retryable_http(success, status):
             break
         time.sleep(backoff_ms)
@@ -227,12 +228,17 @@ def _is_budget_skip(success, status, body):
     lets callers tell an intentional skip from a real failure (and stay quiet)."""
     return (success, status, body) == _BUDGET_SKIPPED
 
-def _do_request(ctx, method, url, token, payload = None, quiet_4xx_auth = False, token_class = BUCKET_APP, skippable = False, surface = ""):
+def _do_request(ctx, method, url, token, payload = None, quiet_4xx_auth = False, token_class = BUCKET_APP, skippable = False, surface = "", max_attempts = _HTTP_MAX_ATTEMPTS, quiet_failure = False):
     """HTTP call, retried for idempotent methods; POST runs once. Returns
     `(success, status, body)`.
 
     `quiet_4xx_auth=True` suppresses the 4xx-auth (401/403/404) failure
     log — use where a token fallback will transparently retry.
+    `quiet_failure=True` logs any failure at INFO instead of WARN.
+
+    `max_attempts` caps the tries of an idempotent call (see `_retry_http`);
+    a non-essential lookup with a fallback lowers it so an outage costs
+    one request, not three.
 
     `token_class` → `_do_request_once` (rate-limit bucket; see
     [lib/rate_limit.axl](./rate_limit.axl)).
@@ -247,12 +253,13 @@ def _do_request(ctx, method, url, token, payload = None, quiet_4xx_auth = False,
     if skippable and token_class == BUCKET_APP and budget_should_skip(ctx, BUCKET_APP, surface):
         return _BUDGET_SKIPPED
     if method in _IDEMPOTENT_METHODS:
-        success, status, body, attempts = _retry_http(lambda: _do_request_once(ctx, method, url, token, payload, token_class = token_class))
+        success, status, body, attempts = _retry_http(lambda: _do_request_once(ctx, method, url, token, payload, token_class = token_class), max_attempts = max_attempts)
     else:
         success, status, body = _do_request_once(ctx, method, url, token, payload, token_class = token_class)
         attempts = 1
     if not success and not (quiet_4xx_auth and _is_4xx_auth(status)):
-        _warn_http_failure(ctx, "GitHub API %s %s" % (method, url), attempts, status, body)
+        log = _info_http_failure if quiet_failure else _warn_http_failure
+        log(ctx, "GitHub API %s %s" % (method, url), attempts, status, body)
 
     # Centralized budget refresh: every App call is the trigger point, so any
     # surface keeps the shared budget fresh without its own refresh code. Self-
@@ -1064,6 +1071,48 @@ def github_actions_run_url(env):
         return ""
     return server + "/" + repository + "/actions/runs/" + run_id
 
+# Where `detect_github_actions_build_url` remembers its jobs lookup: an env
+# var for the rest of this process, and a file in the job's `RUNNER_TEMP`
+# (emptied at the start and end of every job) for the job's later tasks.
+_JOB_LOOKUP_ENV = "ASPECT_GHA_JOB_LOOKUP"
+_JOB_LOOKUP_FILE = "aspect-gha-job-lookup.json"
+
+# How long a failed jobs lookup is trusted before the next caller tries again.
+_JOB_LOOKUP_RETRY_MS = 5 * 60 * 1000
+
+def _job_lookup_key(env):
+    """Identity of the running job attempt a remembered lookup belongs to."""
+    return "/".join([env.var(name) or "" for name in ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "RUNNER_NAME"]])
+
+def _job_lookup_path(env):
+    """The job-scoped lookup file, or "" without `RUNNER_TEMP`."""
+    runner_temp = env.var("RUNNER_TEMP") or ""
+    return runner_temp + "/" + _JOB_LOOKUP_FILE if runner_temp else ""
+
+def _load_job_lookup(ctx, key):
+    """The remembered lookup for `key`, from this process or an earlier task
+    of the job, or None."""
+    raw = ctx.std.env.var(_JOB_LOOKUP_ENV) or ""
+    record = json.try_decode(raw, None) if raw else None
+    if type(record) == "dict" and record.get("key") == key:
+        return record
+    path = _job_lookup_path(ctx.std.env)
+    if not path or not ctx.std.fs.exists(path):
+        return None
+    record = json.try_decode(ctx.std.fs.read_to_string(path), None)
+    if type(record) == "dict" and record.get("key") == key:
+        ctx.std.env.set_var(_JOB_LOOKUP_ENV, json.encode(record))
+        return record
+    return None
+
+def _save_job_lookup(ctx, record):
+    """Remember `record` for this process and the job's later tasks."""
+    encoded = json.encode(record)
+    ctx.std.env.set_var(_JOB_LOOKUP_ENV, encoded)
+    path = _job_lookup_path(ctx.std.env)
+    if path and ctx.std.fs.exists(path.rsplit("/", 1)[0]):
+        ctx.std.fs.write(path, encoded)
+
 def detect_github_actions_build_url(ctx, existing_app_token = None):
     """GHA build URL, upgraded to per-job `/actions/runs/<run_id>/job/<job_id>`
     when the App has `actions:read`; falls back to the run URL on failure,
@@ -1071,20 +1120,37 @@ def detect_github_actions_build_url(ctx, existing_app_token = None):
 
     Lives here (not `lib/ci.axl`) so the multi-CI wrapper can delegate
     without the module-private token helpers. `existing_app_token` skips a
-    redundant mint. Caller (`resolve_build_url`) caches so the HTTP call
-    runs once per task.
+    redundant mint.
+
+    The jobs lookup is a nicety every task makes, so its outcome is
+    remembered per job attempt (`_load_job_lookup`): a found URL for the
+    rest of the job, a failed request for `_JOB_LOOKUP_RETRY_MS`, in which
+    every caller, in this task or a later one, gets the run URL without a
+    request or a token mint. Only the job's first failure warns; a retry
+    after that window fails at INFO. A lookup that succeeds without
+    matching a job is not remembered, as it costs one quick request.
     """
     run_url = github_actions_run_url(ctx.std.env)
     if not run_url:
         return ""
+    key = _job_lookup_key(ctx.std.env)
+    prior = _load_job_lookup(ctx, key)
+    if prior:
+        if prior.get("url"):
+            return prior["url"]
+        if time.now_ms() - prior.get("failed_ms", 0) < _JOB_LOOKUP_RETRY_MS:
+            return run_url
     run_id = ctx.std.env.var("GITHUB_RUN_ID") or ""
     owner, repo = detect_github_repo(ctx.std)
     if owner and repo:
         token, fallback, token_class = _preferred_token_pair(ctx, owner, repo, roles = ["actions.read"], existing_app_token = existing_app_token)
         if token:
-            job_url = _resolve_current_job_url(ctx, token, owner, repo, run_id, fallback_token = fallback, token_class = token_class)
+            job_url, failed = _resolve_current_job_url(ctx, token, owner, repo, run_id, fallback_token = fallback, token_class = token_class, quiet_failure = prior != None)
             if job_url:
+                _save_job_lookup(ctx, {"key": key, "url": job_url})
                 return job_url
+            if failed:
+                _save_job_lookup(ctx, {"key": key, "failed_ms": time.now_ms()})
     return run_url
 
 def detect_github_pr(std):
@@ -2510,13 +2576,17 @@ def _check_token(ctx):
         return _MISSING_TOKEN_MSG
     return None
 
-def _resolve_current_job_url(ctx, token, owner, repo, run_id, fallback_token = None, token_class = BUCKET_APP, api_base = None):
-    """html_url of the currently running GHA job
-    (`.../actions/runs/{run_id}/job/{job_id}`), or "".
+def _resolve_current_job_url(ctx, token, owner, repo, run_id, fallback_token = None, token_class = BUCKET_APP, api_base = None, quiet_failure = False):
+    """`(html_url, failed)` for the currently running GHA job
+    (`.../actions/runs/{run_id}/job/{job_id}`): `html_url` is "" when the
+    request failed (`failed` True) or no job matched (`failed` False).
 
     No env var exposes the numeric job id, so we hit the jobs API and
     match by RUNNER_NAME + status=in_progress (one job per runner). Caller
-    must supply a token with `actions: read`.
+    must supply a token with `actions: read`. The request is tried once,
+    not retried: the run URL is a fine fallback, and a GitHub outage would
+    otherwise cost every task three slow 5xx responses. `quiet_failure`
+    logs a failure at INFO instead of WARN.
 
     `token_class` is the rate-limit bucket for `token`'s headers; the
     fallback retry uses the flipped bucket. With a `fallback_token`, a
@@ -2524,7 +2594,7 @@ def _resolve_current_job_url(ctx, token, owner, repo, run_id, fallback_token = N
     GitHub grants `GITHUB_TOKEN` implicit access to its own run's metadata.
     """
     if not token or not owner or not repo or not run_id:
-        return ""
+        return ("", False)
 
     runner_name = ctx.std.env.var("RUNNER_NAME") or ""
     github_job = ctx.std.env.var("GITHUB_JOB") or ""
@@ -2535,27 +2605,27 @@ def _resolve_current_job_url(ctx, token, owner, repo, run_id, fallback_token = N
         url = url + "&attempt_number=" + attempt
     has_fallback = fallback_token and fallback_token != token
     fallback_class = BUCKET_ENV if token_class == BUCKET_APP else BUCKET_APP
-    success, status_code, body = _do_request(ctx, "GET", url, token, quiet_4xx_auth = has_fallback, token_class = token_class)
+    success, status_code, body = _do_request(ctx, "GET", url, token, quiet_4xx_auth = has_fallback, token_class = token_class, max_attempts = 1, quiet_failure = quiet_failure)
     if (not success) and has_fallback and _is_4xx_auth(status_code):
-        success, status_code, body = _do_request(ctx, "GET", url, fallback_token, token_class = fallback_class)
+        success, status_code, body = _do_request(ctx, "GET", url, fallback_token, token_class = fallback_class, max_attempts = 1, quiet_failure = quiet_failure)
     if not success or type(body) != "dict":
-        return ""
+        return ("", True)
     jobs = body.get("jobs", []) or []
 
     # Pass 1: match runner_name among in-progress jobs (exact current job).
     if runner_name:
         for j in jobs:
             if j.get("runner_name", "") == runner_name and j.get("status", "") == "in_progress":
-                return j.get("html_url", "") or ""
+                return (j.get("html_url", "") or "", False)
 
     # Pass 2: GITHUB_JOB name (the YAML key) — unreliable with matrix /
     # renamed jobs (`name:` overrides the key), but better than nothing.
     if github_job:
         for j in jobs:
             if j.get("name", "") == github_job:
-                return j.get("html_url", "") or ""
+                return (j.get("html_url", "") or "", False)
 
-    return ""
+    return ("", False)
 
 # Pull Request Reviews
 
