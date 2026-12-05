@@ -688,9 +688,10 @@ def _merged_rule_holds(ctx: orion.GenerateContext, existing: orion.Rule | None, 
     return len([g for g in globs if f in (ctx.glob(g.patterns, exclude = g.excludes) or [])]) > 0
 
 def _keeps_file(ctx: orion.GenerateContext, existing: orion.Rule | None, file: list[str] | None) -> bool:
-    """Whether `existing`, the rule a target merges into, names the file `file`, `[pkg, name]` (`_package_of`), in a string of `assets`, `srcs` or `data` that the merge keeps (`_entry_names`): the whole value where the merge leaves it as it is, else an entry marked `# keep`. No generated value names a file of another package, so such an entry is the user's, and satisfies an import of the file that no rule provides."""
+    """Whether `existing`, the rule a target merges into, names the file `file`, `[pkg, name]` (`_package_of`), in a string of `assets`, `srcs` or `data` that the merge keeps (`_entry_names`), by a path from its package or a label of the main repository, under any name it goes by (`_main_repo_names`): the whole value where the merge leaves it as it is, else an entry marked `# keep`. No generated value names a file of another package, so such an entry is the user's, and satisfies an import of the file that no rule provides."""
     if existing == None or file == None:
         return False
+    repo_names = _main_repo_names(ctx)
     for attr in ["assets", "srcs", "data"]:
         o = existing.ownership(attr)
         if o == None:
@@ -699,7 +700,7 @@ def _keeps_file(ctx: orion.GenerateContext, existing: orion.Rule | None, file: l
             strings, _, _ = _value_entries(existing.expr(attr))
         else:
             strings = [e for e in o.kept_entries if type(e) == "string"]
-        if [e for e in strings if _entry_names(ctx.rel, e, file[0], file[1])]:
+        if [e for e in strings if _entry_names(ctx.rel, e, file[0], file[1], repo_names)]:
             return True
     return False
 
@@ -732,14 +733,19 @@ def _value_entries(value: typing.Any) -> tuple:
             return strings, globs, False
     return strings, globs, True
 
-def _entry_names(rel: str, entry: str, pkg: str, name: str) -> bool:
-    """Whether `entry`, a string of an attribute of a rule of package `rel`, names the file `name` of package `pkg`: as a path or relative label in `rel`, or as a label of the main repository."""
+def _entry_names(rel: str, entry: str, pkg: str, name: str, repo_names: list[str] = []) -> bool:
+    """Whether `entry`, a string of an attribute of a rule of package `rel`, names the file `name` of package `pkg`: as a path or relative label in `rel`, or as a label of the main repository, written with no repository, as `@//` or `@@//`, or with one of `repo_names` after a single `@`."""
     l = labels.parse(entry)
     if l == None:
         return False
     if l.relative:
         return rel == pkg and l.name == name
-    return l.repo in ["", "@"] and l.pkg == pkg and l.name == name
+    main = l.repo in ["", "@"] or (not l.canonical and l.repo in repo_names)
+    return main and l.pkg == pkg and l.name == name
+
+def _main_repo_names(ctx: orion.GenerateContext) -> list[str]:
+    """The apparent names a label may give the main repository by: the `module` or `workspace` name (`ctx.repo_name`) and the `repo_name` the module gives itself, as `MODULE.bazel` has them."""
+    return [n for n in [ctx.repo_name, ctx.apparent_name(ctx.repo_name)] if n]
 
 def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
     """`kind` as the `map_kind` directive in effect renames it."""
