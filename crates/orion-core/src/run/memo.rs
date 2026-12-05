@@ -32,12 +32,12 @@
 //! A reused result is the result the stage would compute, so a cycle gives
 //! what a fresh run gives on the same tree.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use orion_axl::report::CodedFailure;
 use orion_axl::values::ImportSpec;
-use orion_axl::{Contribution, FindAnswer};
+use orion_axl::{Contribution, FindAnswer, GeneratedDirs};
 
 use crate::config::{Config, LangConfig};
 use crate::failure::Coded;
@@ -208,7 +208,7 @@ pub(super) struct GenerateEntry {
     update: bool,
     srcs: Arc<Vec<LangSources>>,
     contributions: Vec<Arc<Vec<Contribution>>>,
-    generated_dirs: Arc<BTreeSet<String>>,
+    generated_dirs: Arc<GeneratedDirs>,
     reads: Reads,
     pub events: Vec<Event>,
     pub walk_errors: Vec<Coded>,
@@ -218,7 +218,7 @@ pub(super) struct GenerateEntry {
     pub pending: Vec<Pending>,
     /// The directories in which a language generated a rule, this one and
     /// those below, as generation passes them up.
-    pub generated_dirs_out: Arc<BTreeSet<String>>,
+    pub generated_dirs_out: Arc<GeneratedDirs>,
 }
 
 /// An updated directory's BUILD file merged before resolution.

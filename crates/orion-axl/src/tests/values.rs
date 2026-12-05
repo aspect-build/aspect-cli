@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use super::{Fixture, language_file};
-use crate::generate::{AttrValue, Contribution, GenerateRequest, generate, with_worker};
+use crate::generate::{
+    AttrValue, Contribution, GenerateRequest, GeneratedDirs, generate, with_worker,
+};
 use crate::hooks::ConfigureRequest;
 use crate::host::{DirListing, Host, HostRef};
 use crate::view::{BuildFileView, RuleView};
@@ -242,9 +244,11 @@ def _generate(ctx):
     ctx.targets.add("lib", "n", attrs = {"got": got})
 "#,
     );
+    let dir = |rel: &str| GeneratedDirs::below(rel, []).with_own(true);
+    let children = [dir("a/bc"), dir("a/b/c")];
     let request = |rel: &str| GenerateRequest {
         rel: rel.into(),
-        generated_dirs: Arc::new(["a/b/c".to_owned(), "a/bc".to_owned()].into()),
+        generated_dirs: GeneratedDirs::below(rel, &children),
         ..Default::default()
     };
     for rel in ["a", ""] {
@@ -263,6 +267,35 @@ def _generate(ctx):
             err.message
         );
     }
+}
+
+/// A directory is found through the nodes of the generated directories above
+/// it, whatever their depth, and only a directory with a rule counts: `a/b`,
+/// between `a` and `a/b/c`, has none, and `a-b` sorts between `a` and `a/c`
+/// without hiding `a`'s subtree.
+#[test]
+fn generated_dirs_answer_through_the_nearest_generated_directories() {
+    let dir = |rel: &str, children: &[Arc<GeneratedDirs>], generated: bool| {
+        GeneratedDirs::below(rel, children).with_own(generated)
+    };
+    let c = dir("a/b/c", &[dir("a/b/c/d/e", &[], true)], true);
+    let a = dir("a", &[c, dir("a/x", &[], false)], true);
+    let root = dir("", &[dir("a-b", &[], true), a], false);
+    let found: Vec<_> = [
+        "a",
+        "a-b",
+        "a/b",
+        "a/b/c",
+        "a/b/c/d",
+        "a/b/c/d/e",
+        "a/x",
+        "a/c",
+        "b",
+    ]
+    .into_iter()
+    .filter(|d| root.contains(d))
+    .collect();
+    assert_eq!(found, ["a", "a-b", "a/b/c", "a/b/c/d/e"]);
 }
 
 #[test]

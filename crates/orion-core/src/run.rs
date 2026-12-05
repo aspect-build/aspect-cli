@@ -77,9 +77,9 @@ use orion_axl::report::CodedFailure;
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
-    FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest, Hook, Host,
-    HostRef, LanguageSpec, LifecycleRequest, LoadView, Message, OtherConfigs, Pipeline, Provider,
-    RuleRequest, RuleView, Worker, with_worker,
+    FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
+    GeneratedDirs, Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message,
+    OtherConfigs, Pipeline, Provider, RuleRequest, RuleView, Worker, with_worker,
 };
 use orion_extract::bazel_glob::Tree;
 use orion_extract::{Cache, FileJob, Outcome};
@@ -2728,13 +2728,16 @@ impl Pipeline for Session {
                         .as_slice()
                 });
                 let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
-                let generated_dirs = gather_generated_dirs(deps[k].iter().map(|&j| {
-                    &done[j]
-                        .get()
-                        .expect("a child generates first")
-                        .0
-                        .generated_dirs
-                }));
+                let generated_dirs = GeneratedDirs::below(
+                    &d.visit.rel,
+                    deps[k].iter().map(|&j| {
+                        &done[j]
+                            .get()
+                            .expect("a child generates first")
+                            .0
+                            .generated_dirs
+                    }),
+                );
                 let v = &d.visit;
                 let below = Below {
                     contributions: &contributions,
@@ -3359,7 +3362,7 @@ fn render_generated(
         Vec<Event>,
         Option<Vec<u8>>,
         Vec<Pending>,
-        Arc<BTreeSet<String>>,
+        Arc<GeneratedDirs>,
     );
     let outs: Vec<Out> = pool::run(
         updated.len(),
@@ -3371,7 +3374,8 @@ fn render_generated(
                 .iter()
                 .map(|&j| done[j].get().expect("a child generates first").2.as_slice());
             let (contributions, mut up) = gather_contributions(&d.visit.rel, n_langs, children);
-            let generated_dirs = gather_generated_dirs(
+            let generated_dirs = GeneratedDirs::below(
+                &d.visit.rel,
                 deps[k]
                     .iter()
                     .map(|&j| &done[j].get().expect("a child generates first").3),
@@ -3391,8 +3395,7 @@ fn render_generated(
                 &None,
             );
             up.extend(out.pending);
-            let generated_dirs =
-                with_generated_dir(&generated_dirs, &d.visit.rel, !out.rules.is_empty());
+            let generated_dirs = generated_dirs.with_own(!out.rules.is_empty());
             if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
                 return (events, None, up, generated_dirs);
             }
@@ -3624,41 +3627,6 @@ fn gather_contributions<'a>(
     (mine, up)
 }
 
-/// The directories below a directory in which a language generated a rule:
-/// those of its `children`, each holding its own and those below it. A
-/// child's set is shared when no other child has one.
-fn gather_generated_dirs<'a>(
-    children: impl Iterator<Item = &'a Arc<BTreeSet<String>>>,
-) -> Arc<BTreeSet<String>> {
-    let mut sets = children.filter(|c| !c.is_empty());
-    let Some(first) = sets.next() else {
-        return Arc::default();
-    };
-    let Some(second) = sets.next() else {
-        return first.clone();
-    };
-    let mut all = (**first).clone();
-    for c in std::iter::once(second).chain(sets) {
-        all.extend(c.iter().cloned());
-    }
-    Arc::new(all)
-}
-
-/// `below`, the directories under `rel` in which a language generated a
-/// rule, with `rel` itself when `generated` is true.
-fn with_generated_dir(
-    below: &Arc<BTreeSet<String>>,
-    rel: &str,
-    generated: bool,
-) -> Arc<BTreeSet<String>> {
-    if !generated {
-        return below.clone();
-    }
-    let mut all = (**below).clone();
-    all.insert(rel.to_owned());
-    Arc::new(all)
-}
-
 /// What the directories below a directory pass its generation: each
 /// language's contributions, and the directories in which a language
 /// generated a rule (`ctx.generates_rules`), which, unlike whether the run
@@ -3666,7 +3634,7 @@ fn with_generated_dir(
 /// as it was.
 pub(super) struct Below<'a> {
     pub contributions: &'a [Arc<Vec<Contribution>>],
-    pub generated_dirs: &'a Arc<BTreeSet<String>>,
+    pub generated_dirs: &'a Arc<GeneratedDirs>,
 }
 
 /// What the languages generating one directory emitted.
@@ -3840,7 +3808,7 @@ struct GenOut {
     pending: Vec<Pending>,
     /// The directories in which a language generated a rule: this one, when
     /// one did, and those below.
-    generated_dirs: Arc<BTreeSet<String>>,
+    generated_dirs: Arc<GeneratedDirs>,
 }
 
 /// Fixes and generates updated directory `v` and applies `map_kind`;
@@ -3942,7 +3910,7 @@ fn generate_dir(
             });
         }
     }
-    out.generated_dirs = with_generated_dir(below.generated_dirs, &v.rel, !rules_gen.is_empty());
+    out.generated_dirs = below.generated_dirs.with_own(!rules_gen.is_empty());
     if file.is_none() && rules_gen.is_empty() {
         return out;
     }

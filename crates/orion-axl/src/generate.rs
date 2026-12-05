@@ -55,7 +55,6 @@
 //! directory below. The other callbacks are
 //! in [`crate::hooks`].
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use allocative::Allocative;
@@ -87,6 +86,78 @@ use crate::view::{
 /// declaration order: `None` where the filter or prefilter left the file out
 /// or the extraction failed.
 pub type Extracted = Vec<(String, Option<Arc<orion_extract::Value>>)>;
+
+/// The directories of a subtree of the walk in which a language generated a
+/// rule, `ctx.generates_rules`, as generation passes them up. Each directory
+/// generation runs in has a node, holding the nodes of the nearest
+/// directories below it that generation ran in, sorted by path, less those
+/// with no rule generated in their subtree. A node shares its children's
+/// nodes, so building one costs its children's count, not the directories
+/// below it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GeneratedDirs {
+    rel: String,
+    generated: bool,
+    children: Vec<Arc<GeneratedDirs>>,
+}
+
+impl GeneratedDirs {
+    /// The directories below directory `rel` in which a language generated
+    /// a rule: those of `children`, the nodes of the nearest directories
+    /// below it that generation ran in.
+    pub fn below<'a>(
+        rel: &str,
+        children: impl IntoIterator<Item = &'a Arc<GeneratedDirs>>,
+    ) -> Arc<GeneratedDirs> {
+        let mut children: Vec<_> = children
+            .into_iter()
+            .filter(|c| c.generated || !c.children.is_empty())
+            .cloned()
+            .collect();
+        children.sort_by(|a, b| a.rel.cmp(&b.rel));
+        Arc::new(GeneratedDirs {
+            rel: rel.to_owned(),
+            generated: false,
+            children,
+        })
+    }
+
+    /// These directories, with the node's own directory when `generated`.
+    pub fn with_own(self: &Arc<Self>, generated: bool) -> Arc<GeneratedDirs> {
+        if !generated || self.generated {
+            return self.clone();
+        }
+        Arc::new(GeneratedDirs {
+            rel: self.rel.clone(),
+            generated: true,
+            children: self.children.clone(),
+        })
+    }
+
+    /// Whether directory `rel`, the node's own or one below it, is one of
+    /// them: down from the node, each step to the child whose directory is
+    /// `rel` or above it, found by looking up each such directory of `rel`.
+    pub fn contains(&self, rel: &str) -> bool {
+        let mut node = self;
+        'down: loop {
+            if node.rel == rel {
+                return node.generated;
+            }
+            let ends = rel.match_indices('/').map(|(i, _)| i);
+            for end in ends.chain(std::iter::once(rel.len())) {
+                if end <= node.rel.len() {
+                    continue;
+                }
+                let dir = &rel[..end];
+                if let Ok(k) = node.children.binary_search_by(|c| c.rel.as_str().cmp(dir)) {
+                    node = &node.children[k];
+                    continue 'down;
+                }
+            }
+            return false;
+        }
+    }
+}
 
 /// The input of one `generate` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,7 +192,7 @@ pub struct GenerateRequest {
     pub contributions: Arc<Vec<Contribution>>,
     /// The directories below this one, relative to the repository root, in
     /// which a language generated a rule, `ctx.generates_rules`.
-    pub generated_dirs: Arc<BTreeSet<String>>,
+    pub generated_dirs: Arc<GeneratedDirs>,
     /// The kinds the run's other languages declare, which the language may
     /// emit too; the core merges such a rule as the declaring language's kind.
     pub run_kinds: Arc<Vec<String>>,
@@ -552,7 +623,7 @@ pub struct GenerateContext<'v> {
     /// The directories below in which a language generated a rule.
     #[trace(static)]
     #[allocative(skip)]
-    generated_dirs: Arc<BTreeSet<String>>,
+    generated_dirs: Arc<GeneratedDirs>,
     /// The BUILD file `ctx.match` returns rules of.
     #[trace(static)]
     #[allocative(skip)]
