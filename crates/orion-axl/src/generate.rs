@@ -964,14 +964,16 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// "failing" (fails it once every file is written). `path`,
     /// relative to the repository root, names the file the message is
     /// about; `code` names the message's cause with a failure code, or a
-    /// list of them for a message that joins several. A critical
-    /// error is `fail()`.
+    /// list of them for a message that joins several. `plain` writes an
+    /// "info" message alone, as `print()`: no log prefix, no path. A
+    /// critical error is `fail()`.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
         #[starlark(require = pos)] message: &str,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] code: NoneOr<Value<'v>>,
+        #[starlark(require = named, default = false)] plain: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         crate::report::report(
@@ -980,6 +982,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
             message,
             path.into_option(),
             code.into_option(),
+            plain,
         )?;
         Ok(starlark::values::none::NoneType)
     }

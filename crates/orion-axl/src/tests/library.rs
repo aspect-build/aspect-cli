@@ -109,7 +109,7 @@ def _generate(ctx):
     print("first")
     ctx.report("warning", "second", path = "a/BUILD.bazel", code = "second-cause")
     print("third")
-    ctx.report("info", "fourth", code = ["a-cause", "b-cause"])
+    ctx.report("info", "fourth", code = ["a-cause", "b-cause"], plain = True)
     ctx.index_dirs(["x/y", ""])
 "#;
 
@@ -135,6 +135,7 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
                 message: "second".into(),
                 path: Some("a/BUILD.bazel".into()),
                 codes: vec!["second-cause".into()],
+                plain: false,
             },
             Message::Print("third".into()),
             Message::Report {
@@ -142,6 +143,7 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
                 message: "fourth".into(),
                 path: None,
                 codes: vec!["a-cause".into(), "b-cause".into()],
+                plain: true,
             },
         ]
     );
@@ -149,9 +151,10 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
 }
 
 #[test]
-fn an_unknown_severity_an_invalid_code_and_an_absolute_index_dir_fail() {
+fn an_unknown_severity_an_invalid_code_a_plain_warning_and_an_absolute_index_dir_fail() {
     for body in [
         r#"ctx.report("fatal", "x")"#,
+        r#"ctx.report("warning", "x", plain = True)"#,
         r#"ctx.report("error", "x", code = "Bad")"#,
         r#"ctx.report("info", "x", code = [])"#,
         r#"ctx.report("info", "x", code = ["ok", 1])"#,
@@ -311,6 +314,7 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
                 message: s("fixed p"),
                 path: None,
                 codes: vec![],
+                plain: false,
             }]
         );
         let started = w
@@ -528,6 +532,7 @@ def _resolve(ctx, rule):
             message: "//me:me: no rule provides import \"gone\" of language lang".into(),
             path: Some("me/a.x".into()),
             codes: vec!["unresolved-import".into()],
+            plain: false,
         }]
     );
 }
@@ -653,6 +658,7 @@ fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_the
         message: message.into(),
         path: None,
         codes: vec!["unresolved-import".into()],
+        plain: false,
     };
     assert_eq!(
         out.messages,

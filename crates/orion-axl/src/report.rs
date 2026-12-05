@@ -1,6 +1,7 @@
 //! What a callback says while it runs: the lines it prints and the messages
-//! it reports with `ctx.report(severity, message, path = None, code = None)`,
-//! in the order it said them, and how it fails: `fail(*args, code = None)`.
+//! it reports with `ctx.report(severity, message, path = None, code = None,
+//! plain = False)`, in the order it said them, and how it fails:
+//! `fail(*args, code = None)`.
 //!
 //! A [`Log`] is a worker's print handler and its evaluator's `extra`, so
 //! `print()` and `ctx.report` land in one list and keep their relative order.
@@ -23,7 +24,11 @@
 //! message that joins several, which the core qualifies with the language
 //! and returns with the run's output (`orion_core::failure`), so a caller
 //! tells causes apart without reading messages. A coded `info` or `warning`
-//! message is returned too, as a diagnostic, not a failure. Extension files get
+//! message is returned too, as a diagnostic, not a failure. `plain = True`
+//! writes an `info` message as `print()` writes a line, the message alone
+//! (no log prefix, no path before it), for a line its reference writes
+//! straight to stderr rather than through its logger, while keeping its code
+//! and what it is about. Extension files get
 //! this `fail` in place of Starlark's ([`register_fail`]): it fails as
 //! Starlark's does, with the same message, and carries the codes, one or a
 //! list for a failure that joins several errors, in the error
@@ -87,12 +92,14 @@ pub enum Message {
     /// A message `ctx.report` reported. `path` is relative to the
     /// repository root; the core prints it absolute before the message, as
     /// Gazelle prints a file's path. `codes` are the codes of its causes,
-    /// unqualified.
+    /// unqualified. `plain`, only for `info`, writes the message alone,
+    /// without the run's log prefix or the path.
     Report {
         severity: Severity,
         message: String,
         path: Option<String>,
         codes: Vec<String>,
+        plain: bool,
     },
 }
 
@@ -118,17 +125,21 @@ impl PrintHandler for Log {
     }
 }
 
-/// `ctx.report` on any ctx: checks the severity and the code (a string or
-/// a list of them) and appends the message to the log of the worker running
-/// the call.
+/// `ctx.report` on any ctx: checks the severity, the code (a string or a
+/// list of them) and that only an `info` message is `plain`, and appends
+/// the message to the log of the worker running the call.
 pub(crate) fn report(
     eval: &Evaluator,
     severity: &str,
     message: &str,
     path: Option<String>,
     code: Option<Value>,
+    plain: bool,
 ) -> anyhow::Result<()> {
     let severity = Severity::parse(severity)?;
+    if plain && severity != Severity::Info {
+        anyhow::bail!("ctx.report: plain = True is for \"info\" messages only");
+    }
     let codes = match code {
         Some(c) => unpack_codes("ctx.report", c)?,
         None => Vec::new(),
@@ -142,6 +153,7 @@ pub(crate) fn report(
         message: message.to_owned(),
         path,
         codes,
+        plain,
     });
     Ok(())
 }

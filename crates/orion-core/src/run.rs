@@ -152,11 +152,13 @@ enum Event {
     StdoutAndLog(String),
     /// A log line with the codes of what it is about and the directory it
     /// is about, if known: a coded `info` report, or a core message that
-    /// mirrors a line a reference generator logs.
+    /// mirrors a line a reference generator logs. A `plain` one is written
+    /// without the log prefix, as a printed line.
     Note {
         text: String,
         codes: Vec<String>,
         subject: Option<String>,
+        plain: bool,
     },
     /// A line a callback printed.
     Print(String),
@@ -203,6 +205,7 @@ impl Event {
                 text: n.text,
                 codes: vec![code.to_owned()],
                 subject: n.subject.or_else(|| rel.map(str::to_owned)),
+                plain: false,
             },
         }
     }
@@ -246,6 +249,7 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                 message,
                 path,
                 mut codes,
+                plain,
             } => {
                 if codes.is_empty()
                     && matches!(
@@ -261,17 +265,22 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                     .collect();
                 let subject = path.as_deref().map(|p| failure::subject_of(root, p));
                 let text = match path {
+                    _ if plain => message,
                     Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
                     Some(p) => format!("{}: {message}", root.join(p).display()),
                     None => message,
                 };
                 let severity = match severity {
+                    orion_axl::Severity::Info if codes.is_empty() && plain => {
+                        return Event::Print(text);
+                    }
                     orion_axl::Severity::Info if codes.is_empty() => return Event::Log(text),
                     orion_axl::Severity::Info => {
                         return Event::Note {
                             text,
                             codes,
                             subject,
+                            plain,
                         };
                     }
                     orion_axl::Severity::Warning => Severity::Warning,
@@ -401,14 +410,16 @@ impl Reporter {
                 text,
                 codes,
                 subject,
+                plain,
             } => {
                 self.diagnose(failure::Level::Info, &codes, &subject);
-                self.line(&text);
+                if plain {
+                    self.print(&text);
+                } else {
+                    self.line(&text);
+                }
             }
-            Event::Print(t) => {
-                self.stderr.push_str(&t);
-                self.stderr.push('\n');
-            }
+            Event::Print(t) => self.print(&t),
             Event::Fail => {
                 self.diffed = true;
                 self.codes.insert(failure::DIFF.to_owned());
@@ -516,6 +527,13 @@ impl Reporter {
     /// [`Reporter::pass_write_check`].
     fn logs_held(&self) -> bool {
         !self.stopped && (self.finishing || !self.failed)
+    }
+
+    /// Writes `text` as a callback's `print()` writes it, without the log
+    /// prefix.
+    fn print(&mut self, text: &str) {
+        self.stderr.push_str(text);
+        self.stderr.push('\n');
     }
 
     fn line(&mut self, text: &str) {
