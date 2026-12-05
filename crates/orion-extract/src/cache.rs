@@ -115,6 +115,23 @@ struct DiskCache {
     results: Vec<([u8; 32], DiskOutcome, u32)>,
 }
 
+/// [`DiskCache`] borrowing the cache's entries, which serializes to the same
+/// bytes, so saving copies none of them.
+#[derive(Serialize)]
+struct DiskCacheRef<'a> {
+    format: u32,
+    stats: Vec<(&'a Path, Stat, [u8; 32])>,
+    results: Vec<([u8; 32], DiskOutcomeRef<'a>, u32)>,
+}
+
+/// [`DiskOutcome`] borrowing its value.
+#[derive(Serialize)]
+enum DiskOutcomeRef<'a> {
+    Value(&'a Value),
+    Skipped,
+    Error(&'a str),
+}
+
 /// How many locks each table is split over, so threads extracting different
 /// files rarely wait for one another.
 const SHARDS: usize = 64;
@@ -320,40 +337,45 @@ impl Cache {
             return Ok(());
         }
         let oldest = today().saturating_sub(EXPIRY_DAYS);
-        let mut disk = DiskCache {
+        let stats: Vec<_> = self
+            .stats
+            .shards
+            .iter()
+            .map(|s| s.read().unwrap())
+            .collect();
+        let results: Vec<_> = self
+            .results
+            .shards
+            .iter()
+            .map(|s| s.read().unwrap())
+            .collect();
+        let disk = DiskCacheRef {
             format: FORMAT,
-            stats: Vec::new(),
-            results: Vec::new(),
+            stats: stats
+                .iter()
+                .flat_map(|shard| shard.iter())
+                .filter(|(p, _)| p.exists())
+                .map(|(p, (s, h))| (p.as_path(), *s, *h))
+                .collect(),
+            results: results
+                .iter()
+                .flat_map(|shard| shard.iter())
+                .filter(|(_, slot)| slot.used.load(Ordering::Relaxed) >= oldest)
+                .map(|(k, slot)| {
+                    let outcome = match &slot.outcome {
+                        Outcome::Value(v) => DiskOutcomeRef::Value(v),
+                        Outcome::Skipped => DiskOutcomeRef::Skipped,
+                        Outcome::Error(e) => DiskOutcomeRef::Error(e),
+                    };
+                    (*k, outcome, slot.used.load(Ordering::Relaxed))
+                })
+                .collect(),
         };
-        for shard in &self.stats.shards {
-            let stats = shard.read().unwrap();
-            disk.stats.extend(
-                stats
-                    .iter()
-                    .filter(|(p, _)| p.exists())
-                    .map(|(p, (s, h))| (p.clone(), *s, *h)),
-            );
-        }
-        for shard in &self.results.shards {
-            let results = shard.read().unwrap();
-            disk.results.extend(
-                results
-                    .iter()
-                    .filter(|(_, slot)| slot.used.load(Ordering::Relaxed) >= oldest)
-                    .map(|(k, slot)| {
-                        let outcome = match &slot.outcome {
-                            Outcome::Value(v) => DiskOutcome::Value((**v).clone()),
-                            Outcome::Skipped => DiskOutcome::Skipped,
-                            Outcome::Error(e) => DiskOutcome::Error(e.clone()),
-                        };
-                        (*k, outcome, slot.used.load(Ordering::Relaxed))
-                    }),
-            );
-        }
-        let bytes = bincode::serialize(&disk).map_err(std::io::Error::other)?;
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join(format!("{FILE_NAME}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, bytes)?;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        bincode::serialize_into(&mut out, &disk).map_err(std::io::Error::other)?;
+        out.into_inner().map_err(|e| e.into_error())?;
         std::fs::rename(&tmp, dir.join(FILE_NAME))
     }
 }
@@ -370,6 +392,39 @@ pub fn result_key(content: &[u8; 32], extraction: &[u8; 32]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_borrowing_form_serializes_as_the_owned_one() {
+        let stat = Stat {
+            len: 1,
+            mtime_secs: 2,
+            mtime_nanos: 3,
+            ino: 4,
+        };
+        let value = Value::record([("imports", Value::strings(["a", "b"]))]);
+        let owned = DiskCache {
+            format: FORMAT,
+            stats: vec![(PathBuf::from("/r/a.ts"), stat, [5; 32])],
+            results: vec![
+                ([6; 32], DiskOutcome::Value(value.clone()), 7),
+                ([8; 32], DiskOutcome::Skipped, 9),
+                ([10; 32], DiskOutcome::Error("bad".into()), 11),
+            ],
+        };
+        let borrowed = DiskCacheRef {
+            format: FORMAT,
+            stats: vec![(Path::new("/r/a.ts"), stat, [5; 32])],
+            results: vec![
+                ([6; 32], DiskOutcomeRef::Value(&value), 7),
+                ([8; 32], DiskOutcomeRef::Skipped, 9),
+                ([10; 32], DiskOutcomeRef::Error("bad"), 11),
+            ],
+        };
+        assert_eq!(
+            bincode::serialize(&borrowed).unwrap(),
+            bincode::serialize(&owned).unwrap()
+        );
+    }
 
     #[test]
     fn saves_and_reopens() {
