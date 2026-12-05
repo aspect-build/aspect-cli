@@ -116,7 +116,10 @@ pub struct Options {
     /// The directories to update, relative to `work_dir` or absolute; empty
     /// for the repository root.
     pub dirs: Vec<String>,
-    /// The directory relative paths are read against.
+    /// The directory relative paths are read against, Gazelle's working
+    /// directory: as Go's `os.Getwd` gives it, through any link the shell's
+    /// `$PWD` names ([`go_getwd`]). A relative `patch` is joined to it
+    /// lexically, as Gazelle joins it.
     pub work_dir: PathBuf,
     /// The repository root; by default the nearest directory at or above
     /// `work_dir` with a `MODULE.bazel`, `REPO.bazel` or `WORKSPACE` file.
@@ -706,6 +709,22 @@ fn default_value(spec: &DirectiveSpec) -> AttrValue {
     }
 }
 
+/// The working directory as Go's `os.Getwd` gives it to Gazelle: `pwd`, the
+/// shell's `$PWD`, when it is absolute and names the same directory as
+/// `cwd`, the process's working directory, through links included; else
+/// `cwd`.
+pub fn go_getwd(pwd: Option<&std::ffi::OsStr>, cwd: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let same = |a: &Path| match (std::fs::metadata(a), std::fs::metadata(cwd)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    };
+    match pwd.map(Path::new) {
+        Some(pwd) if pwd.is_absolute() && same(pwd) => pwd.to_path_buf(),
+        _ => cwd.to_path_buf(),
+    }
+}
+
 /// The nearest directory at or above `dir` holding a file that marks a
 /// repository root, as Gazelle's `FindRepoRoot`.
 pub fn find_repo_root(dir: &Path) -> Option<PathBuf> {
@@ -996,6 +1015,24 @@ mod tests {
         assert!(errs.is_empty());
         assert_eq!(log, vec![map_kind, resolve]);
         assert!(!v1.alias_map.contains_key("w"));
+    }
+
+    #[test]
+    fn go_getwd_takes_pwd_only_when_it_names_the_working_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().join("real");
+        let other = real.with_file_name("other");
+        let link = real.with_file_name("lnk");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let getwd = |pwd: &Path| go_getwd(Some(pwd.as_os_str()), &real);
+        assert_eq!(getwd(&link), link);
+        assert_eq!(getwd(&real), real);
+        assert_eq!(getwd(&other), real);
+        assert_eq!(getwd(Path::new("lnk")), real);
+        assert_eq!(getwd(&real.with_file_name("missing")), real);
+        assert_eq!(go_getwd(None, &real), real);
     }
 
     pub(crate) fn root_config_for_tests(root: &Path) -> Config {

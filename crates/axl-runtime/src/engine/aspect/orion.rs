@@ -168,7 +168,10 @@ fn options<'v>(
         strict: flags.strict,
         fix: flags.fix,
         dirs: flags.dirs,
-        work_dir: std::env::current_dir()?,
+        work_dir: orion_core::config::go_getwd(
+            std::env::var_os("PWD").as_deref(),
+            &std::env::current_dir()?,
+        ),
         repo_root: Some(env.bazel_root_dir.clone()),
         extract_cache: Some(extract_cache(&env.bazel_root_dir)),
         driver: self::driver(&env.bazel_root_dir, flags.driver)?,

@@ -1025,8 +1025,10 @@ const CC_UNRESOLVED_ONLY: &[(&str, &str)] = &[
 /// gazelle_cc's `Found N error(s):` block, as Gazelle v2's error handler
 /// goes on after an error while it emits: a fix that cannot write
 /// `d/BUILD.bazel`, read-only or, on macOS, immutable (`chflags uchg`,
-/// `EPERM`), and a diff that cannot write its patch file. The pinned
-/// `gazelle -strict` logs the same lines (`gazelle: ` for `orion: `).
+/// `EPERM`), and a diff that cannot write its patch file, named by the
+/// flag's path joined to the working directory and cleaned, through a link
+/// the working directory is named by. The pinned `gazelle -strict` logs
+/// the same lines (`gazelle: ` for `orion: `).
 #[test]
 fn a_write_error_under_strict_still_logs_the_held_errors() {
     use std::os::unix::fs::PermissionsExt;
@@ -1052,25 +1054,36 @@ fn a_write_error_under_strict_still_logs_the_held_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(&root, CC_UNRESOLVED_ONLY);
-    let out = run(
-        &specs,
-        &Options {
-            mode: Mode::Diff,
-            patch: Some(PathBuf::from("MODULE.bazel/x.patch")),
-            ..strict(&root)
-        },
-    );
-    let error = format!(
-        "open {}/MODULE.bazel/x.patch: not a directory",
-        root.display()
-    );
-    assert_eq!(out.stderr, block(&error));
-    assert_eq!(out.exit_code, 1);
-    assert!(
-        out.failure_codes.contains("core/emit"),
-        "{:?}",
-        out.failure_codes
-    );
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().canonicalize().unwrap().join("lnk");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    for (work_dir, patch) in [
+        (&root, "MODULE.bazel/x.patch"),
+        (&root, "./MODULE.bazel/x.patch"),
+        (&root, "sub/../MODULE.bazel/x.patch"),
+        (&link, "MODULE.bazel/x.patch"),
+    ] {
+        let out = run(
+            &specs,
+            &Options {
+                mode: Mode::Diff,
+                patch: Some(PathBuf::from(patch)),
+                work_dir: work_dir.clone(),
+                ..strict(&root)
+            },
+        );
+        let error = format!(
+            "open {}/MODULE.bazel/x.patch: not a directory",
+            work_dir.display()
+        );
+        assert_eq!(out.stderr, block(&error), "{patch}");
+        assert_eq!(out.exit_code, 1);
+        assert!(
+            out.failure_codes.contains("core/emit"),
+            "{:?}",
+            out.failure_codes
+        );
+    }
 
     #[cfg(target_os = "macos")]
     {

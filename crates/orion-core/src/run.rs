@@ -687,6 +687,36 @@ pub(crate) fn cycle(base: &Arc<Base>, memo: Memo) -> CycleRun {
     }
 }
 
+/// `p` against `dir` as Go's `filepath.Join` gives a relative path flag,
+/// such as Gazelle's `-patch`, against its working directory: joined and
+/// cleaned lexically, `.` and `name/..` gone without reading the file
+/// system, so a link stays as named. An absolute `p` stays as it is, as
+/// Gazelle leaves it.
+fn go_join(dir: &Path, p: &Path) -> PathBuf {
+    use std::path::Component;
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let mut out: Vec<Component> = Vec::new();
+    for c in dir.components().chain(p.components()) {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(c),
+            },
+            _ => out.push(c),
+        }
+    }
+    if out.is_empty() {
+        return PathBuf::from(".");
+    }
+    out.into_iter().collect()
+}
+
 fn canonical(p: &Path, arg: &str) -> Result<PathBuf, String> {
     p.canonicalize()
         .map_err(|e| format!("{arg}: failed to resolve symlinks: {e}"))
@@ -1671,7 +1701,6 @@ fn and_list(items: &[String]) -> String {
 pub(crate) struct Base {
     run: Run,
     options: Options,
-    work_dir: PathBuf,
     mode: WalkMode,
     threads: usize,
     root_config: Config,
@@ -2155,7 +2184,6 @@ impl Base {
                 globs,
             },
             options: options.clone(),
-            work_dir,
             mode,
             threads,
             root_config,
@@ -3206,7 +3234,7 @@ impl Pipeline for Session {
             ));
         }
         if let Some(p) = &self.options.patch {
-            let p = self.work_dir.join(p);
+            let p = go_join(&self.options.work_dir, p);
             if let Err(e) = std::fs::write(&p, st.patch.as_bytes()) {
                 st.rep.report(Event::error(Coded::new(
                     failure::EMIT,
@@ -4513,4 +4541,19 @@ fn emit_content(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_join_cleans_lexically_and_keeps_an_absolute_path() {
+        let join = |dir: &str, p: &str| go_join(Path::new(dir), Path::new(p)).display().to_string();
+        assert_eq!(join("/w/lnk", "./a/x.patch"), "/w/lnk/a/x.patch");
+        assert_eq!(join("/w/lnk", "missing/../a/x.patch"), "/w/lnk/a/x.patch");
+        assert_eq!(join("/w", "../../x.patch"), "/x.patch");
+        assert_eq!(join("w", "../../x.patch"), "../x.patch");
+        assert_eq!(join("/w", "/abs/./x.patch"), "/abs/./x.patch");
+    }
 }
