@@ -544,13 +544,17 @@ def _group_kinds(ctx: orion.GenerateContext, group: dict[str, typing.Any] | None
         return []
     out = []
     for kind in group["kind_map"]["kinds"]:
-        seen = {}
-        for _ in range(100):
-            if kind in seen:
-                break
-            seen[kind] = True
-            out.append(kind)
-            kind = ctx.map_kind(kind) or kind
+        out.extend(_kind_chain(ctx, kind))
+    return out
+
+def _kind_chain(ctx: orion.GenerateContext, kind: str) -> list[str]:
+    """`kind`, then each kind the `map_kind` chain in effect renames it to in turn, up to the chain's end or the first kind it repeats."""
+    out = []
+    for _ in range(100):
+        if kind in out:
+            break
+        out.append(kind)
+        kind = ctx.map_kind(kind) or kind
     return out
 
 def _remove_rule(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any] | None = None) -> None:
@@ -752,10 +756,14 @@ def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
     return ctx.map_kind(kind) or kind
 
 def _check_collision(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any]) -> None:
-    """Fails when an existing rule named `name` is of a kind the group's rule can't take over: neither a source kind as `map_kind` renames it nor one of `group`'s kinds (`_group_kinds`)."""
+    """Fails when an existing rule named `name` is of a kind the group's rule can't take over: neither one of `group`'s kinds (`_group_kinds`) nor a source kind or, for a source kind a `map_kind` maps, a kind its chain renames it to at any step (`_kind_chain`), the end included. aspect-gazelle takes only the first step, so under a chain of two or more steps its own output clashes on the next run."""
     existing = _existing(ctx, name)
-    if existing == None or existing.kind in [_mapped_kind(ctx, k) for k in ["ts_project"] + SOURCE_KINDS] + _group_kinds(ctx, group):
+    if existing == None or existing.kind in _group_kinds(ctx, group):
         return
+    for k in SOURCE_KINDS:
+        chain = _kind_chain(ctx, k)
+        if existing.kind in (chain[1:] or chain):
+            return
     key = _group_map_key(group)
     fail(("failed to generate target %s of kind %s: a target of kind %s with the same name already exists. " +
           "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +

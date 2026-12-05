@@ -3040,6 +3040,33 @@ finding that shows one of the differences below.
   the import is unrecognized) and `orion-regressions/python_map_kind_chain_generated`
   (two steps: Python indexes and resolves the rules whatever their kind, so `//b`
   depends on `//a`). Upstream: none filed yet.
+- **The JS collision check follows the whole `map_kind` chain.** Before it writes a
+  source rule, JS fails the run when an existing rule of the target's name is of a
+  kind the target cannot take over. aspect-gazelle takes a source kind, or the kind
+  one `map_kind` step gives it, so under a chain of two or more steps the rule its
+  own run renamed to the chain's end clashes on the next run: a second run over its
+  own output fails with `a target of kind "my_ts2" with the same name already
+  exists`. Orion takes any kind the chain gives a source kind, at any step, the end
+  included (`_kind_chain`), which is the rule the merge renames the target to, so the
+  second run changes nothing. A source kind a directive maps is still refused, as in
+  aspect-gazelle. Repro, against the prebuilt-v0.0.30 binary: run twice over
+  `a/lib.ts` and an `a/BUILD.bazel` with `# gazelle:map_kind ts_project my_ts
+  //:my.bzl` and `# gazelle:map_kind my_ts my_ts2 //:my2.bzl`: the first run writes
+  `my_ts2(name = "a", srcs = ["lib.ts"])` and exits 0, the second fails with the
+  clash. Fixtures: `orion-regressions/js_map_kind_chain_first_run`, the first run, a
+  `ts_project` chain in `a/` and a `js_library` chain in `b/`, where both agree, and
+  `orion-regressions/js_map_kind_chain_second_run`, its output as input, with the
+  root's import of `./a/lib`, which changes nothing in Orion and fails
+  aspect-gazelle; `orion-regressions/js_map_kind_chain_later_step_existing`, an
+  existing `my_ts2` under a chain of three steps, which Orion renames `my_ts3` and
+  aspect-gazelle refuses; and `orion-regressions/js_subdir_asset_mapped_kind_chain_ts_rerun`,
+  the output of `orion-regressions/js_subdir_asset_mapped_kind_chain_ts` as input,
+  which changes nothing in Orion and fails aspect-gazelle on `//:root`. The
+  boundaries, settled by the reference, where both agree:
+  `orion-regressions/js_map_kind_chain_first_step_existing` (an existing `my_ts`,
+  the first step, renamed `my_ts2`) and
+  `orion-regressions/js_map_kind_unmapped_existing_clash` (an existing `ts_project`
+  under `map_kind ts_project my_ts`, which both refuse). Upstream: none filed yet.
 - **A directory argument named `..foo` is inside the repository.** Gazelle checks a
   directory argument with `isDescendingDir`, which takes the argument's path from
   the repository root, `filepath.Rel(root, dir)`, to be outside it whenever it
