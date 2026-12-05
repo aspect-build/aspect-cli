@@ -784,11 +784,11 @@ pub fn alloc_value<'v>(heap: Heap<'v>, value: &AttrValue) -> Value<'v> {
                 .map(|(k, v)| (k.as_str(), alloc_value(heap, v)))
                 .collect::<Vec<_>>(),
         )),
-        AttrValue::Import(i) => heap.alloc(i.clone()),
+        AttrValue::Import(i) => heap.alloc((**i).clone()),
         AttrValue::Select(_) | AttrValue::Concat(_) => {
             heap.alloc(crate::select::SelectValue(value.clone()))
         }
-        AttrValue::Glob { .. } => heap.alloc(crate::select::GlobValue(value.clone())),
+        AttrValue::Glob(_) => heap.alloc(crate::select::GlobValue(value.clone())),
         AttrValue::Expr(e) => match literal(e.expr()) {
             Some(plain) => alloc_value(heap, &plain),
             None => heap.alloc(e.clone()),

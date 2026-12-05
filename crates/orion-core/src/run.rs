@@ -3782,7 +3782,7 @@ fn generate_langs(
                     let kind = langs.kind_of(li, &t.kind);
                     let merged_as = kind.clone().or_else(|| langs.kinds.get(&t.kind).cloned());
                     for (k, val) in t.attrs {
-                        if matches!(val, AttrValue::Glob { .. })
+                        if matches!(val, AttrValue::Glob(_))
                             && !lang.spec.generates_globs
                             && merged_as.as_ref().is_some_and(|i| i.merges(&k))
                         {

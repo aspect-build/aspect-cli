@@ -56,7 +56,7 @@ pub use data::Data;
 pub use driver::{DirInfo, Driver, Pipeline};
 pub use generate::{
     AttrValue, CallbackError, Contribution, Empty, Extracted, Files, GenerateOutput,
-    GenerateRequest, GeneratedDirs, Provider, Target, Worker, generate, with_worker,
+    GenerateRequest, GeneratedDirs, GlobAttr, Provider, Target, Worker, generate, with_worker,
 };
 pub use hooks::{
     ConfigWrite, ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput,

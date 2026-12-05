@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{Fixture, language_file};
 use crate::generate::{
-    AttrValue, Contribution, GenerateRequest, GeneratedDirs, generate, with_worker,
+    AttrValue, Contribution, GenerateRequest, GeneratedDirs, GlobAttr, generate, with_worker,
 };
 use crate::hooks::ConfigureRequest;
 use crate::host::{DirListing, Host, HostRef};
@@ -84,11 +84,11 @@ def _generate(ctx):
         t.attrs[2],
         (
             "data".into(),
-            AttrValue::Glob {
+            AttrValue::Glob(Box::new(GlobAttr {
                 patterns: vec!["t/**".into()],
                 exclude: vec!["t/x".into()],
                 allow_empty: false,
-            }
+            }))
         )
     );
     assert_eq!(t.private, vec![("sel".into(), select)]);
@@ -137,20 +137,20 @@ def _generate(ctx):
         run("ok").unwrap().targets[0].attrs[0],
         (
             "srcs".into(),
-            AttrValue::Glob {
+            AttrValue::Glob(Box::new(GlobAttr {
                 patterns: vec!["b".into(), "a".into()],
                 exclude: Vec::new(),
                 allow_empty: true,
-            }
+            }))
         )
     );
     assert_eq!(
         run("exclude_question_mark").unwrap().targets[0].attrs[0].1,
-        AttrValue::Glob {
+        AttrValue::Glob(Box::new(GlobAttr {
             patterns: vec!["*".into()],
             exclude: vec!["?.txt".into(), "/abs".into()],
             allow_empty: false,
-        },
+        })),
         "Bazel checks no exclude pattern without a wildcard and lets ? match one byte"
     );
     for (rel, want) in [

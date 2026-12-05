@@ -328,11 +328,7 @@ pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
             }
             expr
         }
-        AttrValue::Glob {
-            patterns,
-            exclude,
-            allow_empty,
-        } => {
+        AttrValue::Glob(glob) => {
             let strings = |v: &[String]| {
                 let sorted: std::collections::BTreeSet<&str> =
                     v.iter().map(String::as_str).collect();
@@ -348,11 +344,11 @@ pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
                     rhs,
                 }))
             };
-            let mut args = vec![strings(patterns)];
-            if !exclude.is_empty() {
-                args.push(kwarg("exclude", strings(exclude)));
+            let mut args = vec![strings(&glob.patterns)];
+            if !glob.exclude.is_empty() {
+                args.push(kwarg("exclude", strings(&glob.exclude)));
             }
-            if *allow_empty {
+            if glob.allow_empty {
                 args.push(kwarg("allow_empty", Expr::ident("True")));
             }
             call("glob", args)
@@ -1350,11 +1346,11 @@ mod tests {
             "srcs",
             expr_from_value(&AttrValue::Concat(vec![strs(&["a.go"]), select])).unwrap(),
         );
-        let glob = AttrValue::Glob {
+        let glob = AttrValue::Glob(Box::new(orion_axl::GlobAttr {
             patterns: vec!["t/**".into()],
             exclude: Vec::new(),
             allow_empty: false,
-        };
+        }));
         r.set_attr("data", expr_from_value(&glob).unwrap());
         f.insert_rule(r);
         assert_eq!(

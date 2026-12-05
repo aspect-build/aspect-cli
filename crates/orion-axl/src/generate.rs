@@ -231,7 +231,9 @@ pub struct Files {
     pub build_file_name: Option<String>,
 }
 
-/// A value of a generated rule's attribute.
+/// A value of a generated rule's attribute. `Import` and `Glob` are boxed,
+/// keeping the type at 32 bytes: a run holds every generated rule's values
+/// and private data, and few of the values are either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttrValue {
     None,
@@ -240,20 +242,26 @@ pub enum AttrValue {
     String(String),
     List(Vec<AttrValue>),
     Dict(Vec<(String, AttrValue)>),
-    Import(Import),
+    Import(Box<Import>),
     /// An expression read from a BUILD file, kept verbatim.
     Expr(ExprValue),
     /// `select({key: value, ...})`, from `orion.Select`.
     Select(Vec<(String, AttrValue)>),
     /// Lists and selects joined with `+`.
     Concat(Vec<AttrValue>),
-    /// `glob(patterns, exclude = exclude, allow_empty = allow_empty)`, from
-    /// `orion.Glob`, which is only ever a whole attribute value.
-    Glob {
-        patterns: Vec<String>,
-        exclude: Vec<String>,
-        allow_empty: bool,
-    },
+    /// From `orion.Glob`, which is only ever a whole attribute value.
+    Glob(Box<GlobAttr>),
+}
+
+const _: () = assert!(std::mem::size_of::<AttrValue>() == 32);
+
+/// `glob(patterns, exclude = exclude, allow_empty = allow_empty)`: an
+/// [`AttrValue::Glob`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobAttr {
+    pub patterns: Vec<String>,
+    pub exclude: Vec<String>,
+    pub allow_empty: bool,
 }
 
 impl AttrValue {
@@ -275,7 +283,7 @@ impl AttrValue {
     pub fn has_nested_glob(&self) -> bool {
         fn any_glob(v: &AttrValue) -> bool {
             match v {
-                AttrValue::Glob { .. } => true,
+                AttrValue::Glob(_) => true,
                 other => other.has_nested_glob(),
             }
         }
@@ -1333,7 +1341,7 @@ pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
         return Ok(AttrValue::Int(i));
     }
     if let Some(import) = value.downcast_ref::<Import>() {
-        return Ok(AttrValue::Import(import.clone()));
+        return Ok(AttrValue::Import(Box::new(import.clone())));
     }
     if let Some(expr) = value.downcast_ref::<ExprValue>() {
         return Ok(AttrValue::Expr(expr.clone()));

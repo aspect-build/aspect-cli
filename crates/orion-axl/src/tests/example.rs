@@ -96,14 +96,14 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                     ("srcs".into(), strings(&["a_test.ex"])),
                     (
                         "deps".into(),
-                        AttrValue::List(vec![AttrValue::Import(Import {
+                        AttrValue::List(vec![AttrValue::Import(Box::new(Import {
                             lang: "example".into(),
                             imp: "lib/strings".into(),
                             optional: false,
                             multiple: false,
                             ancestor: false,
                             src: None,
-                        })])
+                        }))])
                     ),
                 ],
                 provides: vec![],

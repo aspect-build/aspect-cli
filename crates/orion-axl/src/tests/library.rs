@@ -416,14 +416,14 @@ fn the_default_chain_runs_skip_override_index_finders_and_fallback() {
     let finder = langs.pop().unwrap().spec;
     let spec = langs.pop().unwrap().spec;
     let imp = |imp: &str, multiple: bool| {
-        AttrValue::Import(Import {
+        AttrValue::Import(Box::new(Import {
             lang: "lang".into(),
             imp: imp.into(),
             optional: false,
             multiple,
             ancestor: false,
             src: None,
-        })
+        }))
     };
     let request = RuleRequest {
         rel: "me".into(),

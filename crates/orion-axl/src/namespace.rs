@@ -27,7 +27,7 @@ use starlark::values::typing::StarlarkCallable;
 
 use crate::data_file::DataFile;
 use crate::driver::{Dir, Run};
-use crate::generate::{AttrValue, GenerateContext, Source, Targets, attr_value};
+use crate::generate::{AttrValue, GenerateContext, GlobAttr, Source, Targets, attr_value};
 use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::select::{GlobValue, SelectValue};
@@ -368,11 +368,11 @@ fn orion_members(builder: &mut GlobalsBuilder) {
                 anyhow::bail!("orion.Glob: pattern {p:?}: {e}");
             }
         }
-        Ok(GlobValue(AttrValue::Glob {
+        Ok(GlobValue(AttrValue::Glob(Box::new(GlobAttr {
             patterns: include.items,
             exclude: exclude.items,
             allow_empty,
-        }))
+        }))))
     }
 
     /// Whether this CLI provides the optional capability `feature`.
