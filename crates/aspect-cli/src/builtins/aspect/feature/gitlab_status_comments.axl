@@ -199,6 +199,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
     ci_host = detect_ci_host(env) or {"label": "GitLab CI", "icon": "🦊"}
     min_poll_interval_seconds = max(1, ctx.args.min_poll_interval_seconds)
     coordinate = ctx.args.coordinate
+    delivery_metadata_keys = list(ctx.args.delivery_metadata_keys)
 
     _state = {}
     _state["_workflow_name"] = workflow_name
@@ -582,6 +583,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
             progress_styles = update.progress,
             failed_in_phase = _state.get("_failed_in_phase", ""),
             start_time_ms = _state.get("_task_started_at_ms", 0),
+            delivery_metadata_keys = delivery_metadata_keys,
         )
         if update.progress.body:
             _state["_current_phase"] = update.progress.body
@@ -700,6 +702,16 @@ GitlabStatusComments = feature(
                           "still running but already failing takes the `failed` badge, and a " +
                           "cancelled run that failed the `cancelled` one. Any " +
                           "other key fails when the feature loads.",
+        ),
+        "delivery_metadata_keys": args.string_list(
+            default = [],
+            long = "gitlab-status-comments:delivery-metadata-key",
+            description = "Top-level delivery metadata keys, by exact name, to include " +
+                          "in `entry.delivery.deliveries` rows for a custom `templates` body " +
+                          "(up to 512 characters of JSON per row). Empty by default, so no " +
+                          "delivery metadata is sent to the Aspect API or embedded in the note. " +
+                          "For a per-target table with all metadata, use a delivery check-run or " +
+                          "annotation template instead.",
         ),
     } | template_presets.args(),
 )

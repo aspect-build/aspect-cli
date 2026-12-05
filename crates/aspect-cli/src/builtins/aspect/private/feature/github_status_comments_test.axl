@@ -80,6 +80,7 @@ load(
     "make_test_running_flaky_only",
 )
 load("../lib/bazel_results.axl", "compute_reproducer_command")
+load("../lib/delivery_results.axl", delivery_add_result = "add_result", delivery_init_data = "init_data")
 load("../lib/github.axl", "github")
 load("../lib/lifecycle.axl", "phases")
 load("../lib/repro_commands.axl", "rehydrate_commands")
@@ -1752,6 +1753,325 @@ def _check_render_body_no_state_block_when_state_none(ctx):
     )
     _eq("render_body — no state block when state is None", parse_state(body), None)
 
+def _check_results_subset_delivery(ctx):
+    """`results_subset` forwards structured `data["delivery"]` for delivery
+    tasks, omits it for other kinds, omits arbitrary `metadata` unless keys
+    are explicitly listed in `delivery_metadata_keys`, strips `custom` and
+    runner-local paths, deep-copies selected metadata, and survives the
+    state-block round-trip into custom `body_template` rendering."""
+    non_delivery = results_subset(make_build_passed(), 1000)
+    _eq("non-delivery omits delivery key", "delivery" in non_delivery, False)
+
+    data = delivery_init_data()
+    data["delivery"]["prefix"] = "tenant-checks:v3"
+    data["delivery"]["mode"] = "selective"
+    data["delivery"]["dry_run"] = False
+    data["delivery"]["track_state"] = True
+    delivery_add_result(
+        data,
+        "//pkg:app",
+        "ok",
+        message = "https://github.com/org/repo/actions/runs/101",
+        output_sha = "abcdef123456",
+        is_forced = False,
+        metadata = {
+            "run_url": "https://github.com/org/repo/actions/runs/201",
+            "nested": {"count": 2},
+            "secret_token": "do-not-publish-me",
+        },
+        delivered = {
+            "label": "//pkg:app",
+            "build_url": "https://github.com/org/repo/actions/runs/101",
+            "commit_sha": "aaa111",
+            "at": "2026-12-01T12:00:00Z",
+        },
+    )
+    delivery_add_result(
+        data,
+        "//pkg:lib",
+        "skip",
+        message = "https://github.com/org/repo/actions/runs/99",
+        output_sha = "987654fedcba",
+        is_forced = False,
+        metadata = {
+            "run_url": "https://github.com/org/repo/actions/runs/199",
+            "internal_note": "private-by-default",
+        },
+        delivered = {
+            "label": "//pkg:lib",
+            "build_url": "https://github.com/org/repo/actions/runs/99",
+            "commit_sha": "bbb222",
+            "at": "2026-11-30T09:00:00Z",
+        },
+    )
+    delivery_add_result(
+        data,
+        "//pkg:broken",
+        "fail",
+        message = "exit 1",
+        output_sha = "deadbeef0000",
+        is_forced = True,
+        metadata = {"failed_jobs": [{"name": "unit"}]},
+    )
+
+    # Attach ephemeral runner-local paths the way delivery.axl's target hook does.
+    data["delivery"]["deliveries"][0]["entrypoint_path"] = "/tmp/runner/app"
+    data["delivery"]["deliveries"][0]["runfiles_dir"] = "/tmp/runner/app.runfiles"
+    data["delivery"]["deliveries"][0]["runfiles_workspace_dir"] = "/tmp/runner/app.runfiles/_main"
+    data["delivery"]["deliveries"][0]["default_outputs"] = ["/tmp/runner/app"]
+
+    # Default (no `delivery_metadata_keys`): metadata stays empty so nothing
+    # leaks into the Aspect API payload or the comment's embedded state block.
+    default_subset = results_subset(data, 4200)
+    _eq("default delivery key present", "delivery" in default_subset, True)
+    for row in default_subset["delivery"]["deliveries"]:
+        _eq("default metadata empty for " + row["label"], row["metadata"], {})
+    default_entry = dict(default_subset)
+    default_entry["kind"] = "delivery"
+    default_entry["name"] = "tenant-checks"
+    default_entry["job"] = "tenant-checks"
+    default_entry["status"] = "failed"
+    default_entry["workflow_run_id"] = "101"
+    default_state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "101", "workflow_name": "ci"}],
+        "entries": [default_entry],
+    }
+    default_prepared = prepare_for_render(default_state["entries"])
+    default_body = render_body(
+        ctx,
+        MARKER_FMT % 41,
+        default_prepared,
+        "2026-01-01 00:00:00 UTC",
+        DEFAULT_BODY_TEMPLATE,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(default_prepared),
+        state = default_state,
+    )
+    default_parsed = parse_state(default_body)
+    _eq("default state leaks no secret_token", "secret_token" in json.encode(default_parsed), False)
+    _eq("default state leaks no secret value", "do-not-publish-me" in json.encode(default_parsed), False)
+    _eq("default state leaks no internal_note", "private-by-default" in json.encode(default_parsed), False)
+
+    # Explicit allowlist: only listed top-level metadata keys are forwarded.
+    subset = results_subset(
+        data,
+        4200,
+        delivery_metadata_keys = ["run_url", "nested", "failed_jobs"],
+    )
+    _eq("delivery key present", "delivery" in subset, True)
+    d = subset["delivery"]
+    _eq("delivery prefix", d["prefix"], "tenant-checks:v3")
+    _eq("delivery mode", d["mode"], "selective")
+    _eq("delivery dry_run", d["dry_run"], False)
+    _eq("delivery track_state", d["track_state"], True)
+    _eq("delivery counts", d["counts"], {"fail": 1, "warn": 0, "ok": 1, "pending": 0, "skip": 1})
+    _eq("delivery entries count", len(d["deliveries"]), 3)
+    _eq("delivery drops no rows", d["deliveries_dropped"], 0)
+
+    ok_row, skip_row, fail_row = d["deliveries"]
+    _eq("ok label", ok_row["label"], "//pkg:app")
+    _eq("ok outcome", ok_row["outcome"], "ok")
+    _eq("ok metadata", ok_row["metadata"], {"run_url": "https://github.com/org/repo/actions/runs/201", "nested": {"count": 2}})
+    _eq("unlisted ok metadata dropped", "secret_token" in ok_row["metadata"], False)
+    _eq("small metadata drops nothing", "dropped_metadata_keys" in ok_row, False)
+    _eq("ok delivered", ok_row["delivered"]["commit_sha"], "aaa111")
+    for stripped in ("custom", "entrypoint_path", "runfiles_dir", "runfiles_workspace_dir", "default_outputs"):
+        _eq("stripped field " + stripped, stripped in ok_row, False)
+
+    # Mutating source metadata after results_subset must not leak into the subset.
+    data["delivery"]["deliveries"][0]["metadata"]["nested"]["count"] = 99
+    _eq("metadata deep-copied", ok_row["metadata"]["nested"]["count"], 2)
+
+    _eq("skip outcome", skip_row["outcome"], "skip")
+    _eq("skip metadata filtered", skip_row["metadata"], {"run_url": "https://github.com/org/repo/actions/runs/199"})
+    _eq("skip delivered build_url", skip_row["delivered"]["build_url"], "https://github.com/org/repo/actions/runs/99")
+    _eq("fail omits delivered", "delivered" in fail_row, False)
+    _eq("fail is_forced", fail_row["is_forced"], True)
+    _eq("fail metadata", fail_row["metadata"], {"failed_jobs": [{"name": "unit"}]})
+
+    # State-block round-trip + custom body_template access.
+    entry = dict(subset)
+    entry["kind"] = "delivery"
+    entry["name"] = "tenant-checks"
+    entry["job"] = "tenant-checks"
+    entry["status"] = "failed"
+    entry["workflow_run_id"] = "101"
+    state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "101", "workflow_name": "ci"}],
+        "entries": [entry],
+    }
+    tmpl = """{{ marker }}
+{% for e in entries %}{% if e.delivery %}{% for r in e.delivery.deliveries %}{{ r.label }}={{ r.outcome }}:{{ r.metadata.run_url | default("") }}:{{ r.delivered.build_url | default("") if r.delivered is defined else "" }}
+{% endfor %}{% endif %}{% endfor %}"""
+    prepared = prepare_for_render(state["entries"])
+    body = render_body(
+        ctx,
+        MARKER_FMT % 42,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        tmpl,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+        state = state,
+    )
+    _eq("template renders ok metadata", "//pkg:app=ok:https://github.com/org/repo/actions/runs/201:https://github.com/org/repo/actions/runs/101" in body, True)
+    _eq("template renders skip delivered", "//pkg:lib=skip:https://github.com/org/repo/actions/runs/199:https://github.com/org/repo/actions/runs/99" in body, True)
+    _eq("template renders fail without delivered", "//pkg:broken=fail::" in body, True)
+
+    parsed = parse_state(body)
+    _eq("state round-trip preserves delivery counts", parsed["entries"][0]["delivery"]["counts"], {"fail": 1, "warn": 0, "ok": 1, "pending": 0, "skip": 1})
+    _eq("state round-trip preserves delivery entries", parsed["entries"][0]["delivery"]["deliveries"], d["deliveries"])
+
+def _check_delivery_subset_caps(ctx):
+    """`entry.delivery` stays small however many targets a delivery has: rows
+    are capped, failures kept first and listed in delivery order, with
+    `deliveries_dropped` counting the rest; metadata over the per-row cap
+    loses its largest keys into `dropped_metadata_keys`; long messages are
+    cut; and a 1,000-target delivery renders the default comment, state block
+    included, far below GitHub's 65,536-character limit."""
+    url = "https://buildkite.com/acme/monorepo/builds/123456#0190abcd-1234-5678-9abc-def012345678"
+    failed_jobs = [{"name": "shard-%d" % j, "url": url} for j in range(50)]
+    data = delivery_init_data()
+    for i in range(1000):
+        label = "//services/service_%d:deploy" % i
+        failed = i in (500, 999)
+        delivery_add_result(
+            data,
+            label,
+            "fail" if failed else "skip",
+            message = ("x" * 2000) if i == 999 else url,
+            output_sha = "0123456789abcdef" * 4,
+            metadata = {"verdict": "clean", "run_url": url, "failed_jobs": failed_jobs},
+            delivered = None if failed else {
+                "label": label,
+                "build_url": url,
+                "commit_sha": "0" * 40,
+                "at": "2026-12-01T12:00:00Z",
+            },
+        )
+    subset = results_subset(data, 8000, delivery_metadata_keys = ["verdict", "run_url", "failed_jobs"])
+    d = subset["delivery"]
+    rows = d["deliveries"]
+    labels = [r["label"] for r in rows]
+    indexes = [int(label.split("_")[1].split(":")[0]) for label in labels]
+
+    _eq("caps keep counts for every target", d["counts"], {"fail": 2, "warn": 0, "ok": 0, "pending": 0, "skip": 998})
+    _eq("caps count dropped rows", d["deliveries_dropped"], 1000 - len(rows))
+    _eq("caps keep a few rows", len(rows) > 2 and len(rows) <= 10, True)
+    _eq("caps keep the rows' JSON list within budget", len(json.encode(rows)) <= 4096, True)
+    _eq("caps keep both failures", "//services/service_500:deploy" in labels and "//services/service_999:deploy" in labels, True)
+    _eq("caps list kept rows in delivery order", indexes, sorted(indexes))
+    _eq("caps cut a long message", len(rows[-1]["message"]), 300)
+    _eq("caps drop the oversized metadata key", rows[0]["metadata"], {"verdict": "clean", "run_url": url})
+    _eq("caps name the dropped metadata key", rows[0]["dropped_metadata_keys"], ["failed_jobs"])
+
+    entry = dict(subset)
+    entry["kind"] = "delivery"
+    entry["name"] = "delivery"
+    entry["job"] = "delivery"
+    entry["status"] = "failed"
+    entry["workflow_run_id"] = "202"
+    state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "202", "workflow_name": "ci"}],
+        "entries": [entry],
+    }
+    prepared = prepare_for_render(state["entries"])
+    body = render_body(
+        ctx,
+        MARKER_FMT % 51,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        DEFAULT_BODY_TEMPLATE,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+        state = state,
+    )
+    _eq("1,000-target default comment stays small", len(body) < 20000, True)
+    _eq("state block round-trips the capped rows", parse_state(body)["entries"][0]["delivery"]["deliveries"], rows)
+
+def _check_delivery_subset_edges():
+    """Small rows stop at the 10-row cap and the budget measures the rows'
+    JSON list; rows are chosen fail, warn, ok,
+    pending, skip; a delivery with no targets has no rows; an entry a
+    `delivery_target` hook rewrote still slices, a cleared outcome reading as
+    pending; and metadata selection
+    ignores repeated and absent keys and drops only the largest key when
+    that is enough."""
+    data = delivery_init_data()
+    for i in range(40):
+        delivery_add_result(data, "//p:%d" % i, "ok")
+    d = results_subset(data, 1)["delivery"]
+    _eq("edges: row cap", len(d["deliveries"]), 10)
+    _eq("edges: row cap dropped", d["deliveries_dropped"], 30)
+    _eq("edges: row cap keeps leading rows", d["deliveries"][-1]["label"], "//p:9")
+
+    data = delivery_init_data()
+    for i, outcome in enumerate(["skip"] * 12 + ["pending"] * 8 + ["ok"] * 8 + ["warn", "fail"]):
+        delivery_add_result(data, "//p:%d" % i, outcome)
+    rows = results_subset(data, 1)["delivery"]["deliveries"]
+    _eq("edges: priority is fail, warn, ok, pending, skip", [r["outcome"] for r in rows], ["ok"] * 8 + ["warn", "fail"])
+
+    # Ten 409-character rows sum to 4,090, but their JSON list is 4,101.
+    probe = delivery_init_data()
+    delivery_add_result(probe, "//p:10", "ok")
+    pad = 409 - len(json.encode(results_subset(probe, 1)["delivery"]["deliveries"][0]))
+    data = delivery_init_data()
+    for i in range(10, 20):
+        delivery_add_result(data, "//p:%d" % i + "x" * pad, "ok")
+    _eq("edges: budget counts the list's brackets and commas", len(results_subset(data, 1)["delivery"]["deliveries"]), 9)
+
+    d = results_subset(delivery_init_data(), 1)["delivery"]
+    _eq("edges: no targets", (d["counts"], d["deliveries"], d["deliveries_dropped"]), ({"fail": 0, "warn": 0, "ok": 0, "pending": 0, "skip": 0}, [], 0))
+
+    data = delivery_init_data()
+    delivery_add_result(data, "//p:hooked", "ok", message = "m", output_sha = "s")
+    delivery_add_result(data, "//p:cleared", "ok")
+    hooked = data["delivery"]["deliveries"][0]
+    hooked["message"] = None
+    hooked["outcome"] = "rewritten"
+    hooked.pop("output_sha")
+    data["delivery"]["deliveries"][1]["outcome"] = None
+    rows = results_subset(data, 1)["delivery"]["deliveries"]
+    _eq("edges: hook-rewritten entry", (rows[0]["outcome"], rows[0]["message"], rows[0]["output_sha"]), ("rewritten", "", ""))
+    _eq("edges: hook-cleared outcome reads as pending", rows[1]["outcome"], "pending")
+
+    data = delivery_init_data()
+    delivery_add_result(data, "//p:meta", "ok", metadata = {"a": "x" * 300, "b": "y" * 200, "c": "z"})
+    row = results_subset(data, 1, delivery_metadata_keys = ["a", "b", "c", "c", "missing"])["delivery"]["deliveries"][0]
+    _eq("edges: drops only the largest key", row["metadata"], {"b": "y" * 200, "c": "z"})
+    _eq("edges: names the dropped key", row["dropped_metadata_keys"], ["a"])
+
+def _check_delivery_template_mixed_releases(ctx):
+    """A template that tests `entry.delivery` renders a delivery entry from
+    an older release (no `delivery` key) beside a current one, and reads
+    `counts` for an outcome that never occurred as 0."""
+    data = delivery_init_data()
+    delivery_add_result(data, "//p:app", "ok")
+    current = dict(results_subset(data, 1))
+    current.update({"kind": "delivery", "name": "deliver", "job": "a", "status": "passed", "workflow_run_id": "1"})
+    older = {"kind": "delivery", "name": "deliver", "job": "b", "status": "passed", "workflow_run_id": "1"}
+    prepared = prepare_for_render([current, older])
+    tmpl = """{{ marker }}
+{% for e in entries %}{{ e.job }}:{% if e.delivery %}ok={{ e.delivery.counts.ok }},fail={{ e.delivery.counts.fail }}{% else %}none{% endif %}
+{% endfor %}"""
+    body = render_body(
+        ctx,
+        MARKER_FMT % 54,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        tmpl,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+    )
+    _eq("mixed releases: current entry", "a:ok=1,fail=0" in body, True)
+    _eq("mixed releases: older entry", "b:none" in body, True)
+
 def _check_row_renders_name_and_kind(ctx):
     """Per-task rows lead with the invocation name; the kind is bracketed
     only when it differs from the name (`<name> [<kind>]`). When name == kind
@@ -2096,6 +2416,10 @@ def _test_impl(ctx):
     _check_merge_state_entries_sorted()
     _check_render_body_emits_state_block(ctx)
     _check_render_body_no_state_block_when_state_none(ctx)
+    _check_results_subset_delivery(ctx)
+    _check_delivery_subset_caps(ctx)
+    _check_delivery_subset_edges()
+    _check_delivery_template_mixed_releases(ctx)
     _check_row_renders_name_and_kind(ctx)
     _check_ci_host_link_label(ctx)
     _check_select_snippets(ctx)
