@@ -310,7 +310,7 @@ pub fn note_inherited_dispositions() {
 }
 
 /// How an unmarked child's output, or the program a bridged run hands
-/// itself over to, reaches the CLI ([`pipe_output`], [`forward`]).
+/// itself over to, reaches the CLI ([`pipe_output`], [`Forward::start`]).
 enum Forward {
     /// Its stdout and stderr in one pipe, the CLI's two being one file.
     Merged(std::io::PipeReader),
@@ -318,31 +318,50 @@ enum Forward {
     Each(bool, bool),
 }
 
+/// Where a child's output piped through the CLI goes ([`Forward::start`]).
+#[derive(Clone, Copy)]
+enum PassTo {
+    /// The CLI's stdout and stderr, as its own output goes ([`forward`]).
+    Streams,
+    /// The bridge alone, sent as it comes ([`forward_to_bridge`]): the
+    /// program a bridged run handed itself over to.
+    Bridge,
+}
+
 impl Forward {
     /// Once the child is spawned (or failed to be): with [`Forward::Merged`],
     /// `cmd`'s own copies of the pipe's write end closed, its stdout and
     /// stderr `/dev/null` instead, so the pipe's reader ends with the
     /// child's.
-    fn spawned(&self, cmd: &mut process::Command) {
+    fn close_write_ends(&self, cmd: &mut process::Command) {
         if let Forward::Merged(_) = self {
             cmd.stdout(Stdio::null());
             cmd.stderr(Stdio::null());
         }
     }
 
-    /// The forwarders that pass on what `child` writes ([`forward`], each
-    /// sending its lines on with `sends`), the pipes they read taken from
-    /// it.
-    fn start(self, child: &mut process::Child, sends: bool) -> Vec<Forwarder> {
+    /// The forwarders that pass on what `child` writes to where `to` says,
+    /// the pipes they read taken from it.
+    fn start(self, child: &mut process::Child, to: PassTo) -> Vec<Forwarder> {
+        fn one(
+            pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
+            stderr: bool,
+            to: PassTo,
+        ) -> Forwarder {
+            match to {
+                PassTo::Streams => forward(pipe, stderr),
+                PassTo::Bridge => forward_to_bridge(pipe, stderr),
+            }
+        }
         match self {
-            Forward::Merged(read) => vec![forward(read, true, sends)],
+            Forward::Merged(read) => vec![one(read, true, to)],
             Forward::Each(out, err) => {
                 let mut forwarders = vec![];
                 if out && let Some(pipe) = child.stdout.take() {
-                    forwarders.push(forward(pipe, false, sends));
+                    forwarders.push(one(pipe, false, to));
                 }
                 if err && let Some(pipe) = child.stderr.take() {
-                    forwarders.push(forward(pipe, true, sends));
+                    forwarders.push(one(pipe, true, to));
                 }
                 forwarders
             }
@@ -672,7 +691,7 @@ impl Command {
             self.process_group.get(),
             children::Kind::Process,
         );
-        plan.spawned(&mut self.inner.borrow_mut());
+        plan.close_write_ends(&mut self.inner.borrow_mut());
         // The child has its copy of the bridge's write end; this process's
         // goes, so the read end ends with the child.
         let bridge_read = bridge_pipe.map(|(read, _write)| read);
@@ -698,7 +717,7 @@ impl Command {
                 ));
             }
         };
-        let forwarders = plan.start(&mut child, false);
+        let forwarders = plan.start(&mut child, PassTo::Streams);
         Ok(Child {
             inner: RefCell::new(Some(child)),
             bound,
@@ -869,21 +888,23 @@ impl Command {
     /// the run was stopped: [`crate::engine::history::hand_over_ended`]),
     /// and this process ended as it ended: its exit code, or the signal that
     /// killed it raised again, the TUI told first (`{"t": "exit"}` with that
-    /// code and whether the run was stopped, [`bridge::finish_with`]).
+    /// code and whether the run was stopped, [`bridge::finish_within`]).
     ///
-    /// Its stdout and stderr are piped ([`pipe_output`]) and passed on as
-    /// any child's output is ([`forward`]): into the bridge's feed as the
-    /// CLI's own lines, each timed by when it ended, and copied to the
-    /// run's output files, both redacted of the run's secrets. The
-    /// forwarders start once `started` has sent the CLI's last lines and
-    /// `replaced`, so the program's lines follow them. Each sends what it
-    /// passed on at once ([`bridge::send_cli`]), so a TUI slow to read holds
-    /// the program back rather than the feed letting lines go; a thread
-    /// sends any other line of the CLI's every [`IDLE_EVERY`], as the
-    /// task's idle hook would; and once the program has been reaped,
-    /// what it wrote is passed on ([`settle_forwarders`]) before the end
-    /// sends the rest. It is told to colour its output as a spawned child
-    /// whose stdout reaches the TUI's screen is ([`set_colour`]).
+    /// Its stdout and stderr are piped ([`pipe_output`]) and passed on into
+    /// the bridge's feed as the CLI's own lines, each timed by when it
+    /// ended and sent as it comes, and copied to the run's output files,
+    /// both redacted of the run's secrets ([`forward_to_bridge`]); never to
+    /// the CLI's stdout and stderr. The forwarders start once `started` has
+    /// sent the CLI's last lines and `replaced`, so the program's lines
+    /// follow them; a thread sends any other line of the CLI's every
+    /// [`IDLE_EVERY`], as the task's idle hook would. Once the program has
+    /// been reaped, its record ends with when it did, and only then is what
+    /// it wrote passed on ([`settle_forwarders`]: a grandchild holding its
+    /// pipes waited for [`FORWARD_BOUND`] at most) before the end sends the
+    /// rest, the writer's lock waited for that long at most too, so a TUI
+    /// that stopped reading holds up the end no longer. It is told to
+    /// colour its output as a spawned child whose stdout reaches the TUI's
+    /// screen is ([`set_colour`]).
     ///
     /// [`IDLE_EVERY`]: crate::engine::task_hooks::IDLE_EVERY
     ///
@@ -944,7 +965,7 @@ impl Command {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.reraise_early_stop
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        plan.spawned(&mut cmd);
+        plan.close_write_ends(&mut cmd);
         drop(cmd);
         let mut child = match spawned {
             Ok(child) => child,
@@ -959,11 +980,11 @@ impl Command {
         if stopped_before {
             bridge::pass_stop_once(bridge::stop_signal());
         }
-        let forwarders = plan.start(&mut child, true);
+        let forwarders = plan.start(&mut child, PassTo::Bridge);
         let _ = std::thread::Builder::new()
             .name("handed-over-output".into())
             .spawn(|| {
-                while bridge::send_cli() {
+                while bridge::flush_cli_lines() {
                     std::thread::sleep(crate::engine::task_hooks::IDLE_EVERY);
                 }
             });
@@ -1002,7 +1023,6 @@ impl Command {
         // Reaped: its pid is free for another process, which nothing may
         // signal now.
         bridge::set_handed_over(0);
-        settle_forwarders(forwarders, || false);
         let code = status
             .signal()
             .map_or_else(|| status.code().unwrap_or(1), |signal| 128 + signal);
@@ -1020,10 +1040,14 @@ impl Command {
                 .is_cancelled();
         let code = u8::try_from(code).unwrap_or(u8::MAX);
         crate::engine::history::hand_over_ended(code, stopped);
+        // Its record ended as it ended; what it wrote still goes to the
+        // TUI and the output files, a grandchild holding its pipes waited
+        // for a while at most.
+        settle_forwarders(forwarders, || false);
         // The run ends here: what was left of its temp console folders for
         // its end (builds still running at the hand-over) goes as it would.
         crate::engine::temp_console::end();
-        bridge::finish_with(true, code, stopped);
+        bridge::finish_within(Some(FORWARD_BOUND), code, stopped);
         if let Some(signal) = status.signal() {
             // SAFETY: this process ends here by the program's own signal.
             unsafe {
@@ -1564,15 +1588,9 @@ const MAX_FORWARD_LINE: usize = 64 * 1024;
 /// - An unended tail waits while more is already there to read: it is shown
 ///   once the child goes quiet (a progress line), so a flood leaves its
 ///   stream at a line's end.
-/// - With `sends`, for a child no task's AXL drains the bridge's feed for
-///   (the program a bridged run handed itself over to), the lines each read
-///   passed into it are sent on at once ([`bridge::send_cli`]): no read
-///   passes more lines than the feed keeps, and a TUI slow to read them
-///   holds the child back, as a full pipe would.
 fn forward(
     mut pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
     stderr: bool,
-    sends: bool,
 ) -> Forwarder {
     use std::sync::atomic::Ordering::SeqCst;
     let activity = Arc::new(Activity::default());
@@ -1640,9 +1658,6 @@ fn forward(
                         line.drain(..end);
                         shown = shown.saturating_sub(end);
                     }
-                    if sends {
-                        bridge::send_cli();
-                    }
                     mine.busy.store(false, SeqCst);
                     if written.is_err() {
                         break;
@@ -1666,6 +1681,68 @@ fn forward(
             if !fed && !captured {
                 crate::out::copy_std(fd, &ended);
             }
+        }
+    });
+    Forwarder { handle, activity }
+}
+
+/// Pass what the program a bridged run handed itself over to writes to
+/// `pipe` (its stdout, or with `stderr` its stderr) into the bridge's feed as the CLI's own
+/// lines, each read's sent on at once ([`bridge::flush_cli_lines`]), and
+/// copied to the task's output a whole line at a time, as [`forward`]
+/// copies them (an unended one held back, up to [`MAX_FORWARD_LINE`],
+/// ended at the pipe's end). An unended line waits in the feed for its end,
+/// or the bridge's ([`bridge::finish`]).
+///
+/// - No task's AXL drains the feed once the run handed over, so each
+///   forwarder sends what it passed in itself: one read passes in fewer
+///   lines than the feed keeps (though the two of a program's stdout and
+///   stderr together may pass in more), and a TUI slow to read them holds
+///   the program back, as a full pipe would.
+/// - Nothing goes to the CLI's stdout or stderr, which the TUI reads
+///   unredacted of the run's secret flags: once the bridge has sent its end
+///   (a grandchild still writing to the pipe), what comes is dropped.
+fn forward_to_bridge(mut pipe: impl std::io::Read + Send + 'static, stderr: bool) -> Forwarder {
+    use std::sync::atomic::Ordering::SeqCst;
+    let activity = Arc::new(Activity::default());
+    let mine = activity.clone();
+    let fd = if stderr { 2 } else { 1 };
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        // Passed in, not yet copied.
+        let mut line = Vec::new();
+        let mut open = true;
+        loop {
+            let n = match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+                Ok(n) => n,
+            };
+            mine.read_ms.store(Activity::now(), SeqCst);
+            if !open {
+                continue;
+            }
+            mine.busy.store(true, SeqCst);
+            open = bridge::route(fd, &buf[..n]);
+            if open {
+                line.extend_from_slice(&buf[..n]);
+                let whole = line
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map(|end| end + 1)
+                    .or((line.len() > MAX_FORWARD_LINE).then_some(line.len()));
+                if let Some(end) = whole {
+                    crate::out::copy_std(fd, &line[..end]);
+                    line.drain(..end);
+                }
+                bridge::flush_cli_lines();
+            }
+            mine.busy.store(false, SeqCst);
+        }
+        if open && !line.is_empty() {
+            line.push(b'\n');
+            crate::out::copy_std(fd, &line);
         }
     });
     Forwarder { handle, activity }

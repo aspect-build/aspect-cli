@@ -34,8 +34,9 @@
 //! `cli_lines()` drains the feed and `cli_dropped()` counts what it let
 //! go; once the run hands itself over to a program (`exec()`), whose
 //! output the CLI passes on into the feed, the runtime sends the feed's
-//! lines itself ([`send_cli`]). What is sent before the history entry is known (a `view`
-//! as the task starts) is held and written to `ui.jsonl` first once it is.
+//! lines itself ([`flush_cli_lines`]). What is sent before the history
+//! entry is known (a `view` as the task starts) is held and written to
+//! `ui.jsonl` first once it is.
 //! `ui.jsonl` keeps at most [`MAX_UI_LOG`] bytes: past them a
 //! `{"t": "cut", "max_bytes": N}` line ends it, but for the `exit` after
 //! it, so its head always survives. What is held before the entry is known
@@ -1001,10 +1002,12 @@ fn take_times(entries: &mut [serde_json::Value]) -> serde_json::Value {
 /// when the feed let lines go, when there is any), then `{"t": "exit",
 /// "code": N, "cancelled": B}` ([`exit_message`]), `cancelled` whether the
 /// run was stopped as its root token records it. From then on the CLI's
-/// output goes to fds 1 and 2 again. With `wait` the writer's lock is
-/// waited for, as any send waits; without it (a forced exit) the end is
-/// skipped while a send holds it. Nothing, and no wait on the stop's
-/// watcher, for a process with no bridge.
+/// own output goes to fds 1 and 2 again; a handed-over program's still
+/// coming is dropped (`process.rs`'s `forward_to_bridge`). With `wait`
+/// the writer's lock is waited for, as any send waits; without it (a
+/// forced exit) for [`FORCED_LOCK_WAIT`] at most ([`finish_within`]).
+/// Nothing, and no wait on the stop's watcher, for a process with no
+/// bridge.
 pub fn finish(wait: bool, code: u8) {
     if ACCEPTED.get().is_none() {
         return;
@@ -1017,28 +1020,39 @@ pub fn finish(wait: bool, code: u8) {
 /// this process ([`crate::engine::cancellation::stop_noted`]) before its
 /// watcher recorded it, as its record does; a bad `--tui` argument, before
 /// any handler, a SIGINT held blocked
-/// ([`crate::engine::cancellation::blocked_stop_pending`]). Without `wait`,
-/// the writer's lock is tried for [`FORCED_LOCK_WAIT`] at most: a send
-/// holds it for a moment (the lines a handed-over program writes,
-/// [`send_cli`]), one blocked on a full pipe for as long as that stays so.
+/// ([`crate::engine::cancellation::blocked_stop_pending`]).
 pub fn finish_with(wait: bool, code: u8, cancelled: bool) {
+    finish_within((!wait).then_some(FORCED_LOCK_WAIT), code, cancelled);
+}
+
+/// [`finish_with`], the writer's lock waited for `lock_wait` at most (None:
+/// as long as it takes). A send holds it for a moment (the lines a
+/// handed-over program writes, [`flush_cli_lines`]), but one blocked on a
+/// full pipe, a TUI that stopped reading, for as long as that stays so:
+/// past `lock_wait` the end is skipped, the TUI then reading the run's end
+/// from how the process exited. A process that exits then may leave the
+/// message that send was writing cut short on the bridge, which its reader
+/// drops as a line that is no JSON (`child.axl`'s `json.try_decode`);
+/// `ui.jsonl`, written before the bridge, has it whole.
+pub fn finish_within(lock_wait: Option<std::time::Duration>, code: u8, cancelled: bool) {
     let Some(a) = ACCEPTED.get() else {
         return;
     };
-    let mut writer = if wait {
-        a.writer.lock().unwrap_or_else(|p| p.into_inner())
-    } else {
-        let deadline = std::time::Instant::now() + FORCED_LOCK_WAIT;
-        loop {
-            match a.writer.try_lock() {
-                Ok(w) => break w,
-                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock)
-                    if std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+    let mut writer = match lock_wait {
+        None => a.writer.lock().unwrap_or_else(|p| p.into_inner()),
+        Some(lock_wait) => {
+            let deadline = std::time::Instant::now() + lock_wait;
+            loop {
+                match a.writer.try_lock() {
+                    Ok(w) => break w,
+                    Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => return,
                 }
-                Err(std::sync::TryLockError::WouldBlock) => return,
             }
         }
     };
@@ -1059,7 +1073,7 @@ const FORCED_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(5
 /// CLI passes on (`process.rs`'s `hand_over_bridged`). Whether the bridge
 /// is still open: false once [`finish`] has sent the end, and in a process
 /// that is no bridged child.
-pub fn send_cli() -> bool {
+pub fn flush_cli_lines() -> bool {
     let Some(a) = ACCEPTED.get() else {
         return false;
     };
@@ -1323,8 +1337,8 @@ fn kill_group_after_exit() {
 /// as [`finish`] sends them at the end, and `{"t": "replaced"}` after
 /// them, so the TUI knows the run handed over; an exec that cannot start
 /// sends none, the task going on. The program's output follows as the
-/// CLI's own lines ([`send_cli`]), and the bridge's `exit` once it ends
-/// ([`finish_with`], [`end_handed_over`]).
+/// CLI's own lines ([`flush_cli_lines`]), and the bridge's `exit` once it
+/// ends ([`finish_within`], [`end_handed_over`]).
 pub fn before_exec() {
     let Some(a) = ACCEPTED.get() else {
         return;

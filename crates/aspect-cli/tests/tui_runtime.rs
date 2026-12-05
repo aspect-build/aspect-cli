@@ -1494,6 +1494,94 @@ hands = task(implementation = _impl, summary = "x")
     }
 }
 
+/// A program a bridged run handed over to floods its output while the
+/// TUI has stopped reading the bridge (not gone: its pipe full): ended by
+/// the run's SIGINT, the run still ends by the same signal soon after, not
+/// at the stop's grace, its record written, though the end message cannot
+/// be sent.
+#[test]
+fn a_handed_over_program_stopped_while_the_tui_reads_nothing_ends() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "echo up > up.txt; while :; do echo flood flood flood flood flood; done"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+    // Long enough for the flood to fill the bridge's pipe.
+    std::thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    // SAFETY: a signal to the group this test started, as the TUI's Ctrl+C.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+    let output = wait_output_any(child, 30);
+    let took = started.elapsed();
+    assert_eq!(output.status.signal(), Some(libc::SIGINT), "{output:?}");
+    assert!(took < Duration::from_secs(7), "{took:?}");
+    drop(read);
+    let records = records(dir.path());
+    let (_, record) = records.first().expect("a record");
+    assert_eq!(
+        (&record["exit_code"], &record["cancelled"]),
+        (&serde_json::json!(130), &serde_json::json!(true)),
+        "{record}"
+    );
+}
+
+/// A run the TUI typed with a variable hands over to a program that prints
+/// the value: its line is redacted of it, as the run's own are, on the
+/// bridge, in `ui.jsonl` and in `output.log`.
+#[test]
+fn a_handed_over_program_is_redacted_of_typed_values() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", 'echo "prog got $1"', "sh", ctx.args.define]).exec()
+    return 1
+
+talk = task(implementation = _impl, summary = "x", args = {"define": args.string(default = "")})
+"#,
+    );
+    let typed = serde_json::json!({
+        "words": ["aspect", "talk", "--define=X=${PLAIN}_rc"],
+        "values": ["pl4inDefVal"],
+    });
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.args(["talk", "--define=X=pl4inDefVal_rc"])
+        .env("ASPECT_TUI_TYPED", typed.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let output = wait_output(child, 60);
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = serde_json::to_string(&got).unwrap();
+    assert!(said.contains("prog got X=<REDACTED>_rc"), "{said}");
+    let (entry, _) = records(dir.path()).into_iter().next().expect("a record");
+    for (path, text) in [("bridge".to_owned(), said)]
+        .into_iter()
+        .chain(entry_texts(&entry))
+    {
+        assert!(!text.contains("pl4inDefVal"), "in {path}: {text}");
+    }
+    let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+    assert!(log.contains("prog got X=<REDACTED>_rc"), "{log}");
+}
+
 /// The run's SIGINT is passed on to the program it handed over to when
 /// that program is in a process group of its own, which the SIGINT to the
 /// run's group does not reach: the program ends with its own code, rather

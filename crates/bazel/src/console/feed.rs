@@ -29,7 +29,8 @@
 //! the rest of it is known, so a secret the cut splits could not be
 //! redacted later: a reader that keeps what it drains drains with the
 //! secrets it redacts ([`Feed::drain_with`]), and a cut line then ends
-//! short of any start of one ([`cut_short_of`]).
+//! short of any start of one ([`cut_short_of`]). A cut line ends with
+//! [`CUT_MARK`], so a reader shows it was cut.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -50,8 +51,11 @@ static ARRIVAL: AtomicU64 = AtomicU64::new(1);
 pub const MAX_LINES: usize = 10_000;
 
 /// The most of a line kept as written, escapes and all; the rest of it is
-/// cut, short of a character it splits.
+/// cut, short of a character it splits, and [`CUT_MARK`] put after it.
 pub const MAX_LINE_BYTES: usize = 64 << 10;
+
+/// What ends a line cut at [`MAX_LINE_BYTES`] as drained.
+pub const CUT_MARK: &str = "…";
 
 #[derive(Debug, Default)]
 pub struct Feed {
@@ -178,7 +182,7 @@ impl Feed {
 
     /// [`Feed::drain`], each line that was cut ending short of any start of
     /// one of `secrets` ([`cut_short_of`]), so what a reader keeps redacted
-    /// of them holds no part of one either.
+    /// of them holds no part of one either, then with [`CUT_MARK`].
     pub fn drain_with(&self, secrets: &[String]) -> Drained {
         let mut s = self.state.lock().unwrap();
         let mut lines = Vec::new();
@@ -191,6 +195,8 @@ impl Feed {
         for mut kept in s.lines.drain(..) {
             if kept.cut {
                 cut_short_of(&mut kept, secrets);
+                kept.text.push_str(CUT_MARK);
+                kept.coloured.push_str(CUT_MARK);
             }
             lines.push(kept.text);
             links.push(kept.links);
@@ -668,7 +674,9 @@ mod tests {
         let feed = Feed::default();
         feed.write(Source::Stderr, &vec![b'x'; MAX_LINE_BYTES + 10]);
         feed.write(Source::Stderr, b"\n");
-        assert_eq!(feed.drain().lines[0].len(), MAX_LINE_BYTES);
+        let line = &feed.drain().lines[0];
+        assert_eq!(line.len(), MAX_LINE_BYTES + CUT_MARK.len());
+        assert!(line.ends_with(CUT_MARK), "{:?}", &line[line.len() - 8..]);
     }
 
     /// A line cut through a secret ends short of the part of it before
@@ -689,7 +697,7 @@ mod tests {
             let got = feed.drain_with(&secrets);
             let text = &got.lines[0];
             assert!(
-                text.ends_with('y'),
+                text.ends_with("y…"),
                 "{before_cut:?}: {:?}",
                 &text[text.len() - 8..]
             );
@@ -699,7 +707,7 @@ mod tests {
             feed.write(Source::Stderr, &line);
             let kept = &feed.drain().lines[0];
             assert!(
-                kept.ends_with("SEC") || kept.ends_with("SECRET"),
+                kept.ends_with("SEC…") || kept.ends_with("SECRET…"),
                 "{kept:?}"
             );
         }

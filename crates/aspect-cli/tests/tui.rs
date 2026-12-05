@@ -3082,6 +3082,81 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
     assert!(!log.contains(token), "the secret in output.log: {log}");
 }
 
+/// A program a bridged run hands over to that leaves a grandchild writing
+/// the run's secret to its pipe as it exits: the run ends with the
+/// program's code at once, its record timed to the program's end, not to
+/// how long the grandchild was waited for; and nothing the grandchild
+/// writes reaches the CLI's own stdout or stderr, which the TUI reads
+/// unredacted, nor any secret the bridge, `ui.jsonl` or `output.log`.
+/// Repeated, as the grandchild's last writes race the bridge's end.
+#[test]
+fn a_handed_over_programs_grandchild_leaks_nothing_and_holds_up_no_end() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    script = '(while :; do echo "bg $1"; sleep 0.002; done) & echo main; exit 4'
+    ctx.std.process.command("sh").args(["-c", script, "sh", ctx.args.token]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x", args = {"token": args.string(secret = True)})
+"#,
+    );
+    let token = "zq9Kp3mW7";
+    for round in 0..4 {
+        let (output, messages) = bridged(dir.path(), &["hands", &format!("--token={token}")]);
+        let raw = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(4), "{round}: {raw}");
+        assert!(!raw.contains("bg "), "{round}: read raw: {raw}");
+        let exit = messages.last().expect("messages");
+        assert_eq!(
+            (&exit["t"], &exit["code"]),
+            (&serde_json::json!("exit"), &serde_json::json!(4)),
+            "{round}: {messages:?}"
+        );
+        let texts = cli_texts(&messages);
+        assert!(texts.iter().any(|l| l == "main"), "{round}: {texts:?}");
+        let all = serde_json::to_string(&messages).expect("json");
+        assert!(!all.contains(token), "{round}: the secret sent: {all}");
+    }
+    for (entry, record) in records(dir.path()) {
+        assert_eq!(record["exit_code"], 4, "{record}");
+        let took = record["duration_ms"].as_u64().expect("duration_ms");
+        assert!(took < 1500, "timed to the grandchild's wait: {record}");
+        for file in ["ui.jsonl", "output.log"] {
+            let text = std::fs::read_to_string(entry.join(file)).expect(file);
+            assert!(!text.contains(token), "the secret in {file}: {text}");
+        }
+    }
+}
+
+/// A flood from a program a bridged run hands over to reaches the TUI
+/// whole: every line, in order, none let go (`dropped`).
+#[test]
+fn a_handed_over_programs_flood_is_sent_whole() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("seq").args(["1", "50000"]).exec()
+    return 1
+
+flood = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (output, messages) = bridged(dir.path(), &["flood"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        !messages.iter().any(|m| m.get("dropped").is_some()),
+        "lines let go"
+    );
+    let numbers: Vec<u64> = cli_texts(&messages)
+        .iter()
+        .filter_map(|l| l.parse().ok())
+        .collect();
+    assert_eq!(numbers, (1..=50000).collect::<Vec<u64>>());
+}
+
 /// A bridged run whose `exec()` fails sends no `replaced`: it goes on, its
 /// `exit` and its record saying how it ended.
 #[test]

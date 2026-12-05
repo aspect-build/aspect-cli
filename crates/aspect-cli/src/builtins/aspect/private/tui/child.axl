@@ -399,10 +399,9 @@ def _pump(s: dict, child: dict, now_ms: int, history, clean):
     if child.get("task_id"):
         child["record"] = run_record(history, child["task_id"], child.get("started_ms", 0))
 
-    # It ended when it exited where no message says when: one killed with
-    # no `exit`, or one that handed over, whose program ran on after its
-    # last message of its own.
-    exited_ms = child["exited_ms"] if child.get("exit") == None or s.get("replaced") else None
+    # It ended when it exited where no message says when: one killed, or
+    # whose end gave up on a TUI that stopped reading, with no `exit`.
+    exited_ms = child["exited_ms"] if child.get("exit") == None else None
     finish_run(s, child.get("record"), code, now_ms, child.get("exit"), end_ms = exited_ms)
 
 def _cancelled(code, cancelled: bool) -> bool:
@@ -423,7 +422,7 @@ def finish_run(s: dict, record, code, now_ms: int, exited = None, end_ms = None)
     every surface; its failure summary reads it as interrupted, not
     failed. It ends at its last message's time, or at `end_ms` where that
     is given (a child that exited with no `exit` message, killed by a
-    signal, or one that handed over: when it exited)."""
+    signal: when it exited)."""
     if s.get("building"):
         _end_build(s, s.get("last_ms", now_ms))
     if record != None and history_query.outcome(record) not in ("", "running"):
