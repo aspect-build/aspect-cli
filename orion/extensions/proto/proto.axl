@@ -266,7 +266,7 @@ def _fail_on_shared_names(ctx: orion.GenerateContext, mode: str, generated: list
             fix = "rename one of the files"
         else:
             other = "another %s option" % group if group != "" else "another package"
-            fix = "give one of them %s, or add `# gazelle:proto file` to the directory's BUILD file to generate a proto_library per file" % other
+            fix = "give one of them %s, or add `# aspect:proto file` to the directory's BUILD file to generate a proto_library per file" % other
         fail(
             "//%s: %s would each generate proto_library %s; %s" % (ctx.rel, " and ".join(described), name, fix),
             code = "duplicate-rule",

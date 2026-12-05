@@ -1,0 +1,1 @@
+//x: a.v1.proto and b.v1.proto would each generate proto_library v1_proto; rename one of the files

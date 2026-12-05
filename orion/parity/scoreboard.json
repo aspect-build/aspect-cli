@@ -656,6 +656,8 @@
     "orion-regressions/orion_deferred_import_nearest": "pass",
     "orion-regressions/orion_named_provider_other_language": "pass",
     "orion-regressions/proto_attr_strings": "pass",
+    "orion-regressions/proto_file_mode_distinct_rule_names": "pass",
+    "orion-regressions/proto_file_mode_shared_rule_name": "pass",
     "orion-regressions/proto_fix_rules_proto_loads": "pass",
     "orion-regressions/proto_package_mode_one_package": "pass",
     "orion-regressions/proto_package_mode_shared_rule_name": "pass",

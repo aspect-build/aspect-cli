@@ -1836,7 +1836,7 @@ names them (see Tier 3).
 | `core/driver` | the driver failed |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
-| `<lang>/duplicate-rule` | `generate` emitted two rules of one name; for proto, two proto packages of a directory would generate one rule name (see [Known differences](#known-differences)) |
+| `<lang>/duplicate-rule` | `generate` emitted two rules of one name; for proto, two proto packages of a directory (in file mode, two files) would generate one rule name (see [Known differences](#known-differences)) |
 | `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
@@ -2553,12 +2553,15 @@ finding that shows one of the differences below.
   groups of a directory's protos would generate a `proto_library` of one name, as an
   empty `.proto` file, which has no package statement and so takes the directory's
   name, does beside a package whose last component is the directory's name in proto
-  package mode, Orion fails the run with `proto/duplicate-rule` and writes nothing.
-  The error names the directory, each package with its files, and the rule, and
-  says how to tell them apart:
+  package mode, or as two files whose names end in the same identifier, such as
+  `a.v1.proto` and `b.v1.proto` (both `v1_proto`), do in proto file mode, Orion
+  fails the run with `proto/duplicate-rule` and writes nothing. The error names the
+  directory, each package with its files (in file mode, each file), and the rule,
+  and says how to tell them apart:
 
   ```
-  //x: proto package example.x (a.proto, b.proto) and the protos with no package statement (empty.proto) would each generate proto_library x_proto; give one of them another package, or add `# gazelle:proto file` to the directory's BUILD file to generate a proto_library per file
+  //x: proto package example.x (a.proto, b.proto) and the protos with no package statement (empty.proto) would each generate proto_library x_proto; give one of them another package, or add `# aspect:proto file` to the directory's BUILD file to generate a proto_library per file
+  //x: a.v1.proto and b.v1.proto would each generate proto_library v1_proto; rename one of the files
   ```
 
   Gazelle generates a `proto_library` for each package under the one name: a new
@@ -2569,7 +2572,14 @@ finding that shows one of the differences below.
   `orion-regressions/proto_package_mode_shared_rule_name`; the boundary, settled by
   the reference, is the same tree without `x/empty.proto`,
   `orion-regressions/proto_package_mode_one_package`, where both leave the rule as
-  it is. Upstream: none filed yet (bazel-gazelle).
+  it is. In file mode Gazelle likewise writes a `proto_library` for each file
+  under the one name, logs `multiple rules found with label //x:v1_proto` and exits
+  0; the order of the two rules varies from run to run (against the pinned binary,
+  4 of 40 runs put `b.v1.proto`'s first). The case is
+  `orion-regressions/proto_file_mode_shared_rule_name`; the boundary, settled by
+  the reference, is the same tree with `b.v2.proto` in place of `b.v1.proto`,
+  `orion-regressions/proto_file_mode_distinct_rule_names`, where both generate
+  `v1_proto` and `v2_proto`. Upstream: none filed yet (bazel-gazelle).
   Tier-3 cases of it, settled with Orion's output (`reference_skew`
   `orion-regressions/proto_package_mode_shared_rule_name`):
   `atoms-co-splitter/fuzz/s101-51`, where the empty `util0.proto` and the package
