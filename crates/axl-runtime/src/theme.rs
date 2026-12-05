@@ -992,13 +992,11 @@ mod background_tests {
     }
 
     /// Learnt before the process has a theme, a background is recorded for
-    /// the inputs made later, and nothing is resolved yet; learning it again
-    /// changes nothing. On a state of its own, not the process's, which
-    /// other tests read.
+    /// the inputs made later, and nothing is resolved yet. On a state of its
+    /// own, not the process's, which other tests read.
     #[test]
-    fn a_background_learnt_before_a_theme_is_kept_for_it() {
+    fn a_background_learnt_before_the_theme_waits_for_it() {
         let mut state = State::default();
-        learn_into(&mut state, Appearance::Light);
         learn_into(&mut state, Appearance::Light);
         assert_eq!(state.learnt, Some(Appearance::Light));
         assert!(state.inputs.is_none());

@@ -621,6 +621,12 @@ def config(ctx: ConfigContext):
         own.len() == 2 && own.iter().all(|c| c.starts_with("\x1b[1;38;5;161mERROR: ")),
         "aspect-light's error colour: {learnt:?}"
     );
+    assert!(
+        learnt
+            .iter()
+            .any(|c| c.starts_with("\x1b[1;31mERROR: ") && c.ends_with("broken")),
+        "the action's own colour: {learnt:?}"
+    );
     assert_eq!(learnt, colours(None, "0;15"), "as a known light background");
     assert_ne!(learnt, colours(None, ""), "not as an unknown one");
 }

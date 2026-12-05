@@ -2904,7 +2904,7 @@ def _impl(ctx):
     offer, _, rest = got.partition("\n")
     offer = json.decode(offer)
     want = {"pid": ctx.std.process.id(), "fd": 3, "cols": 120, "rows": 40, "dir": dir}
-    if {k: offer.get(k) for k in want} != want or rest != "on-3\n":
+    if offer != want or rest != "on-3\n":
         fail("got %r, want %r and on-3" % (got, want))
     ctx.std.fs.remove_dir_all(dir)
     plain = ctx.std.process.command("sh").args(["-c", 'test -z "$ASPECT_BRIDGE" && ! { true >&3; } 2>/dev/null']).spawn()
