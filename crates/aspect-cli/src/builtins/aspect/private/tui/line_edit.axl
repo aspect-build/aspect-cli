@@ -20,7 +20,8 @@ character after it; `$'…'` as `shell_quote` writes it, its `\\xHH` bytes
 read as UTF-8 and `\\\\`, `\\'` and `\\"` the character; and, given the
 home folder, a word's leading unquoted `~` or `~/` as that folder (not
 `~user`). `read_command` reads the prompt's line so, and expands `$NAME`
-and `${NAME}` too, refusing any other expansion and a pipe or chaining.
+and `${NAME}` too (bash's generated `$RANDOM` and the like before the
+environment's), refusing any other expansion and a pipe or chaining.
 """
 
 load("@std//theme.axl", "theme")
@@ -300,6 +301,17 @@ def _name_at(chars: list, i: int) -> str:
 # values, never redacted from the run's command line or output.
 NOT_SECRET = ["HOME", "USER", "LOGNAME", "PWD", "TMPDIR", "SHELL", "PATH", "LANG", "TERM"]
 
+# Variables a shell sets for itself and does not export, which the
+# prompt cannot expand (bash's generated ones it can are
+# `std.env.generated_var`'s).
+SHELL_ONLY = ["SECONDS", "LINENO", "BASHPID", "PPID", "UID", "EUID", "GROUPS", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION", "PIPESTATUS", "COLUMNS", "LINES"]
+
+def _unset(name: str) -> str:
+    """What an unset variable `name` says."""
+    if name in SHELL_ONLY:
+        return "%s is a shell variable, not in the environment; export it first" % name
+    return "%s is unset" % name
+
 def _refused(why: str, note: bool = True) -> dict:
     return {"run_argv": None, "typed_argv": None, "values": [], "why": why, "note": note}
 
@@ -308,7 +320,7 @@ def _lit(c: str) -> str:
     and a backslash as `\\\\`, so neither reads as a variable or an escape."""
     return "\\" + c if c in ("$", "\\") else c
 
-def read_command(text: str, home: str | None = None, var = None) -> dict:
+def read_command(text: str, home: str | None = None, var = None, generated = None) -> dict:
     """`text` read as the prompt runs it: `run_argv`, its words as a shell
     reads them (`split_words`), with `var` (a name to its value, or None
     where it is unset) `$NAME` and `${NAME}` expanded from it in unquoted
@@ -319,9 +331,15 @@ def read_command(text: str, home: str | None = None, var = None) -> dict:
     variable's value never is), read back by `expand_typed`; and
     `values`, the values the variables gave, secrets of the run; but for
     `NOT_SECRET`'s, kept in `typed_argv` as their values, not secrets.
+    `generated` (a name to a new value, or None for a name it does not
+    generate, as `std.env.generated_var`) goes before `var`, as bash's
+    generated variables win over the environment's: its values run, no
+    secret, and `typed_argv` keeps the variable as typed, so the line
+    shown or recalled reads `$RANDOM` and runs with a new value each time.
     `why` says what refuses the line, else None: a
     quote left open, or a `$'…'` whose bytes spell no UTF-8 text; and with
-    `var`, an unset variable (`NAME is unset`), another expansion (`${…}`'s
+    `var`, an unset variable (`NAME is unset`; for one of `SHELL_ONLY`, that
+    it is a shell's to export), another expansion (`${…}`'s
     other forms, `$(…)`, `$((…))`, backticks, a leading `NAME=value`), or
     a pipe or chaining (`|`, `>`, `<`, `;`, `&&`, `||`, a trailing `&`)
     unquoted. `note` is whether `why` is a shell's habit (said in the keys
@@ -400,11 +418,16 @@ def read_command(text: str, home: str | None = None, var = None) -> dict:
                 used = len(name)
                 ref = "$" + name
             if name:
-                value = var(name)
+                value = generated(name) if generated != None else None
+                fresh = value != None
+                if not fresh:
+                    value = var(name)
                 if value == None:
-                    return _refused("%s is unset" % name)
+                    return _refused(_unset(name))
                 word = (word or "") + value
-                if name in NOT_SECRET:
+                if fresh:
+                    seen = (seen or "") + ref
+                elif name in NOT_SECRET:
                     # A value no one keeps secret: kept and shown as it is,
                     # as a `~` is.
                     seen = (seen or "") + "".join([_lit(d) for d in value.elems()])

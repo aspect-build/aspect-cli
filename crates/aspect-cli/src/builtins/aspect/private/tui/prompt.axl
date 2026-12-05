@@ -355,6 +355,13 @@ def _var(state: dict):
 
     return var
 
+def _generated(state: dict):
+    """A new value of one of bash's generated variables (`$RANDOM` and the
+    like, `std.env.generated_var`), None for any other name: what `$NAME`
+    expands to before the environment."""
+    env = state.get("env")
+    return lambda name: env.generated_var(name) if env != None else None
+
 # How long the prompt waits on `aspect describe` for another folder's
 # commands, and in what slices.
 _DESCRIBE_MS = 2000
@@ -426,15 +433,16 @@ def _submit(state: dict):
     what it was kept for the pane's block (`submitted`: the line, without
     an `aspect` typed after the prompt's own, and the record it runs again,
     if any). Its words are read as `read_command` reads them, `$NAME` and
-    `${NAME}` expanded from the TUI's environment for the run alone: what
-    is shown and kept is the words as typed (`shown`). A shell's habit (a
+    `${NAME}` expanded for the run alone, bash's generated `$RANDOM` and
+    the like (`_generated`) before the TUI's environment: what is shown
+    and kept is the words as typed (`shown`). A shell's habit (a
     pipe, another expansion, an unset variable, a command of a shell's or
     a tool's) is said in the keys row, the line kept to edit, nothing run.
     A line refused runs nothing and says why: `("no_run", why)`, the app's
     block for it saying so, as `history` does too."""
     prompt = state["prompt"]
     text = line_text(prompt["line"])
-    got = read_command(text, tui_child.argv_home(state), _var(state))
+    got = read_command(text, tui_child.argv_home(state), _var(state), _generated(state))
     if got["why"] != None and got["note"]:
         say(prompt, got["why"], _NOTE_MS, warns = True, short = _REFUSAL_SHORT.get(got["why"], []))
         return None

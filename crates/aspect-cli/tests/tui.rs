@@ -29,8 +29,9 @@
 //!   hangup, waiting for a run slow to stop, a terminal task typed running
 //!   with the terminal and coming back, a failed build reopened from the
 //!   list as it ended, a running build's console taking the terminal's new
-//!   width once it is resized, and the repository's task hooks running
-//!   around its runs, not around it.
+//!   width once it is resized, the repository's task hooks running
+//!   around its runs, not around it, and `$RANDOM` typed at the prompt a
+//!   new number each time its run runs.
 
 #![cfg(unix)]
 
@@ -3230,6 +3231,88 @@ echoes = task(implementation = _echoes, summary = "x", args = {"token": args.str
     s.keys("\x04");
     let (code, written) = s.exit(30);
     assert_eq!(code, Some(0), "{written}");
+}
+
+/// A build typed with bash's `$RANDOM` gets a new number each time it runs
+/// (typed, recalled with ↑, and recalled in the next session, which runs
+/// it from its record): Bazel is given the number, the record keeps it
+/// beside a secret's redaction, and the typed form keeps `$RANDOM`.
+#[test]
+fn random_is_a_new_number_each_run_and_kept_as_typed() {
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    let argv_log = dir.path().join("argv.log");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        ("BASIL_ARGV_LOG", argv_log.to_str().expect("utf-8")),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+        ("TOKEN", "tok-s3cr3t-1"),
+        ("RANDOM", "from-env"),
+    ];
+    let line = "build //pkg:all --action_env=CACHEBUST=$RANDOM --action_env=T=$TOKEN";
+    // Each run opens its view, which says `ok` in its header once it ends.
+    let run = |s: &mut Session, keys: &str| {
+        s.keys(keys);
+        let deadline = Instant::now() + Duration::from_secs(30 * SLOW);
+        while !(s.screen().contains("Esc back") && s.screen().contains(" · ok · ")) {
+            assert!(Instant::now() < deadline, "never ended ok:\n{}", s.screen());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        s.keys("\x1b");
+        wait_for_prompt(s, "", 30);
+    };
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    run(&mut s, &format!("{line}\r"));
+    s.keys("\x1b[A");
+    wait_for_prompt(&s, line, 5);
+    run(&mut s, "\r");
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("\x1b[A");
+    wait_for_prompt(&s, line, 5);
+    run(&mut s, "\r");
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let flag = |w: &str| w.strip_prefix("--action_env=CACHEBUST=").map(str::to_owned);
+    let is_number = |n: &str| n.parse::<u16>().is_ok_and(|n| n <= 32767);
+    let given: Vec<String> = std::fs::read_to_string(&argv_log)
+        .expect("Bazel's command lines")
+        .lines()
+        .filter(|l| l.split(' ').any(|w| w == "build"))
+        .filter_map(|l| l.split(' ').find_map(flag))
+        .collect();
+    assert_eq!(given.len(), 3, "{given:?}");
+    assert!(given.iter().all(|n| is_number(n)), "{given:?}");
+    let mut kept = vec![];
+    for (_, record) in records(dir.path()) {
+        let words =
+            |key: &str| -> Vec<String> { serde_json::from_value(record[key].clone()).expect(key) };
+        let (argv, typed) = (words("argv"), words("typed_argv"));
+        assert!(
+            typed.iter().any(|w| w == "--action_env=CACHEBUST=$RANDOM"),
+            "{record}"
+        );
+        assert!(
+            argv.iter().any(|w| w == "--action_env=T=<REDACTED>"),
+            "{record}"
+        );
+        kept.extend(argv.iter().filter_map(|w| flag(w)));
+    }
+    kept.sort();
+    let mut sorted = given.clone();
+    sorted.sort();
+    assert_eq!(kept, sorted, "each record keeps the number Bazel was given");
 }
 
 /// What a typed run writes past the CLI (a program it hands a variable's

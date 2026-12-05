@@ -94,9 +94,10 @@ pub struct TaskRecord {
     /// variable as `argv`'s redacted word.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub typed_argv: Vec<String>,
-    /// The values the TUI's variables gave `argv`'s words ([`TypedLine`]):
-    /// secrets of this run whatever their flags, redacted wherever its
-    /// secret flags' values are. Never written: `argv` keeps each word that
+    /// The values the TUI's variables gave `argv`'s words ([`TypedLine`]),
+    /// but for the generated ones' ([`GENERATED_VARS`]): secrets of this
+    /// run whatever their flags, redacted wherever its secret flags' values
+    /// are. Never written: `argv` keeps each word that
     /// holds one redacted ([`recorded_argv`]), and a run again expands its
     /// variables anew ([`expand_typed`]).
     #[serde(skip)]
@@ -529,10 +530,41 @@ pub fn names_variable(word: &str) -> bool {
     typed_parts(word).iter().any(Result::is_err)
 }
 
-/// `word`, as the TUI keeps a typed word, with each variable's value from
-/// `var` and its escapes read, as the TUI's prompt runs it, and the values
-/// the variables gave it; an error that names a variable `var` has no
-/// value for.
+/// bash's generated variables that mean something for one command, which
+/// the TUI's prompt expands though no environment holds them
+/// ([`generated_var`]).
+pub const GENERATED_VARS: &[&str] = &["RANDOM", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME"];
+
+/// A new value of `name` where it is one of [`GENERATED_VARS`], with bash's
+/// meaning: `RANDOM` 0 to 32767, `SRANDOM` 0 to 2^32-1 (both from the
+/// thread's OS-seeded generator), `EPOCHSECONDS` the seconds since 1970 and
+/// `EPOCHREALTIME` the same with microseconds (`1796443200.123456`); None
+/// for any other name. As in bash, such a value wins over an environment
+/// variable of the same name, and is no secret.
+pub fn generated_var(name: &str) -> Option<String> {
+    use rand::Rng;
+    let now = || {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+    };
+    match name {
+        "RANDOM" => Some(rand::thread_rng().gen_range(0..32768u32).to_string()),
+        "SRANDOM" => Some(rand::thread_rng().r#gen::<u32>().to_string()),
+        "EPOCHSECONDS" => Some(now().as_secs().to_string()),
+        "EPOCHREALTIME" => {
+            let t = now();
+            Some(format!("{}.{:06}", t.as_secs(), t.subsec_micros()))
+        }
+        _ => None,
+    }
+}
+
+/// `word`, as the TUI keeps a typed word, with each variable's value and
+/// its escapes read, as the TUI's prompt runs it, and the values the
+/// variables gave it, its secrets: a generated variable's from
+/// [`generated_var`], no secret, any other's from `var`; an error that
+/// names a variable `var` has no value for.
 pub fn expand_typed(
     word: &str,
     var: impl Fn(&str) -> Option<String>,
@@ -542,13 +574,16 @@ pub fn expand_typed(
     for part in typed_parts(word) {
         match part {
             Ok(c) => out.push(c),
-            Err(name) => match var(&name) {
-                Some(value) => {
+            Err(name) => {
+                if let Some(value) = generated_var(&name) {
+                    out.push_str(&value);
+                } else if let Some(value) = var(&name) {
                     out.push_str(&value);
                     values.push(value);
+                } else {
+                    anyhow::bail!("{name} is unset");
                 }
-                None => anyhow::bail!("{name} is unset"),
-            },
+            }
         }
     }
     Ok((out, values))
@@ -562,7 +597,8 @@ pub const TYPED_VAR: &str = "ASPECT_TUI_TYPED";
 
 /// How a run was typed with variables (`$TOKEN`): its words as typed, the
 /// program first (`words`, each in [`typed_form`] but for its variables),
-/// and the values the variables gave them (`values`), secrets of the run.
+/// and the values the variables gave them (`values`), secrets of the run,
+/// none of them a generated variable's ([`GENERATED_VARS`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TypedLine {
     pub words: Vec<String>,
@@ -621,7 +657,8 @@ impl TypedLine {
 /// whether it is redacted whole (`argv_redacted`): each word that
 /// `typed.words` (as long) says names a variable with its variables
 /// redacted (`--token=<REDACTED>`), so no value they gave is kept, the
-/// others as they are. Where the words cannot be matched (none typed),
+/// others as they are, as is one whose variables are all generated
+/// ([`GENERATED_VARS`]), whose values are no secret. Where the words cannot be matched (none typed),
 /// every word that holds a value, however short, redacted whole, the
 /// command line then not one to run again.
 pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) {
@@ -648,10 +685,15 @@ pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) 
         .iter()
         .zip(&typed.words)
         .map(|(a, t)| {
-            if !names_variable(t) {
+            let parts = typed_parts(t);
+            let generated = |p: &Result<char, String>| match p {
+                Ok(_) => true,
+                Err(name) => GENERATED_VARS.contains(&name.as_str()),
+            };
+            if parts.iter().all(generated) {
                 return a.clone();
             }
-            typed_parts(t)
+            parts
                 .into_iter()
                 .map(|p| p.map(String::from).unwrap_or_else(|_| redacted.to_owned()))
                 .collect()
@@ -1849,6 +1891,73 @@ mod tests {
         assert!(whole);
         assert_eq!(kept, ["aspect", "build", "<REDACTED>", "//cd"]);
         assert_eq!(redact_typed(&typed.words[..2], &argv), Vec::<String>::new());
+    }
+
+    /// bash's generated variables, with bash's meaning, a new value each
+    /// time: ahead of the environment's value of the name, no secret, and
+    /// a word naming only them kept as it ran beside a secret.
+    #[test]
+    fn generated_variables_expand_and_are_no_secret() {
+        let digits = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit());
+        for (name, most) in [("RANDOM", 32767u64), ("SRANDOM", u32::MAX as u64)] {
+            let drawn: Vec<String> = (0..8).map(|_| generated_var(name).unwrap()).collect();
+            assert!(
+                drawn
+                    .iter()
+                    .all(|v| digits(v) && v.parse::<u64>().unwrap() <= most),
+                "{drawn:?}"
+            );
+            assert!(drawn.iter().any(|v| *v != drawn[0]), "{name}: {drawn:?}");
+        }
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let secs: u64 = generated_var("EPOCHSECONDS").unwrap().parse().unwrap();
+        assert!(secs - now <= 1, "{secs} {now}");
+        let real = generated_var("EPOCHREALTIME").unwrap();
+        let (whole, micros) = real.split_once('.').unwrap();
+        assert!(
+            digits(whole) && digits(micros) && micros.len() == 6,
+            "{real}"
+        );
+        assert!(whole.parse::<u64>().unwrap() - now <= 1, "{real}");
+        for name in ["HOME", "SECONDS", "random", ""] {
+            assert_eq!(generated_var(name), None, "{name}");
+        }
+
+        let var = |n: &str| Some(format!("env-{n}"));
+        let (out, values) = expand_typed("--x=$RANDOM,${EPOCHSECONDS},$TOKEN", var).unwrap();
+        let parts: Vec<&str> = out.trim_start_matches("--x=").split(',').collect();
+        assert!(digits(parts[0]) && digits(parts[1]), "{out}");
+        assert_eq!(
+            (parts[2], values),
+            ("env-TOKEN", vec!["env-TOKEN".to_owned()])
+        );
+
+        let argv = words(&[
+            "aspect",
+            "build",
+            "--t=s3cr3t-tok",
+            "--c=12345",
+            "--m=s3cr3t-tok,678",
+        ]);
+        let typed = TypedLine {
+            words: words(&[
+                "aspect",
+                "build",
+                "--t=$TOKEN",
+                "--c=$RANDOM",
+                "--m=$TOKEN,$RANDOM",
+            ]),
+            values: words(&["s3cr3t-tok"]),
+        };
+        let (kept, whole) = recorded_argv(&argv, &typed);
+        assert!(!whole);
+        assert_eq!(
+            kept[2..],
+            ["--t=<REDACTED>", "--c=12345", "--m=<REDACTED>,<REDACTED>"]
+        );
     }
 
     /// A command line begun redacted ([`recorded_argv`]'s fallback) is

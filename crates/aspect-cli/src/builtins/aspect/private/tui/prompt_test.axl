@@ -1,15 +1,16 @@
 """Tests for the TUI's prompt: its line editor (`line_edit.axl`), word
 splitting and quoting, and the prompt (`prompt.axl`): its rows between
 rules and its foot, recall of the pane's blocks and its draft, Ctrl+R,
-Ctrl+C and Ctrl+D, Esc Esc, ← to History and its guard, a paste, and the
-disabled prompt while a run goes.
+Ctrl+C and Ctrl+D, Esc Esc, ← to History and its guard, a paste, the
+disabled prompt while a run goes, and its variables, bash's generated
+ones among them.
 
 Run with:
   aspect dev test-tui-prompt
 """
 
 load("@std//theme.axl", "theme")
-load("@std//time.axl", "monotonic")
+load("@std//time.axl", "monotonic", "now_ms")
 load("./child.axl", "tui_child")
 load("./keys.axl", "tui_keys")
 load("./line_edit.axl", "edit_key", "expand_typed", "line_row", "line_text", "new_line", "read_command", "set_text", "shown_text", "split_words")
@@ -699,7 +700,7 @@ def _test_expansion(ctx):
 
     # At the prompt: a refused line said in the keys row, kept to edit.
     state = _prompt_state(ctx, [])
-    state["env"] = struct(var = var, current_exe = lambda: "/bin/aspect", current_dir = lambda: _CWD)
+    state["env"] = struct(var = var, generated_var = ctx.std.env.generated_var, current_exe = lambda: "/bin/aspect", current_dir = lambda: _CWD)
     state["app"] = {"command_words": {"build": True, "git": True}, "command_words_stamp": ""}
     for text, note in [
         ("build $NOPE", "NOPE is unset"),
@@ -793,6 +794,78 @@ def _test_expansion(ctx):
         got = prompt_key(st, "enter")
         _eq("%s: run from its record" % line, (got[0], got[1].get("task", {}).get("id"), got[1].get("run_argv")), ("run", rec["task"]["id"], None))
 
+def _digits(value):
+    return value != None and value != "" and value.isdigit()
+
+def _test_generated(ctx):
+    """bash's generated variables (`std.env.generated_var`), with bash's
+    meaning: `RANDOM` 0 to 32767 and `SRANDOM` 32 bits, new at each
+    expansion; `EPOCHSECONDS` now in seconds; `EPOCHREALTIME` now with
+    microseconds. At the prompt they win over the environment, are no
+    secret, and are kept as typed, so the line runs with a new value each
+    time. A shell's own variable that it does not export says so."""
+    gen = ctx.std.env.generated_var
+    for name, most in [("RANDOM", 32767), ("SRANDOM", 4294967295)]:
+        drawn = [gen(name) for _ in range(8)]
+        _eq("%s: digits" % name, [v for v in drawn if not _digits(v)], [])
+        _eq("%s: 0 to %d" % (name, most), [v for v in drawn if int(v) > most], [])
+        _eq("%s: a new value each time" % name, len({v: True for v in drawn}) > 1, True)
+    now = now_ms() // 1000
+    secs = gen("EPOCHSECONDS")
+    _eq("EPOCHSECONDS: now, in seconds", _digits(secs) and int(secs) - now in (0, 1), True)
+    real = gen("EPOCHREALTIME")
+    whole, _, micros = real.partition(".")
+    _eq("EPOCHREALTIME: seconds and 6 digits of microseconds", (_digits(whole), _digits(micros), len(micros), int(whole) - now in (0, 1)), (True, True, 6, True))
+    later = real
+    for _ in range(100000):
+        later = gen("EPOCHREALTIME")
+        if later != real:
+            break
+    _eq("EPOCHREALTIME: a new value as time goes", later > real, True)
+    _eq("any other name: none, whatever the environment holds", [gen(n) for n in ("HOME", "PATH", "SECONDS", "random", "")], [None] * 5)
+
+    env = {"RANDOM": "from-env", "EPOCHSECONDS": "from-env", "TOKEN": "s3cr3t-value"}
+    var = lambda n: env.get(n)
+    read = lambda text: read_command(text, None, var, gen)
+    for name in ["RANDOM", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME"]:
+        for ref in ["$" + name, "${" + name + "}"]:
+            got = read("build --action_env=X=%s,rc" % ref)
+            value = got["run_argv"][1].removeprefix("--action_env=X=").removesuffix(",rc")
+            _eq("%s: runs its value" % ref, _digits(value.replace(".", "", 1)), True)
+            _eq("%s: kept as typed, no secret" % ref, (got["typed_argv"], got["values"], got["why"]), (["build", "--action_env=X=%s,rc" % ref], [], None))
+    _eq("a generated variable wins over the environment's", "from-env" in read("x $RANDOM $EPOCHSECONDS")["run_argv"], False)
+    both = read("x --t=$TOKEN --c=$RANDOM")
+    _eq("beside a secret, only the secret is one", (both["typed_argv"], both["values"]), (["x", "--t=$TOKEN", "--c=$RANDOM"], ["s3cr3t-value"]))
+    _eq("without generated values, the environment's", read_command("x $RANDOM", None, var)["run_argv"], ["x", "from-env"])
+    for name in ["SECONDS", "LINENO", "BASHPID", "PPID", "UID"]:
+        _eq("$%s: a shell's own" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment; export it first" % name, True))
+    env["UID"] = "501"
+    _eq("$UID exported: expanded as any other", read("x $UID")["run_argv"], ["x", "501"])
+    _eq("$NOPE: unset", read("x $NOPE")["why"], "NOPE is unset")
+
+    # At the prompt: run with a new value each time, its number shown in
+    # no `<REDACTED>`, the line kept and recalled as typed.
+    state = _prompt_state(ctx, [])
+    state["env"] = struct(var = var, generated_var = gen, current_exe = lambda: "/bin/aspect", current_dir = lambda: _CWD)
+    state["app"] = {"command_words": {"build": True}, "command_words_stamp": ""}
+    line = "build //... --action_env=CACHEBUST=$RANDOM"
+    set_text(state["prompt"]["line"], line)
+    seen = []
+    for at in range(8):
+        got = _enter(state)
+        flag = got[1]["run_argv"][-1]
+        _eq("run %d: a number" % at, flag.startswith("--action_env=CACHEBUST=") and _digits(flag.removeprefix("--action_env=CACHEBUST=")), True)
+        _eq("run %d: kept as typed, no secret" % at, (got[1]["typed_argv"][-1], got[1]["values"]), ("--action_env=CACHEBUST=$RANDOM", []))
+        _eq("run %d: the block's line as typed" % at, state["main_pane"]["blocks"][-1]["line"], line)
+        seen.append(flag)
+        prompt_key(state, "up")
+        _eq("run %d: recalled as typed" % at, line_text(state["prompt"]["line"]), line)
+    _eq("each run again a new value", len({f: True for f in seen}) > 1, True)
+    prompt_key(state, "ctrl-u")
+    set_text(state["prompt"]["line"], "build $SECONDS")
+    _eq("$SECONDS: nothing run", _enter(state), None)
+    _eq("$SECONDS: said as a warning, the line kept", (tui_prompt.foot_note(state)[:2], line_text(state["prompt"]["line"])), (("SECONDS is a shell variable, not in the environment; export it first", "warning"), "build $SECONDS"))
+
 def _impl(ctx: TaskContext) -> int:
     _test_line_edit()
     _test_rows(ctx)
@@ -803,6 +876,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_paste(ctx)
     _test_running(ctx)
     _test_expansion(ctx)
+    _test_generated(ctx)
     print("prompt_test.axl: OK")
     return 0
 

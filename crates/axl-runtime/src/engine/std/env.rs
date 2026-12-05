@@ -54,6 +54,28 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(val))
     }
 
+    /// A new value of `name` where it is one of bash's generated variables
+    /// that mean something for one command, with bash's meaning: `RANDOM`
+    /// (0 to 32767) and `SRANDOM` (0 to 2^32-1), new at each call;
+    /// `EPOCHSECONDS`, the seconds since 1970; and `EPOCHREALTIME`, the same
+    /// with microseconds (`1796443200.123456`). None for any other name,
+    /// whatever the environment holds.
+    ///
+    /// # Examples
+    ///
+    /// ```python
+    /// cache_bust = ctx.std.env.generated_var("RANDOM")  # "17043"
+    /// ```
+    fn generated_var<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] name: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<NoneOr<values::StringValue<'v>>> {
+        Ok(NoneOr::from_option(
+            crate::engine::task_record::generated_var(name).map(|v| heap.alloc_str(&v)),
+        ))
+    }
+
     /// Sets an environment variable for the current process.
     ///
     /// This affects all subsequent `var()` calls and any child processes spawned
