@@ -57,6 +57,9 @@ pub struct KindInfo {
     /// How the resolved value of a resolve attribute with a `select()`
     /// merges into the existing one.
     pub select_merge: SelectMerge,
+    /// Whether a `map_kind` key may qualify the kind, `<kind>:<qualifier>`
+    /// (see [`crate::config::MappedKind`]).
+    pub qualified_map_kind: bool,
 }
 
 impl KindInfo {

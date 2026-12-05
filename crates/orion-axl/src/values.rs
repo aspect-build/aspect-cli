@@ -43,6 +43,9 @@ pub struct KindSpec {
     pub substitute: Vec<String>,
     /// How a resolved value with a `select()` merges into an existing one.
     pub select_merge: SelectMerge,
+    /// Whether a `map_kind` key may qualify the kind, `<kind>:<qualifier>`,
+    /// to rename the rules the language emits with that `map_kind_key`.
+    pub qualified_map_kind: bool,
 }
 
 /// How the resolved value of a kind's resolve attribute merges into the

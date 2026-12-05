@@ -1753,6 +1753,8 @@ js = orion.language(
                 "root_dir",
             ],
             resolve = ["deps"],
+            # A source group maps by `ts_project:<group>` (config.axl, `_apply_group_map_kind`).
+            qualified_map_kind = True,
         ),
         orion.kind(
             name = "js_library",

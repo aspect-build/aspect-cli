@@ -82,6 +82,7 @@ pub(crate) fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
         mergeable: spec.mergeable.clone(),
         resolve: spec.resolve.clone(),
         select_merge: spec.select_merge,
+        qualified_map_kind: spec.qualified_map_kind,
     })
 }
 

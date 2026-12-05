@@ -196,6 +196,8 @@ pub struct LanguageSpec {
     callbacks: Vec<(Hook, Callback)>,
     /// The names of `kinds`, shared by every call's `ctx.targets`.
     kind_names: Arc<Vec<String>>,
+    /// The names of `kinds` declared with `qualified_map_kind`.
+    qualified_kind_names: Arc<Vec<String>>,
 }
 
 impl LanguageSpec {
@@ -229,6 +231,13 @@ impl LanguageSpec {
         } = language.data.clone();
         Ok(LanguageSpec {
             kind_names: Arc::new(kinds.iter().map(|k| k.name.clone()).collect()),
+            qualified_kind_names: Arc::new(
+                kinds
+                    .iter()
+                    .filter(|k| k.qualified_map_kind)
+                    .map(|k| k.name.clone())
+                    .collect(),
+            ),
             name,
             api,
             kinds,
@@ -255,6 +264,12 @@ impl LanguageSpec {
     /// The names of the kinds the language declares.
     pub(crate) fn kind_names(&self) -> Arc<Vec<String>> {
         self.kind_names.clone()
+    }
+
+    /// The names of the kinds the language declares with
+    /// `qualified_map_kind`.
+    pub(crate) fn qualified_kind_names(&self) -> Arc<Vec<String>> {
+        self.qualified_kind_names.clone()
     }
 
     /// The kind named `name`, when the language declares it.

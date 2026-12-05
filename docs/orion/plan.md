@@ -671,18 +671,21 @@ group's rule:
 # gazelle:map_kind ts_project:{dirname}_tests jest_test //tools:jest.bzl
 ```
 
-**The core** knows no groups. A `map_kind` key may be qualified, `<kind>:<qualifier>`;
-the core stores it under the key as written, with the kind before the `:` as the
-replacement's from-kind, so a rule of the replacement kind in a directory only
-indexed is read as that kind by the meta-resolver (and so indexed by its language).
-A language emits a rule with `map_kind_key = "<kind>:<qualifier>"` (`ctx.targets.add`
-and `ctx.targets.empty`), and the core renames it by the key's chain instead of its
-kind's, records the replacement for load fixing and the meta-resolver (the rule's own
-kind as the from-kind, ahead of the directory's qualified mappings), and compares
-kinds with it in the kind-change step. An existing rule the step changes takes the
-generated rule's key, so `map_kind` renames the two alike. A key no directive in
-effect maps leaves the rule to its kind's mapping. Nothing else reads qualified keys,
-so a repository without them runs as before.
+**The core** knows no groups. A `map_kind` key may qualify a kind, `<kind>:<qualifier>`,
+when the kind's language declares it with `orion.kind(..., qualified_map_kind = True)`,
+as JS declares `ts_project`. The core stores the key as written, with the kind before
+the `:` as the replacement's from-kind, so a rule of the replacement kind in a
+directory only indexed is read as that kind by the meta-resolver (and so indexed by
+its language). A language emits a rule with `map_kind_key = "<kind>:<qualifier>"`
+(`ctx.targets.add` and `ctx.targets.empty`), and the core renames it by the key's
+chain instead of its kind's, records the replacement for load fixing and the
+meta-resolver (the rule's own kind as the from-kind, ahead of the directory's
+qualified mappings), and compares kinds with it in the kind-change step. An existing
+rule the step changes takes the generated rule's key, so `map_kind` renames the two
+alike. A key no directive in effect maps leaves the rule to its kind's mapping. Any
+other key, a qualified one of a kind declared without `qualified_map_kind` included,
+maps from itself as in Gazelle, so a repository without opted-in keys runs as
+before.
 
 **JS** reads `map_kind` directives (it declares the directive besides the core) and
 takes those whose key is `ts_project:<group>`, after the directory's own JS
@@ -770,6 +773,14 @@ Decisions, each taken where #443's design and Orion's core part:
   stays"): load fixing touches the files of the kinds in use, and no mapping in
   effect names the old macro's file (`override`, `reset`, `chain`).
 
+- **A kind opts in to qualified keys.** Gazelle reads every `map_kind` key as a kind,
+  so `map_kind go_library:foo my_go //:go.bzl` maps from a kind no rule has: it
+  renames nothing, and the meta-resolver reads a hand-written `my_go` as that kind,
+  which no language resolves. Taking the kind before the `:` for every key would
+  make such a rule resolve as a `go_library`, which changes reference-matched
+  output. A key qualifies a kind only when the kind's language declares
+  `qualified_map_kind`, and `ctx.targets` refuses a `map_kind_key` of any other
+  kind (`orion-regressions/go_map_kind_qualified_key`).
 The `orion-only` suite pins the feature (`js_group_map_kind` and its
 `_generated_kind`, `_index`, `_js_library_key`, `_key_conflict` and `_unknown_group`
 cases), with JS; `crates/orion-core/tests/e2e.rs`
@@ -1370,6 +1381,7 @@ go = orion.language(
             gazelle_prefix = True,
         ),
     },
+            qualified_map_kind = False,  # True: a map_kind key may qualify the kind
     sources = {"go": orion.match.extensions(".go"), "c": orion.match.extensions(".c", ".h", ".s")},
     extract = {"info": orion.extract.go_file(filter = "*.go")},
     configure = _configure,     # optional: derive values into ctx.data
@@ -1649,8 +1661,9 @@ expression inside parentheses) and `.keep`
       `"owned"`) fails the run instead.
     - `map_kind_key`: the `map_kind` key the core renames the rule by in place of
       its kind, such as `ts_project:{dirname}_tests`, its chain followed as a
-      kind's; a key no directive in effect maps leaves the rule to its kind's
-      mapping. The kind-change step compares kinds with the rule renamed so, and an
+      kind's. The key must qualify a kind the language declares with
+      `qualified_map_kind`; a key no directive in effect maps leaves the rule to its
+      kind's mapping. The kind-change step compares kinds with the rule renamed so, and an
       existing rule whose kind it changes takes the key too. See
       [Group map_kind](#group-map_kind).
   - `ctx.targets.empty(kind, name, map_kind_key = None, change_kind = False)`. A rule

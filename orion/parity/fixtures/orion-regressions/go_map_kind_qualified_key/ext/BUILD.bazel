@@ -1,0 +1,4 @@
+my_go(
+    name = "custom",
+    importpath = "example.com/other/x",
+)

@@ -41,6 +41,7 @@ fn a_full_language_round_trips_into_its_spec() {
             resolve: vec!["deps".into()],
             substitute: vec!["embed".into()],
             select_merge: SelectMerge::Platforms,
+            qualified_map_kind: false,
         }]
     );
     assert_eq!(

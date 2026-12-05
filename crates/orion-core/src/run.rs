@@ -2224,8 +2224,13 @@ impl Session {
                         .map(|e| Coded::new(failure::UNKNOWN_DIRECTIVE, e)),
                 );
             }
-            let (core, logged) =
-                configure_core(&mut c, rel, &f.directives, self.options.aspect_gazelle);
+            let (core, logged) = configure_core(
+                &mut c,
+                rel,
+                &f.directives,
+                self.options.aspect_gazelle,
+                &self.run.langs.kinds,
+            );
             errs.extend(
                 core.into_iter()
                     .map(|e| Coded::new(failure::INVALID_DIRECTIVE, e)),
@@ -3899,10 +3904,11 @@ fn generate_dir(
         }
     }
     // The meta-resolver reads a mapped kind as the first mapping to it: the
-    // directory's plain ones, then those applied here, then its qualified
-    // ones, which a rule's own keyed mapping states more exactly.
+    // directory's plain ones, then those applied here, then those of keys
+    // that qualify a kind, which a rule's own keyed mapping states more
+    // exactly.
     let (qualified, plain): (Vec<_>, Vec<_>) =
-        c.kind_map.iter().partition(|(key, _)| key.contains(':'));
+        c.kind_map.iter().partition(|(key, m)| **key != m.from_kind);
     let mut state_mapped: Vec<MappedKind> = plain.into_iter().map(|(_, m)| m.clone()).collect();
     state_mapped.extend(mapped_kinds.iter().cloned());
     state_mapped.extend(qualified.into_iter().map(|(_, m)| m.clone()));

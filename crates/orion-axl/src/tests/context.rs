@@ -376,7 +376,7 @@ def _resolve(ctx, rule):
 #[test]
 fn files_kinds_and_rule_markers_reach_callbacks() {
     let kwargs = r#"api = 0,
-    kinds = [orion.kind(name = "lib", resolve = ["deps"])],
+    kinds = [orion.kind(name = "lib", resolve = ["deps"], qualified_map_kind = True)],
     extract = {"cfg": orion.extract.jsonc(filter = "*.json")},
     generate = _generate, resolve = _resolve"#;
     let fx = Fixture::new(&[("lang.axl", &language_file(FILES_LANG, kwargs))]);
@@ -790,4 +790,35 @@ def _generate(ctx):
         "{}",
         err.message
     );
+}
+
+/// A `map_kind_key` must qualify a kind the language declares with
+/// `qualified_map_kind`, on `ctx.targets.add` and `ctx.targets.empty` alike.
+#[test]
+fn map_kind_key_needs_a_qualified_kind() {
+    let calls = [
+        r#"ctx.targets.add("lib", "a", map_kind_key = "lib:unit")"#,
+        r#"ctx.targets.empty("lib", "a", map_kind_key = "lib:unit")"#,
+        r#"ctx.targets.add("q", "a", map_kind_key = "q")"#,
+        r#"ctx.targets.add("q", "a", map_kind_key = "q:")"#,
+        r#"ctx.targets.add("q", "a", map_kind_key = "other:unit")"#,
+    ];
+    for call in calls {
+        let src = format!("def _generate(ctx):\n    {call}\n");
+        let kwargs = r#"api = 0,
+    kinds = [orion.kind(name = "lib"), orion.kind(name = "q", qualified_map_kind = True)],
+    generate = _generate"#;
+        let fx = Fixture::new(&[("lang.axl", &language_file(&src, kwargs))]);
+        let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+            .spec
+            .clone();
+        let err = generate(&spec, &GenerateRequest::default()).unwrap_err();
+        assert!(
+            err.message.contains(
+                "for a kind the language declares with qualified_map_kind = True (declared so: q)"
+            ),
+            "{call}: {}",
+            err.message
+        );
+    }
 }

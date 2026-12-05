@@ -1691,7 +1691,7 @@ def _generate(ctx):
 lang = orion.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", loaded_from = "//:lib.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    kinds = [orion.kind(name = "lib", loaded_from = "//:lib.bzl", non_empty = ["srcs"], mergeable = ["srcs"], qualified_map_kind = True)],
     sources = {"src": orion.match.extensions(".src")},
     generate = _generate,
 )

@@ -160,7 +160,12 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// merges into the existing one: `"platforms"` (the default) as Gazelle
     /// merges platform strings, selects keyed by OS and architecture;
     /// `"any"` as gazelle_cc merges a list plus one select with keys of any
-    /// kind.
+    /// kind. `qualified_map_kind` lets a `map_kind` key qualify the kind,
+    /// `<kind>:<qualifier>`: such a key renames only the rules the language
+    /// emits with it as `map_kind_key` (`ctx.targets.add`), and the
+    /// meta-resolver reads its replacement's rules as the kind. Gazelle reads
+    /// every key as a kind, so a key that qualifies a kind declared without
+    /// it maps from a kind no rule has and renames nothing.
     #[allow(clippy::too_many_arguments)]
     fn kind(
         #[starlark(require = named)] name: String,
@@ -177,6 +182,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             String,
         >,
         #[starlark(require = named, default = "platforms")] select_merge: &str,
+        #[starlark(require = named, default = false)] qualified_map_kind: bool,
     ) -> anyhow::Result<KindSpec> {
         if name.is_empty() {
             anyhow::bail!("orion.kind: name is empty");
@@ -216,6 +222,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             resolve: strings(resolve),
             substitute: strings(substitute),
             select_merge,
+            qualified_map_kind,
         })
     }
 

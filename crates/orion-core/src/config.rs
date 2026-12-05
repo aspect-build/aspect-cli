@@ -19,6 +19,7 @@ use orion_axl::values::{DirectiveSpec, DirectiveType};
 use crate::directive::Directive;
 use crate::label::Label;
 use crate::merge::GlobMode;
+use crate::rule::KindInfo;
 use crate::walk::WalkConfig;
 
 /// What a run writes for the BUILD files it generates.
@@ -209,8 +210,9 @@ impl Default for Options {
 pub struct MappedKind {
     /// The kind the meta-resolver reads the replacement's rules as: for a
     /// directive, its key, or the kind before the `:` of a qualified key
-    /// such as `ts_project:{dirname}_tests`; for a replacement a run applied
-    /// to a rule, the rule's own kind.
+    /// such as `ts_project:{dirname}_tests` when that kind is declared with
+    /// `qualified_map_kind`; for a replacement a run applied to a rule, the
+    /// rule's own kind.
     pub from_kind: String,
     pub kind_name: String,
     /// The `.bzl` file the replacement is loaded from.
@@ -370,13 +372,16 @@ pub const GLOB_OWNERSHIP_GENERATOR: &str = "generator";
 /// `alias_kind` ends the directory's common directives, and a malformed
 /// `resolve` or `resolve_regexp` is skipped; with `v1` they are logged, as
 /// aspect-gazelle's Gazelle v1 core logs them, else they are errors.
+/// `kinds`, the run's kind info by kind, says which kinds a `map_kind` key
+/// may qualify ([`MappedKind::from_kind`]).
 pub fn configure_core(
     c: &mut Config,
     rel: &str,
     directives: &[Directive],
     v1: bool,
+    kinds: &BTreeMap<String, Arc<KindInfo>>,
 ) -> (Vec<String>, Vec<String>) {
-    let common = configure_common(c, directives);
+    let common = configure_common(c, directives, kinds);
     let resolve = configure_resolve(c, rel, directives);
     let (mut errs, log) = if v1 {
         (Vec::new(), [common, resolve].concat())
@@ -472,8 +477,14 @@ pub fn root_globs(
 
 /// `map_kind`, `alias_kind` and `lang`. The first malformed directive ends
 /// the directory's configuration, as an error from Gazelle's
-/// `CommonConfigurer` does.
-fn configure_common(c: &mut Config, directives: &[Directive]) -> Vec<String> {
+/// `CommonConfigurer` does. A `map_kind` key that qualifies a kind of
+/// `kinds` declared with `qualified_map_kind` maps from that kind; any other
+/// key maps from itself, as in Gazelle.
+fn configure_common(
+    c: &mut Config,
+    directives: &[Directive],
+    kinds: &BTreeMap<String, Arc<KindInfo>>,
+) -> Vec<String> {
     let mut errs = Vec::new();
     for d in directives {
         match d.key.as_str() {
@@ -486,7 +497,12 @@ fn configure_common(c: &mut Config, directives: &[Directive]) -> Vec<String> {
                     ));
                     return errs;
                 }
-                let from_kind = vals[0].split_once(':').map_or(vals[0], |(kind, _)| kind);
+                let from_kind = match vals[0].split_once(':') {
+                    Some((kind, _)) if kinds.get(kind).is_some_and(|k| k.qualified_map_kind) => {
+                        kind
+                    }
+                    _ => vals[0],
+                };
                 c.kind_map.insert(
                     vals[0].to_owned(),
                     MappedKind {
@@ -915,24 +931,35 @@ mod tests {
     fn core_directives() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = root_config_for_tests(dir.path());
+        let qualified = KindInfo {
+            qualified_map_kind: true,
+            ..KindInfo::default()
+        };
+        let kinds = BTreeMap::from([
+            ("go_test".to_owned(), Arc::new(qualified)),
+            ("go_library".to_owned(), Arc::new(KindInfo::default())),
+        ]);
         let (errs, log) = configure_core(
             &mut c,
             "pkg",
             &[
                 d("map_kind", "go_library my_library //:my.bzl"),
                 d("map_kind", "go_test:unit my_test //:my.bzl"),
+                d("map_kind", "go_library:unit my_unit //:my.bzl"),
                 d("alias_kind", "my_macro go_library"),
                 d("lang", "go,proto"),
                 d("resolve", "go example.com/x :x"),
                 d("resolve_regexp", "go ^example.com/(.*)$ //third_party/$1"),
             ],
             false,
+            &kinds,
         );
         assert!(errs.is_empty() && log.is_empty(), "{errs:?} {log:?}");
         assert_eq!(c.kind_map["go_library"].kind_name, "my_library");
         assert_eq!(c.kind_map["go_library"].from_kind, "go_library");
         assert_eq!(c.kind_map["go_test:unit"].kind_name, "my_test");
         assert_eq!(c.kind_map["go_test:unit"].from_kind, "go_test");
+        assert_eq!(c.kind_map["go_library:unit"].from_kind, "go_library:unit");
         assert_eq!(c.alias_map["my_macro"], "go_library");
         assert_eq!(c.langs, vec!["go", "proto"]);
         assert_eq!(
@@ -960,12 +987,12 @@ mod tests {
             "expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]";
         let resolve = "could not parse directive: fuzz!\n\texpected gazelle:resolve source-language [import-language] import-string label";
         let mut v2 = c.clone();
-        let (errs, log) = configure_core(&mut v2, "", &bad, false);
+        let (errs, log) = configure_core(&mut v2, "", &bad, false, &kinds);
         assert_eq!(errs, vec![map_kind, resolve]);
         assert!(log.is_empty());
         assert!(!v2.alias_map.contains_key("w"));
         let mut v1 = c.clone();
-        let (errs, log) = configure_core(&mut v1, "", &bad, true);
+        let (errs, log) = configure_core(&mut v1, "", &bad, true, &kinds);
         assert!(errs.is_empty());
         assert_eq!(log, vec![map_kind, resolve]);
         assert!(!v1.alias_map.contains_key("w"));
@@ -1079,7 +1106,7 @@ mod tests {
         };
         let errs = |rel: &str, value: &str| {
             let mut c = root_config_for_tests(Path::new("/r"));
-            configure_core(&mut c, rel, &[directive(value)], false).0
+            configure_core(&mut c, rel, &[directive(value)], false, &BTreeMap::new()).0
         };
         assert!(errs("", "generator").is_empty());
         assert_eq!(

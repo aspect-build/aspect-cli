@@ -358,6 +358,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let targets = heap.alloc_complex_no_freeze(Targets {
             kinds: language.kind_names(),
             run_kinds: request.run_kinds.clone(),
+            qualified_kinds: language.qualified_kind_names(),
             emitted: emitted.clone(),
         });
         let rules = |views: &[Arc<RuleView>]| {
@@ -921,6 +922,10 @@ pub struct Targets {
     kinds: Arc<Vec<String>>,
     #[trace(static)]
     run_kinds: Arc<Vec<String>>,
+    /// The language's kinds a `map_kind_key` may qualify, those declared
+    /// with `qualified_map_kind`.
+    #[trace(static)]
+    qualified_kinds: Arc<Vec<String>>,
     /// Shared with the worker, which reads it after the call.
     #[trace(static)]
     #[allocative(skip)]
@@ -963,6 +968,30 @@ impl Targets {
         }
         Ok(())
     }
+
+    /// `key` as a rule's `map_kind_key`: `<kind>:<qualifier>`, where `<kind>`
+    /// is one of [`Self::qualified_kinds`].
+    fn map_kind_key(&self, key: NoneOr<String>) -> anyhow::Result<Option<String>> {
+        let Some(key) = key.into_option() else {
+            return Ok(None);
+        };
+        match key.split_once(':') {
+            Some((kind, qualifier))
+                if !qualifier.is_empty() && self.qualified_kinds.iter().any(|k| k == kind) =>
+            {
+                Ok(Some(key))
+            }
+            _ => anyhow::bail!(
+                "map_kind_key {key:?} must be `<kind>:<qualifier>` for a kind the language \
+                 declares with qualified_map_kind = True (declared so: {})",
+                if self.qualified_kinds.is_empty() {
+                    "none".to_owned()
+                } else {
+                    self.qualified_kinds.join(", ")
+                }
+            ),
+        }
+    }
 }
 
 #[starlark_module]
@@ -1002,9 +1031,11 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// with `map_kind_key = "ts_project:{dirname}_tests"` becomes a
     /// `jest_ts_project`, loaded from `//tools:jest.bzl`, its chain followed
     /// as for a kind, while other `ts_project` rules follow `ts_project`'s
-    /// mapping. A key no directive in effect maps leaves the rule to its
-    /// kind's. The kind-change step compares kinds with the rule renamed so,
-    /// and an existing rule whose kind it changes takes the key too.
+    /// mapping. The key must qualify a kind the language declares with
+    /// `qualified_map_kind`. A key no directive in effect maps leaves the
+    /// rule to its kind's. The kind-change step compares kinds with the rule
+    /// renamed so, and an existing rule whose kind it changes takes the key
+    /// too.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -1023,6 +1054,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check_kind(kind)?;
+        let map_kind_key = this.map_kind_key(map_kind_key)?;
         if !name.is_empty()
             && this
                 .emitted
@@ -1066,7 +1098,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             },
             change_kind,
             lacks: lacks.items,
-            map_kind_key: map_kind_key.into_option(),
+            map_kind_key,
             private,
         });
         Ok(starlark::values::none::NoneType)
@@ -1133,11 +1165,12 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check_kind(kind)?;
+        let map_kind_key = this.map_kind_key(map_kind_key)?;
         let mut emitted = this.emitted.lock().unwrap();
         let entry = Empty {
             kind: kind.to_owned(),
             name: name.to_owned(),
-            map_kind_key: map_kind_key.into_option(),
+            map_kind_key,
             change_kind,
         };
         if !emitted.empty.contains(&entry) {

@@ -588,6 +588,7 @@
     "orion-regressions/go_empty_binary_proto_package": "pass",
     "orion-regressions/go_index_pinned_srcs": "pass",
     "orion-regressions/go_keep_positions": "pass",
+    "orion-regressions/go_map_kind_qualified_key": "pass",
     "orion-regressions/go_proto_empty_file": "pass",
     "orion-regressions/go_repository_macro": "pass",
     "orion-regressions/go_testdata_below_build_error": "pass",
