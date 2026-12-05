@@ -484,6 +484,7 @@ def _assert_status_surface_hooks(ctx):
     for (surface, style) in [
         ("buildkite_annotation", "error"),
         ("github_check", "neutral"),
+        ("github_check", "cancelled"),
         ("gitlab_commit_status", "canceled"),
     ]:
         def _replace_for_surface(ctx, info):

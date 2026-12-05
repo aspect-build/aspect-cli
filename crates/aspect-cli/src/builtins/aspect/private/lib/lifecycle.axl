@@ -300,7 +300,7 @@ _SURFACE_CAN_REMOVE = {"buildkite_annotation": True}
 # the task. So an unscoped hook can't corrupt the surfaces it wasn't written for.
 _SURFACE_STYLES = {
     "buildkite_annotation": ["success", "info", "warning", "error"],
-    "github_check": ["success", "neutral", "failure"],
+    "github_check": ["success", "neutral", "failure", "cancelled"],
     "gitlab_commit_status": ["pending", "running", "success", "failed", "canceled", "skipped"],
 }
 
@@ -339,9 +339,9 @@ StatusSurfaceUpdate = record(
     # The styling this write would carry, in the surface's own vocabulary — a
     # restyle must answer in the same one:
     #   buildkite_annotation   annotation style: success|info|warning|error
-    #   github_check           conclusion: success|neutral|failure, or "" when
-    #                          this write lands no conclusion (mid-run PATCH; a
-    #                          restyle is a no-op there)
+    #   github_check           conclusion: success|neutral|failure|cancelled,
+    #                          or "" when this write lands no conclusion
+    #                          (mid-run PATCH; a restyle is a no-op there)
     #   gitlab_commit_status   state: pending|running|success|failed|canceled|
     #                          skipped
     style = field(str),
