@@ -691,6 +691,7 @@ def _status_impl(ctx: TaskContext) -> int:
 status = task(
     group = ["auth"],
     summary = "Show login status for Aspect Cloud and your deployments",
+    quiet = True,
     description = "Show Aspect Cloud and every configured Aspect Workflows deployment — the identity and token status of each, the default deployment (●), and how to log in to any that are logged out.",
     implementation = _status_impl,
     args = {

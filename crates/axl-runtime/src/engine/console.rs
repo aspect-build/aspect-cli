@@ -28,21 +28,6 @@ use crate::diag::Verbose;
 use super::arguments::Arguments;
 use super::template::json_to_minijinja;
 
-/// The built-in tasks with a preset of their own, by command path, as if
-/// `task_presets` named them: `aspect history list` and `show` print only
-/// what they show (for a script to read), with no header or verdict around
-/// either. A
-/// `task_presets` entry for
-/// the task, by its command path or its kind, replaces one; a
-/// `task_templates` entry's slots beat it, as they beat any task's preset.
-/// Here rather than as the `Console` arg's default, which an `args.custom`
-/// dict cannot have.
-const BUILTIN_TASK_PRESETS: &[(&str, &str)] = &[
-    ("history list", "silent"),
-    ("history info", "silent"),
-    ("history open", "silent"),
-];
-
 /// Resolve the surface for `task` on `host` from the `Console` feature's
 /// merged `args`.
 ///
@@ -119,14 +104,7 @@ pub fn from_feature_args(
             string_value(template, || format!("templates[{slot:?}]"))?,
         )?;
     }
-    let presets = string_dict(args, "task_presets")?;
-    for (path, name) in BUILTIN_TASK_PRESETS {
-        let kind = path.rsplit(' ').next().unwrap_or(path);
-        if !presets.iter().any(|(key, _)| *key == *path || *key == kind) {
-            overrides.set_preset_for_task(path, (*name).to_owned())?;
-        }
-    }
-    for (task_key, name) in presets {
+    for (task_key, name) in string_dict(args, "task_presets")? {
         overrides.set_preset_for_task(
             task_key,
             string_value(name, || format!("task_presets[{task_key:?}]"))?,
@@ -197,8 +175,8 @@ fn file_hyperlink_format(
     }
 }
 
-/// The boolean arg `key` (`buildkite_groups` or `github_groups`), `default`
-/// when unset. Fails on a value that is not a bool, such as the string
+/// The boolean arg `key` (`buildkite_groups`, `github_groups` or
+/// `quiet_tasks`), `default` when unset. Fails on a value that is not a bool, such as the string
 /// `"false"`.
 fn log_groups(args: &Arguments<'_>, key: &str, default: bool) -> Result<bool, String> {
     let Some(value) = args.get(key).filter(|v| !v.is_none()) else {
@@ -210,6 +188,13 @@ fn log_groups(args: &Arguments<'_>, key: &str, default: bool) -> Result<bool, St
             value.to_repr()
         )
     })
+}
+
+/// The `quiet_tasks` arg: whether a task declared `task(quiet = True)` stays
+/// quiet ([`Surface::with_quiet`]), true when unset. Fails on a value that is
+/// not a bool.
+pub fn quiet_tasks(args: &Arguments<'_>) -> Result<bool, String> {
+    log_groups(args, "quiet_tasks", true)
 }
 
 /// The list arg `key` (`expand_groups` or `collapse_groups`): phase ids, an
@@ -419,6 +404,17 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(downcast(this)?.0.preset())
     }
 
+    /// Whether a successful run of this task prints only its own output: the
+    /// task is declared `task(quiet = True)` and the `Console` feature's
+    /// `quiet_tasks` leaves it so. The runtime then leaves out the banner,
+    /// header, phase lines and a passing verdict; a post-task hook that
+    /// prints around the task should leave its line out too when the
+    /// conclusion passed (`exit_code == 0`, not `flagged`).
+    #[starlark(attribute)]
+    fn quiet<'v>(this: Value<'v>) -> anyhow::Result<bool> {
+        Ok(downcast(this)?.0.quiet())
+    }
+
     /// Whether this run is on Buildkite (`BUILDKITE` set), resolved once for
     /// the run, whether or not the console opens log sections there.
     #[starlark(attribute)]
@@ -619,49 +615,88 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
         })
     }
 
-    /// `aspect history list` takes its built-in preset (`silent`: no header
-    /// or verdict), unless the user's own entry for it, by kind or command
-    /// path, says otherwise; so does `show`.
+    /// A quiet surface leaves out the lines that frame a run, and the
+    /// verdict and outcome of one that passed, whatever the layout and the
+    /// task's own templates; a failed, flagged or cancelled run keeps its
+    /// verdict as the layout renders it. Tips and sections are left alone.
     #[test]
-    fn history_takes_its_builtin_preset_unless_the_user_names_it() {
-        let list = TaskIdentity {
-            kind: "list".into(),
-            group: vec!["history".into()],
-            name: "list".into(),
-            path: "history list".into(),
+    fn a_quiet_surface_keeps_only_a_verdict_that_did_not_pass() {
+        let quiet = |code: &str, slot: Slot, verdict: &str| {
+            let code = format!(
+                r#"templates = None
+task_presets = None
+task_templates = None
+{code}
+args = {{"templates": templates, "task_presets": task_presets, "task_templates": task_templates}}"#
+            );
+            crate::test::eval(&code).with_value("args", |bound| {
+                let args = Arguments::new();
+                for (name, value) in DictRef::from_value(bound).unwrap().iter() {
+                    args.insert(name.unpack_str().unwrap().into(), value);
+                }
+                let surface = from_feature_args(&args, task(), Host::default(), &[], None)
+                    .unwrap()
+                    .with_quiet(true);
+                assert!(surface.quiet());
+                surface.render(
+                    slot,
+                    minijinja::context! { text => "x", title => "T", label => "check", verb => "Failed", verdict => verdict, id => "i" },
+                )
+            })
         };
-        let at = |code: &str, slot| render_as(code, slot, &list).unwrap();
-        assert_eq!(at("", Slot::Verdict), "");
-        assert_eq!(at("", Slot::Header), "");
-        assert_eq!(
-            at(
-                r#"task_templates = {"list": {"verdict": "V {{ text }}"}}"#,
-                Slot::Verdict
-            ),
-            "V x"
-        );
-        assert_ne!(
-            at(r#"task_presets = {"history list": "full"}"#, Slot::Header),
-            ""
-        );
-        assert_ne!(at(r#"task_presets = {"list": "full"}"#, Slot::Header), "");
-        for (kind, path) in [
-            ("list", "history list"),
-            ("info", "history info"),
-            ("open", "history open"),
-        ] {
-            let task = TaskIdentity {
-                kind: kind.into(),
-                group: vec!["history".into()],
-                name: kind.into(),
-                path: path.into(),
-            };
-            assert_eq!(render_as("", Slot::Verdict, &task).unwrap(), "", "{path}");
+        for slot in [Slot::Banner, Slot::Header, Slot::Phase, Slot::Progress] {
+            assert_eq!(quiet("", slot, "passed"), "", "{slot:?}");
+            assert_eq!(
+                quiet(
+                    r#"task_templates = {"check": {"header": "H", "phase": "P", "progress": "R", "banner": "B"}}"#,
+                    slot,
+                    "failed"
+                ),
+                "",
+                "{slot:?} under the task's own template"
+            );
         }
-        assert_ne!(
-            render(r#"task_presets = {"lint": "full"}"#, Slot::Header).unwrap(),
-            "",
-            "another task keeps its own"
+        for slot in [Slot::Verdict, Slot::Outcome] {
+            assert_eq!(quiet("", slot, "passed"), "", "{slot:?}");
+            for verdict in ["failed", "flagged"] {
+                assert!(
+                    quiet("", slot, verdict).contains("Failed"),
+                    "{slot:?} {verdict}"
+                );
+            }
+        }
+        assert_eq!(
+            quiet(
+                r#"task_templates = {"check": {"verdict": "V {{ verdict }}"}}"#,
+                Slot::Verdict,
+                "failed"
+            ),
+            "V failed"
+        );
+        assert!(quiet("", Slot::Tip, "passed").contains("TIP"));
+        assert_eq!(quiet("", Slot::Section, "passed"), "T");
+    }
+
+    /// `quiet_tasks` is true unless set, and must be a bool.
+    #[test]
+    fn quiet_tasks_defaults_on() {
+        let args = Arguments::new();
+        assert_eq!(quiet_tasks(&args), Ok(true));
+        let off = crate::test::eval("v = False").with_value("v", |v| {
+            let args = Arguments::new();
+            args.insert("quiet_tasks".into(), v);
+            quiet_tasks(&args)
+        });
+        assert_eq!(off, Ok(false));
+        let wrong = crate::test::eval(r#"v = "false""#).with_value("v", |v| {
+            let args = Arguments::new();
+            args.insert("quiet_tasks".into(), v);
+            quiet_tasks(&args)
+        });
+        assert!(
+            wrong
+                .unwrap_err()
+                .contains("quiet_tasks must be True or False")
         );
     }
 

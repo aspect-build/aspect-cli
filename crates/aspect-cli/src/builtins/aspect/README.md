@@ -365,6 +365,19 @@ The runtime pieces it is built from: `task(display = "pane" | "view" | "terminal
 
 ---
 
+## Quiet tasks
+
+A small task whose output is its answer is declared `task(quiet = True)`: a run that passes prints only the task's own output, with no header, phase lines, verdict or end-of-run tips around it, and one that fails, is flagged or is cancelled still ends on its verdict and tips (an error prints itself, as for any task). Its history record, its `--output=json`, the TUI's block for it and the Buildkite log sections are as for any task. The builtin quiet tasks are `auth status`, `history list`, `history info`, `history open`, `worktree list`, `worktree path`, `worktree inspect`, `setup workspace-data` and `github token`; the tasks that build, run Bazel or do long work keep their framing. `--console:quiet-tasks=false` (or `ctx.features[Console].args.quiet_tasks = False`) frames them all. See [`docs/axl.md`](../../../../../docs/axl.md) §20.
+
+```text
+$ aspect auth status
+● Aspect Cloud
+    Status  logged out
+    ...
+```
+
+---
+
 ## Cross-cutting features
 
 | Feature                  | File                                                                       | Activation                                              | What it does |
@@ -380,7 +393,7 @@ The runtime pieces it is built from: `task(display = "pane" | "view" | "terminal
 | `WorktreePool`           | [feature/worktree_pool.axl](feature/worktree_pool.axl)                     | `args.max_slots` / `args.abandoned_grace_hours` / `args.max_idle_days` | Sizes the `aspect worktree` pool: the advisory slot limit, how long a stopped session's slot is kept before another `add` takes it back, and how long a free slot may go unused before `add` or `prune` deletes it. |
 | `BuildEvents`            | [feature/build_events.axl](feature/build_events.axl)                       | Always on; `args.max_retries` / `retry_min_delay` / `retry_max_buffer_bytes` / `timeout` / `max_event_bytes` | Retries, replay buffer and upload deadline for every BES backend the CLI streams to, and the size every event of a build streamed to one is held to (a failed action's command line is cut to fit). |
 | `Telemetry`              | [feature/telemetry.axl](feature/telemetry.axl)                             | `ctx.telemetry.exporters.add(...)` in config            | OTLP traces / logs / metrics export. |
-| `Console`                | [feature/console.axl](feature/console.axl)                                 | `enabled = True` (default); every task, and every `ctx.bazel.build` / `ctx.bazel.test` that redirects neither stdout nor stderr | Lays out the lines Aspect prints around a task (`--console:template-preset`, `templates`, `task_presets`, `task_templates`), and processes Bazel's stderr: relative paths, collapsed similar warnings, recapped errors, folded runs of repeated lines, and tips for failures it recognizes (tip rules, `@aspect//bazel/console_tips.axl`), with a raw log of the console (Bazel's stderr, and its stdout when both go to one file) and a file per collapsed kind. `--console:bazel-view=agent` (auto-detected) shows Bazel's console as plain lines without progress; `--console:enabled=false` puts Aspect's lines back in the `full` layout and leaves stderr inherited unless another feature adds stages of its own. |
+| `Console`                | [feature/console.axl](feature/console.axl)                                 | `enabled = True` (default); every task, and every `ctx.bazel.build` / `ctx.bazel.test` that redirects neither stdout nor stderr | Lays out the lines Aspect prints around a task (`--console:template-preset`, `templates`, `task_presets`, `task_templates`; `quiet_tasks = False` frames a task declared `task(quiet = True)` too), and processes Bazel's stderr: relative paths, collapsed similar warnings, recapped errors, folded runs of repeated lines, and tips for failures it recognizes (tip rules, `@aspect//bazel/console_tips.axl`), with a raw log of the console (Bazel's stderr, and its stdout when both go to one file) and a file per collapsed kind. `--console:bazel-view=agent` (auto-detected) shows Bazel's console as plain lines without progress; `--console:enabled=false` puts Aspect's lines back in the `full` layout and leaves stderr inherited unless another feature adds stages of its own. |
 | `Tips`                   | [feature/tips.axl](feature/tips.axl)                                       | `enabled = True` (default)                              | Collects per-task tips and surfaces them on the terminal, check-runs, and PR comments. Disable or silence ids via `ctx.features[Tips]` in config. |
 
 Every feature takes `--<name>:enabled[=true|false]` on every task (`ctx.features[X].enabled` in `config.axl` sets its default), and the bare `--<name>` is its short form: `aspect build //... --console=false` is `--console:enabled=false`, and `--notify` alone turns `Notify` on. Both override `config.axl`; giving both with different values is an error. A feature has no short form where the bare flag already belongs to something else: `Deployment`, whose `--deployment` picks the deployment; any feature on a task with an arg of the same name; and a feature named like a Bazel flag on the tasks that forward it to Bazel (a `Profile` feature leaves `aspect build --profile=p.json` to Bazel), or on every task for a Bazel startup option (`--quiet`). `aspect feature <name>` lists the short form beside `--<name>:enabled` and names the commands it is left to; `aspect describe 'feature <name>'` reports them as `shorthand_unavailable_on`.

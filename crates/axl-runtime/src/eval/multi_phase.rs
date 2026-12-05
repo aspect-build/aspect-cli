@@ -855,7 +855,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// `ASPECT_FILE_HYPERLINK_FORMAT` or the `config.json` files' `editor` says
     /// (`crate::out::set_unconfigured_link_format`); see
     /// [`console_value::from_feature_args`] for the rest, including the
-    /// `agent` layout a coding agent gets. Color, Buildkite, GitHub Actions
+    /// `agent` layout a coding agent gets. A task declared `task(quiet =
+    /// True)` gets a quiet console ([`Console::with_quiet`]) unless the
+    /// feature's `quiet_tasks` is false; an internal task's is silent anyway.
+    /// Color, Buildkite, GitHub Actions
     /// and coding-agent detection and the environment's verbose level come
     /// from the run's
     /// `Env` ([`Host::of`], which fails on an invalid `ASPECT_VERBOSE`), the
@@ -907,16 +910,22 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         {
             None => {
                 crate::out::set_unconfigured_link_format((self.loader.env.config_editor)());
-                Console::builtin(identity, host)
+                Console::builtin(identity, host).with_quiet(task.quiet())
             }
-            Some(feature) => console_value::from_feature_args(
-                &args_builder(feature, self.heap()),
-                identity,
-                host,
-                &self.task_paths(),
-                (self.loader.env.config_editor)(),
-            )
-            .map_err(|e| EvalError::UnknownError(anyhow!(e)))?,
+            Some(feature) => {
+                let args = args_builder(feature, self.heap());
+                let console = console_value::from_feature_args(
+                    &args,
+                    identity,
+                    host,
+                    &self.task_paths(),
+                    (self.loader.env.config_editor)(),
+                )
+                .map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
+                let quiet_tasks = console_value::quiet_tasks(&args)
+                    .map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
+                console.with_quiet(task.quiet() && quiet_tasks)
+            }
         };
         let console = console.with_palette(&self.loader.env.theme.get());
         diag::set_verbose(console.verbosity());

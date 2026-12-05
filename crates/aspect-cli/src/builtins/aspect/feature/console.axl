@@ -122,6 +122,13 @@ nest.
 
     ✗ Failed format task (exit 1) in 8.6s
 
+A task declared `task(quiet = True)` (`aspect auth status`, `aspect history
+list`, ...) prints only its own output when it succeeds: no banner, header,
+phase lines, verdict or end-of-run tips, under every preset. A run that
+fails, is flagged or is cancelled still ends on its verdict and its tips.
+`quiet_tasks = False` (`--console:quiet-tasks=false`) frames those tasks as
+any other. On Buildkite the log sections still open, as under every preset.
+
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
 `emoji` keeps the lines Aspect printed before, with an emoji on each and
@@ -561,6 +568,14 @@ Console = feature(
                           "and 'false' set both. With `collapse_groups` naming a Bazel phase, " +
                           "its output folds on a pass and shows on a failure. Applies while " +
                           "this feature is enabled (the default).",
+        ),
+        "quiet_tasks": args.boolean(
+            default = True,
+            description = "Whether a task declared `task(quiet = True)` (such as `aspect auth status` or " +
+                          "`aspect history list`) prints only its own output when it succeeds, without " +
+                          "the banner, header, phase lines, verdict and end-of-run tips; a failed, " +
+                          "flagged or cancelled run still ends on its verdict. True by default; False " +
+                          "frames those tasks as any other.",
         ),
         "bazel_view": args.string(
             default = "auto",

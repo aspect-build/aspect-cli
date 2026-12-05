@@ -252,13 +252,16 @@ images:
 def _dogfood_task_hooks(ctx: ConfigContext) -> None:
     """Exercise `ctx.hooks` on every task this repo runs: the pre-task hook
     stamps the start, the post-task hook reports how the task ended and how
-    long it took, whichever way it ended."""
+    long it took, whichever way it ended, but for a quiet task's run that
+    passed (`ctx.console.quiet`), which ends on its own output."""
     started = {}
 
     def _pre(tctx: TaskContext) -> None:
         started[tctx.task.id] = time.now_ms()
 
     def _post(tctx: TaskContext, outcome: TaskConclusion) -> None:
+        if tctx.console.quiet and outcome.exit_code == 0 and not outcome.flagged:
+            return
         elapsed = time.now_ms() - started.get(tctx.task.id, time.now_ms())
         verdict = "exit code " + str(outcome.exit_code) + (" (cancelled)" if outcome.cancelled else " (flagged)" if outcome.flagged else "")
         why = ": " + outcome.message.split("\n")[0] if outcome.message else ""
