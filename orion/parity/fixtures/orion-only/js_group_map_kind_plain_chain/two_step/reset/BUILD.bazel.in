@@ -1,0 +1,11 @@
+load("//tools:jest.bzl", "jest_test")
+
+# Mapped to ts_project, the tests group follows the plain chain again: the
+# existing jest_test takes the kind at its end.
+# aspect:map_kind ts_project:{dirname}_tests ts_project @aspect_rules_ts//ts:defs.bzl
+
+jest_test(
+    name = "reset_tests",
+    testonly = True,
+    srcs = ["lib.spec.ts"],
+)

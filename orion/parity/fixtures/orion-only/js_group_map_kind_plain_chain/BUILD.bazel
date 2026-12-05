@@ -1,0 +1,3 @@
+# Every package's tests group is a jest_test; below, plain map_kind chains
+# rename ts_project, which a group reset to ts_project follows.
+# gazelle:map_kind ts_project:{dirname}_tests jest_test //tools:jest.bzl

@@ -400,8 +400,9 @@ either:
 
 1. **Does the kind change?** With `change_kind`, when the two merge as different
    kinds: each kind is followed to the end of its `map_kind` chain (the generated
-   rule's from its `map_kind_key` when a directive maps the key, a rule whose kind
-   changes taking the key too; see [Group map_kind](#group-map_kind)), and an existing
+   or empty rule's from its `map_kind_key` when a directive maps the key, a rule
+   whose kind changes taking the key too, and an empty rule renamed by that chain
+   afterwards; see [Group map_kind](#group-map_kind)), and an existing
    `alias_kind` wrapper is read as the kind it wraps, as the merge matches rules. The
    old kind's merge info is the one the ownership query answers with (the declared
    kind whose chain ends at the existing rule's kind).
@@ -772,6 +773,23 @@ Decisions, each taken where #443's design and Orion's core part:
   `map_kind` renamed away does ([Kind change](#kind-change), "The unused mapped load
   stays"): load fixing touches the files of the kinds in use, and no mapping in
   effect names the old macro's file (`override`, `reset`, `chain`).
+- **A kind opts in to qualified keys.** Gazelle reads every `map_kind` key as a kind,
+  so `map_kind go_library:foo my_go //:go.bzl` maps from a kind no rule has: it
+  renames nothing, and the meta-resolver reads a hand-written `my_go` as that kind,
+  which no language resolves. Taking the kind before the `:` for every key would
+  make such a rule resolve as a `go_library`, which changes reference-matched
+  output. A key qualifies a kind only when the kind's language declares
+  `qualified_map_kind`, and `ctx.targets` refuses a `map_kind_key` of any other
+  kind (`orion-regressions/go_map_kind_qualified_key`).
+- **An empty rule that asks for the kind-change step follows the whole chain.**
+  Gazelle maps an empty rule by one `map_kind` step, and a generated or existing
+  rule by its whole chain. The kind-change step compares the empty rule's kind at
+  the end of its chain, and the existing rule it changes is then renamed by the
+  whole chain, so an empty rule marked with `change_kind`, or with a key a
+  directive maps, follows the whole chain too and matches the rule it is to
+  delete; under a plain chain of two steps, one step would leave the emptied rule
+  in place, renamed (`js_group_map_kind_plain_chain`). An empty rule marked
+  without either takes one step, as in Gazelle.
 
 - **A kind opts in to qualified keys.** Gazelle reads every `map_kind` key as a kind,
   so `map_kind go_library:foo my_go //:go.bzl` maps from a kind no rule has: it
@@ -782,8 +800,8 @@ Decisions, each taken where #443's design and Orion's core part:
   `qualified_map_kind`, and `ctx.targets` refuses a `map_kind_key` of any other
   kind (`orion-regressions/go_map_kind_qualified_key`).
 The `orion-only` suite pins the feature (`js_group_map_kind` and its
-`_generated_kind`, `_index`, `_js_library_key`, `_key_conflict` and `_unknown_group`
-cases), with JS; `crates/orion-core/tests/e2e.rs`
+`_generated_kind`, `_index`, `_js_library_key`, `_key_conflict`, `_plain_chain` and
+`_unknown_group` cases), with JS; `crates/orion-core/tests/e2e.rs`
 (`a_map_kind_key_renames_a_rule_by_the_keys_mapping`) holds the core's key handling
 with a test language.
 
@@ -1371,6 +1389,7 @@ go = orion.language(
             mergeable = ["srcs", "importpath", "embedsrcs", "cgo", "clinkopts", "copts"],
             resolve = ["deps"],
             substitute = ["embed"],
+            qualified_map_kind = False,  # True: a map_kind key may qualify the kind
         ),
     ],
     directives = {
@@ -1669,10 +1688,11 @@ expression inside parentheses) and `.keep`
   - `ctx.targets.empty(kind, name, map_kind_key = None, change_kind = False)`. A rule
     may be both emitted and marked empty: the existing rule is emptied first, then
     the emitted one merges, as in Gazelle. `map_kind_key` renames the empty rule as
-    it renames an emitted one (following the key's chain, where an empty rule of a
-    plain kind takes one `map_kind` step, as in Gazelle); with `change_kind`, an
-    existing rule of the name that merges as another kind takes the empty rule's
-    kind and key first, through the kind-change step, so the merge can empty it.
+    it renames an emitted one; with `change_kind`, an existing rule of the name that
+    merges as another kind takes the empty rule's kind and key first, through the
+    kind-change step, so the merge can empty it. An empty rule marked with
+    `change_kind`, or with a key a directive maps, follows its whole `map_kind`
+    chain, as an emitted one does; any other takes one step, as in Gazelle.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
     target of the directory (a name starting with `@` but holding no `//`, such as

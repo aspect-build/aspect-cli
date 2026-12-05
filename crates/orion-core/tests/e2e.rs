@@ -1702,7 +1702,10 @@ lang = orion.language(
 /// directive maps the key; an existing rule of another kind takes the keyed
 /// kind through the kind-change step, unless kept; an empty rule with the key
 /// deletes the rule of the keyed kind, after a kind change when it asks for
-/// one, and drops the load nothing uses any more.
+/// one, and drops the load nothing uses any more. An empty rule that asks
+/// for a kind change with a key no directive maps follows its kind's whole
+/// chain, as the existing rule the step changed does, and deletes it; the
+/// load of the rule's old kind, which no mapping here names, stays.
 #[test]
 fn a_map_kind_key_renames_a_rule_by_the_keys_mapping() {
     let (_dir, specs) = inline_language(KEYED);
@@ -1738,6 +1741,14 @@ fn a_map_kind_key_renames_a_rule_by_the_keys_mapping() {
                 &format!("{unit_load}{}", rule("unit_lib", "gone.src")),
             ),
             ("emptied_other_kind/BUILD.bazel", &rule("lib", "gone.src")),
+            ("emptied_chain/other.marker", ""),
+            (
+                "emptied_chain/BUILD.bazel",
+                &format!(
+                    "# aspect:map_kind lib my_lib //:my.bzl\n# aspect:map_kind my_lib my_lib2 //:my2.bzl\n\n{unit_load}{}",
+                    rule("unit_lib", "gone.src")
+                ),
+            ),
             ("kept/a.src", ""),
             (
                 "kept/BUILD.bazel",
@@ -1772,6 +1783,13 @@ fn a_map_kind_key_renames_a_rule_by_the_keys_mapping() {
     );
     assert_eq!(build("emptied"), "");
     assert_eq!(build("emptied_other_kind"), "");
+    assert_eq!(
+        build("emptied_chain"),
+        format!(
+            "# aspect:map_kind lib my_lib //:my.bzl\n# aspect:map_kind my_lib my_lib2 //:my2.bzl\n\n{}",
+            unit_load.trim_end()
+        ) + "\n"
+    );
     assert_eq!(
         build("kept"),
         format!(

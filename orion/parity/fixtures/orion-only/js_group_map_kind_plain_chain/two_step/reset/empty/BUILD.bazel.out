@@ -1,0 +1,4 @@
+load("//tools:jest.bzl", "jest_test")
+
+# Below the reset, a jest_test of the tests group whose sources are gone is
+# removed as the group's rule.

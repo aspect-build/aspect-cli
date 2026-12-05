@@ -565,6 +565,7 @@
     "orion-only/js_group_map_kind_index": "pass",
     "orion-only/js_group_map_kind_js_library_key": "pass",
     "orion-only/js_group_map_kind_key_conflict": "pass",
+    "orion-only/js_group_map_kind_plain_chain": "pass",
     "orion-only/js_group_map_kind_unknown_group": "pass",
     "orion-regressions/aspect_gazelle_bad_common_directive": "pass",
     "orion-regressions/aspect_gazelle_bad_resolve_directive": "pass",

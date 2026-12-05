@@ -3872,16 +3872,15 @@ fn generate_dir(
                 }
             }
         }
-        // An empty rule takes one map_kind step, as in Gazelle, unless a
-        // directive maps its key, whose chain it follows as `add`'s rules do.
+        // An empty rule takes one map_kind step, as in Gazelle, unless it
+        // asks for the kind-change step or a directive maps its key: it then
+        // follows the whole chain, as `add`'s rules do and as the step
+        // compared it, so it matches the existing rule the step changed.
         for r in &mut empty {
-            let keyed = r
-                .private
-                .map_kind_key
-                .as_deref()
-                .filter(|k| c.kind_map.contains_key(*k));
-            let repl = match keyed {
-                Some(key) => match lookup_keyed_map_kind(&c.kind_map, Some(key), r.kind()) {
+            let key = r.private.map_kind_key.as_deref();
+            let chained = r.private.change_kind || key.is_some_and(|k| c.kind_map.contains_key(k));
+            let repl = if chained {
+                match lookup_keyed_map_kind(&c.kind_map, key, r.kind()) {
                     Ok(repl) => repl,
                     Err(e) => {
                         out.walk_errors.push(Coded::new(
@@ -3890,8 +3889,9 @@ fn generate_dir(
                         ));
                         None
                     }
-                },
-                None => c.kind_map.get(r.kind()).cloned(),
+                }
+            } else {
+                c.kind_map.get(r.kind()).cloned()
             };
             if let Some(repl) = repl {
                 mapped_kind_info.insert(
@@ -3932,8 +3932,9 @@ fn generate_dir(
 /// Runs the kind-change step ([`kind_change`]) for each generated or empty
 /// rule of directory `v` that asks for it, on the one rule of `f` with its
 /// name, before `map_kind` renames either. The two kinds are compared as the
-/// merge matches them, at the end of their `map_kind` chains (from a
-/// generated rule's `map_kind_key` when a directive maps it) with an
+/// merge matches them, at the end of their `map_kind` chains (from the
+/// rule's `map_kind_key` when a directive maps it), which an empty rule
+/// that asks for the step follows too, with an
 /// `alias_kind` wrapper read as the kind it wraps, and the old kind's merge
 /// info is the one the ownership query answers with. A rule whose kind
 /// changes takes the generated rule's `map_kind_key` too, so `map_kind`

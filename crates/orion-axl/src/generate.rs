@@ -1156,6 +1156,9 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// rules `add` emits with the key. With `change_kind`, an existing rule
     /// of the same name that merges as another kind takes `kind` (and the
     /// key) first, through the kind-change step, so the merge can empty it.
+    /// A rule marked with `change_kind`, or with a key a directive maps,
+    /// follows its whole `map_kind` chain, as `add`'s rules do; any other
+    /// takes one step, as in Gazelle.
     fn empty<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
