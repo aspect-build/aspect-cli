@@ -1049,11 +1049,12 @@ fn prefetch_worker<'scope, 'env: 'scope>(
 }
 
 /// Go's text for an I/O error.
-fn go_io_error(e: &std::io::Error) -> String {
+pub(crate) fn go_io_error(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "no such file or directory".to_owned(),
         std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
         std::io::ErrorKind::IsADirectory => "is a directory".to_owned(),
+        std::io::ErrorKind::NotADirectory => "not a directory".to_owned(),
         _ => e.to_string(),
     }
 }

@@ -308,7 +308,7 @@ lang = orion.language(
     ]);
     let out = run(&specs, &options(&root));
     assert!(
-        out.stderr.contains("sub/BUILD.bazel: Is a directory"),
+        out.stderr.contains("sub/BUILD.bazel: is a directory"),
         "{}",
         out.stderr
     );

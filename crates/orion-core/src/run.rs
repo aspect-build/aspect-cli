@@ -3127,13 +3127,14 @@ impl Pipeline for Session {
                 "then run again over the whole repository".into(),
             ));
         }
-        if let Some(p) = &self.options.patch
-            && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())
-        {
-            st.rep.report(Event::error(Coded::new(
-                failure::EMIT,
-                format!("open {}: {e}", p.display()),
-            )));
+        if let Some(p) = &self.options.patch {
+            let p = self.work_dir.join(p);
+            if let Err(e) = std::fs::write(&p, st.patch.as_bytes()) {
+                st.rep.report(Event::error(Coded::new(
+                    failure::EMIT,
+                    format!("open {}: {}", p.display(), walk::go_io_error(&e)),
+                )));
+            }
         }
         Ok(())
     }
@@ -4370,11 +4371,12 @@ fn emit_content(
                 return Ok(out);
             }
             if let Some(parent) = f.path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!("mkdir {}: {}", parent.display(), walk::go_io_error(&e))
+                })?;
             }
             std::fs::write(&f.path, &content)
-                .map_err(|e| format!("open {}: {e}", f.path.display()))?;
+                .map_err(|e| format!("open {}: {}", f.path.display(), walk::go_io_error(&e)))?;
             if options.print0 {
                 out.stdout
                     .extend_from_slice(f.path.to_string_lossy().as_bytes());
