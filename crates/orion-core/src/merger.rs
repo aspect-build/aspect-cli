@@ -562,7 +562,7 @@ mod tests {
     fn an_inserted_rule_is_the_files() {
         let mut f = file("");
         let mut gens = vec![generated("x", "b", &["b"])];
-        let mut merge = |f: &mut File, gens: &mut [GenRule], phase| {
+        let merge = |f: &mut File, gens: &mut [GenRule], phase| {
             merge_file(
                 f,
                 MergeArgs {
