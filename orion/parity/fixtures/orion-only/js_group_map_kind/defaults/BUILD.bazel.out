@@ -1,0 +1,14 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+ts_project(
+    name = "defaults",
+    srcs = ["index.ts"],
+)
+
+jest_test(
+    name = "defaults_tests",
+    testonly = True,
+    srcs = ["index.spec.ts"],
+    deps = [":defaults"],
+)

@@ -508,10 +508,33 @@ def _kept_srcs(r: orion.Rule) -> list[str]:
     o = r.ownership("srcs")
     return [e for e in o.kept_entries if type(e) == "string"] if o != None else []
 
-def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
-    """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind, or one a `map_kind` maps a source kind to."""
+def _group_map_key(group: dict[str, typing.Any] | None) -> str | None:
+    """The `map_kind_key` of a group's rules: the key of the group `map_kind` in effect, or None when none maps it or a reset does."""
+    m = group["kind_map"] if group != None else None
+    return m["key"] if m != None and m["kind"] != None else None
+
+def _group_kinds(ctx: orion.GenerateContext, group: dict[str, typing.Any] | None) -> list[str]:
+    """Every kind a group `map_kind` of `group` named here or above, and the kind the `map_kind` chain in effect renames each to, whose existing rules of the group's name are the group's."""
+    if group == None or group["kind_map"] == None:
+        return []
+    out = []
+    for kind in group["kind_map"]["kinds"]:
+        seen = {}
+        for _ in range(100):
+            if kind in seen:
+                break
+            seen[kind] = True
+            out.append(kind)
+            kind = ctx.map_kind(kind) or kind
+    return out
+
+def _remove_rule(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any] | None = None) -> None:
+    """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind, or one a `map_kind` maps a source kind to. A rule of one of `group`'s kinds (`_group_kinds`) is emptied as the group's rule, renamed by the group's key, after the kind-change step gives it the group's kind when the group maps to another now."""
     r = _existing(ctx, name)
     if r == None:
+        return
+    if r.kind in _group_kinds(ctx, group):
+        ctx.targets.empty("ts_project", name, map_kind_key = _group_map_key(group), change_kind = True)
         return
     for kind in sorted(SOURCE_KINDS):
         if _mapped_kind(ctx, kind) == r.kind:
@@ -558,7 +581,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
     for g in cfg["targets"]:
         name = render_source_target_name(cfg, g["name"], package_name, has_package_target)
         existing = _existing(ctx, name)
-        managed = existing != None and existing.kind in SOURCE_KINDS
+        managed = existing != None and (existing.kind in SOURCE_KINDS or existing.kind in _group_kinds(ctx, g))
         pinned = managed and _srcs_pinned(existing)
         srcs = []
         gen_srcs = []
@@ -575,7 +598,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
             gen_srcs = sorted(gen_set.keys())
         if not srcs:
             if not pinned:
-                _remove_rule(ctx, name)
+                _remove_rule(ctx, name, g)
             continue
         gc = group_configs[g["name"]]
         rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, sources_by_path)
@@ -591,15 +614,17 @@ def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
     """`kind` as the `map_kind` directive in effect renames it."""
     return ctx.map_kind(kind) or kind
 
-def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
+def _check_collision(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any]) -> None:
+    """Fails when an existing rule named `name` is of a kind the group's rule can't take over: neither a source kind as `map_kind` renames it nor one of `group`'s kinds (`_group_kinds`)."""
     existing = _existing(ctx, name)
-    if existing == None or existing.kind in [_mapped_kind(ctx, k) for k in ["ts_project"] + SOURCE_KINDS]:
+    if existing == None or existing.kind in [_mapped_kind(ctx, k) for k in ["ts_project"] + SOURCE_KINDS] + _group_kinds(ctx, group):
         return
+    key = _group_map_key(group)
     fail(("failed to generate target %s of kind %s: a target of kind %s with the same name already exists. " +
           "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +
           "For example:\n\t# aspect:js_project_naming_convention {dirname}_js\n\t# aspect:js_tests_naming_convention {dirname}_js_tests") % (
         go_quote("//%s:%s" % (ctx.rel, name)),
-        go_quote(_mapped_kind(ctx, "ts_project")),
+        go_quote(ctx.map_kind(key) if key != None else _mapped_kind(ctx, "ts_project")),
         go_quote(existing.kind),
     ), code = "name-clash")
 
@@ -635,8 +660,8 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
     return src
 
 def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, then those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
-    _check_collision(ctx, name)
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, then those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. A group `map_kind` renames it by the group's key (`_group_map_key`). An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+    _check_collision(ctx, name, group)
     sources = {}
     for f in srcs + gen_srcs + assets:
         sources[f] = True
@@ -726,7 +751,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     lacks = []
     if kind == "js_library":
         lacks = REFLECTED_ATTRS + ([] if keeps_assets else ["assets"])
-    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks)
+    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks, map_kind_key = _group_map_key(group))
     _index_dirs(ctx, _rels_to_index(ctx, state, info))
     return name
 
@@ -1774,8 +1799,8 @@ js = orion.language(
             resolve = ["srcs"],
         ),
     ],
-    # `proto` is the proto language's mode, read to find the `proto_library` rules.
-    directives = {d: orion.directive.string(gazelle_prefix = True) for d in DIRECTIVES + ["proto"]},
+    # `proto` is the proto language's mode, read to find the `proto_library` rules; `map_kind`, the core's, is read for the groups it maps.
+    directives = {d: orion.directive.string(gazelle_prefix = True) for d in DIRECTIVES + ["proto", "map_kind"]},
     sources = {
         "js": orion.match.extensions(".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
         "proto": orion.match.extensions(".proto"),

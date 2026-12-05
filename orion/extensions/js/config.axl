@@ -1,4 +1,7 @@
-"""The JS language's per-directory configuration and directives, a port of aspect-gazelle's `language/js/config.go` and `configure.go` (Apache 2.0)."""
+"""The JS language's per-directory configuration and directives, a port of aspect-gazelle's `language/js/config.go` and `configure.go` (Apache 2.0).
+
+Beyond the reference, a source group may map to a kind of its own: `# aspect:map_kind ts_project:<group> <kind> <load>` (`_apply_group_map_kind`). The core applies the directive as any `map_kind`, keyed by the qualified kind; this file decides which group a key names and records it on the group (`kind_map`), and `js.axl` emits the group's rules with the key (`map_kind_key`).
+"""
 
 load("@orion//labels.axl", "labels")
 load("@orion//orion.axl", "orion")
@@ -48,6 +51,7 @@ def _group(name: str, sources: list[str], testonly: bool) -> dict[str, typing.An
         "visibility": [],
         "imports": [],
         "testonly": testonly,
+        "kind_map": None,
     }
 
 def root() -> dict[str, typing.Any]:
@@ -99,6 +103,7 @@ def child(parent: dict[str, typing.Any], rel: str) -> dict[str, typing.Any]:
             "visibility": g["visibility"],
             "imports": list(g["imports"]),
             "testonly": g["testonly"],
+            "kind_map": g["kind_map"],
         }
         for g in parent["targets"]
     ]
@@ -215,6 +220,7 @@ def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str,
         "visibility": [],
         "imports": [],
         "testonly": testonly,
+        "kind_map": None,
     }]
 
 IMPORT_MODE_NEAREST = "nearest"
@@ -266,8 +272,38 @@ def _parse_label(value: str, refused: str) -> str:
         fail(refused + err, code = "invalid-directive")
     return labels.format(labels.parse(v))
 
+# The kinds the language generates. A group mapped to one of them would get a rule of another kind's shape, so `map_kind` refuses all but `ts_project`, which resets the group (`_apply_group_map_kind`).
+GENERATED_KINDS = ["ts_project", "js_library", "ts_config", "ts_proto_library", "npm_package", "npm_link_all_packages"]
+
+def _apply_group_map_kind(c: dict[str, typing.Any], value: str) -> None:
+    """A `map_kind` directive whose key qualifies `ts_project` with a group, `ts_project:<group> <kind> <load>`: from this directory down, the group's rules, generated as `ts_project` or as `js_library`, map to `<kind>` instead of following the plain `map_kind` of their kind, the nearest such directive for the group winning. `<group>` is the group's target name as configured here (`{dirname}_tests` by default for tests), so a rename below keeps the mapping, as for every directive naming a group, and the group must exist here. Mapping to `ts_project` resets the group to the plain mappings. The group records the key, its kind (None after a reset) and every kind a mapping of the group named here or above (`kinds`), whose existing rules `js.axl` treats as the group's, so an override or a reset changes their kind. Any other key is left to the core, which applies every `map_kind`; a malformed one is the core's to report."""
+    fields = value.split()
+    if len(fields) != 3:
+        return
+    key, kind = fields[0], fields[1]
+    base, qualified, name = key.partition(":")
+    if not qualified or base not in ["ts_project", "js_library"]:
+        return
+    refused = "invalid value for directive %s: %s: " % (go_quote("map_kind"), value.strip())
+    if base == "js_library":
+        fail(refused + "a group maps with the key %s, which also covers a group generated as js_library" % ("ts_project:" + name), code = "invalid-directive")
+    group = reverse_map_target_name(c, name)
+    g = find_group(c, group)
+    if g == None:
+        fail("directive %s: Target %s not found in %s" % (go_quote("map_kind"), go_quote(name), go_quote(c["rel"])), code = "unknown-group")
+    if kind != "ts_project" and kind in GENERATED_KINDS:
+        fail(refused + "a group maps to a kind of its own, or to ts_project to follow the plain mappings again, not to %s" % kind, code = "invalid-directive")
+    for other in c["targets"]:
+        if other["name"] != group and other["kind_map"] != None and other["kind_map"]["key"] == key:
+            fail(refused + "the key also maps the group %s, inherited from above; name the groups apart" % go_quote(other["name"]), code = "invalid-directive")
+    kinds = g["kind_map"]["kinds"] if g["kind_map"] != None else []
+    if kind != "ts_project" and kind not in kinds:
+        kinds = kinds + [kind]
+    g["kind_map"] = {"key": key, "kind": None if kind == "ts_project" else kind, "kinds": kinds}
+
 def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
-    """`readDirectives`: each JS directive of the directory, in file order."""
+    """`readDirectives`: each JS directive of the directory, in file order, then each group `map_kind` (`_apply_group_map_kind`), once the directory's groups and naming are set."""
+    group_map_kinds = []
     for d in directives:
         key = d.key
         value = d.value.strip()
@@ -389,6 +425,10 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             fail("DEPRECATED: js_custom_test_files is deprecated, use js_test_files", code = "deprecated-directive")
         elif key == "js_generation_mode":
             fail("DEPRECATED: js_generation_mode is deprecated, use standard gazelle generation_mode update_only|create_and_update", code = "deprecated-directive")
+        elif key == "map_kind":
+            group_map_kinds.append(d.value)
+    for value in group_map_kinds:
+        _apply_group_map_kind(c, value)
 
 DIRECTIVES = [
     "js",

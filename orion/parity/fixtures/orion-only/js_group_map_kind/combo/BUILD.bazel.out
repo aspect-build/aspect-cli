@@ -1,0 +1,17 @@
+load("//tools:jest.bzl", "jest_test")
+load("//tools:kinds.bzl", "my_ts_project")
+
+# The library follows the plain mapping, the tests group its own.
+# gazelle:map_kind ts_project my_ts_project //tools:kinds.bzl
+
+my_ts_project(
+    name = "combo",
+    srcs = ["app.ts"],
+)
+
+jest_test(
+    name = "combo_tests",
+    testonly = True,
+    srcs = ["app.spec.ts"],
+    deps = [":combo"],
+)

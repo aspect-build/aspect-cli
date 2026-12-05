@@ -1,0 +1,9 @@
+load("//tools:lib.bzl", "my_lib")
+
+# The library group of this package is a my_lib.
+# gazelle:map_kind ts_project:{dirname} my_lib //tools:lib.bzl
+
+my_lib(
+    name = "lib_mapped",
+    srcs = ["lib.ts"],
+)

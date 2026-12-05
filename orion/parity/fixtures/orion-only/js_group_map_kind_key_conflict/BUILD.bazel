@@ -1,0 +1,2 @@
+# gazelle:js_tests_naming_convention {dirname}_unit
+# gazelle:map_kind ts_project:{dirname}_unit jest_test //tools:jest.bzl

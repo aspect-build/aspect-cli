@@ -1,0 +1,18 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:vitest.bzl", "vitest_test")
+
+# The mapping names the tests group by its name here.
+# gazelle:js_tests_naming_convention {dirname}_unit
+# gazelle:map_kind ts_project:{dirname}_unit vitest_test //tools:vitest.bzl
+
+ts_project(
+    name = "renamed_group",
+    srcs = ["m.ts"],
+)
+
+vitest_test(
+    name = "renamed_group_unit",
+    testonly = True,
+    srcs = ["m.spec.ts"],
+    deps = [":renamed_group"],
+)

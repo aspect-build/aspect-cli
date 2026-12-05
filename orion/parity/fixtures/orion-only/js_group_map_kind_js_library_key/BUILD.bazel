@@ -1,0 +1,1 @@
+# gazelle:map_kind js_library:{dirname}_tests jest_test //tools:jest.bzl

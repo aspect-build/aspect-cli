@@ -1,0 +1,4 @@
+# {dirname}_unit names a custom group here, which the key would map too.
+# gazelle:js_tests_naming_convention {dirname}_tests
+# gazelle:js_test_files {dirname}_unit *.unit.ts
+# gazelle:map_kind ts_project:{dirname}_unit vitest_test //tools:vitest.bzl

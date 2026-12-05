@@ -1,0 +1,18 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+# Mapped to ts_project, the tests group follows the plain mappings again: the
+# existing jest_test becomes a ts_project.
+# aspect:map_kind ts_project:{dirname}_tests ts_project @aspect_rules_ts//ts:defs.bzl
+
+ts_project(
+    name = "reset",
+    srcs = ["lib.ts"],
+)
+
+ts_project(
+    name = "reset_tests",
+    testonly = True,
+    srcs = ["lib.spec.ts"],
+    deps = [":reset"],
+)
