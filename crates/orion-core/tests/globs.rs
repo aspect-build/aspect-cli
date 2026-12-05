@@ -492,7 +492,7 @@ fn a_migration_writes_no_file_outside_the_repository() {
             std::fs::set_permissions(&sdk_file, std::fs::Permissions::from_mode(0o444)).unwrap();
         }
         let want = withheld(&[format!(
-            "sdk/pkg/BUILD.bazel is {}, and the run writes no file outside the repository: add # keep to srcs (line 3) there yourself, or add sdk to .bazelignore",
+            "sdk/pkg/BUILD.bazel and sdk2/pkg/BUILD.bazel are {}, and the run writes no file outside the repository: add # keep to srcs (line 3) there yourself, or add sdk and sdk2 to .bazelignore",
             sdk_file.display()
         )]);
         for pass in ["first", "second"] {
@@ -503,6 +503,16 @@ fn a_migration_writes_no_file_outside_the_repository() {
             assert_eq!(tree["BUILD.bazel"], "", "no directive");
             assert!(tree["differs/BUILD.bazel"].contains("# keep"));
         }
+        std::fs::write(root.join(".bazelignore"), "sdk\n").unwrap();
+        let out = fix(&specs, &root, &[]);
+        assert_eq!(
+            out.stderr,
+            withheld(&[format!(
+                "sdk2/pkg/BUILD.bazel is {}, and the run writes no file outside the repository: add # keep to srcs (line 3) there yourself, or add sdk2 to .bazelignore",
+                sdk_file.display()
+            )]),
+            "read-only {read_only}, sdk ignored"
+        );
         std::fs::write(root.join(".bazelignore"), "sdk\nsdk2\n").unwrap();
         let out = fix(&specs, &root, &[]);
         assert_eq!(out.stderr, "", "read-only {read_only}");
@@ -554,6 +564,31 @@ fn a_migration_marks_no_file_it_cannot_write() {
         lib.replace("]),\n)", "]),  # keep\n)")
     );
     assert!(tree["BUILD.bazel"].ends_with(DIRECTIVE));
+}
+
+/// A file the run cannot write, reached through a link too, is named by
+/// both paths, each of which `.bazelignore` would have to leave out.
+#[test]
+fn a_migration_names_every_path_to_a_file_it_cannot_write() {
+    let specs = test_glob();
+    let lib = "glob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n";
+    let (_tmp, root) = repo(&[
+        ("BUILD.bazel", "# gazelle:exclude ro\n"),
+        ("ro/BUILD.bazel", lib),
+    ]);
+    std::os::unix::fs::symlink(root.join("ro"), root.join("alias")).unwrap();
+    let ro = root.join("ro/BUILD.bazel");
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&ro).is_ok() {
+        eprintln!("skipped: a user who can write a read-only file runs this test");
+        return;
+    }
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(
+        out.stderr,
+        withheld(&["alias/BUILD.bazel and ro/BUILD.bazel cannot be written (Permission denied (os error 13)): make it writable, add # keep to srcs (line 3) there yourself, or add alias and ro to .bazelignore".to_owned()])
+    );
+    assert_eq!(std::fs::read_to_string(&ro).unwrap(), lib);
 }
 
 #[test]

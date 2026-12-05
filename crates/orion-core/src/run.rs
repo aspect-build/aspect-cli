@@ -67,7 +67,7 @@
 //! end, and the extraction stage notes the cache's counts
 //! ([`orion_axl::timing`]); the caller prints the report.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1657,6 +1657,15 @@ fn outside_link(root: &Path, real_root: &Path, rel: &str) -> String {
     rel.to_owned()
 }
 
+/// `items` as a list in prose: `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
 /// A run's read-only setup, which the cycles of a watch session share.
 pub(crate) struct Base {
     run: Run,
@@ -1706,7 +1715,9 @@ impl Base {
     /// path, is scanned at most once. The run writes no file outside the
     /// repository, whatever links lead to it, and none it cannot open for
     /// writing (checked in every mode, so a diff shows what a fix would
-    /// do): such a file is left as it is and named in [`Scan::unwritten`].
+    /// do): such a file is left as it is and named in [`Scan::unwritten`]
+    /// by every path Bazel reads it through, in sorted order, each of which
+    /// `.bazelignore` would have to leave out.
     fn unregenerated_globs(&self, regenerated: &HashSet<&Path>, attrs: &BTreeSet<String>) -> Scan {
         let mut scan = Scan::default();
         let ignored = |p: &str| self.root_config.walk.bazel_ignores_dir(p);
@@ -1719,7 +1730,12 @@ impl Base {
             .iter()
             .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
             .collect();
-        for b in walk::bazel_build_files(&self.run.root, &ignored, &mut scan.errors) {
+        let files = walk::bazel_build_files(&self.run.root, &ignored, &mut scan.errors);
+        let mut reached: HashMap<&Path, Vec<&walk::BazelBuildFile>> = HashMap::new();
+        for b in &files {
+            reached.entry(&b.real).or_default().push(b);
+        }
+        for b in &files {
             if !seen.insert(b.real.clone()) {
                 continue;
             }
@@ -1739,14 +1755,18 @@ impl Base {
                 continue;
             };
             let rel = walk::join(&b.rel, b.name);
-            let (why, writable, ignore) = if !b.real.starts_with(&real_root) {
+            let paths = &reached[b.real.as_path()];
+            let names: Vec<String> = paths.iter().map(|p| walk::join(&p.rel, p.name)).collect();
+            let outside = !b.real.starts_with(&real_root);
+            let (why, writable) = if outside {
                 (
                     format!(
-                        "{rel} is {}, and the run writes no file outside the repository",
+                        "{} {} {}, and the run writes no file outside the repository",
+                        and_list(&names),
+                        if names.len() == 1 { "is" } else { "are" },
                         b.real.display()
                     ),
                     false,
-                    outside_link(&self.run.root, &real_root, &b.rel),
                 )
             } else {
                 match std::fs::OpenOptions::new().write(true).open(&b.real) {
@@ -1755,12 +1775,22 @@ impl Base {
                         continue;
                     }
                     Err(e) => (
-                        format!("{rel} cannot be written ({e})"),
+                        format!("{} cannot be written ({e})", and_list(&names)),
                         true,
-                        b.rel.clone(),
                     ),
                 }
             };
+            let mut ignore: Vec<String> = Vec::new();
+            for p in paths {
+                let dir = if outside {
+                    outside_link(&self.run.root, &real_root, &p.rel)
+                } else {
+                    p.rel.clone()
+                };
+                if !dir.is_empty() && !ignore.contains(&dir) {
+                    ignore.push(dir);
+                }
+            }
             let at: Vec<String> = merge::globs_to_keep_in(&f, attrs)
                 .into_iter()
                 .map(|(k, line)| format!("{k} (line {line})"))
@@ -1771,7 +1801,7 @@ impl Base {
             }
             fixes.push(format!("add # keep to {} there yourself", at.join(", ")));
             if !ignore.is_empty() {
-                fixes.push(format!("add {ignore} to .bazelignore"));
+                fixes.push(format!("add {} to .bazelignore", and_list(&ignore)));
             }
             let last = fixes.pop().expect("one fix at least");
             let fixes = if fixes.is_empty() {
