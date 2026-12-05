@@ -295,8 +295,8 @@ gives.
   and those below it, and of directories whose `directive_file` it is; a directory
   listed again whose walk configuration changed drops its subtree too. Its stat
   entry goes from the extraction cache. A change to `MODULE.bazel`, `REPO.bazel`,
-  `.bazelignore`, the WORKSPACE files, the repository configuration or a directory
-  to update sets the session up again; a change to a `MODULE.aspect`, a loaded
+  `.bazelignore`, the WORKSPACE files (`WORKSPACE.bzlmod` included), the repository
+  configuration or a directory to update sets the session up again; a change to a `MODULE.aspect`, a loaded
   extension file or a directory above one also loads the languages again. A
   watcher rescan sets up again too.
 - **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
@@ -326,6 +326,12 @@ gives.
   paths are all files the session wrote, still as written, gets a cycle of its own
   that reads them back, which changes nothing unless a language is not idempotent,
   and once read back, they start no cycle at all.
+- **Writes made before watching:** FSEvents delivers each change that reaches it
+  after its stream starts, and a write made just before can reach it later, more so
+  on a busy machine. A reported path whose status change time (or, when it is gone,
+  its nearest existing parent directory's) is more than 100 ms before the session's
+  first cycle started was read by that cycle as it is, so it counts as no change, and
+  a batch of only such paths starts no cycle.
 - **Rescans:** a watcher can lose events without saying so (macOS FSEvents does
   under heavy I/O). While idle (no cycle running and no change pending in the
   watcher), the task calls `Watch::rescan` every 60 seconds (`--watch=<seconds>`,
