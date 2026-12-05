@@ -1569,6 +1569,43 @@ struct State {
     walk_failed: bool,
 }
 
+/// Why a migration run withholds the directive when it could not write a
+/// file.
+const COULD_NOT_WRITE: &str = "the run could not write every file: fix the errors logged above";
+
+/// What the migration's scan of the BUILD files a run does not regenerate
+/// found ([`Base::unregenerated_globs`]).
+#[derive(Default)]
+struct Scan {
+    /// The files to mark, each by path from the root with the file and its
+    /// content marked in place ([`merge::keep_globs_in_source`]).
+    marked: Vec<(String, File, Vec<u8>)>,
+    /// The files with a glob to mark that the run does not write, each as
+    /// a line naming it, why, and what the user can do instead.
+    unwritten: Vec<String>,
+    /// Why a file or directory could not be read.
+    errors: Vec<String>,
+}
+
+/// The first of the directories from the root down to `rel`, relative to
+/// `root`, whose path resolves outside `real_root`: the link through which
+/// the package `rel` lies outside the repository, or `rel` itself when only
+/// its BUILD file links out.
+fn outside_link(root: &Path, real_root: &Path, rel: &str) -> String {
+    let mut prefix = String::new();
+    for c in rel.split('/') {
+        prefix = walk::join(&prefix, c);
+        if root
+            .join(&prefix)
+            .canonicalize()
+            .is_ok_and(|p| !p.starts_with(real_root))
+        {
+            return prefix;
+        }
+    }
+    rel.to_owned()
+}
+
 /// A run's read-only setup, which the cycles of a watch session share.
 pub(crate) struct Base {
     run: Run,
@@ -1612,45 +1649,88 @@ impl Base {
     }
 
     /// The BUILD files Bazel reads, other than `regenerated`, in which
-    /// [`merge::keep_globs`] marks a glob value in an attribute of `attrs`,
-    /// each by path from the root with the file and its content marked in
-    /// place ([`merge::keep_globs_in_source`]), and why a file could not be
-    /// read. A file read through links is the one at its resolved path, so
-    /// a file that two packages read, or that the run regenerates under
-    /// another path, is marked at most once.
-    fn unregenerated_globs(
-        &self,
-        regenerated: &HashSet<&Path>,
-        attrs: &BTreeSet<String>,
-    ) -> (Vec<(String, File, Vec<u8>)>, Vec<String>) {
-        let mut errors = Vec::new();
+    /// [`merge::keep_globs`] marks a glob value in an attribute of `attrs`.
+    /// A file read through links is the one at its resolved path, so a file
+    /// that two packages read, or that the run regenerates under another
+    /// path, is scanned at most once. The run writes no file outside the
+    /// repository, whatever links lead to it, and none it cannot open for
+    /// writing (checked in every mode, so a diff shows what a fix would
+    /// do): such a file is left as it is and named in [`Scan::unwritten`].
+    fn unregenerated_globs(&self, regenerated: &HashSet<&Path>, attrs: &BTreeSet<String>) -> Scan {
+        let mut scan = Scan::default();
         let ignored = |p: &str| self.root_config.walk.bazel_ignores_dir(p);
+        let real_root = self
+            .run
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.run.root.clone());
         let mut seen: HashSet<PathBuf> = regenerated
             .iter()
             .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
             .collect();
-        let mut out = Vec::new();
-        for b in walk::bazel_build_files(&self.run.root, &ignored, &mut errors) {
-            if !seen.insert(b.real) {
+        for b in walk::bazel_build_files(&self.run.root, &ignored, &mut scan.errors) {
+            if !seen.insert(b.real.clone()) {
                 continue;
             }
             let path = self.run.root.join(&b.rel).join(b.name);
             let f = match File::load(&path, &b.rel, &self.run.profile) {
                 Ok(f) => f,
                 Err(LoadError::Io(e)) => {
-                    errors.push(format!("{}: {e}", path.display()));
+                    scan.errors.push(format!("{}: {e}", path.display()));
                     continue;
                 }
                 Err(e) => {
-                    errors.push(e.to_string());
+                    scan.errors.push(e.to_string());
                     continue;
                 }
             };
-            if let Some(content) = merge::keep_globs_in_source(&f, attrs) {
-                out.push((walk::join(&b.rel, b.name), f, content));
+            let Some(content) = merge::keep_globs_in_source(&f, attrs) else {
+                continue;
+            };
+            let rel = walk::join(&b.rel, b.name);
+            let (why, writable, ignore) = if !b.real.starts_with(&real_root) {
+                (
+                    format!(
+                        "{rel} is {}, and the run writes no file outside the repository",
+                        b.real.display()
+                    ),
+                    false,
+                    outside_link(&self.run.root, &real_root, &b.rel),
+                )
+            } else {
+                match std::fs::OpenOptions::new().write(true).open(&b.real) {
+                    Ok(_) => {
+                        scan.marked.push((rel, f, content));
+                        continue;
+                    }
+                    Err(e) => (
+                        format!("{rel} cannot be written ({e})"),
+                        true,
+                        b.rel.clone(),
+                    ),
+                }
+            };
+            let at: Vec<String> = merge::globs_to_keep_in(&f, attrs)
+                .into_iter()
+                .map(|(k, line)| format!("{k} (line {line})"))
+                .collect();
+            let mut fixes = Vec::new();
+            if writable {
+                fixes.push("make it writable".to_owned());
             }
+            fixes.push(format!("add # keep to {} there yourself", at.join(", ")));
+            if !ignore.is_empty() {
+                fixes.push(format!("add {ignore} to .bazelignore"));
+            }
+            let last = fixes.pop().expect("one fix at least");
+            let fixes = if fixes.is_empty() {
+                last
+            } else {
+                format!("{}, or {last}", fixes.join(", "))
+            };
+            scan.unwritten.push(format!("{why}: {fixes}"));
         }
-        (out, errors)
+        scan
     }
 
     /// Whether a change of `rel`, relative to the root, changes the setup
@@ -2834,12 +2914,13 @@ impl Pipeline for Session {
     /// in an attribute a loaded language's kinds merge: in the rules of
     /// these files the merge did not merge into, and in every other BUILD
     /// file Bazel reads ([`walk::bazel_build_files`]), which the walk left
-    /// out or the run does not update and which gains only the marks. It
-    /// then writes the `glob_ownership` directive into the root BUILD file,
-    /// creating it when there is none, only when the walk and that scan
-    /// read every BUILD file and every other file was written; otherwise it
-    /// says why, and the next run over the whole repository finishes the
-    /// switch.
+    /// out or the run does not update and which gains only the marks, unless
+    /// it is outside the repository or cannot be written. It then writes the
+    /// `glob_ownership` directive into the root BUILD file, creating it when
+    /// there is none, only when the walk and that scan read every BUILD
+    /// file, every file with a value to mark could be marked, and every
+    /// other file was written; otherwise it logs each reason with what the
+    /// user can do about it.
     fn emit(&self, dirs: &[usize]) -> Result<(), String> {
         let _timed = orion_axl::timing::stage("emit");
         let mut st = self.state();
@@ -2851,9 +2932,8 @@ impl Pipeline for Session {
         let fixer = LoadFixer::new(&loads);
         let st = &mut *st;
         let migrating = self.root_config.globs == GlobMode::Migrate;
-        let mut withheld: Option<&str> = st
-            .walk_failed
-            .then_some("the walk could not read every BUILD file");
+        let mut withheld: Vec<String> = Vec::new();
+        let mut read_all = !st.walk_failed;
         let mut order = dirs.to_vec();
         order.sort_by_key(|&i| st.dirs[i].visit.rel.is_empty());
         let mut glob_attrs = BTreeSet::new();
@@ -2876,14 +2956,18 @@ impl Pipeline for Session {
                 .filter_map(|&i| st.dirs[i].visited.as_ref())
                 .map(|v| v.file.path.as_path())
                 .collect();
-            let (files, errors) = self.unregenerated_globs(&regenerated, &glob_attrs);
-            if !errors.is_empty() {
-                for e in errors {
-                    st.rep.report(Event::Log(e));
-                }
-                withheld = withheld.or(Some("the run could not read every BUILD file"));
+            let scan = self.unregenerated_globs(&regenerated, &glob_attrs);
+            read_all &= scan.errors.is_empty();
+            for e in scan.errors {
+                st.rep.report(Event::Log(e));
             }
-            for (rel, mut f, content) in files {
+            if !read_all {
+                withheld.push(
+                    "the run could not read every BUILD file: fix the errors logged above".into(),
+                );
+            }
+            withheld.extend(scan.unwritten);
+            for (rel, mut f, content) in scan.marked {
                 let emitted = emit_content(&self.options, &self.run.root, &mut f, content);
                 wrote_all &= emitted.is_ok();
                 if let Ok(Emission {
@@ -2932,9 +3016,9 @@ impl Pipeline for Session {
                 }
                 if root {
                     if !wrote_all {
-                        withheld = withheld.or(Some("the run could not write every file"));
+                        withheld.push(COULD_NOT_WRITE.into());
                     }
-                    if withheld.is_none() {
+                    if withheld.is_empty() {
                         v.file.add_directive(
                             config::GLOB_OWNERSHIP,
                             config::GLOB_OWNERSHIP_GENERATOR,
@@ -2973,9 +3057,9 @@ impl Pipeline for Session {
         };
         if migrating && root_emitted && !root_file && no_root_file() {
             if !wrote_all {
-                withheld = withheld.or(Some("the run could not write every file"));
+                withheld.push(COULD_NOT_WRITE.into());
             }
-            if withheld.is_none() {
+            if withheld.is_empty() {
                 let name = self.root_config.default_build_file_name();
                 let mut f = File::empty(self.run.root.join(name), "");
                 f.profile = self.run.profile.clone();
@@ -2991,12 +3075,18 @@ impl Pipeline for Session {
                 st.apply(emitted);
             }
         }
-        if migrating && let Some(why) = withheld {
+        if migrating && !withheld.is_empty() {
             st.rep.report(Event::Log(format!(
-                "not writing # aspect:{} {}: {why}; the globs marked # keep stay the user's, and the next run over the whole repository finishes the switch",
+                "not writing # aspect:{} {}, so every glob stays the user's:",
                 config::GLOB_OWNERSHIP,
                 config::GLOB_OWNERSHIP_GENERATOR
             )));
+            for why in withheld {
+                st.rep.report(Event::Log(format!("  {why}")));
+            }
+            st.rep.report(Event::Log(
+                "then run again over the whole repository".into(),
+            ));
         }
         if let Some(p) = &self.options.patch
             && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())

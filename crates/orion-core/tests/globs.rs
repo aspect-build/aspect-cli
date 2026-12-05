@@ -9,6 +9,7 @@
 //! the repository root explicitly, so nothing on the machine answers.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use orion_axl::{ExtensionRef, LanguageSpec};
@@ -65,15 +66,16 @@ fn repo(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
+/// Every file below `root` by path from it, links to directories left out.
 fn read_tree(root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if e.file_type().unwrap().is_dir() {
                 stack.push(p);
-            } else {
+            } else if !p.is_dir() {
                 let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
                 out.insert(rel, std::fs::read_to_string(&p).unwrap_or_default());
             }
@@ -311,9 +313,8 @@ lang = orion.language(
         out.stderr
     );
     assert!(
-        out.stderr.contains(
-            "not writing # aspect:glob_ownership generator: the run could not write every file"
-        ),
+        out.stderr
+            .contains("orion:   the run could not write every file: fix the errors logged above"),
         "{}",
         out.stderr
     );
@@ -416,55 +417,143 @@ fn a_migration_reads_packages_through_links_to_directories() {
     let specs = test_glob();
     let lib = "glob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n";
     let kept = lib.replace("]),\n)", "]),  # keep\n)");
-    let outside = tempfile::tempdir().unwrap();
-    let outside = outside.path().canonicalize().unwrap();
-    std::fs::create_dir_all(outside.join("pkg/loop")).unwrap();
-    std::fs::write(outside.join("pkg/BUILD.bazel"), lib).unwrap();
-    std::fs::write(outside.join("pkg/a.txt"), "").unwrap();
-    std::os::unix::fs::symlink(&outside, outside.join("pkg/loop/up")).unwrap();
     let output_base = tempfile::tempdir().unwrap();
     let output_base = output_base.path().canonicalize().unwrap();
     std::fs::write(output_base.join("DO_NOT_BUILD_HERE"), "").unwrap();
     std::fs::create_dir_all(output_base.join("execroot/_main/p")).unwrap();
     std::fs::write(output_base.join("execroot/_main/p/BUILD.bazel"), lib).unwrap();
+    std::fs::create_dir_all(output_base.join("external/r")).unwrap();
+    std::fs::write(output_base.join("external/r/BUILD.bazel"), lib).unwrap();
     let (_tmp, root) = repo(&[
         ("BUILD.bazel", "# gazelle:exclude excluded\n"),
         ("excluded/BUILD.bazel", lib),
         ("excluded/a.txt", ""),
+        ("excluded/loop/.keep", ""),
         ("regenerated/BUILD.bazel", lib),
     ]);
     let link =
         |target: &Path, name: &str| std::os::unix::fs::symlink(target, root.join(name)).unwrap();
-    link(&outside.join("pkg"), "lnk");
-    link(&outside.join("pkg"), "lnk2");
     link(&root.join("excluded"), "alias");
+    link(&root, "excluded/loop/up");
     link(&root.join("regenerated"), "regenerated_alias");
     link(&output_base.join("execroot/_main"), "bazel-root");
     link(&output_base.join("execroot/_main/p"), "out");
-    fix(&specs, &root, &[]);
-    assert_eq!(
-        std::fs::read_to_string(outside.join("pkg/BUILD.bazel")).unwrap(),
-        kept,
-        "Bazel reads //lnk, whose glob is marked once"
-    );
+    link(&output_base.join("external"), "ext");
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(out.stderr, "");
     let tree = read_tree(&root);
-    assert_eq!(tree["excluded/BUILD.bazel"], kept);
+    assert_eq!(tree["excluded/BUILD.bazel"], kept, "marked once");
     assert_eq!(tree["regenerated/BUILD.bazel"], kept);
+    for p in ["execroot/_main/p/BUILD.bazel", "external/r/BUILD.bazel"] {
+        assert_eq!(
+            std::fs::read_to_string(output_base.join(p)).unwrap(),
+            lib,
+            "{p}: a package in an output base is not the repository's"
+        );
+    }
+    assert!(tree["BUILD.bazel"].ends_with(DIRECTIVE));
+}
+
+/// A repository whose links `sdk` and `sdk2` lead to one directory outside
+/// it, holding the package `pkg`, whose glob a migration would mark: the
+/// outside directory, the repository's, its root and `pkg`'s BUILD file.
+fn repo_linking_out() -> (tempfile::TempDir, tempfile::TempDir, PathBuf, String) {
+    let lib = "glob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n";
+    let outside = tempfile::tempdir().unwrap();
+    let real = outside.path().canonicalize().unwrap();
+    std::fs::create_dir_all(real.join("pkg")).unwrap();
+    std::fs::write(real.join("pkg/BUILD.bazel"), lib).unwrap();
+    std::fs::write(real.join("pkg/a.txt"), "").unwrap();
+    let (tmp, root) = repo(&[("BUILD.bazel", ""), ("differs/BUILD.bazel", lib)]);
+    std::os::unix::fs::symlink(&real, root.join("sdk")).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("sdk2")).unwrap();
+    (outside, tmp, root, lib.to_owned())
+}
+
+/// The log of a migration that withholds the directive for `reasons`.
+fn withheld(reasons: &[String]) -> String {
+    let mut out =
+        "orion: not writing # aspect:glob_ownership generator, so every glob stays the user's:\n"
+            .to_owned();
+    for r in reasons {
+        out.push_str(&format!("orion:   {r}\n"));
+    }
+    out + "orion: then run again over the whole repository\n"
+}
+
+#[test]
+fn a_migration_writes_no_file_outside_the_repository() {
+    for read_only in [false, true] {
+        let specs = test_glob();
+        let (outside, _tmp, root, lib) = repo_linking_out();
+        let real = outside.path().canonicalize().unwrap();
+        let sdk_file = real.join("pkg/BUILD.bazel");
+        if read_only {
+            std::fs::set_permissions(&sdk_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        let want = withheld(&[format!(
+            "sdk/pkg/BUILD.bazel is {}, and the run writes no file outside the repository: add # keep to srcs (line 3) there yourself, or add sdk to .bazelignore",
+            sdk_file.display()
+        )]);
+        for pass in ["first", "second"] {
+            let out = fix(&specs, &root, &[]);
+            assert_eq!(out.stderr, want, "read-only {read_only}, {pass} run");
+            assert_eq!(std::fs::read_to_string(&sdk_file).unwrap(), lib);
+            let tree = read_tree(&root);
+            assert_eq!(tree["BUILD.bazel"], "", "no directive");
+            assert!(tree["differs/BUILD.bazel"].contains("# keep"));
+        }
+        std::fs::write(root.join(".bazelignore"), "sdk\nsdk2\n").unwrap();
+        let out = fix(&specs, &root, &[]);
+        assert_eq!(out.stderr, "", "read-only {read_only}");
+        assert_eq!(read_tree(&root)["BUILD.bazel"], DIRECTIVE);
+        assert_eq!(std::fs::read_to_string(&sdk_file).unwrap(), lib);
+    }
+}
+
+#[test]
+fn a_migration_marks_no_file_it_cannot_write() {
+    let specs = test_glob();
+    let lib = "glob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n";
+    let (_tmp, root) = repo(&[
+        ("BUILD.bazel", "# gazelle:exclude ro\n"),
+        ("ro/BUILD.bazel", lib),
+        ("differs/BUILD.bazel", lib),
+    ]);
+    let ro = root.join("ro/BUILD.bazel");
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&ro).is_ok() {
+        eprintln!("skipped: a user who can write a read-only file runs this test");
+        return;
+    }
+    let want = withheld(&["ro/BUILD.bazel cannot be written (Permission denied (os error 13)): make it writable, add # keep to srcs (line 3) there yourself, or add ro to .bazelignore".to_owned()]);
+    let out = run(
+        &specs,
+        &Options {
+            mode: Mode::Diff,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.stderr, want, "a diff says what a fix would do");
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(!diff.contains("aspect:glob_ownership"), "{diff}");
+    assert!(!diff.contains("ro/BUILD.bazel"), "{diff}");
+
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(out.stderr, want);
+    let tree = read_tree(&root);
+    assert_eq!(tree["ro/BUILD.bazel"], lib);
+    assert!(!tree["BUILD.bazel"].contains(DIRECTIVE));
+
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(out.stderr, "");
+    let tree = read_tree(&root);
     assert_eq!(
-        std::fs::read_to_string(output_base.join("execroot/_main/p/BUILD.bazel")).unwrap(),
-        lib,
-        "a package in an output base is not the repository's"
+        tree["ro/BUILD.bazel"],
+        lib.replace("]),\n)", "]),  # keep\n)")
     );
     assert!(tree["BUILD.bazel"].ends_with(DIRECTIVE));
-
-    let follow = format!("# gazelle:follow lnk\n{}", tree["BUILD.bazel"]);
-    std::fs::write(root.join("BUILD.bazel"), follow).unwrap();
-    fix(&specs, &root, &[]);
-    assert_eq!(
-        std::fs::read_to_string(outside.join("pkg/BUILD.bazel")).unwrap(),
-        kept,
-        "a run that follows the link later finds the glob the user's"
-    );
 }
 
 #[test]

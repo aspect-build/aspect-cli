@@ -291,6 +291,25 @@ fn globs_to_keep(rule: &Rule, attrs: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// The attributes [`keep_globs`] marks in the rules of `f`, a file parsed
+/// from disk, each with the line it starts on.
+pub fn globs_to_keep_in(f: &File, attrs: &BTreeSet<String>) -> Vec<(String, i32)> {
+    let mut out = Vec::new();
+    for r in &f.rules {
+        for k in globs_to_keep(r, attrs) {
+            let line = r
+                .attr_assign(&k)
+                .expect("a marked attribute")
+                .lhs
+                .span()
+                .0
+                .line;
+            out.push((k, line));
+        }
+    }
+    out
+}
+
 /// The source of `f`, a file parsed from disk, with the marks
 /// [`keep_globs`] makes in its rules written into it and every other byte
 /// as it was, for a file the run marks without regenerating it; `None`

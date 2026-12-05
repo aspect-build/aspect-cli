@@ -574,12 +574,36 @@ Decisions, taken without a reference to follow:
   known before any merge, whatever the driver's stage order and in watch mode.
   Gazelle's Go `data = glob(["testdata/**"])` is in an attribute `go_test` does not
   merge, so Go does not declare it and its output is unchanged.
-- **The directive is written only by a run that read every BUILD file and wrote
-  every other file**: one whose walk could not list a directory or parse its BUILD
-  file, whose scan of the BUILD files it does not regenerate could not read one, or
-  that could not write a file, writes the `# keep` marks it can, harmless without
-  the directive, but not the directive, and logs why, so the next clean run
-  finishes the switch. The root BUILD file is emitted last for this.
+- **The directive is written only by a run that read every BUILD file, could mark
+  every value it had to, and wrote every other file**: one whose walk could not
+  list a directory or parse its BUILD file, whose scan of the BUILD files it does
+  not regenerate could not read one or found a value to mark in a file it does not
+  write (below), or that could not write a file, writes the `# keep` marks it can,
+  harmless without the directive, but not the directive. It logs each reason with
+  what to do, and a later run over the whole repository writes the directive only
+  once none is left:
+
+  ```
+  not writing # aspect:glob_ownership generator, so every glob stays the user's:
+    the run could not read every BUILD file: fix the errors logged above
+    sdk/pkg/BUILD.bazel is /x/sdk/pkg/BUILD.bazel, and the run writes no file outside the repository: add # keep to srcs (line 3) there yourself, or add sdk to .bazelignore
+    ro/BUILD.bazel cannot be written (Permission denied (os error 13)): make it writable, add # keep to srcs (line 3) there yourself, or add ro to .bazelignore
+  then run again over the whole repository
+  ```
+
+  The root BUILD file is emitted last for this.
+- **The scan writes no file outside the repository, and none it cannot write.** A
+  file whose path, with every link resolved, is outside the repository root, or
+  one the run cannot open for writing (checked in every mode, so a diff shows what
+  a fix would do), is left as it is; when it holds a value to mark, the run names
+  it with the attributes and their lines, withholds the directive, and says to add
+  `# keep` there by hand or to add the link that leads out of the repository (for
+  a file inside it, its directory) to `.bazelignore`, after which Bazel does not
+  read it either. Writing `# keep` into another tree, such as a vendored SDK a
+  link points at, would change files the repository does not own, and writing
+  the directive without the mark would hand that glob to the generator the next
+  time a run regenerates its package. A package the walk itself regenerates through a link `# gazelle:follow`
+  names is written as Gazelle writes it.
 - **The migration's scan sees the repository as Bazel does**: every directory
   `.bazelignore` and `REPO.bazel` do not leave out, its `BUILD.bazel`, else its
   `BUILD`, whatever `# gazelle:exclude`, `.gitignore` or the languages enabled say,
