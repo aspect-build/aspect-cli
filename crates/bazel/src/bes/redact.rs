@@ -495,14 +495,16 @@ fn hide_entry(key: &str, value: &mut String) -> bool {
 
 /// `value`, a workspace status, build metadata or make variable entry's,
 /// as anything that shows it may: as [`redact_shown_args`] hides the
-/// setting `key=value`, or, for the command line some CI runners keep as a
-/// JSON list (`EXPLICIT_COMMAND_LINE`), that command line redacted so.
+/// setting `key=value`, or, for the command line some CI runners keep in
+/// `EXPLICIT_COMMAND_LINE`, that command line redacted so: a JSON list of
+/// its arguments, else one string split at whitespace.
 pub fn redact_entry(key: &str, value: &str) -> String {
-    if key == EXPLICIT_COMMAND_LINE_KEY
-        && let Ok(tokens) = serde_json::from_str::<Vec<String>>(value)
-    {
-        let shown = redact_shown_args(tokens.iter().map(String::as_str));
-        return serde_json::to_string(&shown).unwrap_or_else(|_| REDACTED.to_owned());
+    if key == EXPLICIT_COMMAND_LINE_KEY {
+        if let Ok(tokens) = serde_json::from_str::<Vec<String>>(value) {
+            let shown = redact_shown_args(tokens.iter().map(String::as_str));
+            return serde_json::to_string(&shown).unwrap_or_else(|_| REDACTED.to_owned());
+        }
+        return redact_shown_args(value.split_whitespace()).join(" ");
     }
     let setting = format!("{key}={value}");
     let shown = redact_shown_args([setting.as_str()]).remove(0);
@@ -706,10 +708,10 @@ fn stream_takes_value(name: &str) -> bool {
     is_header_flag(name) || ENV_VAR_OPTION_NAMES.contains(&name)
 }
 
-/// Words that mark a setting's name as one that may hold a secret wherever
-/// in one of its words they are (`API_TOKEN`, `TOKENFILE`, `JSESSIONID`,
+/// Words that mark a name as one that may hold a secret wherever in one of
+/// its words they are (`API_TOKEN`, `TOKENFILE`, `JSESSIONID`,
 /// `SIGNING_KEYSTORE`, `PRIVATEKEYDATA`, `AUTHDATA`, `COOKIEJAR`), but in
-/// an ordinary word ([`NOT_SECRET_WORDS`]).
+/// an ordinary word ([`ORDINARY_WORDS`]).
 const SECRET_WORDS: &[&str] = &[
     "token",
     "password",
@@ -726,9 +728,9 @@ const SECRET_WORDS: &[&str] = &[
     "session",
 ];
 
-/// Ordinary words that hold a [`SECRET_WORDS`] word (`COMMIT_AUTHOR`,
-/// `bes_keywords`).
-const NOT_SECRET_WORDS: &[&str] = &[
+/// Ordinary words that hold one of [`SECRET_WORDS`] and mark no secret
+/// (`COMMIT_AUTHOR`, `bes_keywords`).
+const ORDINARY_WORDS: &[&str] = &[
     "author",
     "authored",
     "authority",
@@ -747,12 +749,14 @@ const NOT_SECRET_WORDS: &[&str] = &[
 /// too often something else (`BYPASS`, `PATH`).
 const WHOLE_SECRET_WORDS: &[&str] = &["pass", "pat", "jwt"];
 
-/// Words that mark a name only as its last word: `X_HEADER` holds a header,
-/// a tool's `--header-filter` does not.
-const LAST_SECRET_WORDS: &[&str] = &["header"];
+/// A word that marks a name wherever in one of its words it is
+/// (`X_HEADER_VALUE`, `XHEADER`, `--remote_header`), but a flag's whose
+/// first word it is: a tool's `--header-filter` and `--header_out` hold no
+/// header.
+const HEADER_WORD: &str = "header";
 
-/// Names that read as a secret's but are none: the working directory's
-/// variables (`PWD`).
+/// Whole names that read as a secret's but are none: the working
+/// directory's variables (`PWD`).
 const NOT_SECRET_NAMES: &[&str] = &["pwd", "oldpwd"];
 
 /// The Bazel flags that take no value (booleans, expansions, startup flags
@@ -790,20 +794,22 @@ fn name_words(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `word`, one of a name's ([`name_words`]), with or without a
-/// plural `s`, reads as a secret's: it holds one of [`SECRET_WORDS`] and is
-/// none of [`NOT_SECRET_WORDS`], or it is one of [`WHOLE_SECRET_WORDS`];
-/// as the name's `last` word, one of [`LAST_SECRET_WORDS`] too.
-fn secret_word(word: &str, last: bool) -> bool {
+/// Whether `word`, one of a name's ([`name_words`]), reads as a secret's:
+/// it holds one of [`SECRET_WORDS`] and is none of [`ORDINARY_WORDS`], it
+/// is one of [`WHOLE_SECRET_WORDS`] (a plural too), or, where `header`
+/// counts, it holds [`HEADER_WORD`].
+fn secret_word(word: &str, header: bool) -> bool {
     let single = word.strip_suffix('s').unwrap_or(word);
     let is = |list: &[&str]| list.contains(&word) || list.contains(&single);
     is(WHOLE_SECRET_WORDS)
-        || (last && is(LAST_SECRET_WORDS))
-        || (!is(NOT_SECRET_WORDS) && SECRET_WORDS.iter().any(|w| word.contains(w)))
+        || (header && word.contains(HEADER_WORD))
+        || (!is(ORDINARY_WORDS) && SECRET_WORDS.iter().any(|w| word.contains(w)))
 }
 
 /// Whether a flag's or a setting's `name` reads as one that may hold a
-/// secret: one of its words does ([`secret_word`]), and it is none of
+/// secret: one of its words does ([`secret_word`]), `header` counting
+/// unless it is a flag's first word (`--remote_header` and `X_HEADER` hold
+/// one, `--header-filter` does not), and it is none of
 /// [`NOT_SECRET_NAMES`].
 fn secret_name(name: &str) -> bool {
     let bare = name.trim_start_matches('-');
@@ -813,25 +819,11 @@ fn secret_name(name: &str) -> bool {
     {
         return false;
     }
-    let words = name_words(name);
-    let last = words.len().saturating_sub(1);
-    words
-        .iter()
-        .enumerate()
-        .any(|(i, w)| secret_word(w, i == last))
-}
-
-/// Whether the last word of `name` reads as a secret's (`API_KEY`,
-/// `DB_PASSPHRASE`, `X_HEADER`), so the name says its value is the secret
-/// itself, not something about one (`SESSION_MODE`, `API_KEY_PATH`).
-fn secret_last_word(name: &str) -> bool {
-    let bare = name.trim_start_matches('-');
-    !NOT_SECRET_NAMES
-        .iter()
-        .any(|n| bare.eq_ignore_ascii_case(n))
-        && name_words(name)
-            .last()
-            .is_some_and(|w| secret_word(w, true))
+    let flag = name.starts_with("--");
+    name_words(name).iter().enumerate().any(|(i, w)| {
+        let tool_header_flag = flag && i == 0 && matches!(w.as_str(), "header" | "headers");
+        secret_word(w, !tool_header_flag)
+    })
 }
 
 /// A command line as anything that shows or keeps it may: Bazel's command
@@ -861,16 +853,16 @@ pub fn redact_shown_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Str
 ///   [`hides_next_value`]) hides the value of the next arg that is the
 ///   same flag again (`--test_arg=x`, or `--test_arg` `x`);
 /// - a bare secret-named flag (`--password`, `--api-token`) hides the next
-///   arg when that is a word, not a flag, a label or target pattern
-///   ([`reads_as_label`]) nor a value always safe to show (`true`),
+///   arg when that is no flag nor a value always safe to show (`true`),
 ///   unless Bazel takes no value for it ([`NO_VALUE_FLAGS`]:
 ///   `--google_default_credentials foo:bar` hides nothing); a header or
 ///   env-passthrough flag's value keeps what the stream's rules leave of
 ///   it (`Authorization:<REDACTED>`).
 ///
-/// A value always safe to show (`SAFE_ENV_VALUES`: `true`, `0`), or one
-/// that reads as a label or a target pattern, is never hidden for its name
-/// (`--google_default_credentials=true`, `--//:auth_impl=//:key_target`).
+/// A value always safe to show (`SAFE_ENV_VALUES`: `true`, `0`) is never
+/// hidden for its name (`--google_default_credentials=true`), nor is a
+/// label a Starlark flag or a `--flag_alias` names
+/// (`--//:auth_impl=//:key_target`).
 fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
     let mut owner: Option<String> = None;
     let mut bare: Option<String> = None;
@@ -899,8 +891,7 @@ fn redact_shown_with(args: &[&str], allow_env: &[&str]) -> Vec<String> {
                         || (secret_name(flag)
                             && !stream_takes_value(flag.trim_start_matches('-'))
                             && !NO_VALUE_FLAGS.contains(flag.as_str())
-                            && !SAFE_ENV_VALUES.contains(&option)
-                            && !reads_as_label(option)))
+                            && !SAFE_ENV_VALUES.contains(&option)))
                 {
                     return Cow::Owned(REDACTED.to_owned());
                 }
@@ -938,30 +929,27 @@ const MIN_SCRUBBED_LEN: usize = 8;
 /// scrubbed by value ([`Scrubber`]), such as the task history's copy of the
 /// build event stream or its telemetry, where they may also be in an
 /// action's command line or Bazel's own output: a header's value, a URL's
-/// credentials, a secret-named setting's value, each word of one that
-/// [`scrubbable`] takes. Not an env var's hidden only for being off the
-/// allowlist (`--action_env=CC=clang`), nor a whole argument that is a flag
-/// taken as a value.
+/// credentials, a secret-named setting's value, each word of one that is
+/// token-shaped ([`scrubbable`]). Not an env var's hidden only for being
+/// off the allowlist (`--action_env=CC=clang`), nor a whole argument that
+/// is a flag taken as a value.
 pub fn values_to_scrub<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let args: Vec<&str> = args.into_iter().collect();
     let shown = redact_shown_with(&args, &["*"]);
-    let payload = |arg: &'a str| crate::rc::override_payload(arg).unwrap_or(arg);
     let mut out: Vec<String> = vec![];
-    for (i, (arg, shown)) in args.iter().zip(&shown).enumerate() {
-        let option = payload(arg);
-        let before = i.checked_sub(1).map(|i| payload(args[i]));
+    for (arg, shown) in args.iter().zip(&shown) {
+        let option = crate::rc::override_payload(arg).unwrap_or(arg);
         for value in replaced_texts(arg, shown) {
-            let whole = value == option;
-            if whole && value.starts_with('-') {
+            let span = if value == option {
+                HiddenSpan::WholeArgument
+            } else {
+                HiddenSpan::PartOfArgument
+            };
+            if span == HiddenSpan::WholeArgument && value.starts_with('-') {
                 continue;
             }
-            let names_the_secret = if whole {
-                before.is_some_and(|flag| flag.starts_with('-') && secret_last_word(flag))
-            } else {
-                names_the_secret(option)
-            };
             for word in value.split_whitespace() {
-                if scrubbable(word, whole, names_the_secret) && !out.iter().any(|v| v == word) {
+                if scrubbable(word, span) && !out.iter().any(|v| v == word) {
                     out.push(word.to_owned());
                 }
             }
@@ -970,44 +958,38 @@ pub fn values_to_scrub<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Strin
     out
 }
 
-/// Whether `option` (a flag or a setting, `--define=API_TOKEN=x`) names the
-/// secret it holds itself: a header flag, or a setting in it whose name's
-/// last word reads as a secret's ([`secret_last_word`]: `API_TOKEN`, not
-/// `TOKEN_TTL`).
-fn names_the_secret(option: &str) -> bool {
-    let mut names: Vec<&str> = option.split('=').collect();
-    names.pop();
-    is_header_flag(names.first().map_or("", |n| n.trim_start_matches('-')))
-        || names
-            .iter()
-            .any(|n| secret_last_word(n.rsplit(char::is_whitespace).next().unwrap_or(n)))
+/// Where a value a shown command line hides sat in its argument.
+#[derive(Clone, Copy, PartialEq)]
+enum HiddenSpan {
+    /// All of it, as the next argument after its flag (`--password x`).
+    WholeArgument,
+    /// Part of it (`--define=API_TOKEN=x`).
+    PartOfArgument,
 }
 
-/// Whether `value` reads as a label or a target pattern (`//pkg:x`,
-/// `@repo`, `:x`, `pkg/...`): no secret, and text other events hold.
-fn reads_as_label(value: &str) -> bool {
-    value.starts_with("//") || value.starts_with(['@', ':']) || value.contains("...")
-}
-
-/// Whether `value`, a secret a shown command line hides (`whole`: all of
-/// an argument), may be scrubbed wherever else it is in a copy: it is
-/// [`MIN_SCRUBBED_LEN`] long or more, no flag (`--verbose_failures`), and
-/// reads as no label or target pattern ([`reads_as_label`], or an argument
-/// `foo/bar:baz`). Where its name names the secret itself
-/// (`names_the_secret`: `API_KEY`, `DB_PASSPHRASE`, a header) that is all;
-/// where a secret word only qualifies the name (`SESSION_MODE`,
-/// `TOKEN_TTL`) it must not be a plain word of lowercase letters either
-/// (`distributed`), which other text holds too often. A value that passes
-/// rewrites the same text wherever it is in the copy.
-fn scrubbable(value: &str, whole: bool, names_the_secret: bool) -> bool {
+/// Whether `value`, a word of a secret a shown command line hides, from
+/// `span`, is token-shaped, so it may be scrubbed wherever else it is in a
+/// copy without rewriting text that is no secret: [`MIN_SCRUBBED_LEN`]
+/// long or more, no flag (`--verbose_failures`), no label or target
+/// pattern ([`reads_as_label`], or a whole argument `foo/bar:baz`), and no
+/// plain word of lowercase letters, `_` and `-` (`production`,
+/// `sentencepiece`), whatever the name it was given under. Such a word is
+/// still hidden wherever a command line is shown; it is only not looked
+/// for in other text, which holds labels and paths with the same words.
+fn scrubbable(value: &str, span: HiddenSpan) -> bool {
     value.len() >= MIN_SCRUBBED_LEN
         && !value.starts_with("--")
         && !reads_as_label(value)
-        && !(whole && value.contains(':'))
-        && (names_the_secret
-            || !value
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-'))
+        && !(span == HiddenSpan::WholeArgument && value.contains(':'))
+        && !value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+}
+
+/// Whether `value` reads as a label or a target pattern (`//pkg:x`,
+/// `@repo`, `:x`, `pkg/...`).
+fn reads_as_label(value: &str) -> bool {
+    value.starts_with("//") || value.starts_with(['@', ':']) || value.contains("...")
 }
 
 /// The text of `original` that each [`REDACTED`] in `redacted` stands for,
@@ -1063,24 +1045,36 @@ fn map_override_payload<'a>(
 
 /// `arg`, a `name=value` flag or setting (not a `--default_override`, which
 /// [`map_override_payload`] unwraps first), with what a secret-named
-/// setting in it holds hidden: its whole value when `name` reads as a
-/// secret's; else, when its value is a flag (`--bazel-flag=--define=…`,
-/// `--copt=-DKEY=x`), that flag as itself; else, when its value is a
-/// setting (`API_TOKEN=x`) or a flag and its value (`--token x`) whose name
-/// reads as one, that setting's value: all of it (`API_TOKEN=Bearer x`), or
-/// up to the next whitespace for a setting inside a command
-/// (`--run_under=env TOKEN=x sh` keeps ` sh`). A value that reads as a
-/// label or a target pattern ([`reads_as_label`]) is kept. A header flag
-/// keeps the name
-/// [`redact_flag`] leaves it, and a flag whose name ends in `_env` takes
-/// the env-passthrough rule, `allow_env` included, but for a variable whose
-/// name reads as a secret's, hidden whatever `allow_env` lets through; a URL
-/// is never read as a name, and a value always safe to show
-/// (`SAFE_ENV_VALUES`) is kept.
+/// setting in it holds hidden:
+///
+/// - all of an argument that is a command written as one string (its name,
+///   before the first `=`, has whitespace in it: `curl h; TOKEN=x ./run`),
+///   read as one ([`hide_in_command`]);
+/// - its whole value when `name` reads as a secret's ([`secret_name`];
+///   `API_TOKEN=Bearer x` hides `Bearer x`), the last word of `name` never
+///   a URL;
+/// - when its value is a flag (`--bazel-flag=--define=…`, `--copt=-DKEY=x`),
+///   that flag as itself;
+/// - when its value is a command (`--run_under=env A=1 TOKEN=x sh`,
+///   `--test_arg=--token x`), each secret it holds ([`hide_in_command`]);
+/// - when its value is one setting (`--define=API_TOKEN=x`) whose name
+///   reads as a secret's, all the rest of it.
+///
+/// A header flag keeps what [`redact_flag`] leaves it, and a flag whose
+/// name ends in `_env` takes the env-passthrough rule, `allow_env`
+/// included, but for a variable whose name reads as a secret's, hidden
+/// whatever `allow_env` lets through. A value always safe to show
+/// (`SAFE_ENV_VALUES`) is kept, and so is a label given to a Starlark flag
+/// (`--//:auth_impl=//:impl`, `--@r//:x`) or a `--flag_alias`, which
+/// names a target ([`is_label`]); any other value that looks like a label
+/// (`--define=DB_PASSWORD=@pw`) is hidden.
 fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
     let Some((name, value)) = arg.split_once('=') else {
         return Cow::Borrowed(arg);
     };
+    if name.contains(char::is_whitespace) {
+        return hide_in_command(arg);
+    }
     let bare = name.strip_prefix("--").unwrap_or(name);
     if is_header_flag(bare) {
         return Cow::Borrowed(arg);
@@ -1098,8 +1092,9 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
             Cow::Borrowed(_) => Cow::Borrowed(arg),
         };
     }
+    let starlark = name.starts_with("--//") || name.starts_with("--@");
     if !name.contains("://") && secret_name(name) {
-        if safe(value) || reads_as_label(value) {
+        if safe(value) || (starlark && is_label(value)) {
             return Cow::Borrowed(arg);
         }
         return Cow::Owned(format!("{name}={REDACTED}"));
@@ -1110,27 +1105,106 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
             Cow::Borrowed(_) => Cow::Borrowed(arg),
         };
     }
+    let first = value.split_whitespace().next().unwrap_or_default();
+    if value.contains(char::is_whitespace) && !first.contains('=') {
+        return match hide_in_command(value) {
+            Cow::Owned(v) => Cow::Owned(format!("{name}={v}")),
+            Cow::Borrowed(_) => Cow::Borrowed(arg),
+        };
+    }
     if let Some((inner, val)) = value.split_once('=')
         && !inner.contains("://")
         && secret_name(inner)
+        && !safe(val)
+        && !(name == "--flag_alias" && is_label(val))
     {
-        // A setting in a command (`env TOKEN=x sh`) ends at the next word.
-        let end = if inner.contains(char::is_whitespace) {
-            val.find(char::is_whitespace).unwrap_or(val.len())
-        } else {
-            val.len()
-        };
-        if !safe(&val[..end]) && !reads_as_label(&val[..end]) {
-            return Cow::Owned(format!("{name}={inner}={REDACTED}{}", &val[end..]));
-        }
-    }
-    if let Some((head, _)) = value.split_once(' ')
-        && !head.contains("://")
-        && secret_name(head)
-    {
-        return Cow::Owned(format!("{name}={head} {REDACTED}"));
+        return Cow::Owned(format!("{name}={inner}={REDACTED}"));
     }
     Cow::Borrowed(arg)
+}
+
+/// `command`, a command line written as one string (`env A=1 TOKEN=x sh`,
+/// `curl https://h/x; API_TOKEN=y ./deploy`), with what each secret-named
+/// setting or flag in it holds hidden: the value of every `NAME=value` word
+/// whose name reads as a secret's ([`secret_name`], the name never a URL),
+/// to its closing quote where the value opens one (`TOKEN="a b"`), but for
+/// a value always safe to show; and the word after a secret-named flag that
+/// has no value of its own (`--token x`). Its whitespace is kept.
+fn hide_in_command(command: &str) -> Cow<'_, str> {
+    let words = command_words(command);
+    let mut hidden: Vec<std::ops::Range<usize>> = vec![];
+    for (i, word) in words.iter().enumerate() {
+        let text = &command[word.clone()];
+        if let Some(eq) = text.find('=') {
+            let (name, value) = (&text[..eq], &text[eq + 1..]);
+            if !value.is_empty()
+                && !name.contains("://")
+                && secret_name(name)
+                && !SAFE_ENV_VALUES.contains(&value)
+            {
+                hidden.push(word.start + eq + 1..word.end);
+            }
+        } else if text.starts_with('-')
+            && secret_name(text)
+            && let Some(next) = words.get(i + 1)
+            && !command[next.clone()].starts_with('-')
+        {
+            hidden.push(next.clone());
+        }
+    }
+    if hidden.is_empty() {
+        return Cow::Borrowed(command);
+    }
+    let mut out = String::with_capacity(command.len());
+    let mut copied = 0;
+    for r in hidden {
+        if r.start < copied {
+            continue;
+        }
+        out.push_str(&command[copied..r.start]);
+        out.push_str(REDACTED);
+        copied = r.end;
+    }
+    out.push_str(&command[copied..]);
+    Cow::Owned(out)
+}
+
+/// Where each word of `command` is: split at whitespace outside quotes, so
+/// a quoted part (`TOKEN="a b"`, `'x y'`) stays in its word, to its closing
+/// quote or the end.
+fn command_words(command: &str) -> Vec<std::ops::Range<usize>> {
+    let mut words = vec![];
+    let mut start: Option<usize> = None;
+    let mut quote: Option<char> = None;
+    for (i, c) in command.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c.is_whitespace() => {
+                if let Some(s) = start.take() {
+                    words.push(s..i);
+                }
+            }
+            None => {
+                start.get_or_insert(i);
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    if let Some(s) = start {
+        words.push(s..command.len());
+    }
+    words
+}
+
+/// Whether `value` is a label (`//pkg:x`, `@repo//pkg:x`, `:x`), as a
+/// Starlark flag or a `--flag_alias` takes one.
+fn is_label(value: &str) -> bool {
+    value.starts_with("//")
+        || value.starts_with(':')
+        || (value.starts_with('@') && value.contains("//"))
 }
 
 /// Build a redactor closure that redacts a list of flags as
@@ -3357,7 +3431,6 @@ mod tests {
         for name in [
             "--header-filter",
             "--header_out",
-            "HEADER_DIR",
             "COMMIT_AUTHOR",
             "bes_keywords",
             "MONKEY_PATCH",
@@ -3375,41 +3448,380 @@ mod tests {
         );
     }
 
-    /// Where a name names the secret itself (its last word a secret word)
-    /// its value is scrubbed whatever its shape, every word of it; where a
-    /// secret word only qualifies the name, a plain word is not. A label
-    /// is neither scrubbed nor hidden, and a URL is never read as a name.
+    /// Only token-shaped words of a hidden value are scrubbed by value,
+    /// whatever the name: never a plain lowercase word, every word of a
+    /// spaced value checked alone. A label is kept visible only as a
+    /// Starlark flag's or a `--flag_alias`'s value, and a URL is never read
+    /// as a name.
     #[test]
-    fn what_a_name_says_decides_how_its_value_is_scrubbed() {
+    fn only_token_shaped_words_are_scrubbed_and_starlark_labels_shown() {
         assert_eq!(
             values_to_scrub([
                 "--define=DB_PASSPHRASE=correcthorsebattery",
                 "--define=SESSION_MODE=distributed",
-                "--define=TOKEN_TTL=fourteendays",
                 "--define=API_TOKEN=Bearer abcDEF123456 xyzXYZ987654",
                 "--//:auth_impl=//:signing_key_target",
             ]),
-            [
-                "correcthorsebattery",
-                "Bearer",
-                "abcDEF123456",
-                "xyzXYZ987654"
-            ]
-            .into_iter()
-            .filter(|v| v.len() >= MIN_SCRUBBED_LEN)
-            .collect::<Vec<_>>()
+            ["abcDEF123456", "xyzXYZ987654"]
         );
+        let r = REDACTED;
         assert_eq!(
             redact_shown_args([
                 "--//:auth_impl=//:signing_key_target",
+                "--@r//:api_key=@k1",
                 "--flag_alias=token=//foo:bar",
+                "--define=DB_PASSWORD=@Sup3rSecretPw",
                 "https://h.example/key=abc",
             ]),
             [
-                "--//:auth_impl=//:signing_key_target",
-                "--flag_alias=token=//foo:bar",
-                "https://h.example/key=abc",
+                "--//:auth_impl=//:signing_key_target".to_string(),
+                format!("--@r//:api_key={r}"),
+                "--flag_alias=token=//foo:bar".into(),
+                format!("--define=DB_PASSWORD={r}"),
+                "https://h.example/key=abc".into(),
             ]
         );
+    }
+
+    /// The shown rule `origin/main` had before this change, copied as the
+    /// reference [`nothing_main_hid_shows`] holds the rule to: on top of the
+    /// stream's rules, a setting's value hidden wherever its name holds one
+    /// of these words as a substring.
+    mod main_rule {
+        use super::super::*;
+
+        const SECRET_WORDS: &[&str] = &[
+            "header",
+            "token",
+            "password",
+            "passwd",
+            "pwd",
+            "secret",
+            "credential",
+            "auth",
+            "key",
+            "cookie",
+            "session",
+        ];
+
+        fn secret_name(name: &str) -> bool {
+            let lower = name.to_lowercase();
+            SECRET_WORDS.iter().any(|w| lower.contains(w))
+        }
+
+        pub fn redact_shown_args(args: &[&str]) -> Vec<String> {
+            let user_patterns = collect_allow_env(args.iter().copied());
+            let allow_env = effective_allow_env(&user_patterns);
+            let mut owner: Option<String> = None;
+            redact_command_args(args, &allow_env)
+                .into_iter()
+                .map(|arg| {
+                    let (name, value) = arg.split_once('=').unwrap_or((&arg, ""));
+                    if let Some(o) = owner.take()
+                        && arg.contains('=')
+                        && name == o
+                    {
+                        return format!("{name}={REDACTED}");
+                    }
+                    if arg.contains('=')
+                        && !value.contains(['=', ' '])
+                        && value.starts_with('-')
+                        && secret_name(value)
+                    {
+                        owner = Some(name.to_string());
+                    }
+                    hide_secret_setting(&arg, &allow_env).into_owned()
+                })
+                .collect()
+        }
+
+        fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
+            if let Some(payload) = crate::rc::override_payload(arg) {
+                let wrapper = &arg[..arg.len() - payload.len()];
+                return match hide_secret_setting(payload, allow_env) {
+                    Cow::Owned(hidden) => Cow::Owned(format!("{wrapper}{hidden}")),
+                    Cow::Borrowed(_) => Cow::Borrowed(arg),
+                };
+            }
+            let Some((name, value)) = arg.split_once('=') else {
+                return Cow::Borrowed(arg);
+            };
+            let bare = name.strip_prefix("--").unwrap_or(name);
+            if HEADER_OPTION_NAMES.contains(&bare) {
+                return Cow::Borrowed(arg);
+            }
+            if name.starts_with("--") && name.to_lowercase().ends_with("_env") {
+                if let Some((key, _)) = value.split_once('=')
+                    && secret_name(key)
+                {
+                    return Cow::Owned(format!("{name}={key}={REDACTED}"));
+                }
+                return match redact_env_value(value, allow_env) {
+                    Cow::Owned(v) => Cow::Owned(format!("{name}={v}")),
+                    Cow::Borrowed(_) => Cow::Borrowed(arg),
+                };
+            }
+            if secret_name(name) {
+                return Cow::Owned(format!("{name}={REDACTED}"));
+            }
+            if let Some((inner, _)) = value.split_once('=')
+                && !inner.contains("://")
+                && secret_name(inner)
+            {
+                return Cow::Owned(format!("{name}={inner}={REDACTED}"));
+            }
+            if let Some((head, _)) = value.split_once(' ')
+                && !head.contains("://")
+                && secret_name(head)
+            {
+                return Cow::Owned(format!("{name}={head} {REDACTED}"));
+            }
+            Cow::Borrowed(arg)
+        }
+    }
+
+    /// The names main hid that the new rule shows on purpose, and why:
+    /// ordinary words that hold a secret word (`COMMIT_AUTHOR`,
+    /// `bes_keywords`, [`ORDINARY_WORDS`]), and the working directory's
+    /// variables. Besides these, a flag whose first word is `header` (a
+    /// tool's `--header-filter`, `--header_out` in an action's command
+    /// line) and a label given to a Starlark flag or a `--flag_alias` are
+    /// shown on purpose ([`nothing_main_hid_shows`]).
+    const SHOWN_ON_PURPOSE: &[&str] = &[
+        "COMMIT_AUTHOR",
+        "COMMIT_AUTHOR_EMAIL",
+        "AUTHOR",
+        "AUTHORITY_URL",
+        "bes_keywords",
+        "KEYWORD",
+        "KEYBOARD_LAYOUT",
+        "MONKEY_PATCH",
+        "header-filter",
+        "header_out",
+        "PWD",
+        "OLDPWD",
+    ];
+
+    /// The argument lists of the corpus: each name in each place a setting
+    /// or a flag can be given, with values of each shape (a token, label-
+    /// like, a pattern, spaced, a plain word, quoted), plus the cases a
+    /// review named. Each with whether main's hiding of it may differ on
+    /// purpose ([`SHOWN_ON_PURPOSE`], or a label given to a Starlark flag).
+    fn shown_rule_corpus() -> Vec<(Vec<String>, bool)> {
+        let names = [
+            "API_TOKEN",
+            "GITHUB_TOKEN2",
+            "TOKENFILE",
+            "DB_PASSWORD",
+            "PASSWORD1",
+            "PASSWD",
+            "DB_PASSPHRASE",
+            "PASSCODE",
+            "PWDFILE",
+            "MY_SECRET",
+            "CLIENT_SECRET",
+            "CREDENTIAL",
+            "AWS_CREDS",
+            "GOOGLE_CREDENTIALS",
+            "AUTH",
+            "OAUTH_CLIENT",
+            "AUTHORIZATION",
+            "AUTHDATA",
+            "API_KEY",
+            "KEYID",
+            "KEYSTORE",
+            "SIGNING_KEYSTORE",
+            "PRIVATEKEYDATA",
+            "apiKey",
+            "COOKIE",
+            "COOKIEJAR",
+            "SESSION",
+            "SESSIONID",
+            "JSESSIONID",
+            "SESSION_MODE",
+            "TOKEN_TTL",
+            "API_KEY_PATH",
+            "X_HEADER",
+            "CUSTOM_HEADER_VALUE",
+            "X_HEADER_VALUE",
+            "XHEADER",
+            "AUTH_HEADER",
+            "MY_HEADERS",
+            "HEADER_DIR",
+            "KEYSTORE_PASS",
+            "TOKENIZER",
+            "KEYSPACE",
+            "COMMIT_AUTHOR",
+            "COMMIT_AUTHOR_EMAIL",
+            "AUTHOR",
+            "AUTHORITY_URL",
+            "bes_keywords",
+            "KEYWORD",
+            "KEYBOARD_LAYOUT",
+            "MONKEY_PATCH",
+            "header-filter",
+            "header_out",
+            "PWD",
+            "OLDPWD",
+            "MODE",
+            "BUILD_USER",
+        ];
+        let values = [
+            "zQv1Tok",
+            "@zQv2",
+            ":zQv3",
+            "zQv4...xyz",
+            "Bearer zQv5",
+            "zqvlowerword",
+            "\"zQv6 quoted\"",
+        ];
+        let mut out = vec![];
+        for name in names {
+            let on_purpose = SHOWN_ON_PURPOSE.contains(&name);
+            let flag = name.to_lowercase();
+            for value in values {
+                for args in [
+                    vec![format!("--define={name}={value}")],
+                    vec![format!("--copt=-D{name}={value}")],
+                    vec![format!("{name}={value}")],
+                    vec![format!("--action_env={name}={value}")],
+                    vec![format!("--test_env={name}={value}")],
+                    vec![format!("--{flag}={value}")],
+                    vec![format!("--test_arg=--{flag}={value}")],
+                    vec![format!(
+                        "--default_override=0:build=--define={name}={value}"
+                    )],
+                    vec![format!("--run_under=env MODE=1 {name}={value} sh")],
+                    vec![format!("curl https://h/x; {name}={value} ./deploy")],
+                    vec![
+                        format!("--test_arg=--{flag}"),
+                        format!("--test_arg={value}"),
+                    ],
+                    vec![format!("--bazel-flag=--define={name}={value}")],
+                ] {
+                    out.push((args, on_purpose));
+                }
+            }
+        }
+        for args in [
+            vec!["--define=DB_PASSWORD=@Sup3rSecretPw"],
+            vec!["--define=DB_PASSWORD=:abc"],
+            vec!["--define=DB_PASSWORD=abc...xyz"],
+            vec!["--copt=-DPASSWORD=@pw"],
+            vec!["API_TOKEN=@pw3"],
+            vec!["--@r//:api_key=@k1"],
+            vec!["curl https://h/x; API_TOKEN=tok999 ./deploy"],
+            vec!["--run_under=env A=1 TOKEN=tok1 KEY=key2 sh"],
+            vec!["--run_under=env SECRET='a b' sh -c 'echo $SECRET'"],
+            vec!["--define=CUSTOM_HEADER_VALUE=hv1"],
+            vec!["--define=X_HEADER_VALUE=hv2"],
+            vec!["--define=XHEADER=hv3"],
+        ] {
+            out.push((args.into_iter().map(str::to_owned).collect(), false));
+        }
+        for args in [
+            vec!["--//:auth_impl=//:signing_key_target"],
+            vec!["--flag_alias=token=//foo:bar"],
+        ] {
+            out.push((args.into_iter().map(str::to_owned).collect(), true));
+        }
+        out
+    }
+
+    /// Invariant A: nothing main's shown rule hid is shown now. For every
+    /// argument of the corpus whose text main hid, the new rule hides it
+    /// too (none of what main replaced is left in it), but for the names
+    /// shown on purpose ([`SHOWN_ON_PURPOSE`]), a flag whose first word is
+    /// `header`, and a label a Starlark flag or a `--flag_alias` names.
+    #[test]
+    fn nothing_main_hid_shows() {
+        let corpus = shown_rule_corpus();
+        assert!(corpus.len() > 4000, "{}", corpus.len());
+        let mut checked = 0;
+        for (args, on_purpose) in &corpus {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let tool_header_flag = args.iter().any(|a| a.contains("--header"));
+            let on_purpose = *on_purpose || tool_header_flag;
+            let main = main_rule::redact_shown_args(&args);
+            let new = redact_shown_args(args.iter().copied());
+            for ((arg, main), new) in args.iter().zip(&main).zip(&new) {
+                if main == arg || on_purpose {
+                    continue;
+                }
+                checked += 1;
+                for hidden in replaced_texts(arg, main) {
+                    let hidden = hidden.trim();
+                    assert!(
+                        hidden.is_empty() || !new.contains(hidden),
+                        "main hid {hidden:?} in {arg:?}, now shown: {new:?} (args {args:?})"
+                    );
+                }
+            }
+        }
+        assert!(checked > 2000, "{checked}");
+        // Beyond main: a value given as the next word.
+        assert_eq!(redact_shown_args(["--password", "@pw2"])[1], REDACTED);
+    }
+
+    /// Invariant B: scrubbing never rewrites a label, a path segment or a
+    /// plain word. With each setting given (whatever place it is given in),
+    /// what a copy is scrubbed of ([`values_to_scrub`]) finds nothing in
+    /// labels and paths that hold the same words.
+    #[test]
+    fn scrubbing_never_rewrites_a_label_a_path_or_a_word() {
+        let settings = [
+            ("AUTH", "internal"),
+            ("API_KEY", "production"),
+            ("TOKENIZER", "sentencepiece"),
+            ("KEYSPACE", "analytics"),
+            ("AUTH", "disabled"),
+            ("DB_PASSWORD", "@Sup3rSecretPw"),
+            ("API_TOKEN", "//internal:x"),
+            ("SECRET", "pkg/..."),
+        ];
+        let texts = [
+            "//internal:x",
+            "//production:app",
+            "@sentencepiece//:x",
+            "//analytics/...",
+            "//disabled:y",
+            "@Sup3rSecretPw//:z",
+            "//pkg/...",
+            "bazel-out/k8-fastbuild/bin/production/app",
+            "/home/runner/work/internal/x.cc",
+            "external/sentencepiece/BUILD.bazel",
+            "src/analytics/main.go",
+            "the build is disabled for internal use",
+            "production",
+            "sentencepiece",
+        ];
+        let mut checked = 0;
+        for (name, value) in settings {
+            for args in [
+                vec![format!("--define={name}={value}")],
+                vec![format!(
+                    "--default_override=0:build=--define={name}={value}"
+                )],
+                vec![format!("--copt=-D{name}={value}")],
+                vec![format!("{name}={value}")],
+                vec![format!("--action_env={name}={value}")],
+                vec![format!("--run_under=env {name}={value} sh")],
+                vec![format!("--{}", name.to_lowercase()), value.to_owned()],
+                vec![
+                    format!("--test_arg=--{}", name.to_lowercase()),
+                    format!("--test_arg={value}"),
+                ],
+            ] {
+                let values = values_to_scrub(args.iter().map(String::as_str));
+                for text in texts {
+                    checked += 1;
+                    assert!(
+                        redaction_ranges(text.as_bytes(), &values).is_empty(),
+                        "{args:?} scrubs {values:?} out of {text:?}"
+                    );
+                }
+            }
+        }
+        assert!(checked > 800, "{checked}");
     }
 }

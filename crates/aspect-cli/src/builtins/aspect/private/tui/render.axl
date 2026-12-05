@@ -17,7 +17,7 @@ load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
-load("../lib/report.axl", "redact_kv")
+load("../lib/report.axl", "shown_kv")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
 load("../lib/text.axl", "printable")
@@ -1448,12 +1448,12 @@ def details_lines(state: dict, width: int = 0) -> list:
     if status:
         out += ["", _c("heading") + "Workspace Status" + _RESET]
         items = [(str(bes_get(i, "key", "")), str(bes_get(i, "value", ""))) for i in status]
-        shown = redact_kv({k: v for k, v in items})
+        shown = shown_kv({k: v for k, v in items})
         out += [_row_of(k, shown[k]) for k, _ in items]
     metadata = bes_get(inv.get("build_metadata"), "metadata")
     if metadata:
         out += ["", _c("heading") + "Build metadata" + _RESET]
-        shown = redact_kv({str(k): str(metadata[k]) for k in metadata})
+        shown = shown_kv({str(k): str(metadata[k]) for k in metadata})
         out += [_row_of(k, shown[k]) for k in sorted(shown)]
     options = inv.get("options_parsed")
     explicit_startup = [str(f) for f in (bes_get(options, "explicit_startup_options") or [])]

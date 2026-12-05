@@ -76,12 +76,34 @@ impl Tracing {
     }
 }
 
+/// Whether [`consume`] exports any of `event`'s text: a fetch's URL, the
+/// parsed options, an action, the build's start and end, a target's or a
+/// test's outcome. Every other event gives its kind alone (or numbers, or
+/// nothing), so it is never scrubbed.
+fn exports_text(event: &BuildEvent) -> bool {
+    matches!(
+        event.id.as_ref().and_then(|w| w.id.as_ref()),
+        Some(Id::Fetch(_))
+    ) || matches!(
+        event.payload,
+        Some(
+            Payload::OptionsParsed(_)
+                | Payload::Action(_)
+                | Payload::Started(_)
+                | Payload::Finished(_)
+                | Payload::Completed(_)
+                | Payload::TestSummary(_)
+                | Payload::TestResult(_)
+        )
+    )
+}
+
 /// Reads events until the stream closes, recording each in the current
 /// `tracing` span, exporting [`CompletedSpan`]s through `tracer` and
-/// recording `metrics`. An event holding one of `scrubber`'s secrets is
-/// scrubbed of it first, in every string it has (an action's command line
-/// and failure detail among them), and one that cannot be rid of it is
-/// left out (`scrub_encoded`).
+/// recording `metrics`. An event whose text it exports ([`exports_text`])
+/// and that holds one of `scrubber`'s secrets is scrubbed of it first, in
+/// every string it has (an action's command line and failure detail among
+/// them), and one that cannot be rid of it is left out (`scrub_encoded`).
 fn consume<T: Tracer>(
     recv: &Subscriber<Arc<BuildEventEnvelope>>,
     tracer: &T,
@@ -97,16 +119,20 @@ fn consume<T: Tracer>(
             Err(RecvError) => break,
         };
         let scrubbed;
-        let event = match scrub_encoded(&envelope.encoded, scrubber) {
-            Scrubbed::Kept => &envelope.event,
-            Scrubbed::Rewritten(bytes) => match BuildEvent::decode(&bytes[..]) {
-                Ok(event) => {
-                    scrubbed = event;
-                    &scrubbed
-                }
-                Err(_) => continue,
-            },
-            Scrubbed::Dropped => continue,
+        let event = if !exports_text(&envelope.event) {
+            &envelope.event
+        } else {
+            match scrub_encoded(&envelope.encoded, scrubber) {
+                Scrubbed::Kept => &envelope.event,
+                Scrubbed::Rewritten(bytes) => match BuildEvent::decode(&bytes[..]) {
+                    Ok(event) => {
+                        scrubbed = event;
+                        &scrubbed
+                    }
+                    Err(_) => continue,
+                },
+                Scrubbed::Dropped => continue,
+            }
         };
         let Some(id) = event.id.as_ref().and_then(|w| w.id.as_ref()) else {
             continue;

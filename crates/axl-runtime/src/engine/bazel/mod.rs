@@ -2108,6 +2108,8 @@ fn register_functions(globals: &mut GlobalsBuilder) {
     /// secret's or the value holds a URL's credentials, and the command line
     /// some CI runners keep in `EXPLICIT_COMMAND_LINE` (a JSON list)
     /// redacted as `redact_flags` redacts one. The same entries, in order.
+    /// Every key and value must be a string (a caller with other values,
+    /// `None` among them, converts or leaves them out first).
     fn redact_kv(
         #[starlark(require = pos)] entries: starlark::values::dict::UnpackDictEntries<
             String,

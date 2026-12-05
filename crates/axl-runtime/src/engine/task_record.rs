@@ -1598,27 +1598,22 @@ mod tests {
             Vec::<String>::new(),
             "a negative pattern is no cluster, and nothing after `--` is a flag"
         );
-        let bare = s(&["--token=", "-t="]);
+        // Named as no secret, so the shown rule's next-word reading (a
+        // bare secret-named flag hides the next word) plays no part.
+        let bare = s(&["--pin=", "-p="]);
         assert_eq!(
             redact_argv(
-                &s(&[
-                    "x",
-                    "--token",
-                    "//app:all",
-                    "--token=abcd",
-                    "-tv",
-                    "-t=efgh"
-                ]),
+                &s(&["x", "--pin", "//app:all", "--pin=abcd", "-pv", "-p=efgh"]),
                 &bare,
                 &[]
             ),
             vec![
                 "x".to_string(),
-                "--token".into(),
+                "--pin".into(),
                 "//app:all".into(),
-                format!("--token={r}"),
-                "-tv".into(),
-                format!("-t={r}"),
+                format!("--pin={r}"),
+                "-pv".into(),
+                format!("-p={r}"),
             ],
             "a flag that may be bare takes a value only after `=`"
         );

@@ -62,7 +62,7 @@ load(
 )
 load("./lifecycle.axl", "Phases", "phases")
 load("./log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_action_snippet", "extract_junit_failure", "extract_snippet", "has_snippet")
-load("./report.axl", "REPORT_ARTIFACT_KIND", "redact_kv")
+load("./report.axl", "REPORT_ARTIFACT_KIND", "shown_kv")
 load(
     "./repro_commands.axl",
     "ASPECT_CLI_INSTALL_HINT_MARKDOWN",
@@ -3527,7 +3527,7 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
     extra_meta = []
     keys = metadata_keys or []
     show_all = keys == ["*"]
-    shown = redact_kv(meta)
+    shown = shown_kv(meta)
     for k in meta:
         if k in RENDER_META_STANDARD_KEYS:
             continue
@@ -4401,8 +4401,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         # sections only.
         "invocation_rows": build_invocation_detail_rows(data, start_date, finish_date),
         "aspect_runner_rows": build_aspect_runner_rows(std) if std else [],
-        "workspace_status_rows": build_kv_rows(redact_kv(data["bazel"].get("workspace_status", {}))),
-        "build_metadata_rows": build_kv_rows(redact_kv(data["bazel"].get("metadata", {}))),
+        "workspace_status_rows": build_kv_rows(shown_kv(data["bazel"].get("workspace_status", {}))),
+        "build_metadata_rows": build_kv_rows(shown_kv(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),

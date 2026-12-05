@@ -29,7 +29,7 @@ rather than duplicating a redaction pass that could drift out of step.
 
 This module loads nothing: it is imported by the results handle, so an import
 back into `bazel_results.axl` would be a cycle. The build metadata and
-workspace status it publishes are redacted here (`redact_kv`), which the
+workspace status it publishes are redacted here (`shown_kv`), which the
 renderer shows them with too.
 
 Nothing here is rendered, so adding a field is always safe; renaming one is not.
@@ -215,8 +215,8 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
             "num_builds": bz.get("num_builds", 0),
         },
         "metadata": {
-            "build_metadata": redact_kv(bz.get("metadata", {})),
-            "workspace_status": redact_kv(bz.get("workspace_status", {})),
+            "build_metadata": shown_kv(bz.get("metadata", {})),
+            "workspace_status": shown_kv(bz.get("workspace_status", {})),
         },
         "commands": {
             "repro": _commands(data.get("repro_commands")),
@@ -240,15 +240,17 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
         },
     }
 
-def redact_kv(kv):
-    """`kv`, a build's workspace status or build metadata, its entries that
-    have a value, as anything that shows it may (`bazel.redact_kv`): a value
-    hidden when its key reads as a secret's (`SECRET`, `STABLE_API_TOKEN`)
-    or holding a URL's credentials, and a CI runner's
-    `EXPLICIT_COMMAND_LINE` redacted as a command line. The check runs and
+def shown_kv(kv):
+    """`kv`, a build's workspace status or build metadata, as anything that
+    shows it may: every key kept, a value that is `None` kept so, and every
+    other value made a string and shown as `bazel.redact_kv` shows it (a
+    value hidden when its key reads as a secret's (`SECRET`,
+    `STABLE_API_TOKEN`) or holding a URL's credentials, and a CI runner's
+    `EXPLICIT_COMMAND_LINE` redacted as a command line). The check runs and
     annotations (`bazel_results.axl`) and the TUI's Details tab show them
     so too, as does the history's copy of the build events."""
-    return bazel.redact_kv({str(k): str(kv[k]) for k in sorted(kv or {}) if kv[k] != None})
+    shown = bazel.redact_kv({str(k): str(v) for k, v in (kv or {}).items() if v != None})
+    return {str(k): (None if v == None else shown[str(k)]) for k, v in (kv or {}).items()}
 
 def _dropped(total, shown):
     """Rows a cap removed, floored at 0 — several totals are aggregates that can
