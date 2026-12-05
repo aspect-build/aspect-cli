@@ -92,13 +92,13 @@ Check each one. If any fails, stop and report which.
    `--fix` for a `fix` command). If it exits 1, fix what it names: a language not
    declared or declared out of order, or an argument with no equivalent (stop on
    the latter). It notes, for a Gazelle target, that `aspect configure` leaves out
-   what `.gitignore` files match, which Gazelle reads: if Verify then shows a hunk
-   that drops only files `git check-ignore --no-index` lists, add
-   `--gitignore=false` to the command wherever you use it, CI included. Pass
-   `--no-index`: without it `git check-ignore` reports a tracked file as not
-   ignored, while `aspect configure` leaves out tracked and untracked files
-   alike. A `.gitignore` above the workspace root is not read, so a file only it
-   matches is not left out.
+   what `.gitignore` files match and git does not track, which Gazelle reads: if
+   Verify then shows a hunk that drops only files `git check-ignore` lists, add
+   `--gitignore=false` to the command wherever you use it, CI included. Without
+   `--no-index`, `git check-ignore` reports a tracked file as not ignored, as
+   `aspect configure` reads every file git tracks. A `.gitignore` above the
+   workspace root, `.git/info/exclude` and git's global excludes file are not
+   read, so a file only they match is not left out.
 
 5. **Fix directives that name the old host language.** Run
    `git grep -n -e 'gazelle:resolve [^ ]* orion ' -e 'gazelle:lang .*orion'`.
