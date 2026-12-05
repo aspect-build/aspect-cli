@@ -3061,10 +3061,22 @@ finding that shows one of the differences below.
   chain on `lib/`, where aspect-gazelle fails the run on `app`'s import of
   `x.lib.Lib` and Orion gives `//app` `deps = ["//lib"]`; and
   `orion-regressions/kotlin_map_kind_chain_generated_importer`, the chain on `app/`.
+  Indexing such a rule can also make an import ambiguous, which fails the run where
+  aspect-gazelle resolves it: with the chain on `lib/`, whose `Lib.kt` is in package
+  `x.lib`, `other/Other.kt` in `x.lib` too, and `app/Helper.kt` importing
+  `x.lib.Other` (`orion-regressions/kotlin_map_kind_chain_generated_ambiguous`),
+  aspect-gazelle indexes only `//other` and gives `//app` `deps = ["//other"]`;
+  Orion fails with `resolved to multiple targets (//lib, //other)`, as both do with
+  one step, so the outcome is the same at any chain length. The error names the fix,
+  the `gazelle:resolve` directive, which Orion reads as `# aspect:resolve` too.
   The boundaries, settled by the reference, where both agree:
   `orion-regressions/js_map_kind_one_step_generated` and
   `orion-regressions/kotlin_map_kind_one_step_generated` (one step: both index and
-  resolve the rules), and, where Gazelle v2 is the reference,
+  resolve the rules), `orion-regressions/kotlin_map_kind_one_step_generated_ambiguous`
+  (one step: both fail the run on the ambiguous import),
+  `orion-regressions/kotlin_map_kind_chain_generated_ambiguous_resolved` (the chain,
+  with `# aspect:resolve kotlin x.lib.Other //other`: both give `//app` `deps =
+  ["//other"]`), and, where Gazelle v2 is the reference,
   `orion-regressions/go_map_kind_chain_generated` (two steps: both resolve `b`, and
   Go's `imports` hook, which indexes only a `go_library`, reads `a` as a `my_go`, so
   the import is unrecognized) and `orion-regressions/python_map_kind_chain_generated`
