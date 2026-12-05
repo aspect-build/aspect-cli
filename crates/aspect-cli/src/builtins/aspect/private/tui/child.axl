@@ -78,12 +78,14 @@ def typed_command(run_argv: list, cwd: str, typed_argv: list | None = None, valu
     """A command typed at the prompt (`run_argv`, the words it runs, the
     program first, run in `cwd`), in a record's shape, so `start_child`
     takes it as it takes a past run's record to run again; `typed_argv`,
-    its words as typed where a variable expanded in them (`$TOKEN`, not
-    its value), which is all that is shown of it (its `argv` too), and
-    `values`, the values its variables gave it, secrets of the run.
-    Both are told to the run for its record (`run_command`)."""
-    typed_argv = typed_argv or run_argv
-    return {"run_argv": run_argv, "typed_argv": typed_argv, "values": values, "argv": typed_argv, "cwd": cwd, "task": {"id": "", "group": [], "kind": run_argv[1] if len(run_argv) > 1 else ""}}
+    its words as the prompt read them (`read_command`'s typed form: a
+    variable as typed, `$TOKEN`, not its value), which is all that is
+    shown of it (its `argv`), or None for words no prompt read (a command
+    `aspect --tui` was started with, whose `$` is a shell's literal); and
+    `values`, the values its secret variables gave it, secrets of the run.
+    Both are told to the run for its record (`run_command`) where the
+    typed words name a variable."""
+    return {"run_argv": run_argv, "typed_argv": typed_argv, "values": values, "argv": typed_argv or run_argv, "cwd": cwd, "task": {"id": "", "group": [], "kind": run_argv[1] if len(run_argv) > 1 else ""}}
 
 # What tells a run the words it was typed with and the values its
 # variables gave it, for its record (main.rs's `read_typed`; axl-runtime's `TypedLine`).
@@ -101,10 +103,13 @@ def run_command(state: dict, command: dict):
     run_argv = command.get("run_argv")
     if run_argv != None:
         cmd = state["process"].command(state["env"].current_exe()).args(run_argv[1:])
-        if command.get("values"):
+        typed = command.get("typed_argv")
+        if typed != None and (command.get("values") or [w for w in typed if history_query.names_variable(w)]):
             # Its record keeps the words as typed beside the real ones, and
-            # counts each variable's value a secret, redacted everywhere.
-            cmd.env(TYPED_VAR, json.encode({"words": command["typed_argv"], "values": command["values"]}))
+            # counts each secret variable's value a secret, redacted
+            # everywhere; a generated one's (`$RANDOM`) is kept as typed
+            # too, so the run again draws a new value.
+            cmd.env(TYPED_VAR, json.encode({"words": typed, "values": command["values"]}))
         return cmd
     id = command.get("task", {}).get("id", "")
     err, cmd = catch(lambda: state["browser"]["history"].command(id, drop = ["--task:id"], task_id = command.get("again_id")))
@@ -200,8 +205,11 @@ def task_words(record: dict, home: str | None = None) -> str:
     command without `aspect` (the header fits it to its width); typed, only
     its words before the first flag, as a flag's value may be a secret the
     history redacts; `…` for the rest. The ID the TUI gave it
-    (`--task:id=`, `app.axl`'s `_with_id`) is no part of what was typed."""
+    (`--task:id=`, `app.axl`'s `_with_id`) is no part of what was typed.
+    Words no prompt read (`typed_argv` None: a `--tui` start's) are shown
+    as a shell would echo them, never read as typed form."""
     typed = (record.get("typed_argv") or record["run_argv"]) if record.get("run_argv") != None else None
+    show = history_query.typed_word if record.get("typed_argv") != None else history_query.shown_word
     if typed != None:
         typed = [w for w in typed if not w.startswith("--task:id=")]
         words = []
@@ -209,7 +217,7 @@ def task_words(record: dict, home: str | None = None) -> str:
             if w.startswith("-"):
                 break
             words.append(w)
-        return " ".join([history_query.typed_word(w, home) for w in words] + (["…"] if len(words) < len(typed) - 1 else []))
+        return " ".join([show(w, home) for w in words] + (["…"] if len(words) < len(typed) - 1 else []))
     return history_query.command(record, home, typed = True).removeprefix("aspect").strip()
 
 def _task_kind(record: dict) -> str:

@@ -42,6 +42,8 @@ use std::time::{Duration, SystemTime};
 use bazel::bes::sink::summary::Summary;
 use serde::{Deserialize, Serialize};
 
+use crate::engine::generated_vars::{GENERATED_VARS, generated_var};
+
 /// The record's file name in an entry.
 pub const FILE_NAME: &str = "task.json";
 
@@ -94,9 +96,10 @@ pub struct TaskRecord {
     /// variable as `argv`'s redacted word.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub typed_argv: Vec<String>,
-    /// The values the TUI's variables gave `argv`'s words ([`TypedLine`]):
-    /// secrets of this run whatever their flags, redacted wherever its
-    /// secret flags' values are. Never written: `argv` keeps each word that
+    /// The values the TUI's variables gave `argv`'s words ([`TypedLine`]),
+    /// but for the generated ones' ([`GENERATED_VARS`]): secrets of this
+    /// run whatever their flags, redacted wherever its secret flags' values
+    /// are. Never written: `argv` keeps each word that
     /// holds one redacted ([`recorded_argv`]), and a run again expands its
     /// variables anew ([`expand_typed`]).
     #[serde(skip)]
@@ -537,10 +540,11 @@ pub fn names_variable(word: &str) -> bool {
     typed_parts(word).iter().any(Result::is_err)
 }
 
-/// `word`, as the TUI keeps a typed word, with each variable's value from
-/// `var` and its escapes read, as the TUI's prompt runs it, and the values
-/// the variables gave it; an error that names a variable `var` has no
-/// value for.
+/// `word`, as the TUI keeps a typed word, with each variable's value and
+/// its escapes read, as the TUI's prompt runs it, and the values the
+/// variables gave it, its secrets: a generated variable's from
+/// [`generated_var`], no secret, any other's from `var`; an error that
+/// names a variable `var` has no value for.
 pub fn expand_typed(
     word: &str,
     var: impl Fn(&str) -> Option<String>,
@@ -550,13 +554,16 @@ pub fn expand_typed(
     for part in typed_parts(word) {
         match part {
             Ok(c) => out.push(c),
-            Err(name) => match var(&name) {
-                Some(value) => {
+            Err(name) => {
+                if let Some(value) = generated_var(&name) {
+                    out.push_str(&value);
+                } else if let Some(value) = var(&name) {
                     out.push_str(&value);
                     values.push(value);
+                } else {
+                    anyhow::bail!("{name} is unset");
                 }
-                None => anyhow::bail!("{name} is unset"),
-            },
+            }
         }
     }
     Ok((out, values))
@@ -570,7 +577,8 @@ pub const TYPED_VAR: &str = "ASPECT_TUI_TYPED";
 
 /// How a run was typed with variables (`$TOKEN`): its words as typed, the
 /// program first (`words`, each in [`typed_form`] but for its variables),
-/// and the values the variables gave them (`values`), secrets of the run.
+/// and the values the variables gave them (`values`), secrets of the run,
+/// none of them a generated variable's ([`GENERATED_VARS`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TypedLine {
     pub words: Vec<String>,
@@ -629,9 +637,12 @@ impl TypedLine {
 /// whether it is redacted whole (`argv_redacted`): each word that
 /// `typed.words` (as long) says names a variable with its variables
 /// redacted (`--token=<REDACTED>`), so no value they gave is kept, the
-/// others as they are. Where the words cannot be matched (none typed),
-/// every word that holds a value, however short, redacted whole, the
-/// command line then not one to run again.
+/// others as they are, as is one whose variables are all generated
+/// ([`GENERATED_VARS`]), whose values are no secret; a word that mixes a
+/// secret and a generated one has each of its variables redacted, the
+/// generated one's value too. Where the words
+/// cannot be matched (none typed), every word that holds a value, however
+/// short, redacted whole, the command line then not one to run again.
 pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) {
     let values: Vec<&String> = typed.values.iter().filter(|v| !v.is_empty()).collect();
     if values.is_empty() {
@@ -656,10 +667,15 @@ pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) 
         .iter()
         .zip(&typed.words)
         .map(|(a, t)| {
-            if !names_variable(t) {
+            let parts = typed_parts(t);
+            let generated = |p: &Result<char, String>| match p {
+                Ok(_) => true,
+                Err(name) => GENERATED_VARS.contains(&name.as_str()),
+            };
+            if parts.iter().all(generated) {
                 return a.clone();
             }
-            typed_parts(t)
+            parts
                 .into_iter()
                 .map(|p| p.map(String::from).unwrap_or_else(|_| redacted.to_owned()))
                 .collect()
@@ -1885,6 +1901,46 @@ mod tests {
         assert!(whole);
         assert_eq!(kept, ["aspect", "build", "<REDACTED>", "//cd"]);
         assert_eq!(redact_typed(&typed.words[..2], &argv), Vec::<String>::new());
+    }
+
+    /// bash's generated variables ([`GENERATED_VARS`]): ahead of the
+    /// environment's value of the name, no secret, and a word naming only
+    /// them kept as it ran beside a secret.
+    #[test]
+    fn generated_variables_expand_and_are_no_secret() {
+        let digits = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit());
+        let var = |n: &str| Some(format!("env-{n}"));
+        let (out, values) = expand_typed("--x=$RANDOM,${EPOCHSECONDS},$TOKEN", var).unwrap();
+        let parts: Vec<&str> = out.trim_start_matches("--x=").split(',').collect();
+        assert!(digits(parts[0]) && digits(parts[1]), "{out}");
+        assert_eq!(
+            (parts[2], values),
+            ("env-TOKEN", vec!["env-TOKEN".to_owned()])
+        );
+
+        let argv = words(&[
+            "aspect",
+            "build",
+            "--t=s3cr3t-tok",
+            "--c=12345",
+            "--m=s3cr3t-tok,678",
+        ]);
+        let typed = TypedLine {
+            words: words(&[
+                "aspect",
+                "build",
+                "--t=$TOKEN",
+                "--c=$RANDOM",
+                "--m=$TOKEN,$RANDOM",
+            ]),
+            values: words(&["s3cr3t-tok"]),
+        };
+        let (kept, whole) = recorded_argv(&argv, &typed);
+        assert!(!whole);
+        assert_eq!(
+            kept[2..],
+            ["--t=<REDACTED>", "--c=12345", "--m=<REDACTED>,<REDACTED>"]
+        );
     }
 
     /// A command line begun redacted ([`recorded_argv`]'s fallback) is

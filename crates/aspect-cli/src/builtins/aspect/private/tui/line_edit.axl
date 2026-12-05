@@ -20,10 +20,12 @@ character after it; `$'…'` as `shell_quote` writes it, its `\\xHH` bytes
 read as UTF-8 and `\\\\`, `\\'` and `\\"` the character; and, given the
 home folder, a word's leading unquoted `~` or `~/` as that folder (not
 `~user`). `read_command` reads the prompt's line so, and expands `$NAME`
-and `${NAME}` too, refusing any other expansion and a pipe or chaining.
+and `${NAME}` too (bash's generated `$RANDOM` and the like before the
+environment's), refusing any other expansion and a pipe or chaining.
 """
 
 load("@std//theme.axl", "theme")
+load("../lib/shell.axl", "is_name_char")
 load("../lib/text.axl", "display_width", "utf8_decoded")
 
 def new_line(text = "") -> dict:
@@ -289,7 +291,7 @@ def _name_at(chars: list, i: int) -> str:
     `""`."""
     n = ""
     for c in chars[i:]:
-        if c == "_" or ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or (n and "0" <= c and c <= "9"):
+        if is_name_char(c, first = not n):
             n += c
         else:
             break
@@ -300,6 +302,33 @@ def _name_at(chars: list, i: int) -> str:
 # values, never redacted from the run's command line or output.
 NOT_SECRET = ["HOME", "USER", "LOGNAME", "PWD", "TMPDIR", "SHELL", "PATH", "LANG", "TERM"]
 
+# Variables a shell sets for itself and does not export, which the
+# prompt cannot expand (bash's generated ones it can are
+# `std.env.generated_var`'s): those whose value an `export` passes on
+# as the prompt would want it, and the shell's own state, of no use to a
+# command run later even where `export` passes it on.
+SHELL_VARS_TO_EXPORT = ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]
+
+SHELL_VARS_NOT_TO_EXPORT = ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]
+
+def _unset_why(name: str) -> str:
+    """What an unset variable `name` says."""
+    if name in SHELL_VARS_TO_EXPORT:
+        return "%s is a shell variable, not in the environment; export it first" % name
+    if name in SHELL_VARS_NOT_TO_EXPORT:
+        return "%s is a shell variable, not in the environment" % name
+    return "%s is unset" % name
+
+def _braced_where_name_continues(seen: str, refs: list) -> str:
+    """`seen`, a word's typed form, with each unbraced variable in it that
+    what follows would read as part of its name braced (`$A` then `X`:
+    `${A}X`; then `$USER` kept as `greg`: `${A}greg`); `refs`, in order,
+    each `(end, name)` where `$name` ends in `seen`."""
+    for end, name in reversed(refs):
+        if end < len(seen) and is_name_char(seen[end]):
+            seen = seen[:end - len(name) - 1] + "${" + name + "}" + seen[end:]
+    return seen
+
 def _refused(why: str, note: bool = True) -> dict:
     return {"run_argv": None, "typed_argv": None, "values": [], "why": why, "note": note}
 
@@ -308,20 +337,29 @@ def _lit(c: str) -> str:
     and a backslash as `\\\\`, so neither reads as a variable or an escape."""
     return "\\" + c if c in ("$", "\\") else c
 
-def read_command(text: str, home: str | None = None, var = None) -> dict:
+def read_command(text: str, home: str | None = None, var = None, generated = None) -> dict:
     """`text` read as the prompt runs it: `run_argv`, its words as a shell
     reads them (`split_words`), with `var` (a name to its value, or None
     where it is unset) `$NAME` and `${NAME}` expanded from it in unquoted
     and double-quoted text (never in single quotes or `$'…'`; `\\$` keeps a
     `$`, and a `$` before no name stays one); `typed_argv`, the same words
-    with each variable as it was typed and any other `$` or backslash as
-    `\\$` or `\\\\` (`_lit`), which is what is stored and shown (a
-    variable's value never is), read back by `expand_typed`; and
+    with each variable as it was typed (`${NAME}` where what follows it in
+    the word would read as part of its name, `_braced_where_name_continues`) and
+    any other `$` or backslash as `\\$` or `\\\\` (`_lit`), which is what
+    is stored and shown (a variable's value never is), read back by
+    `expand_typed`; and
     `values`, the values the variables gave, secrets of the run; but for
     `NOT_SECRET`'s, kept in `typed_argv` as their values, not secrets.
+    `generated` (a name to a new value, or None for a name it does not
+    generate, as `std.env.generated_var`) goes before `var`, as bash's
+    generated variables win over the environment's: its values run, no
+    secret, and `typed_argv` keeps the variable as typed, so the line
+    shown or recalled reads `$RANDOM` and runs with a new value each time.
     `why` says what refuses the line, else None: a
     quote left open, or a `$'…'` whose bytes spell no UTF-8 text; and with
-    `var`, an unset variable (`NAME is unset`), another expansion (`${…}`'s
+    `var`, an unset variable (`NAME is unset`; for one of
+    `SHELL_VARS_TO_EXPORT` or `SHELL_VARS_NOT_TO_EXPORT`, that it is a
+    shell's, and for the former to export it), another expansion (`${…}`'s
     other forms, `$(…)`, `$((…))`, backticks, a leading `NAME=value`), or
     a pipe or chaining (`|`, `>`, `<`, `;`, `&&`, `||`, a trailing `&`)
     unquoted. `note` is whether `why` is a shell's habit (said in the keys
@@ -331,6 +369,7 @@ def read_command(text: str, home: str | None = None, var = None) -> dict:
     values = []
     word = None
     seen = None
+    refs = []
     quote = ""
     escaped = False
     raw = []
@@ -400,16 +439,25 @@ def read_command(text: str, home: str | None = None, var = None) -> dict:
                 used = len(name)
                 ref = "$" + name
             if name:
-                value = var(name)
+                value = generated(name) if generated != None else None
+                is_generated = value != None
+                if not is_generated:
+                    value = var(name)
                 if value == None:
-                    return _refused("%s is unset" % name)
+                    return _refused(_unset_why(name))
                 word = (word or "") + value
-                if name in NOT_SECRET:
+                if is_generated:
+                    seen = (seen or "") + ref
+                    if not ref.startswith("${"):
+                        refs.append((len(seen), name))
+                elif name in NOT_SECRET:
                     # A value no one keeps secret: kept and shown as it is,
                     # as a `~` is.
                     seen = (seen or "") + "".join([_lit(d) for d in value.elems()])
                 else:
                     seen = (seen or "") + ref
+                    if not ref.startswith("${"):
+                        refs.append((len(seen), name))
                     values.append(value)
                 skip = used
                 continue
@@ -438,9 +486,10 @@ def read_command(text: str, home: str | None = None, var = None) -> dict:
         elif c in (" ", "\t"):
             if word != None:
                 words.append(word)
-                shown.append(seen)
+                shown.append(_braced_where_name_continues(seen, refs))
                 word = None
                 seen = None
+                refs = []
         elif var != None and (c in ("|", ">", "<", ";") or (c == "&" and (i + 1 == len(chars) or chars[i + 1] in ("&", " ", "\t")))):
             return _refused(ONE_COMMAND)
         elif var != None and c == "=" and not words and word and _name_at(list(word.elems()), 0) == word:
@@ -459,13 +508,14 @@ def read_command(text: str, home: str | None = None, var = None) -> dict:
         seen += "\\\\"
     if word != None:
         words.append(word)
-        shown.append(seen)
+        shown.append(_braced_where_name_continues(seen, refs))
     return {"run_argv": words, "typed_argv": shown, "values": values, "why": None, "note": False}
 
-def expand_typed(word: str, var) -> tuple:
-    """A word as `read_command` shows it (`shown`) expanded again from
-    `var`, `(text, why)`: its `$NAME` and `${NAME}` the values, its `\\$`
-    a `$`; `why` names a variable that is unset now."""
+def expand_typed(word: str, var, generated = None) -> tuple:
+    """A word as `read_command` shows it (`shown`) expanded again,
+    `(text, why)`: its `$NAME` and `${NAME}` the values, `generated`'s
+    before `var`'s as `read_command` takes them, its `\\$` a `$`; `why`
+    names a variable that is unset now."""
     out = ""
     chars = list(word.elems())
     i = 0
@@ -481,7 +531,9 @@ def expand_typed(word: str, var) -> tuple:
             braced = i + 1 < len(chars) and chars[i + 1] == "{"
             name = _name_at(chars, i + (2 if braced else 1))
             if name and (not braced or (i + 2 + len(name) < len(chars) and chars[i + 2 + len(name)] == "}")):
-                value = var(name)
+                value = generated(name) if generated != None else None
+                if value == None:
+                    value = var(name)
                 if value == None:
                     return (None, "%s is unset" % name)
                 out += value

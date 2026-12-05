@@ -1194,9 +1194,11 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// flags `drop` names, each a flag that takes a value, are left out with
     /// it: `--x=…`, and `--x` with the argument after it. A run the TUI
     /// typed with variables (`$TOKEN`, its record's `typed_argv`) has them
-    /// expanded anew from this process's environment, as its record keeps
-    /// none of their values, and the command tells the run its words as
-    /// typed and the new values (`ASPECT_TUI_TYPED`), its secrets; an error
+    /// expanded anew: bash's generated ones (`$RANDOM` and the like) to new
+    /// values, as `std.env.generated_var` gives them, the rest from this
+    /// process's environment, as its record keeps none of their values;
+    /// the command tells the run its words as typed and the environment's
+    /// values (`ASPECT_TUI_TYPED`), its secrets; an error
     /// names a variable that is unset now. With
     /// `task_id`, the run again is given that ID: `--task:id=<task_id>`
     /// before its first flag (before any `--`), as the TUI gives a command

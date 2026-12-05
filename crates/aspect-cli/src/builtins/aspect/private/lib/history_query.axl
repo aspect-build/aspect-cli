@@ -17,7 +17,7 @@ gives it, its cancel rule applied (a cancelled run that exits 0 is `ok`).
 
 load("@aspect//bazel/trait.axl", "exit_codes")
 load("./history_settings.axl", "history_settings")
-load("./shell.axl", "shell_quote")
+load("./shell.axl", "is_name_char", "shell_quote")
 load("./term_text.axl", "term_text")
 load("./worktree_layout.axl", "slot_name")
 
@@ -211,7 +211,7 @@ def _variable_at(chars: list, i: int) -> int:
     at = i + (2 if braced else 1)
     n = 0
     for c in chars[at:]:
-        if c == "_" or ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or (n and "0" <= c and c <= "9"):
+        if is_name_char(c, first = not n):
             n += 1
         else:
             break

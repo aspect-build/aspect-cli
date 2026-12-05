@@ -29,8 +29,9 @@
 //!   hangup, waiting for a run slow to stop, a terminal task typed running
 //!   with the terminal and coming back, a failed build reopened from the
 //!   list as it ended, a running build's console taking the terminal's new
-//!   width once it is resized, and the repository's task hooks running
-//!   around its runs, not around it.
+//!   width once it is resized, the repository's task hooks running
+//!   around its runs, not around it, and `$RANDOM` typed at the prompt a
+//!   new number each time its run runs.
 
 #![cfg(unix)]
 
@@ -3683,6 +3684,185 @@ echoes = task(implementation = _echoes, summary = "x", args = {"token": args.str
     s.keys("\x04");
     let (code, written) = s.exit(30);
     assert_eq!(code, Some(0), "{written}");
+}
+
+/// Wait for the run view open on `s` to end `ok`: its header says so once
+/// it ends (` · ok · `, or ` · ok` where the header is cut there).
+fn wait_ended_ok(s: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(30 * SLOW);
+    loop {
+        let screen = s.screen();
+        let header = screen.lines().next().unwrap_or_default().trim_end();
+        if screen.contains("Esc back") && (header.contains(" · ok · ") || header.ends_with(" · ok"))
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "never ended ok:\n{screen}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A run `aspect … --tui` started from a shell, a `$` in its words the
+/// shell's literal (`'--define=X=$HOME'`), runs it as given, and so
+/// does the next session's ↑ Enter, from its record: nothing expands it.
+#[test]
+fn a_shell_literal_dollar_from_a_tui_start_never_expands() {
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    let argv_log = dir.path().join("argv.log");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        ("BASIL_ARGV_LOG", argv_log.to_str().expect("utf-8")),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+    ];
+    let mut s = Session::start(
+        dir.path(),
+        &["build", "//pkg:all", "--define=X=$HOME", "--tui"],
+        &env,
+    );
+    wait_ended_ok(&s);
+    s.keys("\x1b");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("\x1b[A");
+    wait_for_prompt(&s, "build //pkg:all '--define=X=$HOME'", 5);
+    s.keys("\r");
+    wait_ended_ok(&s);
+    s.keys("\x1b");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let given: Vec<String> = std::fs::read_to_string(&argv_log)
+        .expect("Bazel's command lines")
+        .lines()
+        .filter(|l| l.split(' ').any(|w| w == "build"))
+        .filter_map(|l| {
+            l.split(' ')
+                .find(|w| w.starts_with("--define=X="))
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(given, ["--define=X=$HOME"; 2], "the literal, both times");
+}
+
+/// A build typed with bash's `$RANDOM` gets a new number each time it runs
+/// (typed, recalled with ↑, and recalled in the next session, which runs
+/// it from its record), with or without a secret on the line: Bazel is
+/// given the number, the record keeps it (beside a secret's redaction),
+/// and the typed form keeps `$RANDOM`, which the next session recalls.
+/// `$EPOCHREALTIME` beside it shows each run expanded anew: its values only
+/// grow.
+#[test]
+fn random_is_a_new_number_each_run_and_kept_as_typed() {
+    let plain = "build //pkg:all --action_env=CACHEBUST=$RANDOM --action_env=AT=$EPOCHREALTIME";
+    for line in [plain.to_owned(), format!("{plain} --action_env=T=$TOKEN")] {
+        random_runs(&line);
+    }
+}
+
+fn random_runs(line: &str) {
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    let argv_log = dir.path().join("argv.log");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        ("BASIL_ARGV_LOG", argv_log.to_str().expect("utf-8")),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+        ("TOKEN", "tok-s3cr3t-1"),
+        ("RANDOM", "from-env"),
+    ];
+    let run = |s: &mut Session, keys: &str| {
+        s.keys(keys);
+        wait_ended_ok(s);
+        s.keys("\x1b");
+        wait_for_prompt(s, "", 30);
+    };
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    run(&mut s, &format!("{line}\r"));
+    s.keys("\x1b[A");
+    wait_for_prompt(&s, line, 5);
+    run(&mut s, "\r");
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{line}: {written}");
+
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("\x1b[A");
+    wait_for_prompt(&s, line, 5);
+    run(&mut s, "\r");
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{line}: {written}");
+
+    let flag = |w: &str, name: &str| {
+        w.strip_prefix(&format!("--action_env={name}="))
+            .map(str::to_owned)
+    };
+    let given: Vec<String> = std::fs::read_to_string(&argv_log)
+        .expect("Bazel's command lines")
+        .lines()
+        .filter(|l| l.split(' ').any(|w| w == "build"))
+        .map(str::to_owned)
+        .collect();
+    let of = |name: &str| -> Vec<String> {
+        given
+            .iter()
+            .filter_map(|l| l.split(' ').find_map(|w| flag(w, name)))
+            .collect()
+    };
+    let (numbers, times) = (of("CACHEBUST"), of("AT"));
+    assert_eq!((numbers.len(), times.len()), (3, 3), "{line}: {given:?}");
+    assert!(
+        numbers
+            .iter()
+            .all(|n| n.parse::<u16>().is_ok_and(|n| n <= 32767)),
+        "{line}: {numbers:?}"
+    );
+    let times: Vec<f64> = times.iter().map(|t| t.parse().expect("a time")).collect();
+    assert!(
+        times.windows(2).all(|w| w[0] < w[1]),
+        "{line}: each run expanded anew: {times:?}"
+    );
+    let mut kept = vec![];
+    for (_, record) in records(dir.path()) {
+        let words =
+            |key: &str| -> Vec<String> { serde_json::from_value(record[key].clone()).expect(key) };
+        let (argv, typed) = (words("argv"), words("typed_argv"));
+        assert!(
+            typed.iter().any(|w| w == "--action_env=CACHEBUST=$RANDOM"),
+            "{line}: {record}"
+        );
+        assert_eq!(
+            argv.iter().any(|w| w == "--action_env=T=<REDACTED>"),
+            line.contains("$TOKEN"),
+            "{line}: {record}"
+        );
+        kept.extend(argv.iter().filter_map(|w| flag(w, "CACHEBUST")));
+    }
+    kept.sort();
+    let mut sorted = numbers.clone();
+    sorted.sort();
+    assert_eq!(
+        kept, sorted,
+        "{line}: each record keeps the number Bazel was given"
+    );
 }
 
 /// What a typed run writes past the CLI (a program it hands a variable's

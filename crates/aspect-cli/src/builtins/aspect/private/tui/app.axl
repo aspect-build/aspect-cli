@@ -718,8 +718,9 @@ def _with_id(ctx, command: dict) -> tuple:
         if typed[i].startswith("-"):
             at = i
             break
-    words = command.get("typed_argv") or typed
-    words = words[:at] + ["--task:id=" + id] + words[at:]
+    words = command.get("typed_argv")
+    if words != None:
+        words = words[:at] + ["--task:id=" + id] + words[at:]
     return dict(command, run_argv = typed[:at] + ["--task:id=" + id] + typed[at:], typed_argv = words), id
 
 def _terminal_record(state: dict, command: dict, id, since_ms: int):
