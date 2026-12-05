@@ -339,22 +339,26 @@ def has_record(state: dict, child: dict) -> bool:
     return child["has_record"]
 
 def _ran_ms(run: dict) -> int:
-    """How long a run the TUI started has gone, by the TUI's clock."""
-    return max(0, run.get("now_ms", 0) - run.get("task_start_ms", run.get("start_ms", 0)))
+    """How long a run the TUI started has gone (`task_elapsed_ms`), 0
+    while it is starting, for its record's row."""
+    return tui_child.task_elapsed_ms(run) or 0
 
 def run_line(state: dict, run: dict, live: bool, ended_words: tuple | None = None) -> str:
-    """A run's line in its block: `▶ 1,204 of 3,980 actions done · 1m03s` while
-    it goes; `└ ✗ exit 1 · 2 failed · 41.2s · 4abdb61f` once it has ended
-    (`ended_words`: how, `(text, role)`; what failed counted as every run's
-    line counts it, `failures.run_pair`), its ID only where
-    it keeps a record (`has_record`)."""
+    """A run's line in its block:
+    `▶ 1,204 of 3,980 actions done · 1m03s` while it goes (no time while
+    it is starting, `task_elapsed_ms`);
+    `└ ✗ exit 1 · 2 failed · 41.2s · 4abdb61f` once it has ended
+    (`ended_words`: how, `(text, role)`; what failed counted as every
+    run's line counts it, `failures.run_pair`), its ID only where it keeps
+    a record (`has_record`)."""
     child = state["child"]
     id = (child.get("task_id") or "")[:8] if has_record(state, child) else ""
-    took = term_text.elapsed(_ran_ms(run)) if live else history_query.duration(_ran_ms(run))
+    ran = tui_child.task_elapsed_ms(run)
     if live:
         status = tui_actions.phase_status(run, False)
         what = status[0] if status else (run.get("phase") or "running")
-        return _c("accent") + "▶ " + _RESET + " · ".join([what, took])
+        return _c("accent") + "▶ " + _RESET + " · ".join([what] + ([term_text.elapsed(ran)] if ran != None else []))
+    took = history_query.duration(ran or 0)
     words, role = ended_words if ended_words != None else ("ended", "muted")
     failed = history_query.failure_text(failures.run_pair(run))
     parts = [_c(role) + words + _RESET] + ([failed] if failed else []) + [took] + ([id] if id else [])

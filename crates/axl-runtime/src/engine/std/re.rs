@@ -226,6 +226,23 @@ fn pattern_methods(registry: &mut MethodsBuilder) {
             .collect())
     }
 
+    /// The indices of the lines of `lines` the pattern matches, in order:
+    /// `filter`'s lines by where they are, for a caller that keeps more of
+    /// each line than its text.
+    fn filter_indices<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = pos)] lines: UnpackList<String>,
+    ) -> anyhow::Result<Vec<i32>> {
+        let regex = &pattern_of(this)?.regex;
+        Ok(lines
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| regex.is_match(l))
+            .map(|(i, _)| i as i32)
+            .collect())
+    }
+
     /// `text` with every match replaced by `repl`, literally (no `$1`
     /// expansion): stripping escape sequences from a log, say.
     fn replace<'v>(
@@ -326,7 +343,7 @@ mod tests {
     /// `search`, `filter` and `highlight` through `ctx.std.re`, with the
     /// options as `compile` takes them.
     #[test]
-    fn search_filter_and_highlight() {
+    fn search_filter_indices_and_highlight() {
         let script = r#"
 def _impl(ctx):
     re = ctx.std.re
@@ -342,6 +359,8 @@ def _impl(ctx):
         fail("filter: %r" % p.filter(lines))
     if p.filter([]) != []:
         fail("filter: none")
+    if p.filter_indices(lines) != [1, 2, 3] or p.filter_indices([]) != []:
+        fail("filter_indices: %r" % p.filter_indices(lines))
     if p.highlight("an error, an err", "[", "]") != "an [error], an [err]":
         fail("highlight: %r" % p.highlight("an error, an err", "[", "]"))
     if re.compile("x*").highlight("axb", "<", ">") != "a<x>b":

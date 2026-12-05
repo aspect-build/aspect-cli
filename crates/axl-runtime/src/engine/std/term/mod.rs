@@ -1100,16 +1100,25 @@ fn synchronized(frame: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a feed drained, as `[line, links, coloured, seq]` a line: what a
-/// bridged child's `ctx.std.bridge.cli_lines()` hands out.
-pub(crate) fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
+/// What a feed drained, a line each as `[line, links, coloured, seq, ms]`,
+/// `ms` when it ended, in ms since `started` (when the bridge was
+/// accepted): what a bridged child's `ctx.std.bridge.cli_lines()` hands
+/// out.
+pub(crate) fn lines_linked_and_coloured(
+    got: Drained,
+    started: std::time::Instant,
+) -> serde_json::Value {
     serde_json::json!(
         got.lines
             .into_iter()
             .zip(got.links)
             .zip(got.colours)
             .zip(got.seqs)
-            .map(|(((line, links), coloured), seq)| serde_json::json!([line, links, coloured, seq]))
+            .zip(got.ended_at)
+            .map(|((((line, links), coloured), seq), at)| {
+                let ms = crate::engine::bridge::ms_since(at, started);
+                serde_json::json!([line, links, coloured, seq, ms])
+            })
             .collect::<Vec<_>>()
     )
 }

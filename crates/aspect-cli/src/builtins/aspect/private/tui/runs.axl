@@ -51,6 +51,8 @@ def attempt_state(now_ms: int) -> dict:
         view = None,
         log = [],
         log_size = 0,
+        times_at = [],
+        latest_ms = None,
         views = [],
         parked = {},
         tab_scroll = 0,
@@ -219,7 +221,10 @@ def new_ui(**fields) -> dict:
     (`use_context`), no runs list (`browser`) nor another run shown (`aside`,
     the run going here aside); `fields` set over it. `app` holds the
     app's own flags and its screens' state (`just_switched`, `first_code`,
-    `workspaces`), which showing another run never touches (`show_run`)."""
+    `workspaces`), which showing another run never touches (`show_run`).
+    `utc_offset_s`, where set, says the time of day's zone (a function of
+    an instant, its seconds ahead of UTC) in place of the machine's, as a
+    test pins it."""
     ui = dict(
         screen = None,
         frames = 0,
@@ -237,6 +242,7 @@ def new_ui(**fields) -> dict:
         process = None,
         excerpt = None,
         clock = None,
+        utc_offset_s = None,
         selected = 0,
         focus = "output",
         view = None,
@@ -249,6 +255,7 @@ def new_ui(**fields) -> dict:
         unseen_errors = 0,
         help = False,
         zoom = False,
+        time_column = "",
         mouse = False,
         hover = None,
         select = None,
@@ -371,6 +378,8 @@ def new_run(**fields) -> dict:
         replaced = False,
         start_ms = 0,
         now_ms = 0,
+        arrived_ms = None,
+        bridge_epoch_ms = None,
         progress = [],
         line_links = {},
         all_actions = True,

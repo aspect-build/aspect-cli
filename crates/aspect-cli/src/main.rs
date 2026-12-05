@@ -520,7 +520,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 let display = cmd.tasks[dispatch.task_id].display();
                 axl_runtime::engine::bridge::set_task_display(display.as_str());
                 if display == TaskDisplay::View {
-                    let _ = axl_runtime::engine::bridge::send(&serde_json::json!({"t": "view"}));
+                    let _ = axl_runtime::engine::bridge::send(serde_json::json!({"t": "view"}));
                 }
             }
 

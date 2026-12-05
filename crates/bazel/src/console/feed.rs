@@ -21,6 +21,9 @@
 //! Every feed's lines are numbered from one counter as each ends
 //! ([`Drained::seqs`]): a screen that drains two (the console's and the
 //! process's own output) merges them by it, in the order they arrived.
+//! Each line also keeps the instant it ended ([`Drained::ended_at`]), so a
+//! reader that drains late (a task busy in its own code) still tells when
+//! each line came.
 //!
 //! A line longer than [`MAX_LINE_BYTES`] is cut as it is written, before
 //! the rest of it is known, so a secret the cut splits could not be
@@ -31,6 +34,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use super::ansi;
 use super::links;
@@ -90,12 +94,15 @@ struct Kept {
     kind: &'static str,
     bazel: bool,
     seq: u64,
+    at: Instant,
     cut: bool,
 }
 
 /// What [`Feed::drain`] hands over.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Drained {
+    /// When each of `lines` ended, at the same index.
+    pub ended_at: Vec<Instant>,
     /// Lines ended since the last drain, oldest first.
     pub lines: Vec<String>,
     /// Each of `lines`' links, at the same index.
@@ -180,6 +187,7 @@ impl Feed {
         let mut kinds = Vec::new();
         let mut bazel = Vec::new();
         let mut seqs = Vec::new();
+        let mut ended_at = Vec::new();
         for mut kept in s.lines.drain(..) {
             if kept.cut {
                 cut_short_of(&mut kept, secrets);
@@ -190,8 +198,10 @@ impl Feed {
             kinds.push(kept.kind);
             bazel.push(kept.bazel);
             seqs.push(kept.seq);
+            ended_at.push(kept.at);
         }
         Drained {
+            ended_at,
             lines,
             links,
             colours,
@@ -364,6 +374,7 @@ impl State {
             kind,
             bazel,
             seq: ARRIVAL.fetch_add(1, Ordering::Relaxed),
+            at: Instant::now(),
             cut,
         });
     }
@@ -488,6 +499,25 @@ fn tools_own(coloured: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each line keeps the instant it ended, however late it is drained.
+    #[test]
+    fn each_line_keeps_when_it_ended() {
+        let feed = Feed::default();
+        feed.write(Source::Stderr, b"one\n");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        feed.write(Source::Stderr, b"two\nthree");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let before_end = Instant::now();
+        feed.finish(Source::Stderr);
+        let got = feed.drain();
+        assert_eq!(got.lines, ["one", "two", "three"]);
+        assert!(got.ended_at[1].duration_since(got.ended_at[0]).as_millis() >= 20);
+        assert!(
+            got.ended_at[2] >= before_end,
+            "a partial line ends as it is finished"
+        );
+    }
 
     #[test]
     fn a_coloured_line_keeps_its_colour_and_only_it() {

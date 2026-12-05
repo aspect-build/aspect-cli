@@ -11,6 +11,7 @@ Run with:
   aspect dev test-tui-runs
 """
 
+load("@std//base64.axl", "base64")
 load("@std//theme.axl", "theme")
 load("@std//time.axl", "sleep")
 load("./actions.axl", "tui_actions")
@@ -32,7 +33,7 @@ load("../feature/bridge.axl", "cli_messages", "frames", "path_actions")
 load("../lib/console_settings.axl", "console_settings")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/history_query.axl", "history_query")
-load("../lib/history_records.axl", "civil", "kept_reader", "show_lines", "unlinked_under", show_command_parts = "command_parts")
+load("../lib/history_records.axl", "civil", "kept_reader", "local_parts", "show_lines", "unlinked_under", show_command_parts = "command_parts")
 load("../lib/links.axl", "CLI_DOCS_URL", "CLI_GITHUB_URL")
 load("../lib/term_text.axl", "term_text")
 load("../lib/worktree_layout.axl", "slot_name")
@@ -1422,6 +1423,299 @@ def _test_narrow_header(ctx):
     if failed:
         fail("\n".join(failed))
 
+# The wall clock at a timed run's `ms` 0 (`epoch_ms - ms`).
+_EPOCH = 1764000000000
+
+def _timed_messages(epoch = True):
+    """A child's bridge messages over a minute, as the runtime stamps them
+    (`ms`, and `epoch_ms` on the `task`, its task started at `ms` 400): a
+    task busy in its own code, its four lines sent together long after
+    they came (`times`); a CLI line, then a frame with an action's output
+    folded under its `INFO: From` (its lines in two runs), an error, the
+    closing line; `epoch`, whether the task says the clock."""
+    tid = "0123abcd-1111-4222-8333-444455556666"
+    first = {"t": "task", "id": tid, "ms": 400}
+    if epoch:
+        first["epoch_ms"] = _EPOCH + 400
+    frame = {"t": "frame", "links": [[], [], []], "colours": ["", "", ""], "dropped": 0, "progress": [], "cli": [], "all_actions": True}
+    busy = [["busy step %d" % i, [], "busy step %d" % i, 1 + i] for i in range(4)]
+    return [
+        first,
+        {"t": "cli", "lines": busy, "times": [[3400, 1], [6400, 1], [9400, 1], [12400, 1]], "ms": 12500},
+        {"t": "cli", "lines": [["▸ Build", [], "▸ Build", 5]], "ms": 13400},
+        {"t": "build", "verb": "build", "ms": 13500},
+        dict(frame, lines = ["INFO: From Compiling a.cc:", "a.cc:1: warning: unused x", "INFO: Analyzed target //a:b (1 packages loaded)."], kinds = ["info", "", "info"], bazel = [True, False, True], seqs = [6, 7, 8], times = [[62400, 2], [63400, 1]], ms = 63500),
+        dict(frame, lines = ["ERROR: /ws/a/BUILD:3:1: Compiling a.cc failed: (Exit 1) and a reason long enough to wrap"], links = [[]], colours = [""], kinds = ["error"], bazel = [True], seqs = [9], ms = 64900),
+        {"t": "cli", "lines": [["✗ Failed build in 1m05s (exit 1)", [], "✗ Failed build in 1m05s (exit 1)", 10]], "ms": 65400},
+    ]
+
+def _test_line_times(ctx):
+    """`t` in the Output: each line's time as the bridge message that
+    carried it says (its `times`, else its `ms`), so a task busy in its
+    own code shows when each line came, kept by the run of lines with one
+    time, not the line; off by default; since the run's task started,
+    then the time of day from the run's clock, then none; the same live
+    and read back from
+    `ui.jsonl`; true for folded and filtered rows; muted, and plain where
+    no colour is drawn; at 40 columns; never in a copy; and no times,
+    said so, for a run read from its output files or a line that came
+    with none."""
+    messages = _timed_messages()
+    record = _record("0123abcd-1111-4222-8333-444455556666", "failed", exit_code = 1, dir = "/h/run", argv = ["/bin/aspect", "build", "//a:b"], bazel = [{"command": "build", "patterns": ["//a:b"]}], cwd = "/ws")
+    state = _history_state(ctx, [record])
+
+    def feed(s):
+        child = {"events": None, "task_id": None, "terminal": False, "home_dirs": {}}
+        for m in messages:
+            take_message(s, child, json.decode(json.encode(m)), 99999)
+        finish_run(s, record, 1, 99999)
+
+    live = on_run(state, new_run(task = "build //a:b", task_kind = "build", start_ms = 10000, task_start_ms = 10000, now_ms = 10000), feed)
+    _eq("one entry a time, not one a line", live["times_at"], [(0, 3400), (1, 6400), (2, 9400), (3, 12400), (4, 13400), (5, 62400), (7, 63400), (8, 64900), (9, 65400)])
+    _eq("the run's clock and its task's start, the header's origin", (live["bridge_epoch_ms"], live["task_start_ms"], live["latest_ms"]), (_EPOCH, 10400, 65400))
+
+    text = "\n".join([json.encode(m) for m in messages]) + "\n"
+    state["read"] = lambda path, cap: (text, 0) if path == "/h/run/ui.jsonl" else (("{}", 0) if path.endswith("/task.json") else None)
+    again = replay_run(state, record, "/h/run/ui.jsonl")
+
+    def shown(run, column = "", **kw):
+        s = dict(state, search = new_search())
+        show_run(s, run)
+        s["time_column"] = column
+        s.update(kw)
+        return s
+
+    def rows(s, cols, height):
+        return [r.rstrip("\r") for r in _visible(render(s, cols, height)).split("\n")]
+
+    def row_with(drawn, text):
+        found = [r for r in drawn if text in r]
+        return found[0] if found else None
+
+    # Off by default: the rows as they always were.
+    off = rows(shown(live), 120, 30)
+    _eq("off by default", (new_ui()["time_column"], row_with(off, "▸ Build")[:10]), ("", "│ ▸ Build "))
+
+    # Since the run started: right-aligned as wide as the latest time; a
+    # fold's count row, which stands for several lines, blank.
+    on = rows(shown(live, "elapsed"), 120, 30)
+    _eq("each line its time, from its task's start", [row_with(on, t)[:20] for t in ("busy step 0", "busy step 1", "busy step 3", "▸ Build", "INFO: From", "… +1 line", "INFO: Analyzed", "ERROR:", "✗ Failed")], [
+        "│    +3s busy step 0",
+        "│    +6s busy step 1",
+        "│   +12s busy step 3",
+        "│   +13s ▸ Build    ",
+        "│ +1m02s INFO: From ",
+        "│          … +1 line",
+        "│ +1m03s INFO: Analy",
+        "│ +1m04s ERROR: /ws/",
+        "│ +1m05s ✗ Failed bu",
+    ])
+
+    # Read back from `ui.jsonl`, as it was live, in both forms, wide and
+    # narrow.
+    for times in ("elapsed", "clock"):
+        for cols, height in ((120, 30), (40, 12)):
+            _eq("read back as live: %s at %dx%d" % (times, cols, height), rows(shown(again, times), cols, height), rows(shown(live, times), cols, height))
+
+    # The time of day, from the run's clock.
+    _, hm, sec, _ = local_parts(_EPOCH + 62400)
+    clock = rows(shown(live, "clock"), 120, 30)
+    _eq("the time of day", row_with(clock, "INFO: From")[:17], "│ %s:%s%d INFO: " % (hm, "0" if sec < 10 else "", sec))
+
+    # Muted where colour is drawn, plain where it is not (`NO_COLOR`).
+    raw = render(shown(live, "elapsed"), 120, 30)
+    _eq("the time column muted, or plain", term_text.c("muted") + "+1m03s " in raw, True)
+
+    # 40 columns: every row as wide as the screen, the time kept, a long
+    # line wrapped in what the time column leaves, its next row blank there.
+    narrow_state = shown(live, "elapsed", zoom = True)
+    narrow = rows(narrow_state, 40, 12)
+    _eq("at 40 columns, every row 40 cells", [r for r in narrow if r and text_width(r) != 40], [])
+    error_at = [i for i, r in enumerate(narrow) if "ERROR:" in r][0]
+    _eq("wrapped in what the time column leaves", (narrow[error_at][:16], narrow[error_at + 1][:9], narrow[error_at + 1][9:10] != " "), ("│ +1m04s ERROR: ", "│" + " " * 8, True))
+
+    # A drag over the rows copies the text alone, a wrapped line joined
+    # whole, never the times.
+    sel = shown(live, "elapsed", zoom = True, mouse = True, ansi = ctx.std.re.compile(ANSI))
+    drawn = rows(sel, 40, 24)
+    first = [i for i, r in enumerate(drawn) if "INFO: Analyzed" in r][0]
+    last = [i for i, r in enumerate(drawn) if "✗ Failed" in r][0] - 1
+
+    def copied(s):
+        osc = s.get("osc") or ""
+        return str(base64.decode(osc[len("\x1b]52;c;"):-1])) if osc else ""
+
+    on_key(sel, "mouse-press:0:%d" % first, 10)
+    on_key(sel, "mouse-drag:39:%d" % last, 10)
+    on_key(sel, "mouse-release:39:%d" % last, 10)
+    _eq("a copy leaves the times out", copied(sel), "INFO: Analyzed target //a:b (1 packages loaded).\nERROR: /ws/a/BUILD:3:1: Compiling a.cc failed: (Exit 1) and a reason long enough to wrap")
+    sel["last_press"] = None
+    sel["osc"] = ""
+    on_key(sel, "mouse-press:3:%d" % first, 10)
+    on_key(sel, "mouse-drag:6:%d" % first, 10)
+    on_key(sel, "mouse-release:6:%d" % first, 10)
+    _eq("a drag over the time column alone copies nothing", copied(sel), "")
+
+    # Filtered and unfolded, each row its own line's time.
+    errors = rows(shown(live, "elapsed", filter = "errors"), 120, 30)
+    _eq("e errors only: the error's time", row_with(errors, "ERROR:")[:16], "│ +1m04s ERROR: ")
+    searched = shown(live, "elapsed", search = dict(new_search(), query = "step [13]", pattern = ctx.std.re.compile("step [13]"), mode = "filter"))
+    _eq("a filtering search: each match its own time", [row_with(rows(searched, 120, 30), t)[:20] for t in ("busy step 1", "busy step 3")], ["│    +6s busy step 1", "│   +12s busy step 3"])
+    unfolded = rows(shown(live, "elapsed", unfolded = True), 120, 30)
+    _eq("unfolded: the action's output its own time", row_with(unfolded, "warning: unused")[:16], "│ +1m02s a.cc:1:")
+
+    # `t`: since the task started, the time of day, none; its label what
+    # it shows next. A run that never said its clock skips the time of
+    # day, and shows a time of day asked for elsewhere as time since.
+    def label(s):
+        said = [l.strip(" ") for l in tui_keys.keys_row(s, 300).split("·") if l.strip(" ").startswith("t ")]
+        return said[0] if said else None
+
+    keyed = shown(live)
+    steps = []
+    for _ in range(3):
+        shown_label = label(keyed)
+        on_key(keyed, "t", 10)
+        steps.append((shown_label, keyed["time_column"]))
+    _eq("t steps through the forms", steps, [("t times", "elapsed"), ("t clock", "clock"), ("t hide times", "")])
+    unclocked = on_run(state, new_run(task = "build //a:b"), lambda s: [take_message(s, {"home_dirs": {}}, m, 0) for m in _timed_messages(epoch = False)])
+    keyed = shown(unclocked)
+    on_key(keyed, "t", 10)
+    _eq("no clock: since the task started, then none", (keyed["time_column"], label(keyed)), ("elapsed", "t hide times"))
+    _eq("a time of day asked for shows time since", row_with(rows(shown(unclocked, "clock"), 120, 30), "INFO: From")[:9], "│ +1m02s ")
+
+    # A run going live with no line yet: `t` turns the column on for the
+    # lines to come. One ended with no timed line: `t` says so.
+    untimed_run = on_run(state, new_run(task = "build //a:b"), lambda s: take_message(s, {"home_dirs": {}}, {"t": "task", "id": "x"}, 0))
+    keyed = shown(untimed_run)
+    on_key(keyed, "t", 10)
+    _eq("live, no line yet: on, for those to come", (keyed["note"], keyed["time_column"], label(keyed)), ("", "elapsed", "t hide times"))
+    keyed = shown(dict(untimed_run, ended = True))
+    on_key(keyed, "t", 10)
+    _eq("ended, no line times: said, no label", (keyed["note"], keyed["time_column"], label(keyed)), ("no line times kept for this run", "", None))
+
+    # A short run's column as wide as `+0m00s`, so it holds still as the
+    # run grows past a minute; a blank line's blank.
+    short = _screen(ctx, [], time_column = "elapsed", building = False, ended = True)
+    short["arrived_ms"] = 2000
+    add_lines(short, ["first", "", "last"])
+    drawn = rows(short, 80, 20)
+    _eq("a short run's column, and a blank line's", [r[:12] for r in drawn if r.startswith("│") and ("first" in r or "last" in r)] + [drawn[[i for i, r in enumerate(drawn) if "first" in r][0] + 1][:12]], ["│    +2s fir", "│    +2s las", "│           "])
+
+    # A line that came with no time (a runtime's message from before
+    # every one was stamped) has none; the others keep theirs.
+    old = [dict(m) for m in _timed_messages()]
+    old[-1].pop("ms")
+    untimed = on_run(state, new_run(task = "build //a:b"), lambda s: [take_message(s, {"home_dirs": {}}, m, 0) for m in old])
+    _eq("a line with no time: a blank column", row_with(rows(shown(untimed, "elapsed"), 120, 30), "✗ Failed")[:10], "│        ✗")
+
+    # Lines no longer kept take their times with them; the oldest kept the
+    # first of a run's keeps that run's entry.
+    edge = _screen(ctx, [])
+    edge["arrived_ms"] = 7000
+    add_lines(edge, ["ERROR: kept past the cap"])
+    edge["arrived_ms"] = 1000
+    add_lines(edge, ["a %d" % i for i in range(2999)])
+    edge["arrived_ms"] = 2000
+    add_lines(edge, ["b %d" % i for i in range(18000)])
+    _eq("trimmed to a run's first line", (edge["log_base"], edge["times_at"], tui_log.testonly_time_at(edge, edge["log_base"])), (3000, [(3000, 2000)], 2000))
+
+    # An error kept from before the lines kept (`early`) keeps its time.
+    edge.update(time_column = "elapsed", filter = "errors")
+    _eq("an early error its own time", row_with(rows(edge, 80, 20), "ERROR: kept")[:16], "│    +7s ERROR: ")
+    flood = _screen(ctx, [])
+    flood["arrived_ms"] = 1000
+    add_lines(flood, ["a %d" % i for i in range(10000)])
+    flood["arrived_ms"] = 2000
+    add_lines(flood, ["b %d" % i for i in range(10010)])
+    flood["arrived_ms"] = 3000
+    add_lines(flood, ["c"])
+    _eq("the oldest kept still timed", (flood["log_base"], flood["times_at"], tui_log.testonly_time_at(flood, flood["log_base"])), (2010, [(0, 1000), (10000, 2000), (20010, 3000)], 1000))
+    flood["arrived_ms"] = 4000
+    add_lines(flood, ["d %d" % i for i in range(10000)])
+    _eq("trimmed with the lines", (flood["log_base"], flood["times_at"], tui_log.testonly_time_at(flood, flood["log_base"])), (12011, [(10000, 2000), (20010, 3000), (20011, 4000)], 2000))
+
+    # What the run writes past the CLI is timed as the TUI reads it, on
+    # the run's clock: its `ms` 0 by the TUI's monotonic clock, the
+    # earliest a message implies (`bridge_zero_tui_ms`), never the wall clock.
+    pending = [[json.encode({"t": "task", "id": "x", "ms": 400})], [json.encode({"t": "cli", "lines": [], "ms": 5000})], []]
+    texts = [[], [], ["a program's line"]]
+    feeder = {
+        "bridge": struct(poll = lambda limit = 0: pending.pop(0)),
+        "out": struct(poll = lambda limit = 0: texts.pop(0)),
+        "err": struct(poll = lambda limit = 0: []),
+        "home_dirs": {},
+        "task_id": None,
+    }
+
+    def feed_raw(s):
+        for now in (1500, 6200, 9100):
+            tui_child.testonly_take_output(s, feeder, now, None)
+
+    raw = on_run(state, new_run(task = "run //a:b", start_ms = 1000, task_start_ms = 1000, now_ms = 1000), feed_raw)
+    _eq("raw output on the run's clock, its zero the earliest", (raw["bridge_zero_tui_ms"], raw["times_at"][-1]), (1100, (0, 8000)))
+
+    # Live, the zero is read off the TUI's own clock (`clock`) right after
+    # the bridge is polled, not the frame's earlier `now_ms`, and raw text
+    # by the same clock after its own polls: time passes in each poll, so
+    # a read before one gives another answer, and a raw line read after a
+    # CLI line never shows before it.
+    tick = [0]
+    polled = [[json.encode({"t": "task", "id": "x", "ms": 400})], [json.encode({"t": "cli", "lines": [], "ms": 5000})], [json.encode({"t": "cli", "lines": [["a CLI line", [], "a CLI line", 1]], "times": [[8000, 1]], "ms": 8000})]]
+    read = [[], [], ["a program's line"]]
+
+    def poll_bridge(limit = 0):
+        tick[0] += 300
+        return polled.pop(0)
+
+    def poll_out(limit = 0):
+        tick[0] += 200
+        return read.pop(0)
+
+    timed_feeder = {"bridge": struct(poll = poll_bridge), "out": struct(poll = poll_out), "err": struct(poll = lambda limit = 0: []), "home_dirs": {}, "task_id": None}
+
+    def feed_clocked(s):
+        for now in (1500, 6200, 9100):
+            tick[0] = now
+            tui_child.testonly_take_output(s, timed_feeder, now, None)
+
+    clocked = on_run(dict(state, clock = lambda: tick[0]), new_run(task = "run //a:b", start_ms = 1000, task_start_ms = 1000, now_ms = 1000), feed_clocked)
+    _eq("the zero from the clock read after the poll, raw text after its own", (clocked["bridge_zero_tui_ms"], clocked["times_at"]), (1400, [(0, 8000), (1, 8200)]))
+
+    # A line that ended before the task started (the CLI's own, as it
+    # starts) shows at the task's start in both forms, so the column
+    # never goes back.
+    early_line = on_run(state, new_run(task = "build //a:b"), lambda s: [take_message(s, {"home_dirs": {}}, m, 0) for m in [
+        {"t": "task", "id": "x", "ms": 1100, "epoch_ms": _EPOCH + 1100},
+        {"t": "echo", "cwd": "/ws", "argv": ["/bin/aspect", "build", "//a:b"], "ms": 1150},
+        {"t": "cli", "lines": [["▸ Running", [], "▸ Running", 1]], "times": [[900, 1]], "ms": 1200},
+        {"t": "cli", "lines": [["later", [], "later", 2]], "times": [[2000, 1]], "ms": 2000},
+    ]])
+    at_start = rows(shown(early_line, "clock", utc_offset_s = lambda ms: 0), 120, 30)
+
+    def clock_of(ms):
+        _, hm, sec, _ = local_parts(_EPOCH + ms, 0)
+        return "%s:%s%d" % (hm, "0" if sec < 10 else "", sec)
+
+    _eq("the echo at the run's start, a line before the task at its own time, in order", [row_with(at_start, t)[2:10] for t in ("$ aspect build", "▸ Running", "later")], [clock_of(0), clock_of(900), clock_of(2000)])
+    _eq("since the task's start, +0s for both", [row_with(rows(shown(early_line, "elapsed"), 120, 30), t)[:12] for t in ("$ aspect build", "▸ Running")], ["│    +0s /ws", "│    +0s ▸ R"])
+
+    # A run read from its output files has no times: `t` says so, and
+    # draws none.
+    tmp = ctx.std.fs.mkdtemp(prefix = "tui-times-test-")
+    ctx.std.fs.write(tmp + "/task.json", "{}")
+    ctx.std.fs.write(tmp + "/output.ansi", "▸ Build\nERROR: two\n")
+    files = _history_state(ctx, [])
+    files["read"] = ctx.std.fs.try_read_tail
+    files["browser"]["history"] = struct(read_output = ctx.std.history.read_output)
+    from_files = dict(files, search = new_search())
+    show_run(from_files, past_run(files, _record("ffff0000", "failed", dir = tmp)))
+    on_key(from_files, "t", 10)
+    _eq("from its files: said, nothing shown", (from_files["note"], from_files["note_warns"], from_files["time_column"], label(from_files)), ("no line times kept for this run", True, "", None))
+    from_files["time_column"] = "elapsed"
+    _eq("no time column for it", row_with(rows(from_files, 120, 20), "ERROR: two")[:13], "│ ERROR: two ")
+    ctx.std.fs.remove_dir_all(tmp)
+
 def _test_run_view_from_the_bridge(ctx):
     """A failed action counted once over the bridge; a run the TUI showed
     reading its failures' logs from the history's copies; its panes open
@@ -1521,13 +1815,14 @@ def _test_run_view_from_the_bridge(ctx):
     _eq("a narrow overlay's keys column, its widest keys whole", ([r.index("these keys") for r in narrow], [r for r in rows if r.startswith("  ") and "…" in r[:22]]), ([2 + 19 + 1], []))
 
     # A long CLI line is cut, and a burst split, under a message's cap.
-    long = [["x" * 5000, [], "x" * 5000, 1]] + [["line %d" % i, [], "line %d" % i, i + 2] for i in range(50)]
+    long = [["x" * 5000, [], "x" * 5000, 1, 0]] + [["line %d" % i, [], "line %d" % i, i + 2, 10 * i] for i in range(50)]
     msgs = cli_messages(long, cap = 1000)
     _eq("split under the cap", [m for m in msgs if len(json.encode(m["lines"])) > 1000], [])
     _eq("every line kept, in order", [l[3] for m in msgs for l in m["lines"]], [l[3] for l in long])
     _eq("the long one cut", msgs[0]["lines"][0][0].endswith("…"), True)
+    _eq("each line's time in its message's runs, the line as the wire has it", ([t for m in msgs for ms, n in m["times"] for t in [ms] * n], [len(l) for m in msgs for l in m["lines"]]), ([0] + [10 * i for i in range(50)], [4] * 51))
     feed = {"lines": ["b%d" % i for i in range(30)], "seqs": [2 * i for i in range(30)], "links": [], "colours": [], "kinds": [], "bazel": [], "progress": [], "dropped": 3}
-    cli = [["c%d" % i, [], "c%d" % i, 2 * i + 1] for i in range(30)]
+    cli = [["c%d" % i, [], "c%d" % i, 2 * i + 1, 0] for i in range(30)]
     fs = frames(feed, cli, cap = 120)
     order = []
     for f in fs:
@@ -1542,7 +1837,7 @@ def _test_run_view_from_the_bridge(ctx):
     secret = "x" * 20 + "SECRETVALUE" + "y" * 400
     framed = frames({"lines": [secret], "links": [[]], "colours": [secret], "kinds": [""], "bazel": [False], "seqs": [1], "dropped": 0, "progress": []}, [], cap = 200, redact = redact)
     _eq("a Bazel line cut: nothing of the secret", [l for f in framed for l in f["lines"] + f["colours"] if "SEC" in l], [])
-    told = cli_messages([[secret, [], secret, 1]], cap = 200, redact = redact)
+    told = cli_messages([[secret, [], secret, 1, 0]], cap = 200, redact = redact)
     _eq("a CLI line cut: nothing of the secret", [l for m in told for e in m["lines"] for l in (e[0], e[2]) if "SEC" in l], [])
     bare = frames({"lines": [secret], "links": [[]], "colours": [secret], "kinds": [""], "bazel": [False], "seqs": [1], "dropped": 0, "progress": []}, [], cap = 200)
     _eq("unredacted, the cut would split it", [l for f in bare for l in f["lines"] if "SECR" in l] != [], True)
@@ -2871,6 +3166,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_scrollback(ctx)
     _test_long_label(ctx)
     _test_bridge(ctx)
+    _test_line_times(ctx)
     _test_screen(ctx)
     _test_plan_ages(ctx)
     _test_inline_end(ctx)

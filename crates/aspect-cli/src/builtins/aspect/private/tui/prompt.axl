@@ -650,14 +650,17 @@ def _running_row(state: dict, cols: int) -> str:
     its header names it (`task`: typed, its words before the first flag
     until the run says its command redacted), and at its right end the
     spinner and how far it is (`▶`'s words in its block: its actions done,
-    else its phase) and how long it has gone."""
+    else its phase) and how long its task has gone, from the task's start
+    (no time while it is starting, `task_elapsed_ms`)."""
     spin = _SPINNER[state.get("frames", 0) % len(_SPINNER)]
     run = tui_child.child_run(state)
     task = printable(run.get("task") or "", keep = "")
     status = tui_actions.phase_status(run, False)
     what = status[0] if status else (run.get("phase") or "running")
-    took = term_text.elapsed(max(0, run.get("now_ms", 0) - run.get("task_start_ms", run.get("start_ms", 0))))
-    right = spin + " " + _plain(what) + " · " + took
+    right = spin + " " + _plain(what)
+    ran = tui_child.task_elapsed_ms(run)
+    if ran != None:
+        right += " · " + term_text.elapsed(ran)
     inner = cols - 4
     room = max(0, inner - text_width(right) - 2)
     left = fit("⬢ aspect " + task, room).rstrip(" ") if room > 9 else ""
@@ -945,4 +948,5 @@ tui_prompt = namespace(
     testonly_keys_row = keys_row,
     testonly_pasted_text = pasted_text,
     testonly_recalled = _recalled,
+    testonly_running_row = _running_row,
 )

@@ -1,0 +1,30 @@
+ ⠋ aspect build · 12s                                                             2 actions running
+ ████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 3 of 9 actions
+┌─ Running (2) ─────────────────────────────────────────────┐┌─ Results ───────────────────────────┐
+│ Compiling src/a.cc; 3s                                    ││ Targets  0 analyzed                 │
+│ Linking //app:bin; 1s                                     ││          0 built, 0 failed          │
+│                                                           ││ Actions  3 of 9 evaluated           │
+│                                                           ││          2 running · 4 pending      │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+└───────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
+┌─ Output  Metrics  Details ─────────────────────────────────────────────────────────── following ─┐
+│    +0s INFO: Analyzed 3 targets (12 packages loaded).                                            │
+│    +0s INFO: Found 3 targets...                                                                  │
+│    +3s src/a.cc:3:1: warning: unused variable                                                    │
+│    +3s Building...                                                                               │
+│ +1m15s INFO: From Linking //app:bin:                                                             │
+│          … +1 line (^O shows them)                                                               │
+│ +1m15s ERROR: /ws/app/BUILD:3:1: Linking //app:bin failed: (Exit 1) undefined symbol             │
+│ +1m15s INFO: Elapsed time: 75.1s                                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Esc back · / find · e errors+warnings · z zoom · w cut · t clock · PgUp PgDn ⇧↑↓ u d page · ? keys
