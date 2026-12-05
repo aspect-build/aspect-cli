@@ -669,7 +669,8 @@
           "path": "s9102-229",
           "input": "79974eff120ae1fc",
           "expected": "baselines/aspect-starters-js/fuzz/s9102-229.patch",
-          "signature": "aspect-gazelle: attr-differs ts_project deps <- js-import-spec:npm-dir:data",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; failure js/file-in-other-package; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:data",
           "origin": "orion-parity fuzz --seed 9102 --repo aspect-starters-js --step 229",
           "reference_skew": "orion-regressions/js_file_import_not_package"
         },
@@ -694,6 +695,17 @@
           "signature": "aspect-gazelle: attr-extra ts_project assets; attr-missing ts_project declaration; attr-missing ts_project tsconfig; exit-code 0->1; failure js/provider-lacks-file; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:asset-files:importer",
           "origin": "orion-parity fuzz --seed 9103 --repo aspect-starters-js --step 245",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s777-103",
+          "mutation": "fuzz",
+          "path": "s777-103",
+          "input": "c14701273fc5ea20",
+          "expected": "baselines/aspect-starters-js/fuzz/s777-103.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1; failure js/file-in-other-package <- js-import-spec:npm-dir:data",
+          "origin": "orion-parity fuzz --seed 777 --repo aspect-starters-js --step 103",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
         }
       ]
     },
@@ -1166,6 +1178,17 @@
           "signature": "aspect-gazelle: exit-code 0->1; failure js/provider-lacks-file <- js-pin-srcs:imported",
           "origin": "orion-parity fuzz --seed 9104 --repo bazel-contrib-publish-to-bcr --step 128",
           "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
+        },
+        {
+          "id": "bazel-contrib-publish-to-bcr/fuzz/s777-118",
+          "mutation": "fuzz",
+          "path": "s777-118",
+          "input": "73f0a8228697f39a",
+          "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s777-118.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1; failure js/file-in-other-package <- js-import-spec:npm-dir:data",
+          "origin": "orion-parity fuzz --seed 777 --repo bazel-contrib-publish-to-bcr --step 118",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
         }
       ]
     },

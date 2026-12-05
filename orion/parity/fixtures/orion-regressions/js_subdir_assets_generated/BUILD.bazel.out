@@ -1,0 +1,13 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+genrule(
+    name = "gen",
+    outs = ["img/gen.svg"],
+    cmd = "echo > $@",
+)
+
+ts_project(
+    name = "root",
+    srcs = ["main.ts"],
+    assets = ["img/gen.svg"],
+)

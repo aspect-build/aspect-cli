@@ -31,9 +31,12 @@ looks in to be indexed: a file path is never read as an npm package. Its
 identity is its class, mode, origin and name, and the statements of one
 identity merge into one import whatever their order (`_add_import`). Only an
 import parsed from the target's own sources makes a file of the package one
-of the target's sources. A `js_import ... nearest` import is a path relative
-to each directory from the rule's package up to the root, and resolves to the
-nearest provider.
+of the target's sources, a file of a subdirectory that is not a package too
+(`_package_subdir_file`). Such an import of a file of another package
+resolves only to a rule there that holds it, never to the raw file, which
+`deps` do not take (`_OTHER_PACKAGE`). A `js_import ... nearest` import is a
+path relative to each directory from the rule's package up to the root, and
+resolves to the nearest provider.
 
 Each rule asks for the directories its imports may live in with
 `ctx.index_dirs`, as aspect-gazelle's `RelsToIndex`, so lazy indexing reaches
@@ -212,6 +215,9 @@ _OPTIONAL = 256
 # A tsconfig `types` entry, which adds only its `@types` package when it has one.
 _TYPES_ONLY = 512
 
+# A `SOURCE` import of a file that would be one of the target's sources were it in the target's package, but that is in another (`_package_subdir_file`): only a rule there can provide it.
+_OTHER_PACKAGE = 1024
+
 # What a `js_import` declaration names as its importer in messages.
 DECLARED_SOURCE = "# gazelle:js_import"
 
@@ -231,6 +237,10 @@ def _new_import(imp: str, import_path: str, source_path: str, tag: int) -> list:
 
 def _class_of(i: list) -> int:
     return i[_TAG] & _CLASS_BITS
+
+def _collects_file(cfg: dict[str, typing.Any], i: list, f: str) -> bool:
+    """Whether import `i`, parsed from the target's own sources, makes `f`, a file it names that is not a source of the package, one of the target's sources: a data file always, any other when `_collects_asset`."""
+    return _is_data_ext(paths.ext(f)) or _collects_asset(cfg, i)
 
 def _collects_asset(cfg: dict[str, typing.Any], i: list) -> bool:
     """Whether import `i` makes a data file it names one of the target's sources: it comes from a statement whose kind `js_assets` allows, or from no statement."""
@@ -660,7 +670,7 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
     return src
 
 def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, then those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. A group `map_kind` renames it by the group's key (`_group_map_key`). An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, in this directory or, imported by a name with an extension that is no source's, a subdirectory that is no package (`_package_subdir_file`), and mark an import of such a file of another package (`_OTHER_PACKAGE`), then those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. A group `map_kind` renames it by the group's key (`_group_map_key`). An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name, group)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -686,11 +696,23 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         _add_import(imports, _new_import("react", tsc["jsx"], paths.join_pkg(tsc["config_dir"], tsc["config_name"]), PACKAGE | SOURCE))
     data_paths = {paths.join_pkg(ctx.rel, d): d for d in data_files}
     for i in _sorted_imports(imports):
+        if (i[_TAG] & _ORIGIN_BITS) != SOURCE:
+            continue
         d = data_paths.get(i[_IMP])
-        if d != None and (i[_TAG] & _ORIGIN_BITS) == SOURCE and (_is_data_ext(paths.ext(d)) or _collects_asset(cfg, i)):
-            sources[d] = True
-            if d in data_files:
-                data_files.remove(d)
+        if d != None:
+            if _collects_file(cfg, i, d):
+                sources[d] = True
+                if d in data_files:
+                    data_files.remove(d)
+            continue
+        ext = paths.ext(i[_IMP])
+        if _class_of(i) != FILE or ext == "" or _is_source_ext(ext) or not _collects_file(cfg, i, i[_IMP]):
+            continue
+        f, other_package = _package_subdir_file(ctx, i[_IMP])
+        if f != None:
+            sources[f] = True
+        elif other_package:
+            imports[(i[_TAG] & _IDENTITY_BITS, i[_IMP])] = _new_import(i[_IMP], i[_PATH], i[_SRC], i[_TAG] | _OTHER_PACKAGE)
     for d in group["imports"]:
         if not is_import_ignored(cfg, d["spec"]):
             tag = (FILE | _NEAREST) if d["nearest"] else _specifier_class(d["spec"])
@@ -754,6 +776,30 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks, map_kind_key = _group_map_key(group))
     _index_dirs(ctx, _rels_to_index(ctx, state, info))
     return name
+
+def _package_subdir_file(ctx: orion.GenerateContext, path: str) -> tuple:
+    """`(f, other_package)` for the file at workspace path `path`, which a source of this directory imports. `f` is its path relative to this directory when it is a regular file the walk lists in a subdirectory that belongs to this package: no directory from here down to it is a package, one in which the run generates a rule, so it has or gets a BUILD file (`ctx.generates_rules`), or holding a BUILD file the walk finds (`ctx.dir`) or Bazel reads (`BUILD` or `BUILD.bazel`, whatever `build_file_name` says). A directory the run generates a rule in is known without listing it, so a cycle of a watch session reading back the BUILD file the run wrote there does not generate this directory again. `other_package` is whether the file is in another package: outside this directory, or below a subdirectory that is a package. Neither for a file of this directory, below a directory the walk leaves out or cannot list, or whose path from here Bazel would not read as a file of this package (`@icons/x.svg` names a repository, `a:b.svg` a target `b.svg`)."""
+    prefix = ctx.rel + "/" if ctx.rel else ""
+    if not path.startswith(prefix):
+        return None, True
+    f = path[len(prefix):]
+    parts = f.split("/")
+    if len(parts) == 1 or ".." in parts:
+        return None, False
+    rel = ctx.rel
+    d = None
+    for name in parts[:-1]:
+        rel = paths.join_pkg(rel, name)
+        if ctx.generates_rules(rel):
+            return None, True
+        d = ctx.dir(rel)
+        if d == None:
+            return None, False
+        if d.build_file_name != None or "BUILD" in d.regular or "BUILD.bazel" in d.regular:
+            return None, True
+    if parts[-1] not in d.regular or f.startswith("@") or ":" in f:
+        return None, False
+    return f, False
 
 def _keeps_assets(ctx, existing: orion.Rule) -> bool:
     """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind a `map_kind` maps `js_library` to, itself included, may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` (`dropJsLibraryAssets`)."""
@@ -1467,6 +1513,11 @@ def _file_label(ctx: orion.RuleContext, imp: str) -> str | None:
     decls = [f for f in found if _is_declaration(f.label)]
     return (decls[0] if decls else found[-1]).label
 
+def _names_file(label: str, path: str) -> bool:
+    """Whether `label`, a raw file `_file_label` found, is the file at workspace path `path` itself, not one that `path` imports by an implicit extension or as its directory's index."""
+    l = labels.parse(label)
+    return l != None and paths.join_pkg(l.pkg, l.name) == path
+
 def _override(ctx: orion.RuleContext, imp: str) -> list[str] | None:
     """`findOverride`: the label a `gazelle:resolve` or `js_resolve` directive gives `imp`, as a list, empty for the rule itself; None when no directive does."""
     found = _chain.override(ctx, orion.Import(LANG, imp))
@@ -1682,6 +1733,10 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
         if kind == "lacking":
             if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off":
                 errors.extend([("provider-lacks-file", _lacking_error(i, f)) for f in labels])
+            continue
+        if kind == "file" and i[_TAG] & _OTHER_PACKAGE and _names_file(labels[0], i[_IMP]):
+            if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off":
+                errors.append(("file-in-other-package", "Import %s from %s: no rule provides %s, a file of another package, and deps take no files; list it in the srcs of a js_library in its package" % (go_quote(i[_PATH]), go_quote(i[_SRC]), i[_IMP])))
             continue
         types = [] if nearest else _resolve_types(ctx, kind, i)
         for t in types:

@@ -1,7 +1,7 @@
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 
 ts_project(
-    name = "app",
+    name = "root",
     srcs = ["main.ts"],
-    deps = ["//jquery:l10n.json"],
+    deps = ["//@icons:x.svg"],
 )

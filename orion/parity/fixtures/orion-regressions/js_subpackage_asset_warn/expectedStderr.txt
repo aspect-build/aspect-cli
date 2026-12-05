@@ -1,0 +1,7 @@
+Warning: Failed to validate dependencies for target "//:root":
+
+Import "./gen/g.svg" from "main.ts": no rule provides gen/g.svg, a file of another package, and deps take no files; list it in the srcs of a js_library in its package
+
+Import "./img/logo.svg" from "main.ts": no rule provides img/logo.svg, a file of another package, and deps take no files; list it in the srcs of a js_library in its package
+
+Import "./widgets/star.svg" from "main.ts": no rule provides widgets/star.svg, a file of another package, and deps take no files; list it in the srcs of a js_library in its package

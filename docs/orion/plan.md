@@ -880,7 +880,8 @@ JS names the file of each import path, `declare module` name, `ts_config` source
   writes nothing; under `warn` or `off` the import gets no dep. The rule's own
   import of the file is reported the same way, as its source does not build
   without it either. The raw-file fallback for a file no rule was generated to
-  provide is the reference's and unchanged.
+  provide is the reference's and unchanged, except for an asset or `.json` file of
+  another package (see "An asset of another package" in Known differences).
 - **A value the core cannot read keeps the generator's symbols.** Dropping them
   for a name or a macro call would leave an import the rule does satisfy
   unresolved, a false negative; keeping them is what the reference does. A
@@ -2029,6 +2030,7 @@ names them (see Tier 3).
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
 | `js/provider-lacks-file` | an import's provider, as merged, lacks the imported file |
+| `js/file-in-other-package` | an asset or `.json` file of another package that no rule there holds is imported |
 | `js/ambiguous-import` | an import resolves to several rules |
 | `js/name-clash` | a target of another kind has the generated target's name |
 | `js/package-library-name-clash` | a source group's target has the name of the `package.json` library a package below depends on |
@@ -2573,7 +2575,9 @@ finding that shows one of the differences below.
     lists and `app/main.ts` importing `../jquery/l10n.json`
     (`orion-regressions/js_file_import_not_package`): aspect-gazelle writes `deps =
     ["//:node_modules/@types/jquery", "//:node_modules/jquery"]` for `//app`; Orion
-    writes `deps = ["//jquery:l10n.json"]`.
+    reads the path as the file `jquery/l10n.json`, of the `//jquery` package, which
+    no rule there holds, so it reports the import (see "An asset of another
+    package", below) and the run fails.
   - depending on `@types/node`, with `node/a.ts` importing `./b`, both sources of
     `//node` (`orion-regressions/js_file_import_no_types`): aspect-gazelle writes
     `deps = ["//:node_modules/@types/node"]` for `//node`; Orion writes no `deps`.
@@ -2603,11 +2607,134 @@ finding that shows one of the differences below.
   `aspect-build-rules_terser/fuzz/s9102-158`,
   `aspect-build-rules_terser/fuzz/s9103-231`,
   `aspect-build-rules_terser/fuzz/s9104-96`, `aspect-starters-js/fuzz/s9101-48`,
+  `aspect-starters-js/fuzz/s777-103`,
   `aspect-starters-js/fuzz/s9101-5`, `aspect-starters-js/fuzz/s9101-68`,
   `aspect-starters-js/fuzz/s9102-229`, `aspect-starters-js/fuzz/s9102-23`,
-  `aspect-starters-js/fuzz/s9103-170`, `bazel-contrib-publish-to-bcr/fuzz/s9101-36`,
+  `aspect-starters-js/fuzz/s9103-170`, `bazel-contrib-publish-to-bcr/fuzz/s777-118`,
+  `bazel-contrib-publish-to-bcr/fuzz/s9101-36`,
   `bazel-contrib-publish-to-bcr/fuzz/s9102-22`, `elide-dev-vscode/fuzz/s9102-219`,
   `elide-dev-vscode/fuzz/s9103-158`.
+- **A file a source imports from a subdirectory of its package is one of its
+  sources.** A directory belongs to the package above it when no directory from the
+  package down to it is a package: none holds a BUILD file the walk finds
+  (`ctx.dir(rel).build_file_name`) or Bazel reads (`BUILD`, `BUILD.bazel`), and the
+  run generates no rule there, which would write one (`ctx.generates_rules(rel)`), so
+  a subdirectory whose sources make the run write its BUILD file is a subpackage in
+  that same run. A regular file the walk lists there that one of the target's own
+  sources imports by its name, extension included (an import with no extension, or
+  a source's, names a module), is collected as a file of the package directory is,
+  by its path
+  from the package (`img/logo.svg`): an asset `js_assets` collects goes in a
+  `ts_project`'s `assets` or a `js_library`'s `srcs`, a `.json` file in `srcs`. A
+  gitignored or excluded
+  file is not collected, and neither is a source file, as a directory of sources is
+  a package. aspect-gazelle collects only the files of the importing directory (its
+  `dataFiles`), except under `generation_mode update_only`, where the walk lists a
+  subdirectory's files in its parent's, and otherwise resolves the import to the raw
+  file labelled as if the subdirectory were a package, `//img:logo.svg`, which
+  Bazel rejects: there is no such package, and `deps` take no files. Repro, against
+  the prebuilt-v0.0.30 binary: an empty root `BUILD.bazel` and a `main.tsx`
+  importing `./img/logo.svg`, `./img/deep/dot.svg` and `./img/data.json`, rendering
+  `<img src="./img/photo.png" />` and reading `new URL("./img/data.bin",
+  import.meta.url)` (`orion-regressions/js_subdir_assets`): aspect-gazelle writes
+  `deps = ["//img:data.bin", "//img:data.json", "//img:logo.svg",
+  "//img:photo.png", "//img/deep:dot.svg"]`; Orion writes `srcs = ["img/data.json",
+  "main.tsx"]` and the other four in `assets`. The other fixtures:
+  - `orion-regressions/js_parent_dir_asset_root_holds`: the root's own import makes
+    `shared/s.svg` one of its assets, so `app`'s `../shared/s.svg` resolves to
+    `//:root`, where aspect-gazelle gives both `//shared:s.svg`;
+  - `orion-regressions/js_subdir_assets_kept_entry`: the collected asset merges
+    beside an `assets` entry marked `# keep`;
+  - `orion-regressions/js_subdir_assets_kept_attr_warn`: `assets` marked `# keep`
+    lists only `local.svg`, so the rule lacks `img/logo.svg` and its own import is
+    reported as one of a file its rule lacks;
+  - `orion-regressions/js_subdir_assets_kind_change`: a `ts_project` becoming a
+    `js_library` lists the asset in `srcs`, and
+    `orion-regressions/js_subdir_assets_kind_change_pinned`, the same with pinned
+    `srcs` that omit it, fails the run as it does for an asset of the package
+    directory, where aspect-gazelle drops the `assets`;
+  - `orion-regressions/js_subdir_assets_new_package_warn`, with the next entry:
+    `plain/`, holding only `p.svg`, is part of the root package, and `fresh/`, whose
+    `f.ts` makes the run write its BUILD file, is not.
+
+  The boundaries, settled by the reference, where both agree:
+  `orion-regressions/js_subdir_assets_update_only` (`generation_mode update_only`,
+  where both collect `img/logo.svg` and `img/data.json`),
+  `orion-regressions/js_subdir_assets_generated` (`img/gen.svg`, an output of a
+  `genrule` of the package, which both collect),
+  `orion-regressions/js_subdir_assets_opt_out` (`js_assets jsx`, so the import
+  collects nothing and both depend on `//img:logo.svg`) and
+  `orion-regressions/js_subdir_assets_gitignored` (a gitignored `img/ignored.svg`, an
+  unknown dependency to both) and `orion-regressions/js_subdir_assets_at_name`
+  (`./@icons/x.svg`: a path from the package that starts with `@` reads as a
+  repository in a label, which fails the whole package, and one holding `:` names
+  another target, so Orion collects neither, and both depend on `//@icons:x.svg`).
+  Upstream:
+  https://github.com/aspect-build/aspect-gazelle/issues/464; pull request #470, open,
+  collects such files too, but reads only the BUILD files that exist, so it would
+  collect a file of a subdirectory the same run makes a package.
+- **An asset of another package resolves only to a rule that holds it.** An import,
+  from one of the target's own sources, of a file of another package that would be
+  one of the target's sources were it in the target's package (an asset `js_assets`
+  collects, or a `.json` file) resolves to the rules the index has for it, those
+  that hold it once merged. With none, it is reported at the importer's
+  `js_validate_import_statements` severity and gets no dep: `Import
+  "./img/logo.svg" from "main.ts": no rule provides img/logo.svg, a file of another
+  package, and deps take no files; list it in the srcs of a js_library in its
+  package` (`js/file-in-other-package`). aspect-gazelle falls back to the raw file's
+  label in `deps`, as for any file; `deps` of a `ts_project` or `js_library` take no
+  files, so Bazel rejects it, and the label does not even resolve unless the other
+  package exports the file. Decisions:
+  - **A rule that lists the file provides it.** A `js_library` listing it in `srcs`
+    is what rules_js tells a user to write for a source file of another package
+    (`copy_js_file_to_bin_action`); it goes in the `deps` of a `ts_project` and a
+    `js_library` alike, and a hand-written one is indexed through the `imports`
+    hook. A `ts_project` whose own source makes it an asset provides it too.
+  - **`exports_files` and `filegroup` are not providers.** An exported file builds
+    only in a `ts_project`'s `assets`, which copy it into the importer's output tree
+    at its path from the importer's package: the right place for a subpackage's
+    file, the wrong one for `../shared/s.svg` from `app` (`app/shared/s.svg`), and a
+    `js_library` has no `assets` and refuses another package's source file in
+    `srcs`. A `filegroup` provides no `JsInfo`, which a `js_library`'s `deps`
+    require, and no language indexes one. Pull request #470, open upstream, writes
+    the raw file into `assets`; Orion does not.
+  - **Which package a file is in is decided where its import is collected.**
+    Generation marks an import of a file outside the target's directory, or below a
+    subdirectory that is a package, the walk's or one the run writes
+    (`ctx.generates_rules`), which resolution cannot tell. Resolution reports a
+    marked import whose only answer is that raw file, named exactly: an import that
+    reaches a source by an implicit extension or as an index is no asset.
+
+  Repros, against the prebuilt-v0.0.30 binary:
+  - the root's `main.ts` importing `./img/logo.svg`, `img/BUILD.bazel` holding only
+    a comment (`orion-regressions/js_subpackage_asset`): aspect-gazelle writes `deps
+    = ["//img:logo.svg"]`; Orion fails the run. Under `warn`
+    (`orion-regressions/js_subpackage_asset_warn`, also importing
+    `./widgets/star.svg`, which `widgets` exports beside a `ts_project`, and
+    `./gen/g.svg`, a `genrule`'s output in `gen`), it warns for each and writes no
+    `deps`;
+  - the root's `main.ts` importing `./fresh/new.svg`, with `fresh/f.ts` beside it and
+    no BUILD file (`orion-regressions/js_subdir_assets_new_package_warn`): the run
+    writes `fresh/BUILD.bazel`, so the file is of another package; aspect-gazelle
+    writes `deps = ["//fresh:new.svg"]`, Orion warns;
+  - `app/main.ts` importing `../shared/s.svg`, `shared` holding no BUILD file
+    (`orion-regressions/js_parent_dir_asset_warn`): a file of the root package that
+    no rule holds; aspect-gazelle writes `deps = ["//shared:s.svg"]`, Orion warns,
+    and both resolve `../lib/held.svg` to `//lib`, whose own source makes it an
+    asset.
+
+  The file-specifier entry above meets this one where its import names a data file:
+  `orion-regressions/js_file_import_not_package` (`../jquery/l10n.json`) and the
+  tier-3 cases `aspect-starters-js/fuzz/s9102-229` (`../@eslint/js/l10n.json`, in a
+  directory with no BUILD file), `aspect-starters-js/fuzz/s777-103` and
+  `bazel-contrib-publish-to-bcr/fuzz/s777-118` (the same, of a `l10n.json` in a
+  directory named like an npm package) fail the run with this report. The boundaries,
+  settled by the reference, where both agree:
+  `orion-regressions/js_subpackage_asset_provided` (`img`'s hand-written `js_library`
+  `assets` lists `logo.svg`, and both depend on `//img:assets`) and
+  `orion-regressions/js_subdir_assets_new_package_provided` (`fresh/f.ts` imports
+  `./new.svg` too, so `//fresh` holds it and both depend on `//fresh`). Upstream:
+  https://github.com/aspect-build/aspect-gazelle/pull/470.
 - **A relative import never resolves to an ambient module.** When an import
   resolves to nothing, aspect-gazelle's `resolveImportTypes` looks its workspace path
   up among the names of `declare module` statements, so a root-level `./lib/thing`,
