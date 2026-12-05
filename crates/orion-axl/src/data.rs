@@ -11,7 +11,10 @@
 //! frozen value of its parent's layer, so a large value set once at the root,
 //! such as a table derived from the repository configuration, exists once
 //! for the whole run however many directories inherit it. Only values a
-//! `configure` call set are converted, once, into the new layer.
+//! `configure` call set are converted, once, into the new layer, and within
+//! one, every part still the parent's value at the same place stays that
+//! value, so a list a directory extends or a dict it copies and changes adds
+//! only what it changed, however deep the directory.
 //!
 //! `configure` gets a fresh mutable dict whose values are the parent's
 //! frozen values ([`Data::thaw`]): it may set and delete keys freely, and
@@ -21,11 +24,14 @@
 //! other callback gets the frozen dict itself, so a write there fails too,
 //! instead of being dropped.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use starlark::environment::Module;
 use starlark::values::dict::{AllocDict, DictRef};
-use starlark::values::{Heap, OwnedFrozenValue, Value};
+use starlark::values::list::ListRef;
+use starlark::values::tuple::TupleRef;
+use starlark::values::{FrozenValue, Heap, OwnedFrozenValue, Value, ValueIdentity};
 
 use crate::generate::AttrValue;
 use crate::view::alloc_value;
@@ -46,12 +52,15 @@ impl Data {
             return Data::default();
         }
         Data {
-            dict: Some(freeze(|heap| {
-                entries
-                    .iter()
-                    .map(|(k, v)| (heap.alloc(k.as_str()), alloc_value(heap, v)))
-                    .collect()
-            })),
+            dict: Some(
+                freeze(|heap| {
+                    Ok(entries
+                        .iter()
+                        .map(|(k, v)| (heap.alloc(k.as_str()), alloc_value(heap, v)))
+                        .collect())
+                })
+                .expect("a dict of plain values freezes"),
+            ),
         }
     }
 
@@ -93,99 +102,161 @@ impl Data {
 
     /// The layer `configure` left in `value`, the dict [`Data::thaw`] gave it,
     /// over this one: this layer itself when no key changed, else a new one
-    /// sharing every value that is still this layer's.
+    /// sharing every value, and every part of a value, that is still this
+    /// layer's ([`copy`]).
     pub(crate) fn after_configure(&self, value: Value) -> anyhow::Result<Data> {
         let dict = DictRef::from_value(value)
             .ok_or_else(|| anyhow::anyhow!("ctx.data must stay a dict"))?;
-        let parent: Vec<(&str, Value)> = match &self.dict {
+        let parent: Vec<(&str, FrozenValue, FrozenValue)> = match &self.dict {
             Some(d) => DictRef::from_value(d.value())
                 .expect("a layer is a dict")
                 .iter()
-                .map(|(k, v)| (k.unpack_str().expect("layer keys are strings"), v))
+                .map(|(k, v)| {
+                    let frozen = "a layer is frozen";
+                    let key = k.unpack_str().expect("layer keys are strings");
+                    (
+                        key,
+                        k.unpack_frozen().expect(frozen),
+                        v.unpack_frozen().expect(frozen),
+                    )
+                })
                 .collect(),
             None => Vec::new(),
         };
-        let mut entries: Vec<(String, Entry)> = Vec::with_capacity(dict.len());
+        let mut entries = Vec::with_capacity(dict.len());
         for (k, v) in dict.iter() {
             let key = k.unpack_str().ok_or_else(|| {
                 anyhow::anyhow!("ctx.data keys must be strings, got `{}`", k.get_type())
             })?;
-            let kept = parent.iter().any(|(pk, pv)| *pk == key && pv.ptr_eq(v));
-            let entry = if kept {
-                Entry::Kept
-            } else {
-                Entry::Set(
-                    crate::generate::attr_value(v)
-                        .map_err(|e| anyhow::anyhow!("ctx.data[{key:?}]: {e}"))?,
-                )
-            };
-            entries.push((key.to_owned(), entry));
+            let was = parent.iter().find(|(pk, ..)| *pk == key);
+            entries.push((key, v, was.map(|&(_, k, v)| (k, v))));
         }
         let unchanged = entries.len() == parent.len()
             && entries
                 .iter()
                 .zip(&parent)
-                .all(|((k, e), (pk, _))| matches!(e, Entry::Kept) && k == pk);
-        drop(parent);
+                .all(|((k, v, _), (pk, _, pv))| k == pk && v.ptr_eq(pv.to_value()));
         if unchanged {
             return Ok(self.clone());
         }
         if entries.is_empty() {
             return Ok(Data::default());
         }
-        let parent_dict = self.dict.clone();
+        let parent_dict = &self.dict;
         Ok(Data {
             dict: Some(freeze(|heap| {
-                let kept: Vec<(Value, Value)> = match &parent_dict {
-                    Some(d) => DictRef::from_value(heap.access_owned_frozen_value(d))
-                        .expect("a layer is a dict")
-                        .iter()
-                        .collect(),
-                    None => Vec::new(),
-                };
+                // The new layer's heap keeps the parent's, and so every value
+                // `copy` shares, alive.
+                if let Some(d) = parent_dict {
+                    heap.access_owned_frozen_value(d);
+                }
+                let mut copied = HashMap::new();
                 entries
                     .iter()
-                    .map(|(k, e)| {
-                        let value = match e {
-                            Entry::Kept => kept
-                                .iter()
-                                .find(|(pk, _)| pk.unpack_str() == Some(k.as_str()))
-                                .map(|(_, v)| *v)
-                                .expect("a kept key is the parent's"),
-                            Entry::Set(v) => alloc_value(heap, v),
+                    .map(|&(k, v, was)| {
+                        let value = copy(heap, v, was.map(|(_, w)| w), &mut copied)
+                            .map_err(|e| anyhow::anyhow!("ctx.data[{k:?}]: {e}"))?;
+                        let key = match was {
+                            Some((key, _)) => key.to_value(),
+                            None => heap.alloc(k),
                         };
-                        (heap.alloc(k.as_str()), value)
+                        Ok((key, value))
                     })
                     .collect()
-            })),
+            })?),
         })
     }
 }
 
-/// A key of a new layer: the parent's value, or one `configure` set.
-enum Entry {
-    Kept,
-    Set(AttrValue),
+/// `value`, which `configure` left in its data, allocated on `heap` as
+/// [`alloc_value`] allocates its [`crate::generate::attr_value`], except that
+/// each part of it that is the parent layer's value at the same place, `was`,
+/// stays that frozen value, as does a dict key the parent's dict there has,
+/// and a list or dict met twice is copied once.
+///
+/// So a layer holds what its `configure` made, not copies of what it took
+/// from the parent's: `ctx.data["cfgs"] = ctx.data["cfgs"] + [cfg]` adds one
+/// element however long the list, and a `dict(parent_cfg)` with one key set
+/// adds one value. `heap` must keep the parent layer's heap alive.
+fn copy<'v, 'a>(
+    heap: Heap<'v>,
+    value: Value<'a>,
+    was: Option<FrozenValue>,
+    copied: &mut HashMap<ValueIdentity<'a>, Value<'v>>,
+) -> anyhow::Result<Value<'v>> {
+    if let Some(was) = was
+        && value.ptr_eq(was.to_value())
+    {
+        return Ok(was.to_value());
+    }
+    if let Some(&done) = copied.get(&value.identity()) {
+        return Ok(done);
+    }
+    let items = ListRef::from_value(value)
+        .map(|l| l.content())
+        .or_else(|| TupleRef::from_value(value).map(|t| t.content()));
+    let out = if let Some(items) = items {
+        let was_items = was.and_then(|w| ListRef::from_value(w.to_value()).map(|l| l.content()));
+        let items = items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let was = was_items.and_then(|w| w.get(i)?.unpack_frozen());
+                copy(heap, *v, was, copied)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        heap.alloc(items)
+    } else if let Some(dict) = DictRef::from_value(value) {
+        let was_entries: HashMap<&str, (FrozenValue, FrozenValue)> = was
+            .and_then(|w| DictRef::from_value(w.to_value()))
+            .map(|w| {
+                w.iter()
+                    .filter_map(|(k, v)| {
+                        let entry = (k.unpack_frozen()?, v.unpack_frozen()?);
+                        Some((k.unpack_str()?, entry))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let entries = dict
+            .iter()
+            .map(|(k, v)| {
+                let key = k.unpack_str().ok_or_else(|| {
+                    anyhow::anyhow!("dict keys must be strings, got `{}`", k.get_type())
+                })?;
+                Ok(match was_entries.get(key) {
+                    Some(&(was_key, was)) => {
+                        (was_key.to_value(), copy(heap, v, Some(was), copied)?)
+                    }
+                    None => (heap.alloc(key), copy(heap, v, None, copied)?),
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        heap.alloc(AllocDict(entries))
+    } else {
+        return Ok(alloc_value(heap, &crate::generate::attr_value(value)?));
+    };
+    copied.insert(value.identity(), out);
+    Ok(out)
 }
 
 /// The dict `entries` builds on a fresh heap, frozen; values it takes from
 /// other frozen heaps keep those heaps alive.
 fn freeze(
-    entries: impl for<'v> FnOnce(Heap<'v>) -> Vec<(Value<'v>, Value<'v>)>,
-) -> OwnedFrozenValue {
+    entries: impl for<'v> FnOnce(Heap<'v>) -> anyhow::Result<Vec<(Value<'v>, Value<'v>)>>,
+) -> anyhow::Result<OwnedFrozenValue> {
     Module::with_temp_heap(|m| {
-        let dict = m.heap().alloc(AllocDict(entries(m.heap())));
+        let dict = m.heap().alloc(AllocDict(entries(m.heap())?));
         m.set("data", dict);
         m.freeze()
             .map_err(|e| anyhow::anyhow!("{e:?}"))
             .and_then(|f| f.get("data"))
-            .expect("a dict of plain values freezes")
     })
 }
 
 fn empty() -> &'static OwnedFrozenValue {
     static EMPTY: std::sync::OnceLock<OwnedFrozenValue> = std::sync::OnceLock::new();
-    EMPTY.get_or_init(|| freeze(|_| Vec::new()))
+    EMPTY.get_or_init(|| freeze(|_| Ok(Vec::new())).expect("an empty dict freezes"))
 }
 
 impl PartialEq for Data {
@@ -283,6 +354,59 @@ mod tests {
         // The parent's layers are unchanged.
         assert_eq!(root.entries().unwrap().len(), 2);
         assert_eq!(child.entries().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_layer_shares_the_parts_of_new_values_that_are_its_parents() {
+        let root = configure(
+            &Data::default(),
+            "cfg = {'rel': '', 'srcs': ['a', 'b']}\nd['cfg'] = cfg\nd['cfgs'] = [cfg]",
+        )
+        .unwrap();
+        let child = configure(
+            &root,
+            "cfg = dict(d['cfg'])\ncfg['rel'] = 'x'\nd['cfg'] = cfg\nd['cfgs'] = d['cfgs'] + [cfg]",
+        )
+        .unwrap();
+        fn get<'v>(v: Value<'v>, k: &str) -> Value<'v> {
+            DictRef::from_value(v).unwrap().get_str(k).unwrap()
+        }
+        fn at(v: Value<'_>, i: usize) -> Value<'_> {
+            ListRef::from_value(v).unwrap().content()[i]
+        }
+        let (root_cfg, cfg) = (value_of(&root, "cfg"), value_of(&child, "cfg"));
+        assert!(!cfg.ptr_eq(root_cfg));
+        assert!(
+            get(cfg, "srcs").ptr_eq(get(root_cfg, "srcs")),
+            "an unchanged value"
+        );
+        assert_eq!(get(cfg, "rel").unpack_str(), Some("x"));
+        let cfgs = value_of(&child, "cfgs");
+        assert!(
+            at(cfgs, 0).ptr_eq(at(value_of(&root, "cfgs"), 0)),
+            "a kept element"
+        );
+        assert!(at(cfgs, 1).ptr_eq(cfg), "a value set twice is copied once");
+        assert!(at(value_of(&root, "cfgs"), 0).ptr_eq(root_cfg));
+        assert_eq!(
+            child.entries().unwrap()[1].1,
+            AttrValue::List(vec![
+                AttrValue::Dict(vec![
+                    ("rel".into(), s("")),
+                    ("srcs".into(), AttrValue::List(vec![s("a"), s("b")])),
+                ]),
+                AttrValue::Dict(vec![
+                    ("rel".into(), s("x")),
+                    ("srcs".into(), AttrValue::List(vec![s("a"), s("b")])),
+                ]),
+            ])
+        );
+        drop(root);
+        assert_eq!(
+            get(value_of(&child, "cfg"), "srcs").to_repr(),
+            "[\"a\", \"b\"]",
+            "the parent's heap outlives it"
+        );
     }
 
     #[test]
