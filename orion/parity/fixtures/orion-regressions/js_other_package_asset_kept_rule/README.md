@@ -6,4 +6,4 @@ kept rule as it is, so no dep resolution adds would land, and Orion does not
 report the import; both leave the rule as it is and exit 0. Settled by the
 reference. `js_other_package_asset_kept_deps` is the same with only `deps`
 kept, and `js_other_package_asset_kept_assets` with only `assets` kept, which
-Orion reports.
+already lists the file.
