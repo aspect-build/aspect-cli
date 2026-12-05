@@ -11,7 +11,9 @@
 //! says; otherwise it counts as a file. A watch session keeps the cache
 //! across cycles and drops what changed paths reach
 //! ([`DirCache::invalidate`]); a listing listed again is a new [`DirInfo`],
-//! so its identity tells a cycle whether the directory changed.
+//! so its identity tells a cycle whether the directory changed. Its first
+//! cycle's listings record what they list in a [`Snapshot`]
+//! ([`DirCache::record_into`]).
 //!
 //! [`walk`] visits directories in Gazelle's order, configuring each before
 //! its subdirectories (pre-order) and recording a [`Visit`] for it after them
@@ -40,7 +42,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::directive;
 use crate::errno::go_io_error;
@@ -48,6 +50,7 @@ use crate::failure::{self, Coded};
 use crate::gitignore::GitIgnore;
 use crate::glob;
 use crate::rule::{File, match_build_file};
+use crate::snapshot::{Snapshot, may_follow};
 
 /// What `.bazelignore` and `REPO.bazel` leave out of the walk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -529,6 +532,9 @@ pub struct DirCache {
     root_walk: Arc<WalkConfig>,
     entries: Arc<Mutex<Entries>>,
     threads: usize,
+    /// Where listings record what they list, while it is open and its
+    /// session keeps it.
+    snapshot: Arc<OnceLock<Weak<Snapshot>>>,
 }
 
 impl DirCache {
@@ -545,6 +551,28 @@ impl DirCache {
             root_walk,
             entries: Arc::default(),
             threads: 1,
+            snapshot: Arc::default(),
+        }
+    }
+
+    /// Records what this cache and its clones list from now on in
+    /// `snapshot`, while it is open and not dropped; a cache records into
+    /// one snapshot at most, the first given.
+    pub(crate) fn record_into(&self, snapshot: &Arc<Snapshot>) {
+        let _ = self.snapshot.set(Arc::downgrade(snapshot));
+    }
+
+    /// The snapshot listings record in, while its session keeps it.
+    fn snapshot(&self) -> Option<Arc<Snapshot>> {
+        self.snapshot.get()?.upgrade()
+    }
+
+    /// Notes that the run is about to read `rel`, a file or directory
+    /// relative to the repository root, maybe before listing it (see
+    /// [`Snapshot::note_read`]).
+    pub(crate) fn note_read(&self, rel: &str) {
+        if let Some(s) = self.snapshot() {
+            s.note_read(&clean(rel));
         }
     }
 
@@ -759,9 +787,13 @@ impl DirCache {
         walk_changed
     }
 
-    /// The paths, relative to the repository root, that changed at or after
-    /// `since` among what the listed directories hold, judged by status
-    /// change time (`ctime`, which no tool sets back) alone: each listed
+    /// The paths, relative to the repository root, that may have changed at
+    /// or after `since` among what the listed directories hold, judged by
+    /// status change time (`ctime`, which no tool sets back) alone, taking a
+    /// time as at or after `since` when within
+    /// [`crate::watch::RESCAN_MARGIN`] before it, or
+    /// [`crate::watch::COARSE_MARGIN`] when in whole seconds, as a file
+    /// system's stamp can fall that far behind the change: each listed
     /// directory that is gone, or that did not exist when listed and does
     /// now; in each listed directory changed since, the
     /// entries the walk would list now that it does not, those it lists
@@ -824,7 +856,7 @@ impl DirCache {
                 return;
             }
         };
-        if changed >= since && !info.walk.is_excluded_dir(rel) {
+        if may_follow(changed, since) && !info.walk.is_excluded_dir(rel) {
             let mut now = BTreeSet::new();
             if let Ok(rd) = std::fs::read_dir(&dir) {
                 for e in rd.flatten() {
@@ -869,12 +901,12 @@ impl DirCache {
             }
         }
         for name in &info.regular_files {
-            if changed_at(&dir.join(name)).is_some_and(|t| t >= since) {
+            if changed_at(&dir.join(name)).is_some_and(|t| may_follow(t, since)) {
                 found.push(join(rel, name));
             }
         }
         for dep in &info.deps {
-            if changed_at(&self.root.join(dep)).is_none_or(|t| t >= since) {
+            if changed_at(&self.root.join(dep)).is_none_or(|t| may_follow(t, since)) {
                 found.push(dep.clone());
             }
         }
@@ -910,6 +942,12 @@ impl DirCache {
             .iter()
             .map(|(n, t)| (n.clone(), t.is_dir()))
             .collect();
+        let snapshot = self.snapshot();
+        if let Some(s) = &snapshot
+            && exists
+        {
+            s.record_dir(&self.root, rel, &listing);
+        }
         let mut file = None;
         let found = match_build_file(&dir, &parent_walk.valid_build_file_names, &listing);
         let build_file_name = found
@@ -917,6 +955,9 @@ impl DirCache {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
         if let Some(path) = found {
+            if let (Some(s), Some(name)) = (&snapshot, &build_file_name) {
+                s.record_file(&self.root, &join(rel, name));
+            }
             match File::load(&path, rel, &self.profile) {
                 Ok(f) => file = Some(f),
                 Err(e) => errs.push(Coded::new(failure::BUILD_FILE, e.to_string())),
@@ -924,7 +965,8 @@ impl DirCache {
         }
         let mut deps = Vec::new();
         if let Some(f) = &mut file
-            && let Err(e) = expand_directive_files(f, &self.root, &mut deps)
+            && let Err(e) =
+                expand_directive_files(f, &self.root, &mut deps, &|dep| self.note_read(dep))
         {
             errs.push(Coded::new(failure::DIRECTIVE_FILE, e));
         }
@@ -936,6 +978,9 @@ impl DirCache {
             && listing.iter().any(|(n, _)| n == ".gitignore")
         {
             let path = join(rel, ".gitignore");
+            if let Some(s) = &snapshot {
+                s.record_file(&self.root, &path);
+            }
             match read_gitignore(&dir.join(".gitignore"), &path) {
                 Ok(text) => {
                     walk.gitignore = Some(g.with_file(rel, &String::from_utf8_lossy(&text)));
@@ -962,6 +1007,9 @@ impl DirCache {
             if is_dir && !walk.is_excluded_dir(&entry_rel) {
                 subdirs.push(name);
             } else if !is_dir && !walk.is_excluded_file(&entry_rel) {
+                if let Some(s) = &snapshot {
+                    s.record_file(&self.root, &entry_rel);
+                }
                 regular_files.push(name);
             }
         }
@@ -1091,8 +1139,14 @@ fn gen_files(wc: &WalkConfig, f: Option<&File>) -> Vec<String> {
 
 /// Replaces each `directive_file` directive of `f` with the directives of the
 /// file it names, relative to the package, adding the files named to `deps`,
-/// relative to the repository root.
-fn expand_directive_files(f: &mut File, root: &Path, deps: &mut Vec<String>) -> Result<(), String> {
+/// relative to the repository root, and passing each to `reading` before
+/// reading it.
+fn expand_directive_files(
+    f: &mut File,
+    root: &Path,
+    deps: &mut Vec<String>,
+    reading: &dyn Fn(&str),
+) -> Result<(), String> {
     if !f.directives.iter().any(|d| d.key == "directive_file") {
         return Ok(());
     }
@@ -1105,7 +1159,9 @@ fn expand_directive_files(f: &mut File, root: &Path, deps: &mut Vec<String>) -> 
             continue;
         }
         let path = pkg_dir.join(&d.value);
-        deps.push(join(&f.pkg, &d.value));
+        let dep = join(&f.pkg, &d.value);
+        reading(&dep);
+        deps.push(dep);
         let loaded = std::fs::read_to_string(&path)
             .map_err(|e| {
                 format!(
@@ -1923,7 +1979,7 @@ mod tests {
 
 /// When `path` last changed status (`ctime`), not following a symbolic
 /// link; None when it does not exist.
-pub(crate) fn changed_at(path: &Path) -> Option<std::time::SystemTime> {
+fn changed_at(path: &Path) -> Option<std::time::SystemTime> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(path).ok()?;
     let secs = u64::try_from(m.ctime()).ok()?;

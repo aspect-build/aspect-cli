@@ -11,14 +11,17 @@
 //! above, the directories below in which a rule is generated
 //! (`ctx.generates_rules`), an edit of a kept `srcs` that changes what a rule provides, a
 //! failing cycle, a batch of only the session's own writes, a batch of
-//! writes made before the first cycle, a
+//! writes made before the first cycle, a rename back to what it read, writes in the first cycle's second
+//! on a file system with whole-second times (an HFS+ image, on macOS), a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
 //! out), a driver of the repository's own that skips resolution, and an
 //! extension's data file (`orion.data_file`) changing. Some
 //! steps also pin which directories were generated again, so the cycles stay
 //! incremental.
 //!
-//! Nothing races a clock: cycles are driven directly, without a watcher.
+//! Cycles are driven directly, without a watcher. Only the whole-second test
+//! reads the clock: it retries until its writes land in the second it
+//! needs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -128,6 +131,18 @@ impl Session {
             .unwrap()
             .join("watched")
             .join("repo");
+        Session::at(tmp, root, specs, files, options)
+    }
+
+    /// [`Session::new`] with the repository at `root`, and the fresh runs
+    /// under `tmp`.
+    fn at(
+        tmp: tempfile::TempDir,
+        root: PathBuf,
+        specs: Vec<LanguageSpec>,
+        files: &[(&str, &str)],
+        options: fn(&Path) -> Options,
+    ) -> Session {
         for (p, c) in files {
             write(&root, p, c);
         }
@@ -767,11 +782,13 @@ fn a_rescan_catches_up_with_changes_no_event_reported() {
     assert_eq!(read_tree(&s.root), after, "a quiet rescan writes nothing");
 }
 
-/// A watcher can report a write made before it started watching, which the
-/// first cycle read: a batch of only such paths, a removal included, runs
-/// nothing, while a write made after the first cycle runs.
+/// FSEvents can report a write made before it started watching, which the
+/// first cycle read: with it, a batch of only paths the first cycle listed
+/// and read as they are runs nothing, while a path it did not list (one
+/// removed before it) and a write made after it run. inotify reports no such
+/// writes, so without FSEvents every batch runs.
 #[test]
-fn a_change_made_before_the_first_cycle_runs_nothing() {
+fn a_change_made_before_the_first_cycle_runs_nothing_with_fsevents() {
     let (_dir, specs) = inline_language(CONTRIBUTING);
     let mut s = Session::new(
         specs,
@@ -784,16 +801,192 @@ fn a_change_made_before_the_first_cycle_runs_nothing() {
         index_all,
     );
     s.remove("b");
-    past_rescan_margin();
     s.cycle("the first cycle", &[]);
-    let late: Vec<PathBuf> = ["WORKSPACE", "a/a.src", "b", "b/b.src"]
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    let c = s.watch.cycle(&late, false);
-    assert!(!c.ran && c.own, "{c:?}");
-    s.write("a/a.src", "");
+    let late: Vec<PathBuf> = ["a", "a/a.src"].into_iter().map(PathBuf::from).collect();
+    if cfg!(target_os = "macos") {
+        let c = s.watch.cycle(&late, false);
+        assert!(!c.ran && c.own, "{c:?}");
+    } else {
+        s.cycle("a batch the first cycle read", &["a", "a/a.src"]);
+    }
+    s.cycle("a path removed before the first cycle", &["b", "b/b.src"]);
+    s.write("a/a.src", "x");
     s.cycle("a write after the first cycle", &["a/a.src"]);
+}
+
+/// A rename back restores what the first cycle listed, status and all, but
+/// the session last read the renamed tree, so a report of the restored
+/// path runs: a directory's, whose listing a lookup can have cached as
+/// missing while it was gone, and a file's.
+#[test]
+fn a_rename_back_to_what_the_first_cycle_read_runs() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("b/b.src", ""),
+            ("conf/flag.txt", ""),
+        ],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+    let rename = |s: &Session, from: &str, to: &str| {
+        std::fs::rename(s.root.join(from), s.root.join(to)).unwrap();
+    };
+    for (path, renamed) in [("conf", "conf2"), ("b/b.src", "b/c.src")] {
+        rename(&s, path, renamed);
+        s.cycle(&format!("{path} renamed"), &[path, renamed]);
+        rename(&s, renamed, path);
+        let c = s.watch.cycle(&[PathBuf::from(path)], false);
+        assert!(c.ran && !c.own, "{path} renamed back: {c:?}");
+        s.cycle(&format!("{path} renamed back"), &[renamed]);
+    }
+    assert!(s.read("BUILD.bazel").contains("flag = True"));
+    assert!(s.read("b/BUILD.bazel").contains("b.src"));
+}
+
+/// A 16 MB HFS+ disk image, whose times are in whole seconds, mounted until
+/// dropped.
+#[cfg(target_os = "macos")]
+struct CoarseVolume {
+    _dir: tempfile::TempDir,
+    mount: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl CoarseVolume {
+    /// The volume, or None when `hdiutil` cannot make or mount it.
+    fn mount() -> Option<CoarseVolume> {
+        let dir = tempfile::tempdir().ok()?;
+        let base = dir.path().canonicalize().ok()?;
+        let image = base.join("coarse.dmg");
+        let mount = base.join("mnt");
+        let hdiutil = |args: &[&std::ffi::OsStr]| {
+            std::process::Command::new("hdiutil")
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let made = hdiutil(&[
+            "create".as_ref(),
+            "-size".as_ref(),
+            "16m".as_ref(),
+            "-fs".as_ref(),
+            "HFS+".as_ref(),
+            "-volname".as_ref(),
+            "orion-watch".as_ref(),
+            "-layout".as_ref(),
+            "NONE".as_ref(),
+            image.as_os_str(),
+        ]);
+        let mounted = made
+            && hdiutil(&[
+                "attach".as_ref(),
+                "-nobrowse".as_ref(),
+                "-noverify".as_ref(),
+                "-noautoopen".as_ref(),
+                "-mountpoint".as_ref(),
+                mount.as_os_str(),
+                image.as_os_str(),
+            ]);
+        mounted.then_some(CoarseVolume { _dir: dir, mount })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for CoarseVolume {
+    fn drop(&mut self) {
+        for force in [false, true] {
+            let mut detach = std::process::Command::new("hdiutil");
+            detach.arg("detach").arg(&self.mount);
+            if force {
+                detach.arg("-force");
+            }
+            if detach
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// A session on the volume of a repository with a `.src` file `a/a.src`
+/// written at least 300 ms into a second, and its first cycle run in the
+/// same second; None when the cycle ended in the next.
+#[cfg(target_os = "macos")]
+fn first_cycle_on_coarse_volume(volume: &Path, attempt: usize) -> Option<Session> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let (dir, specs) = inline_language(CONTRIBUTING);
+    let root = volume.join(format!("attempt{attempt}")).join("repo");
+    let mut s = Session::at(
+        dir,
+        root,
+        specs,
+        &[("WORKSPACE", ""), ("BUILD.bazel", ""), ("a/a.src", "one")],
+        index_all,
+    );
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    while !(300..400).contains(&now().subsec_millis()) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let second = now().as_secs();
+    s.write("a/a.src", "one");
+    s.cycle("the first cycle", &[]);
+    (now().as_secs() == second).then_some(s)
+}
+
+/// On a file system with whole-second times, a write made after the first
+/// cycle read the tree, in the same second as the write before it, keeps a
+/// file's status: a report of it still runs, as does one of a file made
+/// then, and a rescan finds a file made then that no event reported.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_write_in_the_first_cycles_second_runs_on_a_coarse_file_system() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(volume) = CoarseVolume::mount() else {
+        eprintln!("skipped: hdiutil cannot mount an HFS+ image here");
+        return;
+    };
+    let ctime = |s: &Session, p: &str| std::fs::metadata(s.root.join(p)).unwrap().ctime();
+    let mut checked = [false, false];
+    for attempt in 0..10 {
+        let Some(mut s) = first_cycle_on_coarse_volume(&volume.mount, attempt) else {
+            continue;
+        };
+        let before = ctime(&s, "a/a.src");
+        if attempt % 2 == 0 {
+            s.write("a/a.src", "two");
+            if ctime(&s, "a/a.src") != before {
+                continue;
+            }
+            s.cycle("a same-size write in the same second", &["a/a.src"]);
+            s.write("a/b.src", "");
+            s.cycle("a file made in the same second", &["a/b.src"]);
+            assert!(s.read("a/BUILD.bazel").contains("b.src"));
+            checked[0] = true;
+        } else {
+            s.write("a/c.src", "");
+            if ctime(&s, "a") != before {
+                continue;
+            }
+            let c = s.watch.rescan().expect("the rescan finds a/c.src");
+            assert!(c.ran, "{c:?}");
+            assert!(s.read("a/BUILD.bazel").contains("c.src"));
+            checked[1] = true;
+        }
+        if checked == [true, true] {
+            return;
+        }
+    }
+    panic!("no attempt kept its writes in the first cycle's second: {checked:?}");
 }
 
 fn index_all_gitignore(root: &Path) -> Options {

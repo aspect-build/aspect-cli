@@ -16,6 +16,7 @@ doctest = false
 [dependencies]
 anyhow = "1.0.98"
 bazel-starlark = { path = "../bazel-starlark" }
+blake3 = "1.8.2"
 libc = "0.2"
 orion-axl = { path = "../orion-axl" }
 orion-extract = { path = "../orion-extract" }

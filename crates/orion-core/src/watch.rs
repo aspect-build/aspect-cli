@@ -27,11 +27,15 @@
 //! them again. A batch whose paths are all files cycles wrote, each still as
 //! it was written, is the session's own: its cycle only reads them again,
 //! which leaves the tree as it is unless a language is not idempotent, and
-//! a batch of files read again already runs nothing. A reported path that
-//! has not changed status since shortly before the session's first cycle
-//! started, which read it, counts as no change: a watcher can report a
-//! write made before it started watching. A batch
-//! that loses track of what changed (`rescan`), or that changes what a run
+//! a batch of files read again already runs nothing. With FSEvents (macOS),
+//! for [`LATE_REPORTS`] after the session's first cycle, a reported path
+//! that cycle listed and read as it is now counts as no change too, unless
+//! a later cycle read it again (`snapshot` says how that is told); setting
+//! the session up again ends that. FSEvents can report a write made
+//! before it started watching: one that reaches it after its stream starts.
+//! inotify (Linux) reports only what happens after its watch is added, so
+//! there every reported path counts. A batch that loses track of what
+//! changed (`rescan`), or that changes what a run
 //! sets up from (`MODULE.bazel`, `REPO.bazel`, `.bazelignore`, the WORKSPACE
 //! files, the repository configuration file, the directories to update, a
 //! root BUILD file's `format_profile` or `glob_ownership` directive),
@@ -42,10 +46,11 @@
 //!
 //! A watcher can lose an event without saying so (macOS FSEvents does under
 //! heavy I/O). [`Watch::rescan`] catches up without one: it asks the
-//! directory listings which paths changed status since the last time the
-//! session had looked at the whole tree ([`crate::walk::DirCache::changed_since`],
-//! which reads no file) and runs a cycle with them, or nothing when there are
-//! none.
+//! directory listings which paths may have changed status since the last
+//! time the session had looked at the whole tree
+//! ([`crate::walk::DirCache::changed_since`], which reads no file and allows
+//! for timestamps that lag the clock or keep whole seconds) and runs a
+//! cycle with them, or nothing when there are none.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +61,7 @@ use orion_axl::LanguageSpec;
 
 use crate::config::Options;
 use crate::run::{self, Base, Changed, Memo, Output, Tables};
+use crate::snapshot::Snapshot;
 
 /// What one cycle did.
 #[derive(Debug, Clone, Default)]
@@ -109,21 +115,41 @@ pub struct Watch {
     /// When the session last looked at the whole tree: the start of the run
     /// that set it up, or of the last [`Watch::rescan`].
     verified: Option<SystemTime>,
-    /// The start of the first cycle that set the session up, which loaded
-    /// the languages and read the tree afresh.
-    first: Option<SystemTime>,
+    /// When the session started reading the repository, its languages
+    /// included.
+    since: SystemTime,
+    /// Whether a reported path the first cycle read as it is counts as no
+    /// change: with FSEvents only (see the module docs).
+    filter: bool,
+    /// Whether a cycle has set the session up, and so recorded `first`.
+    recorded: bool,
+    /// What the first cycle that set the session up listed, when `filter`,
+    /// and when that cycle ended: until [`LATE_REPORTS`] after, or until
+    /// the session is set up again.
+    first: Option<(Arc<Snapshot>, Instant)>,
 }
 
 /// How far before a look at the tree a status change still counts as after
 /// it, for file systems whose timestamps lag the clock: Linux stamps with a
-/// clock that advances once a scheduler tick, at most 10 ms. [`Watch::rescan`]
-/// looks back this far, and a cycle takes a path as the first cycle read it
-/// only when its status changed further back.
+/// clock that advances once a scheduler tick, at most 10 ms.
 pub const RESCAN_MARGIN: Duration = Duration::from_millis(100);
+
+/// How far before a look at the tree a status change stamped in whole
+/// seconds still counts as after it: such file systems (HFS+, ext3, ext4
+/// with small inodes, many network shares) round the time down, FAT's
+/// modification times to two seconds.
+pub const COARSE_MARGIN: Duration = Duration::from_secs(2);
+
+/// How long after the first cycle a watcher's report may still be of a
+/// write made before it started watching, which a busy machine can hold up
+/// for seconds. The session keeps what that cycle listed this long, a
+/// status per path, and takes every report after it as a change.
+pub const LATE_REPORTS: Duration = Duration::from_secs(60);
 
 impl Watch {
     /// A session running the languages `load` loads with `options`.
-    /// Nothing loads or runs until the first [`Watch::cycle`].
+    /// Nothing loads or runs until the first [`Watch::cycle`]; a `load` that
+    /// returns languages it loaded earlier needs [`Watch::started_at`].
     pub fn new(load: Load, options: Options) -> Watch {
         Watch {
             load,
@@ -135,8 +161,19 @@ impl Watch {
             own: BTreeMap::new(),
             wrote: Vec::new(),
             verified: None,
+            since: SystemTime::now(),
+            filter: cfg!(target_os = "macos"),
+            recorded: false,
             first: None,
         }
+    }
+
+    /// This session, started reading the repository at `at`: when `load`
+    /// first returns languages loaded before the session was made, `at` is
+    /// no later than that load started.
+    pub fn started_at(mut self, at: SystemTime) -> Watch {
+        self.since = self.since.min(at);
+        self
     }
 
     /// The repository root, once a cycle has set the session up.
@@ -150,6 +187,13 @@ impl Watch {
     pub fn cycle(&mut self, changed: &[PathBuf], rescan: bool) -> Cycle {
         let start = Instant::now();
         let started = SystemTime::now();
+        if self
+            .first
+            .as_ref()
+            .is_some_and(|(_, ended)| ended.elapsed() > LATE_REPORTS)
+        {
+            self.first = None;
+        }
         let changed: Vec<String> = changed.iter().filter_map(|p| self.rel(p)).collect();
         let theirs: Vec<String> = changed
             .into_iter()
@@ -163,6 +207,7 @@ impl Watch {
                 ..Cycle::default()
             };
         }
+        let reported = theirs.len();
         let mut all = theirs;
         all.append(&mut self.wrote);
         if all.iter().any(|c| self.changes_languages(c)) {
@@ -173,6 +218,7 @@ impl Watch {
         {
             self.base = None;
             self.tables = Tables::default();
+            self.first = None;
         }
         if self.loaded.is_none() {
             match (self.load)() {
@@ -189,9 +235,18 @@ impl Watch {
         }
 
         let mut changed_dirs = Vec::new();
+        let mut recording = None;
         let base = match &self.base {
             Some(base) => {
                 changed_dirs = base.dir_cache().invalidate(&all);
+                if let Some((first, _)) = &self.first {
+                    for (i, c) in all.iter().enumerate() {
+                        first.forget(c, i < reported);
+                    }
+                    for d in &changed_dirs {
+                        first.forget(d, false);
+                    }
+                }
                 for c in &all {
                     base.extract_cache().forget_stat(&base.root().join(c));
                 }
@@ -205,7 +260,11 @@ impl Watch {
                     self.root = Some(base.root().to_path_buf());
                     self.base = Some(base.clone());
                     self.verified = Some(started);
-                    self.first.get_or_insert(started);
+                    if self.filter && !self.recorded {
+                        let snapshot = Arc::new(Snapshot::new(self.since));
+                        base.dir_cache().record_into(&snapshot);
+                        recording = Some(snapshot);
+                    }
                     base
                 }
                 Err(output) => {
@@ -221,6 +280,11 @@ impl Watch {
         let changed = Changed::new(all.into_iter().chain(changed_dirs));
         let out = run::cycle(&base, Memo::new(std::mem::take(&mut self.tables), changed));
         self.tables = out.tables;
+        if let Some(snapshot) = recording {
+            snapshot.close(|rel| base.changes_setup(rel) || self.changes_languages(rel));
+            self.first = Some((snapshot, Instant::now()));
+            self.recorded = true;
+        }
         let mut written = Vec::with_capacity(out.written.len());
         for (rel, content) in out.written {
             self.own.insert(rel.clone(), content);
@@ -249,9 +313,7 @@ impl Watch {
         let base = self.base.clone()?;
         let since = self.verified?;
         let started = SystemTime::now();
-        let changed = base
-            .dir_cache()
-            .changed_since(since.checked_sub(RESCAN_MARGIN).unwrap_or(since));
+        let changed = base.dir_cache().changed_since(since);
         self.verified = Some(started);
         if changed.is_empty() {
             return None;
@@ -274,29 +336,19 @@ impl Watch {
         loaded.files.iter().any(|f| f.starts_with(&path))
     }
 
-    /// Whether the session's first cycle read `rel`, relative to the root,
-    /// as it is now: `rel`, or when it is gone the nearest directory above
-    /// it that is not, last changed status more than [`RESCAN_MARGIN`]
-    /// before that cycle started. A watcher can report a change made before
-    /// it started watching (FSEvents delivers each change that reaches it
-    /// after its stream starts, and a write made just before can reach it
-    /// later), which that cycle already read.
+    /// Whether the session's first cycle listed `rel`, relative to the
+    /// root, and read it as it is now ([`Snapshot::unchanged`]); always
+    /// false without FSEvents (see the module docs).
     fn read_by_first(&self, rel: &str) -> bool {
-        let (Some(root), Some(first)) = (self.root(), self.first) else {
+        let (Some(root), Some((first, _))) = (self.root(), &self.first) else {
             return false;
         };
-        let Some(before) = first.checked_sub(RESCAN_MARGIN) else {
-            return false;
+        let own = |p: &str| {
+            self.own
+                .get(p)
+                .is_some_and(|content| std::fs::read(root.join(p)).is_ok_and(|now| now == *content))
         };
-        let mut path = root.join(rel);
-        loop {
-            if let Some(t) = crate::walk::changed_at(&path) {
-                return t < before;
-            }
-            if path == root || !path.pop() {
-                return false;
-            }
-        }
+        first.unchanged(root, rel, own)
     }
 
     /// `p` relative to the repository root, or None when it is outside it.
@@ -323,5 +375,20 @@ impl Watch {
             self.own.remove(rel);
         }
         same
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only FSEvents reports writes made before it started watching, so
+    /// only there does a session take reports of paths its first cycle
+    /// read as no change, and only there does it record what that cycle
+    /// listed.
+    #[test]
+    fn only_a_session_on_fsevents_drops_reports() {
+        let w = Watch::new(Box::new(|| Ok(Loaded::default())), Options::default());
+        assert_eq!(w.filter, cfg!(target_os = "macos"));
     }
 }

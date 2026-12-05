@@ -23,7 +23,8 @@
 //! - [`failure`] names the cause of each error a run reports with a
 //!   failure code.
 //! - [`watch`] runs the pipeline again after each batch of file changes,
-//!   redoing only what the changes reach.
+//!   redoing only what the changes reach; `snapshot` records what its first
+//!   cycle listed, so it can tell a late report of an earlier write.
 
 pub mod config;
 pub mod diff;
@@ -45,6 +46,7 @@ pub mod provides;
 pub mod repos;
 pub mod rule;
 pub mod run;
+mod snapshot;
 pub mod walk;
 pub mod watch;
 

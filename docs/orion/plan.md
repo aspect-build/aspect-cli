@@ -328,10 +328,20 @@ gives.
   and once read back, they start no cycle at all.
 - **Writes made before watching:** FSEvents delivers each change that reaches it
   after its stream starts, and a write made just before can reach it later, more so
-  on a busy machine. A reported path whose status change time (or, when it is gone,
-  its nearest existing parent directory's) is more than 100 ms before the session's
-  first cycle started was read by that cycle as it is, so it counts as no change, and
-  a batch of only such paths starts no cycle.
+  on a busy machine. So on macOS the first cycle's listings record, before the cycle
+  reads anything listed, each directory with its entries and each file kept with its
+  status (device, inode, mode, size, modification and change times) and, when those
+  times are within a timestamp granule (100 ms, or 2 s for times in whole seconds)
+  of the session's start, its content hash. For 60 seconds after that cycle, a
+  reported path counts as no change only when the cycle listed it and its status is
+  the same with settled times, or the file's hash is the same, or the directory
+  lists the same entries but for files the session wrote; a batch of only such paths
+  starts no cycle. A path the cycle read before listing it (the setup's and the
+  languages' files, `ctx.extract`, `ctx.list_dir`, `ctx.glob`,
+  `ctx.read_build_file`, a `directive_file`) keeps no hash; a path it did not list,
+  or that a later cycle read again (a rename back), always counts; setting the
+  session up again ends the rule. inotify (Linux) reports no write made before its
+  watch, so there every reported path counts.
 - **Rescans:** a watcher can lose events without saying so (macOS FSEvents does
   under heavy I/O). While idle (no cycle running and no change pending in the
   watcher), the task calls `Watch::rescan` every 60 seconds (`--watch=<seconds>`,
@@ -340,7 +350,8 @@ gives.
   tick. A rescan reads no file: `DirCache::changed_since` stats each listed directory
   and file (and each `directive_file`), and reports those whose status change time
   (`ctime`, which no tool sets back) is at or after the session's last look at the
-  whole tree, less 100 ms for file systems stamping with a coarse clock, plus the entries a changed directory gained or lost
+  whole tree, less 100 ms for file systems stamping with a coarse clock, or 2 s for a
+  time in whole seconds (HFS+, ext3, FAT), plus the entries a changed directory gained or lost
   against its listing; the rescan runs an ordinary cycle with those paths, or
   nothing. Directories the walk leaves out are not looked at, so a file outside the
   listings that a callback reads (`ctx.list_dir` of an excluded directory) is only

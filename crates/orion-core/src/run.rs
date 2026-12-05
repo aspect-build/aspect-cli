@@ -1209,6 +1209,7 @@ impl RepoFiles {
         if !abs.is_file() {
             return Ok(None);
         }
+        self.dirs.note_read(&clean);
         let mut unfiltered = (**compiled).clone();
         unfiltered.spec.filter = None;
         let job = FileJob {
@@ -1242,7 +1243,11 @@ impl RepoFiles {
             pkg,
             ignored_dir: &ignored,
         };
-        let mut note = |d: &str| memo::note(rec, || Read::Dir(walk::join(pkg, d)));
+        let mut note = |d: &str| {
+            let rel = walk::join(pkg, d);
+            self.dirs.note_read(&rel);
+            memo::note(rec, || Read::Dir(rel));
+        };
         tree.expand_noting(g, &mut note).into_iter().collect()
     }
 
@@ -1271,6 +1276,7 @@ impl RepoFiles {
     /// `ctx.list_dir(rel)`: the directory as the file system has it.
     fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
         let path = self.path(rel)?;
+        self.dirs.note_read(rel);
         let entries = match std::fs::read_dir(&path) {
             Ok(e) => e,
             Err(e)
@@ -1304,6 +1310,7 @@ impl RepoFiles {
         if !path.is_file() {
             return Ok(None);
         }
+        self.dirs.note_read(rel);
         let pkg = walk::parent(rel);
         Ok(File::load(&path, pkg, &self.profile)
             .ok()

@@ -498,6 +498,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         let env = Env::from_eval(eval)?;
         let refs: Vec<orion_axl::ExtensionRef> = env.orion_extensions.to_vec();
         let prints = Arc::new(Mutex::new(Vec::new()));
+        let started = std::time::SystemTime::now();
         let mut first = Some(load_languages(&refs, &lang.items, &prints)?);
         let options = options(
             env,
@@ -528,7 +529,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             })
         });
         Ok(OrionWatch {
-            inner: RefCell::new(orion_core::Watch::new(load, options)),
+            inner: RefCell::new(orion_core::Watch::new(load, options).started_at(started)),
             prints,
         })
     }
