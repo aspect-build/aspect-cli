@@ -35,9 +35,10 @@ of the target's sources, a file of a subdirectory that is not a package too
 (`_package_subdir_file`) unless another rule of the package holds it
 (`_held_files`). Such an import of a file of another package resolves only
 to a rule there that holds it, never to the raw file, which `deps` do not
-take (`_OTHER_PACKAGE`). A `js_import ... nearest` import is a path
-relative to each directory from the rule's package up to the root, and
-resolves to the nearest provider.
+take (`_OTHER_PACKAGE`), and is reported unless the merge keeps the
+importer's `deps` as they are (`_deps_kept`). A `js_import ... nearest`
+import is a path relative to each directory from the rule's package up to
+the root, and resolves to the nearest provider.
 
 Each rule asks for the directories its imports may live in with
 `ctx.index_dirs`, as aspect-gazelle's `RelsToIndex`, so lazy indexing reaches
@@ -786,6 +787,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         "static_deps": [],
         "package": False,
         "source": None,
+        "deps_kept": _deps_kept(existing),
     }
     lacks = []
     if kind == "js_library":
@@ -793,6 +795,15 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
     ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks, map_kind_key = _group_map_key(group))
     _index_dirs(ctx, _rels_to_index(ctx, state, info))
     return name
+
+def _deps_kept(existing: orion.Rule | None) -> bool:
+    """Whether the merge after resolution leaves the `deps` of `existing`, the rule a target merges into, as they are: the rule or the attribute is marked `# keep`, or the value is one the merge can't merge, so no dep resolution adds lands."""
+    if existing == None:
+        return False
+    if existing.keep:
+        return True
+    o = existing.ownership("deps", phase = "resolve")
+    return o != None and o.state == "kept"
 
 def _package_subdir_file(ctx: orion.GenerateContext, path: str) -> tuple:
     """`(f, other_package)` for the file at workspace path `path`, which a source of this directory imports. `f` is its path relative to this directory when it is a regular file the walk lists in a subdirectory that belongs to this package: no directory from here down to it is a package, one in which the run generates a rule, so it has or gets a BUILD file (`ctx.generates_rules`), or holding a BUILD file the walk finds (`ctx.dir`) or Bazel reads (`BUILD` or `BUILD.bazel`, whatever `build_file_name` says). A directory the run generates a rule in is known without listing it, so a cycle of a watch session reading back the BUILD file the run wrote there does not generate this directory again. `other_package` is whether the file is in another package: outside this directory, or below a subdirectory that is a package. Neither for a file of this directory, below a directory the walk leaves out or cannot list, or whose path from here Bazel would not read as a file of this package (`@icons/x.svg` names a repository, `a:b.svg` a target `b.svg`)."""
@@ -1756,7 +1767,7 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
                 errors.extend([("provider-lacks-file", _lacking_error(i, f)) for f in labels])
             continue
         if kind == "file" and i[_TAG] & _OTHER_PACKAGE and _names_file(labels[0], i[_IMP]):
-            if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off":
+            if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off" and not info.get("deps_kept"):
                 errors.append(("file-in-other-package", "Import %s from %s: no rule provides %s, a file of another package, and deps take no files; list it in the srcs of a js_library in its package" % (go_quote(i[_PATH]), go_quote(i[_SRC]), i[_IMP])))
             continue
         types = [] if nearest else _resolve_types(ctx, kind, i)

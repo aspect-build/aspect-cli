@@ -2704,6 +2704,13 @@ finding that shows one of the differences below.
     `srcs`. A `filegroup` provides no `JsInfo`, which a `js_library`'s `deps`
     require, and no language indexes one. Pull request #470, open upstream, writes
     the raw file into `assets`; Orion does not.
+  - **A rule whose `deps` the merge keeps is not reported.** When the importing
+    target merges into a rule marked `# keep`, or whose `deps` the merge after
+    resolution leaves as they are (the ownership query's `resolve` state is
+    `kept`: the attribute is marked `# keep`, or its value is one the merge can't
+    merge), no dep resolution adds would land, so Orion reports nothing and the
+    rule stays as written, as aspect-gazelle's does. A kept `assets` does not
+    exempt the import: the dep goes in `deps`, which the merge still owns.
   - **Which package a file is in is decided where its import is collected.**
     Generation marks an import of a file outside the target's directory, or below a
     subdirectory that is a package, the walk's or one the run writes
@@ -2739,8 +2746,18 @@ finding that shows one of the differences below.
   `orion-regressions/js_subpackage_asset_provided` (`img`'s hand-written `js_library`
   `assets` lists `logo.svg`, and both depend on `//img:assets`) and
   `orion-regressions/js_subdir_assets_new_package_provided` (`fresh/f.ts` imports
-  `./new.svg` too, so `//fresh` holds it and both depend on `//fresh`). Upstream:
-  https://github.com/aspect-build/aspect-gazelle/pull/470.
+  `./new.svg` too, so `//fresh` holds it and both depend on `//fresh`).
+
+  Kept rules, each with `app/main.ts` importing `../shared/s.svg`, which `shared`
+  only exports (`exports_files(["s.svg"])`): `app`'s `ts_project` with `assets =
+  ["//shared:s.svg"]` marked `# keep`
+  (`orion-regressions/js_other_package_asset_kept_assets`): aspect-gazelle adds
+  `//shared:s.svg` to `deps`; Orion fails the run. The boundaries, settled by the
+  reference, where both exit 0: `orion-regressions/js_other_package_asset_kept_rule`
+  (the rule marked `# keep`, which both leave as it is) and
+  `orion-regressions/js_other_package_asset_kept_deps` (`deps = []` marked
+  `# keep`, which both keep, dropping the `assets` the target does not generate).
+  Upstream: https://github.com/aspect-build/aspect-gazelle/pull/470.
 - **A relative import never resolves to an ambient module.** When an import
   resolves to nothing, aspect-gazelle's `resolveImportTypes` looks its workspace path
   up among the names of `declare module` statements, so a root-level `./lib/thing`,
