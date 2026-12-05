@@ -307,6 +307,15 @@ impl LoadFixer {
     /// Adds the loads `f`'s rules need and drops the known symbols nothing
     /// uses, keeping symbols the file loads from files the fixer does not
     /// know.
+    ///
+    /// A symbol is needed, and gets a load, where Gazelle's `fixLoads` reads
+    /// it: a call's callee or positional argument, the object of a `.`, or
+    /// the right-hand side of an assignment other than a top-level one to a
+    /// name, such as a keyword argument. A loaded symbol the file reads
+    /// anywhere else, such as a dict value, stays where it is loaded, as
+    /// dropping it would leave the file failing to load, unless the fixer
+    /// gives it to a load, which then binds it. The file is walked for those
+    /// reads only when a load holds a known symbol no load is given.
     pub fn fix(&self, f: &mut File) {
         f.sync();
         let mut other_loaded = BTreeSet::new();
@@ -372,6 +381,24 @@ impl LoadFixer {
             });
         });
 
+        let given: BTreeSet<&String> = used.values().flatten().collect();
+        let mut kept = BTreeSet::new();
+        for l in f.loads.iter().filter(|l| self.files.contains(l.name())) {
+            kept.extend(
+                l.symbols()
+                    .into_iter()
+                    .filter(|s| self.symbols.contains_key(s) && !given.contains(s)),
+            );
+        }
+        if !kept.is_empty() {
+            let mut read = BTreeSet::new();
+            f.for_each_stmt(|stmt| {
+                read_names(stmt, &mut |id| {
+                    read.insert(id.to_owned());
+                })
+            });
+            kept.retain(|s| read.contains(s));
+        }
         let empty = BTreeSet::new();
         for known in &self.known {
             let file = &known.name;
@@ -379,10 +406,10 @@ impl LoadFixer {
             let mut first = true;
             for l in f.loads.iter_mut().filter(|l| l.name() == file) {
                 if first {
-                    fix_load(l, wanted, &self.symbols);
+                    fix_load(l, wanted, &kept, &self.symbols);
                     first = false;
                 } else {
-                    fix_load(l, &empty, &self.symbols);
+                    fix_load(l, &empty, &kept, &self.symbols);
                 }
                 if l.is_empty() {
                     l.delete();
@@ -390,7 +417,7 @@ impl LoadFixer {
             }
             if first && !wanted.is_empty() {
                 let mut load = Load::new(file);
-                fix_load(&mut load, wanted, &self.symbols);
+                fix_load(&mut load, wanted, &kept, &self.symbols);
                 let index = new_load_index(f, &known.after);
                 f.insert_load(load, index);
             }
@@ -398,14 +425,72 @@ impl LoadFixer {
     }
 }
 
-fn fix_load(load: &mut Load, symbols: &BTreeSet<String>, known: &BTreeMap<String, String>) {
+/// Gives `load` the `symbols` it should bind and removes its other known
+/// symbols but those `kept`.
+fn fix_load(
+    load: &mut Load,
+    symbols: &BTreeSet<String>,
+    kept: &BTreeSet<String>,
+    known: &BTreeMap<String, String>,
+) {
     for s in symbols {
         load.add(s);
     }
     for s in load.symbols() {
-        if known.contains_key(&s) && !symbols.contains(&s) {
+        if known.contains_key(&s) && !symbols.contains(&s) && !kept.contains(&s) {
             load.remove(&s);
         }
+    }
+}
+
+/// Calls `f` with each name `x` reads as a variable: every identifier but
+/// those it binds, an assignment's or a `for`'s targets, a keyword argument's
+/// name and a parameter's name. Scopes are not tracked, so a comprehension
+/// variable or parameter that shadows a global reads as the global too.
+fn read_names<'a>(x: &'a Expr, f: &mut dyn FnMut(&'a str)) {
+    match x {
+        Expr::Ident(i) => f(&i.name),
+        Expr::Assign(a) => {
+            read_target(&a.lhs, f);
+            read_names(&a.rhs, f);
+        }
+        Expr::For(s) => {
+            read_target(&s.vars, f);
+            read_names(&s.x, f);
+            s.body.iter().for_each(|b| read_names(b, f));
+        }
+        Expr::ForClause(c) => {
+            read_target(&c.vars, f);
+            read_names(&c.x, f);
+        }
+        Expr::Def(d) => {
+            d.params.iter().for_each(|p| read_param(p, f));
+            d.body.iter().for_each(|b| read_names(b, f));
+        }
+        Expr::Lambda(l) => {
+            l.params.iter().for_each(|p| read_param(p, f));
+            l.body.iter().for_each(|b| read_names(b, f));
+        }
+        _ => starlark_cst::for_each_child(x, &mut |c| read_names(c, f)),
+    }
+}
+
+/// [`read_names`] for an assignment target: the names it binds are not
+/// read, while an index or a `.` in it reads its operands.
+fn read_target<'a>(x: &'a Expr, f: &mut dyn FnMut(&'a str)) {
+    match x {
+        Expr::Ident(_) => {}
+        Expr::Tuple(t) => t.list.iter().for_each(|e| read_target(e, f)),
+        Expr::List(l) => l.list.iter().for_each(|e| read_target(e, f)),
+        Expr::Paren(p) => read_target(&p.x, f),
+        _ => read_names(x, f),
+    }
+}
+
+/// [`read_names`] for a parameter: only a default value is read.
+fn read_param<'a>(x: &'a Expr, f: &mut dyn FnMut(&'a str)) {
+    if let Expr::Assign(a) = x {
+        read_names(&a.rhs, f);
     }
 }
 
@@ -548,6 +633,77 @@ mod tests {
         assert_eq!(
             String::from_utf8(f.format()).unwrap(),
             "load(\"@bazel_skylib//lib:selects.bzl\", \"selects\")\nload(\"@rules_x//:defs.bzl\", \"x_library\")\n\nx_library(name = \"a\")\n\nselects.config_setting_group(name = \"b\")\n"
+        );
+    }
+
+    fn fix_known_x(src: &str) -> String {
+        let known = [LoadInfo {
+            name: "//:x.bzl".into(),
+            symbols: vec!["x_a".into(), "x_b".into(), "x_c".into()],
+            after: vec![],
+        }];
+        let mut f = file(src);
+        LoadFixer::new(&known).fix(&mut f);
+        String::from_utf8(f.format()).unwrap()
+    }
+
+    #[test]
+    fn load_fixer_keeps_a_symbol_the_file_reads_outside_a_call() {
+        assert_eq!(
+            fix_known_x(
+                "load(\"//:x.bzl\", \"x_a\", \"x_b\", \"x_c\")\n\nRULES = {\"a\": x_a, \"b\": [x_b]}\n"
+            ),
+            "load(\"//:x.bzl\", \"x_a\", \"x_b\")\n\nRULES = {\n    \"a\": x_a,\n    \"b\": [x_b],\n}\n"
+        );
+    }
+
+    #[test]
+    fn load_fixer_reads_no_bound_name() {
+        assert_eq!(
+            fix_known_x(
+                "load(\"//:x.bzl\", \"x_a\", \"x_b\", \"x_c\")\n\ny(name = \"y\", x_a = 1)\n\nz = [1 for x_b in []]\n\nw = lambda x_c: 1\n"
+            ),
+            "y(\n    name = \"y\",\n    x_a = 1,\n)\n\nz = [1 for x_b in []]\n\nw = lambda x_c: 1\n"
+        );
+    }
+
+    #[test]
+    fn load_fixer_keeps_a_read_symbol_of_a_later_load_once() {
+        assert_eq!(
+            fix_known_x(
+                "load(\"//:x.bzl\", \"x_a\")\nload(\"//:x.bzl\", \"x_a\", \"x_b\")\n\nx_a(name = \"a\")\n\nR = {\"b\": x_b}\n"
+            ),
+            "load(\"//:x.bzl\", \"x_a\", \"x_b\")\n\nx_a(name = \"a\")\n\nR = {\"b\": x_b}\n"
+        );
+    }
+
+    #[test]
+    fn load_fixer_moves_a_called_symbol_to_the_file_it_is_known_from() {
+        let known = [
+            LoadInfo {
+                name: "//:x.bzl".into(),
+                symbols: vec!["x_a".into()],
+                after: vec![],
+            },
+            LoadInfo {
+                name: "//:y.bzl".into(),
+                symbols: vec!["x_a".into()],
+                after: vec![],
+            },
+        ];
+        let mut f = file("load(\"//:x.bzl\", \"x_a\")\n\nx_a(name = \"a\")\n");
+        LoadFixer::new(&known).fix(&mut f);
+        assert_eq!(
+            String::from_utf8(f.format()).unwrap(),
+            "load(\"//:y.bzl\", \"x_a\")\n\nx_a(name = \"a\")\n"
+        );
+    }
+
+    #[test]
+    fn load_fixer_adds_no_load_for_a_symbol_read_outside_a_call() {
+        assert_eq!(
+            fix_known_x("RULES = {\"a\": x_a}\n"),
+            "RULES = {\"a\": x_a}\n"
         );
     }
 }

@@ -1,0 +1,3 @@
+load("//:my.bzl", "my_ts")
+
+RULES = {"ts": my_ts}

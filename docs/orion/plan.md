@@ -3129,7 +3129,31 @@ finding that shows one of the differences below.
   renames it `my_ts2` and keeps it; Orion removes it and both loads. The boundary,
   settled by the reference, where both remove the rule and its load:
   `orion-regressions/js_map_kind_one_step_deleted_package` (one step, an existing
-  `my_ts`). Upstream: none filed yet.
+  `my_ts`). With the file also reading `my_ts` in `RULES = {"ts": my_ts}`
+  (`orion-regressions/js_map_kind_chain_deleted_package_middle_kind_dict_ref`),
+  aspect-gazelle leaves the rule and both loads; Orion removes the rule and the load
+  of `my_ts2`, and keeps the load of `my_ts`, as the next entry describes. Its
+  boundary is `orion-regressions/js_map_kind_one_step_deleted_package_kwarg_ref`.
+  Upstream: none filed yet.
+- **A load the file still reads is never dropped.** Gazelle's `fixLoads` drops a
+  symbol of a known `.bzl` file unless the file reads it as a call's callee, a
+  positional argument, a `.`'s object or a keyword argument's value. A symbol read
+  anywhere else, such as a dict value or the right-hand side of a top-level
+  assignment, loses its load once no rule of its kind is left, and the BUILD file
+  then fails to load. Orion's load fix-up adds loads for the same reads as Gazelle,
+  and keeps a known symbol, where it is loaded, while the file reads it anywhere
+  outside a binding (`LoadFixer::fix`). Repro, against the prebuilt-v0.0.30
+  binary: a root BUILD file with `# gazelle:map_kind ts_project my_ts //:my.bzl`,
+  and an `a/BUILD.bazel` loading `my_ts`, holding `my_ts(name = "a", srcs =
+  ["lib.ts"])` with no `a/lib.ts`, and `RULES = {"ts": my_ts}`
+  (`orion-regressions/js_map_kind_one_step_deleted_package_dict_ref`) or `RULE =
+  my_ts` (`orion-regressions/js_map_kind_one_step_deleted_package_assign_ref`):
+  both remove the rule; aspect-gazelle drops the load and Bazel then fails with
+  `name 'my_ts' is not defined`; Orion keeps it. The boundaries, settled by the
+  reference: `with_rule(name = "b", rule = my_ts)`
+  (`orion-regressions/js_map_kind_one_step_deleted_package_kwarg_ref`), where both
+  keep the load, and `orion-regressions/js_map_kind_one_step_deleted_package`, where
+  nothing reads `my_ts` and both drop it. Upstream: none filed yet.
 - **A directory argument named `..foo` is inside the repository.** Gazelle checks a
   directory argument with `isDescendingDir`, which takes the argument's path from
   the repository root, `filepath.Rel(root, dir)`, to be outside it whenever it
