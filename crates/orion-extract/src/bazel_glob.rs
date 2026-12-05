@@ -32,14 +32,15 @@
 //! the directory listing as it is, `.gitignore`d files included; a
 //! subpackage (a directory holding a `BUILD` or `BUILD.bazel` file) and a
 //! directory `.bazelignore` or `REPO.bazel` leave out are not entered; a
-//! symbolic link to a directory is entered, unless it leads back to a
-//! directory on the way to it (a cycle, which Bazel reports), a link to a
-//! file is a file, and a dangling link is left out. Directories are results
+//! symbolic link to a directory is entered, unless it, or a directory
+//! reached through it, leads back to a directory on the way to it (a cycle,
+//! which Bazel reports), a link to a file is a file, and a dangling link is
+//! left out. Directories are results
 //! only with `exclude_directories = 0`. Bazel's own exclusions of the output
 //! base and `--deleted_packages`, and case-insensitive file systems, are not
 //! modelled.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -333,6 +334,15 @@ pub struct Tree<'a> {
     pub ignored_dir: &'a dyn Fn(&str) -> bool,
 }
 
+/// What a directory's listing says an entry is, links not followed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    File,
+    Dir,
+    /// A link, or an entry whose type the listing does not give.
+    Other,
+}
+
 /// What a directory entry is, links followed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
@@ -354,10 +364,21 @@ impl Tree<'_> {
     /// What the entry at `rel`, relative to the package, is, or `None`
     /// when there is none or it is a dangling link, which Bazel leaves out.
     fn entry(&self, rel: &str) -> Option<Entry> {
+        self.listed_entry(rel, Listed::Other)
+    }
+
+    /// [`entry`](Self::entry), where `listed` is what its directory's
+    /// listing says the entry is, which spares reading the entry again
+    /// unless it is a link or of a type the listing does not give.
+    fn listed_entry(&self, rel: &str, listed: Listed) -> Option<Entry> {
         let repo_rel = self.repo_rel(rel);
         let path = self.root.join(&repo_rel);
-        let meta = std::fs::metadata(&path).ok()?;
-        if !meta.is_dir() {
+        let is_dir = match listed {
+            Listed::File => false,
+            Listed::Dir => true,
+            Listed::Other => std::fs::metadata(&path).ok()?.is_dir(),
+        };
+        if !is_dir {
             return Some(Entry::File);
         }
         let is_build = |name: &str| path.join(name).metadata().is_ok_and(|m| !m.is_dir());
@@ -368,14 +389,22 @@ impl Tree<'_> {
     }
 
     /// The names of the entries of directory `rel`, relative to the
-    /// package, in the order the file system lists them, but for a name
-    /// that is not UTF-8; none when the directory cannot be read.
-    fn names(&self, rel: &str) -> Rc<Vec<String>> {
+    /// package, with their types as the listing gives them, in the order
+    /// the file system lists them, but for a name that is not UTF-8; none
+    /// when the directory cannot be read.
+    fn names(&self, rel: &str) -> Rc<Vec<(String, Listed)>> {
         let names = std::fs::read_dir(self.root.join(self.repo_rel(rel)))
             .map(|entries| {
                 entries
                     .filter_map(Result::ok)
-                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter_map(|e| {
+                        let listed = match e.file_type() {
+                            Ok(t) if t.is_dir() => Listed::Dir,
+                            Ok(t) if t.is_file() => Listed::File,
+                            _ => Listed::Other,
+                        };
+                        Some((e.file_name().into_string().ok()?, listed))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -424,15 +453,14 @@ impl Tree<'_> {
         let mut w = Walk {
             exclude_dirs: g.exclude_directories,
             out: BTreeSet::new(),
-            above: Vec::new(),
+            above: vec![String::new()],
+            links: 0,
             dir,
             names: HashMap::new(),
             entries: HashMap::new(),
+            real_dirs: HashSet::new(),
             canonical: HashMap::new(),
         };
-        if let Ok(pkg) = self.root.join(self.pkg).canonicalize() {
-            w.above.push(pkg);
-        }
         for p in &g.include {
             let segments: Vec<&str> = p.split('/').collect();
             self.walk(&segments, "", &mut w);
@@ -442,22 +470,50 @@ impl Tree<'_> {
         out
     }
 
-    /// Enters directory `rel` of the package with the pattern `segments`,
-    /// unless it is a link to a directory above it.
-    fn enter(&self, segments: &[&str], rel: &str, w: &mut Walk<'_>) {
-        let canonical = w
-            .canonical
-            .entry(rel.to_owned())
-            .or_insert_with(|| self.root.join(self.repo_rel(rel)).canonicalize().ok());
-        let Some(dir) = canonical.clone() else {
-            return;
-        };
-        if w.above.contains(&dir) {
-            return;
+    /// Enters directory `rel` of the package, which its directory's
+    /// listing says is a directory (`real`) or a link to one, with the
+    /// pattern `segments`, unless it is where a directory above it on the
+    /// way is, links resolved. Only a link, or a directory below one, can
+    /// be, as a directory that is no link is deeper than its parent, so
+    /// paths are resolved ([`canonical`](Self::canonical)) only then.
+    fn enter(&self, segments: &[&str], real: bool, rel: &str, w: &mut Walk<'_>) {
+        if real {
+            w.real_dirs.insert(rel.to_owned());
         }
-        w.above.push(dir);
+        if !real || w.links > 0 {
+            let Some(dir) = self.canonical(rel, w) else {
+                return;
+            };
+            let above = w.above.clone();
+            if above
+                .iter()
+                .any(|a| self.canonical(a, w).as_ref() == Some(&dir))
+            {
+                return;
+            }
+        }
+        w.above.push(rel.to_owned());
+        w.links += usize::from(!real);
         self.walk(segments, rel, w);
+        w.links -= usize::from(!real);
         w.above.pop();
+    }
+
+    /// The path of directory `rel` of the package (`""` for its own), links
+    /// resolved, or `None` when it cannot be resolved: a directory that is
+    /// no link is where its parent's leads, joined with its name.
+    fn canonical(&self, rel: &str, w: &mut Walk<'_>) -> Option<PathBuf> {
+        if let Some(c) = w.canonical.get(rel) {
+            return c.clone();
+        }
+        let c = match rel.rsplit_once('/').unwrap_or(("", rel)) {
+            (parent, name) if !rel.is_empty() && w.real_dirs.contains(rel) => {
+                self.canonical(parent, w).map(|p| p.join(name))
+            }
+            _ => self.root.join(self.repo_rel(rel)).canonicalize().ok(),
+        };
+        w.canonical.insert(rel.to_owned(), c.clone());
+        c
     }
 
     /// Adds the matches of the pattern `segments` in `dir`, a directory of
@@ -482,7 +538,7 @@ impl Tree<'_> {
             .entry(dir.to_owned())
             .or_insert_with(|| self.names(dir))
             .clone();
-        for name in names.iter() {
+        for (name, listed) in names.iter() {
             if !recursive && !name_matches(first, name, true) {
                 continue;
             }
@@ -494,12 +550,13 @@ impl Tree<'_> {
             let entry = *w
                 .entries
                 .entry(rel.clone())
-                .or_insert_with(|| self.entry(&rel));
+                .or_insert_with(|| self.listed_entry(&rel, *listed));
             if matches!(entry, Some(Entry::Dir | Entry::Boundary)) {
                 (w.dir)(&rel);
             }
+            let real = *listed == Listed::Dir;
             match entry {
-                Some(Entry::Dir) if recursive => self.enter(segments, &rel, w),
+                Some(Entry::Dir) if recursive => self.enter(segments, real, &rel, w),
                 Some(Entry::File) if rest.is_empty() => {
                     w.out.insert(rel);
                 }
@@ -508,7 +565,7 @@ impl Tree<'_> {
                         w.out.insert(rel);
                     }
                 }
-                Some(Entry::Dir) => self.enter(rest, &rel, w),
+                Some(Entry::Dir) => self.enter(rest, real, &rel, w),
                 Some(Entry::File | Entry::Boundary) | None => {}
             }
         }
@@ -519,19 +576,24 @@ impl Tree<'_> {
 struct Walk<'d> {
     exclude_dirs: bool,
     out: BTreeSet<String>,
-    /// The directories entered on the way to the current one, links
-    /// resolved.
-    above: Vec<PathBuf>,
+    /// The directories entered on the way to the current one, the
+    /// package's own (`""`) first, by path from the package.
+    above: Vec<String>,
+    /// How many of `above` are links.
+    links: usize,
     /// Called with each directory read.
     dir: &'d mut dyn FnMut(&str),
     /// Each directory listed so far, by path from the package: the names
-    /// of its entries ([`Tree::names`]).
-    names: HashMap<String, Rc<Vec<String>>>,
+    /// of its entries and their types ([`Tree::names`]).
+    names: HashMap<String, Rc<Vec<(String, Listed)>>>,
     /// Each entry looked at so far, by path from the package
     /// ([`Tree::entry`]).
     entries: HashMap<String, Option<Entry>>,
-    /// Each directory entered so far, by path from the package, links
-    /// resolved, or `None` when it cannot be.
+    /// The directories entered so far that are no link, by path from the
+    /// package.
+    real_dirs: HashSet<String>,
+    /// Each directory resolved so far, by path from the package: its path,
+    /// links resolved, or `None` when it cannot be ([`Tree::canonical`]).
     canonical: HashMap<String, Option<PathBuf>>,
 }
 
@@ -882,6 +944,30 @@ mod tests {
         };
         let got: Vec<String> = t.expand(&g).into_iter().collect();
         assert_eq!(got, ["dir/c.txt", "link/c.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expansion_stops_at_a_directory_below_a_link_that_is_above_it() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("pkg/sub")).unwrap();
+        for f in ["top.txt", "pkg/a.txt", "pkg/sub/b.txt"] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        std::os::unix::fs::symlink("../..", d.path().join("pkg/sub/out")).unwrap();
+        let t = Tree {
+            root: d.path(),
+            pkg: "pkg",
+            ignored_dir: &|_| false,
+        };
+        let g = Glob {
+            include: vec!["**/*.txt".into()],
+            exclude: Vec::new(),
+            exclude_directories: true,
+            allow_empty: None,
+        };
+        let got: Vec<String> = t.expand(&g).into_iter().collect();
+        assert_eq!(got, ["a.txt", "sub/b.txt", "sub/out/top.txt"]);
     }
 
     #[cfg(unix)]
