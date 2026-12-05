@@ -85,7 +85,9 @@ pub fn generic_kind(kind: &str) -> Option<KindInfo> {
 }
 
 /// What the core keeps about a rule besides its syntax: Gazelle's private
-/// attributes.
+/// attributes. What its language generated it with is shared: a merge gives
+/// the file's rule a copy of the generated rule's private attributes, and a
+/// run keeps both.
 #[derive(Debug, Clone, Default)]
 pub struct Private {
     /// The language that generated the rule, by index in the run's languages.
@@ -106,17 +108,17 @@ pub struct Private {
     /// rule's.
     pub map_kind_key: Option<String>,
     /// What the rule provides to the index.
-    pub provides: Vec<Symbol>,
+    pub provides: Arc<[Symbol]>,
     /// For each file a symbol of `provides` names, the attributes the
     /// generated rule lists it in, which decide whether the merged rule still
     /// provides it (see [`crate::provides`]).
-    pub file_attrs: BTreeMap<String, Vec<String>>,
+    pub file_attrs: Arc<BTreeMap<String, Vec<String>>>,
     /// Attributes holding `orion.Import` placeholders, set when the rule is
     /// resolved.
     pub pending: Vec<(String, AttrValue)>,
     /// The private data its language generated it with, which other
     /// languages and its `resolve` read and the BUILD file never shows.
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Arc<[(String, AttrValue)]>,
 }
 
 /// An entry of a rule's call arguments in their original order.

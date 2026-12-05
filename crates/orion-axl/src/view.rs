@@ -207,7 +207,7 @@ pub struct RuleView {
     /// The positional arguments, such as `go_prefix("example.com/m")`'s.
     pub args: Vec<AttrValue>,
     /// The private data the rule was generated with.
-    pub private: Vec<(String, AttrValue)>,
+    pub private: Arc<[(String, AttrValue)]>,
     /// The answer of the ownership query for each attribute; an attribute
     /// missing here is unmanaged in every phase, with no kept entries.
     pub ownership: Vec<(String, Ownership)>,

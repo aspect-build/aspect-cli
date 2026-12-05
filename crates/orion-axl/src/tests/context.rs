@@ -155,7 +155,7 @@ fn generate_reads_extraction_other_rules_and_the_host() {
     let other = Arc::new(RuleView {
         kind: "proto_library".into(),
         name: "p_proto".into(),
-        private: vec![("tag".into(), s("theirs"))],
+        private: vec![("tag".into(), s("theirs"))].into(),
         ..Default::default()
     });
     let old = Arc::new(RuleView {
@@ -241,7 +241,7 @@ fn configure_and_resolve_read_the_host() {
                     rule: Arc::new(RuleView {
                         kind: "lib".into(),
                         name: "new".into(),
-                        private: vec![("tag".into(), s("mine"))],
+                        private: vec![("tag".into(), s("mine"))].into(),
                         ..Default::default()
                     }),
                     label: "//pkg:new".into(),

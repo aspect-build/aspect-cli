@@ -87,7 +87,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 change_kind: false,
                 lacks: vec![],
                 map_kind_key: None,
-                private: vec![],
+                private: Vec::new().into(),
             },
             Target {
                 kind: "example_test".into(),
@@ -111,7 +111,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 change_kind: false,
                 lacks: vec![],
                 map_kind_key: None,
-                private: vec![],
+                private: Vec::new().into(),
             },
         ]
     );

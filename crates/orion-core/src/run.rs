@@ -3803,9 +3803,9 @@ fn generate_langs(
                     r.private.change_kind = t.change_kind;
                     r.private.lacks = t.lacks;
                     r.private.map_kind_key = t.map_kind_key;
-                    r.private.provides = t.provides;
-                    r.private.file_attrs = provides::file_attrs(&r, &v.rel);
-                    r.private.data = t.private;
+                    r.private.provides = t.provides.into();
+                    r.private.file_attrs = provides::file_attrs(&r, &v.rel).into();
+                    r.private.data = t.private.into();
                     out.rules.push(r);
                 }
                 for e in o.empty {

@@ -119,7 +119,7 @@ pub fn backing<'a>(
     let mut seen = HashSet::new();
     let mut out = Backing::default();
     let mut dropped = Vec::new();
-    for s in &p.provides {
+    for s in p.provides.iter() {
         let lacks = s.file.as_deref().and_then(|f| {
             p.file_attrs.get(f).filter(|names| {
                 !names.iter().any(|k| {
@@ -342,9 +342,12 @@ mod tests {
         info: &KindInfo,
     ) -> (Vec<String>, Vec<String>) {
         let mut g = rules(generated).remove(0);
-        g.private.provides = files.iter().map(|f| sym(f, Some(f))).collect();
-        g.private.provides.push(sym("sym", None));
-        g.private.file_attrs = file_attrs(&g, pkg);
+        g.private.provides = files
+            .iter()
+            .map(|f| sym(f, Some(f)))
+            .chain([sym("sym", None)])
+            .collect();
+        g.private.file_attrs = file_attrs(&g, pkg).into();
         let merged = if existing.is_empty() {
             g
         } else {
@@ -580,8 +583,9 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
             sym("a", Some("a.js")),
             sym("b", Some("a.ts")),
             sym("b", Some("a.js")),
-        ];
-        g.private.file_attrs = file_attrs(&g, "p");
+        ]
+        .into();
+        g.private.file_attrs = file_attrs(&g, "p").into();
         let mut dst = rules(
             r#"x(name = "lib", srcs = ["a.js"],  # keep
 )"#,
@@ -754,8 +758,8 @@ x(name = "lib", srcs = ["a.ts", ":jsons_files"],  # keep
     #[test]
     fn an_import_of_two_files_stays_while_the_rule_holds_either() {
         let mut g = rules(r#"x(name = "lib", srcs = ["a.js", "a.ts"])"#).remove(0);
-        g.private.provides = vec![sym("a", Some("a.ts")), sym("a", Some("a.js"))];
-        g.private.file_attrs = file_attrs(&g, "p");
+        g.private.provides = vec![sym("a", Some("a.ts")), sym("a", Some("a.js"))].into();
+        g.private.file_attrs = file_attrs(&g, "p").into();
         let i = info(&["srcs"], &[]);
         let merged = |existing: &str| -> Vec<String> {
             let mut dst = rules(existing).remove(0);
