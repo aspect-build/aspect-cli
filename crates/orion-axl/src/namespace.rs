@@ -33,7 +33,7 @@ use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::select::{GlobValue, SelectValue};
 use crate::values::{
     DirectiveSpec, DirectiveType, ExtractSpec, FindResult, Import, ImportSpec, Indexed, KindSpec,
-    SelectMerge, SourceMatcher, Symbol,
+    SelectMerge, SourceMatcher, Symbol, lang_name,
 };
 use crate::view::{BuildFile, ExprValue, Load, Rule};
 
@@ -265,12 +265,12 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     #[allow(non_snake_case)]
     #[starlark(as_type = Symbol)]
     fn Symbol(
-        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: String,
         #[starlark(require = named, default = NoneOr::None)] file: NoneOr<String>,
     ) -> anyhow::Result<Symbol> {
         Ok(Symbol {
-            lang,
+            lang: lang_name(lang),
             imp,
             file: file.into_option(),
         })
@@ -280,10 +280,13 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     #[allow(non_snake_case)]
     #[starlark(as_type = ImportSpec)]
     fn ImportSpec(
-        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: String,
     ) -> anyhow::Result<ImportSpec> {
-        Ok(ImportSpec { lang, imp })
+        Ok(ImportSpec {
+            lang: lang_name(lang),
+            imp,
+        })
     }
 
     /// What an `imports` callback reports for an existing rule.

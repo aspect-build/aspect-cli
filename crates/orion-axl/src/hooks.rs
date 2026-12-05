@@ -84,7 +84,7 @@ use crate::generate::{
 use crate::host::{FindQuery, HostRef};
 use crate::language::{Callback, Hook, LanguageSpec};
 use crate::report::{Message, UNRESOLVED_IMPORT};
-use crate::values::{FindResult, ImportSpec, Indexed};
+use crate::values::{FindResult, ImportSpec, Indexed, lang_name};
 use crate::view::{BuildFile, BuildFileView, FileEdit, Rule, RuleEdit, RuleView, alloc_value};
 
 /// The input of one `configure` call.
@@ -862,7 +862,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 host: this.host.clone(),
             });
             let spec = heap.alloc(ImportSpec {
-                lang: lang.to_owned(),
+                lang: lang_name(lang),
                 imp: imp.to_owned(),
             });
             let result = eval

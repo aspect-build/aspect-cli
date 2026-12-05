@@ -8,6 +8,9 @@
 //! simple values: shared between threads once frozen, and free to allocate on
 //! any heap.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use allocative::Allocative;
 use derive_more::Display;
 use starlark::starlark_simple_value;
@@ -17,6 +20,29 @@ use starlark::values::{
 };
 
 use crate::host::LackingAttr;
+
+/// A language's name as an [`ImportSpec`] or [`Symbol`] holds it: shared, as
+/// a run holds one for every import its rules provide.
+pub type LangName = Arc<str>;
+
+/// `name` as a [`LangName`]: the one this thread made last for the name,
+/// while it is among the last 16 distinct names the thread made.
+pub fn lang_name(name: &str) -> LangName {
+    thread_local! {
+        static NAMES: RefCell<Vec<LangName>> = const { RefCell::new(Vec::new()) };
+    }
+    NAMES.with_borrow_mut(|names| {
+        if let Some(n) = names.iter().find(|n| ***n == *name) {
+            return n.clone();
+        }
+        let n = LangName::from(name);
+        if names.len() == 16 {
+            names.remove(0);
+        }
+        names.push(n.clone());
+        n
+    })
+}
 
 /// How Gazelle-style merging treats one generated rule kind: `orion.kind(...)`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -183,7 +209,7 @@ impl<'v> StarlarkValue<'v> for ExtractSpec {}
 )]
 #[display("orion.ImportSpec({lang:?}, {imp:?})")]
 pub struct ImportSpec {
-    pub lang: String,
+    pub lang: LangName,
     pub imp: String,
 }
 
@@ -193,7 +219,7 @@ starlark_simple_value!(ImportSpec);
 impl<'v> StarlarkValue<'v> for ImportSpec {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
-            "lang" => Some(heap.alloc(self.lang.as_str())),
+            "lang" => Some(heap.alloc(&*self.lang)),
             "imp" => Some(heap.alloc(self.imp.as_str())),
             _ => None,
         }
@@ -262,7 +288,7 @@ impl<'v> StarlarkValue<'v> for Import {
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, ProvidesStaticType, NoSerialize, Allocative,
 )]
 pub struct Symbol {
-    pub lang: String,
+    pub lang: LangName,
     pub imp: String,
     /// The package-relative path of the file `imp` names the rule by.
     pub file: Option<String>,
@@ -284,7 +310,7 @@ starlark_simple_value!(Symbol);
 impl<'v> StarlarkValue<'v> for Symbol {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
-            "lang" => Some(heap.alloc(self.lang.as_str())),
+            "lang" => Some(heap.alloc(&*self.lang)),
             "imp" => Some(heap.alloc(self.imp.as_str())),
             "file" => Some(match &self.file {
                 Some(file) => heap.alloc(file.as_str()),
@@ -384,5 +410,23 @@ impl<'v> StarlarkValue<'v> for FindResult {
             "lacks".to_owned(),
             "lacks_in".to_owned(),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_shares_its_recent_language_names() {
+        let go = lang_name("go");
+        assert!(Arc::ptr_eq(&go, &lang_name("go")));
+        assert_eq!(&*lang_name("js"), "js");
+        for i in 0..16 {
+            lang_name(&i.to_string());
+        }
+        let again = lang_name("go");
+        assert!(!Arc::ptr_eq(&go, &again), "16 other names since");
+        assert_eq!(go, again);
     }
 }

@@ -74,7 +74,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orion_axl::report::CodedFailure;
-use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
+use orion_axl::values::{ImportSpec, SourceMatcher, Symbol, lang_name};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
     FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
@@ -1588,7 +1588,7 @@ fn find_in(
     };
     if lacking {
         let spec = ImportSpec {
-            lang: lang.to_owned(),
+            lang: lang_name(lang),
             imp: imp.to_owned(),
         };
         let found = index

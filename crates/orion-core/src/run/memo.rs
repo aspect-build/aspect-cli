@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use orion_axl::report::CodedFailure;
-use orion_axl::values::ImportSpec;
+use orion_axl::values::{ImportSpec, lang_name};
 use orion_axl::{Contribution, FindAnswer, GeneratedDirs};
 
 use crate::config::{Config, LangConfig};
@@ -134,7 +134,7 @@ impl Reads {
                 (Dirty::Specs(specs), Err(_)) => specs.is_empty(),
                 (Dirty::Specs(specs), Ok((_, nested))) => {
                     !specs.contains(&ImportSpec {
-                        lang: l.lang.clone(),
+                        lang: lang_name(&l.lang),
                         imp: l.imp.clone(),
                     }) && !nested.iter().any(|s| specs.contains(s))
                 }

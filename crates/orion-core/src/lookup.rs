@@ -47,7 +47,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use orion_axl::report::{AMBIGUOUS_IMPORT, CodedFailure, IMPORT_CYCLE};
-use orion_axl::values::{Import, ImportSpec};
+use orion_axl::values::{Import, ImportSpec, lang_name};
 
 use crate::config::ResolveConfig;
 use crate::index::{Deferred, FindResult, Provider, Record, RuleIndex};
@@ -81,7 +81,7 @@ pub fn find(
     multiple: bool,
 ) -> Result<Answer, CodedFailure> {
     let spec = ImportSpec {
-        lang: lang.to_owned(),
+        lang: lang_name(lang),
         imp: imp.to_owned(),
     };
     let mut answer = expand(index, &spec, provider, from, multiple, &mut Vec::new())
@@ -396,7 +396,7 @@ fn chain_resolve(
 /// nearest first, then `imp.imp` alone.
 fn candidates(imp: &Import, pkg: &str) -> Vec<ImportSpec> {
     let spec = |i: String| ImportSpec {
-        lang: imp.lang.clone(),
+        lang: lang_name(&imp.lang),
         imp: i,
     };
     let mut out = Vec::new();
