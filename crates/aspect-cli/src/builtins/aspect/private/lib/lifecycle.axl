@@ -403,7 +403,7 @@ def _threaded(ctx, update: StatusSurfaceUpdate, decision: StatusSurfaceDecision)
     style = update.style
     if not update.style:
         if decision.style:
-            _LOG.debug(ctx.std, "status_surface_update returned style %r for a %s write that lands none — keeping none" %
+            _LOG.debug(ctx.std, "status_surface_update returned style %r for a %s write that lands none; keeping none" %
                                 (decision.style, update.surface))
     elif decision.style and decision.style != update.style:
         if decision.style in (_SURFACE_STYLES.get(update.surface) or []):

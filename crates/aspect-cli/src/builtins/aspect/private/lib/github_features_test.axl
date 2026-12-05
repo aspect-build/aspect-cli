@@ -545,8 +545,9 @@ def _impl(ctx):
     if ctx.std.env.var("PROBE_MODE") == "restyle":
         # The first update creates the check run; the first priority update
         # after it is a mid-run PATCH sent past the throttle. Then the task
-        # fails early and keeps failing, every update inside the throttle
-        # interval.
+        # fails early and keeps failing, all at once: the first update that
+        # reaches the throttle passes (its clock starts there) and the rest
+        # are held.
         for update in [
             TaskUpdate(kind = "bazel_results", status = "running", priority = True),
             TaskUpdate(kind = "bazel_results", status = "running", priority = True),
@@ -635,7 +636,8 @@ def _test_status_check_cancellation(ctx):
     # A hook that restyles every write to `cancelled` concludes the check on
     # the first write that lands a conclusion (the early failure), not on the
     # mid-run PATCH before it. The failures after it aren't conclusion changes,
-    # so they stay throttled: one more PATCH, not one per update.
+    # so they go through the throttle: the first passes as its clock starts,
+    # and the last is held.
     calls = _run_status_check_probe(ctx, mode = "restyle", config = _RESTYLE_HOOK_CONFIG)
     patches = [c["data"] for c in calls if c["method"] == "patch" and c["data"]]
     _eq("restyle - conclusion per PATCH", [p.get("conclusion", "") for p in patches], ["", "", "cancelled", ""])

@@ -595,11 +595,13 @@ def _github_status_checks(ctx: FeatureContext):
         # caller-priority update (e.g. the first BES event). Compared before
         # `status_surface_update` hooks, against the last conclusion that
         # landed as it was before them, so a hook's restyle doesn't make every
-        # later update a transition.
+        # later update a transition. A hook whose verdict changes while the
+        # pre-hook conclusion doesn't is applied on the next PATCH the throttle
+        # lets through, or the final one.
         desired_conclusion = _conclusion_for(status, final, update.cancelled)
         is_conclusion_transition = (
             desired_conclusion != "" and
-            desired_conclusion != _state.get("_gh_desired_conclusion")
+            desired_conclusion != _state.get("_gh_conclusion_before_hooks")
         )
 
         # Honor only the *first* priority event (the spawn-label flip);
@@ -684,7 +686,7 @@ def _github_status_checks(ctx: FeatureContext):
         (output, conclusion) = _decide(ctx, status, final, output, desired_conclusion)
         _push_status(ctx, status, final, conclusion, output = output)
         if conclusion and _state.get("_gh_conclusion") == conclusion:
-            _state["_gh_desired_conclusion"] = desired_conclusion
+            _state["_gh_conclusion_before_hooks"] = desired_conclusion
         if final and extra_batches:
             _send_extra_annotation_batches(ctx, token, check_run_id, output, extra_batches)
 
