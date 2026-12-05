@@ -3233,6 +3233,76 @@ echoes = task(implementation = _echoes, summary = "x", args = {"token": args.str
     assert_eq!(code, Some(0), "{written}");
 }
 
+/// Wait for the run view open on `s` to end `ok`: its header says so once
+/// it ends (` · ok · `, or ` · ok` where the header is cut there).
+fn wait_ended_ok(s: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(30 * SLOW);
+    loop {
+        let screen = s.screen();
+        let header = screen.lines().next().unwrap_or_default().trim_end();
+        if screen.contains("Esc back") && (header.contains(" · ok · ") || header.ends_with(" · ok"))
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "never ended ok:\n{screen}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A run `aspect … --tui` started from a shell, a `$` in its words the
+/// shell's literal (`'--define=X=$HOME'`), runs it as given, and so
+/// does the next session's ↑ Enter, from its record: nothing expands it.
+#[test]
+fn a_shell_literal_dollar_from_a_tui_start_never_expands() {
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    let argv_log = dir.path().join("argv.log");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        ("BASIL_ARGV_LOG", argv_log.to_str().expect("utf-8")),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+    ];
+    let mut s = Session::start(
+        dir.path(),
+        &["build", "//pkg:all", "--define=X=$HOME", "--tui"],
+        &env,
+    );
+    wait_ended_ok(&s);
+    s.keys("\x1b");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("\x1b[A");
+    wait_for_prompt(&s, "build //pkg:all '--define=X=$HOME'", 5);
+    s.keys("\r");
+    wait_ended_ok(&s);
+    s.keys("\x1b");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let given: Vec<String> = std::fs::read_to_string(&argv_log)
+        .expect("Bazel's command lines")
+        .lines()
+        .filter(|l| l.split(' ').any(|w| w == "build"))
+        .filter_map(|l| {
+            l.split(' ')
+                .find(|w| w.starts_with("--define=X="))
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(given, ["--define=X=$HOME"; 2], "the literal, both times");
+}
+
 /// A build typed with bash's `$RANDOM` gets a new number each time it runs
 /// (typed, recalled with ↑, and recalled in the next session, which runs
 /// it from its record), with or without a secret on the line: Bazel is
@@ -3263,19 +3333,9 @@ fn random_runs(line: &str) {
         ("TOKEN", "tok-s3cr3t-1"),
         ("RANDOM", "from-env"),
     ];
-    // Each run opens its view, whose header says `ok` once it ends.
     let run = |s: &mut Session, keys: &str| {
         s.keys(keys);
-        let deadline = Instant::now() + Duration::from_secs(30 * SLOW);
-        let ended = |screen: String| {
-            let header = screen.lines().next().unwrap_or_default().trim_end();
-            screen.contains("Esc back")
-                && (header.contains(" · ok · ") || header.ends_with(" · ok"))
-        };
-        while !ended(s.screen()) {
-            assert!(Instant::now() < deadline, "never ended ok:\n{}", s.screen());
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_ended_ok(s);
         s.keys("\x1b");
         wait_for_prompt(s, "", 30);
     };

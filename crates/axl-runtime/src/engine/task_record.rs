@@ -40,6 +40,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use bazel::bes::sink::summary::Summary;
+
+use crate::engine::shell_vars::{GENERATED_VARS, generated_var};
 use serde::{Deserialize, Serialize};
 
 /// The record's file name in an entry.
@@ -530,37 +532,6 @@ pub fn names_variable(word: &str) -> bool {
     typed_parts(word).iter().any(Result::is_err)
 }
 
-/// bash's generated variables, the ones whose value changes on each
-/// expansion, which the TUI's prompt expands though no environment holds
-/// them ([`generated_var`]).
-pub const GENERATED_VARS: &[&str] = &["RANDOM", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME"];
-
-/// A new value of `name` where it is one of [`GENERATED_VARS`], with bash's
-/// meaning: `RANDOM` 0 to 32767, `SRANDOM` 0 to 2^32-1 (both from the
-/// thread's OS-seeded generator), `EPOCHSECONDS` the seconds since 1970 and
-/// `EPOCHREALTIME` the same with microseconds after a `.`, whatever the
-/// locale (`1796443200.123456`); None
-/// for any other name. As in bash, such a value wins over an environment
-/// variable of the same name, and is no secret.
-pub fn generated_var(name: &str) -> Option<String> {
-    use rand::Rng;
-    let now = || {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-    };
-    match name {
-        "RANDOM" => Some(rand::thread_rng().gen_range(0..32768u32).to_string()),
-        "SRANDOM" => Some(rand::thread_rng().r#gen::<u32>().to_string()),
-        "EPOCHSECONDS" => Some(now().as_secs().to_string()),
-        "EPOCHREALTIME" => {
-            let t = now();
-            Some(format!("{}.{:06}", t.as_secs(), t.subsec_micros()))
-        }
-        _ => None,
-    }
-}
-
 /// `word`, as the TUI keeps a typed word, with each variable's value and
 /// its escapes read, as the TUI's prompt runs it, and the values the
 /// variables gave it, its secrets: a generated variable's from
@@ -659,9 +630,10 @@ impl TypedLine {
 /// `typed.words` (as long) says names a variable with its variables
 /// redacted (`--token=<REDACTED>`), so no value they gave is kept, the
 /// others as they are, as is one whose variables are all generated
-/// ([`GENERATED_VARS`]), whose values are no secret. Where the words cannot be matched (none typed),
-/// every word that holds a value, however short, redacted whole, the
-/// command line then not one to run again.
+/// ([`GENERATED_VARS`]), whose values are no secret; a word that mixes a
+/// secret and a generated one is redacted as the former. Where the words
+/// cannot be matched (none typed), every word that holds a value, however
+/// short, redacted whole, the command line then not one to run again.
 pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) {
     let values: Vec<&String> = typed.values.iter().filter(|v| !v.is_empty()).collect();
     if values.is_empty() {
@@ -1894,42 +1866,12 @@ mod tests {
         assert_eq!(redact_typed(&typed.words[..2], &argv), Vec::<String>::new());
     }
 
-    /// bash's generated variables, with bash's meaning, a new value each
-    /// time: ahead of the environment's value of the name, no secret, and
-    /// a word naming only them kept as it ran beside a secret.
+    /// bash's generated variables ([`GENERATED_VARS`]): ahead of the
+    /// environment's value of the name, no secret, and a word naming only
+    /// them kept as it ran beside a secret.
     #[test]
     fn generated_variables_expand_and_are_no_secret() {
         let digits = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit());
-        for (name, most) in [("RANDOM", 32767u64), ("SRANDOM", u32::MAX as u64)] {
-            let drawn: Vec<String> = (0..8).map(|_| generated_var(name).unwrap()).collect();
-            assert!(
-                drawn
-                    .iter()
-                    .all(|v| digits(v) && v.parse::<u64>().unwrap() <= most),
-                "{drawn:?}"
-            );
-            assert!(drawn.iter().any(|v| *v != drawn[0]), "{name}: {drawn:?}");
-        }
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let secs: u64 = generated_var("EPOCHSECONDS").unwrap().parse().unwrap();
-        assert!(secs.abs_diff(now) <= 1, "{secs} {now}");
-        let real = generated_var("EPOCHREALTIME").unwrap();
-        let (whole, micros) = real.split_once('.').unwrap();
-        assert!(
-            digits(whole) && digits(micros) && micros.len() == 6,
-            "{real}"
-        );
-        assert!(whole.parse::<u64>().unwrap().abs_diff(now) <= 1, "{real}");
-        for name in GENERATED_VARS {
-            assert!(generated_var(name).is_some(), "{name}");
-        }
-        for name in ["HOME", "SECONDS", "random", "RANDOMX", ""] {
-            assert_eq!(generated_var(name), None, "{name}");
-        }
-
         let var = |n: &str| Some(format!("env-{n}"));
         let (out, values) = expand_typed("--x=$RANDOM,${EPOCHSECONDS},$TOKEN", var).unwrap();
         let parts: Vec<&str> = out.trim_start_matches("--x=").split(',').collect();

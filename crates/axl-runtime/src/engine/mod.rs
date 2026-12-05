@@ -36,6 +36,7 @@ pub mod feature;
 pub mod grpc;
 pub mod names;
 pub mod passthrough;
+pub mod shell_vars;
 pub mod r#trait;
 
 pub mod arg;

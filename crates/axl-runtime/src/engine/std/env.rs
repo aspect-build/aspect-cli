@@ -74,7 +74,7 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         heap: Heap<'v>,
     ) -> anyhow::Result<NoneOr<values::StringValue<'v>>> {
         Ok(NoneOr::from_option(
-            crate::engine::task_record::generated_var(name).map(|v| heap.alloc_str(&v)),
+            crate::engine::shell_vars::generated_var(name).map(|v| heap.alloc_str(&v)),
         ))
     }
 

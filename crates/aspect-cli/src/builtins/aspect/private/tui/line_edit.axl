@@ -306,15 +306,15 @@ NOT_SECRET = ["HOME", "USER", "LOGNAME", "PWD", "TMPDIR", "SHELL", "PATH", "LANG
 # `std.env.generated_var`'s): those whose value an `export` passes on
 # as the prompt would want it, and those it would not (the shell's own
 # state, or a value that changes as it runs).
-SHELL_EXPORTABLE = ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]
+SHELL_VARS_TO_EXPORT = ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]
 
-SHELL_ONLY = ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]
+SHELL_VARS_UNEXPORTABLE = ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]
 
-def _unset(name: str) -> str:
+def _unset_why(name: str) -> str:
     """What an unset variable `name` says."""
-    if name in SHELL_EXPORTABLE:
+    if name in SHELL_VARS_TO_EXPORT:
         return "%s is a shell variable, not in the environment; export it first" % name
-    if name in SHELL_ONLY:
+    if name in SHELL_VARS_UNEXPORTABLE:
         return "%s is a shell variable, not in the environment" % name
     return "%s is unset" % name
 
@@ -345,8 +345,8 @@ def read_command(text: str, home: str | None = None, var = None, generated = Non
     `why` says what refuses the line, else None: a
     quote left open, or a `$'…'` whose bytes spell no UTF-8 text; and with
     `var`, an unset variable (`NAME is unset`; for one of
-    `SHELL_EXPORTABLE` or `SHELL_ONLY`, that it is a shell's, and for the
-    former to export it), another expansion (`${…}`'s
+    `SHELL_VARS_TO_EXPORT` or `SHELL_VARS_UNEXPORTABLE`, that it is a
+    shell's, and for the former to export it), another expansion (`${…}`'s
     other forms, `$(…)`, `$((…))`, backticks, a leading `NAME=value`), or
     a pipe or chaining (`|`, `>`, `<`, `;`, `&&`, `||`, a trailing `&`)
     unquoted. `note` is whether `why` is a shell's habit (said in the keys
@@ -430,7 +430,7 @@ def read_command(text: str, home: str | None = None, var = None, generated = Non
                 if not is_generated:
                     value = var(name)
                 if value == None:
-                    return _refused(_unset(name))
+                    return _refused(_unset_why(name))
                 word = (word or "") + value
                 if is_generated:
                     seen = (seen or "") + ref
