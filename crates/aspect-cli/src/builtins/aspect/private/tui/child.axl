@@ -41,6 +41,7 @@ load("../feature/bridge.axl", "SPAWN_KEYS", "add_delta")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/history_query.axl", "history_query")
 load("../lib/history_records.axl", "read_error", "unlinked_under", "unread_why")
+load("../lib/option_origins.axl", "option_origins")
 load("../lib/results_pages.axl", "results_pages")
 load("../lib/term_text.axl", "term_text")
 load("../lib/text.axl", "printable")
@@ -585,12 +586,14 @@ def _update_data(data: dict) -> dict:
         out["bes_streamed_by_bazel"] = data["bes_streamed_by_bazel"]
     return out
 
-def _start_build(s: dict, now_ms: int) -> None:
+def _start_build(s: dict, child: dict, now_ms: int) -> None:
     """A build's first message (or a retried attempt's) starts its own
-    counts (`new_build`)."""
+    counts (`new_build`), with the options its `build` message named
+    (`option_origins`)."""
     if not s.get("building") or s["fresh"]:
         new_build(s, now_ms)
         s["building"] = True
+        s["option_origins"] = child.get("option_origins")
 
 def _echo_line(child: dict, message: dict):
     """The console's first line, from an `echo` message: the folder the run
@@ -664,6 +667,9 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
         # A build started, or a task declared `display = "view"`: the run
         # has its run view from here on (`app.axl`).
         child["has_view"] = True
+        if kind == "build":
+            # Its options, for the build its frames start (`_start_build`).
+            child["option_origins"] = option_origins.read(message)
     elif kind == "terminal":
         child["terminal"] = True
     elif kind == "replaced":
@@ -694,7 +700,7 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
         frame = _frame_lists(message, clean)
         if frame == None:
             return
-        _start_build(s, now_ms)
+        _start_build(s, child, now_ms)
         if frame[4] and True in frame[4]:
             child["bazel_seen"] = True
         _unreceived(s, max(0, _field(message, "dropped", "int", 0)))
@@ -705,7 +711,7 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
             s["progress"] = progress
             s["phase"] = progress[0]
     elif kind == "events":
-        _start_build(s, now_ms)
+        _start_build(s, child, now_ms)
         named = _field(message, "path", "string", "")
         path = _kept_file(s, named)
         if path != None:

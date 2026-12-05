@@ -49,7 +49,7 @@ load(
 load("@aspect//bazel/console.axl", "bazel_console")
 load("@aspect//bazel/exec_log.axl", "bazel_exec_log")
 load("@aspect//bazel/flags.axl", "bazel_flags")
-load("@aspect//bazel/rc.axl", "bazel_rc")
+load("@aspect//bazel/rc.axl", "bazel_rc", "flags_and_origins")
 load("@aspect//bazel/trait.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "exit_code_of", "may_retry", "retry_attempts")
 load("../private/lib/text.axl", "join_url")
 
@@ -97,6 +97,8 @@ _Invocation = record(
     dropped = field(list[str]),
     # A flag, or a `(flag, version constraint)` pair the spawn resolves.
     rc_flags = field(list[str | (str, str)]),
+    # Where each of `rc_flags` came from, its `flag_origins` label.
+    rc_flag_origins = field(list[str]),
     results_url = field(str),
     bazel_streams_bes = field(bool),
     announce_version = field(bool),
@@ -224,10 +226,10 @@ def _resolve(ctx, command: str, checked_sidecars: list = []) -> _Invocation:
 
     # Post-rc flag hooks: features (e.g. deployment auth) inject flags computed
     # from the resolved rc; appended to each spawn after rc expansion.
-    rc_flags = bazel_rc.hook_flags(ctx, rc, command)
+    hook_flags = bazel_rc.hook_flags(ctx, rc, command)
 
     patterns, pattern_flags = resolve_targets(ctx, rc, command)
-    rc_flags.extend(pattern_flags)
+    own_flags = list(pattern_flags)
 
     # The advertised build-result viewer; reaches the CI surfaces through the
     # results handle. Only Bazel's own BES module reads `--bes_results_url` (to
@@ -235,10 +237,11 @@ def _resolve(ctx, command: str, checked_sidecars: list = []) -> _Invocation:
     # id), so the flag rides only that path — the CLI-streamed path announces
     # the URL itself. A value the user already set is never overridden.
     results_url = advertised_results_url(trait.bes_results_sources, rc, sinks, command)
-    rc_flags.extend(bes_results_url_flag(trait.bes_results_sources, rc, command))
+    own_flags.extend(bes_results_url_flag(trait.bes_results_sources, rc, command))
 
     max_attempts = retry_attempts(ctx)
-    rc_flags.extend(bazel_flags.eviction_retries(ctx, rc, command, max_attempts))
+    own_flags.extend(bazel_flags.eviction_retries(ctx, rc, command, max_attempts))
+    (rc_flags, rc_flag_origins) = flags_and_origins(hook_flags = hook_flags, own_flags = own_flags)
 
     return _Invocation(
         ctx = ctx,
@@ -249,6 +252,7 @@ def _resolve(ctx, command: str, checked_sidecars: list = []) -> _Invocation:
         sinks = sinks,
         dropped = dropped,
         rc_flags = rc_flags,
+        rc_flag_origins = rc_flag_origins,
         results_url = results_url,
         bazel_streams_bes = bes_streamed_by_bazel(trait.bes_results_sources, rc, command),
         announce_version = announce_version,
@@ -313,6 +317,8 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
     # handle binds to exactly one build.
     xl = bazel_exec_log.open(inv.trait)
 
+    (call_flags, call_flag_origins) = flags_and_origins(own_flags = _capture_flags(inv.output_processor) + extra_flags)
+
     def start():
         if inv.command == "test":
             return inv.ctx.bazel.test(
@@ -323,7 +329,8 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 announce_version = inv.announce_version,
                 announce_command = inv.announce_command,
                 output = inv.output_processor,
-                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                flags = inv.rc_flags + call_flags,
+                flag_origins = inv.rc_flag_origins + call_flag_origins,
                 *inv.patterns
             )
         else:
@@ -335,7 +342,8 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 announce_version = inv.announce_version,
                 announce_command = inv.announce_command,
                 output = inv.output_processor,
-                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                flags = inv.rc_flags + call_flags,
+                flag_origins = inv.rc_flag_origins + call_flag_origins,
                 aspects = aspects,
                 *inv.patterns
             )

@@ -905,6 +905,26 @@ def _test_files(ctx):
     }]))
     _eq("its failures from the record's summary", [(r["label"], r["files"]) for r in cut["fails"]], [("//a:b", [("Genrule-1.stderr", "kept:" + tmp + "/bazel/1/actions/a/Genrule-1.stderr")])])
     _eq("Bazel's raw log the history's copy, its exit Bazel's", (cut["log_path"], cut["bazel_exit"]), (tmp + "/bazel/1/console.log", 1))
+    _eq("a build whose folder kept no options: none", cut["builds"][-1]["snapshot"]["option_origins"], None)
+
+    # Its options with where each came from, as its history folder keeps
+    # them, in the Details tab as the live run showed them.
+    ctx.std.fs.write(tmp + "/bazel/1/option_origins.json", json.encode({
+        "options": [{"option": "--jobs=8", "kind": "rc_file", "path": ".bazelrc", "line": 12, "section": "build:ci", "requested_by": [0, 7, "x"]}, "junk", {"kind": "trait"}],
+        "requests": [{"flag": "--config=ci", "config": "ci", "kind": "command_line"}],
+        "omitted": 3,
+    }))
+    origins = past_run(files, _record("cccc0002", "failed", dir = tmp, bazel = [{
+        "command": "build",
+        "exit_code": 1,
+        "build_events": tmp + "/bazel/1/build_events.binpb",
+        "option_origins_file": tmp + "/bazel/1/option_origins.json",
+    }]))
+    origins_state = dict(files, search = new_search())
+    show_run(origins_state, origins)
+    tui_run_view.show_tab(origins_state, "details")
+    origins_screen = _visible(render(origins_state, 160, 60))
+    _eq("its options and their origins in Details", ("--jobs=8 ← .bazelrc:12 build:ci · via --config=ci typed" in origins_screen, "and 3 more, not kept" in origins_screen, "junk" in origins_screen), (True, True, False))
     cut_state = dict(files, search = new_search())
     show_run(cut_state, cut)
     cut_state["panes"] = True
@@ -1239,7 +1259,7 @@ def _run_messages():
         {"t": "task", "id": tid, "ms": 0},
         {"t": "echo", "cwd": "/Users/u/src/other", "argv": ["/bin/aspect", "build", "//a:b", "--token=<REDACTED>", "--task:id", tid], "ms": 0},
         {"t": "cli", "lines": [["▸ Build", [], "▸ Build", 1]], "ms": 5},
-        {"t": "build", "verb": "build", "ms": 6},
+        {"t": "build", "verb": "build", "option_origins": {"options": [{"option": "--jobs=8", "kind": "rc_file", "path": ".bazelrc", "line": 12, "section": "build:ci", "requested_by": [0]}, {"option": "--keep_going", "kind": "trait", "field": "BazelTrait.extra_flags"}], "requests": [{"flag": "--config=ci", "config": "ci", "kind": "command_line"}]}, "ms": 6},
         {"t": "frame", "lines": ["INFO: Analyzed target //a:b (1 packages loaded).", "INFO: Found 1 target..."], "links": [[], []], "colours": ["", ""], "kinds": ["info", "info"], "bazel": [True, True], "seqs": [2, 4], "dropped": 0, "progress": ["[1 / 3] 1 action running", "    Compiling a.cc; 1s"], "cli": [["a hook's print", [], "a hook's print", 3]], "all_actions": True, "ms": 400},
         {"t": "spawns", "delta": {"spawns": 3, "spawn_hits": 1, "runners": {"linux-sandbox": 2, "remote cache hit": 1}, "log_kinds": {"ran": 2, "remote": 1}}, "slowest": [[1200, "CppCompile", "//a:b"], [800, "Genrule", "//a:c"]], "ms": 900},
         {"t": "update", "data": {"aspect_results_url": "https://app.aspect.build/x"}, "ms": 950},
@@ -1276,6 +1296,7 @@ def _test_bridge(ctx):
     _eq("muted", live["colour_of"].get(live["log"][0], "").startswith(term_text.c("muted")) if term_text.c("muted") else True, True)
     _eq("lines in the order they arrived", [l for l in live["log"] if l][1:8], ["▸ Build", "INFO: Analyzed target //a:b (1 packages loaded).", "a hook's print", "INFO: Found 1 target...", "ERROR: /ws/a/BUILD:3:1: Compiling a.cc failed: (Exit 1)", "INFO: Elapsed time: 1.2s", "✗ Failed build in 1.3s (exit 1)"])
     folded = live["builds"][-1]["snapshot"]
+    _eq("its options from its build message, kept as it folded", [o["option"] for o in folded["option_origins"]["options"]], ["--jobs=8", "--keep_going"])
     _eq("the execution log's counts", (folded["counts"]["spawns"], folded["counts"]["log_kinds"]["remote"], folded["counts"]["runners"]["linux-sandbox"]), (3, 1, 2))
     _eq("its slowest", folded["spawn_slowest"][0], (1200, "CppCompile", "//a:b"))
     _eq("the build timed as sent", live["builds"][-1]["ms"], 1230 - 400)

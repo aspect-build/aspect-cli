@@ -240,7 +240,9 @@ impl Expander<'_> {
     /// Expanded options inherit `requester`'s `version_condition` when they carry
     /// none of their own, so version-gated config sections propagate correctly,
     /// and its section and source unless defined under `common` (see
-    /// [`expand_configs`]).
+    /// [`expand_configs`]). Each keeps its own `origin`, the rc line that
+    /// defined it, and takes the chain of requests that expanded it as its
+    /// `requested_by`, innermost first.
     fn expand_config(
         &self,
         config_name: &str,
@@ -274,14 +276,7 @@ impl Expander<'_> {
                 .first()
                 .map(|(_, section)| section.clone())
                 .unwrap_or_else(|| section.clone());
-            let mut requested_by = vec![request];
-            requested_by.extend(
-                self.requests
-                    .borrow()
-                    .iter()
-                    .rev()
-                    .map(|(request, _)| request.clone()),
-            );
+            let requested_by = self.chain(request);
             let defined_elsewhere = self.rc.defines_config(config_name);
             let skips = |policy: &SkipPolicy| {
                 policy.names.contains(&config_name)
@@ -323,7 +318,9 @@ impl Expander<'_> {
             .borrow_mut()
             .push((position, config_name.to_owned(), platform));
 
+        let requested_by = self.chain(request.clone());
         for opt in &mut config_opts {
+            opt.requested_by = requested_by.clone();
             if opt.version_condition.is_none() {
                 opt.version_condition = requester.version_condition.clone();
             }
@@ -339,6 +336,21 @@ impl Expander<'_> {
         self.requests.borrow_mut().pop();
         ancestor_chain.pop();
         expanded
+    }
+
+    /// `request` and the requests being expanded that led to it, innermost
+    /// first: the chain an error names, and an expanded option's
+    /// `requested_by`.
+    fn chain(&self, request: ConfigRequest) -> Vec<ConfigRequest> {
+        let mut chain = vec![request];
+        chain.extend(
+            self.requests
+                .borrow()
+                .iter()
+                .rev()
+                .map(|(request, _)| request.clone()),
+        );
+        chain
     }
 
     /// The options `config_name` defines for the command, as written: every

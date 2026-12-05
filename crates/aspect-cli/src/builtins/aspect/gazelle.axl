@@ -481,7 +481,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
 
     # The bazelrc is the build's only input: per-invocation endpoint auth
     # joins it rather than riding alongside as flags.
-    rc = bazel_rc.with_flags(ctx, rc, endpoint_auth_flags)
+    rc = bazel_rc.with_flags(ctx, rc, hook_flags = endpoint_auth_flags)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))

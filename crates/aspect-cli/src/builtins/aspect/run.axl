@@ -310,7 +310,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
 
     # The bazelrc is the build's only input: per-invocation endpoint auth
     # joins it rather than riding alongside as flags.
-    rc = bazel_rc.with_flags(ctx, rc, bazel_rc.hook_flags(ctx, rc, "build"))
+    rc = bazel_rc.with_flags(ctx, rc, hook_flags = bazel_rc.hook_flags(ctx, rc, "build"))
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))

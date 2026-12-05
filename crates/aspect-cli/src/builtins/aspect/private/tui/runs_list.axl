@@ -29,6 +29,7 @@ load("./runs.axl", "tui_runs")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/history_query.axl", "history_query")
 load("../lib/history_records.axl", "MONTHS", "WEEKDAYS", "build_number", "civil", "command_line", "command_parts", "dropped_line", "local_parts", "read_error", "show_lines", "unlinked_under", "unread_why")
+load("../lib/option_origins.axl", "option_origins")
 load("../lib/results_pages.axl", "results_pages")
 load("../lib/term_text.axl", "term_text")
 load("../lib/text.axl", "printable")
@@ -1265,6 +1266,14 @@ def _use_index(s: dict, record: dict, build: dict, folder: str) -> None:
     }
     use_kept_logs(s, record.get("dir", ""), build, actions = actions, folder = folder, attempts = attempts, indexed = indexed)
 
+def _kept_option_origins(s: dict, build: dict) -> dict | None:
+    """A past build's options and where each came from, as its history
+    folder kept them (`option_origins_file`, `option_origins.read`); None
+    where it kept none, or they do not read."""
+    path = build.get("option_origins_file")
+    got = s["read"](path, _MAX_INDEX_BYTES) if type(path) == "string" and path else None
+    return option_origins.read({"option_origins": json.try_decode(got[0], None) if got != None and got[1] == 0 else None})
+
 def keep_logs(run: dict, record) -> None:
     """Point a run the TUI showed (live once ended, or read back) at the
     logs the history kept of its builds, as a run read back from the
@@ -1290,14 +1299,16 @@ CUT_STREAM = "event stream ended early"
 def _replay_build(s: dict, record: dict, build: dict, events: str, stream) -> None:
     """One of a past run's Bazel invocations into `s`, as the live screen
     took it: its kept `events`, opened as `stream`
-    (`bazel.build_events.read`, `take_event`), its failures pointed at the
-    history's copies of their logs (`use_kept_logs`), Bazel's raw log the
-    history's copy beside them (`console.log`), its profile there
+    (`bazel.build_events.read`, `take_event`), with its options as its
+    history kept them (`option_origins`, `_kept_option_origins`), its failures
+    pointed at the history's copies of their logs (`use_kept_logs`), Bazel's
+    raw log the history's copy beside them (`console.log`), its profile there
     (`profile_path`) and its exit code (`bazel_exit`), then folded to a row
     (`end_build`), timed by its record; one whose stream was cut short says
     so on its row, and one still being written is in progress."""
     _new_build(s, 0)
     s["building"] = True
+    s["option_origins"] = _kept_option_origins(s, build)
     s["stream_cut"] = False
     s["in_progress"] = False
     s["build_command"] = build.get("command", "")
