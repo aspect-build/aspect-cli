@@ -848,6 +848,23 @@ def _test_generated(ctx):
         got = read(text)
         _eq("%s: a longer name is its own" % text, (words == None or got["run_argv"] == words, got["why"]), (True, why))
     _eq("${RANDOM}X: the number, then X", _digits(read("x ${RANDOM}X")["run_argv"][1].removesuffix("X")), True)
+    for text, shown, runs in [
+        ("x $RANDOM\"X\"", "${RANDOM}X", None),
+        ("x $TOKEN\"_x\"", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x \"$TOKEN\"_x", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN'_x'", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN\\_x", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN$'_x'", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN/x", "$TOKEN/x", "s3cr3t-value/x"),
+        ("x \"$TOKEN\"", "$TOKEN", "s3cr3t-value"),
+        ("x \"$TOKEN\"\"\"/x", "$TOKEN/x", "s3cr3t-value/x"),
+    ]:
+        got = read(text)
+        _eq("%s: kept as %s" % (text, shown), got["typed_argv"][1], shown)
+        if runs != None:
+            _eq("%s: runs" % text, got["run_argv"][1], runs)
+            again = read("x " + history_query.typed_word(got["typed_argv"][1]))
+            _eq("%s: recalled, runs the same" % text, (again["why"], again["run_argv"]), (None, got["run_argv"]))
     for name in ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]:
         _eq("$%s: a shell's own, to export" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment; export it first" % name, True))
     for name in ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]:

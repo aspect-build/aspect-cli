@@ -33,10 +33,10 @@ pub use aspect::auth::{
 
 pub mod error;
 pub mod feature;
+pub mod generated_vars;
 pub mod grpc;
 pub mod names;
 pub mod passthrough;
-pub mod shell_vars;
 pub mod r#trait;
 
 pub mod arg;

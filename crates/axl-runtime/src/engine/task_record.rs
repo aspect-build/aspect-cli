@@ -40,9 +40,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use bazel::bes::sink::summary::Summary;
-
-use crate::engine::shell_vars::{GENERATED_VARS, generated_var};
 use serde::{Deserialize, Serialize};
+
+use crate::engine::generated_vars::{GENERATED_VARS, generated_var};
 
 /// The record's file name in an entry.
 pub const FILE_NAME: &str = "task.json";
@@ -631,7 +631,8 @@ impl TypedLine {
 /// redacted (`--token=<REDACTED>`), so no value they gave is kept, the
 /// others as they are, as is one whose variables are all generated
 /// ([`GENERATED_VARS`]), whose values are no secret; a word that mixes a
-/// secret and a generated one is redacted as the former. Where the words
+/// secret and a generated one has each of its variables redacted, the
+/// generated one's value too. Where the words
 /// cannot be matched (none typed), every word that holds a value, however
 /// short, redacted whole, the command line then not one to run again.
 pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) {

@@ -204,8 +204,11 @@ def task_words(record: dict, home: str | None = None) -> str:
     command without `aspect` (the header fits it to its width); typed, only
     its words before the first flag, as a flag's value may be a secret the
     history redacts; `…` for the rest. The ID the TUI gave it
-    (`--task:id=`, `app.axl`'s `_with_id`) is no part of what was typed."""
+    (`--task:id=`, `app.axl`'s `_with_id`) is no part of what was typed.
+    Words no prompt read (`typed_argv` None: a `--tui` start's) are shown
+    as a shell would echo them, never read as typed form."""
     typed = (record.get("typed_argv") or record["run_argv"]) if record.get("run_argv") != None else None
+    show = history_query.typed_word if record.get("typed_argv") != None else history_query.shown_word
     if typed != None:
         typed = [w for w in typed if not w.startswith("--task:id=")]
         words = []
@@ -213,7 +216,7 @@ def task_words(record: dict, home: str | None = None) -> str:
             if w.startswith("-"):
                 break
             words.append(w)
-        return " ".join([history_query.typed_word(w, home) for w in words] + (["…"] if len(words) < len(typed) - 1 else []))
+        return " ".join([show(w, home) for w in words] + (["…"] if len(words) < len(typed) - 1 else []))
     return history_query.command(record, home, typed = True).removeprefix("aspect").strip()
 
 def _task_kind(record: dict) -> str:
