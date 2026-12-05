@@ -1114,8 +1114,10 @@ struct Dir {
     visit: Visit<Config>,
     /// What generation reads of its sources, per language.
     srcs: Arc<Vec<LangSources>>,
-    generated: Option<Generated>,
-    visited: Option<Visited>,
+    /// Boxed, as `visited` is, since a run holds every directory's `Dir` and
+    /// a directory holds at most one of the two at a time.
+    generated: Option<Box<Generated>>,
+    visited: Option<Box<Visited>>,
     /// Messages to report when the walk's are.
     events: Vec<Event>,
     /// `map_kind` lookup errors, reported with the walk's.
@@ -2333,11 +2335,11 @@ impl Session {
         }
         e.carried = false;
         if let Some(r) = &e.resolved {
-            d.visited = Some(r.visited.clone());
+            d.visited = Some(Box::new(r.visited.clone()));
         } else if let Some(m) = &e.merged {
-            d.visited = Some(m.visited.clone());
+            d.visited = Some(Box::new(m.visited.clone()));
         } else if let Some(g) = &e.generated {
-            d.generated = g.generated.clone();
+            d.generated = g.generated.clone().map(Box::new);
         }
     }
 
@@ -2347,6 +2349,7 @@ impl Session {
         st.walk_log.extend(walked.log);
         st.configured.extend(walked.configured);
         let mut out = Vec::with_capacity(walked.visits.len());
+        st.dirs.reserve_exact(walked.visits.len());
         for visit in walked.visits {
             out.push(DirInfo {
                 id: st.dirs.len(),
@@ -2821,7 +2824,7 @@ impl Pipeline for Session {
             let d = &mut st.dirs[i];
             d.events.extend(out.events);
             d.walk_errors.extend(out.walk_errors);
-            d.generated = out.generated;
+            d.generated = out.generated.map(Box::new);
             d.provided = out.provided;
             d.entries = memo::Entries {
                 generated: entry,
@@ -2873,7 +2876,7 @@ impl Pipeline for Session {
         }
         let slots: Vec<Mutex<Option<Generated>>> = ids
             .iter()
-            .map(|&i| Mutex::new(st.dirs[i].generated.take()))
+            .map(|&i| Mutex::new(st.dirs[i].generated.take().map(|g| *g)))
             .collect();
         let all = std::mem::take(&mut st.dirs);
         drop(st);
@@ -2901,7 +2904,7 @@ impl Pipeline for Session {
                 d.entries.merged = Some(memo.keep_merge(&d.visit.rel, g, &visited, events.clone()));
             }
             d.events.extend(events);
-            d.visited = Some(visited);
+            d.visited = Some(Box::new(visited));
         }
         Ok(())
     }
@@ -3064,7 +3067,7 @@ impl Pipeline for Session {
         }
         let slots: Vec<Mutex<Option<Visited>>> = ids
             .iter()
-            .map(|&i| Mutex::new(st.dirs[i].visited.take()))
+            .map(|&i| Mutex::new(st.dirs[i].visited.take().map(|v| *v)))
             .collect();
         let merged: Vec<Option<Arc<memo::MergeEntry>>> = ids
             .iter()
@@ -3112,7 +3115,7 @@ impl Pipeline for Session {
                 d.entries.resolved = Some(r);
             }
             if v.is_some() {
-                d.visited = v;
+                d.visited = v.map(Box::new);
             }
         }
         Ok(())
