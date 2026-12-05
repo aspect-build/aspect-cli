@@ -306,31 +306,51 @@ Peak memory is now 1.2x to 1.7x the reference's (36-65 MB against 31-39 MB on
 the two smallest, 240-258 MB against 151-180 MB on cockroach), from 1.2x to
 1.9x before, and no cell is slower than before.
 
+### Three representation costs
+
+Three costs beyond the reference's remained after those commits, each a few
+percent of the peak, and three more commits remove them:
+
+- `51bbb3470`: an `ImportSpec` and a `Symbol` held their language as a
+  `String`, an allocation for each import a rule provides, held in its private
+  data and again in its index record (1,080,000 imports on `globdir`); they now
+  share an `Arc<str>` per language and thread.
+- `074c73175`: `AttrValue` was 80 bytes, as large as its inline `Import`, with
+  `Glob`'s two vectors inline too; both are boxed, making it 32.
+- `eb2ba4e61`: a rule the merge inserted into a file was a copy, the generated
+  rule kept for the merge after resolution to match by; the file's rule is now
+  the generated rule, as in Gazelle.
+
+Live peak (counting wrapper, one run each): `glob` 165.2 to 152.4 MB, `globdir`
+276.5 to 251.8 MB, and 0.8 and 1.7 million fewer allocations. Timed against
+`89796182f`, both `profiling` builds, every run of both writing the reference's
+files: on the trees, 3 rounds of cold runs, interleaved, load 8.7-19.5,
+medians:
+
+| tree | wall s before / after | user s before / after | peak RSS MB before / after |
+|---|---|---|---|
+| glob | 1.58 / 1.42 | 1.33 / 1.28 | 255 / 243 |
+| list | 1.53 / 1.43 | 1.32 / 1.29 | 255 / 242 |
+| globdir | 1.93 / 1.85 | 2.16 / 2.07 | 418 / 397 |
+| listdir | 1.96 / 1.92 | 2.15 / 2.08 | 432 / 397 |
+
+On the repositories above (`tier2 bench`, 5 rounds of one run per cell,
+interleaved, load 7.6-17.4), no cell's median wall time rose by more than
+2 ms, cockroach's fell 1-15 ms, and its peak RSS fell 9-21 MB (to 218-249 MB).
+
 ### What remains
 
-On `glob`, 163 MB of live data at the peak against the reference's 167 MB RSS;
+On `glob`, 152 MB of live data at the peak against the reference's 167 MB RSS;
 the RSS gap is mimalloc's secure mode over that, as on the repositories above.
 What is live is what Gazelle's pipeline holds until it writes: every
 directory's generated rules with their syntax trees, the merged files, the
 index's records (330,000 imports on `glob`, 1,080,000 on `globdir`) and the
-rules' private data, the JS imports each rule resolves. Three representation
-costs remain beyond the reference's, each a few percent of the peak:
-
-- An `ImportSpec` carries its language as a `String`, a heap allocation for
-  each of the 1,080,000 imports on `globdir`; interning it (`Arc<str>` or an
-  index) would save that allocation, but changes a type every language's
-  Starlark sees.
-- `AttrValue` is 80 bytes because `Import` (80 bytes) and `Glob` (two vectors
-  and a flag) are inline; boxing both makes it 32, saving about 10 MB of the
-  rules' private data on `globdir`.
-- A rule the merge inserts into a file is a copy of the generated rule, which
-  the run also keeps for the post-resolve merge to match by (13 MB on
-  `globdir`); sharing it would need the file to hold its rules behind `Rc`.
+rules' private data, the JS imports each rule resolves.
 
 The directory-mode trees spend more CPU than the reference (2.1 s user against
 1.0 s): 10,000 `generate` calls, each on a fresh worker, run JS's AXL where the
 reference runs compiled Go, and reading 40,000 sources on eight threads costs
-4.5 s of system time against 2.8 s. Wall time stays ahead (1.9-2.0 s against
+4.5 s of system time against 2.8 s. Wall time stays ahead (1.9 s against
 2.1-2.3 s).
 
 ## What `aspect configure` lacks to run these cases
