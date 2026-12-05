@@ -1,1 +1,9 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
 # gazelle:cc_parsing_errors error
+
+cc_binary(
+    name = "main",
+    srcs = ["main.cc"],
+    deps = ["@fmt"],
+)

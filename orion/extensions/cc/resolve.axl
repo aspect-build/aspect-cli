@@ -325,8 +325,7 @@ def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
     if errors:
         ctx.report("info", "Found %d error(s):" % len(errors))
         for e in errors:
-            ctx.report("info", "  " + e)
-        fail("gazelle_cc found %d error(s)" % len(errors), code = "unresolved-include")
+            ctx.report("failing", "  " + e, code = "unresolved-include")
     if public["all"]:
         rule.set_attr("deps", _build(public))
     if private != None and private["all"]:

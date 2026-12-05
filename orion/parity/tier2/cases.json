@@ -3842,8 +3842,7 @@
           "expected": "baselines/geligeli-cpp_formatting/fuzz/s101-48.patch",
           "exit_code": 1,
           "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; failure cc/unresolved-include <- edit-imports:add:cc",
-          "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 48",
-          "note": "open, cause known: gazelle_cc collects unresolved-include errors (cc_unresolved_deps error) during resolution and reports them in its AfterResolvingDeps hook with os.Exit(1), after Gazelle v2 has written every BUILD file, so the reference writes its full output and exits 1. Orion's cc extension fail()s in resolve, a critical error, so the run writes nothing. Matching needs an API way for a language to fail the run after resolution without suppressing output (an after-resolve hook, or an error severity that exits non-zero but writes)"
+          "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 48"
         },
         {
           "id": "geligeli-cpp_formatting/fuzz/s101-14",
@@ -3853,8 +3852,7 @@
           "expected": "baselines/geligeli-cpp_formatting/fuzz/s101-14.patch",
           "exit_code": 1,
           "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; failure cc/unresolved-include; load-missing @rules_cc//cc:defs.bzl; rule-missing cc_library <- rename-file:cc:*.cpp->*.cpp",
-          "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 14",
-          "note": "open: same cause as s101-48"
+          "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 14"
         }
       ]
     },

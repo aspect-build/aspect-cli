@@ -475,14 +475,13 @@ def _find_empty(ctx: orion.GenerateContext, infos: list[dict[str, typing.Any]], 
         out.append((rule.kind, rule.name))
     return out
 
-def _fail_on_errors(ctx: orion.GenerateContext, errors: list[tuple]) -> None:
-    """gazelle_cc's error mode: the collected errors reported together, then the run fails, writing nothing."""
+def _report_errors(ctx: orion.GenerateContext, errors: list[tuple]) -> None:
+    """gazelle_cc's error mode: the collected errors reported together, at severity `failing`, so the run writes every file and then exits non-zero."""
     if not errors:
         return
     ctx.report("info", "Found %d error(s):" % len(errors))
     for path, e in errors:
-        ctx.report("info", "  " + e, path = path)
-    fail("gazelle_cc found %d error(s)" % len(errors), code = "source-parse-error")
+        ctx.report("failing", "  " + e, path = path, code = "source-parse-error")
 
 def generate(ctx: orion.GenerateContext) -> None:
     """gazelle_cc's `GenerateRules`."""
@@ -491,7 +490,7 @@ def generate(ctx: orion.GenerateContext) -> None:
         return
     parse_errors = []
     infos = _collect_file_infos(ctx, cfg, parse_errors)
-    _fail_on_errors(ctx, parse_errors)
+    _report_errors(ctx, parse_errors)
     info = _rules_info(ctx)
     ctx.index_dirs(_rels_to_index(cfg, infos))
     if not cfg["generate"]:
