@@ -394,11 +394,14 @@ Gazelle's `KindInfo` semantics, reimplemented:
 
 #### Kind change
 
-For a generated rule with `change_kind` or `lacks` and the one existing rule of its
-name, before `map_kind` renames either:
+For a generated rule with `change_kind` or `lacks`, or an empty rule with
+`change_kind`, and the one existing rule of its name, before `map_kind` renames
+either:
 
 1. **Does the kind change?** With `change_kind`, when the two merge as different
-   kinds: each kind is followed to the end of its `map_kind` chain, and an existing
+   kinds: each kind is followed to the end of its `map_kind` chain (the generated
+   rule's from its `map_kind_key` when a directive maps the key, a rule whose kind
+   changes taking the key too; see [Group map_kind](#group-map_kind)), and an existing
    `alias_kind` wrapper is read as the kind it wraps, as the merge matches rules. The
    old kind's merge info is the one the ownership query answers with (the declared
    kind whose chain ends at the existing rule's kind).
@@ -651,6 +654,127 @@ The `orion-only` parity suite pins these cases (`glob_migration`,
 in `orion/parity/languages`; `crates/orion-core/tests/globs.rs` and the merge's unit
 tests cover the rest, among them that the merge agrees with the ownership query in
 every mode.
+
+#### Group map_kind
+
+A JS source group may map to a kind of its own, which aspect-gazelle's JS does not
+do (aspect-gazelle#443, open, proposes it; aspect-gazelle#222, open, proposes a
+`js_rule_kind` directive for the same need). JS generates a test group as
+`ts_project(testonly = True)`, which compiles the tests but runs nothing, and a
+repository's test runner is one of many rules (`jest_test`, a vitest rule, `js_test`
+with an `entry_point`), each with its own attributes, so the generator names none.
+A plain `map_kind ts_project ...` maps every group at once. With a group mapping, a
+repository's own macro, which wraps `ts_project` and its runner, replaces the test
+group's rule:
+
+```
+# gazelle:map_kind ts_project:{dirname}_tests jest_test //tools:jest.bzl
+```
+
+**The core** knows no groups. A `map_kind` key may be qualified, `<kind>:<qualifier>`;
+the core stores it under the key as written, with the kind before the `:` as the
+replacement's from-kind, so a rule of the replacement kind in a directory only
+indexed is read as that kind by the meta-resolver (and so indexed by its language).
+A language emits a rule with `map_kind_key = "<kind>:<qualifier>"` (`ctx.targets.add`
+and `ctx.targets.empty`), and the core renames it by the key's chain instead of its
+kind's, records the replacement for load fixing and the meta-resolver (the rule's own
+kind as the from-kind, ahead of the directory's qualified mappings), and compares
+kinds with it in the kind-change step. An existing rule the step changes takes the
+generated rule's key, so `map_kind` renames the two alike. A key no directive in
+effect maps leaves the rule to its kind's mapping. Nothing else reads qualified keys,
+so a repository without them runs as before.
+
+**JS** reads `map_kind` directives (it declares the directive besides the core) and
+takes those whose key is `ts_project:<group>`, after the directory's own JS
+directives, so a group or a naming convention declared below the directive in the
+same file counts:
+
+- **The group** is named by its target name where the directive is declared, as
+  every JS directive naming a group (`js_visibility`, `js_files`, `js_import`): the
+  default groups as `{dirname}` and `{dirname}_tests`, or their names under
+  `js_project_naming_convention` and `js_tests_naming_convention`, a custom group by
+  its name. The mapping belongs to the group, not the name: it is inherited down the
+  tree, a rename below keeps it, and the nearest mapping of the group wins
+  (`inherit_renamed`, `renamed_group`). A name no group has where the directive is
+  declared fails the run, as for those directives.
+- **The `ts_project:<group>` key covers the whole group**, generated as `ts_project`
+  or, without transpiled sources, as `js_library` (`js_group`); the macro gets the
+  attributes JS generates for either. `js_library:<group>` fails the run, naming the
+  key to use.
+- **The target** is any kind but one JS generates, which would give a rule another
+  kind's shape, except `ts_project`, which resets the group to the plain mappings for
+  the subtree (`reset`).
+- **Group mapping beats plain mapping** for the group's rules; the plain mapping of
+  `ts_project` still applies to the other groups (`combo`), and a plain `map_kind`
+  of the group's kind chains on from it, renaming existing rules as for any mapped
+  kind (`chain`).
+- **The group's rules** are those of its name whose kind is a source kind, as
+  before, or one the group's mappings here or above named (an overridden or reset
+  one included), or one `map_kind` chains such a kind to. JS takes over their
+  `srcs`, kept entries and pinned values included (`keep_attr`), and a group with
+  no sources deletes its rule (`now_empty`, `regrouped_all`).
+- **Kind changes in both directions** go through the core's kind-change step,
+  transactionally: an existing `ts_project`, `js_library` or plainly mapped rule
+  becomes the group's kind when a mapping is added (`added`, `from_js_library`), and
+  a rule of the kind an overridden or reset mapping named takes the new kind
+  (`override`, `reset`), or is deleted when the group has no sources there, through
+  `ctx.targets.empty(..., change_kind = True)` (`reset/empty`).
+- **`# keep`:** a kept rule keeps its kind and every attribute, as for any kind
+  change; the generated rule then meets a rule of its name and another kind, which
+  the merge leaves alone (`keep_rule`).
+- **Loads** follow the mapping as `map_kind`'s do: the macro's load is added where a
+  rule uses it and dropped when the group's rule goes and nothing else uses it
+  (`now_empty`, `regrouped_all`), and a load of a source kind no rule uses any more
+  goes (`from_js_library`).
+
+Decisions, each taken where #443's design and Orion's core part:
+
+- **`map_kind` syntax, not a JS directive.** #443's syntax, so a repository that
+  adopts it in aspect-gazelle runs unchanged, and the rename is what `map_kind` does:
+  the core's chain, load fixing, kind info, meta-resolver and kind-change step apply
+  as to any mapping. #222's `js_rule_kind` would add a JS kind (`js_test`) whose
+  rules_js shape (`entry_point`, `data`) is not the generated one and still need a
+  `map_kind`, and would make aspect-gazelle delete hand-written `js_test` rules.
+- **No `alias_kind`.** #443 requires (and defaults) `alias_kind <macro> ts_project`,
+  so Gazelle merges, indexes and resolves the macro's rules as `ts_project`. Orion's
+  core maps the rule by its key, so the merge matches the renamed rule, the
+  meta-resolver reads the macro as the generated kind, and an indexed-only directory
+  reads it as the key's kind; the directive is neither required nor checked, and one
+  a user declares is harmless.
+- **No pseudo-kind.** #443 emits a rule of kind `ts_project:<group>` for a new rule
+  so Gazelle adds the load, and `ts_project` with the macro's `alias_kind` for an
+  existing one. Orion's rule is always the generated kind, renamed by its key.
+- **A key naming no group fails where it is declared**, as other JS group
+  directives do, where #443 warns at the end of the run about groups no visited
+  directory defined; a run of some directories then cannot warn wrongly, and a typo
+  fails at once. A mapping for a custom group is declared where the group is.
+- **A key that maps two groups fails.** The core keys mappings by the key as
+  written, so a directory whose key names another group than the same key does
+  above (`{dirname}_unit` as the renamed tests group at the root and a custom group
+  below) would replace the mapping of the first group; JS fails the run
+  (`js_group_map_kind_key_conflict`).
+- **`ts_project` resets** where #443 refuses every built-in kind, so a subtree can
+  turn a group mapping off; the other kinds JS generates fail
+  (`js_group_map_kind_generated_kind`).
+- **Rules of a former group kind are the group's.** A rule of the kind an
+  overridden or reset mapping named changes kind rather than failing as a name
+  clash (#443 fails), since the directives name that kind as the group's here or
+  above. A rule of a kind no mapping of the group here or above names, such as one
+  left after its directive is deleted, still fails as a name clash, as a rule of
+  any unknown kind of the target's name does. So a repository switches a group's
+  kind in place by adding the new mapping after the old one, in the same file
+  (`switch`), or by mapping the old kind on with a plain `map_kind` (`chain`), and
+  drops the old line once no rule of the old kind is left.
+- **The unused load of a former group kind stays**, as the load of a kind
+  `map_kind` renamed away does ([Kind change](#kind-change), "The unused mapped load
+  stays"): load fixing touches the files of the kinds in use, and no mapping in
+  effect names the old macro's file (`override`, `reset`, `chain`).
+
+The `orion-only` suite pins the feature (`js_group_map_kind` and its
+`_generated_kind`, `_index`, `_js_library_key`, `_key_conflict` and `_unknown_group`
+cases), with JS; `crates/orion-core/tests/e2e.rs`
+(`a_map_kind_key_renames_a_rule_by_the_keys_mapping`) holds the core's key handling
+with a test language.
 
 ### Index and resolve
 
@@ -1473,7 +1597,8 @@ expression inside parentheses) and `.keep`
     `match_any`), or `None`. A language that names its rule after the existing one,
     as Gazelle's proto does, makes the name other languages see the final one;
   - `ctx.map_kind(kind)`: the kind a `map_kind` directive in effect maps a kind to,
-    or `None` when none maps it;
+    or `None` when none maps it; `kind` may be a qualified key such as
+    `ts_project:{dirname}_tests` (see [Group map_kind](#group-map_kind));
   - `ctx.alias_kind(kind)`: the kind an `alias_kind` directive in effect declares
     `kind` a wrapper of, or `None`, for a language that checks an existing rule's
     kind itself, as rules_python's `kindMatches` does;
@@ -1491,7 +1616,7 @@ expression inside parentheses) and `.keep`
     in directories below, as structs with `rel` (the contributing directory) and
     `value`, ordered by `rel`, then by call.
 - Emits:
-  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {}, change_kind = False, lacks = [])`.
+  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {}, change_kind = False, lacks = [], map_kind_key = None)`.
     - `name` may be empty, for a rule without one, such as `package`.
     - `kind` is one of the language's kinds, a kind another language of the run
       declares, merged and loaded as that language declares it (as a Gazelle
@@ -1522,8 +1647,19 @@ expression inside parentheses) and `.keep`
       same name loses before the merge, with or without a kind change. A value the
       merge would keep (`rule.ownership(key, phase = "kind_change")` is not
       `"owned"`) fails the run instead.
-  - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
-    existing rule is emptied first, then the emitted one merges, as in Gazelle.
+    - `map_kind_key`: the `map_kind` key the core renames the rule by in place of
+      its kind, such as `ts_project:{dirname}_tests`, its chain followed as a
+      kind's; a key no directive in effect maps leaves the rule to its kind's
+      mapping. The kind-change step compares kinds with the rule renamed so, and an
+      existing rule whose kind it changes takes the key too. See
+      [Group map_kind](#group-map_kind).
+  - `ctx.targets.empty(kind, name, map_kind_key = None, change_kind = False)`. A rule
+    may be both emitted and marked empty: the existing rule is emptied first, then
+    the emitted one merges, as in Gazelle. `map_kind_key` renames the empty rule as
+    it renames an emitted one (following the key's chain, where an empty rule of a
+    plain kind takes one `map_kind` step, as in Gazelle); with `change_kind`, an
+    existing rule of the name that merges as another kind takes the empty rule's
+    kind and key first, through the kind-change step, so the merge can empty it.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
     target of the directory (a name starting with `@` but holding no `//`, such as
@@ -1977,7 +2113,8 @@ How the runner works:
   `reference_skew` naming it: its expected output is Orion's, taken from an Orion
   run, and `settle` refuses the case, as the reference engine skips it.
 - A third suite is hand-authored too: `orion-only`, the cases of features no
-  reference has, such as [glob values](#glob-values). Each case records the feature
+  reference has, such as [glob values](#glob-values) and
+  [group map_kind](#group-map_kind). Each case records the feature
   as `orion_only` in `corpus.json` (every case of the suite, and no other); its
   expected output is Orion's, taken from an Orion run and checked by hand against
   this plan, the reference engine skips it and `settle` refuses it. It is not a
