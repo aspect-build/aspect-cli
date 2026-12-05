@@ -69,7 +69,7 @@ use derive_more::Display;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
-use starlark::values::list::{AllocList, ListRef};
+use starlark::values::list::{AllocList, ListRef, UnpackList};
 use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::structs::AllocStruct;
 use starlark::values::{
@@ -982,6 +982,19 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             Some(files) => alloc_files(heap, &files),
             None => Value::new_none(),
         })
+    }
+
+    /// The files Bazel's `glob(include, exclude = exclude)` expands to in
+    /// the rule's package, by path from it, as `generate`'s `ctx.glob`
+    /// expands them: what a hand-written rule's `glob()` holds. None when a
+    /// pattern is one Bazel rejects.
+    fn glob<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] include: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        crate::fs::glob(&RuleContext::of(this).host, include, exclude, heap)
     }
 
     /// Report `message` with `severity` ("info", "warning", "error" or

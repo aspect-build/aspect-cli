@@ -396,10 +396,18 @@ impl Tree<'_> {
     /// link to a directory above it on the way, which Bazel reports as a
     /// cycle, is not entered.
     pub fn expand(&self, g: &Glob) -> BTreeSet<String> {
+        self.expand_noting(g, &mut |_| {})
+    }
+
+    /// [`expand`](Self::expand), calling `dir` with each directory, relative
+    /// to the package (`""` for its own), whose entries or BUILD files the
+    /// expansion read, so a caller can tell which changes may change it.
+    pub fn expand_noting(&self, g: &Glob, dir: &mut dyn FnMut(&str)) -> BTreeSet<String> {
         let mut w = Walk {
             exclude_dirs: g.exclude_directories,
             out: BTreeSet::new(),
             above: Vec::new(),
+            dir,
         };
         if let Ok(pkg) = self.root.join(self.pkg).canonicalize() {
             w.above.push(pkg);
@@ -415,7 +423,7 @@ impl Tree<'_> {
 
     /// Enters directory `rel` of the package with the pattern `segments`,
     /// unless it is a link to a directory above it.
-    fn enter(&self, segments: &[&str], rel: &str, w: &mut Walk) {
+    fn enter(&self, segments: &[&str], rel: &str, w: &mut Walk<'_>) {
         let Ok(dir) = self.root.join(self.repo_rel(rel)).canonicalize() else {
             return;
         };
@@ -429,7 +437,7 @@ impl Tree<'_> {
 
     /// Adds the matches of the pattern `segments` in `dir`, a directory of
     /// the package relative to it (`""` for the package's own).
-    fn walk(&self, segments: &[&str], dir: &str, w: &mut Walk) {
+    fn walk(&self, segments: &[&str], dir: &str, w: &mut Walk<'_>) {
         let Some((&first, rest)) = segments.split_first() else {
             return;
         };
@@ -443,6 +451,7 @@ impl Tree<'_> {
                 false => self.walk(rest, dir, w),
             }
         }
+        (w.dir)(dir);
         let Ok(entries) = std::fs::read_dir(self.root.join(self.repo_rel(dir))) else {
             return;
         };
@@ -458,7 +467,11 @@ impl Tree<'_> {
             } else {
                 format!("{dir}/{name}")
             };
-            match self.entry(&rel) {
+            let entry = self.entry(&rel);
+            if matches!(entry, Some(Entry::Dir | Entry::Boundary)) {
+                (w.dir)(&rel);
+            }
+            match entry {
                 Some(Entry::Dir) if recursive => self.enter(segments, &rel, w),
                 Some(Entry::File) if rest.is_empty() => {
                     w.out.insert(rel);
@@ -475,13 +488,15 @@ impl Tree<'_> {
     }
 }
 
-/// The state of one [`Tree::expand`].
-struct Walk {
+/// The state of one [`Tree::expand_noting`].
+struct Walk<'d> {
     exclude_dirs: bool,
     out: BTreeSet<String>,
     /// The directories entered on the way to the current one, links
     /// resolved.
     above: Vec<std::path::PathBuf>,
+    /// Called with each directory read.
+    dir: &'d mut dyn FnMut(&str),
 }
 
 #[cfg(test)]
@@ -770,6 +785,46 @@ mod tests {
         }
         assert!(!t.holds(&g(&["dir"], &[], true), "dir"));
         assert!(t.holds(&g(&["dir"], &[], false), "dir"));
+    }
+
+    #[test]
+    fn expansion_notes_the_directories_it_reads() {
+        let d = tree();
+        let ignored = |p: &str| p == "pkg/ignored";
+        let t = Tree {
+            root: d.path(),
+            pkg: "pkg",
+            ignored_dir: &ignored,
+        };
+        let noted = |include: &str| {
+            let g = Glob {
+                include: vec![include.to_owned()],
+                exclude: Vec::new(),
+                exclude_directories: true,
+                allow_empty: None,
+            };
+            let mut dirs = BTreeSet::new();
+            let files = t.expand_noting(&g, &mut |d| {
+                dirs.insert(d.to_owned());
+            });
+            assert_eq!(files, t.expand(&g), "{include}");
+            dirs.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(noted("*.txt"), [""]);
+        // Every directory examined, a subpackage or ignored one whose BUILD
+        // file was looked for included, so a BUILD file added there counts.
+        assert_eq!(
+            noted("**/*.txt"),
+            [
+                "",
+                "BUILD",
+                "BUILD.bazel.d",
+                "dir",
+                "dir/deep",
+                "ignored",
+                "sub"
+            ]
+        );
     }
 
     #[cfg(unix)]

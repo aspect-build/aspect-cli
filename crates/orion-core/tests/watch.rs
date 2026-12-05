@@ -7,7 +7,7 @@
 //! tree for a fresh run to compare with. The edits cover adding and removing
 //! source files and directories, changing imports, adding directives,
 //! editing generated BUILD files by hand, renaming packages, paths only
-//! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
+//! `ctx.list_dir`, `ctx.has_file` and `ctx.glob` read, contributions to directories
 //! above, the directories below in which a rule is generated
 //! (`ctx.generates_rules`), an edit of a kept `srcs` that changes what a rule provides, a
 //! failing cycle, a batch of only the session's own writes, a
@@ -384,9 +384,9 @@ fn go_edits_match_a_fresh_run_after_every_cycle() {
     );
 }
 
-/// A language whose root rule lists what each directory contributes, and
-/// whether a file elsewhere exists, and that fails on a file named
-/// `bad.src`.
+/// A language whose root rule lists what each directory contributes,
+/// whether a file elsewhere exists and what a `glob()` of the root package
+/// holds, and that fails on a file named `bad.src`.
 const CONTRIBUTING: &str = r#"load("@orion//orion.axl", "orion")
 
 def _generate(ctx):
@@ -395,10 +395,11 @@ def _generate(ctx):
         fail("bad source in " + ctx.rel)
     if ctx.rel == "":
         names = sorted([c.value for c in ctx.contributions("name")])
-        ctx.targets.add("index", "all", attrs = {
-            "names": names,
-            "flag": ctx.has_file("conf/flag.txt"),
-        })
+        attrs = {"names": names, "flag": ctx.has_file("conf/flag.txt")}
+        globbed = ctx.glob(["conf/**/*.txt"])
+        if globbed:
+            attrs["globbed"] = globbed
+        ctx.targets.add("index", "all", attrs = attrs)
         return
     if srcs:
         name = ctx.rel.split("/")[-1]
@@ -410,7 +411,7 @@ lang = orion.language(
     api = 0,
     kinds = [
         orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs"]),
-        orion.kind(name = "index", mergeable = ["names", "flag"]),
+        orion.kind(name = "index", mergeable = ["names", "flag", "globbed"]),
     ],
     sources = {"src": orion.match.extensions(".src")},
     generate = _generate,
@@ -453,6 +454,19 @@ fn contributions_reads_and_failures_match_a_fresh_run() {
         c.regenerated
     );
     assert!(s.read("BUILD.bazel").contains("flag = True"));
+
+    s.write("conf/deep/g.txt", "");
+    s.cycle(
+        "a directory only a glob enters appears",
+        &["conf/deep", "conf/deep/g.txt"],
+    );
+    assert!(s.read("BUILD.bazel").contains("\"conf/deep/g.txt\""));
+    s.write("conf/deep/h.txt", "");
+    s.cycle("a file appears in it", &["conf/deep/h.txt"]);
+    assert!(s.read("BUILD.bazel").contains("\"conf/deep/h.txt\""));
+    s.write("conf/deep/BUILD.bazel", "");
+    s.cycle("it becomes a subpackage", &["conf/deep/BUILD.bazel"]);
+    assert!(!s.read("BUILD.bazel").contains("conf/deep/"));
 
     s.write("a/bad.src", "");
     let c = s.cycle("a callback fails", &["a/bad.src"]);

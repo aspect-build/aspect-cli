@@ -318,9 +318,9 @@ gives.
   - emit: the same resolution, so only files whose bytes change are written.
 
   Paths a callback reads through its host (`ctx.extract`, `ctx.has_file`,
-  `ctx.dir`, `ctx.list_dir`, `ctx.read_build_file`) are recorded, and a result
-  whose callbacks read a changed path, a directory above it or a listing it is an
-  entry of is computed again. Configuration changes propagate by value: a BUILD
+  `ctx.dir`, `ctx.glob`, `ctx.list_dir`, `ctx.read_build_file`) are recorded, and
+  a result whose callbacks read a changed path, a directory above it or a listing
+  it is an entry of is computed again. Configuration changes propagate by value: a BUILD
   edit that leaves the directives' meaning alone regenerates only its directory.
 - **Own writes:** a cycle's writes are read again by the next cycle. A batch whose
   paths are all files the session wrote, still as written, gets a cycle of its own
@@ -1636,6 +1636,15 @@ expression inside parentheses) and `.keep`
     reads whether `testdata` is empty with it; rules_python's `project` generation
     mode walks the subdirectories of a package with `ignore_errors`, as its
     `filepath.WalkDir` does;
+  - `ctx.glob(include, exclude = [])`: the files Bazel's `glob()` with these
+    patterns expands to in the directory's package, by path from it, sorted, as
+    Bazel expands it (`orion_extract::bazel_glob`): the file system as it is, a
+    gitignored or excluded file included, through subdirectories with no `BUILD`
+    or `BUILD.bazel` file, not entering a subpackage or a directory
+    `.bazelignore` leaves out; `None` when a pattern is one Bazel rejects. The
+    callbacks of a rule have it too, for the rule's package. JS reads what a
+    hand-written rule's `glob()` holds with it. A cycle of a watch session counts
+    each directory the expansion read;
   - `ctx.contributions(key)`: what the language's `generate` contributed under `key`
     in directories below, as structs with `rel` (the contributing directory) and
     `value`, ordered by `rel`, then by call;
@@ -1745,8 +1754,9 @@ expression inside parentheses) and `.keep`
   cannot be imported.
 - `ctx` has `.rel`, `.config`, `.data`, `.label` (the rule's label) and `.files` (the
   regular files of its package, so a `glob()` in `srcs` can be expanded), and
-  `ctx.dir(rel)` as `generate` has it, which gazelle_cc's expansion of a `glob()` in
-  `hdrs` walks the package's subdirectories with. A generated rule that declares
+  `ctx.dir(rel)` and `ctx.glob(include, exclude = [])` as `generate` has them, which
+  gazelle_cc's expansion of a `glob()` in `hdrs` and JS's of one in `srcs` read the
+  package's subdirectories with. A generated rule that declares
   `provides` is indexed by them, without a call.
 
 **`resolve(ctx, rule)`**

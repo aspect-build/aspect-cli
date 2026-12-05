@@ -81,7 +81,7 @@ use orion_axl::{
     GeneratedDirs, Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView, Message,
     OtherConfigs, Pipeline, Provider, RuleRequest, RuleView, Worker, with_worker,
 };
-use orion_extract::bazel_glob::Tree;
+use orion_extract::bazel_glob::{Glob, Tree};
 use orion_extract::{Cache, FileJob, Outcome};
 
 use crate::config::{
@@ -1162,8 +1162,8 @@ fn dir_name(root: &Path, rel: &str) -> String {
 
 /// What callbacks may read of the repository's files: the walk's listing,
 /// extended on demand, each language's extractions, run through the
-/// extraction cache, and the file system as it is, for `ctx.list_dir` and
-/// `ctx.read_build_file`.
+/// extraction cache, and the file system as it is, for `ctx.list_dir`,
+/// `ctx.read_build_file` and `ctx.glob`.
 struct RepoFiles {
     root: PathBuf,
     cache: Arc<Cache>,
@@ -1227,6 +1227,20 @@ impl RepoFiles {
     /// `ctx.has_file(path)`.
     fn has_file(&self, path: &str) -> bool {
         self.dirs.has_file(path)
+    }
+
+    /// `ctx.glob` in package `pkg`, whose directory's walk configuration
+    /// `wc` says which directories Bazel ignores: `g` expanded as Bazel
+    /// expands it, each directory it read recorded in `rec`.
+    fn glob(&self, wc: &WalkConfig, pkg: &str, g: &Glob, rec: &Rec) -> Vec<String> {
+        let ignored = |p: &str| wc.bazel_ignores_dir(p);
+        let tree = Tree {
+            root: &self.root,
+            pkg,
+            ignored_dir: &ignored,
+        };
+        let mut note = |d: &str| memo::note(rec, || Read::Dir(walk::join(pkg, d)));
+        tree.expand_noting(g, &mut note).into_iter().collect()
     }
 
     /// `ctx.dir(rel, ignore_errors)`.
@@ -1353,6 +1367,8 @@ struct GenerateHost {
     kinds: Vec<Arc<KindInfo>>,
     alias_map: BTreeMap<String, String>,
     kind_map: BTreeMap<String, MappedKind>,
+    /// The directory's walk configuration, for `ctx.glob`.
+    walk: Arc<WalkConfig>,
     rec: Rec,
 }
 
@@ -1447,6 +1463,10 @@ impl Host for GenerateHost {
         Ok(self.files.dir(rel, ignore_errors))
     }
 
+    fn glob(&self, g: &Glob) -> Result<Vec<String>, String> {
+        Ok(self.files.glob(&self.walk, &self.rel, g, &self.rec))
+    }
+
     fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
         memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
         self.files.list_dir(rel)
@@ -1468,6 +1488,8 @@ struct RuleHost {
     index: Option<Arc<RuleIndex>>,
     from: Label,
     lang: String,
+    /// The walk configuration of `from`'s directory, for `ctx.glob`.
+    walk: Arc<WalkConfig>,
     rec: Rec,
 }
 
@@ -1533,6 +1555,10 @@ impl Host for RuleHost {
     fn dir(&self, rel: &str, ignore_errors: bool) -> Result<Option<Files>, String> {
         memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
         Ok(self.files.dir(rel, ignore_errors))
+    }
+
+    fn glob(&self, g: &Glob) -> Result<Vec<String>, String> {
+        Ok(self.files.glob(&self.walk, &self.from.pkg, g, &self.rec))
     }
 }
 
@@ -3715,6 +3741,7 @@ fn generate_langs(
                 kinds: lang.kinds.clone(),
                 alias_map: c.alias_map.clone(),
                 kind_map: c.kind_map.clone(),
+                walk: c.walk.clone(),
                 rec: rec.clone(),
                 lang_name: lang.spec.name.clone(),
                 rel: v.rel.clone(),
@@ -4317,6 +4344,7 @@ fn index_rule(
                 index: None,
                 from: label.clone(),
                 lang: lang.spec.name.clone(),
+                walk: c.walk.clone(),
                 rec: rec.clone(),
             }),
         };
@@ -4426,6 +4454,7 @@ fn resolve_dir(
                 index: Some(index.clone()),
                 from: from.clone(),
                 lang: lang.spec.name.clone(),
+                walk: c.walk.clone(),
                 rec: rec.clone(),
             }),
         };

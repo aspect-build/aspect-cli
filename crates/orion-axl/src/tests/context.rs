@@ -3,7 +3,7 @@
 //! and `orion.Expr` views, what `ctx.targets` collects besides rules, and the
 //! host-backed methods (`ctx.apparent_name`, `ctx.match`, `ctx.map_kind`,
 //! `ctx.override`, `ctx.find`, `ctx.relative`, `ctx.extract`,
-//! `ctx.has_file`), and other languages' configuration in `configure`
+//! `ctx.has_file`, `ctx.glob`), and other languages' configuration in `configure`
 //! (`ctx.other_config`, `ctx.set_other_config`).
 
 use std::sync::Arc;
@@ -558,6 +558,70 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         out.attrs,
         vec![("deps".into(), l(&["//proto:p.proto", "a.x"]))]
     );
+}
+
+/// A host whose `ctx.glob` names the glob it was asked to expand.
+struct GlobHost;
+
+impl Host for GlobHost {
+    fn glob(&self, g: &orion_extract::bazel_glob::Glob) -> Result<Vec<String>, String> {
+        Ok(vec![
+            g.include.join(","),
+            g.exclude.join(","),
+            g.exclude_directories.to_string(),
+        ])
+    }
+}
+
+#[test]
+fn ctx_glob_expands_through_the_host_and_refuses_patterns_bazel_rejects() {
+    let src = language_file(
+        r#"
+def _globs(ctx):
+    return ctx.glob(["**/*.svg", "a/*"], exclude = ["a/b.svg"]) + [str(ctx.glob(["a**"])), str(ctx.glob(["*"], exclude = ["a//b*"]))]
+
+def _generate(ctx):
+    ctx.targets.add("lib", "new", attrs = {"globs": _globs(ctx)})
+
+def _resolve(ctx, rule):
+    rule.set_attr("deps", _globs(ctx))
+"#,
+        r#"api = 0, kinds = [orion.kind(name = "lib", resolve = ["deps"])], generate = _generate, resolve = _resolve"#,
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone();
+    let want = AttrValue::List(
+        ["**/*.svg,a/*", "a/b.svg", "true", "None", "None"]
+            .map(s)
+            .to_vec(),
+    );
+    let out = generate(
+        &spec,
+        &GenerateRequest {
+            host: HostRef::new(GlobHost),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(out.targets[0].attrs, vec![("globs".into(), want.clone())]);
+    let out = with_worker(|w| {
+        w.resolve(
+            &spec,
+            &RuleRequest {
+                rule: Arc::new(RuleView {
+                    kind: "lib".into(),
+                    name: "new".into(),
+                    ..Default::default()
+                }),
+                host: HostRef::new(GlobHost),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(out.attrs, vec![("deps".into(), want)]);
 }
 
 #[test]

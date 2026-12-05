@@ -15,6 +15,7 @@
 //! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to, or None |
 //! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
 //! | `ctx.dir(rel, ignore_errors = False)` | `generate`, a rule's callbacks | the files the walk lists in another directory, and the name of the BUILD file it found there |
+//! | `ctx.glob(include, exclude = [])` | `generate`, a rule's callbacks | the files Bazel's `glob()` expands to in the directory's package |
 //! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |
@@ -26,7 +27,9 @@
 //! references that read it that way, such as Gazelle's Go language listing
 //! the files `//go:embed` patterns may match (an excluded directory's files
 //! included) and detecting the naming convention from the BUILD files below
-//! the root.
+//! the root. `ctx.glob` reads it as Bazel does
+//! ([`orion_extract::bazel_glob`]): what a hand-written rule's `glob()`
+//! holds, whatever the walk leaves out.
 //!
 //! `ctx.finders` calls other languages' `find` callbacks itself (see
 //! [`crate::hooks`]) and asks the host only `is_self` of what they return.
@@ -38,6 +41,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use allocative::Allocative;
+use orion_extract::bazel_glob::Glob;
 
 use crate::generate::{AttrValue, Files};
 use crate::ownership::KeptBy;
@@ -171,6 +175,13 @@ pub trait Host: Send + Sync {
     /// it or a directory above it hit an error.
     fn dir(&self, _rel: &str, _ignore_errors: bool) -> Result<Option<Files>, String> {
         Err("ctx.dir is available only in generate and the callbacks of a rule".to_owned())
+    }
+
+    /// The files, by path from the calling callback's package, that the
+    /// `glob()` `g` in the package's BUILD file expands to, sorted, as
+    /// Bazel expands it ([`orion_extract::bazel_glob::Tree::expand`]).
+    fn glob(&self, _g: &Glob) -> Result<Vec<String>, String> {
+        Err("ctx.glob is available only in generate and the callbacks of a rule".to_owned())
     }
 
     fn relative(&self, _label: &str) -> Result<String, String> {

@@ -45,7 +45,7 @@
 //! rule's kind to change, `empty`, and `provide`, which may name a deferred
 //! provider), and the methods
 //! `ctx.apparent_name`, `ctx.match`, `ctx.map_kind`, `ctx.alias_kind`,
-//! `ctx.dir`, `ctx.extract`, `ctx.has_file`, `ctx.list_dir` and
+//! `ctx.dir`, `ctx.extract`, `ctx.has_file`, `ctx.glob`, `ctx.list_dir` and
 //! `ctx.read_build_file` (see [`crate::host`]),
 //! `ctx.index_dirs(rels)` (directories whose rules resolution needs indexed,
 //! visited when indexing is lazy), `ctx.report`, and
@@ -749,6 +749,20 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
             Some(files) => alloc_files(heap, &files),
             None => Value::new_none(),
         })
+    }
+
+    /// The files Bazel's `glob(include, exclude = exclude)` expands to in
+    /// this directory's package, by path from it, sorted: below the
+    /// directory, as the file system has them, not entering a subpackage (a
+    /// directory holding a `BUILD` or `BUILD.bazel` file) or a directory
+    /// `.bazelignore` leaves out. None when a pattern is one Bazel rejects.
+    fn glob<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] include: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        crate::fs::glob(&GenerateContext::of(this).host, include, exclude, heap)
     }
 
     /// The directory at `rel`, relative to the repository root, as the file
