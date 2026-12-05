@@ -39,8 +39,9 @@
 //! base and `--deleted_packages`, and case-insensitive file systems, are not
 //! modelled.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use starlark_cst::{CallExpr, Expr};
 
@@ -366,6 +367,21 @@ impl Tree<'_> {
         Some(Entry::Dir)
     }
 
+    /// The names of the entries of directory `rel`, relative to the
+    /// package, in the order the file system lists them, but for a name
+    /// that is not UTF-8; none when the directory cannot be read.
+    fn names(&self, rel: &str) -> Rc<Vec<String>> {
+        let names = std::fs::read_dir(self.root.join(self.repo_rel(rel)))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Rc::new(names)
+    }
+
     /// Whether `g` expands to `path`, relative to the package: `g` matches
     /// it, and it is a file of the package (a directory only with
     /// `exclude_directories = 0`), below no subpackage or ignored
@@ -402,12 +418,17 @@ impl Tree<'_> {
     /// [`expand`](Self::expand), calling `dir` with each directory, relative
     /// to the package (`""` for its own), whose entries or BUILD files the
     /// expansion read, so a caller can tell which changes may change it.
+    /// Each directory is listed, and each entry looked at, once, however
+    /// many patterns or `**` levels reach it.
     pub fn expand_noting(&self, g: &Glob, dir: &mut dyn FnMut(&str)) -> BTreeSet<String> {
         let mut w = Walk {
             exclude_dirs: g.exclude_directories,
             out: BTreeSet::new(),
             above: Vec::new(),
             dir,
+            names: HashMap::new(),
+            entries: HashMap::new(),
+            canonical: HashMap::new(),
         };
         if let Ok(pkg) = self.root.join(self.pkg).canonicalize() {
             w.above.push(pkg);
@@ -424,7 +445,11 @@ impl Tree<'_> {
     /// Enters directory `rel` of the package with the pattern `segments`,
     /// unless it is a link to a directory above it.
     fn enter(&self, segments: &[&str], rel: &str, w: &mut Walk<'_>) {
-        let Ok(dir) = self.root.join(self.repo_rel(rel)).canonicalize() else {
+        let canonical = w
+            .canonical
+            .entry(rel.to_owned())
+            .or_insert_with(|| self.root.join(self.repo_rel(rel)).canonicalize().ok());
+        let Some(dir) = canonical.clone() else {
             return;
         };
         if w.above.contains(&dir) {
@@ -452,22 +477,24 @@ impl Tree<'_> {
             }
         }
         (w.dir)(dir);
-        let Ok(entries) = std::fs::read_dir(self.root.join(self.repo_rel(dir))) else {
-            return;
-        };
-        for e in entries.filter_map(Result::ok) {
-            let Ok(name) = e.file_name().into_string() else {
-                continue;
-            };
-            if !recursive && !name_matches(first, &name, true) {
+        let names = w
+            .names
+            .entry(dir.to_owned())
+            .or_insert_with(|| self.names(dir))
+            .clone();
+        for name in names.iter() {
+            if !recursive && !name_matches(first, name, true) {
                 continue;
             }
             let rel = if dir.is_empty() {
-                name
+                name.clone()
             } else {
                 format!("{dir}/{name}")
             };
-            let entry = self.entry(&rel);
+            let entry = *w
+                .entries
+                .entry(rel.clone())
+                .or_insert_with(|| self.entry(&rel));
             if matches!(entry, Some(Entry::Dir | Entry::Boundary)) {
                 (w.dir)(&rel);
             }
@@ -494,9 +521,18 @@ struct Walk<'d> {
     out: BTreeSet<String>,
     /// The directories entered on the way to the current one, links
     /// resolved.
-    above: Vec<std::path::PathBuf>,
+    above: Vec<PathBuf>,
     /// Called with each directory read.
     dir: &'d mut dyn FnMut(&str),
+    /// Each directory listed so far, by path from the package: the names
+    /// of its entries ([`Tree::names`]).
+    names: HashMap<String, Rc<Vec<String>>>,
+    /// Each entry looked at so far, by path from the package
+    /// ([`Tree::entry`]).
+    entries: HashMap<String, Option<Entry>>,
+    /// Each directory entered so far, by path from the package, links
+    /// resolved, or `None` when it cannot be.
+    canonical: HashMap<String, Option<PathBuf>>,
 }
 
 #[cfg(test)]
