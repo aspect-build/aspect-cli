@@ -117,11 +117,17 @@ pub struct BazelBuildFile {
 /// directory `ignored` does not leave out (`.bazelignore` and `REPO.bazel`),
 /// its `BUILD.bazel`, else its `BUILD`, whichever is a regular file or a
 /// link to one. A link to a directory is entered, as Bazel reads packages
-/// through it, except one into a Bazel output base (a directory holding
-/// Bazel's `DO_NOT_BUILD_HERE` marker), such as Bazel's convenience links
-/// `bazel-*`, and one that would enter a directory already on the path,
-/// which Bazel reports as an infinite symlink expansion. Why a directory
-/// could not be listed goes to `errors`.
+/// through it, except one that would enter a directory already on the
+/// path, which Bazel reports as an infinite symlink expansion, and one
+/// into a Bazel output base (below a directory holding Bazel's
+/// `DO_NOT_BUILD_HERE` marker). Bazel itself skips only links into its
+/// execroot, which the convenience links `bazel-*` are, and reads packages
+/// through a link to anywhere else in an output base, such as
+/// `external/`; skipping the whole output base leaves those out too. That
+/// is harmless: what Bazel keeps there is its own and rewritten by it, so
+/// a `# keep` would not last, and no run regenerates such a package unless
+/// `# gazelle:follow` names the link. Why a directory could not be listed
+/// goes to `errors`.
 pub fn bazel_build_files(
     root: &Path,
     ignored: &dyn Fn(&str) -> bool,

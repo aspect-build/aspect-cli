@@ -585,12 +585,19 @@ Decisions, taken without a reference to follow:
   `BUILD`, whatever `# gazelle:exclude`, `.gitignore` or the languages enabled say,
   since Bazel builds those packages and a later run may regenerate them. It enters
   links to directories, as Bazel reads packages through them (`# gazelle:follow`
-  may later give one to the walk), except a link into a Bazel output base (a
-  directory above it holding Bazel's `DO_NOT_BUILD_HERE`), such as the `bazel-*`
-  convenience links, and one that would enter a directory already on its path,
-  which Bazel reports as an infinite symlink expansion. A file read through links
-  is marked once, at its resolved path, and not at all when the run regenerates
-  it. A file Bazel never reads is left as it is.
+  may later give one to the walk), except one that would enter a directory already
+  on its path, which Bazel reports as an infinite symlink expansion, and one into a
+  Bazel output base (a directory above it holding Bazel's `DO_NOT_BUILD_HERE`).
+  Bazel itself skips only links into its execroot, which the `bazel-*` convenience
+  links are; it reads a package through a link to anywhere else in an output base
+  (checked against Bazel 8.4.2: `//obfoo/q` through a link to
+  `<output_base>/foo`, and a link to the output base itself is entered), so the
+  scan leaves out a superset of what Bazel does. That is harmless: what Bazel
+  keeps there, such as `external/`, is its own and rewritten by it, so a `# keep`
+  there would not last, and no run regenerates such a package unless
+  `# gazelle:follow` names the link. A file read through links is marked once, at
+  its resolved path, and not at all when the run regenerates it. A file Bazel never
+  reads is left as it is.
 - **A file the scan marks is not reformatted**: it gains only the `# keep`
   comments, each at the end of the value's line, as the formatter prints it, when
   the value ends its line, else on a line of its own above the attribute. A file
