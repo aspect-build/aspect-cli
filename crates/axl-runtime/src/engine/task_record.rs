@@ -530,15 +530,16 @@ pub fn names_variable(word: &str) -> bool {
     typed_parts(word).iter().any(Result::is_err)
 }
 
-/// bash's generated variables that mean something for one command, which
-/// the TUI's prompt expands though no environment holds them
-/// ([`generated_var`]).
+/// bash's generated variables, the ones whose value changes on each
+/// expansion, which the TUI's prompt expands though no environment holds
+/// them ([`generated_var`]).
 pub const GENERATED_VARS: &[&str] = &["RANDOM", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME"];
 
 /// A new value of `name` where it is one of [`GENERATED_VARS`], with bash's
 /// meaning: `RANDOM` 0 to 32767, `SRANDOM` 0 to 2^32-1 (both from the
 /// thread's OS-seeded generator), `EPOCHSECONDS` the seconds since 1970 and
-/// `EPOCHREALTIME` the same with microseconds (`1796443200.123456`); None
+/// `EPOCHREALTIME` the same with microseconds after a `.`, whatever the
+/// locale (`1796443200.123456`); None
 /// for any other name. As in bash, such a value wins over an environment
 /// variable of the same name, and is no secret.
 pub fn generated_var(name: &str) -> Option<String> {
@@ -1914,15 +1915,18 @@ mod tests {
             .unwrap()
             .as_secs();
         let secs: u64 = generated_var("EPOCHSECONDS").unwrap().parse().unwrap();
-        assert!(secs - now <= 1, "{secs} {now}");
+        assert!(secs.abs_diff(now) <= 1, "{secs} {now}");
         let real = generated_var("EPOCHREALTIME").unwrap();
         let (whole, micros) = real.split_once('.').unwrap();
         assert!(
             digits(whole) && digits(micros) && micros.len() == 6,
             "{real}"
         );
-        assert!(whole.parse::<u64>().unwrap() - now <= 1, "{real}");
-        for name in ["HOME", "SECONDS", "random", ""] {
+        assert!(whole.parse::<u64>().unwrap().abs_diff(now) <= 1, "{real}");
+        for name in GENERATED_VARS {
+            assert!(generated_var(name).is_some(), "{name}");
+        }
+        for name in ["HOME", "SECONDS", "random", "RANDOMX", ""] {
             assert_eq!(generated_var(name), None, "{name}");
         }
 

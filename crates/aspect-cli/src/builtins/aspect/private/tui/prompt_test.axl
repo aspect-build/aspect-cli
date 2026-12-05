@@ -833,15 +833,29 @@ def _test_generated(ctx):
             value = got["run_argv"][1].removeprefix("--action_env=X=").removesuffix(",rc")
             _eq("%s: runs its value" % ref, _digits(value.replace(".", "", 1)), True)
             _eq("%s: kept as typed, no secret" % ref, (got["typed_argv"], got["values"], got["why"]), (["build", "--action_env=X=%s,rc" % ref], [], None))
+            again, why = expand_typed(got["typed_argv"][1], var, gen)
+            _eq("%s: the shown word expands back to a new value of its own" % ref, (why, again.startswith("--action_env=X=") and again.endswith(",rc") and "from-env" not in again), (None, True))
     _eq("a generated variable wins over the environment's", "from-env" in read("x $RANDOM $EPOCHSECONDS")["run_argv"], False)
     both = read("x --t=$TOKEN --c=$RANDOM")
     _eq("beside a secret, only the secret is one", (both["typed_argv"], both["values"]), (["x", "--t=$TOKEN", "--c=$RANDOM"], ["s3cr3t-value"]))
     _eq("without generated values, the environment's", read_command("x $RANDOM", None, var)["run_argv"], ["x", "from-env"])
-    for name in ["SECONDS", "LINENO", "BASHPID", "PPID", "UID"]:
-        _eq("$%s: a shell's own" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment; export it first" % name, True))
+    env["RANDOM_SEED"] = "seed"
+    for text, words, why in [
+        ("x $RANDOMX", None, "RANDOMX is unset"),
+        ("x $RANDOM_SEED", ["x", "seed"], None),
+        ("x ${RANDOM}X", None, None),
+    ]:
+        got = read(text)
+        _eq("%s: a longer name is its own" % text, (words == None or got["run_argv"] == words, got["why"]), (True, why))
+    _eq("${RANDOM}X: the number, then X", _digits(read("x ${RANDOM}X")["run_argv"][1].removesuffix("X")), True)
+    for name in ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]:
+        _eq("$%s: a shell's own, to export" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment; export it first" % name, True))
+    for name in ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]:
+        _eq("$%s: a shell's own, no use exported" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment" % name, True))
     env["UID"] = "501"
     _eq("$UID exported: expanded as any other", read("x $UID")["run_argv"], ["x", "501"])
     _eq("$NOPE: unset", read("x $NOPE")["why"], "NOPE is unset")
+    env.pop("UID")
 
     # At the prompt: run with a new value each time, its number shown in
     # no `<REDACTED>`, the line kept and recalled as typed.
@@ -862,9 +876,9 @@ def _test_generated(ctx):
         _eq("run %d: recalled as typed" % at, line_text(state["prompt"]["line"]), line)
     _eq("each run again a new value", len({f: True for f in seen}) > 1, True)
     prompt_key(state, "ctrl-u")
-    set_text(state["prompt"]["line"], "build $SECONDS")
-    _eq("$SECONDS: nothing run", _enter(state), None)
-    _eq("$SECONDS: said as a warning, the line kept", (tui_prompt.foot_note(state)[:2], line_text(state["prompt"]["line"])), (("SECONDS is a shell variable, not in the environment; export it first", "warning"), "build $SECONDS"))
+    set_text(state["prompt"]["line"], "build $UID")
+    _eq("$UID: nothing run", _enter(state), None)
+    _eq("$UID: said as a warning, the line kept", (tui_prompt.foot_note(state)[:2], line_text(state["prompt"]["line"])), (("UID is a shell variable, not in the environment; export it first", "warning"), "build $UID"))
 
 def _impl(ctx: TaskContext) -> int:
     _test_line_edit()

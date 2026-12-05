@@ -3235,10 +3235,20 @@ echoes = task(implementation = _echoes, summary = "x", args = {"token": args.str
 
 /// A build typed with bash's `$RANDOM` gets a new number each time it runs
 /// (typed, recalled with ↑, and recalled in the next session, which runs
-/// it from its record): Bazel is given the number, the record keeps it
-/// beside a secret's redaction, and the typed form keeps `$RANDOM`.
+/// it from its record), with or without a secret on the line: Bazel is
+/// given the number, the record keeps it (beside a secret's redaction),
+/// and the typed form keeps `$RANDOM`, which the next session recalls.
+/// `$EPOCHREALTIME` beside it shows each run expanded anew: its values only
+/// grow.
 #[test]
 fn random_is_a_new_number_each_run_and_kept_as_typed() {
+    let plain = "build //pkg:all --action_env=CACHEBUST=$RANDOM --action_env=AT=$EPOCHREALTIME";
+    for line in [plain.to_owned(), format!("{plain} --action_env=T=$TOKEN")] {
+        random_runs(&line);
+    }
+}
+
+fn random_runs(line: &str) {
     let dir = with_task("");
     std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
     let argv_log = dir.path().join("argv.log");
@@ -3253,12 +3263,16 @@ fn random_is_a_new_number_each_run_and_kept_as_typed() {
         ("TOKEN", "tok-s3cr3t-1"),
         ("RANDOM", "from-env"),
     ];
-    let line = "build //pkg:all --action_env=CACHEBUST=$RANDOM --action_env=T=$TOKEN";
-    // Each run opens its view, which says `ok` in its header once it ends.
+    // Each run opens its view, whose header says `ok` once it ends.
     let run = |s: &mut Session, keys: &str| {
         s.keys(keys);
         let deadline = Instant::now() + Duration::from_secs(30 * SLOW);
-        while !(s.screen().contains("Esc back") && s.screen().contains(" · ok · ")) {
+        let ended = |screen: String| {
+            let header = screen.lines().next().unwrap_or_default().trim_end();
+            screen.contains("Esc back")
+                && (header.contains(" · ok · ") || header.ends_with(" · ok"))
+        };
+        while !ended(s.screen()) {
             assert!(Instant::now() < deadline, "never ended ok:\n{}", s.screen());
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -3273,7 +3287,7 @@ fn random_is_a_new_number_each_run_and_kept_as_typed() {
     run(&mut s, "\r");
     s.keys("\x04");
     let (code, written) = s.exit(30);
-    assert_eq!(code, Some(0), "{written}");
+    assert_eq!(code, Some(0), "{line}: {written}");
 
     let mut s = Session::start(dir.path(), &[], &env);
     s.wait_for("│ ⬢ aspect", 30);
@@ -3282,18 +3296,37 @@ fn random_is_a_new_number_each_run_and_kept_as_typed() {
     run(&mut s, "\r");
     s.keys("\x04");
     let (code, written) = s.exit(30);
-    assert_eq!(code, Some(0), "{written}");
+    assert_eq!(code, Some(0), "{line}: {written}");
 
-    let flag = |w: &str| w.strip_prefix("--action_env=CACHEBUST=").map(str::to_owned);
-    let is_number = |n: &str| n.parse::<u16>().is_ok_and(|n| n <= 32767);
+    let flag = |w: &str, name: &str| {
+        w.strip_prefix(&format!("--action_env={name}="))
+            .map(str::to_owned)
+    };
     let given: Vec<String> = std::fs::read_to_string(&argv_log)
         .expect("Bazel's command lines")
         .lines()
         .filter(|l| l.split(' ').any(|w| w == "build"))
-        .filter_map(|l| l.split(' ').find_map(flag))
+        .map(str::to_owned)
         .collect();
-    assert_eq!(given.len(), 3, "{given:?}");
-    assert!(given.iter().all(|n| is_number(n)), "{given:?}");
+    let of = |name: &str| -> Vec<String> {
+        given
+            .iter()
+            .filter_map(|l| l.split(' ').find_map(|w| flag(w, name)))
+            .collect()
+    };
+    let (numbers, times) = (of("CACHEBUST"), of("AT"));
+    assert_eq!((numbers.len(), times.len()), (3, 3), "{line}: {given:?}");
+    assert!(
+        numbers
+            .iter()
+            .all(|n| n.parse::<u16>().is_ok_and(|n| n <= 32767)),
+        "{line}: {numbers:?}"
+    );
+    let times: Vec<f64> = times.iter().map(|t| t.parse().expect("a time")).collect();
+    assert!(
+        times.windows(2).all(|w| w[0] < w[1]),
+        "{line}: each run expanded anew: {times:?}"
+    );
     let mut kept = vec![];
     for (_, record) in records(dir.path()) {
         let words =
@@ -3301,18 +3334,22 @@ fn random_is_a_new_number_each_run_and_kept_as_typed() {
         let (argv, typed) = (words("argv"), words("typed_argv"));
         assert!(
             typed.iter().any(|w| w == "--action_env=CACHEBUST=$RANDOM"),
-            "{record}"
+            "{line}: {record}"
         );
-        assert!(
+        assert_eq!(
             argv.iter().any(|w| w == "--action_env=T=<REDACTED>"),
-            "{record}"
+            line.contains("$TOKEN"),
+            "{line}: {record}"
         );
-        kept.extend(argv.iter().filter_map(|w| flag(w)));
+        kept.extend(argv.iter().filter_map(|w| flag(w, "CACHEBUST")));
     }
     kept.sort();
-    let mut sorted = given.clone();
+    let mut sorted = numbers.clone();
     sorted.sort();
-    assert_eq!(kept, sorted, "each record keeps the number Bazel was given");
+    assert_eq!(
+        kept, sorted,
+        "{line}: each record keeps the number Bazel was given"
+    );
 }
 
 /// What a typed run writes past the CLI (a program it hands a variable's

@@ -54,12 +54,14 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(val))
     }
 
-    /// A new value of `name` where it is one of bash's generated variables
-    /// that mean something for one command, with bash's meaning: `RANDOM`
-    /// (0 to 32767) and `SRANDOM` (0 to 2^32-1), new at each call;
+    /// A new value of `name` where it is one of bash's generated variables,
+    /// the ones whose value changes on each expansion, with bash's meaning:
+    /// `RANDOM` (0 to 32767) and `SRANDOM` (0 to 2^32-1), new at each call;
     /// `EPOCHSECONDS`, the seconds since 1970; and `EPOCHREALTIME`, the same
-    /// with microseconds (`1796443200.123456`). None for any other name,
-    /// whatever the environment holds.
+    /// with microseconds after a `.`, whatever the locale
+    /// (`1796443200.123456`). None for any other name, whatever the
+    /// environment holds. It is there for the TUI's prompt, which expands
+    /// these in a typed `$RANDOM` before the environment, as bash does.
     ///
     /// # Examples
     ///

@@ -79,8 +79,9 @@ def typed_command(run_argv: list, cwd: str, typed_argv: list | None = None, valu
     takes it as it takes a past run's record to run again; `typed_argv`,
     its words as typed where a variable expanded in them (`$TOKEN`, not
     its value), which is all that is shown of it (its `argv` too), and
-    `values`, the values its variables gave it, secrets of the run.
-    Both are told to the run for its record (`run_command`)."""
+    `values`, the values its secret variables gave it, secrets of the run.
+    Both are told to the run for its record (`run_command`) wherever a
+    word names a variable."""
     typed_argv = typed_argv or run_argv
     return {"run_argv": run_argv, "typed_argv": typed_argv, "values": values, "argv": typed_argv, "cwd": cwd, "task": {"id": "", "group": [], "kind": run_argv[1] if len(run_argv) > 1 else ""}}
 
@@ -100,9 +101,11 @@ def run_command(state: dict, command: dict):
     run_argv = command.get("run_argv")
     if run_argv != None:
         cmd = state["process"].command(state["env"].current_exe()).args(run_argv[1:])
-        if command.get("values"):
+        if command.get("values") or [w for w in command["typed_argv"] if history_query.names_variable(w)]:
             # Its record keeps the words as typed beside the real ones, and
-            # counts each variable's value a secret, redacted everywhere.
+            # counts each secret variable's value a secret, redacted
+            # everywhere; a generated one's (`$RANDOM`) is kept as typed
+            # too, so the run again draws a new value.
             cmd.env(TYPED_VAR, json.encode({"words": command["typed_argv"], "values": command["values"]}))
         return cmd
     id = command.get("task", {}).get("id", "")
