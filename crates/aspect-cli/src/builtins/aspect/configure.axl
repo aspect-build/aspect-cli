@@ -87,15 +87,19 @@ def _summary(c) -> str:
         text += ", failed (exit %d)" % c.exit_code
     return text + " in %d ms" % c.millis
 
+def _quiet(c, last) -> bool:
+    """Whether cycle `c` only read back the session's own writes and changed
+    nothing: it wrote no file and ended as the cycle before, `last`, did."""
+    return c.own and not c.written and last != None and c.exit_code == last.exit_code
+
 def _report(ctx: TaskContext, c, last) -> None:
     """Prints what cycle `c` printed that the cycle before, `last`, did not,
-    then its summary; a cycle that only read back the session's own writes
-    and changed nothing prints nothing more."""
+    then its summary, unless the cycle is quiet (`_quiet`)."""
     if c.stderr and (last == None or c.stderr != last.stderr):
         ctx.std.io.stderr.write(c.stderr)
     if c.stdout and (last == None or c.stdout != last.stdout):
         ctx.std.io.stdout.write(c.stdout)
-    if c.own and not c.written and c.exit_code == 0:
+    if _quiet(c, last):
         return
     print(_summary(c))
 
@@ -226,3 +230,5 @@ With `--watch` it stays running: after each settled batch of file changes it upd
         ),
     },
 )
+
+testonly_quiet = _quiet

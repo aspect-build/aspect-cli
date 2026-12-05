@@ -7,6 +7,7 @@ load("@aspect//bazel/exec_log_test.axl", "exec_log_tests")
 load("@aspect//bazel/invocation_test.axl", "invocation_tests")
 load("@aspect//bazel_test.axl", "bazel_facade_tests")
 load("@aspect//bazelrc_test.axl", "bazelrc_tests")
+load("@aspect//configure_test.axl", "configure_tests")
 load("@aspect//delivery_state.axl", "DeliveryState", "delivery_api", "deliveryd")
 load("@aspect//feature/artifacts.axl", "ArtifactUpload")
 load("@aspect//feature/buildkite_annotations.axl", "BuildkiteAnnotations")
@@ -556,6 +557,10 @@ def config(ctx: ConfigContext):
     # Durations in the coarsest unit that still distinguishes.
     # Run with: aspect dev test-duration
     ctx.tasks.add(duration_tests)
+
+    # configure --watch: which cycles print a summary line.
+    # Run with: aspect dev test-configure
+    ctx.tasks.add(configure_tests)
 
     # error_reasons: an error and its cause chain on one line.
     # Run with: aspect dev test-errors
