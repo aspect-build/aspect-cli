@@ -5006,7 +5006,7 @@
           "expected": "checked-in",
           "signature": "gazelle-v2: load-differs @io_bazel_rules_go//go:def.bzl; rule-extra go_binary <- hand-rule:go_binary",
           "origin": "orion-parity fuzz --seed 7106 --repo openconfig-gnoi --step 1212",
-          "note": "open: a go_binary() call with no name appended to a BUILD file: the reference deletes it, as an empty rule of a generated kind; Orion keeps it, prints it as go_binary() and adds its load. Not yet traced to Gazelle's merge code"
+          "note": "a go_binary() call with no name appended to layer2/BUILD.bazel, a directory of protos only: Gazelle's Go language takes the package from the proto package, which has no directory, so it names the empty go_binary after the prefix (gnoi), not after the directory (layer2, the go_library's name); the empty rule then matches the nameless go_binary() by kind (go_binary is match_any) and the merge deletes it as empty. Orion's Go extension names it from the package's directory as Gazelle does (orion-regressions/go_empty_binary_proto_package; orion-regressions/go_empty_binary_named_like_library is the same call kept, when the empty go_binary's name is the go_library's)"
         }
       ]
     },

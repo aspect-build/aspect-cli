@@ -606,7 +606,8 @@ def _generate_lib(g: struct, pkg: dict[str, typing.Any], embeds: list[str]) -> s
     return _rule("go_library", name, attrs, imports)
 
 def _generate_bin(g: struct, pkg: dict[str, typing.Any], library: str) -> struct:
-    name = paths.rel_base_name(g.rel, g.gc["prefix"], g.gc["root_name"])
+    """Gazelle's `generateBin`: named after the package's directory, which a package taken from a proto package has none of, so its empty rule is named after the prefix and matches the file's one `go_binary` by kind."""
+    name = paths.rel_base_name(pkg["rel"], g.gc["prefix"], g.gc["root_name"])
     if not _is_command(pkg) or (not pkg["binary"]["sources"] and library == ""):
         return _rule("go_binary", name)
     attrs = {}
@@ -827,7 +828,7 @@ def generate(ctx: orion.GenerateContext) -> None:
             if ":" + name in go_proto_rules:
                 pkg = _empty_package(ctx, gc)
             else:
-                pkg = _package(_go_proto_package_name(ppkg), ctx.rel, False)
+                pkg = _package(_go_proto_package_name(ppkg), "", False)
                 pkg["import_path"] = _go_proto_import_path(gc, ppkg, ctx.rel)
                 pkg["proto"] = _proto_target_from_package(ctx.rel, name, ppkg)
                 proto_name = name

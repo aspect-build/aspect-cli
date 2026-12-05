@@ -575,6 +575,8 @@
     "orion-regressions/cc_attr_strings": "pass",
     "orion-regressions/cc_select_merge_any": "pass",
     "orion-regressions/go_embed_generated_dir": "pass",
+    "orion-regressions/go_empty_binary_named_like_library": "pass",
+    "orion-regressions/go_empty_binary_proto_package": "pass",
     "orion-regressions/go_index_pinned_srcs": "pass",
     "orion-regressions/go_keep_positions": "pass",
     "orion-regressions/go_proto_empty_file": "pass",

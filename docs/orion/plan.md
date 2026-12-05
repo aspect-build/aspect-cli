@@ -364,6 +364,16 @@ Gazelle's `KindInfo` semantics, reimplemented:
   ownership query languages ask (`rule.ownership(key, phase)`; see
   [Views of BUILD files](#callbacks)), so the merge and the languages cannot disagree.
 - **Edge cases:** `select()` and `list + select` values; empty-rule deletion; squashing.
+- **A rule with no name** is matched and judged empty as any other rule of its kind,
+  with no special case on its name or on where its kind is loaded from: an empty rule
+  of a `match_any` kind whose own name no rule has matches it by kind and deletes it
+  when it is empty, and one whose name another rule has matches nothing and leaves it
+  (a user whose same-named macro is not the generated kind opts out with `map_kind`
+  or `# keep`). Which applies follows the language's name for its empty rule: Go
+  names the empty `go_binary` of a directory whose package comes from a proto
+  package after the prefix, as Gazelle's package from a proto package has no
+  directory (`orion-regressions/go_empty_binary_proto_package`, and its boundary
+  `orion-regressions/go_empty_binary_named_like_library`).
 - **Selects of resolved values:** a kind's `select_merge` says how the value of a
   `resolve` attribute merges into the existing one after resolution. `"platforms"`
   (the default) is Gazelle's platform-string merge: a list plus selects keyed by OS,

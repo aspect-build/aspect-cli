@@ -48,7 +48,7 @@
 //!   difference the finding shows ([`Manifest::check_reference_skews`]),
 //!   whose expected output is then the engine under test's, which `tier2
 //!   settle` records, and which the plan's known differences must name too;
-//!   and optionally `note`, what is known about an open finding.
+//!   and optionally `note`, what is known of the finding's cause.
 
 use std::collections::BTreeMap;
 use std::fs;

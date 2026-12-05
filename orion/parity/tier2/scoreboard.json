@@ -500,7 +500,7 @@
     "openconfig-gnoi/blank-attributes/test/BUILD.bazel": "pass",
     "openconfig-gnoi/blank-attributes/types/BUILD.bazel": "pass",
     "openconfig-gnoi/fuzz/s7103-2360": "pass",
-    "openconfig-gnoi/fuzz/s7106-1212": "fail",
+    "openconfig-gnoi/fuzz/s7106-1212": "pass",
     "openconfig-gnoi/noop": "pass",
     "openconfig-gnoi/regenerate": "pass",
     "openconfig-gnoi/remove-build-file/test/BUILD.bazel": "pass",
