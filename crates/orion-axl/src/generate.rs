@@ -169,8 +169,9 @@ pub struct GenerateRequest {
     /// `MODULE.bazel` or the `workspace` name of `WORKSPACE`, or empty.
     pub repo_name: String,
     /// The names a label may give the main repository after a single `@`,
-    /// `ctx.main_repo_names`: the root module's apparent name, or the
-    /// `workspace` name without a `MODULE.bazel`.
+    /// `ctx.main_repo_names`: the root module's apparent name and the
+    /// WORKSPACE file's `workspace` name, unless a repository of the
+    /// `MODULE.bazel` files takes it.
     pub main_repo_names: Arc<Vec<String>>,
     /// The directory's base name, `ctx.dir_name`: the last element of `rel`,
     /// or the name of the repository root directory at the root.

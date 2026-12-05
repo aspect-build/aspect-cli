@@ -810,41 +810,51 @@ fn workspace_name(root: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The names a label may give the main repository after a single `@`, as
-/// Bazel maps them. With a `MODULE.bazel`, the root module's apparent name:
-/// its `repo_name`, else its `name`, so under `module(name = "probe",
-/// repo_name = "p")` only `@p` names it and `@probe` is another repository
-/// or none; none when the file has no `module` call or it names nothing.
-/// Bazel refuses a `bazel_dep` that takes the root module's
-/// apparent name, so no other repository has it. Without a `MODULE.bazel`,
-/// the WORKSPACE file's `workspace` name as written, which [`repo_name`]
-/// renames for Go when it is `com_google_googleapis`.
+/// The names a label may give the main repository after a single `@`.
+/// With a `MODULE.bazel`, the root module's apparent name: its `repo_name`,
+/// else its `name`, so under `module(name = "probe", repo_name = "p")` `@p`
+/// names it and `@probe` does not; none when the file has no `module` call
+/// or it names nothing. Bazel refuses a `bazel_dep` that takes the root
+/// module's apparent name, so no other repository has it. Also the
+/// WORKSPACE file's `workspace` name as written, which [`repo_name`] renames
+/// for Go when it is `com_google_googleapis`, with or without a
+/// `MODULE.bazel`: Bazel makes the main repository visible by it whenever
+/// the WORKSPACE file is enabled (Bazel 7's default, Bazel 8 with
+/// `--enable_workspace`), unless a repository the `MODULE.bazel` files name
+/// takes it ([`module_repo_names`]), which Bazel resolves first. Orion does
+/// not know whether the WORKSPACE file is enabled, so it returns the name
+/// either way; where the file is not enabled, Bazel fails on a label by it.
 pub fn main_repo_names(root: &Path) -> Result<Vec<String>, String> {
-    let Some(f) = parse_starlark(&root.join("MODULE.bazel"))? else {
-        let name = workspace_name(root);
-        return Ok(if name.is_empty() {
-            Vec::new()
-        } else {
-            vec![name]
-        });
-    };
-    Ok(calls(&f)
-        .find(|(k, _, _)| *k == "module")
-        .and_then(|(_, name, call)| {
-            call.kwarg("repo_name")
-                .and_then(crate::rule::string_value)
-                .filter(|r| !r.is_empty())
-                .or(name)
+    let mut names: Vec<String> = parse_starlark(&root.join("MODULE.bazel"))?
+        .and_then(|f| {
+            calls(&f)
+                .find(|(k, _, _)| *k == "module")
+                .and_then(|(_, name, call)| {
+                    call.kwarg("repo_name")
+                        .and_then(crate::rule::string_value)
+                        .filter(|r| !r.is_empty())
+                        .or(name)
+                })
         })
         .filter(|n| !n.is_empty())
         .into_iter()
-        .collect())
+        .collect();
+    let workspace = workspace_name(root);
+    if !workspace.is_empty()
+        && !names.contains(&workspace)
+        && !module_repo_names(root)?.contains(&workspace)
+    {
+        names.push(workspace);
+    }
+    Ok(names)
 }
 
-/// Module name to apparent repository name for each `bazel_dep` and the
-/// `module` of `MODULE.bazel` and the files it `include`s.
-pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
-    let mut names = BTreeMap::new();
+/// Calls `f` with the kind, `name` and call of each call of `MODULE.bazel`
+/// and the files it `include`s; with no `MODULE.bazel`, never.
+fn for_each_module_call(
+    root: &Path,
+    mut f: impl FnMut(&str, Option<String>, &starlark_cst::CallExpr),
+) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut queue = vec![PathBuf::from("MODULE.bazel")];
     while let Some(rel) = queue.pop() {
@@ -852,9 +862,9 @@ pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
             continue;
         }
         let path = root.join(&rel);
-        let f = match parse_starlark(&path)? {
-            Some(f) => f,
-            None if rel == Path::new("MODULE.bazel") => return Ok(BTreeMap::new()),
+        let file = match parse_starlark(&path)? {
+            Some(file) => file,
+            None if rel == Path::new("MODULE.bazel") => return Ok(()),
             None => {
                 return Err(format!(
                     "open {}: no such file or directory",
@@ -862,37 +872,68 @@ pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
                 ));
             }
         };
-        for (kind, name, call) in calls(&f) {
-            if name.is_none() {
-                if kind == "include"
-                    && call.list.len() == 1
-                    && let Some(l) = crate::rule::string_value(&call.list[0])
-                {
-                    let l = Label::parse(&l).map_err(|e| {
-                        format!(
-                            "failed to parse include label {}: {e}",
-                            orion_axl::go_quote::quote(&l, Default::default())
-                        )
-                    })?;
-                    queue.insert(0, Path::new(&l.pkg).join(&l.name));
-                }
-                continue;
+        for (kind, name, call) in calls(&file) {
+            if name.is_none()
+                && kind == "include"
+                && call.list.len() == 1
+                && let Some(l) = crate::rule::string_value(&call.list[0])
+            {
+                let l = Label::parse(&l).map_err(|e| {
+                    format!(
+                        "failed to parse include label {}: {e}",
+                        orion_axl::go_quote::quote(&l, Default::default())
+                    )
+                })?;
+                queue.insert(0, Path::new(&l.pkg).join(&l.name));
             }
-            if kind != "module" && kind != "bazel_dep" {
-                continue;
-            }
-            let name = name.unwrap();
-            if name.is_empty() {
-                continue;
-            }
-            let repo_name = call
-                .kwarg("repo_name")
-                .and_then(crate::rule::string_value)
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| name.clone());
-            names.insert(name, repo_name);
+            f(kind, name, call);
         }
     }
+    Ok(())
+}
+
+/// The apparent names the `MODULE.bazel` files give repositories other than
+/// the main one: each `bazel_dep`'s `repo_name`, else its `name`; each
+/// `use_repo`'s string arguments and keyword names; and the `name` of every
+/// other call but `module`, which covers each repository a `use_repo_rule`
+/// rule defines.
+fn module_repo_names(root: &Path) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for_each_module_call(root, |kind, name, call| match kind {
+        "module" => {}
+        "use_repo" => names.extend(call.list.iter().filter_map(|a| match a {
+            starlark_cst::Expr::Assign(a) => a.lhs.as_ident().map(str::to_owned),
+            a => crate::rule::string_value(a),
+        })),
+        "bazel_dep" => names.extend(
+            call.kwarg("repo_name")
+                .and_then(crate::rule::string_value)
+                .filter(|r| !r.is_empty())
+                .or(name),
+        ),
+        _ => names.extend(name),
+    })?;
+    Ok(names)
+}
+
+/// Module name to apparent repository name for each `bazel_dep` and the
+/// `module` of `MODULE.bazel` and the files it `include`s.
+pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut names = BTreeMap::new();
+    for_each_module_call(root, |kind, name, call| {
+        if kind != "module" && kind != "bazel_dep" {
+            return;
+        }
+        let Some(name) = name.filter(|n| !n.is_empty()) else {
+            return;
+        };
+        let repo_name = call
+            .kwarg("repo_name")
+            .and_then(crate::rule::string_value)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| name.clone());
+        names.insert(name, repo_name);
+    })?;
     Ok(names)
 }
 
@@ -1147,6 +1188,7 @@ mod tests {
         let ws = Some("workspace(name = \"com_google_googleapis\")\n");
         assert_eq!(names(None, ws), ["com_google_googleapis"]);
         assert_eq!(names(None, None), Vec::<String>::new());
+        assert_eq!(names(Some(""), ws), ["com_google_googleapis"]);
         assert_eq!(
             names(
                 Some(
@@ -1154,18 +1196,59 @@ mod tests {
                 ),
                 ws
             ),
-            ["p"]
+            ["p", "com_google_googleapis"]
         );
-        assert_eq!(names(Some("module(name = \"probe\")\n"), ws), ["probe"]);
+        assert_eq!(
+            names(Some("module(name = \"probe\")\n"), ws),
+            ["probe", "com_google_googleapis"]
+        );
+        assert_eq!(
+            names(Some("module(name = \"com_google_googleapis\")\n"), ws),
+            ["com_google_googleapis"]
+        );
         assert_eq!(
             names(Some("module(name = \"probe\", repo_name = \"\")\n"), None),
             ["probe"]
         );
-        assert_eq!(names(Some("module()\n"), ws), Vec::<String>::new());
+        assert_eq!(names(Some("module()\n"), ws), ["com_google_googleapis"]);
         assert_eq!(
             names(Some("bazel_dep(name = \"y\")\n"), ws),
-            Vec::<String>::new()
+            ["com_google_googleapis"]
         );
+        for taken in [
+            "bazel_dep(name = \"y\", repo_name = \"com_google_googleapis\")\n",
+            "bazel_dep(name = \"com_google_googleapis\")\n",
+            "use_repo(ext, \"com_google_googleapis\")\n",
+            "use_repo(ext, com_google_googleapis = \"x\")\n",
+            "r = use_repo_rule(\"//:r.bzl\", \"r\")\nr(name = \"com_google_googleapis\")\n",
+            "include(\"//deps:more.MODULE.bazel\")\n",
+        ] {
+            std::fs::create_dir_all(dir.path().join("deps")).unwrap();
+            std::fs::write(
+                dir.path().join("deps/more.MODULE.bazel"),
+                "bazel_dep(name = \"com_google_googleapis\")\n",
+            )
+            .unwrap();
+            assert_eq!(
+                names(Some(&format!("module(name = \"probe\")\n{taken}")), ws),
+                ["probe"],
+                "{taken}"
+            );
+        }
+        assert_eq!(
+            names(
+                Some("module(name = \"probe\")\nuse_repo(ext, x = \"com_google_googleapis\")\n"),
+                ws
+            ),
+            ["probe", "com_google_googleapis"]
+        );
+        std::fs::remove_file(dir.path().join("WORKSPACE")).unwrap();
+        std::fs::write(
+            dir.path().join("WORKSPACE.bazel"),
+            "workspace(name = \"foo\")\n",
+        )
+        .unwrap();
+        assert_eq!(main_repo_names(dir.path()).unwrap(), ["probe", "foo"]);
     }
 
     #[test]

@@ -1606,8 +1606,9 @@ expression inside parentheses) and `.keep`
 - Reads:
   - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
     `ctx.main_repo_names` (the names a label may give the main repository after a
-    single `@`: the root module's `repo_name`, else its `name`, or without a
-    `MODULE.bazel` the `workspace` name), `ctx.dir_name` (the directory's base name, and the repository root directory's
+    single `@`: the root module's `repo_name`, else its `name`, and the WORKSPACE
+    `workspace` name unless a repository of the `MODULE.bazel` files takes it),
+    `ctx.dir_name` (the directory's base name, and the repository root directory's
     own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
     `ctx.config`, `ctx.data`;
   - `ctx.files` (`regular`, `subdirs`, `generated`, and `build_file_name`: the name
@@ -2774,7 +2775,14 @@ finding that shows one of the differences below.
     makes it visible as after a single `@` (`ctx.main_repo_names`): the root
     module's `repo_name`, else its `name`, so under `module(name = "probe",
     repo_name = "p")` `@probe` names no repository, or one a `bazel_dep` takes;
-    without a `MODULE.bazel`, the WORKSPACE `workspace` name as written. Only this
+    and the WORKSPACE `workspace` name as written, with or without a
+    `MODULE.bazel`, unless a `bazel_dep`, `use_repo` or `use_repo_rule` repository
+    of the `MODULE.bazel` files takes it. Bazel makes the main repository visible by
+    the `workspace` name whenever the WORKSPACE file is enabled (Bazel 7's default,
+    Bazel 8 with `--enable_workspace`), and resolves a name the `MODULE.bazel` files
+    give first. Orion does not know whether the WORKSPACE file is enabled, so it
+    accepts the name either way: where it is not, Bazel fails on the label itself,
+    and accepting it only spares a run that would otherwise fail. Only this
     check reads those names:
     what a rule holds of its own package, as a pinned `srcs` (`_pinned_src_files`)
     or a value the merge leaves as it is (`_merged_rule_holds`), counts an entry
@@ -2840,7 +2848,16 @@ finding that shows one of the differences below.
   "y", repo_name = "probe")` too
   (`orion-regressions/js_other_package_asset_kept_assets_module_name_of_dep`), where
   it is dependency `y`'s file, aspect-gazelle adds the same; Orion fails the run, as
-  nothing satisfies the import.
+  nothing satisfies the import. With the entry written by the WORKSPACE name,
+  `@foo//shared:s.svg` under `workspace(name = "foo")`, beside an empty
+  `MODULE.bazel` (`orion-regressions/js_other_package_asset_kept_assets_workspace_name`)
+  or `module(name = "probe")`
+  (`orion-regressions/js_other_package_asset_kept_assets_workspace_name_beside_module`),
+  aspect-gazelle adds `//shared:s.svg` to `deps`; Orion leaves the rule as it is.
+  With `bazel_dep(name = "y", repo_name = "foo")` too
+  (`orion-regressions/js_other_package_asset_kept_assets_workspace_name_of_dep`),
+  where Bazel 7 resolves `@foo` to dependency `y`, aspect-gazelle adds the same;
+  Orion fails the run.
   The boundaries, settled by the reference, where both exit 0:
   `orion-regressions/js_other_package_asset_kept_rule` (the rule marked `# keep`,
   which both leave as it is), `orion-regressions/js_other_package_asset_kept_deps`
