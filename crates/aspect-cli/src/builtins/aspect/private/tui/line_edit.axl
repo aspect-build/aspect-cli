@@ -309,21 +309,21 @@ NOT_SECRET = ["HOME", "USER", "LOGNAME", "PWD", "TMPDIR", "SHELL", "PATH", "LANG
 # command run later even where `export` passes it on.
 SHELL_VARS_TO_EXPORT = ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]
 
-SHELL_VARS_OF_NO_USE = ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]
+SHELL_VARS_NOT_TO_EXPORT = ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]
 
 def _unset_why(name: str) -> str:
     """What an unset variable `name` says."""
     if name in SHELL_VARS_TO_EXPORT:
         return "%s is a shell variable, not in the environment; export it first" % name
-    if name in SHELL_VARS_OF_NO_USE:
+    if name in SHELL_VARS_NOT_TO_EXPORT:
         return "%s is a shell variable, not in the environment" % name
     return "%s is unset" % name
 
-def _braced_where_run_on(seen: str, refs: list) -> str:
+def _braced_where_name_continues(seen: str, refs: list) -> str:
     """`seen`, a word's typed form, with each unbraced variable in it that
-    what follows would read as part of its name braced: `refs`, each
-    `(end, name)` where `$name` ends in `seen`, so `$A` then `X`, or then
-    `$USER` kept as its value, is `${A}X`, not `$AX`."""
+    what follows would read as part of its name braced (`$A` then `X`:
+    `${A}X`; then `$USER` kept as `greg`: `${A}greg`); `refs`, in order,
+    each `(end, name)` where `$name` ends in `seen`."""
     for end, name in reversed(refs):
         if end < len(seen) and is_name_char(seen[end]):
             seen = seen[:end - len(name) - 1] + "${" + name + "}" + seen[end:]
@@ -344,7 +344,7 @@ def read_command(text: str, home: str | None = None, var = None, generated = Non
     and double-quoted text (never in single quotes or `$'…'`; `\\$` keeps a
     `$`, and a `$` before no name stays one); `typed_argv`, the same words
     with each variable as it was typed (`${NAME}` where what follows it in
-    the word would read as part of its name, `_braced_where_run_on`) and
+    the word would read as part of its name, `_braced_where_name_continues`) and
     any other `$` or backslash as `\\$` or `\\\\` (`_lit`), which is what
     is stored and shown (a variable's value never is), read back by
     `expand_typed`; and
@@ -358,7 +358,7 @@ def read_command(text: str, home: str | None = None, var = None, generated = Non
     `why` says what refuses the line, else None: a
     quote left open, or a `$'…'` whose bytes spell no UTF-8 text; and with
     `var`, an unset variable (`NAME is unset`; for one of
-    `SHELL_VARS_TO_EXPORT` or `SHELL_VARS_OF_NO_USE`, that it is a
+    `SHELL_VARS_TO_EXPORT` or `SHELL_VARS_NOT_TO_EXPORT`, that it is a
     shell's, and for the former to export it), another expansion (`${…}`'s
     other forms, `$(…)`, `$((…))`, backticks, a leading `NAME=value`), or
     a pipe or chaining (`|`, `>`, `<`, `;`, `&&`, `||`, a trailing `&`)
@@ -486,7 +486,7 @@ def read_command(text: str, home: str | None = None, var = None, generated = Non
         elif c in (" ", "\t"):
             if word != None:
                 words.append(word)
-                shown.append(_braced_where_run_on(seen, refs))
+                shown.append(_braced_where_name_continues(seen, refs))
                 word = None
                 seen = None
                 refs = []
@@ -508,7 +508,7 @@ def read_command(text: str, home: str | None = None, var = None, generated = Non
         seen += "\\\\"
     if word != None:
         words.append(word)
-        shown.append(_braced_where_run_on(seen, refs))
+        shown.append(_braced_where_name_continues(seen, refs))
     return {"run_argv": words, "typed_argv": shown, "values": values, "why": None, "note": False}
 
 def expand_typed(word: str, var, generated = None) -> tuple:
