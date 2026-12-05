@@ -31,6 +31,8 @@
 //!   fails the test.
 //! - What `ui.jsonl` keeps of a line cut at the console feed's 64 KiB
 //!   holds no part of a secret the cut split.
+//! - Secrets an rc file gives Bazel are kept nowhere in the history and
+//!   never sent to the TUI.
 //! - A bridged run refused for a bad `--tui` value still tells the TUI why
 //!   and how it ended.
 //! - A bridged run stopped twice, which exits at once, still ends its
@@ -1950,6 +1952,146 @@ readback = task(implementation = _readback, summary = "x", keep_history = False,
             said.contains("followed 3 complete True error None"),
             "{said}"
         );
+    }
+}
+
+/// Secrets an rc file gives Bazel, which reach its command line as
+/// `--default_override=0:build=<flag>`, are kept nowhere in the history
+/// and never reach the TUI: not in the record's flags, `output.*` (the
+/// `--announce-bazel-*` lines), `ui.jsonl`, the copy of the build's events,
+/// nor what the run tells the TUI. Each is hidden as the same flag typed
+/// would be, the override's prefix kept, the `--test_arg=` after
+/// `--test_arg=--password` too, and one too short to scrub by value
+/// (`rcSh7`) hidden where the events copy holds a command line; and
+/// nothing else is: an env var's
+/// value hidden only for being off the allowlist is not scrubbed from the
+/// rest of the kept events (the target `//pkgalpha:x` keeps its name).
+#[test]
+fn rc_secrets_are_kept_nowhere_in_the_history_nor_sent_to_the_tui() {
+    const SECRETS: [&str; 8] = [
+        "rcDefineTok11",
+        "rcMetaSec22",
+        "rcCoptPw33",
+        "rcCredHelper44",
+        "rcGoogCreds55",
+        "rcUrlTok66",
+        "rcPairPw77",
+        "rcSh7",
+    ];
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::write(
+        dir.path().join(".bazelrc"),
+        "build --define=API_TOKEN=rcDefineTok11\n\
+         build --build_metadata=SECRET=rcMetaSec22\n\
+         build --copt=-DPASSWORD=rcCoptPw33\n\
+         build --credential_helper=rcCredHelper44\n\
+         build --google_credentials=/tmp/rcGoogCreds55.json\n\
+         build --bes_results_url=https://results.example.com/inv?token=rcUrlTok66&x=1\n\
+         build --define=MODE=opt\n\
+         build --define=SHORT_TOKEN=rcSh7\n\
+         build --action_env=CC_NAME=pkgalpha\n\
+         build --test_arg=--password --test_arg=rcPairPw77\n\
+         build --scenario=success\n",
+    )
+    .expect(".bazelrc");
+    std::fs::create_dir_all(dir.path().join("tmp")).expect("tmp");
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.args([
+        "build",
+        "//pkgalpha:x",
+        "--announce-bazel-rc=true",
+        "--announce-bazel-command=true",
+    ])
+    .env("BAZEL_REAL", basil_bin())
+    .env("BASIL_COMMAND_LINE", "1")
+    .env("BASIL_OUTPUT_BASE", dir.path().join("base"))
+    .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+    .env(
+        "ASPECT_CREDENTIALS_FILE",
+        dir.path().join("credentials.json"),
+    )
+    .env("TMPDIR", dir.path().join("tmp"))
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let output = wait_output(child, 120);
+    let sent = serde_json::to_string(&got.join().expect("bridge reader")).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    let (entry, record) = records(dir.path()).into_iter().next().expect("a record");
+    let flags: Vec<&str> = record["bazel"][0]["flags"]
+        .as_array()
+        .expect("flags")
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    for want in [
+        "--default_override=0:build=--define=API_TOKEN=<REDACTED>",
+        "--default_override=0:build=--build_metadata=SECRET=<REDACTED>",
+        "--default_override=0:build=--copt=-DPASSWORD=<REDACTED>",
+        "--default_override=0:build=--credential_helper=<REDACTED>",
+        "--default_override=0:build=--google_credentials=<REDACTED>",
+        "--default_override=0:build=--bes_results_url=https://results.example.com/inv?token=<REDACTED>&x=1",
+        "--default_override=0:build=--define=MODE=opt",
+    ] {
+        assert!(flags.contains(&want), "{want} in {flags:?}");
+    }
+
+    let mut kept = vec![];
+    let mut dirs = vec![entry.clone()];
+    while let Some(dir) = dirs.pop() {
+        for f in std::fs::read_dir(&dir).expect("entry") {
+            let path = f.expect("entry file").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                kept.push(path);
+            }
+        }
+    }
+    let names: Vec<String> = kept
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    for name in ["task.json", "output.log", "ui.jsonl", "build_events.binpb"] {
+        assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+    }
+    let events = kept
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "build_events.binpb"))
+        .map(|p| std::fs::read(p).expect("build_events.binpb"))
+        .unwrap_or_default();
+    assert!(
+        events.windows(12).any(|w| w == b"//pkgalpha:x"),
+        "the target kept whole: {}",
+        String::from_utf8_lossy(&events)
+    );
+    let streams = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        sent.contains("--define=API_TOKEN=<REDACTED>"),
+        "the rc announced: {sent}"
+    );
+    for secret in SECRETS {
+        for path in &kept {
+            let bytes = std::fs::read(path).expect("history file");
+            assert!(
+                !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                "{secret} kept in {}",
+                path.display()
+            );
+        }
+        assert!(!sent.contains(secret), "{secret} sent to the TUI: {sent}");
+        assert!(!streams.contains(secret), "{secret} shown: {streams}");
     }
 }
 

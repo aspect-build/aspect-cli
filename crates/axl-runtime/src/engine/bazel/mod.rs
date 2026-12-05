@@ -2251,18 +2251,53 @@ fn register_types(globals: &mut GlobalsBuilder) {
 fn register_functions(globals: &mut GlobalsBuilder) {
     /// `flags` as a screen may show them, what may be a secret hidden: the
     /// rules the build event stream is redacted by (a header's value, an
-    /// env var's not on the `ALLOW_ENV` allowlist, a URL's login), and
-    /// what a setting named like a secret holds, whatever flag carries it
-    /// (`--define=API_TOKEN=x`, `--test_arg=--password=x`, and the next
-    /// `--test_arg=` after a bare `--test_arg=--password`). A `key=value`
+    /// env var's not on the `ALLOW_ENV` allowlist, a URL's login and query
+    /// parameters named like a secret), and what a setting named like a
+    /// secret holds, whatever flag carries it (`--define=API_TOKEN=x`,
+    /// `--test_arg=--password=x`, `--bazel-flag=--define=API_TOKEN=x`), and
+    /// the next `--test_arg=` after `--test_arg=--password`; an rc entry
+    /// (`--default_override=N:section=<flag>`) as its flag. A `key=value`
     /// string is redacted as such a setting, so a workspace status or build
     /// metadata entry passed as one comes back with its value hidden when
-    /// its key reads as a secret's. One string out per string in.
+    /// its key reads as a secret's; never a commit's author or message
+    /// (`COMMIT_AUTHOR`, `COMMIT_MESSAGE` and the rest of `NOT_SECRET_KEYS`
+    /// in `bazel::bes::redact`), shown whole. `allow_env`, glob patterns,
+    /// widens the allowlist as a `--build_metadata=ALLOW_ENV=` among `flags`
+    /// would. One string out per string in.
     fn redact_flags(
         #[starlark(require = pos)] flags: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] allow_env: UnpackList<String>,
     ) -> anyhow::Result<Vec<String>> {
         Ok(bazel::bes::redact::redact_shown_args(
             flags.items.iter().map(String::as_str),
+            &allow_env.items,
+        ))
+    }
+
+    /// `entries`, a build's workspace status, build metadata or make
+    /// variables, as a screen may show them: each value as `redact_flags`
+    /// shows the setting `key=value`, hidden when the key reads as a
+    /// secret's or the value holds a URL's credentials, and the command line
+    /// some CI runners keep in `EXPLICIT_COMMAND_LINE` (a JSON list or a
+    /// string split at whitespace) redacted as `redact_flags` redacts one.
+    /// The same entries, in order. Every key and value must be a string (a
+    /// caller with other values, `None` among them, converts or leaves them
+    /// out first).
+    fn redact_entries(
+        #[starlark(require = pos)] entries: starlark::values::dict::UnpackDictEntries<
+            String,
+            String,
+        >,
+    ) -> anyhow::Result<starlark::values::dict::AllocDict<Vec<(String, String)>>> {
+        Ok(starlark::values::dict::AllocDict(
+            entries
+                .entries
+                .into_iter()
+                .map(|(k, v)| {
+                    let shown = bazel::bes::redact::redact_entry(&k, &v);
+                    (k, shown)
+                })
+                .collect(),
         ))
     }
 }
@@ -2573,6 +2608,21 @@ mod tests {
         assert_eq!(
             got,
             r#"["--define=API_TOKEN=<REDACTED>", "--jobs=4", "STABLE_KEY=<REDACTED>", "//a:b"]"#
+        );
+    }
+
+    /// `allow_env` widens the allowlist of env vars whose values
+    /// `bazel.redact_flags` shows; a secret-named one stays hidden.
+    #[test]
+    fn redact_flags_takes_allow_env_patterns() {
+        let got = crate::test::eval(
+            r#"bazel.redact_flags(["--action_env=MY_X=1a", "--action_env=MY_TOKEN=2b", "--action_env=OTHER=3c"], allow_env = ["MY_*"])"#,
+        )
+        .repr()
+        .unwrap();
+        assert_eq!(
+            got,
+            r#"["--action_env=MY_X=1a", "--action_env=MY_TOKEN=<REDACTED>", "--action_env=OTHER=<REDACTED>"]"#
         );
     }
 

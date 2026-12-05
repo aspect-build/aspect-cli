@@ -81,9 +81,11 @@ impl Grpc {
 /// Prefixed `BES sink <endpoint> [<id8>]:` so a single `grep BES\ sink`
 /// pulls every event for one sink across a run, and multi-sink
 /// configurations (e.g. an Aspect backend plus an internal mirror)
-/// stay distinguishable via the endpoint segment.
+/// stay distinguishable via the endpoint segment, its credentials hidden
+/// (`redact_url_creds`), as the line can reach the telemetry exporters.
 fn dbg(endpoint: &str, invocation_id: &str, msg: &str) {
     let short = invocation_id.get(..8).unwrap_or(invocation_id);
+    let endpoint = crate::bes::redact::redact_url_creds(endpoint);
     tracing::debug!(target: "axl.log", "BES sink {endpoint} [{short}]: {msg}");
 }
 
@@ -91,8 +93,10 @@ fn dbg(endpoint: &str, invocation_id: &str, msg: &str) {
 /// to distinguish it in multi-sink configurations. Unlike [`dbg`], it is not
 /// debug-gated: BES upload is best-effort and never fails the build, so this
 /// is the only signal that events were delayed or lost. Delivery is the
-/// caller's, through [`super::set_warn`].
+/// caller's, through [`super::set_warn`]. The endpoint's credentials are
+/// hidden (`redact_url_creds`).
 fn warn(endpoint: &str, msg: &str) {
+    let endpoint = crate::bes::redact::redact_url_creds(endpoint);
     super::warn(&format!("BES sink {endpoint}: {msg}"));
 }
 

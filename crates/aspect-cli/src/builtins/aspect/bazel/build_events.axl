@@ -337,6 +337,11 @@ def bes_results_url_flag(sources: list[(str, str)], rc, command: str = "build") 
     results_url = advertised_results_url(sources, rc, [], command)
     return ["--bes_results_url=" + results_url] if results_url else []
 
+def _shown_url(url: str) -> str:
+    """`url` as a line may show it: its login and any query parameter named
+    like a secret hidden (`bazel.redact_flags`)."""
+    return bazel.redact_flags([url])[0] if url else url
+
 def bes_upload_line(uri: str, sent: int, acked: int, failed: bool) -> str:
     """The one-line summary of a CLI-streamed BES backend's upload:
 
@@ -346,11 +351,13 @@ def bes_upload_line(uri: str, sent: int, acked: int, failed: bool) -> str:
       - failed with events left unconfirmed → `Uploaded <acked> of <sent> … before
         the stream failed`
 
-    Public so `build_events_test.axl` can assert the message shapes.
+    Public so `build_events_test.axl` can assert the message shapes. The
+    backend's URL is shown without its credentials (`_shown_url`), as are the
+    announce lines'.
 
     A line ending on the backend takes no full stop: GitHub Actions autolinks a
     bare URL in the log and swallows a trailing period into the href."""
-    backend = uri or "the BES backend"
+    backend = _shown_url(uri) or "the BES backend"
     plural = "" if sent == 1 else "s"
 
     if not failed:
@@ -386,7 +393,7 @@ def announce_bes_sinks(ctx, sinks: list):
     The line ends on the URI with no full stop: GitHub Actions autolinks a bare
     URL in the log and swallows the trailing period into the href."""
     for sink in grpc_backends(sinks):
-        detail(ctx.std, "Streaming build events to %s" % sink.uri)
+        detail(ctx.std, "Streaming build events to %s" % _shown_url(sink.uri))
 
 def bes_results_line(results_url: str, invocation_id: str) -> str:
     """The "Streaming build results to …" line for a CLI-streamed invocation, or `""`
@@ -395,7 +402,7 @@ def bes_results_line(results_url: str, invocation_id: str) -> str:
     Ends on the URL with no full stop, for the same reason as `announce_bes_sinks`."""
     if not results_url or not invocation_id:
         return ""
-    return "Streaming build results to %s" % join_url(results_url, invocation_id)
+    return "Streaming build results to %s" % _shown_url(join_url(results_url, invocation_id))
 
 def announce_bes_results_url(ctx, results_url: str, invocation_id: str):
     """Announce where the invocation the CLI just streamed is viewable, the companion

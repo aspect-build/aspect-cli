@@ -75,6 +75,12 @@ pub struct FileSink {
     /// other sink, is unscrubbed of them; the CLI's flag redaction still
     /// applies there.
     pub scrub_secrets: Vec<String>,
+    /// Write each event as a screen shows it, for the copy a screen shows
+    /// (the task history's): its command lines, options, action command
+    /// lines, build metadata, workspace status and make variables redacted
+    /// as any shown command line is ([`super::redact::redact_event_shown`]),
+    /// before `scrub_secrets`.
+    pub redact_as_shown: bool,
 }
 
 impl FileSink {
@@ -86,6 +92,7 @@ impl FileSink {
             trim: false,
             flush_each: false,
             scrub_secrets: vec![],
+            redact_as_shown: false,
         }
     }
 }
@@ -114,6 +121,41 @@ struct Mirror {
     flush_each: bool,
     /// [`FileSink::scrub_secrets`], each with its search built once.
     scrubber: super::redact::Scrubber,
+    /// [`FileSink::redact_as_shown`].
+    redact_as_shown: bool,
+}
+
+/// What a sink writes of `envelope`: the event as a screen shows it, with
+/// `redact_as_shown` ([`FileSink::redact_as_shown`]), then scrubbed of
+/// `scrubber`'s secrets; the bytes as they came where neither changes them,
+/// None to leave it out. `given` is the event as Bazel wrote it, encoded,
+/// where the stream's rules changed it, so the copy a screen shows reads
+/// that too ([`super::redact::redact_event_shown`]).
+fn kept_bytes<'e>(
+    envelope: &'e BuildEventEnvelope,
+    given: Option<&Bytes>,
+    redact_as_shown: bool,
+    scrubber: &super::redact::Scrubber,
+) -> Option<std::borrow::Cow<'e, [u8]>> {
+    use super::redact::Scrubbed;
+    use std::borrow::Cow;
+    let rewritten = redact_as_shown
+        .then(|| {
+            let given = given
+                .and_then(|b| axl_proto::build_event_stream::BuildEvent::decode(b.clone()).ok());
+            super::redact::redact_event_shown(&envelope.event, given.as_ref())
+        })
+        .flatten()
+        .map(|event| event.encode_to_vec());
+    let bytes: &[u8] = rewritten.as_deref().unwrap_or(&envelope.encoded);
+    match super::redact::scrub_encoded(bytes, scrubber) {
+        Scrubbed::Kept => Some(match rewritten {
+            Some(bytes) => Cow::Owned(bytes),
+            None => Cow::Borrowed(&envelope.encoded[..]),
+        }),
+        Scrubbed::Rewritten(bytes) => Some(Cow::Owned(bytes)),
+        Scrubbed::Dropped => None,
+    }
 }
 
 impl Mirror {
@@ -155,17 +197,13 @@ impl Mirror {
             return;
         };
         let mut frame = Vec::new();
-        let scrubber = &self.scrubber;
+        let (redact_as_shown, scrubber) = (self.redact_as_shown, &self.scrubber);
         push(&mut trim, &mut |envelope| {
-            use super::redact::Scrubbed;
-            let scrubbed = super::redact::scrub_encoded(&envelope.encoded, scrubber);
-            let encoded = match &scrubbed {
-                Scrubbed::Kept => &envelope.encoded[..],
-                Scrubbed::Rewritten(bytes) => &bytes[..],
-                Scrubbed::Dropped => return,
+            let Some(encoded) = kept_bytes(&envelope, None, redact_as_shown, scrubber) else {
+                return;
             };
             prost::encoding::encode_varint(encoded.len() as u64, &mut frame);
-            frame.extend_from_slice(encoded);
+            frame.extend_from_slice(&encoded);
         });
         self.trim = Some(trim);
         if !frame.is_empty() {
@@ -186,6 +224,7 @@ impl Mirrors {
                     trim: sink.trim.then(Trim::new),
                     flush_each: sink.flush_each,
                     scrubber: super::redact::Scrubber::new(sink.scrub_secrets),
+                    redact_as_shown: sink.redact_as_shown,
                 })
                 .collect(),
         };
@@ -214,22 +253,23 @@ impl Mirrors {
         }
     }
 
-    /// Write one event, `bytes` being its length-delimited frame.
-    fn write(&mut self, bytes: &[u8], envelope: &Arc<BuildEventEnvelope>) {
+    /// Write one event, `bytes` being its length-delimited frame and `given`
+    /// the event as Bazel wrote it, where the stream's rules changed it
+    /// ([`kept_bytes`]; a trimmed sink reads the event as streamed alone).
+    fn write(&mut self, bytes: &[u8], envelope: &Arc<BuildEventEnvelope>, given: Option<&Bytes>) {
         for m in &mut self.sinks {
             if m.trim.is_some() {
                 m.write_trimmed(|trim, out| trim.push(envelope.clone(), &mut |e| out(e)));
             } else {
-                use super::redact::Scrubbed;
-                match super::redact::scrub_encoded(&envelope.encoded, &m.scrubber) {
-                    Scrubbed::Kept => m.write(bytes),
-                    Scrubbed::Rewritten(scrubbed) => {
-                        let mut frame = Vec::with_capacity(scrubbed.len() + 5);
-                        prost::encoding::encode_varint(scrubbed.len() as u64, &mut frame);
-                        frame.extend_from_slice(&scrubbed);
+                match kept_bytes(envelope, given, m.redact_as_shown, &m.scrubber) {
+                    Some(std::borrow::Cow::Borrowed(_)) => m.write(bytes),
+                    Some(std::borrow::Cow::Owned(kept)) => {
+                        let mut frame = Vec::with_capacity(kept.len() + 5);
+                        prost::encoding::encode_varint(kept.len() as u64, &mut frame);
+                        frame.extend_from_slice(&kept);
                         m.write(&frame);
                     }
-                    Scrubbed::Dropped => {}
+                    None => {}
                 }
             }
         }
@@ -355,7 +395,8 @@ impl BuildEventStream {
 
                 let payload = frame.payload_bytes();
                 let mut event = frame.event;
-                let mut changed = redact_event(&mut event);
+                let redacted = redact_event(&mut event);
+                let mut changed = redacted;
                 let len = if changed {
                     event.encoded_len()
                 } else {
@@ -374,10 +415,10 @@ impl BuildEventStream {
                     }
                     (Bytes::from(event.encode_to_vec()), &reencode_buf[..])
                 } else {
-                    (payload, &frame.raw[..])
+                    (payload.clone(), &frame.raw[..])
                 };
                 let envelope = Arc::new(BuildEventEnvelope { event, encoded });
-                mirrors.write(frame_bytes, &envelope);
+                mirrors.write(frame_bytes, &envelope, redacted.then_some(&payload));
                 broadcaster.send(envelope);
             }
 
@@ -1099,6 +1140,7 @@ mod tests {
                     trim: true,
                     flush_each: false,
                     scrub_secrets: vec![],
+                    redact_as_shown: false,
                 },
                 FileSink::new(whole_path, whole_signal),
             ],
@@ -1134,6 +1176,7 @@ mod tests {
                 trim: true,
                 flush_each: false,
                 scrub_secrets: vec![],
+                redact_as_shown: false,
             }],
         );
         rig.attempt(&first);

@@ -89,7 +89,7 @@ impl OptionOrigins {
             .collect();
         let values: Vec<String> = options.iter().map(|o| o.option.clone()).collect();
         let values = scrub(&values, secrets);
-        let values = bazel::bes::redact::redact_shown_args(values.iter().map(String::as_str));
+        let values = bazel::bes::redact::redact_shown_args(values.iter().map(String::as_str), &[]);
         let mut kept = OptionOrigins {
             rc_read_by_bazel,
             ..Default::default()
