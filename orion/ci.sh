@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs every Orion test suite that CI gates the orion branch on, after checking
-# that every file the harness reads is in git (orion/check-tracked.sh): the
+# that every file the harness reads is in git (orion/check-tracked.sh) and that
+# re-running the tier-1 importer (orion/parity/import/import.py) changes no
+# committed fixture, corpus entry or NOTICE line: the
 # tests of the agent loop's tooling in orion/parity/loop, the tests of each
 # workspace crate named orion-* or marked `[package.metadata.orion] ci = true`
 # in its Cargo.toml (the Starlark crates starlark-cst and bazel-starlark, whose
@@ -17,6 +19,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 orion/check-tracked.sh
+
+# The importer rewrites the paths it owns, so it runs only on a clean copy of
+# them, as in CI; locally, uncommitted edits there skip the check.
+imported=(orion/parity/corpus.json orion/parity/fixtures orion/parity/import)
+if [ -n "$(git status --porcelain --untracked-files=all -- "${imported[@]}")" ]; then
+    echo "ci: skipping the importer re-run check: uncommitted changes under ${imported[*]}" >&2
+else
+    python3 -I orion/parity/import/import.py >/dev/null
+    if [ -n "$(git status --porcelain --untracked-files=all -- "${imported[@]}")" ]; then
+        echo "ci: re-running orion/parity/import/import.py changes committed files; commit its output:" >&2
+        git status --short --untracked-files=all -- "${imported[@]}" >&2
+        exit 1
+    fi
+fi
+
 python3 -I orion/parity/loop/test_loop.py
 python3 -I orion/parity/import/test_import.py
 

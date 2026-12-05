@@ -100,6 +100,8 @@ gazelle_cc/
   license:    Apache-2.0 (licenses/LICENSE.gazelle_cc)
   converter:  generation_test
   cases:      49
+  settled:    cc_parsing_errors_error: gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.2 (v2 core) reference calls it after writing every BUILD file.
+  settled:    cc_unresolved_deps_error: gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.2 (v2 core) reference calls it after writing every BUILD file.
 
 aspect-gazelle-js/
   repository: https://github.com/aspect-build/aspect-gazelle
