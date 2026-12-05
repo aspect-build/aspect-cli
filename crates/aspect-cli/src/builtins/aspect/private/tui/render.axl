@@ -4,6 +4,7 @@ and the runs list's (`render_history`)."""
 
 load("@std//theme.axl", "theme")
 load("./actions.axl", "tui_actions")
+load("./child.axl", "tui_child")
 load("./keys.axl", "tui_keys")
 load("./log.axl", "tui_log")
 load("./pane.axl", "tui_pane")
@@ -85,8 +86,12 @@ _live_note = tui_log.live_note
 _piece_links = tui_log.piece_links
 _search_bar = tui_log.search_bar
 _folded_view = tui_log.folded_view
+_listed_rows = tui_log.listed_rows
+_row_times = tui_log.row_times
+_time_column_of = tui_log.time_column_of
+_time_column_width = tui_log.time_column_width
+_row_utc_offsets = tui_log.row_utc_offsets
 _held = tui_log.held
-_shown_lines = tui_log.shown_lines
 _listed_position = tui_run_view.listed_position
 _TABS = tui_run_view.TABS
 _visible_tabs = tui_run_view.visible_tabs
@@ -314,22 +319,27 @@ def _box_top(title: str, width: int, edge: str = "border") -> str:
     title = _fit(title, width - 5).rstrip(" ")
     return _c(edge) + "┌─ " + _RESET + _c("strong") + title + _RESET + _c(edge) + " " + "─" * max(0, width - _text_width(title) - 5) + "┐" + _RESET
 
-def _box_row(text: str, width: int, coloured = None, mark = False, edge = None, links = None) -> str:
+def _box_row(text: str, width: int, coloured = None, mark = False, edge = None, links = None, time_column: str = "") -> str:
     """A row of a box `width` wide, `coloured` (a function of its text) when
     given, `mark`ed in its left margin (the current match), its right border
     `edge` when given (a scrollbar's), `links` (`[start, end, url]` by
-    character of `text`) drawn as links."""
-    body = _fit(text, width - 4)
+    character of `text`) drawn as links; `time_column`, plain text (the
+    Output's times, `time_column_of`), muted before the text, which fits
+    in what it leaves."""
+    room = width - 4 - len(time_column)
+    body = _fit(text, room)
     if coloured != None:
         # Coloured before the padding, so a highlight never lights it.
         shown = body.rstrip(" ")
         body = coloured(shown) + " " * (len(body) - len(shown))
-    body = _mark_cells(body, _link_marks(text, links, width - 4))
+    body = _mark_cells(body, _link_marks(text, links, room))
+    if time_column.strip(" "):
+        time_column = _c("muted") + time_column + _RESET
 
     # The current match marked by its row's left edge, as the scrollbar's
     # thumb marks the view.
     left = (_c("marker") + "┃" if mark else _c("border") + "│") + _RESET + " "
-    return left + body + (" " + edge if edge != None else _c("border") + " │" + _RESET)
+    return left + time_column + body + (" " + edge if edge != None else _c("border") + " │" + _RESET)
 
 def scrollbar(total: int, height: int, up: int) -> list | None:
     """The right border of a pane `height` rows tall showing the lines
@@ -405,9 +415,10 @@ def _header(state: dict, cols: int, bar: bool) -> str:
     spin = _SPINNER[state["frames"] % len(_SPINNER)] if not state["ended"] else glyph
 
     # The run's time by the clock its block's line reads too (pane.axl's
-    # `run_line`), and, once it ended, in the same words.
-    ran = max(0, state["now_ms"] - state.get("task_start_ms", state["start_ms"]))
-    took = history_query.duration(ran) if state["ended"] else _elapsed(ran)
+    # `run_line`), from its task's start, none while it is starting
+    # (`task_elapsed_ms`), and, once it ended, in the same words.
+    ran = tui_child.task_elapsed_ms(state)
+    took = [] if ran == None else [history_query.duration(ran) if state["ended"] else _elapsed(ran)]
 
     # An ended run with no record to say how it ended (`past_header` says it
     # for one with) says it here, as that does: `exit 3`, `ended by signal
@@ -419,13 +430,13 @@ def _header(state: dict, cols: int, bar: bool) -> str:
     several = len(state.get("builds") or []) + (1 if state.get("building") else 0) + state.get("builds_dropped", 0) > 1
     pair = history_query.failure_text(failures.run_pair(state)) if several else ""
     said += [pair] if pair else []
-    title = " %s aspect %s · %s " % (spin, printable(state["task"], keep = ""), " · ".join(said + [took]))
+    title = " %s aspect %s " % (spin, " · ".join([printable(state["task"], keep = "")] + said + took))
 
     # A run in another folder than the TUI's says where after its command,
     # where that fits whole beside it.
     where = _away_note(state)
     if where:
-        away = " %s aspect %s · %s " % (spin, printable(state["task"], keep = ""), " · ".join([where] + said + [took]))
+        away = " %s aspect %s " % (spin, " · ".join([printable(state["task"], keep = ""), where] + said + took))
         if _text_width(away) <= cols:
             title = away
 
@@ -795,7 +806,10 @@ def render(state: dict, cols: int, rows: int) -> str:
     opens (`click_rows`, row to cells), tinted under the pointer, and the
     edge a drag in its pane keeps off (`pane_edge`). A full-screen one
     shows the prompt's notice above its keys row, as the pane does
-    (`_notice_shown`), laid out in the rows it leaves."""
+    (`_notice_shown`), laid out in the rows it leaves. With `t` on, the
+    Output's own rows start with their lines' times (`time_column_of`), which
+    a selection leaves out (`framed`), the text wrapped in what they
+    leave."""
     state["click_rows"] = {}
     state["framed"] = {}
     state["pane_edge"] = 2
@@ -824,11 +838,13 @@ def render(state: dict, cols: int, rows: int) -> str:
     at_top = False
     view = None if state.get("help") else state["view"]
     search = state["search"]
-    log = _shown_lines(state)
+    listed = _listed_rows(state)
+    log = listed["lines"]
     log_h = max(1, rows - len(out) - 3)
     pattern = search["pattern"]
     scroll = 0
-    body_w = max(1, cols - 4)
+    time_w = _time_column_width(state)
+    body_w = max(1, cols - 4 - time_w)
     wrapping = state.get("wrap", True) and not state.get("help")
     peeking = view != None and bool(view.get("peek"))
     rows_of = lambda line: _peek_pieces(line, body_w) if peeking else _wrap_line(line, body_w)
@@ -971,6 +987,9 @@ def render(state: dict, cols: int, rows: int) -> str:
     drawn_at = []
     first_row = -1
     marked_row = -1
+    times = _row_times(state, listed, start, end) if time_w else []
+    offsets = _row_utc_offsets(state, times) if time_w else {}
+    blank = " " * time_w
     for i, line in enumerate(shown):
         links = line_links.get(line)
         if view != None and view.get("peek"):
@@ -983,18 +1002,19 @@ def render(state: dict, cols: int, rows: int) -> str:
                 marked_row = len(drawn)
             gutter = _peek_gutter(line)
             for j, (piece, at) in enumerate(pieces):
-                drawn.append((piece, _peek_paint(" " * gutter + _slice_escaped(hl, at, body_w - gutter) if j else hl), False, None, gutter if j else False))
+                drawn.append((piece, _peek_paint(" " * gutter + _slice_escaped(hl, at, body_w - gutter) if j else hl), False, None, gutter if j else False, ""))
                 drawn_at.append(start + i)
             continue
+        stamp = _time_column_of(state, times[i], line, time_w, offsets) if time_w else ""
         if not wrapping:
-            drawn.append((line, (colour_current if start + i == current else colour)(line), start + i == current, links, False))
+            drawn.append((line, (colour_current if start + i == current else colour)(line), start + i == current, links, False, stamp))
             drawn_at.append(start + i)
             continue
         if start + i == jumped:
             first_row = len(drawn)
         for j, (piece, at) in enumerate(_wrap_line(line, body_w)):
             paint = colour_current if start + i == current else colour
-            drawn.append((piece, paint(line, at), j == 0 and start + i == current, _piece_links(links, at, len(piece)), j > 0))
+            drawn.append((piece, paint(line, at), j == 0 and start + i == current, _piece_links(links, at, len(piece)), j > 0, blank if j else stamp))
             drawn_at.append(start + i)
 
     # Wrapped, more rows than fit: the newest, but for the top of the
@@ -1014,7 +1034,8 @@ def render(state: dict, cols: int, rows: int) -> str:
 
     # Which rows go on from the one above, for a copy to join them again:
     # True, or the cells a peek's row is indented by; and where the text
-    # of the row above each ends (`wrap_ends`), past it only padding.
+    # of the row above each ends (`wrap_ends`), past it only padding. A
+    # selection keeps to the text, the time column left out (`framed`).
     _clear_wraps(state)
     state["page_h"] = log_h
 
@@ -1024,12 +1045,14 @@ def render(state: dict, cols: int, rows: int) -> str:
     for i in range(log_h):
         if folded_view and i < len(drawn_at):
             state["row_lines"][first + i] = drawn_at[i]
-        text, paint, mark, links, more = drawn[i] if i < len(drawn) else ("", None, False, None, False)
+        text, paint, mark, links, more, stamp = drawn[i] if i < len(drawn) else ("", None, False, None, False, blank)
+        if time_w:
+            state["framed"][len(out)] = (2 + time_w, cols - 2)
         if more:
             state["continued"][len(out)] = more
             if i:
-                state["wrap_ends"][len(out) - 1] = 2 + _drawn_width(drawn[i - 1][0])
-        out.append(_box_row(text, cols, paint, mark, bar_edge[i] if bar_edge else None, links))
+                state["wrap_ends"][len(out) - 1] = 2 + time_w + _drawn_width(drawn[i - 1][0])
+        out.append(_box_row(text, cols, paint, mark, bar_edge[i] if bar_edge else None, links, stamp))
     out.append(_box_bottom(cols))
     if search["open"] and not state.get("help"):
         out.append(_search_bar(search, matches, cols))

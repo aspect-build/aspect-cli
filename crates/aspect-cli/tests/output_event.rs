@@ -1062,7 +1062,15 @@ fn a_bridged_runs_record_has_its_console_and_no_bridge_messages() {
     let exit = messages
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .next_back();
+        .next_back()
+        .map(|mut m| {
+            // When it was sent, which no two runs share.
+            assert!(m["ms"].is_u64() && m["epoch_ms"].is_u64(), "{m}");
+            let fields = m.as_object_mut().expect("an object");
+            fields.remove("ms");
+            fields.remove("epoch_ms");
+            m
+        });
     assert_eq!(
         exit,
         Some(

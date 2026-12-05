@@ -16,6 +16,7 @@ load("./keys.axl", "tui_keys")
 load("./log.axl", "tui_log")
 load("./pane.axl", "tui_pane")
 load("./pointer.axl", "tui_pointer")
+load("./prompt.axl", "tui_prompt")
 load("./render.axl", "tui_render")
 load("./run_view.axl", "tui_run_view")
 load("./runs.axl", "tui_runs")
@@ -1000,6 +1001,17 @@ def _goldens(ctx, view_state, act, update):
     finished = _screen(ctx, log + ["INFO: Build completed successfully, 8563 total actions"], ended = True, succeeded = True, building = False, critical = "Linking //app:bin 4.1s", done_total = (8563, 8563, False), inv = {"build_finished": _SUCCESS, "build_metrics": _REUSED})
     finished["counts"].update(configured = 3, built = 3, test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 15)
     fold_build(finished, 9000)
+
+    # The Output with its lines' times (`t`), since the run started and as
+    # the time of day (UTC, `utc_offset_s`): three runs of lines, the last
+    # after a minute; an action's output folded under its `INFO: From`,
+    # its count row untimed; an error long enough to wrap, its next rows'
+    # column blank. Across a change of zone offset (an hour less from a
+    # minute in, as daylight saving time ends), each row at its own.
+    timed = _screen(ctx, [], time_column = "elapsed", bridge_epoch_ms = 1764000000000, utc_offset_s = lambda ms: 0, **running)
+    for ms, lines in [(400, log[:2]), (3200, log[2:]), (75000, ["INFO: From Linking //app:bin:", "ld: warning: a linker message", "ERROR: /ws/app/BUILD:3:1: Linking //app:bin failed: (Exit 1) undefined symbol", "INFO: Elapsed time: 75.1s"])]:
+        timed["arrived_ms"] = ms
+        add_lines(timed, lines)
     states = [
         ("running", _screen(ctx, log, **running), 100, 30),
         ("analysing-140", analysing, 140, 30),
@@ -1013,6 +1025,10 @@ def _goldens(ctx, view_state, act, update):
         ("narrow", _screen(ctx, log, **running), 40, 12),
         ("short", _screen(ctx, log, **running), 100, 10),
         ("keys", _screen(ctx, log, help = True, **running), 100, 30),
+        ("times", timed, 100, 30),
+        ("times-narrow", timed, 40, 20),
+        ("times-clock", dict(timed, time_column = "clock"), 100, 30),
+        ("times-clock-dst", dict(timed, time_column = "clock", utc_offset_s = lambda ms: 3600 if ms < 1764000000000 + 60000 else 0), 100, 30),
     ]
     stale = []
     for name, state, cols, rows in states:
@@ -1381,6 +1397,30 @@ def _impl(ctx: TaskContext) -> int:
     linked["now_ms"] = 72000
     linked["child"].update(done = False, has_record = True)
     _eq("live", _visible(run_line(linked, linked, True)).endswith(" · 1m12s"), True)
+
+    # While its task is starting a run shows no time, in its header, its
+    # block's line and the prompt's running row; once the task says it
+    # started, the count from there, first 0s, never stepping back.
+    starting = dict(linked, ended = False, phase = "Starting…", start_ms = 1000, task_start_ms = 1000, now_ms = 2000, building = False, progress = [])
+    starting.update(child = dict(linked["child"]))
+
+    def times_shown(s):
+        return (
+            _visible(render(s, 120, 30)).split("\n")[0].rstrip(" \r"),
+            _visible(run_line(s, s, True)),
+            _visible(tui_prompt.testonly_running_row(s, 80)).strip("│ "),
+        )
+
+    def is_time(part):
+        word = part.strip(" ").split(" ")[0]
+        digits = word.removesuffix("s")
+        return word.endswith("s") and digits != "" and [c for c in digits.elems() if c not in "0123456789m."] == []
+
+    header, line, row = times_shown(starting)
+    _eq("starting: no time anywhere", (is_time(header.split(" · ")[-1]), line, row.endswith("Starting…")), (False, "▶ Starting…", True))
+    tui_child.take_message(starting, starting["child"], {"t": "task", "id": "x", "ms": 1000}, 2000)
+    header, line, row = times_shown(starting)
+    _eq("started: from the task's start, 0s", (header.split(" · ")[-1].split(" ")[0], line, row.endswith(" · 0s")), ("0s", "▶ running · 0s", True))
 
     # The TUI selects itself, so the row says nothing of the terminal's
     # own selection; `?` does.
@@ -2220,7 +2260,7 @@ def _impl(ctx: TaskContext) -> int:
     # The newest `_MAX_LOG` kept, the rest counted, errors kept for `e`.
     flood = _screen(ctx, [])
     add_lines(flood, ["ERROR: first", "INFO: next"] + ["line %d" % i for i in range(20005)])
-    _eq("trimmed a tenth past the cap, and counted", (len(flood["log"]), flood["dropped"], flood["early"]), (18000, 2007, [("ERROR: first", "error")]))
+    _eq("trimmed a tenth past the cap, and counted", (len(flood["log"]), flood["dropped"], flood["early"]), (18000, 2007, [("ERROR: first", "error", None)]))
     for i in range(19):
         add_lines(flood, ["more %d" % i] * 100)
     _eq("then not again for a while (refolding once per trim)", flood["trims"], 1)
