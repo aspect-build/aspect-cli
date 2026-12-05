@@ -3004,6 +3004,42 @@ finding that shows one of the differences below.
   `atoms.splitter.private` would both generate `private_proto`, and
   `atoms-co-splitter/fuzz/s7103-1133`, where the empty `core0.proto` and
   `atoms.splitter` would both generate `splitter_proto`.
+- **A generated rule is indexed and resolved by the language that generated it.**
+  Gazelle v2's meta-resolver hands a generated rule to the language that generated
+  it, with the kind one `map_kind` step before the rule's, and Orion's core does the
+  same for every language (`KindState::resolver`): the rule is indexed by the
+  `provides` it backs, or else by its language's `imports` hook, and resolved by its
+  `resolve`, whatever `map_kind` renamed it to. aspect-gazelle's vendored
+  meta-resolver looks every rule up by its kind alone, read through one `map_kind`
+  step, so a JS or Kotlin rule the run renames two or more steps down a chain is read
+  as the kind one step before the chain's end, which no language declares, and is
+  neither indexed nor resolved: an import of it from another package resolves to the
+  raw file in JS (`//a:lib.ts`, which Bazel rejects in `deps`) and fails a Kotlin
+  run (`unknown kotlin dependency`), and the rule's own imports go unresolved, so it
+  gets no `deps`. An existing rule the run does not generate is read by its kind as
+  in both references, so a hand-written rule two steps down holds nothing (see the
+  entry on a subdirectory's file). Repro, against the prebuilt-v0.0.30 binary:
+  `a/BUILD.bazel` with `# gazelle:map_kind ts_project my_ts //:my.bzl` and
+  `# gazelle:map_kind my_ts my_ts2 //:my2.bzl`, `a/lib.ts`, and a root `main.ts`
+  importing `./a/lib` (`orion-regressions/js_map_kind_chain_generated_provider`):
+  aspect-gazelle writes `//a` as a `my_ts2` and gives `//:root`
+  `deps = ["//a:lib.ts"]`; Orion gives it `deps = ["//a"]`. The other fixtures:
+  `orion-regressions/js_map_kind_chain_generated_importer`, the chain on the
+  importer, `app/`, whose `../lib` the root's `ts_project` provides, where Orion
+  gives `//app` `deps = ["//:root"]` and aspect-gazelle none;
+  `orion-regressions/kotlin_map_kind_chain_generated_provider`, a `kt_jvm_library`
+  chain on `lib/`, where aspect-gazelle fails the run on `app`'s import of
+  `x.lib.Lib` and Orion gives `//app` `deps = ["//lib"]`; and
+  `orion-regressions/kotlin_map_kind_chain_generated_importer`, the chain on `app/`.
+  The boundaries, settled by the reference, where both agree:
+  `orion-regressions/js_map_kind_one_step_generated` and
+  `orion-regressions/kotlin_map_kind_one_step_generated` (one step: both index and
+  resolve the rules), and, where Gazelle v2 is the reference,
+  `orion-regressions/go_map_kind_chain_generated` (two steps: both resolve `b`, and
+  Go's `imports` hook, which indexes only a `go_library`, reads `a` as a `my_go`, so
+  the import is unrecognized) and `orion-regressions/python_map_kind_chain_generated`
+  (two steps: Python indexes and resolves the rules whatever their kind, so `//b`
+  depends on `//a`). Upstream: none filed yet.
 - **A directory argument named `..foo` is inside the repository.** Gazelle checks a
   directory argument with `isDescendingDir`, which takes the argument's path from
   the repository root, `filepath.Rel(root, dir)`, to be outside it whenever it

@@ -1,0 +1,2 @@
+# gazelle:map_kind py_library my_py //:my.bzl
+# gazelle:map_kind my_py my_py2 //:my2.bzl
