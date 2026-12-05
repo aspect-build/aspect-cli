@@ -118,11 +118,16 @@ pub struct Options {
     pub dirs: Vec<String>,
     /// The directory relative paths are read against, Gazelle's working
     /// directory: as Go's `os.Getwd` gives it, through any link the shell's
-    /// `$PWD` names ([`go_getwd`]). A relative `patch` is joined to it
-    /// lexically, as Gazelle joins it.
+    /// `$PWD` names ([`go_getwd`]). A relative `repo_root`, directory in
+    /// `dirs` and `patch` are joined to it lexically, as Gazelle joins them,
+    /// so `..` goes up from a link as named; a relative `repo_config` is
+    /// opened from it as the file system resolves it, where `..` goes up
+    /// from the link's target, as Gazelle opens it from the process's
+    /// working directory.
     pub work_dir: PathBuf,
     /// The repository root; by default the nearest directory at or above
-    /// `work_dir` with a `MODULE.bazel`, `REPO.bazel` or `WORKSPACE` file.
+    /// `work_dir`, as named, with a `MODULE.bazel`, `REPO.bazel` or
+    /// `WORKSPACE` file.
     pub repo_root: Option<PathBuf>,
     /// File names a BUILD file may have; the first names new files.
     pub build_file_names: Vec<String>,

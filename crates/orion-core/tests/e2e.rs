@@ -642,6 +642,93 @@ fn only_the_given_directories_update_unless_recursive() {
     assert!(!root.join("c/BUILD.bazel").exists());
 }
 
+/// From `a/lnk`, a link to `b/c`, a directory argument and a relative
+/// `repo_root` join the working directory as named, so `..` is `a`; a
+/// relative `repo_config` is opened through the link's target, so `../cfg`
+/// is `b/cfg`. The pinned Gazelle v2 does the same from `a/lnk` with `$PWD`
+/// naming it: `update ..` writes `a/BUILD.bazel`, `-repo_root=.. .` fails
+/// with `.: not a subdirectory of repo root <repo>/a`, and
+/// `-repo_config=../cfg` reads `b/cfg`. Without a `repo_root`, the root is
+/// looked for above the working directory as named: from a link outside
+/// the repository to `a`, Gazelle finds none.
+#[test]
+fn paths_join_a_linked_working_directory_as_gazelle_joins_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("a/x", ""),
+            ("a/cfg", "not starlark ((("),
+            ("b/cfg", ""),
+            ("b/c/z", ""),
+        ],
+    );
+    std::os::unix::fs::symlink("../b/c", root.join("a/lnk")).unwrap();
+    let lnk = root.join("a/lnk");
+    let out = run(
+        &filegroup(),
+        &Options {
+            dirs: vec!["..".into()],
+            work_dir: lnk.clone(),
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(root.join("a/BUILD.bazel").exists());
+    assert!(!root.join("b/BUILD.bazel").exists());
+
+    let out = run(
+        &filegroup(),
+        &Options {
+            dirs: vec![".".into()],
+            work_dir: lnk.clone(),
+            repo_root: Some("..".into()),
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 1);
+    let error = format!(
+        ".: not a subdirectory of repo root {}",
+        root.join("a").display()
+    );
+    assert!(out.stderr.contains(&error), "{}", out.stderr);
+
+    for (repo_config, exit_code) in [(PathBuf::from("../cfg"), 0), (root.join("a/cfg"), 1)] {
+        let out = run(
+            &filegroup(),
+            &Options {
+                dirs: vec![".".into()],
+                work_dir: lnk.clone(),
+                repo_config: Some(repo_config.clone()),
+                ..options(&root)
+            },
+        );
+        let path = repo_config.display();
+        assert_eq!(out.exit_code, exit_code, "{path}: {}", out.stderr);
+    }
+
+    let outside = tempfile::tempdir().unwrap();
+    let outside_lnk = outside.path().canonicalize().unwrap().join("lnk");
+    std::os::unix::fs::symlink(root.join("a"), &outside_lnk).unwrap();
+    let out = run(
+        &filegroup(),
+        &Options {
+            work_dir: outside_lnk,
+            repo_root: None,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 1);
+    assert!(
+        out.stderr
+            .contains("-repo_root not specified, and WORKSPACE cannot be found"),
+        "{}",
+        out.stderr
+    );
+}
+
 #[test]
 fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();

@@ -506,13 +506,8 @@ impl Prefetch {
         let listing = options.dirs.is_empty().then(|| {
             let options = options.clone();
             std::thread::spawn(move || {
-                let work_dir = options.work_dir.canonicalize().ok()?;
-                let root = match &options.repo_root {
-                    Some(r) => work_dir.join(r),
-                    None => config::find_repo_root(&work_dir)?,
-                }
-                .canonicalize()
-                .ok()?;
+                let (work_dir, _) = work_dirs(&options).ok()?;
+                let root = repo_root(&options, &work_dir).ok()?;
                 let profile =
                     config::pinned_profile(&root, &options.build_file_names, &options.profile)
                         .ok()?;
@@ -689,11 +684,11 @@ pub(crate) fn cycle(base: &Arc<Base>, memo: Memo) -> CycleRun {
     }
 }
 
-/// `p` against `dir` as Go's `filepath.Join` gives a relative path flag,
-/// such as Gazelle's `-patch`, against its working directory: joined and
-/// cleaned lexically, `.` and `name/..` gone without reading the file
-/// system, so a link stays as named. An absolute `p` stays as it is, as
-/// Gazelle leaves it.
+/// `p` against `dir` as Go's `filepath.Join` gives a relative path, such
+/// as Gazelle's `-patch` or a directory argument, against its working
+/// directory: joined and cleaned lexically, `.` and `name/..` gone without
+/// reading the file system, so a link stays as named. An absolute `p`
+/// stays as it is, as Gazelle leaves it.
 fn go_join(dir: &Path, p: &Path) -> PathBuf {
     use std::path::Component;
     if p.is_absolute() {
@@ -717,6 +712,42 @@ fn go_join(dir: &Path, p: &Path) -> PathBuf {
         return PathBuf::from(".");
     }
     out.into_iter().collect()
+}
+
+/// The working directory of a run over `options` twice. First as named,
+/// Gazelle's `WorkDir`, which `-repo_root`, directory arguments and
+/// `-patch` join lexically ([`go_join`]), so `..` goes up from a link's
+/// name. Then resolved, as the process's working directory that Gazelle
+/// opens `-repo_config` from, so `..` goes up from the link's target. A
+/// relative `work_dir` names no link, so both are its resolved form. Fails
+/// when `work_dir` names no directory.
+fn work_dirs(options: &Options) -> Result<(PathBuf, PathBuf), String> {
+    let resolved = canonical(&options.work_dir, &options.work_dir.to_string_lossy())?;
+    let named = if options.work_dir.is_absolute() {
+        go_join(&options.work_dir, Path::new(""))
+    } else {
+        resolved.clone()
+    };
+    Ok((named, resolved))
+}
+
+/// The repository root of a run over `options` from `work_dir`, as
+/// Gazelle's `RepoRoot`: `repo_root` joined lexically to `work_dir`, or
+/// without one the nearest directory at or above `work_dir`, walking up
+/// its names, that marks a root ([`config::find_repo_root`]); then with
+/// every link resolved.
+fn repo_root(options: &Options, work_dir: &Path) -> Result<PathBuf, String> {
+    let (root, arg) = match &options.repo_root {
+        Some(r) => (go_join(work_dir, r), r.to_string_lossy().into_owned()),
+        None => {
+            let r = config::find_repo_root(work_dir).ok_or(
+                "-repo_root not specified, and WORKSPACE cannot be found: file does not exist",
+            )?;
+            let arg = r.to_string_lossy().into_owned();
+            (r, arg)
+        }
+    };
+    canonical(&root, &arg)
 }
 
 fn canonical(p: &Path, arg: &str) -> Result<PathBuf, String> {
@@ -1966,17 +1997,8 @@ impl Base {
                 }
             };
         }
-        let work_dir = check!(canonical(
-            &options.work_dir,
-            &options.work_dir.to_string_lossy()
-        ));
-        let root_arg = match &options.repo_root {
-            Some(r) => work_dir.join(r),
-            None => check!(config::find_repo_root(&work_dir).ok_or(
-                "-repo_root not specified, and WORKSPACE cannot be found: file does not exist"
-            )),
-        };
-        let root = check!(canonical(&root_arg, &root_arg.to_string_lossy()));
+        let (work_dir, resolved_work_dir) = check!(work_dirs(options));
+        let root = check!(repo_root(options, &work_dir));
         let profile = check!(config::pinned_profile(
             &root,
             &options.build_file_names,
@@ -2015,7 +2037,7 @@ impl Base {
         };
         let mut rels = Vec::new();
         for arg in &dirs {
-            let dir = check!(canonical(&work_dir.join(arg), arg));
+            let dir = check!(canonical(&go_join(&work_dir, Path::new(arg)), arg));
             let Ok(rel) = dir.strip_prefix(&root) else {
                 return Err((
                     rep,
@@ -2140,7 +2162,7 @@ impl Base {
             .unwrap_or_else(|| root.join("MODULE.bazel").is_file());
         let (repos, setup_files) = match &options.repo_config {
             Some(p) => {
-                let path = work_dir.join(p);
+                let path = resolved_work_dir.join(p);
                 (
                     check!(crate::repos::load(&path, &options.profile)),
                     vec![path],
