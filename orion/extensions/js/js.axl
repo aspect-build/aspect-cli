@@ -558,7 +558,7 @@ def _kind_chain(ctx: orion.GenerateContext, kind: str) -> list[str]:
     return out
 
 def _remove_rule(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any] | None = None) -> None:
-    """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind, or one a `map_kind` maps a source kind to. A rule of one of `group`'s kinds (`_group_kinds`) is emptied as the group's rule, renamed by the group's key, after the kind-change step gives it the group's kind when the group maps to another now."""
+    """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind or, for a source kind a `map_kind` maps, a kind its chain renames it to at any step (`_kind_chain`), the end included, as `_check_collision` reads it. The empty rule follows the whole chain (`change_kind`, whose kind-change step leaves the rule as it is, as it already merges as the chain's end), so it matches the rule `map_kind` renames to that end. aspect-gazelle takes only the first step, so under a chain of two or more steps it leaves the rule in place. A rule of one of `group`'s kinds (`_group_kinds`) is emptied as the group's rule, renamed by the group's key, after the kind-change step gives it the group's kind when the group maps to another now."""
     r = _existing(ctx, name)
     if r == None:
         return
@@ -566,8 +566,9 @@ def _remove_rule(ctx: orion.GenerateContext, name: str, group: dict[str, typing.
         ctx.targets.empty("ts_project", name, map_kind_key = _group_map_key(group), change_kind = True)
         return
     for kind in sorted(SOURCE_KINDS):
-        if _mapped_kind(ctx, kind) == r.kind:
-            ctx.targets.empty(kind, name)
+        chain = _kind_chain(ctx, kind)
+        if r.kind in (chain[1:] or chain):
+            ctx.targets.empty(kind, name, change_kind = True)
             return
 
 def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> dict[str, str]:

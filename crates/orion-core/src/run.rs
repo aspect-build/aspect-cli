@@ -97,7 +97,8 @@ use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
 use crate::kind_change;
 use crate::label::Label;
 use crate::language::{
-    Languages, apply_kind_mappings, lookup_keyed_map_kind, lookup_map_kind, resolve_alias_map,
+    Languages, apply_kind_mappings, lookup_keyed_map_kind, lookup_map_kind, map_kind_steps,
+    resolve_alias_map,
 };
 use crate::lookup;
 use crate::merge::{self, GlobMode, Globs, MergeOptions};
@@ -4018,9 +4019,26 @@ fn generate_dir(
         // asks for the kind-change step or a directive maps its key: it then
         // follows the whole chain, as `add`'s rules do and as the step
         // compared it, so it matches the existing rule the step changed.
+        // Its earlier steps are recorded too, so the load fix-up knows the
+        // `.bzl` file of each, as Gazelle's one step makes the first one's
+        // known, and drops the symbols the deleted rule leaves unused.
         for r in &mut empty {
             let key = r.private.map_kind_key.as_deref();
             let chained = r.private.change_kind || key.is_some_and(|k| c.kind_map.contains_key(k));
+            if chained {
+                let start = key
+                    .filter(|k| c.kind_map.contains_key(*k))
+                    .unwrap_or(r.kind());
+                let mut steps = map_kind_steps(&c.kind_map, start).unwrap_or_default();
+                steps.pop();
+                for step in steps {
+                    mapped_kind_info.insert(
+                        step.kind_name.clone(),
+                        langs.kinds.get(r.kind()).cloned().unwrap_or_default(),
+                    );
+                    mapped_kinds.push(step);
+                }
+            }
             let repl = if chained {
                 match lookup_keyed_map_kind(&c.kind_map, key, r.kind()) {
                     Ok(repl) => repl,

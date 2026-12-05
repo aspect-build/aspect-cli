@@ -257,7 +257,16 @@ pub fn lookup_map_kind(
     kind_map: &BTreeMap<String, MappedKind>,
     kind: &str,
 ) -> Result<Option<MappedKind>, String> {
-    let mut mapped = None;
+    Ok(map_kind_steps(kind_map, kind)?.pop())
+}
+
+/// Each replacement of the `map_kind` chain from `kind`, in order, ending
+/// with the one [`lookup_map_kind`] gives; an error on a loop.
+pub fn map_kind_steps(
+    kind_map: &BTreeMap<String, MappedKind>,
+    kind: &str,
+) -> Result<Vec<MappedKind>, String> {
+    let mut steps = Vec::new();
     let mut seen = BTreeSet::new();
     let mut path = vec![kind.to_owned()];
     let mut kind = kind.to_owned();
@@ -269,13 +278,13 @@ pub fn lookup_map_kind(
                 path.join(" -> ")
             ));
         }
-        mapped = Some(repl.clone());
+        steps.push(repl.clone());
         if kind == repl.kind_name {
             break;
         }
         kind = repl.kind_name.clone();
     }
-    Ok(mapped)
+    Ok(steps)
 }
 
 /// The replacement `map_kind` gives a rule of kind `kind` that its language
@@ -337,6 +346,12 @@ mod tests {
         ]);
         assert_eq!(lookup_map_kind(&m, "a").unwrap().unwrap().kind_name, "c");
         assert_eq!(lookup_map_kind(&m, "z").unwrap(), None);
+        assert_eq!(
+            map_kind_steps(&m, "a").unwrap(),
+            [mk("a", "b"), mk("b", "c")]
+        );
+        assert_eq!(map_kind_steps(&m, "b").unwrap(), [mk("b", "c")]);
+        assert_eq!(map_kind_steps(&m, "z").unwrap(), []);
         let looped = BTreeMap::from([
             ("a".to_owned(), mk("a", "b")),
             ("b".to_owned(), mk("b", "a")),

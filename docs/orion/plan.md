@@ -3109,6 +3109,27 @@ finding that shows one of the differences below.
   the first step, renamed `my_ts2`) and
   `orion-regressions/js_map_kind_unmapped_existing_clash` (an existing `ts_project`
   under `map_kind ts_project my_ts`, which both refuse). Upstream: none filed yet.
+- **JS removes a deleted package's rule at any step of the `map_kind` chain.** When
+  a directory no longer has the sources of a source rule, JS marks the existing rule
+  of its name empty, so the merge deletes it. aspect-gazelle marks it only when its
+  kind is a source kind or the kind one `map_kind` step gives one, and the empty rule
+  takes that one step, so under a chain of two or more steps the rule stays, naming
+  sources that are gone, and its build fails. Orion marks a rule of any kind the chain
+  gives a source kind, at any step, the end included (`_kind_chain`), as the
+  collision check reads it, and the empty rule follows the whole chain to the kind
+  the merge renames the existing rule to; the load fix-up then knows the `.bzl` file
+  of every step, so it drops the symbols the removal leaves unused. Repro, against
+  the prebuilt-v0.0.30 binary: a root BUILD file with `# gazelle:map_kind ts_project
+  my_ts //:my.bzl` and `# gazelle:map_kind my_ts my_ts2 //:my2.bzl`, and an
+  `a/BUILD.bazel` holding `my_ts2(name = "a", srcs = ["lib.ts"])` with no `a/lib.ts`
+  (`orion-regressions/js_map_kind_chain_deleted_package`): aspect-gazelle leaves the
+  rule and its load as they are; Orion removes both. With the rule a `my_ts`, the
+  chain's first step, loaded from `//:my.bzl`
+  (`orion-regressions/js_map_kind_chain_deleted_package_middle_kind`), aspect-gazelle
+  renames it `my_ts2` and keeps it; Orion removes it and both loads. The boundary,
+  settled by the reference, where both remove the rule and its load:
+  `orion-regressions/js_map_kind_one_step_deleted_package` (one step, an existing
+  `my_ts`). Upstream: none filed yet.
 - **A directory argument named `..foo` is inside the repository.** Gazelle checks a
   directory argument with `isDescendingDir`, which takes the argument's path from
   the repository root, `filepath.Rel(root, dir)`, to be outside it whenever it
