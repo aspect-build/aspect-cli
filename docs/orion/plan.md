@@ -2630,12 +2630,24 @@ finding that shows one of the differences below.
   gitignored or excluded
   file is not collected, and neither is a source file, as a directory of sources is
   a package. Nor is a file another rule of the package already holds, which the
-  import resolves to, as aspect-gazelle's does: a `ts_project` or `js_library` the
-  run does not generate there holds what the index records for it, the files its
-  `srcs` list (`_rule_provides`, as the `imports` hook indexes it), and a group's
-  rule holds what it collected, so a file goes to the first group's rule that
-  imports it and a later group's rule depends on that one, as for a data file of
-  the package directory. aspect-gazelle collects only the files of the importing
+  import resolves to, as aspect-gazelle's does. An existing rule the run does not
+  generate there that the index reads as a `ts_project` or `js_library` (that kind,
+  an `alias_kind` wrapper of it, or a kind one `map_kind` step maps it to, as
+  Gazelle's meta-resolver reads a mapped kind) holds what the index records for it,
+  the files its `srcs` list (`_rule_provides`, as the `imports` hook indexes it),
+  where a `glob()` holds what Bazel's would (`ctx.glob`), files of subdirectories
+  with no BUILD file included. aspect-gazelle expands such a glob with doublestar
+  over the files its walk lists in the package and those subdirectories; where the
+  two differ (a `{a,b}` alternative, which Bazel reads literally, a name starting
+  with `.`, which a Bazel pattern such as `*.svg` does not match, or a gitignored
+  or excluded file, which Bazel's glob holds), the index records what the rule
+  builds with. A group's
+  rule holds what it collected, once merged, so a file goes to the first group's
+  rule that imports it and a later group's rule depends on that one, as for a data
+  file of the package directory, unless the merge leaves that rule without the file
+  (the rule is marked `# keep`, or the attribute the file goes in keeps a value
+  without it), when a later group's rule collects the file too. aspect-gazelle
+  collects only the files of the importing
   directory (its `dataFiles`), except under `generation_mode update_only`, where the walk lists a
   subdirectory's files in its parent's, and otherwise resolves the import to the raw
   file labelled as if the subdirectory were a package, `//img:logo.svg`, which
@@ -2666,7 +2678,11 @@ finding that shows one of the differences below.
   - `orion-regressions/js_subdir_asset_main_and_test`: `main.ts` and `main.spec.ts`
     both import `./img/logo.svg` and `./logo.svg`; both go in `//:root`'s `assets`,
     and `//:root_tests` depends on `//:root`, where aspect-gazelle gives both rules
-    `//img:logo.svg`.
+    `//img:logo.svg`;
+  - `orion-regressions/js_subdir_asset_main_kept_and_test`: `//:root` marked
+    `# keep`, listing only `main.ts`, both sources importing `./img/logo.svg`; the
+    merge leaves `//:root` without the file, so `//:root_tests` collects it into its
+    own `assets`, where aspect-gazelle gives it `//img:logo.svg`.
 
   The boundaries, settled by the reference, where both agree:
   `orion-regressions/js_subdir_assets_update_only` (`generation_mode update_only`,
@@ -2682,9 +2698,17 @@ finding that shows one of the differences below.
   another target, so Orion collects neither, and both depend on `//@icons:x.svg`),
   `orion-regressions/js_subdir_asset_held_by_rule` (the root's hand-written
   `js_library` `imgs` lists `img/logo.svg`, so both give `//:root` `deps =
-  [":imgs"]`) and `orion-regressions/js_subdir_asset_held_by_rule_cross_package`
+  [":imgs"]`), `orion-regressions/js_subdir_asset_held_by_rule_cross_package`
   (the same with `app/main.ts` importing `../img/logo.svg`, so both give `//app`
-  `deps = ["//:imgs"]`).
+  `deps = ["//:imgs"]`), `orion-regressions/js_subdir_asset_held_by_glob` and
+  `orion-regressions/js_subdir_asset_held_by_glob_cross_package` (the same two
+  with `imgs` listing `glob(["img/*.svg"])`),
+  `orion-regressions/js_subdir_asset_glob_stops_at_subpackage` (`imgs` listing
+  `glob(["**/*.svg"])` and `img` a package whose `js_library` `logo` lists
+  `logo.svg`: the glob does not enter `img`, so both resolve `./img/logo.svg` to
+  `//img:logo` alone) and `orion-regressions/js_subdir_asset_held_by_mapped_kind`
+  (`imgs` a `my_lib`, which `map_kind` maps `js_library` to, so both give `//:root`
+  `deps = [":imgs"]`).
   Upstream:
   https://github.com/aspect-build/aspect-gazelle/issues/464; pull request #470, open,
   collects such files too, but reads only the BUILD files that exist, so it would
