@@ -165,7 +165,7 @@ def _select_package(ctx: orion.GenerateContext, packages: dict[str, typing.Any])
         name = _go_package_name(pkg)
         if name != "" and name == default_name:
             return pkg
-    ctx.report("info", "directory contains multiple proto packages. Gazelle can only generate a proto_library for one package.", path = ctx.rel)
+    ctx.report("info", "directory contains multiple proto packages. Gazelle can only generate a proto_library for one package.", path = ctx.rel, code = "multiple-packages")
     return None
 
 def _import_prefix_of(ctx: orion.GenerateContext) -> str:

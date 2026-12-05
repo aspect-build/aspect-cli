@@ -96,7 +96,7 @@ def _target_add_file(g: struct, t: dict[str, typing.Any], info: dict[str, typing
         for embed in info["embeds"]:
             srcs = _resolve_embed(er, embed)
             if type(srcs) == "string":
-                g.report("info", "%d:%d: pattern %s: %s" % (embed.line, embed.column, embed.pattern, srcs), path = paths.join(g.rel, info["name_info"]["name"]))
+                g.report("info", "%d:%d: pattern %s: %s" % (embed.line, embed.column, embed.pattern, srcs), path = paths.join(g.rel, info["name_info"]["name"]), code = "embed-pattern")
                 continue
             platforms.add(t["embed_srcs"], how, srcs)
     for f in info["cgo_flags"]:
@@ -845,7 +845,7 @@ def generate(ctx: orion.GenerateContext) -> None:
         if pkg["import_path"] == "":
             if not gc["prefix_set"]:
                 if _first_go_file(pkg):
-                    ctx.report("info", "go prefix is not set, so importpath can't be determined for rules. Set a prefix with a '# gazelle:prefix' comment or with -go_prefix on the command line", path = ctx.rel)
+                    ctx.report("info", "go prefix is not set, so importpath can't be determined for rules. Set a prefix with a '# gazelle:prefix' comment or with -go_prefix on the command line", path = ctx.rel, code = "prefix-unset")
             else:
                 pkg["import_path"] = config.infer_import_path(gc, ctx.rel)
         for name in proto_rule_names:
