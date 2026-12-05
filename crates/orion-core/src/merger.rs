@@ -31,10 +31,27 @@ pub enum Phase {
 
 /// A generated rule and where it went.
 #[derive(Debug, Clone)]
-pub struct GenRule {
-    pub rule: Rule,
-    /// The file's rule this one was inserted as, when it matched none.
-    pub inserted: Option<u64>,
+pub enum GenRule {
+    /// A rule the file does not hold: merged into the existing rule it
+    /// matched, or not merged.
+    Generated(Rule),
+    /// A rule that matched none, inserted into the file as its rule of this
+    /// id. The file's rule is the generated rule from then on, as in
+    /// Gazelle, where the file holds the generated rule itself: resolution
+    /// sets its attributes, and the merge after it matches by it, or leaves
+    /// it out once the file no longer holds it.
+    Inserted(u64),
+}
+
+impl GenRule {
+    /// The rule: the file's for an inserted one, None if the file no longer
+    /// holds it.
+    pub fn rule<'a>(&'a self, file: &'a File) -> Option<&'a Rule> {
+        match self {
+            GenRule::Generated(rule) => Some(rule),
+            GenRule::Inserted(id) => file.rule(*id),
+        }
+    }
 }
 
 /// The arguments of [`merge_file`].
@@ -88,12 +105,16 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
     let mut matches: Vec<Result<Option<u64>, String>> = Vec::with_capacity(args.generated.len());
     let mut substitutions: BTreeMap<String, String> = BTreeMap::new();
     for g in args.generated.iter() {
-        let info = (args.kind_info)(&g.rule);
-        let m = find_match(&file.rules, &g.rule, &info, true, args.aliased);
+        let Some(rule) = g.rule(file) else {
+            matches.push(Ok(None));
+            continue;
+        };
+        let info = (args.kind_info)(rule);
+        let m = find_match(&file.rules, rule, &info, true, args.aliased);
         if let Ok(Some(i)) = &m {
             let old = &file.rules[*i];
-            if old.name() != g.rule.name() {
-                substitutions.insert(g.rule.name(), old.name());
+            if old.name() != rule.name() {
+                substitutions.insert(rule.name(), old.name());
             }
         }
         matches.push(m.map(|m| m.map(|i| file.rules[i].id())));
@@ -101,8 +122,10 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
 
     if !substitutions.is_empty() {
         for g in args.generated.iter_mut() {
-            let info = (args.kind_info)(&g.rule);
-            substitute_rule(&mut g.rule, &substitutions, &info);
+            if let GenRule::Generated(rule) = g {
+                let info = (args.kind_info)(rule);
+                substitute_rule(rule, &substitutions, &info);
+            }
         }
     }
 
@@ -110,31 +133,36 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
         match m {
             Err(_) => {}
             Ok(None) => {
-                let rule = g.rule.clone();
-                let id = match g.rule.private.insert_at {
-                    Some(index) => file.insert_rule_at(rule, index),
-                    None => file.insert_rule(rule),
+                *g = match std::mem::replace(g, GenRule::Inserted(0)) {
+                    GenRule::Generated(rule) => GenRule::Inserted(match rule.private.insert_at {
+                        Some(index) => file.insert_rule_at(rule, index),
+                        None => file.insert_rule(rule),
+                    }),
+                    inserted => inserted,
                 };
-                g.inserted = Some(id);
             }
             Ok(Some(id)) => {
-                let info = (args.kind_info)(&g.rule);
+                let copy;
+                let src = match g {
+                    GenRule::Generated(rule) => &*rule,
+                    GenRule::Inserted(i) => match file.rule(*i) {
+                        Some(rule) => {
+                            copy = rule.clone();
+                            &copy
+                        }
+                        None => continue,
+                    },
+                };
+                let info = (args.kind_info)(src);
                 let attrs = merge_attrs(&info);
                 let selects = match args.phase {
                     Phase::PreResolve => SelectMerge::Platforms,
                     Phase::PostResolve => info.select_merge,
                 };
                 let dst = file.rule_mut(id).expect("a matched rule is in the file");
-                if dst.id() == g.inserted.unwrap_or(0) {
-                    let src = dst.clone();
-                    let opts = args.opts;
-                    merge_rules(&src, dst, &attrs, selects, &filename, opts, args.globs, log);
-                } else {
-                    let opts = args.opts;
-                    merge_rules(
-                        &g.rule, dst, &attrs, selects, &filename, opts, args.globs, log,
-                    );
-                }
+                merge_rules(
+                    src, dst, &attrs, selects, &filename, args.opts, args.globs, log,
+                );
             }
         }
     }
@@ -413,10 +441,7 @@ mod tests {
     fn generated(kind: &str, name: &str, srcs: &[&str]) -> GenRule {
         let mut r = Rule::new(kind, name);
         r.set_attr("srcs", Expr::string_list(srcs.iter().copied()));
-        GenRule {
-            rule: r,
-            inserted: None,
-        }
+        GenRule::Generated(r)
     }
 
     #[test]
@@ -438,11 +463,46 @@ mod tests {
             },
             &mut log,
         );
-        assert!(gens[0].inserted.is_none());
-        assert!(gens[1].inserted.is_some());
+        assert!(matches!(gens[0], GenRule::Generated(_)));
+        assert!(matches!(gens[1], GenRule::Inserted(_)));
         assert_eq!(
             String::from_utf8(f.format()).unwrap(),
             "x(\n    name = \"a\",\n    srcs = [\"new\"],\n)\n\nx(\n    name = \"b\",\n    srcs = [\"b\"],\n)\n"
+        );
+    }
+
+    /// An inserted rule is the file's: what resolution sets on it stays
+    /// through the merge after resolution, which matches by it.
+    #[test]
+    fn an_inserted_rule_is_the_files() {
+        let mut f = file("");
+        let mut gens = vec![generated("x", "b", &["b"])];
+        let mut merge = |f: &mut File, gens: &mut [GenRule], phase| {
+            merge_file(
+                f,
+                MergeArgs {
+                    phase,
+                    empty: &[],
+                    generated: gens,
+                    kind_info: &|r: &Rule| kind(r.kind()),
+                    aliased: &BTreeMap::new(),
+                    opts: MergeOptions::default(),
+                    globs: crate::merge::Globs::default(),
+                },
+                &mut Vec::new(),
+            )
+        };
+        merge(&mut f, &mut gens, Phase::PreResolve);
+        let GenRule::Inserted(id) = gens[0] else {
+            panic!("{:?}", gens[0]);
+        };
+        let r = f.rule_mut(id).unwrap();
+        r.set_attr("deps", Expr::string_list([":c"]));
+        merge(&mut f, &mut gens, Phase::PostResolve);
+        assert!(matches!(gens[0], GenRule::Inserted(i) if i == id));
+        assert_eq!(
+            String::from_utf8(f.format()).unwrap(),
+            "x(\n    name = \"b\",\n    srcs = [\"b\"],\n    deps = [\":c\"],\n)\n"
         );
     }
 

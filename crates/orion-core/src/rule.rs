@@ -1080,6 +1080,11 @@ impl File {
     }
 
     /// The rule with id `id`.
+    pub fn rule(&self, id: u64) -> Option<&Rule> {
+        self.rules.iter().find(|r| r.id == id)
+    }
+
+    /// The rule with id `id`.
     pub fn rule_mut(&mut self, id: u64) -> Option<&mut Rule> {
         self.rules.iter_mut().find(|r| r.id == id)
     }

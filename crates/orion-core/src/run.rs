@@ -4170,25 +4170,21 @@ fn change_kinds(
 fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>) {
     let c = &v.config;
     let mut events = Vec::new();
-    let mut rules_gen: Vec<GenRule> = g
-        .rules_gen
-        .into_iter()
-        .map(|rule| GenRule {
-            rule,
-            inserted: None,
-        })
-        .collect();
+    let mut rules_gen: Vec<GenRule>;
     let file = match g.file {
         None => {
             let path = run.root.join(&v.rel).join(c.default_build_file_name());
             let mut f = File::empty(path, &v.rel);
             f.profile = run.profile.clone();
-            for r in &mut rules_gen {
-                r.inserted = Some(f.insert_rule(r.rule.clone()));
-            }
+            rules_gen = g
+                .rules_gen
+                .into_iter()
+                .map(|rule| GenRule::Inserted(f.insert_rule(rule)))
+                .collect();
             f
         }
         Some(mut f) => {
+            rules_gen = g.rules_gen.into_iter().map(GenRule::Generated).collect();
             let mut log = Vec::new();
             let kind_info = kind_info_fn(&run.langs, &g.mapped_kind_info);
             let ignored = |p: &str| c.walk.bazel_ignores_dir(p);
@@ -4464,12 +4460,12 @@ fn resolve_dir(
     let state = KindState::with(&c, v.state_mapped.clone());
     let finders = finders(&run.langs, &c);
     for g in &mut v.rules_gen {
-        let target: &mut Rule = match g.inserted {
-            Some(id) => v
+        let target: &mut Rule = match g {
+            GenRule::Inserted(id) => v
                 .file
-                .rule_mut(id)
+                .rule_mut(*id)
                 .expect("an inserted rule is in its file"),
-            None => &mut g.rule,
+            GenRule::Generated(rule) => rule,
         };
         let Some((li, inverse)) = state.resolver(&run.langs, target) else {
             continue;
