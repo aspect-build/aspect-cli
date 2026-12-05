@@ -197,8 +197,141 @@ on 0.10-0.11 s wall, 0.17-0.18 s user, 214-222 MB; off 0.08-0.09 s, 0.13-0.16 s,
   and `aspect-cli configure` in an empty repository from 220 MB to 205 MB at no
   time cost (a separate commit, `bc2f2b561`, held for a decision, since it changes
   the CLI's allocator for every task).
-- Interning the index's strings and labels would save little: on cockroach the
-  index stage adds under 1 MB of live data.
+- Interning the index's strings and labels would save little on cockroach, whose
+  index stage adds under 1 MB of live data. On large JS trees the index was the
+  largest item until it referred to imports in place (see "Memory on large JS
+  trees").
+
+## Memory on large JS trees
+
+Recorded 2026-12-05 on `orion`: the engine at `cb06fe3bf` ("before") against
+the six commits after it, `b428e0bd8` to `450a5c89d` ("after"), on the machine
+above, shared with other agents' work as before; cargo's `profiling` profile,
+mimalloc in secure mode.
+
+### The trees
+
+Four synthetic trees of 2,000 JS packages, each package 4 subdirectories of 5
+`.ts` files and an `.svg` (50,000 files, 10,000 directories, 195 MB), every
+file importing a file of the next package, run as `tier2 bench-orion` runs a
+case (aspect-gazelle's arguments, `--jobs 0`) and by the pinned aspect-gazelle
+with `ENABLE_LANGUAGES=js`:
+
+- `glob`, `list`: `generation_mode update_only`, one `ts_project` per package
+  whose kept `srcs` is a glob or a list.
+- `globdir`, `listdir`: the default directory mode, so each subdirectory is a
+  package; every import then resolves to two targets, and both tools exit 1
+  with the same 8,000 resolution errors.
+
+Both tools wrote identical BUILD files in every run.
+
+### Results
+
+3 rounds, the trees and tools interleaved, a fresh copy per run, load 9.6-30.2.
+Medians; Orion cold (empty extraction cache) and warm (cache from the cold run).
+
+| tree | tool | wall s | user s | sys s | peak RSS MB | RSS / reference |
+|---|---|---|---|---|---|---|
+| glob | reference | 2.16 | 1.06 | 10.32 | 167 | |
+| glob | before, cold / warm | 1.60 / 1.58 | 1.51 / 1.49 | 2.98 / 2.97 | 408 / 405 | 2.4x |
+| glob | after, cold / warm | 1.53 / 1.51 | 1.33 / 1.31 | 2.97 / 3.00 | 256 / 251 | 1.5x |
+| list | reference | 2.38 | 1.06 | 10.27 | 177 | |
+| list | before, cold / warm | 1.58 / 1.61 | 1.50 / 1.51 | 2.98 / 2.96 | 416 / 410 | 2.4x |
+| list | after, cold / warm | 1.48 / 1.47 | 1.32 / 1.31 | 2.91 / 2.88 | 262 / 256 | 1.5x |
+| globdir | reference | 2.11 | 1.04 | 2.79 | 220 | |
+| globdir | before, cold / warm | 2.15 / 2.14 | 2.56 / 2.53 | 4.67 / 4.57 | 684 / 674 | 3.1x |
+| globdir | after, cold / warm | 1.92 / 1.96 | 2.14 / 2.12 | 4.51 / 4.59 | 421 / 416 | 1.9x |
+| listdir | reference | 2.32 | 1.05 | 2.93 | 251 | |
+| listdir | before, cold / warm | 2.16 / 2.15 | 2.54 / 2.52 | 3.78 / 3.72 | 690 / 680 | 2.7x |
+| listdir | after, cold / warm | 2.01 / 1.98 | 2.15 / 2.13 | 3.87 / 3.78 | 430 / 424 | 1.7x |
+
+### Where the memory went
+
+Unlike the repositories above, the gap here was live data, not the allocator:
+`glob`'s live heap peaked at 289 MB and `globdir`'s at 485 MB, above the
+reference's whole RSS. Each stage's live bytes come from a counting wrapper
+around mimalloc (a local build), and what was live at the peak from a dhat
+heap profile (`dhat::Alloc`, also local) grouped by Orion frame:
+
+| what | glob before | globdir before | change |
+|---|---|---|---|
+| the finished index (`RuleIndex::finish`): every import copied twice more, as a per-label table and as `by_import` keys | 78 MB | 96 MB | `b428e0bd8` |
+| `ctx.data` layers: JS sets `package_cfgs = ... + [cfg]` and `cfg = child(parent)` in every directory, and a layer converted each set value whole, so every layer held each ancestor's configuration | 10 MB | 59 MB | `278d75096` |
+| each directory's `ctx.targets.provide` records, copied into the index and kept by the directory | 32 MB | | `f2e5d317a` |
+| a generated rule's private data, copied to its merged rule | 24 MB | | `3dd48883e` |
+| `Dir`s, 1,184 bytes each, 712 of them two inline options of which a directory holds one, in a vector doubled past its length | 2 MB | 19 MB | `ad94a3ff2` |
+| saving the extraction cache, which cloned every entry and serialized into one buffer (transient) | 25 MB | 25 MB | `450a5c89d` |
+
+After them the live heap peaks at 163 MB on `glob` and 275 MB on `globdir`
+(per stage, live MB before / after: configure 65 / 54 and 152 / 80, generate
+155 / 144 and 275 / 203, index 212 / 150 and 376 / 245, resolve 279 / 154 and
+466 / 259). The commits' messages give each change's measurements.
+
+### Before and after on the repositories above
+
+`tier2 bench` of the two builds, 5 rounds of one run per cell, the repositories
+and builds interleaved, load 7.4-13.2; every run of both wrote the expected
+files. Medians; wall s, peak RSS MB, CPU (user + sys) s, the reference's RSS
+over both builds' runs:
+
+| repository | scenario | state | wall before | wall after | RSS before | RSS after | reference RSS | CPU before | CPU after |
+|---|---|---|---|---|---|---|---|---|---|
+| publish-to-bcr | regenerate | cold | 0.042 | 0.033 | 42 | 40 | 32 | 0.04 | 0.04 |
+| publish-to-bcr | regenerate | warm | 0.028 | 0.027 | 39 | 36 | 32 | 0.03 | 0.03 |
+| publish-to-bcr | noop | cold | 0.033 | 0.032 | 43 | 40 | 31 | 0.04 | 0.04 |
+| publish-to-bcr | noop | warm | 0.028 | 0.027 | 39 | 37 | 31 | 0.04 | 0.03 |
+| publish-to-bcr | noop | rerun | 0.023 | 0.022 | 37 | 36 | 31 | 0.02 | 0.03 |
+| pflow | regenerate | cold | 0.064 | 0.061 | 66 | 62 | 38 | 0.19 | 0.18 |
+| pflow | regenerate | warm | 0.053 | 0.051 | 65 | 60 | 38 | 0.10 | 0.10 |
+| pflow | noop | cold | 0.060 | 0.058 | 67 | 65 | 39 | 0.19 | 0.18 |
+| pflow | noop | warm | 0.055 | 0.049 | 63 | 63 | 39 | 0.11 | 0.09 |
+| pflow | noop | rerun | 0.036 | 0.036 | 54 | 53 | 39 | 0.08 | 0.08 |
+| michelangelo | regenerate | cold | 0.097 | 0.093 | 83 | 77 | 45 | 0.27 | 0.27 |
+| michelangelo | regenerate | warm | 0.090 | 0.089 | 79 | 76 | 45 | 0.23 | 0.22 |
+| michelangelo | noop | cold | 0.096 | 0.093 | 85 | 79 | 50 | 0.28 | 0.28 |
+| michelangelo | noop | warm | 0.089 | 0.088 | 84 | 81 | 50 | 0.24 | 0.23 |
+| michelangelo | noop | rerun | 0.064 | 0.064 | 83 | 78 | 50 | 0.21 | 0.21 |
+| vitruvian-core | regenerate | cold | 0.166 | 0.156 | 117 | 109 | 73 | 0.48 | 0.44 |
+| vitruvian-core | regenerate | warm | 0.124 | 0.113 | 118 | 103 | 73 | 0.38 | 0.36 |
+| vitruvian-core | noop | cold | 0.162 | 0.154 | 120 | 110 | 83 | 0.47 | 0.44 |
+| vitruvian-core | noop | warm | 0.120 | 0.114 | 116 | 105 | 83 | 0.38 | 0.36 |
+| vitruvian-core | noop | rerun | 0.097 | 0.090 | 113 | 101 | 83 | 0.35 | 0.32 |
+| cockroach | regenerate | cold | 0.824 | 0.806 | 279 | 242 | 151 | 2.60 | 2.53 |
+| cockroach | regenerate | warm | 0.771 | 0.739 | 276 | 240 | 151 | 2.01 | 1.96 |
+| cockroach | noop | cold | 0.792 | 0.768 | 299 | 258 | 180 | 2.65 | 2.58 |
+| cockroach | noop | warm | 0.732 | 0.703 | 298 | 256 | 180 | 2.06 | 2.00 |
+| cockroach | noop | rerun | 0.419 | 0.399 | 289 | 258 | 180 | 1.54 | 1.48 |
+
+Peak memory is now 1.2x to 1.7x the reference's (36-65 MB against 31-39 MB on
+the two smallest, 240-258 MB against 151-180 MB on cockroach), from 1.2x to
+1.9x before, and no cell is slower than before.
+
+### What remains
+
+On `glob`, 163 MB of live data at the peak against the reference's 167 MB RSS;
+the RSS gap is mimalloc's secure mode over that, as on the repositories above.
+What is live is what Gazelle's pipeline holds until it writes: every
+directory's generated rules with their syntax trees, the merged files, the
+index's records (330,000 imports on `glob`, 1,080,000 on `globdir`) and the
+rules' private data, the JS imports each rule resolves. Three representation
+costs remain beyond the reference's, each a few percent of the peak:
+
+- An `ImportSpec` carries its language as a `String`, a heap allocation for
+  each of the 1,080,000 imports on `globdir`; interning it (`Arc<str>` or an
+  index) would save that allocation, but changes a type every language's
+  Starlark sees.
+- `AttrValue` is 80 bytes because `Import` (80 bytes) and `Glob` (two vectors
+  and a flag) are inline; boxing both makes it 32, saving about 10 MB of the
+  rules' private data on `globdir`.
+- A rule the merge inserts into a file is a copy of the generated rule, which
+  the run also keeps for the post-resolve merge to match by (13 MB on
+  `globdir`); sharing it would need the file to hold its rules behind `Rc`.
+
+The directory-mode trees spend more CPU than the reference (2.1 s user against
+1.0 s): 10,000 `generate` calls, each on a fresh worker, run JS's AXL where the
+reference runs compiled Go, and reading 40,000 sources on eight threads costs
+4.5 s of system time against 2.8 s. Wall time stays ahead (1.9-2.0 s against
+2.1-2.3 s).
 
 ## What `aspect configure` lacks to run these cases
 

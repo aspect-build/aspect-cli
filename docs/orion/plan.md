@@ -3128,10 +3128,12 @@ than the references on all five repositories timed. After the changes it lists, 
 per measured hotspot, Orion is faster than the references in every cell but one:
 bazel-contrib-publish-to-bcr's no-op cold, about 5 ms behind, where extracting the JS
 sources on an empty cache and loading the extension (5 ms of AXL) make the gap.
-Cockroach runs in 0.74-0.87 s against 1.51 s. Peak memory is 1.3x to 2.2x the
+Cockroach runs in 0.70-0.81 s against 1.41-1.49 s. Peak memory is 1.2x to 1.7x the
 references'. Live data peaks below the references' whole RSS on the smaller
 repositories; the rest is mimalloc's secure mode, whose pages each thread touches
-more of than it uses.
+more of than it uses. On synthetic trees of 2,000 JS packages it is 1.5x to 1.9x,
+live data about the reference's RSS: the index refers to imports where its records
+hold them, and a `ctx.data` layer holds only what its `configure` changed.
 
 How the core uses threads follows from those measurements: a stage of n jobs runs on
 at most n / 16 threads (`pool::threads_for`), the directory listing adds threads as
