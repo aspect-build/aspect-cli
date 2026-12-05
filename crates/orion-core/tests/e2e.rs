@@ -917,7 +917,8 @@ fn holding_languages(first_on_finish: &str) -> (tempfile::TempDir, Vec<LanguageS
 /// a fatal error, and keeps their failure codes: a run that `strict` fails
 /// on a BUILD file's syntax error before `on_finish`, and one in which a
 /// language's `on_finish` fails, after which what later languages'
-/// `on_finish` says is not reported either.
+/// `on_finish` says is not reported either. The failure is logged with no
+/// language prefix, as Gazelle's error handler logs an `OnFinish` error.
 #[test]
 fn a_failed_run_logs_no_held_failing_errors() {
     let tree: &[(&str, &str)] = &[("WORKSPACE", ""), ("a/x.bad", ""), ("b/y.bad", "")];
@@ -954,7 +955,12 @@ fn a_failed_run_logs_no_held_failing_errors() {
     write_tree(&root, tree);
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
-    assert!(out.stderr.contains("on_finish failed"), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("orion: : criticallanguage `first`: on_finish failed"),
+        "{}",
+        out.stderr
+    );
     for absent in ["generate", "Found"] {
         assert!(!out.stderr.contains(absent), "{absent}: {}", out.stderr);
     }
@@ -968,7 +974,8 @@ fn a_failed_run_logs_no_held_failing_errors() {
 /// Under `strict`, an error one language's `on_finish` reports fails the
 /// run but stops neither later languages' `on_finish` nor the logging of
 /// any language's held errors, as Gazelle v2 calls every language's
-/// `OnFinish` unless one returns a critical error.
+/// `OnFinish` unless one returns a critical error. The error names no
+/// language, as Gazelle's error handler logs an `OnFinish` error.
 #[test]
 fn an_on_finish_error_under_strict_lets_every_language_finish() {
     let (_dir, specs) = holding_languages("_error_on_finish");
@@ -989,7 +996,7 @@ fn an_on_finish_error_under_strict_lets_every_language_finish() {
     let found = "Found 2 error(s):\norion:   generate a/x.bad\norion:   generate b/y.bad\n";
     assert_eq!(
         out.stderr,
-        format!("orion: : firston_finish error\norion: {found}orion: {found}")
+        format!("orion: on_finish error\norion: {found}orion: {found}")
     );
 }
 

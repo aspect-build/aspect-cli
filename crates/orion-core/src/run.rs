@@ -2327,7 +2327,9 @@ impl Session {
     /// not reported either, as a critical error in one `OnFinish` ends
     /// Gazelle's run; any other error, under `strict` too, lets every
     /// language's `on_finish` run and log its held errors, as Gazelle's
-    /// error handler goes on.
+    /// error handler goes on. An `on_finish` error names no language, as
+    /// Gazelle's error handler is given none for an `OnFinish` error; one of
+    /// severity failing is held by its language all the same.
     fn lifecycle(&self, hook: Hook) -> Result<(), String> {
         let (logged_before, held): (bool, Vec<Vec<String>>) = {
             let st = self.state();
@@ -2369,7 +2371,13 @@ impl Session {
             if finishing && logged_before && !st.rep.logs_held() {
                 break;
             }
-            for e in events {
+            for mut e in events {
+                if let Event::Error { severity, lang, .. } = &mut e
+                    && finishing
+                    && *severity != Severity::Failing
+                {
+                    *lang = None;
+                }
                 st.rep.report(e);
             }
             if finishing && st.rep.logs_held() {
