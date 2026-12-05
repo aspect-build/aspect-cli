@@ -1574,22 +1574,29 @@ impl Base {
 
     /// The BUILD files Bazel reads, other than `regenerated`, in which
     /// [`merge::keep_globs`] marks a glob value in an attribute of `attrs`,
-    /// each by path from the root with the file marked, and why a file
-    /// could not be read.
+    /// each by path from the root with the file and its content marked in
+    /// place ([`merge::keep_globs_in_source`]), and why a file could not be
+    /// read. A file read through links is the one at its resolved path, so
+    /// a file that two packages read, or that the run regenerates under
+    /// another path, is marked at most once.
     fn unregenerated_globs(
         &self,
         regenerated: &HashSet<&Path>,
         attrs: &BTreeSet<String>,
-    ) -> (Vec<(String, File)>, Vec<String>) {
+    ) -> (Vec<(String, File, Vec<u8>)>, Vec<String>) {
         let mut errors = Vec::new();
         let ignored = |p: &str| self.root_config.walk.bazel_ignores_dir(p);
+        let mut seen: HashSet<PathBuf> = regenerated
+            .iter()
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            .collect();
         let mut out = Vec::new();
-        for (rel, name) in walk::bazel_build_files(&self.run.root, &ignored, &mut errors) {
-            let path = self.run.root.join(&rel).join(name);
-            if regenerated.contains(path.as_path()) {
+        for b in walk::bazel_build_files(&self.run.root, &ignored, &mut errors) {
+            if !seen.insert(b.real) {
                 continue;
             }
-            let mut f = match File::load(&path, &rel, &self.run.profile) {
+            let path = self.run.root.join(&b.rel).join(b.name);
+            let f = match File::load(&path, &b.rel, &self.run.profile) {
                 Ok(f) => f,
                 Err(LoadError::Io(e)) => {
                     errors.push(format!("{}: {e}", path.display()));
@@ -1600,12 +1607,8 @@ impl Base {
                     continue;
                 }
             };
-            let mut marked = false;
-            for r in &mut f.rules {
-                marked |= merge::keep_globs(r, attrs);
-            }
-            if marked {
-                out.push((walk::join(&rel, name), f));
+            if let Some(content) = merge::keep_globs_in_source(&f, attrs) {
+                out.push((walk::join(&b.rel, b.name), f, content));
             }
         }
         (out, errors)
@@ -2775,11 +2778,12 @@ impl Pipeline for Session {
     /// in an attribute a loaded language's kinds merge: in the rules of
     /// these files the merge did not merge into, and in every other BUILD
     /// file Bazel reads ([`walk::bazel_build_files`]), which the walk left
-    /// out or the run does not update. It then writes the `glob_ownership`
-    /// directive into the root BUILD file, creating it when there is none,
-    /// only when the walk and that scan read every BUILD file and every
-    /// other file was written; otherwise it says why, and the next run over
-    /// the whole repository finishes the switch.
+    /// out or the run does not update and which gains only the marks. It
+    /// then writes the `glob_ownership` directive into the root BUILD file,
+    /// creating it when there is none, only when the walk and that scan
+    /// read every BUILD file and every other file was written; otherwise it
+    /// says why, and the next run over the whole repository finishes the
+    /// switch.
     fn emit(&self, dirs: &[usize]) -> Result<(), String> {
         let _timed = orion_axl::timing::stage("emit");
         let mut st = self.state();
@@ -2823,8 +2827,8 @@ impl Pipeline for Session {
                 }
                 withheld = withheld.or(Some("the run could not read every BUILD file"));
             }
-            for (rel, mut f) in files {
-                let emitted = emit(&self.options, &self.run.root, &mut f);
+            for (rel, mut f, content) in files {
+                let emitted = emit_content(&self.options, &self.run.root, &mut f, content);
                 wrote_all &= emitted.is_ok();
                 if let Ok(Emission {
                     wrote: Some(content),
@@ -4112,10 +4116,21 @@ impl State {
     }
 }
 
-/// Writes, prints or diffs `f` as `options.mode` says.
+/// Writes, prints or diffs `f`, formatted, as `options.mode` says.
 fn emit(options: &Options, root: &Path, f: &mut File) -> Result<Emission, String> {
-    let mut out = Emission::default();
     let content = f.format();
+    emit_content(options, root, f, content)
+}
+
+/// Writes, prints or diffs `content` as `f`'s new content, as
+/// `options.mode` says.
+fn emit_content(
+    options: &Options,
+    root: &Path,
+    f: &mut File,
+    content: Vec<u8>,
+) -> Result<Emission, String> {
+    let mut out = Emission::default();
     let old = f.content.clone().unwrap_or_default();
     match options.mode {
         Mode::Print => {

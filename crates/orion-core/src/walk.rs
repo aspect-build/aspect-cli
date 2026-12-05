@@ -101,22 +101,53 @@ impl IgnoreFilter {
     }
 }
 
-/// The BUILD files Bazel reads in the repository at `root`, each as its
-/// directory relative to the root and its name, sorted: in each directory
-/// `ignored` does not leave out (`.bazelignore` and `REPO.bazel`), its
-/// `BUILD.bazel`, else its `BUILD`, whichever is a regular file or a link
-/// to one. A link to a directory is not entered: a package inside the
-/// repository is reached by its own path, and one outside it, such as
-/// Bazel's convenience links into its output base, is not the
-/// repository's. Why a directory could not be listed goes to `errors`.
+/// A BUILD file Bazel reads, from [`bazel_build_files`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BazelBuildFile {
+    /// Its directory, relative to the root, as Bazel names the package.
+    pub rel: String,
+    /// `BUILD.bazel` or `BUILD`.
+    pub name: &'static str,
+    /// The file with every link resolved, which tells two packages that
+    /// read one file through links apart from two files.
+    pub real: PathBuf,
+}
+
+/// The BUILD files Bazel reads in the repository at `root`, sorted: in each
+/// directory `ignored` does not leave out (`.bazelignore` and `REPO.bazel`),
+/// its `BUILD.bazel`, else its `BUILD`, whichever is a regular file or a
+/// link to one. A link to a directory is entered, as Bazel reads packages
+/// through it, except one into a Bazel output base (a directory holding
+/// Bazel's `DO_NOT_BUILD_HERE` marker), such as Bazel's convenience links
+/// `bazel-*`, and one that would enter a directory already on the path,
+/// which Bazel reports as an infinite symlink expansion. Why a directory
+/// could not be listed goes to `errors`.
 pub fn bazel_build_files(
     root: &Path,
     ignored: &dyn Fn(&str) -> bool,
     errors: &mut Vec<String>,
-) -> Vec<(String, &'static str)> {
+) -> Vec<BazelBuildFile> {
+    /// A directory to list: its path from the root, its path with links
+    /// resolved, and the resolved directories each link on its path was
+    /// taken from.
+    struct Pending {
+        rel: String,
+        real: PathBuf,
+        links_from: Arc<Vec<PathBuf>>,
+    }
+    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
-    let mut pending = vec![String::new()];
-    while let Some(rel) = pending.pop() {
+    let mut pending = vec![Pending {
+        rel: String::new(),
+        real: real_root.clone(),
+        links_from: Arc::default(),
+    }];
+    while let Some(Pending {
+        rel,
+        real,
+        links_from,
+    }) = pending.pop()
+    {
         let dir = root.join(&rel);
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
@@ -141,8 +172,37 @@ pub fn bazel_build_files(
             match entry.file_type() {
                 Ok(t) if t.is_dir() => {
                     if !ignored(&sub) {
-                        pending.push(sub);
+                        pending.push(Pending {
+                            rel: sub,
+                            real: real.join(&name),
+                            links_from: links_from.clone(),
+                        });
                     }
+                }
+                Ok(t) if t.is_symlink() && entry.path().is_dir() => {
+                    if ignored(&sub) {
+                        continue;
+                    }
+                    let target = match entry.path().canonicalize() {
+                        Ok(t) => t,
+                        Err(e) => {
+                            errors.push(format!("{}: {e}", entry.path().display()));
+                            continue;
+                        }
+                    };
+                    let cycle = std::iter::once(&real)
+                        .chain(links_from.iter())
+                        .any(|d| d.starts_with(&target));
+                    if cycle || in_output_base(&target, &real_root) {
+                        continue;
+                    }
+                    let mut from = (*links_from).clone();
+                    from.push(real.clone());
+                    pending.push(Pending {
+                        rel: sub,
+                        real: target,
+                        links_from: Arc::new(from),
+                    });
                 }
                 Ok(_) if name == "BUILD.bazel" || name == "BUILD" => {
                     if entry.path().is_file() {
@@ -157,11 +217,25 @@ pub fn bazel_build_files(
             .into_iter()
             .find(|n| build_files.contains(*n))
         {
-            out.push((rel, name));
+            let path = real.join(name);
+            out.push(BazelBuildFile {
+                rel,
+                name,
+                real: path.canonicalize().unwrap_or(path),
+            });
         }
     }
     out.sort();
     out
+}
+
+/// Whether `dir`, with its links resolved, is in a Bazel output base: it or
+/// a directory above it, below the directories above `real_root`, holds the
+/// `DO_NOT_BUILD_HERE` file Bazel writes at the top of every output base.
+fn in_output_base(dir: &Path, real_root: &Path) -> bool {
+    dir.ancestors()
+        .take_while(|d| !real_root.starts_with(d))
+        .any(|d| d.join("DO_NOT_BUILD_HERE").is_file())
 }
 
 /// The patterns of the first `ignore_directories([...])` in `REPO.bazel`.

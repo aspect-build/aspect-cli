@@ -49,7 +49,7 @@ use orion_extract::bazel_glob::{Glob, Tree};
 
 use crate::label::Label;
 use crate::provides::package_file;
-use crate::rule::{KindInfo, Rule, string_value};
+use crate::rule::{File, KindInfo, Rule, string_value};
 
 /// Options of a merge.
 #[derive(Debug, Clone, Copy, Default)]
@@ -268,11 +268,19 @@ struct GlobParts<'a> {
 /// merge decides to the user this way, as the merge gives it each value it
 /// would change.
 pub fn keep_globs(rule: &mut Rule, attrs: &BTreeSet<String>) -> bool {
-    if rule.should_keep() {
-        return false;
+    let keys = globs_to_keep(rule, attrs);
+    for k in &keys {
+        rule.keep_attr(k);
     }
-    let keys: Vec<String> = rule
-        .attr_names()
+    !keys.is_empty()
+}
+
+/// The attributes [`keep_globs`] marks in `rule`.
+fn globs_to_keep(rule: &Rule, attrs: &BTreeSet<String>) -> Vec<String> {
+    if rule.should_keep() {
+        return Vec::new();
+    }
+    rule.attr_names()
         .into_iter()
         .filter(|k| attrs.contains(k))
         .filter(|k| {
@@ -280,11 +288,68 @@ pub fn keep_globs(rule: &mut Rule, attrs: &BTreeSet<String>) -> bool {
                 !is_kept(&a.comments) && !is_kept(a.rhs.comments()) && glob_parts(&a.rhs).is_some()
             })
         })
-        .collect();
-    for k in &keys {
-        rule.keep_attr(k);
+        .collect()
+}
+
+/// The source of `f`, a file parsed from disk, with the marks
+/// [`keep_globs`] makes in its rules written into it and every other byte
+/// as it was, for a file the run marks without regenerating it; `None`
+/// when it needs no mark.
+///
+/// A value ending its line, after its comma if it has one, gets `  # keep`
+/// at the end of that line, as the formatter prints it; any other gets a
+/// whole-line `# keep` above its attribute, on a line of its own, breaking
+/// the line before the attribute when something precedes it. Both read
+/// back as marking the attribute ([`orion_axl::ownership`]); when the
+/// result does not, as for a file whose layout these edits do not cover,
+/// the file is marked and formatted instead.
+pub fn keep_globs_in_source(f: &File, attrs: &BTreeSet<String>) -> Option<Vec<u8>> {
+    let content = f.content.as_deref()?;
+    let text = std::str::from_utf8(content).ok()?;
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let skip = |i: usize| i + text[i..].len() - text[i..].trim_start_matches([' ', '\t']).len();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for r in &f.rules {
+        for k in globs_to_keep(r, attrs) {
+            let a = r.attr_assign(&k).expect("a marked attribute");
+            let lhs = a.lhs.span().0.byte as usize;
+            let mut end = a.rhs.span().1.byte as usize;
+            if text[skip(end)..].starts_with(',') {
+                end = skip(end) + 1;
+            }
+            let rest = &text[skip(end)..];
+            if rest.is_empty() || rest.starts_with(['\n', '\r']) {
+                edits.push((end, skip(end), "  # keep".to_owned()));
+                continue;
+            }
+            let line_start = text[..lhs].rfind('\n').map_or(0, |i| i + 1);
+            let indent_len = skip(line_start) - line_start;
+            let indent = &text[line_start..line_start + indent_len];
+            if line_start + indent_len == lhs {
+                edits.push((line_start, line_start, format!("{indent}# keep{nl}")));
+            } else {
+                let gap = text[..lhs].trim_end_matches([' ', '\t']).len();
+                edits.push((gap, lhs, format!("{nl}{indent}    # keep{nl}{indent}    ")));
+            }
+        }
     }
-    !keys.is_empty()
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut out = text.to_owned();
+    for (from, to, insert) in edits {
+        out.replace_range(from..to, &insert);
+    }
+    let reread = File::from_data_with(&f.path, &f.pkg, out.clone().into_bytes(), f.profile.clone());
+    if reread.is_ok_and(|g| g.rules.iter().all(|r| globs_to_keep(r, attrs).is_empty())) {
+        return Some(out.into_bytes());
+    }
+    let mut f = f.clone();
+    for r in &mut f.rules {
+        keep_globs(r, attrs);
+    }
+    Some(f.format())
 }
 
 /// `e` as a [`GlobParts`], or `None` for any other shape.

@@ -573,10 +573,18 @@ Decisions, taken without a reference to follow:
 - **The migration's scan sees the repository as Bazel does**: every directory
   `.bazelignore` and `REPO.bazel` do not leave out, its `BUILD.bazel`, else its
   `BUILD`, whatever `# gazelle:exclude`, `.gitignore` or the languages enabled say,
-  since Bazel builds those packages and a later run may regenerate them. Links to
-  directories are not entered: a package inside the repository is reached by its
-  own path, and Bazel's convenience links lead out of it. A file Bazel never reads
-  is left as it is.
+  since Bazel builds those packages and a later run may regenerate them. It enters
+  links to directories, as Bazel reads packages through them (`# gazelle:follow`
+  may later give one to the walk), except a link into a Bazel output base (a
+  directory above it holding Bazel's `DO_NOT_BUILD_HERE`), such as the `bazel-*`
+  convenience links, and one that would enter a directory already on its path,
+  which Bazel reports as an infinite symlink expansion. A file read through links
+  is marked once, at its resolved path, and not at all when the run regenerates
+  it. A file Bazel never reads is left as it is.
+- **A file the scan marks is not reformatted**: it gains only the `# keep`
+  comments, each at the end of the value's line, as the formatter prints it, when
+  the value ends its line, else on a line of its own above the attribute. A file
+  whose marks would not read back as marking the attribute is formatted instead.
 - **The scan marks by attribute name**, in a rule of any kind: a value no merge
   decided is marked in every attribute any loaded language's kinds merge, since a
   `map_kind` the run cannot see in a skipped directory may give the rule to a
