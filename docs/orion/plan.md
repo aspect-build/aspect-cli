@@ -779,9 +779,9 @@ Decisions, each taken where #443's design and Orion's core part:
   renames nothing, and the meta-resolver reads a hand-written `my_go` as that kind,
   which no language resolves. Taking the kind before the `:` for every key would
   make such a rule resolve as a `go_library`, which changes reference-matched
-  output. A key qualifies a kind only when the kind's language declares
-  `qualified_map_kind`, and `ctx.targets` refuses a `map_kind_key` of any other
-  kind (`orion-regressions/go_map_kind_qualified_key`).
+  output. A key qualifies a kind only when its language declares the kind with
+  `qualified_map_kind = True`, and `ctx.targets` refuses a `map_kind_key` of any
+  other kind (`orion-regressions/go_map_kind_qualified_key`).
 - **An empty rule that asks for the kind-change step follows the whole chain.**
   Gazelle maps an empty rule by one `map_kind` step, and a generated or existing
   rule by its whole chain. The kind-change step compares the empty rule's kind at
@@ -792,14 +792,6 @@ Decisions, each taken where #443's design and Orion's core part:
   in place, renamed (`js_group_map_kind_plain_chain`). An empty rule marked
   without either takes one step, as in Gazelle.
 
-- **A kind opts in to qualified keys.** Gazelle reads every `map_kind` key as a kind,
-  so `map_kind go_library:foo my_go //:go.bzl` maps from a kind no rule has: it
-  renames nothing, and the meta-resolver reads a hand-written `my_go` as that kind,
-  which no language resolves. Taking the kind before the `:` for every key would
-  make such a rule resolve as a `go_library`, which changes reference-matched
-  output. A key qualifies a kind only when the kind's language declares
-  `qualified_map_kind`, and `ctx.targets` refuses a `map_kind_key` of any other
-  kind (`orion-regressions/go_map_kind_qualified_key`).
 The `orion-only` suite pins the feature (`js_group_map_kind` and its
 `_generated_kind`, `_index`, `_js_library_key`, `_key_conflict`, `_plain_chain` and
 `_unknown_group` cases), with JS; `crates/orion-core/tests/e2e.rs`
@@ -1402,7 +1394,6 @@ go = orion.language(
             gazelle_prefix = True,
         ),
     },
-            qualified_map_kind = False,  # True: a map_kind key may qualify the kind
     sources = {"go": orion.match.extensions(".go"), "c": orion.match.extensions(".c", ".h", ".s")},
     extract = {"info": orion.extract.go_file(filter = "*.go")},
     configure = _configure,     # optional: derive values into ctx.data
