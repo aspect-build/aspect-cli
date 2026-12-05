@@ -81,20 +81,20 @@ def _subdir_kind(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], subdir:
         return ""
     return kinds[0] if kinds else ""
 
-def _collect_file_infos(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], parse_errors: list[tuple]) -> list[dict[str, typing.Any]]:
-    """`collectFileInfos`: the directory's C and C++ files, and in `subdirectory` grouping those of the subdirectories it takes. Parse errors are reported under `cc_parsing_errors warn` and appended to `parse_errors`, as (path, message), under `error`."""
+def _collect_file_infos(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> list[dict[str, typing.Any]]:
+    """`collectFileInfos`: the directory's C and C++ files, and in `subdirectory` grouping those of the subdirectories it takes. A parse error, after the file's absolute path, is logged under `cc_parsing_errors warn` and reported at severity `failing` under `error`, as gazelle_cc's `handleReportedError` collects it for `AfterResolvingDeps`; the core logs those together after `on_finish`."""
     envs = config.platform_envs(cfg)
     infos = []
 
     def add(name, info, subdir_kind):
         if info == None:
             return
-        path = paths.join(ctx.rel, name)
+        path = paths.join(cfg["repo_root"], ctx.rel, name)
         for e in info.errors:
             if cfg["parsing_errors"] == "warn":
-                ctx.report("info", e, path = path)
+                ctx.report("info", path + ":" + e)
             elif cfg["parsing_errors"] == "error":
-                parse_errors.append((path, e))
+                ctx.report("failing", "  " + path + ":" + e, code = "source-parse-error")
         infos.append(fileinfo.file_info(cfg, envs, ctx.rel, name, info, subdir_kind))
 
     extracted = {s.path: s.extracted.info for s in ctx.sources.cc}
@@ -475,22 +475,12 @@ def _find_empty(ctx: orion.GenerateContext, infos: list[dict[str, typing.Any]], 
         out.append((rule.kind, rule.name))
     return out
 
-def _report_errors(ctx: orion.GenerateContext, errors: list[tuple]) -> None:
-    """gazelle_cc's error mode: the collected errors reported together, at severity `failing`, so the run writes every file and then exits non-zero."""
-    if not errors:
-        return
-    ctx.report("info", "Found %d error(s):" % len(errors))
-    for path, e in errors:
-        ctx.report("failing", "  " + e, path = path, code = "source-parse-error")
-
 def generate(ctx: orion.GenerateContext) -> None:
     """gazelle_cc's `GenerateRules`."""
     cfg = ctx.data["cc"]
     if _should_skip_subdirectory(ctx, cfg):
         return
-    parse_errors = []
-    infos = _collect_file_infos(ctx, cfg, parse_errors)
-    _report_errors(ctx, parse_errors)
+    infos = _collect_file_infos(ctx, cfg)
     info = _rules_info(ctx)
     ctx.index_dirs(_rels_to_index(cfg, infos))
     if not cfg["generate"]:

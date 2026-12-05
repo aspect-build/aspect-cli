@@ -374,6 +374,56 @@ fn cc_testdata() {
     run_testdata("cc", &specs);
 }
 
+/// Under `cc_parsing_errors error` and `cc_unresolved_deps error` the C/C++
+/// language logs every package's errors in one block after everything else,
+/// as gazelle_cc's `AfterResolvingDeps` does: one `Found N error(s):` line,
+/// the sources that fail to parse (by absolute path) and then the includes
+/// nothing provides, each in walk order. The parity fixtures
+/// `orion-regressions/cc_failing_errors_*` hold the reference's output.
+#[test]
+fn cc_logs_the_errors_of_a_run_in_one_block() {
+    let specs = repo_languages(&[("extensions/cc", "cc.axl", "cc")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("MODULE.bazel", ""),
+            (
+                "BUILD.bazel",
+                "# gazelle:cc_unresolved_deps error\n# gazelle:cc_parsing_errors error\n",
+            ),
+            ("a/a.cc", "#include \"missing_a.h\"\n"),
+            ("a/bad.cc", "#include missing_quote.h\"\n"),
+            ("a/sub/s.cc", "#include \"missing_sub.h\"\n"),
+            ("b/main.cc", "#include \"missing_b.h\"\nint main() {}\n"),
+            ("c/c.cc", "#include q\"\n"),
+            ("d/BUILD.bazel", "# gazelle:cc_unresolved_deps warn\n"),
+            ("d/d.cc", "#include \"missing_d.h\"\n"),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    let root = root.display();
+    let parse = "1:10: expected <system_include_path> or \"string literal\", got identifier";
+    let missing = "could not find a library providing header";
+    assert_eq!(
+        out.stderr,
+        format!(
+            "orion: //d: {missing} - '#include \"missing_d.h\"' at d/d.cc:1\n\
+             orion: Found 5 error(s):\n\
+             orion:   {root}/a/bad.cc:{parse}\n\
+             orion:   {root}/c/c.cc:{parse}\n\
+             orion:   //a/sub: {missing} - '#include \"missing_sub.h\"' at a/sub/s.cc:1\n\
+             orion:   //a: {missing} - '#include \"missing_a.h\"' at a/a.cc:1\n\
+             orion:   //b:main: {missing} - '#include \"missing_b.h\"' at b/main.cc:1\n"
+        )
+    );
+    for dir in ["a", "a/sub", "b", "c", "d"] {
+        assert!(tmp.path().join(dir).join("BUILD.bazel").exists(), "{dir}");
+    }
+}
+
 #[test]
 fn generate_sees_its_directory_name_other_directories_and_alias_kinds() {
     let (_dir, specs) = inline_language(
@@ -738,6 +788,70 @@ fn a_failing_error_writes_every_file_then_fails_the_run() {
         assert!(stdout.contains("+++ b/BUILD.bazel"), "{stdout}");
         assert!(!root.join("b/BUILD.bazel").exists());
     }
+}
+
+/// A language's errors of severity `failing` are held back and logged
+/// together right after its `on_finish`, which sees them as `ctx.failing`:
+/// after every other line the run logs, those `generate` reported before
+/// those `resolve` did, each in walk order, as gazelle_cc logs the errors it
+/// collects in `AfterResolvingDeps`.
+#[test]
+fn failing_errors_are_logged_together_after_on_finish() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    for s in srcs:
+        if s.endswith(".bad"):
+            ctx.report("failing", "  generate %s/%s" % (ctx.rel, s))
+    if srcs:
+        ctx.targets.add("lib", ctx.rel.split("/")[-1], attrs = {"srcs": srcs})
+
+def _resolve(ctx, rule):
+    for s in rule.attr("srcs"):
+        if s.endswith(".bad"):
+            ctx.report("failing", "  resolve %s %s" % (ctx.label, s))
+    ctx.report("info", "resolved %s" % ctx.label)
+
+def _on_finish(ctx):
+    ctx.report("info", "Found %d error(s):" % len(ctx.failing))
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", mergeable = ["srcs"])],
+    sources = {"src": orion.match.extensions(".src", ".bad")},
+    generate = _generate,
+    resolve = _resolve,
+    on_finish = _on_finish,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("a/x.bad", ""),
+            ("a/sub/y.bad", ""),
+            ("b/ok.src", ""),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "orion: resolved //a/sub\n\
+         orion: resolved //a\n\
+         orion: resolved //b\n\
+         orion: Found 4 error(s):\n\
+         orion:   generate a/sub/y.bad\n\
+         orion:   generate a/x.bad\n\
+         orion:   resolve //a/sub y.bad\n\
+         orion:   resolve //a x.bad\n"
+    );
 }
 
 #[test]

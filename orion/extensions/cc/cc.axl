@@ -25,6 +25,11 @@ def _rule_kind(name: str) -> typing.Any:
         select_merge = "any",
     )
 
+def _on_finish(ctx: orion.LifecycleContext) -> None:
+    """gazelle_cc's `AfterResolvingDeps`: the line before the errors the run collected under `cc_parsing_errors error` and `cc_unresolved_deps error`, which the core logs next."""
+    if ctx.failing:
+        ctx.report("info", "Found %d error(s):" % len(ctx.failing))
+
 cc = orion.language(
     name = "cc",
     api = 0,
@@ -70,4 +75,5 @@ cc = orion.language(
     generate = generation.generate,
     imports = _imports,
     resolve = _resolve,
+    on_finish = _on_finish,
 )

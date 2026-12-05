@@ -1,0 +1,10 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "sub",
+    srcs = [
+        "s.cc",
+        "sbad.cc",
+    ],
+    visibility = ["//visibility:public"],
+)

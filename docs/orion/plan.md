@@ -1620,7 +1620,9 @@ expression inside parentheses) and `.keep`
 
 - Run once per run, every language's in run order: before the walk, before
   resolution, and after the files are emitted (not when the run failed). `ctx` is an
-  `orion.LifecycleContext` with `.config`, the language's root directive values.
+  `orion.LifecycleContext` with `.config`, the language's root directive values, and
+  `.failing`, the messages of the errors of severity `failing` the language has
+  reported so far, in run order (see [Errors](#errors)).
 
 **Private rule data.** Gazelle's languages hand each other data on generated rules as
 private attributes: proto puts its `Package` on each `proto_library`, and Go,
@@ -1738,6 +1740,12 @@ Severity follows v2:
 
 The prefixes are the Gazelle error handler's, byte for byte; the log prefix is the
 run's (`gazelle: ` in the parity harness).
+
+The core holds a language's `failing` errors back and logs them together, in run
+order, right after the language's `on_finish` (or at the end of a run that never
+calls it), as gazelle_cc logs the errors it collected across the whole run in one
+block. `on_finish` sees them as `ctx.failing`, so the C/C++ language puts
+gazelle_cc's `Found N error(s):` line before them.
 
 **`failing`, decided.** A language matches its reference: where the reference writes
 its output and then exits non-zero, the language reports `failing`, so a local run

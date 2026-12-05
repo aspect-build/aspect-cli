@@ -13,7 +13,7 @@
 //! | `info` | a line `log.Print` writes | none |
 //! | `warning` | an error of severity Warning | the run continues, even under `--strict` |
 //! | `error` | an error of severity Error | best-effort output; the run fails under `--strict` |
-//! | `failing` | an error a language collects and exits 1 for after Gazelle v2 writes, as gazelle_cc's `cc_unresolved_deps error` | best-effort output, all of it written; the run then exits non-zero, with or without `--strict` |
+//! | `failing` | an error a language collects and exits 1 for after Gazelle v2 writes, as gazelle_cc's `cc_unresolved_deps error` | best-effort output, all of it written; the run then exits non-zero, with or without `--strict`; the core holds them back and logs a language's together after its `on_finish` |
 //!
 //! A critical error is `fail()`, never a report: the run fails and writes
 //! nothing.

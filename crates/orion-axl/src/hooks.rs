@@ -41,7 +41,12 @@
 //! - `on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)` run once per
 //!   run: before the walk, before resolution, and after the files are
 //!   written. Their ctx has `ctx.config`, the language's root directive
-//!   values.
+//!   values, and `ctx.failing`, the messages of the errors of severity
+//!   `failing` the language has reported so far in the run, in run order.
+//!   The core holds those errors back and logs them after the language's
+//!   `on_finish`, together, as a Gazelle language that collects errors logs
+//!   them once it has resolved every rule; `on_finish` can put a line such
+//!   as gazelle_cc's `Found N error(s):` before them.
 //!
 //! The `imports`, `resolve` and `find` ctx is an `orion.RuleContext`:
 //! `ctx.rel`, `ctx.config`, `ctx.data`, `ctx.label` (the rule's label),
@@ -64,7 +69,7 @@ use derive_more::Display;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
-use starlark::values::list::ListRef;
+use starlark::values::list::{AllocList, ListRef};
 use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::structs::AllocStruct;
 use starlark::values::{
@@ -170,6 +175,9 @@ pub struct LifecycleRequest {
     /// The language's directive values at the repository root, before the
     /// root's own directives apply.
     pub config: Vec<(String, AttrValue)>,
+    /// The messages of the errors of severity `failing` the language has
+    /// reported so far in the run, `ctx.failing`.
+    pub failing: Vec<String>,
     pub host: HostRef,
 }
 
@@ -580,6 +588,7 @@ fn fix_context_methods(registry: &mut MethodsBuilder) {
 #[display("orion.LifecycleContext")]
 pub struct LifecycleContext<'v> {
     config: Value<'v>,
+    failing: Value<'v>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
@@ -590,12 +599,13 @@ impl<'v> StarlarkValue<'v> for LifecycleContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "config" => Some(self.config),
+            "failing" => Some(self.failing),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["config".to_owned()]
+        vec!["config".to_owned(), "failing".to_owned()]
     }
 
     fn get_methods() -> Option<&'static Methods> {
@@ -1203,6 +1213,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let heap = self.eval.heap();
         let ctx = heap.alloc_complex_no_freeze(LifecycleContext {
             config: alloc_struct(heap, &request.config),
+            failing: heap.alloc(AllocList(request.failing.iter().map(String::as_str))),
             host: request.host.clone(),
         });
         match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {

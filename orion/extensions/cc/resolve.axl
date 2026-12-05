@@ -277,8 +277,8 @@ def _build(b: dict[str, typing.Any]) -> typing.Any:
     selected = orion.Select(branches)
     return listed + selected if listed else selected
 
-def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], includes: list[dict[str, typing.Any]], excluded: dict[str, bool], errors: list[str]) -> dict[str, typing.Any]:
-    """`resolveIncludes`: the includes resolved into a builder, less `excluded`."""
+def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], includes: list[dict[str, typing.Any]], excluded: dict[str, bool]) -> dict[str, typing.Any]:
+    """`resolveIncludes`: the includes resolved into a builder, less `excluded`. An include nothing provides is logged under `cc_unresolved_deps warn` and reported at severity `failing` under `error`, as gazelle_cc's `handleReportedError` collects it for `AfterResolvingDeps`; the core logs those together after `on_finish`."""
     b = _new_builder()
     for inc in includes:
         if inc["path"].startswith("/"):
@@ -296,7 +296,7 @@ def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, t
                 if cfg["unresolved_deps"] == "warn":
                     ctx.report("info", msg)
                 elif cfg["unresolved_deps"] == "error":
-                    errors.append(msg)
+                    ctx.report("failing", "  " + msg, code = "unresolved-include")
             continue
         if label == None:
             continue
@@ -311,21 +311,16 @@ def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
     if imps == None:
         return
     cfg = ctx.data["cc"]
-    errors = []
     kind = rule.kind
     private = None
     if kind == "cc_library":
-        public = _resolve_includes(ctx, rule, cfg, imps["hdr"], {}, errors)
-        private = _resolve_includes(ctx, rule, cfg, imps["src"], public["all"], errors)
+        public = _resolve_includes(ctx, rule, cfg, imps["hdr"], {})
+        private = _resolve_includes(ctx, rule, cfg, imps["src"], public["all"])
     else:
-        public = _resolve_includes(ctx, rule, cfg, imps["hdr"] + imps["src"], {}, errors)
+        public = _resolve_includes(ctx, rule, cfg, imps["hdr"] + imps["src"], {})
         runner = rule.private(generation.TEST_RUNNER_KEY)
         if kind == "cc_test" and runner != None:
             _add_generic(public, runner)
-    if errors:
-        ctx.report("info", "Found %d error(s):" % len(errors))
-        for e in errors:
-            ctx.report("failing", "  " + e, code = "unresolved-include")
     if public["all"]:
         rule.set_attr("deps", _build(public))
     if private != None and private["all"]:

@@ -63,6 +63,7 @@ def _root(ctx: orion.ConfigureContext) -> dict[str, typing.Any]:
         "subdirectory_test": None,
         "proto_mode": ctx.config.proto or "default",
         "proto_mode_explicit": False,
+        "repo_root": ctx.repo_root,
     }
 
 def _go_list(values: list[str]) -> str:

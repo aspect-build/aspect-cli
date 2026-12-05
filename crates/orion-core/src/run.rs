@@ -281,12 +281,16 @@ const REMOVED_GITIGNORE: &str = "gitignore";
 /// Writes events as Gazelle's error handler logs them and tracks failure:
 /// `failed`, a failure that stops the run writing anything, and
 /// `failing`, an error of severity failing, which fails only the exit code.
+/// The messages of errors of severity failing are held back, by language
+/// (None for the driver) in the order first reported, until
+/// [`Reporter::log_held`] or the run's output logs them together.
 struct Reporter {
     prefix: String,
     strict: bool,
     fail_on_walk_errors: bool,
     failed: bool,
     failing: bool,
+    held: Vec<(Option<String>, Vec<String>)>,
     stdout: Vec<u8>,
     stderr: String,
     codes: BTreeSet<String>,
@@ -300,6 +304,7 @@ impl Reporter {
             fail_on_walk_errors: options.aspect_gazelle,
             failed: false,
             failing: false,
+            held: Vec::new(),
             stdout: Vec::new(),
             stderr: String::new(),
             codes: BTreeSet::new(),
@@ -337,16 +342,43 @@ impl Reporter {
                 if severity != Severity::Warning {
                     self.codes.extend(codes);
                 }
-                let lang = lang.map(|l| format!(": {l}")).unwrap_or_default();
+                let qualifier = lang
+                    .as_deref()
+                    .map(|l| format!(": {l}"))
+                    .unwrap_or_default();
                 let line = match severity {
-                    // Logged as gazelle_cc logs the errors it collects, not
-                    // through Gazelle's error handler.
-                    Severity::Failing => text,
-                    Severity::Error => format!("{lang}{text}"),
-                    Severity::Warning => format!(": warning{lang}{text}"),
-                    Severity::Critical => format!(": critical{lang}{text}"),
+                    Severity::Failing => return self.hold(lang, text),
+                    Severity::Error => format!("{qualifier}{text}"),
+                    Severity::Warning => format!(": warning{qualifier}{text}"),
+                    Severity::Critical => format!(": critical{qualifier}{text}"),
                 };
                 self.line(&line);
+            }
+        }
+    }
+
+    fn hold(&mut self, lang: Option<String>, text: String) {
+        match self.held.iter_mut().find(|(l, _)| *l == lang) {
+            Some((_, texts)) => texts.push(text),
+            None => self.held.push((lang, vec![text])),
+        }
+    }
+
+    /// The held messages of errors of severity failing that `lang` reported.
+    fn held_by(&self, lang: Option<&str>) -> &[String] {
+        self.held
+            .iter()
+            .find(|(l, _)| l.as_deref() == lang)
+            .map_or(&[], |(_, texts)| texts)
+    }
+
+    /// Logs the held messages of errors of severity failing that `lang`
+    /// reported, each as it was reported, as gazelle_cc logs the errors it
+    /// collects rather than through Gazelle's error handler.
+    fn log_held(&mut self, lang: Option<&str>) {
+        if let Some(i) = self.held.iter().position(|(l, _)| l.as_deref() == lang) {
+            for text in self.held.remove(i).1 {
+                self.line(&text);
             }
         }
     }
@@ -366,7 +398,14 @@ impl Reporter {
         }
     }
 
-    fn output(self) -> Output {
+    /// What the run printed, the held messages logged last, and how it
+    /// ended.
+    fn output(mut self) -> Output {
+        for (_, texts) in std::mem::take(&mut self.held) {
+            for text in texts {
+                self.line(&text);
+            }
+        }
         Output {
             exit_code: i32::from(self.failed || self.failing),
             stdout: self.stdout,
@@ -2112,27 +2151,44 @@ impl Session {
     }
 
     /// Calls every language's lifecycle callback `hook`, in run order, and
-    /// reports what they say.
+    /// reports what they say; after `on_finish`, each language's what it
+    /// said and then its held errors of severity failing, which every
+    /// language logs then, whether it has an `on_finish` or not.
     fn lifecycle(&self, hook: Hook) -> Result<(), String> {
+        let held: Vec<Vec<String>> = {
+            let st = self.state();
+            let langs = &self.run.langs.langs;
+            langs
+                .iter()
+                .map(|l| st.rep.held_by(Some(&l.spec.name)).to_vec())
+                .collect()
+        };
         let mut events = Vec::new();
         with_worker(|worker| {
             for (li, lang) in self.run.langs.langs.iter().enumerate() {
                 if lang.spec.callback(hook).is_none() {
+                    events.push(Vec::new());
                     continue;
                 }
                 let request = LifecycleRequest {
                     config: self.root_lang[li].values.to_vec(),
+                    failing: held[li].clone(),
                     host: HostRef::new(NamesHost(self.run.apparent.clone())),
                 };
-                match worker.lifecycle(&lang.spec, hook, &request) {
-                    Ok(o) => events.extend(said(&self.run.root, Some(&lang.spec.name), o.messages)),
-                    Err(e) => events.extend(failed_call(&self.run.root, e)),
-                }
+                events.push(match worker.lifecycle(&lang.spec, hook, &request) {
+                    Ok(o) => said(&self.run.root, Some(&lang.spec.name), o.messages),
+                    Err(e) => failed_call(&self.run.root, e),
+                });
             }
         });
         let mut st = self.state();
-        for e in events {
-            st.rep.report(e);
+        for (lang, events) in self.run.langs.langs.iter().zip(events) {
+            for e in events {
+                st.rep.report(e);
+            }
+            if hook == Hook::OnFinish {
+                st.rep.log_held(Some(&lang.spec.name));
+            }
         }
         Ok(())
     }
