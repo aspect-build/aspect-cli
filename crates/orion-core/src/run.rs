@@ -2350,7 +2350,7 @@ impl Session {
         st.walk_log.extend(walked.log);
         st.configured.extend(walked.configured);
         let mut out = Vec::with_capacity(walked.visits.len());
-        st.dirs.reserve_exact(walked.visits.len());
+        st.dirs.reserve(walked.visits.len());
         for visit in walked.visits {
             out.push(DirInfo {
                 id: st.dirs.len(),
