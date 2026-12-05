@@ -848,8 +848,16 @@ def _test_generated(ctx):
         got = read(text)
         _eq("%s: a longer name is its own" % text, (words == None or got["run_argv"] == words, got["why"]), (True, why))
     _eq("${RANDOM}X: the number, then X", _digits(read("x ${RANDOM}X")["run_argv"][1].removesuffix("X")), True)
+    env.update(A = "a1", USER = "greg", LANG = "en_US.UTF-8", HOME = "/Users/u")
     for text, shown, runs in [
         ("x $RANDOM\"X\"", "${RANDOM}X", None),
+        ("x $RANDOM$USER", "${RANDOM}greg", None),
+        ("x $A$USER", "${A}greg", "a1greg"),
+        ("x $A\"$USER\"", "${A}greg", "a1greg"),
+        ("x $A${USER}", "${A}greg", "a1greg"),
+        ("x $A\"$LANG\"", "${A}en_US.UTF-8", "a1en_US.UTF-8"),
+        ("x $A$HOME", "$A/Users/u", "a1/Users/u"),
+        ("x $A$TOKEN", "$A$TOKEN", "a1s3cr3t-value"),
         ("x $TOKEN\"_x\"", "${TOKEN}_x", "s3cr3t-value_x"),
         ("x \"$TOKEN\"_x", "${TOKEN}_x", "s3cr3t-value_x"),
         ("x $TOKEN'_x'", "${TOKEN}_x", "s3cr3t-value_x"),
@@ -865,6 +873,10 @@ def _test_generated(ctx):
             _eq("%s: runs" % text, got["run_argv"][1], runs)
             again = read("x " + history_query.typed_word(got["typed_argv"][1]))
             _eq("%s: recalled, runs the same" % text, (again["why"], again["run_argv"]), (None, got["run_argv"]))
+        else:
+            again = read("x " + history_query.typed_word(got["typed_argv"][1]))
+            number = again["run_argv"][1].removesuffix(shown.removeprefix("${RANDOM}")) if again["why"] == None else ""
+            _eq("%s: recalled, a new number before what follows" % text, (again["why"], _digits(number)), (None, True))
     for name in ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]:
         _eq("$%s: a shell's own, to export" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment; export it first" % name, True))
     for name in ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]:
