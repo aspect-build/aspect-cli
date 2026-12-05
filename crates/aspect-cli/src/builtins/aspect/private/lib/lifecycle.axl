@@ -300,7 +300,7 @@ _SURFACE_CAN_REMOVE = {"buildkite_annotation": True}
 # the task. So an unscoped hook can't corrupt the surfaces it wasn't written for.
 _SURFACE_STYLES = {
     "buildkite_annotation": ["success", "info", "warning", "error"],
-    "github_check": ["success", "neutral", "failure"],
+    "github_check": ["success", "neutral", "failure", "cancelled"],
     "gitlab_commit_status": ["pending", "running", "success", "failed", "canceled", "skipped"],
 }
 
@@ -339,9 +339,9 @@ StatusSurfaceUpdate = record(
     # The styling this write would carry, in the surface's own vocabulary — a
     # restyle must answer in the same one:
     #   buildkite_annotation   annotation style: success|info|warning|error
-    #   github_check           conclusion: success|neutral|failure, or "" when
-    #                          this write lands no conclusion (mid-run PATCH; a
-    #                          restyle is a no-op there)
+    #   github_check           conclusion: success|neutral|failure|cancelled,
+    #                          or "" when this write lands no conclusion
+    #                          (mid-run PATCH; a restyle is a no-op there)
     #   gitlab_commit_status   state: pending|running|success|failed|canceled|
     #                          skipped
     style = field(str),
@@ -396,10 +396,16 @@ def _threaded(ctx, update: StatusSurfaceUpdate, decision: StatusSurfaceDecision)
 
     Unset fields keep the incoming value. A style outside this surface's
     vocabulary (`_SURFACE_STYLES`) is refused, so a hook written for another
-    surface leaves this one's styling intact rather than corrupting it.
+    surface leaves this one's styling intact rather than corrupting it. A
+    write with no style (a GitHub check's mid-run PATCH, which lands no
+    conclusion) stays without one, so a restyle can't add a conclusion to it.
     """
     style = update.style
-    if decision.style and decision.style != update.style:
+    if not update.style:
+        if decision.style:
+            _LOG.debug(ctx.std, "status_surface_update returned style %r for a %s write that lands none; keeping none" %
+                                (decision.style, update.surface))
+    elif decision.style and decision.style != update.style:
         if decision.style in (_SURFACE_STYLES.get(update.surface) or []):
             style = decision.style
         else:
@@ -437,7 +443,9 @@ def apply_status_surface_hooks(ctx, lifecycle, update: StatusSurfaceUpdate) -> S
     (`_SURFACE_CAN_REMOVE`), and a style outside the surface's vocabulary
     (`_SURFACE_STYLES`) leaves the incoming style standing. Both are reported by
     `_refuse`. Callers therefore never see a `remove` on a surface that can't
-    retract, nor a style it can't express.
+    retract, nor a style it can't express. A restyle of a write with no style
+    (a GitHub check's mid-run PATCH) is ignored and logged at debug level: it
+    would conclude the check while its task still runs.
 
     Returns a resolved verdict: on `publish` the decision's `style` and `body`
     are always set (the incoming values when no hook rewrote them), so the
