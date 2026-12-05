@@ -16,7 +16,8 @@
     "extract": "an extraction that fails on a file",
     "embed-pattern": "a go:embed pattern that matches nothing or cannot be read",
     "go-prefix-unset": "a directory of Go sources with no import path, as no go_prefix is set",
-    "multiple-proto-packages": "a directory holding protos of several packages"
+    "multiple-proto-packages": "a directory holding protos of several packages",
+    "collected-errors": "the line before the errors a language collected over the run, saying how many it logs next"
   },
   "orion": {
     "core/unmergeable-expression": "unmergeable-expression",
@@ -42,7 +43,8 @@
     "js/testonly-group-clash": "invalid-directive",
     "go/embed-pattern": "embed-pattern",
     "go/prefix-unset": "go-prefix-unset",
-    "proto/multiple-packages": "multiple-proto-packages"
+    "proto/multiple-packages": "multiple-proto-packages",
+    "cc/collected-errors": "collected-errors"
   },
   "references": {
     "gazelle": [
@@ -130,6 +132,11 @@
         "severity": "warning",
         "class": "source-parse-error",
         "subject": "path"
+      },
+      {
+        "pattern": "^gazelle: Found \\d+ error\\(s\\):$",
+        "severity": "warning",
+        "class": "collected-errors"
       }
     ],
     "rules_python": [

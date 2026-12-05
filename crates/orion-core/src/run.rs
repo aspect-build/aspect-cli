@@ -317,6 +317,13 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
 /// `--gitignore` flag.
 const REMOVED_GITIGNORE: &str = "gitignore";
 
+/// An error of severity failing that [`Reporter`] holds until it is logged.
+struct Held {
+    text: String,
+    codes: Vec<String>,
+    subject: Option<String>,
+}
+
 /// Writes events as Gazelle's error handler logs them and tracks failure:
 /// `failed`, a failed run, which writes nothing when it has failed by the
 /// time emission starts, `stopped`, a critical or fatal error, which ends
@@ -333,7 +340,9 @@ const REMOVED_GITIGNORE: &str = "gitignore";
 /// that stops, or fails before that check, logs none of them
 /// ([`Reporter::logs_held`]), as Gazelle prints none of the errors a
 /// language collected when it returns before `OnFinish`, while their
-/// failure codes stay in the output.
+/// failure codes stay in the output. A held error's diagnostics are
+/// recorded when its message is logged, so the run's diagnostics list only
+/// what it printed.
 struct Reporter {
     prefix: String,
     strict: bool,
@@ -343,7 +352,7 @@ struct Reporter {
     finishing: bool,
     failing: bool,
     diffed: bool,
-    held: Vec<(Option<String>, Vec<String>)>,
+    held: Vec<(Option<String>, Vec<Held>)>,
     stdout: Vec<u8>,
     stderr: String,
     codes: BTreeSet<String>,
@@ -411,11 +420,11 @@ impl Reporter {
                 codes,
                 subject,
             } => {
-                let level = match severity {
-                    Severity::Warning => failure::Level::Warning,
-                    _ => failure::Level::Error,
-                };
-                self.diagnose(level, &codes, &subject);
+                match severity {
+                    Severity::Warning => self.diagnose(failure::Level::Warning, &codes, &subject),
+                    Severity::Failing => {}
+                    _ => self.diagnose(failure::Level::Error, &codes, &subject),
+                }
                 match severity {
                     Severity::Critical => {
                         self.failed = true;
@@ -426,14 +435,23 @@ impl Reporter {
                     Severity::Error | Severity::Warning => {}
                 }
                 if severity != Severity::Warning {
-                    self.codes.extend(codes);
+                    self.codes.extend(codes.iter().cloned());
                 }
                 let qualifier = lang
                     .as_deref()
                     .map(|l| format!(": {l}"))
                     .unwrap_or_default();
                 let line = match severity {
-                    Severity::Failing => return self.hold(lang, text),
+                    Severity::Failing => {
+                        return self.hold(
+                            lang,
+                            Held {
+                                text,
+                                codes,
+                                subject,
+                            },
+                        );
+                    }
                     Severity::Error => format!("{qualifier}{text}"),
                     Severity::Warning => format!(": warning{qualifier}{text}"),
                     Severity::Critical => format!(": critical{qualifier}{text}"),
@@ -443,30 +461,37 @@ impl Reporter {
         }
     }
 
-    fn hold(&mut self, lang: Option<String>, text: String) {
+    fn hold(&mut self, lang: Option<String>, held: Held) {
         match self.held.iter_mut().find(|(l, _)| *l == lang) {
-            Some((_, texts)) => texts.push(text),
-            None => self.held.push((lang, vec![text])),
+            Some((_, all)) => all.push(held),
+            None => self.held.push((lang, vec![held])),
         }
     }
 
     /// The held messages of errors of severity failing that `lang` reported.
-    fn held_by(&self, lang: Option<&str>) -> &[String] {
+    fn held_by(&self, lang: Option<&str>) -> Vec<String> {
         self.held
             .iter()
             .find(|(l, _)| l.as_deref() == lang)
-            .map_or(&[], |(_, texts)| texts)
+            .map_or_else(Vec::new, |(_, all)| {
+                all.iter().map(|h| h.text.clone()).collect()
+            })
     }
 
-    /// Logs the held messages of errors of severity failing that `lang`
-    /// reported, each as it was reported, as gazelle_cc logs the errors it
-    /// collects rather than through Gazelle's error handler.
+    /// Logs the held errors of severity failing that `lang` reported, each
+    /// as it was reported, as gazelle_cc logs the errors it collects rather
+    /// than through Gazelle's error handler, and records their diagnostics.
     fn log_held(&mut self, lang: Option<&str>) {
         if let Some(i) = self.held.iter().position(|(l, _)| l.as_deref() == lang) {
-            for text in self.held.remove(i).1 {
-                self.line(&text);
+            for h in self.held.remove(i).1 {
+                self.log_one_held(h);
             }
         }
+    }
+
+    fn log_one_held(&mut self, h: Held) {
+        self.line(&h.text);
+        self.diagnose(failure::Level::Error, &h.codes, &h.subject);
     }
 
     /// Logs `e` and stops the run for it.
@@ -505,9 +530,9 @@ impl Reporter {
     /// [`Reporter::logs_held`], and how it ended.
     fn output(mut self) -> Output {
         if self.logs_held() {
-            for (_, texts) in std::mem::take(&mut self.held) {
-                for text in texts {
-                    self.line(&text);
+            for (_, all) in std::mem::take(&mut self.held) {
+                for h in all {
+                    self.log_one_held(h);
                 }
             }
         }
@@ -2503,7 +2528,7 @@ impl Session {
                 .iter()
                 .map(|l| {
                     if logs {
-                        st.rep.held_by(Some(&l.spec.name)).to_vec()
+                        st.rep.held_by(Some(&l.spec.name))
                     } else {
                         Vec::new()
                     }
