@@ -1809,11 +1809,11 @@ fn note_task_command_line_and_secrets(
 /// it was not already, and give it what is left of the [`exit_drain`] from
 /// that end to record the run ([`STOPPED_RUN_ENDED`]), or
 /// [`SECOND_STOP_LOADING_WAIT`] while it is still loading, exiting with the
-/// record's code; pass the signal on to the runs the TUI shows (bridged
-/// children) and give them [`BRIDGED_END_WAIT`] to end their records, kill
-/// every child still alive, end the task's record as a stopped run (bounded,
-/// [`axl_runtime::engine::history::end_forced`]), before what is left to
-/// pass on, and exit.
+/// first stop's code (the one its record has); pass the signal on to the
+/// runs the TUI shows (bridged children) and give them [`BRIDGED_END_WAIT`]
+/// to end their records, kill every child still alive, end the task's record
+/// as a stopped run (bounded, [`axl_runtime::engine::history::end_forced`]),
+/// before what is left to pass on, and exit.
 ///
 /// On CI the bazel client is never SIGKILLed: a SIGKILL landing during sandbox
 /// cleanup strands `_moved_trash_dir` and poisons the next command on the

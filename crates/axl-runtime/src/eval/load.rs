@@ -19,13 +19,14 @@ use crate::module::Mod;
 
 /// How many of the evaluator's periodic checks (one per thousand loop turns
 /// and calls, and one as a module ends) a file being loaded gets once the
-/// run is forced to end ([`crate::engine::cancellation::Signals::should_unwind`]),
-/// before it is cancelled: about ten thousand, far more than a file's top
-/// level spends defining its tasks, so the files loaded after a stop (the
-/// builtin tasks among them) still load and register, and only one whose
-/// own code runs long (a loop at its top level) is ended. A blocking call at
-/// a file's top level (`sleep`) ends at once after the force, as any
-/// blocking call does.
+/// run is forced to end
+/// ([`crate::engine::cancellation::Signals::should_unwind`]), before it is
+/// cancelled: ten of them, about ten thousand loop turns and calls, far more
+/// than a file's top level spends defining its tasks, so the files loaded
+/// after a stop (the builtin tasks among them) still load and register, and
+/// only one whose own code runs long (a loop at its top level) is ended. A
+/// blocking call at a file's top level (`sleep`) ends at once after the
+/// force, as any blocking call does.
 const LOAD_CHECKS_PAST_FORCE: u32 = 10;
 
 /// State of a path in the loader's module cache.
