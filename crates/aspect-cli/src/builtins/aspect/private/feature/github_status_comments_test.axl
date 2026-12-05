@@ -1866,7 +1866,7 @@ def _check_results_subset_delivery(ctx):
     _eq("delivery mode", d["mode"], "selective")
     _eq("delivery dry_run", d["dry_run"], False)
     _eq("delivery track_state", d["track_state"], True)
-    _eq("delivery counts", d["counts"], {"ok": 1, "skip": 1, "fail": 1})
+    _eq("delivery counts", d["counts"], {"fail": 1, "warn": 0, "ok": 1, "pending": 0, "skip": 1})
     _eq("delivery entries count", len(d["deliveries"]), 3)
     _eq("delivery drops no rows", d["deliveries_dropped"], 0)
 
@@ -1923,7 +1923,7 @@ def _check_results_subset_delivery(ctx):
     _eq("template renders fail without delivered", "//pkg:broken=fail::" in body, True)
 
     parsed = parse_state(body)
-    _eq("state round-trip preserves delivery counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 1, "skip": 1, "fail": 1})
+    _eq("state round-trip preserves delivery counts", parsed["entries"][0]["delivery"]["counts"], {"fail": 1, "warn": 0, "ok": 1, "pending": 0, "skip": 1})
     _eq("state round-trip preserves delivery entries", parsed["entries"][0]["delivery"]["deliveries"], d["deliveries"])
 
 def _check_delivery_subset_caps(ctx):
@@ -1959,9 +1959,9 @@ def _check_delivery_subset_caps(ctx):
     labels = [r["label"] for r in rows]
     indexes = [int(label.split("_")[1].split(":")[0]) for label in labels]
 
-    _eq("caps keep counts for every target", d["counts"], {"skip": 998, "fail": 2})
+    _eq("caps keep counts for every target", d["counts"], {"fail": 2, "warn": 0, "ok": 0, "pending": 0, "skip": 998})
     _eq("caps count dropped rows", d["deliveries_dropped"], 1000 - len(rows))
-    _eq("caps keep a few rows", len(rows) > 2 and len(rows) <= 25, True)
+    _eq("caps keep a few rows", len(rows) > 2 and len(rows) <= 10, True)
     used = 0
     for r in rows:
         used += len(json.encode(r))
@@ -1999,8 +1999,8 @@ def _check_delivery_subset_caps(ctx):
     _eq("state block round-trips the capped rows", parse_state(body)["entries"][0]["delivery"]["deliveries"], rows)
 
 def _check_delivery_subset_edges():
-    """Small rows stop at the 25-row cap; rows are chosen fail, warn, pending,
-    ok, skip; a delivery with no targets has no rows; an entry a
+    """Small rows stop at the 10-row cap; rows are chosen fail, warn, ok,
+    pending, skip; a delivery with no targets has no rows; an entry a
     `delivery_target` hook rewrote still slices; and metadata selection
     ignores repeated and absent keys and drops only the largest key when
     that is enough."""
@@ -2008,19 +2008,18 @@ def _check_delivery_subset_edges():
     for i in range(40):
         delivery_add_result(data, "//p:%d" % i, "ok")
     d = results_subset(data, 1)["delivery"]
-    _eq("edges: row cap", len(d["deliveries"]), 25)
-    _eq("edges: row cap dropped", d["deliveries_dropped"], 15)
-    _eq("edges: row cap keeps leading rows", d["deliveries"][-1]["label"], "//p:24")
+    _eq("edges: row cap", len(d["deliveries"]), 10)
+    _eq("edges: row cap dropped", d["deliveries_dropped"], 30)
+    _eq("edges: row cap keeps leading rows", d["deliveries"][-1]["label"], "//p:9")
 
     data = delivery_init_data()
-    for i, outcome in enumerate(["skip"] * 30 + ["ok", "pending", "warn", "fail"]):
+    for i, outcome in enumerate(["skip"] * 12 + ["pending"] * 8 + ["ok"] * 8 + ["warn", "fail"]):
         delivery_add_result(data, "//p:%d" % i, outcome)
     rows = results_subset(data, 1)["delivery"]["deliveries"]
-    _eq("edges: priority keeps every non-skip", [r["outcome"] for r in rows if r["outcome"] != "skip"], ["ok", "pending", "warn", "fail"])
-    _eq("edges: priority fills with leading skips", len([r for r in rows if r["outcome"] == "skip"]), 21)
+    _eq("edges: priority is fail, warn, ok, pending, skip", [r["outcome"] for r in rows], ["ok"] * 8 + ["warn", "fail"])
 
     d = results_subset(delivery_init_data(), 1)["delivery"]
-    _eq("edges: no targets", (d["counts"], d["deliveries"], d["deliveries_dropped"]), ({}, [], 0))
+    _eq("edges: no targets", (d["counts"], d["deliveries"], d["deliveries_dropped"]), ({"fail": 0, "warn": 0, "ok": 0, "pending": 0, "skip": 0}, [], 0))
 
     data = delivery_init_data()
     delivery_add_result(data, "//p:hooked", "ok", message = "m", output_sha = "s")
@@ -2032,10 +2031,35 @@ def _check_delivery_subset_edges():
     _eq("edges: hook-rewritten entry", (row["outcome"], row["message"], row["output_sha"]), ("rewritten", "", ""))
 
     data = delivery_init_data()
-    delivery_add_result(data, "//p:meta", "ok", metadata = {"a": "x" * 600, "b": "y" * 500, "c": "z"})
+    delivery_add_result(data, "//p:meta", "ok", metadata = {"a": "x" * 300, "b": "y" * 200, "c": "z"})
     row = results_subset(data, 1, delivery_metadata_keys = ["a", "b", "c", "c", "missing"])["delivery"]["deliveries"][0]
-    _eq("edges: drops only the largest key", row["metadata"], {"b": "y" * 500, "c": "z"})
+    _eq("edges: drops only the largest key", row["metadata"], {"b": "y" * 200, "c": "z"})
     _eq("edges: names the dropped key", row["dropped_metadata_keys"], ["a"])
+
+def _check_delivery_template_mixed_releases(ctx):
+    """A template that tests `entry.delivery` renders a delivery entry from
+    an older release (no `delivery` key) beside a current one, and reads
+    `counts` for an outcome that never occurred as 0."""
+    data = delivery_init_data()
+    delivery_add_result(data, "//p:app", "ok")
+    current = dict(results_subset(data, 1))
+    current.update({"kind": "delivery", "name": "deliver", "job": "a", "status": "passed", "workflow_run_id": "1"})
+    older = {"kind": "delivery", "name": "deliver", "job": "b", "status": "passed", "workflow_run_id": "1"}
+    prepared = prepare_for_render([current, older])
+    tmpl = """{{ marker }}
+{% for e in entries %}{{ e.job }}:{% if e.delivery %}ok={{ e.delivery.counts.ok }},fail={{ e.delivery.counts.fail }}{% else %}none{% endif %}
+{% endfor %}"""
+    body = render_body(
+        ctx,
+        MARKER_FMT % 54,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        tmpl,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+    )
+    _eq("mixed releases: current entry", "a:ok=1,fail=0" in body, True)
+    _eq("mixed releases: older entry", "b:none" in body, True)
 
 def _check_row_renders_name_and_kind(ctx):
     """Per-task rows lead with the invocation name; the kind is bracketed
@@ -2384,6 +2408,7 @@ def _test_impl(ctx):
     _check_results_subset_delivery(ctx)
     _check_delivery_subset_caps(ctx)
     _check_delivery_subset_edges()
+    _check_delivery_template_mixed_releases(ctx)
     _check_row_renders_name_and_kind(ctx)
     _check_ci_host_link_label(ctx)
     _check_select_snippets(ctx)

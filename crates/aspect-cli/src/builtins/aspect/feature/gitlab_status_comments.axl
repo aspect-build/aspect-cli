@@ -707,9 +707,11 @@ GitlabStatusComments = feature(
             default = [],
             long = "gitlab-status-comments:delivery-metadata-key",
             description = "Top-level delivery metadata keys, by exact name, to include " +
-                          "in the `entry.delivery.deliveries` rows a custom `body_template` " +
-                          "reads (up to 1 KiB of JSON per row). Empty by default, so no " +
-                          "delivery metadata is sent to the Aspect API or embedded in the note.",
+                          "in `entry.delivery.deliveries` rows for a custom `templates` body " +
+                          "(up to 512 characters of JSON per row). Empty by default, so no " +
+                          "delivery metadata is sent to the Aspect API or embedded in the note. " +
+                          "For a per-target table with all metadata, use a delivery check-run or " +
+                          "annotation template instead.",
         ),
     } | template_presets.args(),
 )
