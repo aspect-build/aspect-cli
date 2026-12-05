@@ -315,6 +315,15 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Each file is loaded into its own frozen module (via `AxlLoader::eval_module`).
     /// `FrozenTask` and `FrozenFeature` values discovered in those modules are
     /// inserted into `self.tasks` and `self.features` on the shared heap.
+    ///
+    /// `modules`, in the order given (`aspect-cli` passes the builtin
+    /// `@aspect` module first, then the dependencies), load before the
+    /// workspace's own files: its discovered `scripts`, then the root
+    /// module's `use_task` and `use_feature` entries. So `ctx.tasks` lists
+    /// the builtin tasks first, a task that clashes with one of a module's
+    /// is the later definition, the workspace's, and a stop while a
+    /// workspace file loads finds every module's tasks already registered.
+    ///
     /// Files are read and parsed ahead of their evaluation on worker threads
     /// (see `eval::prefetch`); evaluation itself stays on this thread.
     /// Phase 2 does not do this: a config can write a file a later one
@@ -348,57 +357,60 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         let mut out = PhaseFailures::default();
 
         let skip_internal = !self.internal_tasks;
-        let roots = scripts
+        let specs = |r#mod: &'m Mod| {
+            let tasks = r#mod
+                .tasks
+                .iter()
+                .filter(move |(_, (label, _))| !(skip_internal && internal_task_file(r#mod, label)))
+                .map(move |(path, _)| (r#mod, path.clone()));
+            let features = r#mod
+                .features
+                .iter()
+                .map(move |(path, _)| (r#mod, path.clone()));
+            tasks.chain(features)
+        };
+        let roots = modules
             .iter()
-            .map(|path| (root_mod, path.clone()))
-            .chain(modules.iter().chain([root_mod]).flat_map(|r#mod| {
-                let tasks = r#mod
-                    .tasks
-                    .iter()
-                    .filter(move |(_, (label, _))| {
-                        !(skip_internal && internal_task_file(r#mod, label))
-                    })
-                    .map(move |(path, _)| (r#mod, path.clone()));
-                let features = r#mod
-                    .features
-                    .iter()
-                    .map(move |(path, _)| (r#mod, path.clone()));
-                tasks.chain(features)
-            }))
+            .flat_map(specs)
+            .chain(scripts.iter().map(|path| (root_mod, path.clone())))
+            .chain(specs(root_mod))
             .collect();
         let loader = self.loader;
         loader.with_prefetch(roots, || {
-            // Evaluate auto-discovered AXL scripts (axl_sources in repo root)
+            for r#mod in modules {
+                self.eval_module_specs(r#mod, &mut out);
+            }
             for path in scripts {
                 if let Err(error) = self.eval_script_tasks(root_mod, path) {
                     self.record(&mut out, path, AxlFileRole::Tasks, error);
                 }
             }
-
-            // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
-            for mode in modules.iter().chain(vec![root_mod]) {
-                // In path order, so which file a stop or a failure reaches
-                // first does not change from run to run.
-                let mut tasks: Vec<_> = mode.tasks.iter().collect();
-                tasks.sort_by(|a, b| a.0.cmp(b.0));
-                for (abs_path, (label, symbols)) in tasks {
-                    if self.skips(mode, label) {
-                        continue;
-                    }
-                    if let Err(error) = self.eval_used_tasks(mode, abs_path, label, symbols) {
-                        self.record(&mut out, abs_path, AxlFileRole::Tasks, error);
-                    }
-                }
-
-                for (abs_path, symbol) in mode.features.iter() {
-                    if let Err(error) = self.eval_used_feature(mode, abs_path, symbol) {
-                        self.record(&mut out, abs_path, AxlFileRole::Feature, error);
-                    }
-                }
-            }
+            self.eval_module_specs(root_mod, &mut out);
         });
 
         out
+    }
+
+    /// Register what `r#mod`'s `use_task` and `use_feature` entries name,
+    /// recording each file that fails into `out`. The `use_task` files load
+    /// in path order, so which file a stop or a failure reaches first does
+    /// not change from run to run.
+    fn eval_module_specs(&self, r#mod: &'m Mod, out: &mut PhaseFailures) {
+        let mut tasks: Vec<_> = r#mod.tasks.iter().collect();
+        tasks.sort_by(|a, b| a.0.cmp(b.0));
+        for (abs_path, (label, symbols)) in tasks {
+            if self.skips(r#mod, label) {
+                continue;
+            }
+            if let Err(error) = self.eval_used_tasks(r#mod, abs_path, label, symbols) {
+                self.record(out, abs_path, AxlFileRole::Tasks, error);
+            }
+        }
+        for (abs_path, symbol) in r#mod.features.iter() {
+            if let Err(error) = self.eval_used_feature(r#mod, abs_path, symbol) {
+                self.record(out, abs_path, AxlFileRole::Feature, error);
+            }
+        }
     }
 
     /// Record one file's failure: an error that [`Self::ends_the_run`] goes to
@@ -2286,6 +2298,56 @@ def config(ctx):
                     .to_repr(),
                 r#""user""#
             );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Phase 1 registers the modules' tasks, the builtin module's first,
+    /// before the workspace's own: its discovered scripts, then its
+    /// `use_task` files. `ctx.tasks` lists them in that order.
+    #[test]
+    fn modules_load_before_the_workspace_files() {
+        let task = |name: &str| {
+            format!(
+                "def _impl(ctx):\n    pass\n\n{name} = task(implementation = _impl, args = {{}})\n"
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let module = |name: &str, kind: &str| {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(format!("{kind}.axl")), task(kind)).unwrap();
+            let mut r#mod = Mod::new(root.clone(), name.to_string(), root.clone());
+            r#mod.tasks.insert(
+                root.join(format!("{kind}.axl")),
+                (format!("{kind}.axl"), vec![kind.to_string()]),
+            );
+            r#mod
+        };
+        let modules = vec![
+            module(AXL_BUILTIN_MODULE_NAME, "builtin"),
+            module("dep", "dep"),
+        ];
+        let root_mod = module("_root", "used");
+        let script = root_mod.root.join("script.axl");
+        std::fs::write(&script, task("script")).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                root_mod.root.clone(),
+                root_mod.root.clone(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(&[script.clone()], &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let kinds: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
+            assert_eq!(kinds, ["builtin", "dep", "script", "used"]);
             Ok(())
         })
         .unwrap();

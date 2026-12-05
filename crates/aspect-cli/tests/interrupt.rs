@@ -1957,9 +1957,7 @@ fn a_stop_ends_a_long_running_file_as_it_loads() {
 /// files loaded after it to load and register their tasks: the root
 /// module's `use_task` files load in path order, so `zzz_later.axl` loads
 /// after `aaa_spin.axl` is stopped, and the task it defines is still found
-/// and its run kept as stopped while loading. (The builtin tasks, which
-/// load after a workspace's scripts, are kept the same way, but loading
-/// them all after a stop can outlast the exit window on a loaded machine.)
+/// and its run kept as stopped while loading.
 #[test]
 fn a_stop_while_a_file_loads_keeps_a_task_loaded_after_it() {
     let spins = "print(\"ready\")\n\ndef _impl(ctx):\n    return 0\n\n\
@@ -1989,6 +1987,35 @@ fn a_stop_while_a_file_loads_keeps_a_task_loaded_after_it() {
         assert_eq!(status.code(), Some(130), "attempt {attempt}: {seen}");
         assert_stopped_in(dir.path(), "load", 130, ready_at, &seen);
         assert_eq!(the_record(dir.path()).task.kind, "later", "{seen}");
+    }
+}
+
+/// A stop while a workspace script's own code runs long finds the builtin
+/// tasks already registered, as the builtin module loads before the
+/// workspace's scripts: `aspect build` is kept as stopped while loading,
+/// without loading anything big after the stop.
+#[test]
+fn a_stop_while_a_script_loads_keeps_a_builtin_task() {
+    let spins = "print(\"ready\")\n\n\
+                 def _spin():\n    n = 0\n    for i in range(1000000000):\n        n += i\n    \
+                 return n\n\n_N = _spin()\n";
+    for attempt in 0..3 {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (run, ready_at) = spawn_until_ready(start_up_in(
+            dir.path(),
+            &["build", "//..."],
+            &[(".aspect/spin.axl", spins)],
+            &[],
+        ));
+        run.signal(libc::SIGINT);
+        let (status, seen, took) = run.finish_timed();
+        assert_eq!(status.code(), Some(130), "attempt {attempt}: {seen}");
+        assert!(
+            took < STARTUP_STOP_WITHIN,
+            "attempt {attempt}: took {took:?} to end: {seen}"
+        );
+        assert_stopped_in(dir.path(), "load", 130, ready_at, &seen);
+        assert_eq!(the_record(dir.path()).task.kind, "build", "{seen}");
     }
 }
 
