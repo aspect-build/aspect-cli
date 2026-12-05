@@ -56,12 +56,12 @@
 //! and the walk errors, when resolution starts (or emission, or the run's
 //! end). Errors follow Gazelle's severities: an error fails the run under
 //! `strict` (a walk error also under `aspect_gazelle`), a critical
-//! error (a callback that fails) always does, and a failed run writes
-//! nothing. An error of severity failing, which a language reports as
-//! gazelle_cc collects the errors it exits 1 for after Gazelle v2 writes,
-//! fails only the exit code: the run writes, prints or diffs every file
-//! first. Each error carries the failure codes of its causes
-//! ([`crate::failure`]), which the output collects.
+//! error (a callback that fails) always does, and a run that has failed
+//! when emission starts writes nothing. An error of severity failing,
+//! which a language reports as gazelle_cc collects the errors it exits 1
+//! for after Gazelle v2 writes, fails only the exit code: the run writes,
+//! prints or diffs every file first. Each error carries the failure codes
+//! of its causes ([`crate::failure`]), which the output collects.
 //!
 //! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
 //! end, and the extraction stage notes the cache's counts
@@ -281,20 +281,29 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
 const REMOVED_GITIGNORE: &str = "gitignore";
 
 /// Writes events as Gazelle's error handler logs them and tracks failure:
-/// `failed`, a failure that stops the run writing anything, `failing`, an
-/// error of severity failing, and `diffed`, a file diff mode would change,
-/// the last two failing only the exit code.
+/// `failed`, a failed run, which writes nothing when it has failed by the
+/// time emission starts, `stopped`, a critical or fatal error, which ends
+/// the run where it is, `failing`, an error of severity failing, and
+/// `diffed`, a file diff mode would change, the last two failing only the
+/// exit code. `finishing` marks that the run went past Gazelle's check for
+/// a failure before it emits ([`Reporter::pass_write_check`]): from there
+/// an error fails the run but, unless critical, lets it write the other
+/// files and call every language's `on_finish`, as Gazelle's error handler
+/// goes on.
 /// The messages of errors of severity failing are held back, by language
 /// (None for the driver) in the order first reported, until
 /// [`Reporter::log_held`] or the run's output logs them together; a run
-/// that fails logs none of them, as Gazelle prints none of the errors a
-/// language collected when it ends on a fatal error, while their failure
-/// codes stay in the output.
+/// that stops, or fails before that check, logs none of them
+/// ([`Reporter::logs_held`]), as Gazelle prints none of the errors a
+/// language collected when it returns before `OnFinish`, while their
+/// failure codes stay in the output.
 struct Reporter {
     prefix: String,
     strict: bool,
     fail_on_walk_errors: bool,
     failed: bool,
+    stopped: bool,
+    finishing: bool,
     failing: bool,
     diffed: bool,
     held: Vec<(Option<String>, Vec<String>)>,
@@ -310,6 +319,8 @@ impl Reporter {
             strict: options.strict,
             fail_on_walk_errors: options.aspect_gazelle,
             failed: false,
+            stopped: false,
+            finishing: false,
             failing: false,
             diffed: false,
             held: Vec::new(),
@@ -342,7 +353,10 @@ impl Reporter {
                 codes,
             } => {
                 match severity {
-                    Severity::Critical => self.failed = true,
+                    Severity::Critical => {
+                        self.failed = true;
+                        self.stopped = true;
+                    }
                     Severity::Error if self.strict => self.failed = true,
                     Severity::Failing => self.failing = true,
                     Severity::Error | Severity::Warning => {}
@@ -391,11 +405,27 @@ impl Reporter {
         }
     }
 
-    /// Logs `e` and fails the run for it.
+    /// Logs `e` and stops the run for it.
     fn fail(&mut self, e: Coded) {
         self.line(&e.text);
         self.failed = true;
+        self.stopped = true;
         self.codes.extend(e.codes);
+    }
+
+    /// Marks the point at which Gazelle checks for a failure before it
+    /// emits: a run that has not failed by then goes on to write and to
+    /// call every language's `on_finish`, whatever error comes after,
+    /// unless a critical one stops it.
+    fn pass_write_check(&mut self) {
+        self.finishing |= !self.failed;
+    }
+
+    /// Whether the held errors of severity failing are still logged: the
+    /// run has not stopped, and has not failed before
+    /// [`Reporter::pass_write_check`].
+    fn logs_held(&self) -> bool {
+        !self.stopped && (self.finishing || !self.failed)
     }
 
     fn line(&mut self, text: &str) {
@@ -406,15 +436,14 @@ impl Reporter {
         }
     }
 
-    /// What the run printed, the held messages logged last unless the run
-    /// failed, and how it ended.
+    /// What the run printed, the held messages logged last if
+    /// [`Reporter::logs_held`], and how it ended.
     fn output(mut self) -> Output {
-        for (_, texts) in std::mem::take(&mut self.held) {
-            if self.failed {
-                break;
-            }
-            for text in texts {
-                self.line(&text);
+        if self.logs_held() {
+            for (_, texts) in std::mem::take(&mut self.held) {
+                for text in texts {
+                    self.line(&text);
+                }
             }
         }
         Output {
@@ -2257,26 +2286,29 @@ impl Session {
     /// said and then its held errors of severity failing, which every
     /// language logs then, whether it has an `on_finish` or not.
     ///
-    /// A failed run logs no held errors (see [`Reporter`]): when the run
-    /// has failed before `on_finish`, its callbacks see none in
-    /// `ctx.failing`; when one language's `on_finish` fails, what later
-    /// languages' callbacks said is not reported either, as a fatal error
-    /// in one `AfterResolvingDeps` ends Gazelle's process.
+    /// A run that does not log its held errors ([`Reporter::logs_held`])
+    /// gives the callbacks none in `ctx.failing`. When one language's
+    /// `on_finish` stops the run, what later languages' callbacks said is
+    /// not reported either, as a critical error in one `OnFinish` ends
+    /// Gazelle's run; any other error, under `strict` too, lets every
+    /// language's `on_finish` run and log its held errors, as Gazelle's
+    /// error handler goes on.
     fn lifecycle(&self, hook: Hook) -> Result<(), String> {
-        let (failed_before, held): (bool, Vec<Vec<String>>) = {
+        let (logged_before, held): (bool, Vec<Vec<String>>) = {
             let st = self.state();
             let langs = &self.run.langs.langs;
+            let logs = st.rep.logs_held();
             let held = langs
                 .iter()
                 .map(|l| {
-                    if st.rep.failed {
-                        Vec::new()
-                    } else {
+                    if logs {
                         st.rep.held_by(Some(&l.spec.name)).to_vec()
+                    } else {
+                        Vec::new()
                     }
                 })
                 .collect();
-            (st.rep.failed, held)
+            (logs, held)
         };
         let mut events = Vec::new();
         with_worker(|worker| {
@@ -2299,13 +2331,13 @@ impl Session {
         let mut st = self.state();
         for (lang, events) in self.run.langs.langs.iter().zip(events) {
             let finishing = hook == Hook::OnFinish;
-            if finishing && st.rep.failed && !failed_before {
+            if finishing && logged_before && !st.rep.logs_held() {
                 break;
             }
             for e in events {
                 st.rep.report(e);
             }
-            if finishing && !st.rep.failed {
+            if finishing && st.rep.logs_held() {
                 st.rep.log_held(Some(&lang.spec.name));
             }
         }
@@ -2946,7 +2978,8 @@ impl Pipeline for Session {
         Ok(())
     }
 
-    /// Writes, prints or diffs the BUILD files of `dirs`, the root's last.
+    /// Writes, prints or diffs the BUILD files of `dirs`, the root's last,
+    /// unless the run has failed by then ([`Reporter::pass_write_check`]).
     ///
     /// A migration run ([`GlobMode::Migrate`]) also gives the user, with
     /// `# keep`, every glob value no merge decided ([`merge::keep_globs`]),
@@ -2964,6 +2997,7 @@ impl Pipeline for Session {
         let _timed = orion_axl::timing::stage("emit");
         let mut st = self.state();
         Session::flush(&mut st);
+        st.rep.pass_write_check();
         if st.rep.failed {
             return Ok(());
         }
@@ -3141,7 +3175,11 @@ impl Pipeline for Session {
 
     fn on_finish(&self) -> Result<(), String> {
         let _timed = orion_axl::timing::stage("on_finish");
-        Session::flush(&mut self.state());
+        {
+            let mut st = self.state();
+            Session::flush(&mut st);
+            st.rep.pass_write_check();
+        }
         self.lifecycle(Hook::OnFinish)
     }
 

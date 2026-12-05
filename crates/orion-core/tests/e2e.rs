@@ -859,9 +859,9 @@ lang = orion.language(
     );
 }
 
-/// `generate` of the languages `first` and `second` holds an error of
+/// The callbacks of [`holding_languages`]: `generate` holds an error of
 /// severity failing for every `.bad` file, and `on_finish` reports how many
-/// it sees; `first`'s `on_finish` fails when `fail_on_finish` is set.
+/// it sees, after failing or reporting an error in its variants.
 const HOLDING_LANGUAGES: &str = r#"load("@orion//orion.axl", "orion")
 
 def _generate(ctx):
@@ -874,6 +874,10 @@ def _on_finish(ctx):
 def _fail_on_finish(ctx):
     fail("on_finish failed")
 
+def _error_on_finish(ctx):
+    ctx.report("error", "on_finish error")
+    _on_finish(ctx)
+
 def _language(name, on_finish):
     return orion.language(
         name = name,
@@ -882,18 +886,16 @@ def _language(name, on_finish):
         generate = _generate,
         on_finish = on_finish,
     )
-
-first = _language("first", _fail_on_finish if FAIL_ON_FINISH else _on_finish)
-second = _language("second", _on_finish)
 "#;
 
-/// [`HOLDING_LANGUAGES`], `first`'s `on_finish` failing when
-/// `fail_on_finish` is set.
-fn holding_languages(fail_on_finish: bool) -> (tempfile::TempDir, Vec<LanguageSpec>) {
+/// The languages `first` and `second` of [`HOLDING_LANGUAGES`], in that
+/// order, `first`'s `on_finish` being `first_on_finish`: `_on_finish`,
+/// `_fail_on_finish` or `_error_on_finish`.
+fn holding_languages(first_on_finish: &str) -> (tempfile::TempDir, Vec<LanguageSpec>) {
     let dir = tempfile::tempdir().unwrap();
     let src = format!(
-        "FAIL_ON_FINISH = {}\n{HOLDING_LANGUAGES}",
-        if fail_on_finish { "True" } else { "False" }
+        "{HOLDING_LANGUAGES}\nfirst = _language(\"first\", {first_on_finish})\n\
+         second = _language(\"second\", _on_finish)\n"
     );
     std::fs::write(dir.path().join("lang.axl"), src).unwrap();
     let specs = orion_axl::load(&[ExtensionRef {
@@ -920,7 +922,7 @@ fn holding_languages(fail_on_finish: bool) -> (tempfile::TempDir, Vec<LanguageSp
 fn a_failed_run_logs_no_held_failing_errors() {
     let tree: &[(&str, &str)] = &[("WORKSPACE", ""), ("a/x.bad", ""), ("b/y.bad", "")];
 
-    let (_dir, specs) = holding_languages(false);
+    let (_dir, specs) = holding_languages("_on_finish");
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(&root, tree);
@@ -946,7 +948,7 @@ fn a_failed_run_logs_no_held_failing_errors() {
         out.failure_codes
     );
 
-    let (_dir, specs) = holding_languages(true);
+    let (_dir, specs) = holding_languages("_fail_on_finish");
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(&root, tree);
@@ -961,6 +963,123 @@ fn a_failed_run_logs_no_held_failing_errors() {
         "{:?}",
         out.failure_codes
     );
+}
+
+/// Under `strict`, an error one language's `on_finish` reports fails the
+/// run but stops neither later languages' `on_finish` nor the logging of
+/// any language's held errors, as Gazelle v2 calls every language's
+/// `OnFinish` unless one returns a critical error.
+#[test]
+fn an_on_finish_error_under_strict_lets_every_language_finish() {
+    let (_dir, specs) = holding_languages("_error_on_finish");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("a/x.bad", ""), ("b/y.bad", "")],
+    );
+    let out = run(
+        &specs,
+        &Options {
+            strict: true,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    let found = "Found 2 error(s):\norion:   generate a/x.bad\norion:   generate b/y.bad\n";
+    assert_eq!(
+        out.stderr,
+        format!("orion: : firston_finish error\norion: {found}orion: {found}")
+    );
+}
+
+/// The C/C++ language's tree of `orion-regressions/cc_failing_errors_unresolved_only`.
+const CC_UNRESOLVED_ONLY: &[(&str, &str)] = &[
+    ("MODULE.bazel", ""),
+    ("BUILD.bazel", "# gazelle:cc_unresolved_deps error\n"),
+    ("a/a.h", "#include \"missing_a_h.h\"\n"),
+    ("a/a.cc", "#include \"a.h\"\n#include \"missing_a_cc.h\"\n"),
+    (
+        "a/a_test.cc",
+        "#include \"missing_test.h\"\nint main() {}\n",
+    ),
+    ("a/bad.cc", "#include missing_quote.h\"\n"),
+    ("a/sub/s.cc", "#include \"missing_sub.h\"\n"),
+    ("a/sub/sbad.cc", "#include q\"\n"),
+    ("b/bad2.cc", "#include oops\"\n"),
+    ("b/main.cc", "#include \"missing_b.h\"\nint main() {}\n"),
+    ("c/c.cc", "#include \"zz.h\n"),
+    ("d/BUILD.bazel", "# gazelle:cc_unresolved_deps warn\n"),
+    ("d/d.cc", "#include \"missing_d.h\"\n"),
+];
+
+/// Under `strict`, a file the run cannot write fails the run but lets it
+/// write the others and call `on_finish`, so the C/C++ language still logs
+/// gazelle_cc's `Found N error(s):` block, as Gazelle v2's error handler
+/// goes on after an error while it emits: a fix that cannot write
+/// `d/BUILD.bazel`, and a diff that cannot write its patch file. The
+/// pinned `gazelle -strict` logs the same lines (`gazelle: ` for `orion: `).
+#[test]
+fn a_write_error_under_strict_still_logs_the_held_errors() {
+    use std::os::unix::fs::PermissionsExt;
+    let specs = repo_languages(&[("extensions/cc", "cc.axl", "cc")]);
+    let block = |error: &str| {
+        let missing = "could not find a library providing header";
+        format!(
+            "orion: //d: {missing} - '#include \"missing_d.h\"' at d/d.cc:1\n\
+             orion: {error}\n\
+             orion: Found 5 error(s):\n\
+             orion:   //a/sub: {missing} - '#include \"missing_sub.h\"' at a/sub/s.cc:1\n\
+             orion:   //a: {missing} - '#include \"missing_a_h.h\"' at a/a.h:1\n\
+             orion:   //a: {missing} - '#include \"missing_a_cc.h\"' at a/a.cc:2\n\
+             orion:   //a:a_test: {missing} - '#include \"missing_test.h\"' at a/a_test.cc:1\n\
+             orion:   //b:main: {missing} - '#include \"missing_b.h\"' at b/main.cc:1\n"
+        )
+    };
+    let strict = |root: &Path| Options {
+        strict: true,
+        ..options(root)
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, CC_UNRESOLVED_ONLY);
+    let out = run(
+        &specs,
+        &Options {
+            mode: Mode::Diff,
+            patch: Some(PathBuf::from("MODULE.bazel/x.patch")),
+            ..strict(&root)
+        },
+    );
+    let error = format!(
+        "open {}/MODULE.bazel/x.patch: not a directory",
+        root.display()
+    );
+    assert_eq!(out.stderr, block(&error));
+    assert_eq!(out.exit_code, 1);
+    assert!(
+        out.failure_codes.contains("core/emit"),
+        "{:?}",
+        out.failure_codes
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, CC_UNRESOLVED_ONLY);
+    let ro = root.join("d/BUILD.bazel");
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&ro).is_ok() {
+        eprintln!("skipped the fix: a user who can write a read-only file runs this test");
+        return;
+    }
+    let out = run(&specs, &strict(&root));
+    let error = format!("open {}: permission denied", ro.display());
+    assert_eq!(out.stderr, block(&error));
+    assert_eq!(out.exit_code, 1);
+    for dir in ["a", "a/sub", "b", "c"] {
+        assert!(root.join(dir).join("BUILD.bazel").exists(), "{dir}");
+    }
 }
 
 #[test]
