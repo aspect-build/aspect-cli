@@ -1121,7 +1121,7 @@ struct Dir {
     /// `map_kind` lookup errors, reported with the walk's.
     walk_errors: Vec<Coded>,
     /// The index records of what languages provided here, indexed before
-    /// the directory's rules.
+    /// the directory's rules; a one-shot run's indexing takes them.
     provided: Vec<Record>,
     /// Its results in a cycle of a watch session.
     entries: memo::Entries,
@@ -2930,6 +2930,16 @@ impl Pipeline for Session {
                 }
             }
         }
+        // A one-shot run reads a directory's provided records only here, so
+        // indexing takes them rather than copying them; a watch session
+        // keeps them for the next cycle.
+        let taken: Vec<Mutex<Vec<Record>>> = dirs
+            .iter()
+            .map(|&i| match &self.memo {
+                None => Mutex::new(std::mem::take(&mut st.dirs[i].provided)),
+                Some(_) => Mutex::default(),
+            })
+            .collect();
         let all = std::mem::take(&mut st.dirs);
         drop(st);
         let no_deps = vec![Vec::new(); dirs.len()];
@@ -2940,14 +2950,16 @@ impl Pipeline for Session {
             &|k, _: &[OnceLock<(Vec<Record>, Vec<Event>)>], worker: &mut Worker| {
                 let d = &all[dirs[k]];
                 let Some(memo) = &self.memo else {
-                    return index_dir(&self.run, d, worker, &None);
+                    let provided = std::mem::take(&mut *taken[k].lock().unwrap());
+                    return index_dir(&self.run, d, provided, worker, &None);
                 };
                 let v = &d.visit;
                 let entry = match &carried[k] {
                     Some(e) => e.clone(),
                     None => {
                         let rec: Rec = Some(Arc::default());
-                        let (records, events) = index_dir(&self.run, d, worker, &rec);
+                        let (records, events) =
+                            index_dir(&self.run, d, d.provided.clone(), worker, &rec);
                         memo.index_entry(
                             &v.infos,
                             &v.config,
@@ -4219,14 +4231,21 @@ fn kind_info_fn<'a>(
     }
 }
 
-/// The records of a directory's rules for the index: the merged rules of an
-/// updated directory, the rules as read of one only indexed, when its
-/// configuration indexes libraries. What the `imports` callbacks read
-/// through their hosts goes to `rec`.
-fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>, Vec<Event>) {
+/// A directory's records for the index: `provided`, the records of what its
+/// languages provided, then, when its configuration indexes libraries, those
+/// of its rules, the merged rules of an updated directory, the rules as read
+/// of one only indexed. What the `imports` callbacks read through their hosts
+/// goes to `rec`.
+fn index_dir(
+    run: &Run,
+    d: &Dir,
+    provided: Vec<Record>,
+    worker: &mut Worker,
+    rec: &Rec,
+) -> (Vec<Record>, Vec<Event>) {
     let v = &d.visit;
     let c = &v.config;
-    let mut records = d.provided.clone();
+    let mut records = provided;
     let mut events = Vec::new();
     if !c.index_libraries {
         return (records, events);
