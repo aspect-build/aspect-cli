@@ -92,20 +92,13 @@ pub enum ClapStream {
 /// Whether Clap's output to `stream` may carry ANSI color: Clap's own rule
 /// over that stream ([`stdout_color_from`]), without the CI-log addition
 /// the runtime's console lines get, so an error on Buildkite or GitHub
-/// Actions stays plain as Clap printed it. In a run the TUI started, the
-/// stream's own answer ([`stdout_supports_color`],
-/// [`console_supports_color`]), as the TUI's screen shows it, so clap's
-/// help agrees with the surfaces that print their own.
+/// Actions stays plain as Clap printed it. A stream reaches a terminal
+/// as [`stdout_reaches_screen`] and [`stderr_reaches_screen`] say: the
+/// TUI's screen too, in a run it started.
 pub fn clap_supports_color(stream: ClapStream) -> bool {
-    if crate::engine::bridge::accepted().is_some() {
-        return match stream {
-            ClapStream::Stdout => stdout_supports_color(),
-            ClapStream::Stderr => console_supports_color(),
-        };
-    }
     let tty = match stream {
-        ClapStream::Stderr => crate::engine::stderr_is_terminal(),
-        ClapStream::Stdout => crate::engine::stdout_is_terminal(),
+        ClapStream::Stderr => stderr_reaches_screen(),
+        ClapStream::Stdout => stdout_reaches_screen(),
     };
     stdout_color_from(tty, |name| std::env::var_os(name))
 }

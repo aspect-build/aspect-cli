@@ -444,12 +444,15 @@ pub fn accept(offer: Offer) {
     // SAFETY: the descriptor is open ([`judge`]) and is this process's to
     // own from now on.
     let out = unsafe { File::from_raw_fd(offer.fd) };
-    let accepted = ACCEPTED.set(Accepted {
-        offer,
-        writer: Mutex::new(Writer::new(out)),
-        feed: Arc::new(Feed::default()),
-    });
-    if let (Ok(()), Some(bg)) = (accepted, offer.bg) {
+    if ACCEPTED
+        .set(Accepted {
+            offer,
+            writer: Mutex::new(Writer::new(out)),
+            feed: Arc::new(Feed::default()),
+        })
+        .is_ok()
+        && let Some(bg) = offer.bg
+    {
         crate::theme::learn_background(bg);
     }
 }

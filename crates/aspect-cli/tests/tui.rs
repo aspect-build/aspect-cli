@@ -511,8 +511,8 @@ fn a_bridged_child_colours_as_the_tui_screen_does() {
 shows = task(implementation = _impl, summary = "x")
 "#,
     );
-    // `base_env`'s `COLORFGBG` (a known dark one) left unset, but where a
-    // case sets it.
+    // `base_env`'s `COLORFGBG` (a known dark background) emptied, except in
+    // the case that sets its own.
     for (bg, colorfgbg, want) in [
         (Some("light"), "", "light"),
         (Some("dark"), "", "dark"),
@@ -542,6 +542,77 @@ shows = task(implementation = _impl, summary = "x")
             assert!(lines.contains(&want), "{what}: {want}: {lines:?}");
         }
     }
+}
+
+/// Bazel's `ERROR:` lines as a bridged child's frames colour them.
+fn error_colours(messages: &[serde_json::Value]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m["t"] == "frame")
+        .flat_map(|m| {
+            let lines = m["lines"].as_array().cloned().unwrap_or_default();
+            let colours = m["colours"].as_array().cloned().unwrap_or_default();
+            lines.into_iter().zip(colours)
+        })
+        .filter(|(l, _)| l.as_str().is_some_and(|l| l.starts_with("ERROR:")))
+        .filter_map(|(_, c)| c.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Bazel's output coloured on request (`--color=yes`) where the CLI's
+/// stderr takes no colour (`CLICOLOR=0`) is coloured in a bridged child
+/// for the background the TUI's terminal said (the offer's `bg`), as a
+/// known light `COLORFGBG` colours it, not as an unknown one does.
+#[test]
+fn colour_on_request_in_a_bridged_child_takes_the_tuis_background() {
+    let dir = with_task("");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=action_and_test_logs_console")
+    ctx.traits[BazelTrait].extra_flags.append("--basil-scratch={}")
+"#,
+            dir.path().join("basil").display()
+        ),
+    )
+    .expect("config.axl");
+    let credentials = dir.path().join("credentials.json");
+    let colours = |bg: Option<&str>, colorfgbg: &str| -> Vec<String> {
+        let mut offer = serde_json::json!({
+            "pid": std::process::id(), "fd": 3, "cols": 100, "rows": 30,
+        });
+        if let Some(bg) = bg {
+            offer["bg"] = bg.into();
+        }
+        let offer = offer.to_string();
+        let (_, messages) = bridged_with(
+            dir.path(),
+            &["build", "//pkg:all", "--color=yes"],
+            &[
+                ("BAZEL_REAL", common::basil_bin()),
+                (
+                    "ASPECT_CREDENTIALS_FILE",
+                    credentials.to_str().expect("utf-8"),
+                ),
+                ("ASPECT_BRIDGE", &offer),
+                ("CLICOLOR", "0"),
+                ("COLORFGBG", colorfgbg),
+            ],
+        );
+        let got = error_colours(&messages);
+        assert!(
+            !got.is_empty() && got.iter().all(|c| c.contains("\x1b[")),
+            "bg {bg:?}, COLORFGBG {colorfgbg:?}: coloured ERROR lines: {got:?}\n{messages:?}"
+        );
+        got
+    };
+    let learnt = colours(Some("light"), "");
+    assert_eq!(learnt, colours(None, "0;15"), "as a known light background");
+    assert_ne!(learnt, colours(None, ""), "not as an unknown one");
 }
 
 /// Neither `ASPECT_BRIDGE` nor the bridge's descriptor reaches what a

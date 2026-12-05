@@ -129,9 +129,16 @@ impl Inputs {
         }
     }
 
-    /// The process's own. A unit test's process has none: no environment, no
-    /// home, no colour.
+    /// The process's own, with the background its terminal said it has
+    /// ([`learnt_background`]). A unit test's process has none: no
+    /// environment, no home, no colour.
     pub fn of_process() -> Inputs {
+        Inputs::of_process_with(learnt_background())
+    }
+
+    /// [`Inputs::of_process`] with `learnt` the background known, for a
+    /// caller that holds the lock [`learnt_background`] takes.
+    fn of_process_with(learnt: Option<Appearance>) -> Inputs {
         if cfg!(test) {
             let off = StreamColor {
                 stdout: false,
@@ -141,6 +148,7 @@ impl Inputs {
         }
         Inputs {
             process: true,
+            learnt,
             ..Inputs::snapshot(
                 StreamColor::of_process(),
                 |name| std::env::var_os(name),
@@ -220,23 +228,16 @@ pub fn of_process() -> Arc<Palette> {
     }
     PROCESS
         .get_or_init(|| {
-            let learnt = learnt_background();
-            let mut inputs = Inputs::of_process();
-            if let Some(bg) = learnt {
-                inputs = inputs.with_background(bg);
-            }
-            let (mut palette, warnings) =
+            // Resolved under the lock `learn_background` takes, so a
+            // background is learnt before these inputs are made, or after
+            // they are kept, never between.
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let state = state.get_or_insert_with(State::default);
+            let inputs = Inputs::of_process_with(state.learnt);
+            let (palette, warnings) =
                 crate::startup::time("theme", || resolve_with(&inputs, &AxlLayers::default()));
-            if let Ok(mut state) = STATE.lock() {
-                let state = state.get_or_insert_with(State::default);
-                // A background learnt while this resolved.
-                if let Some(bg) = state.learnt.filter(|&bg| inputs.learnt != Some(bg)) {
-                    inputs = inputs.with_background(bg);
-                    palette = resolve_with(&inputs, &AxlLayers::default()).0;
-                }
-                state.inputs = Some(inputs);
-                state.pending = warnings;
-            }
+            state.inputs = Some(inputs);
+            state.pending = warnings;
             Arc::new(palette)
         })
         .clone()
@@ -252,7 +253,8 @@ static REFRESHED: RwLock<Option<Arc<Palette>>> = RwLock::new(None);
 struct State {
     inputs: Option<Inputs>,
     /// The background the terminal said it has ([`learn_background`]),
-    /// which the process's inputs take whenever they are made.
+    /// which the process's inputs take whenever they are made
+    /// ([`Inputs::of_process`]).
     learnt: Option<Appearance>,
     axl: AxlLayers,
     slots: Vec<Weak<RwLock<Arc<Palette>>>>,
@@ -322,10 +324,7 @@ pub fn refresh(inputs: &Inputs, axl: &AxlLayers, slot: &ThemeSlot) {
         if axl.is_empty() {
             (slot.get(), pending)
         } else {
-            let inputs = state.inputs.clone().unwrap_or_else(|| match state.learnt {
-                Some(bg) => inputs.with_background(bg),
-                None => inputs.clone(),
-            });
+            let inputs = state.inputs.clone().unwrap_or_else(|| inputs.clone());
             let (palette, warnings) = resolve_with(&inputs, axl);
             let palette = Arc::new(palette);
             publish(state, &palette);
@@ -355,7 +354,8 @@ pub fn flush_warnings() {
 /// process's theme is resolved again as if it had been known from the
 /// start, so a family's `follow_terminal` roles take their fixed values,
 /// and every run's theme (`ctx.std.theme`) follows; before the process has
-/// a theme, it is resolved with it when it first is. It changes nothing
+/// a theme, it is resolved with it when it first is, and the inputs made
+/// from then on ([`Inputs::of_process`], a run's) carry it. It changes nothing
 /// where something surer decided (an explicit `appearance` or variant,
 /// `COLORFGBG`, a CI host). Idempotent, and safe from any thread.
 ///
