@@ -611,6 +611,16 @@ def config(ctx: ConfigContext):
         got
     };
     let learnt = colours(Some("light"), "");
+    // Bazel's own `ERROR:` in aspect-light's `error` role at 256 colours
+    // (`base_env`'s `TERM`); `ERROR: broken`, an action's output, keeps its own.
+    let own: Vec<&String> = learnt
+        .iter()
+        .filter(|c| c.contains("Executing genrule") || c.contains("did NOT complete"))
+        .collect();
+    assert!(
+        own.len() == 2 && own.iter().all(|c| c.starts_with("\x1b[1;38;5;161mERROR: ")),
+        "aspect-light's error colour: {learnt:?}"
+    );
     assert_eq!(learnt, colours(None, "0;15"), "as a known light background");
     assert_ne!(learnt, colours(None, ""), "not as an unknown one");
 }

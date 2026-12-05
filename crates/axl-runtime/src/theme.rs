@@ -366,7 +366,12 @@ pub fn learn_background(bg: Appearance) {
     let Ok(mut state) = STATE.lock() else {
         return;
     };
-    let state = state.get_or_insert_with(State::default);
+    learn_into(state.get_or_insert_with(State::default), bg);
+}
+
+/// [`learn_background`] into `state`: `bg` recorded, and the theme
+/// resolved again and published where `state` has inputs already.
+fn learn_into(state: &mut State, bg: Appearance) {
     if state.learnt == Some(bg) {
         return;
     }
@@ -986,11 +991,17 @@ mod background_tests {
         assert_eq!(p.theme().background, None, "chosen, not seen");
     }
 
-    /// No process theme in a unit test: nothing to learn into.
+    /// Learnt before the process has a theme, a background is recorded for
+    /// the inputs made later, and nothing is resolved yet; learning it again
+    /// changes nothing. On a state of its own, not the process's, which
+    /// other tests read.
     #[test]
-    fn learning_before_the_process_has_a_theme_does_nothing() {
-        learn_background(Appearance::Light);
-        learn_background(Appearance::Light);
+    fn a_background_learnt_before_a_theme_is_kept_for_it() {
+        let mut state = State::default();
+        learn_into(&mut state, Appearance::Light);
+        learn_into(&mut state, Appearance::Light);
+        assert_eq!(state.learnt, Some(Appearance::Light));
+        assert!(state.inputs.is_none());
     }
 
     #[test]

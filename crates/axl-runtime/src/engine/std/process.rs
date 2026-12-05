@@ -2901,9 +2901,11 @@ def _impl(ctx):
     dir = child.bridge_dir
     if not dir or not dir.rpartition("/")[2].startswith("aspect-tui-") or not ctx.std.fs.is_dir(dir):
         fail("no run folder: %r" % dir)
-    want = '{"pid":%d,"fd":3,"cols":120,"rows":40,"dir":"%s"}\non-3\n' % (ctx.std.process.id(), dir)
-    if got != want:
-        fail("got %r, want %r" % (got, want))
+    offer, _, rest = got.partition("\n")
+    offer = json.decode(offer)
+    want = {"pid": ctx.std.process.id(), "fd": 3, "cols": 120, "rows": 40, "dir": dir}
+    if {k: offer.get(k) for k in want} != want or rest != "on-3\n":
+        fail("got %r, want %r and on-3" % (got, want))
     ctx.std.fs.remove_dir_all(dir)
     plain = ctx.std.process.command("sh").args(["-c", 'test -z "$ASPECT_BRIDGE" && ! { true >&3; } 2>/dev/null']).spawn()
     if plain.wait().code != 0:
