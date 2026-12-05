@@ -25,7 +25,9 @@
 //! read the path otherwise: the cycle can read a path before its directory
 //! is listed (`ctx.extract`, `ctx.list_dir`, `ctx.glob`,
 //! `ctx.read_build_file`, a `directive_file`), and [`Snapshot::note_read`]
-//! records those reads so that a later listing records no content for them.
+//! records those reads so that a later listing records no content for them,
+//! nor for the entries of a directory read so: one made between that read
+//! and the listing is one the cycle did not see.
 //! The setup and the languages read their files before any listing, so
 //! [`Snapshot::close`] drops the content recorded of those. A path without
 //! it counts as unchanged only when its status is the same and settled.
@@ -126,6 +128,14 @@ struct State {
     read: HashSet<String>,
 }
 
+impl State {
+    /// Whether the cycle read `rel`, or the directory it is in, before a
+    /// listing recorded it.
+    fn read_before_listed(&self, rel: &str) -> bool {
+        self.read.contains(rel) || self.read.contains(crate::walk::parent(rel))
+    }
+}
+
 /// What a watch session's first cycle listed; see the module docs.
 pub(crate) struct Snapshot {
     /// When the session started reading the repository.
@@ -164,7 +174,7 @@ impl Snapshot {
         if state.seen.contains_key(rel) {
             return;
         }
-        let content = (!state.read.contains(rel)).then(|| Content::Entries(entries.into()));
+        let content = (!state.read_before_listed(rel)).then(|| Content::Entries(entries.into()));
         state.seen.insert(rel.to_owned(), Seen { stat, content });
     }
 
@@ -186,7 +196,7 @@ impl Snapshot {
         }
         // Hashed under the lock, so a read noted on another thread comes
         // after the hash or keeps it from being taken.
-        let content = if settled || state.read.contains(rel) {
+        let content = if settled || state.read_before_listed(rel) {
             None
         } else {
             file_hash(&path, &meta).map(Content::Hash)
@@ -465,6 +475,36 @@ mod tests {
         assert!(!s.unchanged(dir.path(), "b", not_own));
         s.record_file(dir.path(), "c");
         assert!(!s.unchanged(dir.path(), "c", not_own));
+    }
+
+    /// A file or directory made between the cycle's read of its directory
+    /// and that directory's listing is one the cycle did not see, so the
+    /// listing keeps no content of what is in a directory read before it;
+    /// one read below it does not count.
+    #[test]
+    fn the_entries_of_a_directory_read_before_its_listing_keep_no_content() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["d", "d/e", "d/e/f"] {
+            std::fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        for f in ["a", "d/a", "d/e/a"] {
+            std::fs::write(dir.path().join(f), f).unwrap();
+        }
+        let s = Snapshot::new(SystemTime::now());
+        s.note_read("");
+        s.note_read("d");
+        for d in ["d/e", "d/e/f"] {
+            s.record_dir(dir.path(), d, &dir_listing(&dir.path().join(d)).unwrap());
+        }
+        for f in ["a", "d/a", "d/e/a"] {
+            s.record_file(dir.path(), f);
+        }
+        for rel in ["a", "d/a", "d/e"] {
+            assert!(!s.unchanged(dir.path(), rel, not_own), "{rel}");
+        }
+        for rel in ["d/e/a", "d/e/f"] {
+            assert!(s.unchanged(dir.path(), rel, not_own), "{rel}");
+        }
     }
 
     /// A path a later cycle read again and what is below it are forgotten,

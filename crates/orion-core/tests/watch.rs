@@ -11,7 +11,8 @@
 //! above, the directories below in which a rule is generated
 //! (`ctx.generates_rules`), an edit of a kept `srcs` that changes what a rule provides, a
 //! failing cycle, a batch of only the session's own writes, a batch of
-//! writes made before the first cycle, a rename back to what it read, writes in the first cycle's second
+//! writes made before the first cycle, a rename back to what it read, files
+//! made between a callback's listing of their directory and the walk's, writes in the first cycle's second
 //! on a file system with whole-second times (an HFS+ image, on macOS), a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
 //! out), a driver of the repository's own that skips resolution, and an
@@ -21,7 +22,8 @@
 //!
 //! Cycles are driven directly, without a watcher. Only the whole-second test
 //! reads the clock: it retries until its writes land in the second it
-//! needs.
+//! needs. The test of files made between two listings writes them from
+//! another thread, and retries until they land between the two.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -845,6 +847,80 @@ fn a_rename_back_to_what_the_first_cycle_read_runs() {
     }
     assert!(s.read("BUILD.bazel").contains("flag = True"));
     assert!(s.read("b/BUILD.bazel").contains("b.src"));
+}
+
+/// Lists `sub` with `ctx.list_dir`, then waits for `sub/go.txt` to appear
+/// before `ctx.has_file` lists `sub` for the walk: the names that first
+/// listing read, with `seen` when `go.txt` appeared.
+const LIST_THEN_LOOKUP: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    if ctx.rel != "":
+        return
+    first = ctx.list_dir("sub")
+    names = sorted(first.files) if first else []
+    for _ in range(100000):
+        l = ctx.list_dir("sub")
+        if l and "go.txt" in l.files:
+            names.append("seen")
+            break
+    ctx.has_file("sub/zzz")
+    ctx.targets.add("index", "all", attrs = {"names": names})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "index", mergeable = ["names"])],
+    generate = _generate,
+)
+"#;
+
+fn root_only(root: &Path) -> Options {
+    Options {
+        index: Index::None,
+        recursive: orion_core::config::Recursive::False,
+        dirs: vec![root.to_string_lossy().into_owned()],
+        ..go_options(root)
+    }
+}
+
+/// A file made in the first cycle, after a callback listed its directory
+/// and before the walk listed it, is one the callback did not see: a report
+/// of it runs, with FSEvents too. The files are written from another
+/// thread while the callback waits; an attempt in which they landed before
+/// its first listing, or not before the walk's, writes the BUILD file
+/// (which a later report of it would run for) and is tried again.
+#[test]
+fn a_file_made_after_a_callback_listed_its_directory_runs() {
+    let build = "index(\n    name = \"all\",\n    names = [\n        \"a.txt\",\n        \"seen\",\n    ],\n)\n";
+    for attempt in 0..5 {
+        let (_dir, specs) = inline_language(LIST_THEN_LOOKUP);
+        let mut s = Session::new(
+            specs,
+            &[("WORKSPACE", ""), ("BUILD.bazel", build), ("sub/a.txt", "")],
+            root_only,
+        );
+        let root = s.root.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::write(root.join("sub/new.txt"), "x").unwrap();
+            std::fs::write(root.join("sub/go.txt"), "").unwrap();
+        });
+        let first = s.watch.cycle(&[], false);
+        writer.join().unwrap();
+        assert!(first.ran, "{first:?}");
+        if !first.written.is_empty() {
+            eprintln!("attempt {attempt}: the writes missed the window");
+            continue;
+        }
+        s.cycle(
+            "files made while the callback waited",
+            &["sub/new.txt", "sub/go.txt"],
+        );
+        assert!(s.read("BUILD.bazel").contains("new.txt"));
+        return;
+    }
+    panic!("no attempt wrote the files between the two listings");
 }
 
 /// A 16 MB HFS+ disk image, whose times are in whole seconds, mounted until

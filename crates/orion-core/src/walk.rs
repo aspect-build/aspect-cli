@@ -572,7 +572,7 @@ impl DirCache {
     /// [`Snapshot::note_read`]).
     pub(crate) fn note_read(&self, rel: &str) {
         if let Some(s) = self.snapshot() {
-            s.note_read(&clean(rel));
+            s.note_read(&join("", rel));
         }
     }
 
