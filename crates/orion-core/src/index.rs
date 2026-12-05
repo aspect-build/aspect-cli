@@ -123,15 +123,35 @@ impl FindResult {
     }
 }
 
+/// An import a record provides, as [`RuleIndex::finish`] lists it: the
+/// providing record, and the import itself as position `pos` of record
+/// `src`'s `imported_as`, the provider's own or that of a rule it embeds.
+#[derive(Debug, Clone, Copy)]
+struct Provides {
+    record: u32,
+    src: u32,
+    pos: u32,
+}
+
 /// The index of a run.
+///
+/// Its tables refer to imports by their place in the records rather than
+/// copying them: a repository's rules provide hundreds of thousands of
+/// imports, and the records hold them already.
 #[derive(Debug, Default)]
 pub struct RuleIndex {
     records: Vec<Record>,
     by_label: BTreeMap<Label, usize>,
+    /// The rules each rule embeds, transitively; a rule embedding none has
+    /// no entry.
     embeds: BTreeMap<Label, Vec<Label>>,
-    imports: BTreeMap<Label, Vec<ImportSpec>>,
+    /// The imports each rule takes from the rules it embeds, after its own,
+    /// as (record, position in its `imported_as`); a rule taking none has no
+    /// entry.
+    inherited: BTreeMap<usize, Vec<(u32, u32)>>,
     embedded: BTreeSet<Label>,
-    by_import: BTreeMap<ImportSpec, Vec<usize>>,
+    /// Each import's providers, in index order, sorted by import.
+    by_import: Vec<Provides>,
     /// For each import, the rules lacking it: the record's and the
     /// [`Lacking`]'s positions.
     by_lacking: BTreeMap<ImportSpec, Vec<(usize, usize)>>,
@@ -168,7 +188,6 @@ impl RuleIndex {
                 continue;
             }
             self.by_label.insert(r.label.clone(), kept.len());
-            self.imports.insert(r.label.clone(), r.imported_as.clone());
             kept.push(r);
         }
         self.records = kept;
@@ -178,34 +197,21 @@ impl RuleIndex {
                 self.collect_embeds(i, &mut done);
             }
         }
-        let any_named = self.records.iter().any(|r| r.origin == Origin::Provided);
+        let mut provides = Vec::new();
         for (i, r) in self.records.iter().enumerate() {
-            let imports = match r.origin {
+            let imports: Vec<(u32, u32)> = match r.origin {
                 Origin::Rule if self.embedded.contains(&r.label) => continue,
-                Origin::Rule => self.imports.get(&r.label),
-                _ => Some(&r.imported_as),
+                Origin::Rule => self.imports_of(self.by_label[&r.label]).collect(),
+                _ => own_imports(i, r).collect(),
             };
             let mut seen = BTreeSet::new();
-            for imp in imports.into_iter().flatten() {
-                if !seen.insert(imp.clone()) {
-                    continue;
-                }
-                let providers = self.by_import.entry(imp.clone()).or_default();
-                let named = |o: &Origin| *o == Origin::Provided;
-                let twice = any_named
-                    .then(|| {
-                        providers.iter().position(|&j| {
-                            let other = &self.records[j];
-                            other.label == r.label
-                                && other.lang == r.lang
-                                && (named(&r.origin) || named(&other.origin))
-                        })
-                    })
-                    .flatten();
-                match twice {
-                    None => providers.push(i),
-                    Some(p) if r.origin == Origin::Rule => providers[p] = i,
-                    Some(_) => {}
+            for (src, pos) in imports {
+                if seen.insert(self.spec(src, pos)) {
+                    provides.push(Provides {
+                        record: index_u32(i),
+                        src,
+                        pos,
+                    });
                 }
             }
             if r.origin == Origin::Rule && self.by_label.get(&r.label) == Some(&i) {
@@ -217,6 +223,60 @@ impl RuleIndex {
                 }
             }
         }
+        // A record's imports are unique, so ordering by record within an
+        // import keeps index order.
+        provides.sort_unstable_by(|a, b| {
+            self.spec(a.src, a.pos)
+                .cmp(self.spec(b.src, b.pos))
+                .then(a.record.cmp(&b.record))
+        });
+        if self.records.iter().any(|r| r.origin == Origin::Provided) {
+            provides = self.drop_named_twice(provides);
+        }
+        self.by_import = provides;
+    }
+
+    /// `provides`, sorted by import, without the second of two providers of
+    /// one import with one label and language when either is named by
+    /// label: a rule takes the earlier one's place, a named provider is
+    /// dropped.
+    fn drop_named_twice(&self, provides: Vec<Provides>) -> Vec<Provides> {
+        let named = |o: &Origin| *o == Origin::Provided;
+        let mut out: Vec<Provides> = Vec::with_capacity(provides.len());
+        let mut start = 0;
+        let mut import = None;
+        for p in provides {
+            let r = &self.records[p.record as usize];
+            let spec = self.spec(p.src, p.pos);
+            if import != Some(spec) {
+                start = out.len();
+                import = Some(spec);
+            }
+            let twice = out[start..].iter().position(|o| {
+                let other = &self.records[o.record as usize];
+                other.label == r.label
+                    && other.lang == r.lang
+                    && (named(&r.origin) || named(&other.origin))
+            });
+            match twice {
+                None => out.push(p),
+                Some(k) if r.origin == Origin::Rule => out[start + k] = p,
+                Some(_) => {}
+            }
+        }
+        out
+    }
+
+    /// The import at position `pos` of record `src`'s `imported_as`.
+    fn spec(&self, src: u32, pos: u32) -> &ImportSpec {
+        &self.records[src as usize].imported_as[pos as usize]
+    }
+
+    /// Rule `i`'s imports: its own, then those it takes from the rules it
+    /// embeds.
+    fn imports_of(&self, i: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
+        own_imports(i, &self.records[i])
+            .chain(self.inherited.get(&i).into_iter().flatten().copied())
     }
 
     fn collect_embeds(&mut self, i: usize, done: &mut BTreeSet<Label>) {
@@ -225,7 +285,9 @@ impl RuleIndex {
             return;
         }
         let embeds = self.records[i].embeds.clone();
-        self.embeds.insert(label.clone(), embeds.clone());
+        if !embeds.is_empty() {
+            self.embeds.insert(label.clone(), embeds.clone());
+        }
         for e in embeds {
             let Some(&j) = self.by_label.get(&e) else {
                 continue;
@@ -236,9 +298,17 @@ impl RuleIndex {
                 let more = self.embeds.get(&e).cloned().unwrap_or_default();
                 self.embeds.entry(label.clone()).or_default().extend(more);
             }
-            let more = self.imports.get(&e).cloned().unwrap_or_default();
-            self.imports.entry(label.clone()).or_default().extend(more);
+            let more: Vec<(u32, u32)> = self.imports_of(j).collect();
+            self.inherited.entry(i).or_default().extend(more);
         }
+    }
+
+    /// The providers of `imp`, in index order.
+    fn provided(&self, imp: &ImportSpec) -> &[Provides] {
+        let spec = |p: &Provides| self.spec(p.src, p.pos);
+        let from = self.by_import.partition_point(|p| spec(p) < imp);
+        let rest = &self.by_import[from..];
+        &rest[..rest.partition_point(|p| spec(p) == imp)]
     }
 
     /// The providers of `imp` language `lang` indexed, in index order.
@@ -247,11 +317,9 @@ impl RuleIndex {
         imp: &ImportSpec,
         lang: &'a str,
     ) -> impl Iterator<Item = Provider<'a>> + 'a {
-        self.by_import
-            .get(imp)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.records[i])
+        self.provided(imp)
+            .iter()
+            .map(|p| &self.records[p.record as usize])
             .filter(move |r| r.lang == lang)
             .map(|r| {
                 let found = || FindResult {
@@ -299,6 +367,16 @@ impl RuleIndex {
             })
             .collect()
     }
+}
+
+/// Record `i`'s own imports, as (record, position).
+fn own_imports(i: usize, r: &Record) -> impl Iterator<Item = (u32, u32)> + use<> {
+    let i = index_u32(i);
+    (0..index_u32(r.imported_as.len())).map(move |pos| (i, pos))
+}
+
+fn index_u32(i: usize) -> u32 {
+    u32::try_from(i).expect("an index holds fewer than 2^32 records and imports")
 }
 
 #[cfg(test)]
