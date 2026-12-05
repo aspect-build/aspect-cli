@@ -3,7 +3,10 @@
 //! own, never on its stdout.
 //!
 //! The parent makes a pipe, puts its write end on the child's fd [`FD`] and
-//! names it in [`VAR`] (`{"pid": <parent>, "fd": 3, "cols": C, "rows": R}`).
+//! names it in [`VAR`] (`{"pid": <parent>, "fd": 3, "cols": C, "rows": R,
+//! "dir": D, "bg": B}`: the run folder `dir` where one could be made,
+//! [`make_run_dir`], and `bg`, `light` or `dark`, where the parent's
+//! terminal said its background, which the child's colours take).
 //! The child (`main`, before any thread exists) takes the variable out of
 //! its environment and judges it ([`judge`]): heeded only when `pid` is its
 //! parent and the descriptor is open. Accepted ([`accept`]), the descriptor
@@ -433,9 +436,6 @@ static FINISHED: AtomicBool = AtomicBool::new(false);
 /// ([`crate::theme::learn_background`]), as the TUI's screen shows its
 /// output. Once; a second offer is ignored.
 pub fn accept(offer: Offer) {
-    if let Some(bg) = offer.bg {
-        crate::theme::learn_background(bg);
-    }
     // SAFETY: setting the close-on-exec flag of a descriptor this process
     // was handed for its own use.
     unsafe {
@@ -444,11 +444,14 @@ pub fn accept(offer: Offer) {
     // SAFETY: the descriptor is open ([`judge`]) and is this process's to
     // own from now on.
     let out = unsafe { File::from_raw_fd(offer.fd) };
-    let _ = ACCEPTED.set(Accepted {
+    let accepted = ACCEPTED.set(Accepted {
         offer,
         writer: Mutex::new(Writer::new(out)),
         feed: Arc::new(Feed::default()),
     });
+    if let (Ok(()), Some(bg)) = (accepted, offer.bg) {
+        crate::theme::learn_background(bg);
+    }
 }
 
 /// The offer this process accepted, if it is a bridged child.

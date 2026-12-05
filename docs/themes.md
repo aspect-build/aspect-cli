@@ -119,7 +119,9 @@ is one. With `appearance` `auto`, the CLI looks in this order:
    known, and the theme's fixed colours apply.
 2. What the terminal itself reports: the full-screen console asks it (OSC 11)
    when it takes the screen, and the theme is resolved again with the answer
-   (`learn_background` in `crates/axl-runtime/src/theme.rs`). Known, as above.
+   (`learn_background` in `crates/axl-runtime/src/theme.rs`). A run the TUI
+   starts takes the background the TUI's terminal reported (`ASPECT_BRIDGE`'s
+   `bg`). Known, as above.
 3. The system's light or dark preference (macOS `AppleInterfaceStyle`, read in
    process), except on a CI host or over SSH, where the system is not the
    viewer's. It picks the variant, but a terminal often differs from the

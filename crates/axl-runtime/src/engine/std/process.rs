@@ -373,9 +373,9 @@ impl Command {
     /// piped (one pipe for both when the CLI's are one file, their order
     /// kept), colour forced on (`FORCE_COLOR`, `CLICOLOR_FORCE`) when its
     /// stdout reaches a colour terminal through the CLI (or, in the TUI's
-    /// bridged child, the TUI's screen) unless the task set
-    /// them or the CLI inherited them, and while a full screen holds the
-    /// terminal, no controlling terminal.
+    /// bridged child, the TUI's screen) unless the task set them or the CLI
+    /// inherited them, and while a full screen holds the terminal, no
+    /// controlling terminal.
     fn streams(&self, interactive: bool) -> anyhow::Result<Forward> {
         let chosen = self.chosen.get();
         let mut cmd = self.inner.borrow_mut();
@@ -697,8 +697,8 @@ impl Command {
     /// For a spawn with `bridge()`: a pipe whose write end the child gets on
     /// [`bridge::FD`] ([`Command::streams`]' closure), both ends closed on
     /// exec here, and [`bridge::VAR`] naming this process, the descriptor,
-    /// the screen size and its background. Without, the variable a spawn of this command
-    /// set taken back, and no descriptor passed.
+    /// the screen size and its background. Without, the variable a spawn of
+    /// this command set taken back, and no descriptor passed.
     fn bridge_pipe(&self) -> anyhow::Result<Option<(std::io::PipeReader, std::io::PipeWriter)>> {
         let mut cmd = self.inner.borrow_mut();
         let Some((cols, rows)) = self.bridge.get() else {
@@ -1734,14 +1734,14 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// it reports to it on a pipe of its own (its fd 3, named in
     /// `ASPECT_BRIDGE` with this process's pid, the screen size `cols` by
     /// `rows` it shows the run in and the background its terminal said it
-    /// has), which `Child.bridge()` reads, one JSON
-    /// message a line. The child heeds it only as this process's child. It
-    /// leads a process group of its own (`process_group(0)`, unless one was
-    /// given), so a SIGINT to it as a terminal's reaches its run alone; so it
-    /// cannot be `interactive(True)`. It starts with SIGINT blocked, which
-    /// the child unblocks once its handlers are installed, so a SIGINT in
-    /// its first moments stops its run as any stop does rather than killing
-    /// it. Unix only: spawning so elsewhere fails.
+    /// has), which `Child.bridge()` reads, one JSON message a line. The
+    /// child heeds it only as this process's child. It leads a process
+    /// group of its own (`process_group(0)`, unless one was given), so a
+    /// SIGINT to it as a terminal's reaches its run alone; so it cannot be
+    /// `interactive(True)`. It starts with SIGINT blocked, which the child
+    /// unblocks once its handlers are installed, so a SIGINT in its first
+    /// moments stops its run as any stop does rather than killing it. Unix
+    /// only: spawning so elsewhere fails.
     fn bridge<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] cols: i32,

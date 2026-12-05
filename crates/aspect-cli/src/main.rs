@@ -1854,16 +1854,16 @@ pub(crate) use axl_runtime::color::ClapStream;
 /// Clap's print: in a bridged child that output is the feed the TUI reads,
 /// redacted of the run's secrets ([`axl_runtime::out::add_secrets`]),
 /// where Clap's print writes to fds 1 and 2 past it (an invalid value a
-/// typed variable gave would reach the pane in the clear). In a bridged
-/// child always plain, every escape left out, as help piped anywhere
-/// reads; elsewhere coloured by Clap's own rule for the stream
-/// ([`axl_runtime::color::clap_supports_color`]: a terminal's, never a
-/// CI log's).
+/// typed variable gave would reach the pane in the clear). Coloured by
+/// Clap's own rule for the stream
+/// ([`axl_runtime::color::clap_supports_color`]: a terminal's, or the TUI's
+/// screen in a bridged child, never a CI log's); where it takes none, a
+/// bridged child's is plain, every escape left out.
 pub(crate) fn print_clap_output(styled: &clap::builder::StyledStr, stream: ClapStream) {
-    let text = if bridged() {
-        axl_runtime::out::strip_escapes(&styled.ansi().to_string())
-    } else if axl_runtime::color::clap_supports_color(stream) {
+    let text = if axl_runtime::color::clap_supports_color(stream) {
         styled.ansi().to_string()
+    } else if bridged() {
+        axl_runtime::out::strip_escapes(&styled.ansi().to_string())
     } else {
         styled.to_string()
     };

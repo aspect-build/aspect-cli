@@ -129,9 +129,8 @@ impl Inputs {
         }
     }
 
-    /// The process's own, with any background learnt before it had a theme
-    /// ([`learn_background`]). A unit test's process has none: no
-    /// environment, no home, no colour.
+    /// The process's own. A unit test's process has none: no environment, no
+    /// home, no colour.
     pub fn of_process() -> Inputs {
         if cfg!(test) {
             let off = StreamColor {
@@ -142,7 +141,6 @@ impl Inputs {
         }
         Inputs {
             process: true,
-            learnt: *LEARNT_EARLY.lock().unwrap_or_else(|e| e.into_inner()),
             ..Inputs::snapshot(
                 StreamColor::of_process(),
                 |name| std::env::var_os(name),
@@ -222,11 +220,20 @@ pub fn of_process() -> Arc<Palette> {
     }
     PROCESS
         .get_or_init(|| {
-            let inputs = Inputs::of_process();
-            let (palette, warnings) =
+            let learnt = learnt_background();
+            let mut inputs = Inputs::of_process();
+            if let Some(bg) = learnt {
+                inputs = inputs.with_background(bg);
+            }
+            let (mut palette, warnings) =
                 crate::startup::time("theme", || resolve_with(&inputs, &AxlLayers::default()));
             if let Ok(mut state) = STATE.lock() {
                 let state = state.get_or_insert_with(State::default);
+                // A background learnt while this resolved.
+                if let Some(bg) = state.learnt.filter(|&bg| inputs.learnt != Some(bg)) {
+                    inputs = inputs.with_background(bg);
+                    palette = resolve_with(&inputs, &AxlLayers::default()).0;
+                }
                 state.inputs = Some(inputs);
                 state.pending = warnings;
             }
@@ -238,11 +245,15 @@ pub fn of_process() -> Arc<Palette> {
 static REFRESHED: RwLock<Option<Arc<Palette>>> = RwLock::new(None);
 
 /// What a later resolution of the process's theme starts from: its inputs,
-/// what its configs set, the runs' slots to update (held weakly, so an
-/// ended run's goes), and the first resolution's warnings, not yet printed.
+/// the background its terminal said it has, what its configs set, the
+/// runs' slots to update (held weakly, so an ended run's goes), and the
+/// first resolution's warnings, not yet printed.
 #[derive(Default)]
 struct State {
     inputs: Option<Inputs>,
+    /// The background the terminal said it has ([`learn_background`]),
+    /// which the process's inputs take whenever they are made.
+    learnt: Option<Appearance>,
     axl: AxlLayers,
     slots: Vec<Weak<RwLock<Arc<Palette>>>>,
     pending: Vec<String>,
@@ -311,7 +322,10 @@ pub fn refresh(inputs: &Inputs, axl: &AxlLayers, slot: &ThemeSlot) {
         if axl.is_empty() {
             (slot.get(), pending)
         } else {
-            let inputs = state.inputs.clone().unwrap_or_else(|| inputs.clone());
+            let inputs = state.inputs.clone().unwrap_or_else(|| match state.learnt {
+                Some(bg) => inputs.with_background(bg),
+                None => inputs.clone(),
+            });
             let (palette, warnings) = resolve_with(&inputs, axl);
             let palette = Arc::new(palette);
             publish(state, &palette);
@@ -336,10 +350,6 @@ pub fn flush_warnings() {
     }
 }
 
-/// A background learnt before the process had a theme (a bridged child's,
-/// from the TUI's offer), which [`Inputs::of_process`] starts from.
-static LEARNT_EARLY: Mutex<Option<Appearance>> = Mutex::new(None);
-
 /// The terminal's background, now the terminal has said it (the full-screen
 /// console's OSC 11 query, or the TUI's, in its bridged child): the
 /// process's theme is resolved again as if it had been known from the
@@ -356,16 +366,14 @@ pub fn learn_background(bg: Appearance) {
     let Ok(mut state) = STATE.lock() else {
         return;
     };
-    let Some(state) = state.as_mut().filter(|s| s.inputs.is_some()) else {
-        *LEARNT_EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(bg);
+    let state = state.get_or_insert_with(State::default);
+    if state.learnt == Some(bg) {
         return;
-    };
+    }
+    state.learnt = Some(bg);
     let Some(inputs) = state.inputs.as_mut() else {
         return;
     };
-    if inputs.learnt == Some(bg) {
-        return;
-    }
     *inputs = inputs.with_background(bg);
     let inputs = inputs.clone();
     let (palette, _) = resolve_with(&inputs, &state.axl);
@@ -375,11 +383,7 @@ pub fn learn_background(bg: Appearance) {
 /// The background the process's terminal said it has
 /// ([`learn_background`]), if it said.
 pub fn learnt_background() -> Option<Appearance> {
-    let state = STATE.lock().ok()?;
-    state.as_ref().and_then(|s| s.inputs.as_ref()).map_or_else(
-        || *LEARNT_EARLY.lock().unwrap_or_else(|e| e.into_inner()),
-        |i| i.learnt,
-    )
+    STATE.lock().ok()?.as_ref()?.learnt
 }
 
 /// The palette for output the user asked to colour (`--color=yes`, so

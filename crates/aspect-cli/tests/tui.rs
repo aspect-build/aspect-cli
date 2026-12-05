@@ -497,8 +497,8 @@ def config(ctx: ConfigContext):
 /// A bridged child takes the TUI's screen as its terminal: its stdout takes
 /// colour as its stderr does, so a program its task runs is told to colour
 /// its output (`FORCE_COLOR`), and its theme reads the background the TUI's
-/// terminal said (the offer's `bg`), not the dark one `COLORFGBG` would
-/// otherwise say, which the TUI's own run has none of here.
+/// terminal said (the offer's `bg`), unknown with none. `COLORFGBG`, which
+/// is surer, still decides where it is set.
 #[test]
 fn a_bridged_child_colours_as_the_tui_screen_does() {
     let dir = with_task(
@@ -511,24 +511,35 @@ fn a_bridged_child_colours_as_the_tui_screen_does() {
 shows = task(implementation = _impl, summary = "x")
 "#,
     );
-    for bg in ["light", "dark"] {
-        let offer = serde_json::json!({
-            "pid": std::process::id(), "fd": 3, "cols": 100, "rows": 30, "bg": bg,
-        })
-        .to_string();
+    // `base_env`'s `COLORFGBG` (a known dark one) left unset, but where a
+    // case sets it.
+    for (bg, colorfgbg, want) in [
+        (Some("light"), "", "light"),
+        (Some("dark"), "", "dark"),
+        (Some("light"), "15;0", "dark"),
+        (None, "", "None"),
+    ] {
+        let mut offer = serde_json::json!({
+            "pid": std::process::id(), "fd": 3, "cols": 100, "rows": 30,
+        });
+        if let Some(bg) = bg {
+            offer["bg"] = bg.into();
+        }
+        let offer = offer.to_string();
+        let what = format!("bg {bg:?}, COLORFGBG {colorfgbg:?}");
         let (output, messages) = bridged_with(
             dir.path(),
             &["shows"],
-            &[("ASPECT_BRIDGE", &offer), ("COLORFGBG", "")],
+            &[("ASPECT_BRIDGE", &offer), ("COLORFGBG", colorfgbg)],
         );
-        assert!(output.status.success(), "{bg}: {output:?}\n{messages:?}");
+        assert!(output.status.success(), "{what}: {output:?}\n{messages:?}");
         let lines = cli_texts(&messages);
         for want in [
             "stdout colour: True".to_owned(),
-            format!("background: {bg}"),
+            format!("background: {want}"),
             "force=1".to_owned(),
         ] {
-            assert!(lines.contains(&want), "{bg}: {want}: {lines:?}");
+            assert!(lines.contains(&want), "{what}: {want}: {lines:?}");
         }
     }
 }

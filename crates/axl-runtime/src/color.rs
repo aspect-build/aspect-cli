@@ -3,7 +3,7 @@
 //! Clap's own output (`--help`, `aspect help`, `aspect feature <name>` and
 //! its errors) is printed through the CLI's output by the rules below
 //! without the CI addition ([`clap_supports_color`]: a terminal's alone, as
-//! clap's own print has it), and plain in a run the TUI started. The
+//! clap's own print has it, or the TUI's screen in a run it started). The
 //! surfaces that print their own layout (`aspect feature`, the console lines
 //! around a task, and anything else assembling SGR sequences by hand) ask here
 //! too, so they agree with clap: the rules below are clap's (anstream's), in
@@ -17,7 +17,7 @@
 //!    host whose log viewer renders ANSI ([`crate::ci::renders_ansi`]).
 //!    The TUI's bridged child's stdout and stderr count as terminals: the
 //!    TUI shows them on its screen ([`stdout_reaches_screen`],
-//!    [`stderr_reaches_screen`]). Clap's own output keeps to a terminal's.
+//!    [`stderr_reaches_screen`]).
 //!    Anything else, such as a log file, a `| grep` or an AI agent capturing
 //!    output, stays plain.
 //!
@@ -92,8 +92,17 @@ pub enum ClapStream {
 /// Whether Clap's output to `stream` may carry ANSI color: Clap's own rule
 /// over that stream ([`stdout_color_from`]), without the CI-log addition
 /// the runtime's console lines get, so an error on Buildkite or GitHub
-/// Actions stays plain as Clap printed it.
+/// Actions stays plain as Clap printed it. In a run the TUI started, the
+/// stream's own answer ([`stdout_supports_color`],
+/// [`console_supports_color`]), as the TUI's screen shows it, so clap's
+/// help agrees with the surfaces that print their own.
 pub fn clap_supports_color(stream: ClapStream) -> bool {
+    if crate::engine::bridge::accepted().is_some() {
+        return match stream {
+            ClapStream::Stdout => stdout_supports_color(),
+            ClapStream::Stderr => console_supports_color(),
+        };
+    }
     let tty = match stream {
         ClapStream::Stderr => crate::engine::stderr_is_terminal(),
         ClapStream::Stdout => crate::engine::stdout_is_terminal(),
