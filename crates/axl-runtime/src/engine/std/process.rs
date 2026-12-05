@@ -17,7 +17,9 @@
 //! `Child.bridge()`, is told its screen's new size by
 //! `Child.set_screen_size()`, and leads a process group of its own.
 //! `exec()` replaces this process with the command, the terminal given
-//! back to it and the task's record ended first. `run_with_terminal()` runs the
+//! back to it and the task's record ended first; in a run the TUI shows,
+//! the command runs as this process's child instead, its output piped
+//! through the CLI as the run's own. `run_with_terminal()` runs the
 //! command as a job-control shell runs a foreground job, its own process
 //! group the terminal's foreground group until it ends, then takes the
 //! terminal back.
@@ -307,12 +309,64 @@ pub fn note_inherited_dispositions() {
     INHERITED_IGNORED.store(ignored, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// How an unmarked child's output reaches the CLI ([`forward`]).
+/// How an unmarked child's output, or the program a bridged run hands
+/// itself over to, reaches the CLI ([`pipe_output`], [`forward`]).
 enum Forward {
     /// Its stdout and stderr in one pipe, the CLI's two being one file.
     Merged(std::io::PipeReader),
     /// Whether its stdout, and its stderr, are piped apart.
     Each(bool, bool),
+}
+
+impl Forward {
+    /// Once the child is spawned (or failed to be): with [`Forward::Merged`],
+    /// `cmd`'s own copies of the pipe's write end closed, its stdout and
+    /// stderr `/dev/null` instead, so the pipe's reader ends with the
+    /// child's.
+    fn spawned(&self, cmd: &mut process::Command) {
+        if let Forward::Merged(_) = self {
+            cmd.stdout(Stdio::null());
+            cmd.stderr(Stdio::null());
+        }
+    }
+
+    /// The forwarders that pass on what `child` writes ([`forward`], each
+    /// sending its lines on with `sends`), the pipes they read taken from
+    /// it.
+    fn start(self, child: &mut process::Child, sends: bool) -> Vec<Forwarder> {
+        match self {
+            Forward::Merged(read) => vec![forward(read, true, sends)],
+            Forward::Each(out, err) => {
+                let mut forwarders = vec![];
+                if out && let Some(pipe) = child.stdout.take() {
+                    forwarders.push(forward(pipe, false, sends));
+                }
+                if err && let Some(pipe) = child.stderr.take() {
+                    forwarders.push(forward(pipe, true, sends));
+                }
+                forwarders
+            }
+        }
+    }
+}
+
+/// `cmd`'s stdout (with `out`) and stderr (with `err`) piped, for the CLI
+/// to pass on ([`Forward::start`]): both into one pipe where it pipes both
+/// and the CLI's two are one file, so their order is kept.
+fn pipe_output(cmd: &mut process::Command, out: bool, err: bool) -> std::io::Result<Forward> {
+    if out && err && bazel::console::capture::stdout_is_stderrs_file() {
+        let (read, write) = std::io::pipe()?;
+        cmd.stdout(write.try_clone()?);
+        cmd.stderr(write);
+        return Ok(Forward::Merged(read));
+    }
+    if out {
+        cmd.stdout(Stdio::piped());
+    }
+    if err {
+        cmd.stderr(Stdio::piped());
+    }
+    Ok(Forward::Each(out, err))
 }
 
 /// Which of a command's streams the task set (`stdin()`, `stdout()`,
@@ -400,23 +454,7 @@ impl Command {
             if !chosen.stdin {
                 cmd.stdin(Stdio::null());
             }
-            let merged = !chosen.stdout
-                && !chosen.stderr
-                && bazel::console::capture::stdout_is_stderrs_file();
-            if merged {
-                let (read, write) = std::io::pipe()?;
-                cmd.stdout(write.try_clone()?);
-                cmd.stderr(write);
-                Forward::Merged(read)
-            } else {
-                if !chosen.stdout {
-                    cmd.stdout(Stdio::piped());
-                }
-                if !chosen.stderr {
-                    cmd.stderr(Stdio::piped());
-                }
-                Forward::Each(!chosen.stdout, !chosen.stderr)
-            }
+            pipe_output(&mut cmd, !chosen.stdout, !chosen.stderr)?
         };
 
         // Colour as the stream the child's stdout reaches through the CLI
@@ -634,13 +672,7 @@ impl Command {
             self.process_group.get(),
             children::Kind::Process,
         );
-        if let Forward::Merged(_) = plan {
-            // The command's own copies of the pipe's write end, closed so its
-            // reader ends with the child's.
-            let mut cmd = self.inner.borrow_mut();
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::null());
-        }
+        plan.spawned(&mut self.inner.borrow_mut());
         // The child has its copy of the bridge's write end; this process's
         // goes, so the read end ends with the child.
         let bridge_read = bridge_pipe.map(|(read, _write)| read);
@@ -666,18 +698,7 @@ impl Command {
                 ));
             }
         };
-        let mut forwarders = vec![];
-        match plan {
-            Forward::Merged(read) => forwarders.push(forward(read, true)),
-            Forward::Each(out, err) => {
-                if out && let Some(pipe) = child.stdout.take() {
-                    forwarders.push(forward(pipe, false));
-                }
-                if err && let Some(pipe) = child.stderr.take() {
-                    forwarders.push(forward(pipe, true));
-                }
-            }
-        }
+        let forwarders = plan.start(&mut child, false);
         Ok(Child {
             inner: RefCell::new(Some(child)),
             bound,
@@ -841,14 +862,30 @@ impl Command {
     }
 
     /// `exec()` in a run the TUI shows: the program run as this process's
-    /// child in its process group, with its streams and signal dispositions
-    /// as an exec would leave them, `started` once it runs (the record
-    /// ended, the TUI told), then waited for, its end written to the record
-    /// (its code, 128 + the signal that killed it, and whether the run was
-    /// stopped: [`crate::engine::history::hand_over_ended`]), and this
-    /// process ended as it ended: its exit code, or the signal that killed
-    /// it raised again, the TUI told first (`{"t": "exit"}` with that code
-    /// and whether the run was stopped, [`bridge::finish_with`]).
+    /// child in its process group, with this process's stdin and signal
+    /// dispositions as an exec would leave them, `started` once it runs
+    /// (the record ended, the TUI told), then waited for, its end written to
+    /// the record (its code, 128 + the signal that killed it, and whether
+    /// the run was stopped: [`crate::engine::history::hand_over_ended`]),
+    /// and this process ended as it ended: its exit code, or the signal that
+    /// killed it raised again, the TUI told first (`{"t": "exit"}` with that
+    /// code and whether the run was stopped, [`bridge::finish_with`]).
+    ///
+    /// Its stdout and stderr are piped ([`pipe_output`]) and passed on as
+    /// any child's output is ([`forward`]): into the bridge's feed as the
+    /// CLI's own lines, each timed by when it ended, and copied to the
+    /// run's output files, both redacted of the run's secrets. The
+    /// forwarders start once `started` has sent the CLI's last lines and
+    /// `replaced`, so the program's lines follow them. Each sends what it
+    /// passed on at once ([`bridge::send_cli`]), so a TUI slow to read holds
+    /// the program back rather than the feed letting lines go; a thread
+    /// sends any other line of the CLI's every [`IDLE_EVERY`], as the
+    /// task's idle hook would; and once the program has been reaped,
+    /// what it wrote is passed on ([`settle_forwarders`]) before the end
+    /// sends the rest. It is told to colour its output as a spawned child
+    /// whose stdout reaches the TUI's screen is ([`set_colour`]).
+    ///
+    /// [`IDLE_EVERY`]: crate::engine::task_hooks::IDLE_EVERY
     ///
     /// A stop that reached this process before the program was started,
     /// which the signal watch read as one for a run that handed nothing
@@ -881,8 +918,15 @@ impl Command {
             cmd.env_remove(bridge::VAR);
         }
         cmd.stdin(Stdio::inherit());
-        cmd.stdout(Stdio::inherit());
-        cmd.stderr(Stdio::inherit());
+        let plan = match pipe_output(&mut cmd, true, true) {
+            Ok(plan) => plan,
+            Err(err) => return anyhow!("failed to exec command {}: {err}", self.describe()),
+        };
+        set_colour(
+            &mut cmd,
+            &mut self.added_env.borrow_mut(),
+            crate::color::stdout_supports_color(),
+        );
         self.install_pre_exec(&mut cmd);
         bridge::set_handing_over(true);
         // Read before the spawn: a stop after it reaches the program as
@@ -900,6 +944,7 @@ impl Command {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.reraise_early_stop
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        plan.spawned(&mut cmd);
         drop(cmd);
         let mut child = match spawned {
             Ok(child) => child,
@@ -914,6 +959,14 @@ impl Command {
         if stopped_before {
             bridge::pass_stop_once(bridge::stop_signal());
         }
+        let forwarders = plan.start(&mut child, true);
+        let _ = std::thread::Builder::new()
+            .name("handed-over-output".into())
+            .spawn(|| {
+                while bridge::send_cli() {
+                    std::thread::sleep(crate::engine::task_hooks::IDLE_EVERY);
+                }
+            });
 
         // Its end seen but not reaped (`WNOWAIT`), so its pid stays its own
         // while the run decides who ends it: the program, or a stop that
@@ -949,6 +1002,7 @@ impl Command {
         // Reaped: its pid is free for another process, which nothing may
         // signal now.
         bridge::set_handed_over(0);
+        settle_forwarders(forwarders, || false);
         let code = status
             .signal()
             .map_or_else(|| status.code().unwrap_or(1), |signal| 128 + signal);
@@ -1447,6 +1501,30 @@ fn leave_running(handle: std::thread::JoinHandle<()>) {
 /// pipe, writing or not), and again at the CLI's exit.
 pub const FORWARD_BOUND: Duration = Duration::from_secs(2);
 
+/// Once their child is reaped: `forwarders` pass on what it wrote until
+/// their pipes end, a pipe still open (a grandchild holding it) until it
+/// has been quiet for [`FORWARD_GRACE`] since the reap, for
+/// [`FORWARD_BOUND`] at most, or until `cancelled`; one still running then
+/// is left to finish at the CLI's exit ([`leave_running`]).
+fn settle_forwarders(forwarders: Vec<Forwarder>, cancelled: impl Fn() -> bool) {
+    let reaped = Activity::now();
+    let deadline = std::time::Instant::now() + FORWARD_BOUND;
+    for f in forwarders {
+        while !f.handle.is_finished()
+            && std::time::Instant::now() < deadline
+            && !f.activity.quiet_since(reaped, FORWARD_GRACE)
+            && !cancelled()
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if f.handle.is_finished() {
+            let _ = f.handle.join();
+        } else {
+            leave_running(f.handle);
+        }
+    }
+}
+
 /// Let the forwarders a wait left running finish, for [`FORWARD_BOUND`] at
 /// most: at the CLI's exit, so what they read reaches the terminal and
 /// output.log.
@@ -1486,9 +1564,15 @@ const MAX_FORWARD_LINE: usize = 64 * 1024;
 /// - An unended tail waits while more is already there to read: it is shown
 ///   once the child goes quiet (a progress line), so a flood leaves its
 ///   stream at a line's end.
+/// - With `sends`, for a child no task's AXL drains the bridge's feed for
+///   (the program a bridged run handed itself over to), the lines each read
+///   passed into it are sent on at once ([`bridge::send_cli`]): no read
+///   passes more lines than the feed keeps, and a TUI slow to read them
+///   holds the child back, as a full pipe would.
 fn forward(
     mut pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
     stderr: bool,
+    sends: bool,
 ) -> Forwarder {
     use std::sync::atomic::Ordering::SeqCst;
     let activity = Arc::new(Activity::default());
@@ -1555,6 +1639,9 @@ fn forward(
                         captured = false;
                         line.drain(..end);
                         shown = shown.saturating_sub(end);
+                    }
+                    if sends {
+                        bridge::send_cli();
                     }
                     mine.busy.store(false, SeqCst);
                     if written.is_err() {
@@ -1775,10 +1862,14 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     ///
     /// In a run the TUI shows (a bridged child), the program does not take
     /// this process's place: it runs as this process's child, in its
-    /// process group, with the same streams and signal dispositions, and
+    /// process group, with the same stdin and signal dispositions, and
     /// this process waits for it and exits with its code (or by its
-    /// signal). The TUI's Ctrl+C and SIGTERM reach it as the group's, and
-    /// one that did not (sent to this process alone, or a hangup) is passed
+    /// signal). Its stdout and stderr are pipes the CLI reads: what it
+    /// writes is the run's own output, as a spawned child's is, sent to the
+    /// TUI as the CLI's lines after those the task wrote and kept in the
+    /// run's output files and `ui.jsonl`, redacted of the run's secrets.
+    /// The TUI's Ctrl+C and SIGTERM reach it as the group's, and one that
+    /// did not (sent to this process alone, or a hangup) is passed
     /// on to it once, as the signal it came as. One that came before the
     /// program was started is passed on just after the spawn, landing on its
     /// first instructions, before any handler of its own is set; one that
@@ -2106,26 +2197,8 @@ impl Child {
     /// What follows the child's exit: its output passed on, and an
     /// interactive one's screen back and the line after it.
     fn ended(&self, status: &process::ExitStatus) {
-        // Its output passed on until its pipes end, a pipe still open (a
-        // grandchild holding it) until it has been quiet for [`FORWARD_GRACE`]
-        // since the reap, for [`FORWARD_BOUND`] at most, or until the wait is
-        // cancelled; what is left is finished at exit.
-        let reaped = Activity::now();
-        let deadline = std::time::Instant::now() + FORWARD_BOUND;
-        for f in self.forwarders.borrow_mut().drain(..) {
-            while !f.handle.is_finished()
-                && std::time::Instant::now() < deadline
-                && !f.activity.quiet_since(reaped, FORWARD_GRACE)
-                && !self.bound.token().is_cancelled()
-            {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            if f.handle.is_finished() {
-                let _ = f.handle.join();
-            } else {
-                leave_running(f.handle);
-            }
-        }
+        let forwarders: Vec<_> = self.forwarders.borrow_mut().drain(..).collect();
+        settle_forwarders(forwarders, || self.bound.token().is_cancelled());
         if let Some((summary, started, suspended)) = self.interactive.borrow_mut().take() {
             if suspended {
                 crate::engine::std::term::resume();

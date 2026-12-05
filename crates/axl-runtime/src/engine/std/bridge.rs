@@ -31,7 +31,9 @@
 //! [`crate::engine::std::term::lines_linked_and_coloured`], Bazel's in
 //! `build.output_feed()` with [`ms_at`]), not when it was sent.
 //! `cli_lines()` drains the feed and `cli_dropped()` counts what it let
-//! go. What is sent before the history entry is known (a `view`
+//! go; once the run hands itself over to a program (`exec()`), whose
+//! output the CLI passes on into the feed, the runtime sends the feed's
+//! lines itself ([`send_cli`]). What is sent before the history entry is known (a `view`
 //! as the task starts) is held and written to `ui.jsonl` first once it is.
 //! `ui.jsonl` keeps at most [`MAX_UI_LOG`] bytes: past them a
 //! `{"t": "cut", "max_bytes": N}` line ends it, but for the `exit` after
@@ -1014,7 +1016,10 @@ pub fn finish(wait: bool, code: u8) {
 /// this process ([`crate::engine::cancellation::stop_noted`]) before its
 /// watcher recorded it, as its record does; a bad `--tui` argument, before
 /// any handler, a SIGINT held blocked
-/// ([`crate::engine::cancellation::blocked_stop_pending`]).
+/// ([`crate::engine::cancellation::blocked_stop_pending`]). Without `wait`,
+/// the writer's lock is tried for [`FORCED_LOCK_WAIT`] at most: a send
+/// holds it for a moment (the lines a handed-over program writes,
+/// [`send_cli`]), one blocked on a full pipe for as long as that stays so.
 pub fn finish_with(wait: bool, code: u8, cancelled: bool) {
     let Some(a) = ACCEPTED.get() else {
         return;
@@ -1022,25 +1027,56 @@ pub fn finish_with(wait: bool, code: u8, cancelled: bool) {
     let mut writer = if wait {
         a.writer.lock().unwrap_or_else(|p| p.into_inner())
     } else {
-        match a.writer.try_lock() {
-            Ok(w) => w,
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
+        let deadline = std::time::Instant::now() + FORCED_LOCK_WAIT;
+        loop {
+            match a.writer.try_lock() {
+                Ok(w) => break w,
+                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock)
+                    if std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => return,
+            }
         }
     };
     if FINISHED.swap(true, Ordering::SeqCst) {
         return;
     }
-    send_cli_lines(&mut writer, a.started);
+    send_cli_lines(&mut writer, a.started, true);
     let _ = write_line(&mut writer, exit_message(code, cancelled), a.started);
 }
 
-/// What is left of the CLI's own output, as [`cli_messages`] of at most
-/// [`MAX_MESSAGE_BYTES`] each, under the writer's lock.
-fn send_cli_lines(writer: &mut Writer, started: std::time::Instant) {
+/// How long a forced end ([`finish_with`] without `wait`) tries for the
+/// writer's lock.
+const FORCED_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The CLI's lines that ended since the last drain, sent now, as
+/// `feature/bridge.axl`'s hooks send them while the task's AXL runs: for a
+/// run whose AXL runs no more, handed over to a program whose output the
+/// CLI passes on (`process.rs`'s `hand_over_bridged`). Whether the bridge
+/// is still open: false once [`finish`] has sent the end, and in a process
+/// that is no bridged child.
+pub fn send_cli() -> bool {
+    let Some(a) = ACCEPTED.get() else {
+        return false;
+    };
+    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
+    if FINISHED.load(Ordering::SeqCst) {
+        return false;
+    }
+    send_cli_lines(&mut writer, a.started, false);
+    true
+}
+
+/// The CLI's own lines since the last drain (with `ended`, a line still
+/// being written too: what is left of them), as [`cli_messages`] of at
+/// most [`MAX_MESSAGE_BYTES`] each, under the writer's lock.
+fn send_cli_lines(writer: &mut Writer, started: std::time::Instant, ended: bool) {
     open_ui(writer);
     let secrets = crate::out::secrets();
-    let lines = cli_lines(true, &secrets);
+    let lines = cli_lines(ended, &secrets);
     let dropped = CLI_DROPPED.swap(0, Ordering::SeqCst);
     for message in cli_messages(lines, dropped, MAX_MESSAGE_BYTES, &secrets) {
         let _ = write_line(writer, message, started);
@@ -1282,12 +1318,12 @@ fn kill_group_after_exit() {
 
 /// Once the command a run hands itself over to (`Command.exec()`) has
 /// started, as this process's child (`process.rs`'s `hand_over_bridged`):
-/// the CLI's lines not yet sent go to the TUI, as [`finish`] sends them at
-/// the end, and `{"t": "replaced"}` after them, so the TUI knows the run
-/// handed over; an exec that cannot start sends none, the task going on.
-/// The program's own output reaches the TUI on the stdout and stderr it
-/// inherits, never the bridge or `ui.jsonl`; the bridge's `exit` follows
-/// once it ends ([`end_handed_over`]).
+/// the CLI's lines not yet sent go to the TUI, a line left unended ended,
+/// as [`finish`] sends them at the end, and `{"t": "replaced"}` after
+/// them, so the TUI knows the run handed over; an exec that cannot start
+/// sends none, the task going on. The program's output follows as the
+/// CLI's own lines ([`send_cli`]), and the bridge's `exit` once it ends
+/// ([`finish_with`], [`end_handed_over`]).
 pub fn before_exec() {
     let Some(a) = ACCEPTED.get() else {
         return;
@@ -1296,7 +1332,7 @@ pub fn before_exec() {
     if FINISHED.load(Ordering::SeqCst) {
         return;
     }
-    send_cli_lines(&mut writer, a.started);
+    send_cli_lines(&mut writer, a.started, true);
     let _ = write_line(&mut writer, serde_json::json!({"t": "replaced"}), a.started);
 }
 
