@@ -712,9 +712,9 @@ goes on:
    directory (`ctx.finders`), less self-imports;
 6. `resolution.fallback`: the language's `fallback` callback;
 7. `resolution.unresolved(ctx, imp, severity)`: reports what nothing resolved as
-   `"ignore"` (the default chain's choice), `"info"`, `"warning"`, `"error"` or
-   `"critical"`, which fails the run as a callback's `fail()` does; an optional
-   import is never reported.
+   `"ignore"` (the default chain's choice), `"info"`, `"warning"`, `"error"`,
+   `"failing"` or `"critical"`, which fails the run as a callback's `fail()` does; an
+   optional import is never reported.
 
 `resolution.resolve_import(ctx, imp, unresolved = "ignore", ambiguous = "first")`
 runs the chain for one placeholder and writes the labels as in the rule's package.
@@ -1715,10 +1715,27 @@ Severity follows v2:
 | info | `ctx.report` | a line `log.Print` writes: `gazelle: <message>` | none |
 | warning | `ctx.report` | severity Warning: `gazelle: : warning: <lang><message>` | the run continues, even under `--strict` |
 | error | `ctx.report` | severity Error: `gazelle: : <lang><message>` | best-effort output; non-zero exit under `--strict` |
+| failing | `ctx.report` | an error gazelle_cc collects and exits 1 for in its `AfterResolvingDeps`, which Gazelle v2 calls after it writes every file: a line `log.Print` writes | best-effort output, every file written, printed or diffed; then a non-zero exit, with or without `--strict` |
 | critical | `fail()` | severity Critical | the run fails, writes nothing and exits non-zero |
 
 The prefixes are the Gazelle error handler's, byte for byte; the log prefix is the
 run's (`gazelle: ` in the parity harness).
+
+**`failing`, decided.** A language matches its reference: where the reference writes
+its output and then exits non-zero, the language reports `failing`, so a local run
+generates as much as it can and reports what it could not. What the rule holds is the
+language's: the C/C++ language leaves an unresolved include out of `deps` and keeps
+every other dependency, and keeps a source that does not parse, as gazelle_cc does. A
+watch cycle with such an error writes its files and the session goes on; a diff run
+(`--mode=diff`) prints every diff and exits non-zero. gazelle_cc's errors under
+`cc_unresolved_deps error` (`cc/unresolved-include`) and `cc_parsing_errors error`
+(`cc/source-parse-error`) use it, checked against the pinned reference binary, which
+writes every BUILD file and then exits 1. The other languages' validation errors stay
+critical, as their references write nothing: aspect-gazelle's JS and Kotlin import
+validation cancels the run before it writes, and rules_python's
+`python_validate_import_statements` exits from `Resolve`, before Gazelle writes (both
+checked with the pinned binaries). Gazelle v2's Go and proto languages report no error
+that fails a run.
 
 **Failure codes.** Every error names its cause with a stable failure code,
 `<owner>/<name>`, so a caller tells two causes of one failed run apart without
@@ -1735,8 +1752,8 @@ provider's import that nothing provides with `unresolved-import`, at the severit
 `unresolved` names, and fails the callback with `ambiguous-import` when a deferred
 provider's import of one rule resolves to several, and with `import-cycle` when
 deferred providers form an import cycle. A run's output carries the codes of the
-errors of severity error or critical it reported and of whatever else failed it
-(`orion_core::Output::failure_codes`, `crates/orion-core/src/failure.rs`); the parity
+errors of severity error, failing or critical it reported and of whatever else failed
+it (`orion_core::Output::failure_codes`, `crates/orion-core/src/failure.rs`); the parity
 harness reads them from the run, never from its messages, and a tier-3 finding's key
 names them (see Tier 3).
 
@@ -1763,7 +1780,7 @@ names them (see Tier 3).
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
 | `<lang>/duplicate-rule` | `generate` emitted two rules of one name |
-| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
+| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
 | `js/provider-lacks-file` | an import's provider, as merged, lacks the imported file |

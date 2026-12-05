@@ -659,6 +659,87 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
     assert!(!root.join("a/BUILD.bazel").exists());
 }
 
+/// A language whose `resolve` reports an error of severity `failing` for
+/// each `<name>.bad` source and gives the rule a dep for each other.
+const FAILING: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if srcs:
+        ctx.targets.add("lib", ctx.rel.split("/")[-1] or "root", attrs = {"srcs": srcs})
+
+def _resolve(ctx, rule):
+    deps = []
+    for s in rule.attr("srcs"):
+        if s.endswith(".bad"):
+            ctx.report("failing", "%s: cannot resolve %s" % (ctx.label, s), code = "bad-source")
+        else:
+            deps.append("//dep:" + s.removesuffix(".src"))
+    rule.set_attr("deps", deps)
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", mergeable = ["srcs"], resolve = ["deps"])],
+    sources = {"src": orion.match.extensions(".src", ".bad")},
+    generate = _generate,
+    resolve = _resolve,
+)
+"#;
+
+/// An error of severity `failing` fails the run only once every file is
+/// written, with or without `strict`, the rule keeping what did resolve;
+/// a diff run prints every diff and exits non-zero.
+#[test]
+fn a_failing_error_writes_every_file_then_fails_the_run() {
+    let (_dir, specs) = inline_language(FAILING);
+    for strict in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[
+                ("WORKSPACE", ""),
+                ("a/ok.src", ""),
+                ("a/x.bad", ""),
+                ("b/fine.src", ""),
+            ],
+        );
+        let out = run(
+            &specs,
+            &Options {
+                strict,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, 1, "strict = {strict}: {}", out.stderr);
+        assert_eq!(out.failure_codes, codes(&["lang/bad-source"]));
+        assert!(
+            out.stderr.contains("orion: //a: cannot resolve x.bad\n"),
+            "logged as a plain line: {}",
+            out.stderr
+        );
+        let a = std::fs::read_to_string(root.join("a/BUILD.bazel")).unwrap();
+        assert!(a.contains("deps = [\"//dep:ok\"]"), "{a}");
+        assert!(root.join("b/BUILD.bazel").exists());
+
+        std::fs::remove_file(root.join("b/BUILD.bazel")).unwrap();
+        let out = run(
+            &specs,
+            &Options {
+                mode: Mode::Diff,
+                strict,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, 1, "{}", out.stderr);
+        assert_eq!(out.failure_codes, codes(&["core/diff", "lang/bad-source"]));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("+++ b/BUILD.bazel"), "{stdout}");
+        assert!(!root.join("b/BUILD.bazel").exists());
+    }
+}
+
 #[test]
 fn a_gitignore_file_that_cannot_be_read_is_printed_and_logged_as_aspect_gazelle_reports_it() {
     let tmp = tempfile::tempdir().unwrap();

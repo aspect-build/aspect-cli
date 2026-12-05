@@ -796,7 +796,8 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Report `message` with `severity`: "info" (a logged line), "warning"
-    /// (never fails the run) or "error" (fails it under `--strict`). `path`,
+    /// (never fails the run), "error" (fails it under `--strict`) or
+    /// "failing" (fails it once every file is written). `path`,
     /// relative to the repository root, names the file the message is
     /// about; `code` names an error's cause with a failure code. A critical
     /// error is `fail()`.

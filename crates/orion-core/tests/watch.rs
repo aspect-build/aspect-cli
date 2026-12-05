@@ -467,6 +467,61 @@ fn contributions_reads_and_failures_match_a_fresh_run() {
     assert!(!s.read("BUILD.bazel").contains("\"b\""));
 }
 
+/// A language whose `resolve` reports an error of severity `failing` for
+/// each `<name>.bad` source and gives the rule a dep for each other.
+const FAILING: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if srcs:
+        ctx.targets.add("lib", ctx.rel.split("/")[-1] or "root", attrs = {"srcs": srcs})
+
+def _resolve(ctx, rule):
+    deps = []
+    for s in rule.attr("srcs"):
+        if s.endswith(".bad"):
+            ctx.report("failing", "%s: cannot resolve %s" % (ctx.label, s), code = "bad-source")
+        else:
+            deps.append("//dep:" + s.removesuffix(".src"))
+    rule.set_attr("deps", deps)
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", mergeable = ["srcs"], resolve = ["deps"])],
+    sources = {"src": orion.match.extensions(".src", ".bad")},
+    generate = _generate,
+    resolve = _resolve,
+)
+"#;
+
+#[test]
+fn a_cycle_with_a_failing_error_writes_its_files_and_the_session_goes_on() {
+    let (_dir, specs) = inline_language(FAILING);
+    let mut s = Session::new(
+        specs,
+        &[("WORKSPACE", ""), ("a/ok.src", ""), ("b/fine.src", "")],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+
+    s.write("a/x.bad", "");
+    s.write("b/more.src", "");
+    let c = s.cycle("a source fails to resolve", &["a/x.bad", "b/more.src"]);
+    assert_eq!(c.output.exit_code, 1, "{}", c.output.stderr);
+    assert_eq!(
+        c.output.failure_codes,
+        ["lang/bad-source".to_owned()].into()
+    );
+    assert!(s.read("a/BUILD.bazel").contains("\"x.bad\""));
+    assert!(s.read("b/BUILD.bazel").contains("//dep:more"));
+
+    s.remove("a/x.bad");
+    let c = s.cycle("the failing source goes", &["a/x.bad"]);
+    assert_eq!(c.output.exit_code, 0, "{}", c.output.stderr);
+    assert!(!s.read("a/BUILD.bazel").contains("x.bad"));
+}
+
 /// A driver that merges and emits without resolving.
 const UNRESOLVED_DRIVER: &str = r#"def run(run):
     dirs = run.walk()

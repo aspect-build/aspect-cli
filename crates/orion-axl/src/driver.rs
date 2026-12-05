@@ -27,8 +27,10 @@
 //! | `run.emit(dirs)` | fix loads, format, and write, print or diff the files; nothing once the run has failed |
 //! | `run.on_finish()` | every language's `on_finish` |
 //!
-//! `run.failed` says whether the run has failed; `run.report` and `print()`
-//! report as callbacks do. A stage that cannot go on, such as a walk that
+//! `run.failed` says whether the run has failed, so that it writes nothing;
+//! an error of severity `failing` fails only its exit code, after every file
+//! is written, and leaves it False. `run.report` and `print()` report as
+//! callbacks do. A stage that cannot go on, such as a walk that
 //! hits a fatal error, fails the driver; the core reports why.
 
 use std::path::PathBuf;
@@ -78,6 +80,7 @@ pub trait Pipeline: Send + Sync {
     fn resolve(&self, dirs: &[usize]) -> Result<(), String>;
     fn emit(&self, dirs: &[usize]) -> Result<(), String>;
     fn on_finish(&self) -> Result<(), String>;
+    /// Whether the run has failed so that it writes nothing.
     fn failed(&self) -> bool;
     /// The directory's BUILD file as the run has it now: merged once
     /// `merge` ran, else as read, or None when there is none.
@@ -330,9 +333,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given;
-    /// `code` names an error's cause with a failure code.
+    /// Report `message` with `severity` ("info", "warning", "error" or
+    /// "failing"), about the file at `path` (relative to the repository
+    /// root) when given; `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,

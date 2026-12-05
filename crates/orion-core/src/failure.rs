@@ -11,8 +11,8 @@
 //! one [`REPORT_ERROR`].
 //!
 //! [`crate::Output::failure_codes`] holds the codes of a run's errors of
-//! severity error or critical and of whatever else failed it. The codes are
-//! listed in `docs/orion/plan.md`, "Errors".
+//! severity error, failing or critical and of whatever else failed it. The
+//! codes are listed in `docs/orion/plan.md`, "Errors".
 
 /// The run cannot be set up: an option, `MODULE.bazel` or a directory to
 /// update is invalid.

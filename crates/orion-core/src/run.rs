@@ -57,7 +57,10 @@
 //! end). Errors follow Gazelle's severities: an error fails the run under
 //! `strict` (a walk error also under `aspect_gazelle`), a critical
 //! error (a callback that fails) always does, and a failed run writes
-//! nothing. Each error carries the failure codes of its causes
+//! nothing. An error of severity failing, which a language reports as
+//! gazelle_cc collects the errors it exits 1 for after Gazelle v2 writes,
+//! fails only the exit code: the run writes, prints or diffs every file
+//! first. Each error carries the failure codes of its causes
 //! ([`crate::failure`]), which the output collects.
 //!
 //! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
@@ -111,7 +114,8 @@ pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: String,
     /// The failure codes ([`crate::failure`]) of the errors of severity
-    /// error or critical the run reported, and of whatever else failed it.
+    /// error, failing or critical the run reported, and of whatever else
+    /// failed it.
     pub failure_codes: BTreeSet<String>,
 }
 
@@ -120,6 +124,9 @@ pub struct Output {
 pub enum Severity {
     /// Output may be wrong; the run fails under `strict`.
     Error,
+    /// Output may be wrong; the run writes all of it and then fails, with
+    /// or without `strict`.
+    Failing,
     /// Output is right; the run never fails for it.
     Warning,
     /// The run fails.
@@ -190,8 +197,9 @@ impl Event {
 /// said: prints as they are, `info` reports as log lines and warnings and
 /// errors with their severity, each after the absolute path of the file or
 /// directory it is about (`""` is the repository root). A report's code is
-/// qualified with the language, `driver` for the driver; an error reported
-/// without one gets [`failure::REPORT_ERROR`].
+/// qualified with the language, `driver` for the driver; an error, of
+/// severity error or failing, reported without one gets
+/// [`failure::REPORT_ERROR`].
 fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
     messages
         .into_iter()
@@ -204,7 +212,9 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                 code,
             } => {
                 let code = match (code, severity) {
-                    (None, orion_axl::Severity::Error) => Some(failure::REPORT_ERROR.to_owned()),
+                    (None, orion_axl::Severity::Error | orion_axl::Severity::Failing) => {
+                        Some(failure::REPORT_ERROR.to_owned())
+                    }
                     (code, _) => code,
                 };
                 let codes: Vec<String> = code
@@ -226,6 +236,12 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                     },
                     orion_axl::Severity::Error => Event::Error {
                         severity: Severity::Error,
+                        lang: lang.map(str::to_owned),
+                        text,
+                        codes,
+                    },
+                    orion_axl::Severity::Failing => Event::Error {
+                        severity: Severity::Failing,
                         lang: lang.map(str::to_owned),
                         text,
                         codes,
@@ -262,12 +278,15 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
 /// `--gitignore` flag.
 const REMOVED_GITIGNORE: &str = "gitignore";
 
-/// Writes events as Gazelle's error handler logs them and tracks failure.
+/// Writes events as Gazelle's error handler logs them and tracks failure:
+/// `failed`, a failure that stops the run writing anything, and
+/// `failing`, an error of severity failing, which fails only the exit code.
 struct Reporter {
     prefix: String,
     strict: bool,
     fail_on_walk_errors: bool,
     failed: bool,
+    failing: bool,
     stdout: Vec<u8>,
     stderr: String,
     codes: BTreeSet<String>,
@@ -280,6 +299,7 @@ impl Reporter {
             strict: options.strict,
             fail_on_walk_errors: options.aspect_gazelle,
             failed: false,
+            failing: false,
             stdout: Vec::new(),
             stderr: String::new(),
             codes: BTreeSet::new(),
@@ -308,19 +328,25 @@ impl Reporter {
                 text,
                 codes,
             } => {
-                if severity == Severity::Critical || (severity == Severity::Error && self.strict) {
-                    self.failed = true;
+                match severity {
+                    Severity::Critical => self.failed = true,
+                    Severity::Error if self.strict => self.failed = true,
+                    Severity::Failing => self.failing = true,
+                    Severity::Error | Severity::Warning => {}
                 }
                 if severity != Severity::Warning {
                     self.codes.extend(codes);
                 }
-                let sev = match severity {
-                    Severity::Error => "",
-                    Severity::Warning => ": warning",
-                    Severity::Critical => ": critical",
-                };
                 let lang = lang.map(|l| format!(": {l}")).unwrap_or_default();
-                self.line(&format!("{sev}{lang}{text}"));
+                let line = match severity {
+                    // Logged as gazelle_cc logs the errors it collects, not
+                    // through Gazelle's error handler.
+                    Severity::Failing => text,
+                    Severity::Error => format!("{lang}{text}"),
+                    Severity::Warning => format!(": warning{lang}{text}"),
+                    Severity::Critical => format!(": critical{lang}{text}"),
+                };
+                self.line(&line);
             }
         }
     }
@@ -342,7 +368,7 @@ impl Reporter {
 
     fn output(self) -> Output {
         Output {
-            exit_code: i32::from(self.failed),
+            exit_code: i32::from(self.failed || self.failing),
             stdout: self.stdout,
             stderr: self.stderr,
             failure_codes: self.codes,

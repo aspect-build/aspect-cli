@@ -461,9 +461,9 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
         this.host.0.has_file(path).map_err(anyhow::Error::msg)
     }
 
-    /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given;
-    /// `code` names an error's cause with a failure code.
+    /// Report `message` with `severity` ("info", "warning", "error" or
+    /// "failing"), about the file at `path` (relative to the repository
+    /// root) when given; `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
@@ -560,9 +560,9 @@ fn fix_context_methods(registry: &mut MethodsBuilder) {
         Ok(this.host.0.apparent_name(module))
     }
 
-    /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given;
-    /// `code` names an error's cause with a failure code.
+    /// Report `message` with `severity` ("info", "warning", "error" or
+    /// "failing"), about the file at `path` (relative to the repository
+    /// root) when given; `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
@@ -619,9 +619,9 @@ fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
         Ok(this.host.0.apparent_name(module))
     }
 
-    /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given;
-    /// `code` names an error's cause with a failure code.
+    /// Report `message` with `severity` ("info", "warning", "error" or
+    /// "failing"), about the file at `path` (relative to the repository
+    /// root) when given; `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,
@@ -733,9 +733,9 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// rule's package or above it, deepest first), and the first that gives
     /// any rule gives the result. A deferred provider's import that nothing
     /// provides is reported with severity `unresolved` (`"ignore"`,
-    /// `"info"`, `"warning"`, `"error"` or `"critical"`, which fails the
-    /// call) and the failure code `unresolved-import`; an import cycle
-    /// through deferred providers fails the call with the code
+    /// `"info"`, `"warning"`, `"error"`, `"failing"` or `"critical"`, which
+    /// fails the call) and the failure code `unresolved-import`; an import
+    /// cycle through deferred providers fails the call with the code
     /// `import-cycle`, and a deferred provider's import of one rule that
     /// several rules provide with `ambiguous-import`.
     fn find<'v>(
@@ -974,9 +974,9 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Report `message` with `severity` ("info", "warning" or "error"), about
-    /// the file at `path` (relative to the repository root) when given;
-    /// `code` names an error's cause with a failure code.
+    /// Report `message` with `severity` ("info", "warning", "error" or
+    /// "failing"), about the file at `path` (relative to the repository
+    /// root) when given; `code` names an error's cause with a failure code.
     fn report<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] severity: &str,

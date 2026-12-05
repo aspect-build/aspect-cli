@@ -13,8 +13,10 @@
 //! | `info` | a line `log.Print` writes | none |
 //! | `warning` | an error of severity Warning | the run continues, even under `--strict` |
 //! | `error` | an error of severity Error | best-effort output; the run fails under `--strict` |
+//! | `failing` | an error a language collects and exits 1 for after Gazelle v2 writes, as gazelle_cc's `cc_unresolved_deps error` | best-effort output, all of it written; the run then exits non-zero, with or without `--strict` |
 //!
-//! A critical error is `fail()`, never a report.
+//! A critical error is `fail()`, never a report: the run fails and writes
+//! nothing.
 //!
 //! `code` names the cause of an error with a failure code, lowercase words
 //! joined by `-` (`unknown-dependency`), which the core qualifies with the
@@ -57,6 +59,7 @@ pub enum Severity {
     Info,
     Warning,
     Error,
+    Failing,
 }
 
 impl Severity {
@@ -66,8 +69,9 @@ impl Severity {
             "info" => Severity::Info,
             "warning" => Severity::Warning,
             "error" => Severity::Error,
+            "failing" => Severity::Failing,
             _ => anyhow::bail!(
-                "unknown severity {name:?}: use \"info\", \"warning\" or \"error\", and fail() for a critical error"
+                "unknown severity {name:?}: use \"info\", \"warning\", \"error\" or \"failing\", and fail() for a critical error"
             ),
         })
     }
