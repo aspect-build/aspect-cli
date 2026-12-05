@@ -177,8 +177,8 @@ def _started(state: dict, proc, command: dict, now_ms: int, size: tuple, task_id
         "proc": proc,
         "size": size,
         "bridge": proc.bridge().poller(),
-        # What the run writes past the CLI (a program it runs with its own
-        # output, `exec()`'s) redacted of its typed variables' values.
+        # What the run writes past the CLI (a program it runs with the
+        # output it inherits) redacted of its typed variables' values.
         "out": proc.stdout().poller(redact = True),
         "err": proc.stderr().poller(redact = True),
         "events": None,

@@ -16,9 +16,8 @@ record's `closing_line_printed` false: stopped by force, or failed with an
 error; `needs_outcome_line`); for
 a run the TUI gave the terminal to (`display: "terminal"`), its line
 alone, as it read once it ended. Each block reads as the same run's did
-in the session that ran it, but for a run that handed over to a program
-(`exec()`): live, its block showed the program's output too, which is no
-part of the run's record. A divider says the day whenever it changes from
+in the session that ran it, the output of a program a run handed over to
+(`exec()`) among it, as the CLI passed it on. A divider says the day whenever it changes from
 the run before (`divider`). What each run is and how it ended is the library's
 (`history_query.row`).
 """
