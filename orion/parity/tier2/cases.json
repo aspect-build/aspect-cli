@@ -660,6 +660,9 @@
               "severity": "warning",
               "class": "invalid-directive"
             }
+          ],
+          "stderr_unread": [
+            "\texpected gazelle:resolve source-language [import-language] import-string label"
           ]
         },
         {
@@ -831,6 +834,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -841,7 +854,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -866,7 +894,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -881,12 +919,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -916,7 +969,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -967,6 +1030,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -977,7 +1050,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1002,7 +1090,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1017,12 +1115,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1052,7 +1165,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1096,6 +1219,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1106,7 +1239,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1131,7 +1279,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1146,12 +1304,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1181,7 +1354,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1225,6 +1408,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1235,7 +1428,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1260,7 +1468,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1275,12 +1493,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1310,7 +1543,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1354,6 +1597,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1364,7 +1617,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1389,7 +1657,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1404,12 +1682,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1439,7 +1732,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1483,6 +1786,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1493,7 +1806,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1518,7 +1846,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1533,12 +1871,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1568,7 +1921,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1612,6 +1975,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1622,7 +1995,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1647,7 +2035,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1662,12 +2060,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1697,7 +2110,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1741,6 +2164,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1751,7 +2184,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1776,7 +2224,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1791,12 +2249,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1826,7 +2299,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1870,6 +2353,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -1880,7 +2373,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -1905,7 +2413,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -1920,12 +2438,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -1955,7 +2488,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -1999,12 +2542,32 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/cluster"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2029,7 +2592,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -2044,12 +2617,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2079,7 +2667,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2123,6 +2721,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2133,7 +2741,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2163,6 +2786,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/worker"
             },
             {
@@ -2173,7 +2806,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2203,7 +2846,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2247,6 +2900,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2257,7 +2920,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2282,7 +2960,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
             },
             {
               "severity": "warning",
@@ -2297,7 +2985,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2327,7 +3025,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2371,6 +3079,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2381,7 +3099,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2406,7 +3139,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -2421,12 +3164,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2451,7 +3209,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2495,6 +3263,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2505,7 +3283,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2530,7 +3323,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -2545,12 +3348,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2575,7 +3393,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2619,6 +3447,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2629,7 +3467,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2654,7 +3507,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -2669,12 +3532,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2699,7 +3577,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2743,6 +3631,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2753,7 +3651,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2778,7 +3691,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -2793,12 +3716,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2819,6 +3757,11 @@
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/util/hclog"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
             },
             {
               "severity": "warning",
@@ -2867,6 +3810,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -2877,7 +3830,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -2902,7 +3870,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -2917,12 +3895,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -2952,7 +3945,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -2991,6 +3994,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3001,7 +4014,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3026,7 +4054,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3041,12 +4079,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3076,7 +4129,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3115,6 +4178,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3125,7 +4198,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3150,7 +4238,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3165,12 +4263,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3200,7 +4313,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3244,6 +4367,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3254,7 +4387,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3279,7 +4427,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/leader"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
             },
             {
               "severity": "warning",
@@ -3294,7 +4457,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3324,7 +4497,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3368,6 +4551,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3378,7 +4571,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3403,7 +4611,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3418,7 +4636,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3448,7 +4676,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3492,6 +4730,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3502,7 +4750,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3527,7 +4790,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3542,7 +4815,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3572,7 +4860,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3616,6 +4914,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3626,7 +4934,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3651,7 +4974,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3666,12 +4999,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3696,7 +5044,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3740,6 +5098,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3750,7 +5118,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3775,7 +5158,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3790,12 +5183,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3825,7 +5233,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -3869,6 +5287,16 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "cmd/splitterctl/cmd"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/allocation"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/allocation"
             },
             {
@@ -3879,7 +5307,22 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/cluster"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/core"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/model"
             },
             {
               "severity": "warning",
@@ -3904,7 +5347,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/coordinator"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/service/frontend"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/service/leader"
             },
             {
               "severity": "warning",
@@ -3919,12 +5372,27 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/service/worker"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/storage"
             },
             {
               "severity": "warning",
               "class": "unmergeable-expression",
               "subject": "pkg/storage/memory"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/storage/raft"
             },
             {
               "severity": "warning",
@@ -3954,7 +5422,17 @@
             {
               "severity": "warning",
               "class": "unmergeable-expression",
+              "subject": "pkg/util/p2quantile"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
               "subject": "pkg/util/sessionx"
+            },
+            {
+              "severity": "warning",
+              "class": "unmergeable-expression",
+              "subject": "pkg/util/uuidx"
             },
             {
               "severity": "warning",
@@ -6496,14 +7974,22 @@
           "mutation": "noop",
           "input": "cbf29ce484222325",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/regenerate",
           "mutation": "regenerate",
           "input": "0b7fb1817fbcca60",
           "expected": "baselines/eat-pray-ai-yutu/regenerate.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/channel/BUILD.bazel",
@@ -6511,7 +7997,11 @@
           "path": "cmd/channel/BUILD.bazel",
           "input": "69720cb0fe314612",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/comment/BUILD.bazel",
@@ -6519,7 +8009,11 @@
           "path": "cmd/comment/BUILD.bazel",
           "input": "a7406a134152fbe1",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/liveChatBan/BUILD.bazel",
@@ -6527,7 +8021,11 @@
           "path": "cmd/liveChatBan/BUILD.bazel",
           "input": "1eda757d60527c35",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/cmd/videoCategory/BUILD.bazel",
@@ -6535,7 +8033,11 @@
           "path": "cmd/videoCategory/BUILD.bazel",
           "input": "07164721924a7e39",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/commentThread/BUILD.bazel",
@@ -6543,7 +8045,11 @@
           "path": "pkg/commentThread/BUILD.bazel",
           "input": "0a23592041b7825e",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/membershipsLevel/BUILD.bazel",
@@ -6551,7 +8057,11 @@
           "path": "pkg/membershipsLevel/BUILD.bazel",
           "input": "2a8449f693da82b4",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/search/BUILD.bazel",
@@ -6559,7 +8069,11 @@
           "path": "pkg/search/BUILD.bazel",
           "input": "6d92ededed24e663",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/blank-attributes/pkg/superChatEvent/BUILD.bazel",
@@ -6567,7 +8081,11 @@
           "path": "pkg/superChatEvent/BUILD.bazel",
           "input": "e5e74df11343c16a",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/cmd/activity/BUILD.bazel",
@@ -6575,7 +8093,11 @@
           "path": "cmd/activity/BUILD.bazel",
           "input": "1c01b6ebdf06e98d",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/cmd/i18nRegion/BUILD.bazel",
@@ -6583,7 +8105,11 @@
           "path": "cmd/i18nRegion/BUILD.bazel",
           "input": "84dfbb18351d32b6",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/cmd/member/BUILD.bazel",
@@ -6591,7 +8117,11 @@
           "path": "cmd/member/BUILD.bazel",
           "input": "0af4a01084a14d94",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/BUILD.bazel",
@@ -6599,7 +8129,11 @@
           "path": "pkg/BUILD.bazel",
           "input": "8c5a66920bd0d622",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/agent/BUILD.bazel",
@@ -6607,7 +8141,11 @@
           "path": "pkg/agent/BUILD.bazel",
           "input": "8b75acd2d1039818",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/common/BUILD.bazel",
@@ -6615,7 +8153,11 @@
           "path": "pkg/common/BUILD.bazel",
           "input": "d3c80ad70e6b5614",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/liveChatBan/BUILD.bazel",
@@ -6623,7 +8165,11 @@
           "path": "pkg/liveChatBan/BUILD.bazel",
           "input": "0b52b7a4b320ac4c",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-rules/pkg/superChatEvent/BUILD.bazel",
@@ -6631,7 +8177,11 @@
           "path": "pkg/superChatEvent/BUILD.bazel",
           "input": "a62958cea22090fe",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/BUILD.bazel",
@@ -6639,7 +8189,11 @@
           "path": "cmd/BUILD.bazel",
           "input": "70e2157a406f387f",
           "expected": "baselines/eat-pray-ai-yutu/remove-build-file/cmd/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/activity/BUILD.bazel",
@@ -6647,7 +8201,11 @@
           "path": "cmd/activity/BUILD.bazel",
           "input": "4aa407719886592d",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/channel/BUILD.bazel",
@@ -6655,7 +8213,11 @@
           "path": "cmd/channel/BUILD.bazel",
           "input": "83987103c740944b",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/playlistImage/BUILD.bazel",
@@ -6663,7 +8225,11 @@
           "path": "cmd/playlistImage/BUILD.bazel",
           "input": "0beebd30010936e3",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/cmd/videoTrainability/BUILD.bazel",
@@ -6671,7 +8237,11 @@
           "path": "cmd/videoTrainability/BUILD.bazel",
           "input": "78c1da2f1b7c1567",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/pkg/i18nRegion/BUILD.bazel",
@@ -6679,7 +8249,11 @@
           "path": "pkg/i18nRegion/BUILD.bazel",
           "input": "44ecc680e3862104",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/pkg/liveChatModerator/BUILD.bazel",
@@ -6687,7 +8261,11 @@
           "path": "pkg/liveChatModerator/BUILD.bazel",
           "input": "6e1d3aaa7db97f21",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "eat-pray-ai-yutu/remove-build-file/pkg/videoAbuseReportReason/BUILD.bazel",
@@ -6695,7 +8273,11 @@
           "path": "pkg/videoAbuseReportReason/BUILD.bazel",
           "input": "e1c4d344f9235d8f",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import encoding/json/v2: exec: \"go\": executable file not found in $PATH"
+          ]
         }
       ]
     },
@@ -6888,6 +8470,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             },
             {
@@ -6921,6 +8533,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             }
           ]
@@ -6932,6 +8574,36 @@
           "input": "89717fc86260c132",
           "expected": "baselines/gastownhall-gascity/blank-attributes/examples/swarm/BUILD.bazel.patch",
           "stderr_diagnostics": [
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
             {
               "severity": "warning",
               "class": "embed-pattern",
@@ -6974,6 +8646,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             },
             {
@@ -7000,6 +8702,36 @@
           "input": "3c4a5c8fa5fde8bc",
           "expected": "baselines/gastownhall-gascity/blank-attributes/internal/storebinding/beadsworkspace/BUILD.bazel.patch",
           "stderr_diagnostics": [
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
             {
               "severity": "warning",
               "class": "embed-pattern",
@@ -7042,6 +8774,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             },
             {
@@ -7068,6 +8830,36 @@
           "input": "cf705afa9c7b1465",
           "expected": "baselines/gastownhall-gascity/blank-attributes/internal/worker/adapters/zcode/BUILD.bazel.patch",
           "stderr_diagnostics": [
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
             {
               "severity": "warning",
               "class": "embed-pattern",
@@ -7110,6 +8902,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             },
             {
@@ -7136,6 +8958,36 @@
           "input": "58fd453212147837",
           "expected": "baselines/gastownhall-gascity/remove-rules/internal/events/exec/BUILD.bazel.patch",
           "stderr_diagnostics": [
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
             {
               "severity": "warning",
               "class": "embed-pattern",
@@ -7178,6 +9030,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             },
             {
@@ -7212,6 +9094,36 @@
             {
               "severity": "warning",
               "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
               "subject": "internal/bootstrap"
             },
             {
@@ -7238,6 +9150,36 @@
           "input": "731a17bb540a700b",
           "expected": "baselines/gastownhall-gascity/remove-rules/scripts/prwatchdog/cmd/watchdog/BUILD.bazel.patch",
           "stderr_diagnostics": [
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
+            {
+              "severity": "warning",
+              "class": "embed-pattern",
+              "subject": "examples/bd"
+            },
             {
               "severity": "warning",
               "class": "embed-pattern",
@@ -7528,6 +9470,10 @@
               "severity": "error",
               "class": "unresolved-import",
               "subject": "cpp_formatting"
+            },
+            {
+              "severity": "warning",
+              "class": "collected-errors"
             }
           ]
         },
@@ -7545,6 +9491,10 @@
               "severity": "error",
               "class": "unresolved-import",
               "subject": "bazel"
+            },
+            {
+              "severity": "warning",
+              "class": "collected-errors"
             }
           ]
         }
@@ -14022,14 +15972,42 @@
           "mutation": "noop",
           "input": "cbf29ce484222325",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/regenerate",
           "mutation": "regenerate",
           "input": "6a552f9a07b798e2",
           "expected": "baselines/woven-by-toyota-go-zserio/regenerate.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/cmd/go-zserio/BUILD.bazel",
@@ -14037,7 +16015,21 @@
           "path": "cmd/go-zserio/BUILD.bazel",
           "input": "da280adc16859f53",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/internal/BUILD.bazel",
@@ -14045,7 +16037,21 @@
           "path": "internal/BUILD.bazel",
           "input": "d981605b65912044",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/internal/ast/BUILD.bazel",
@@ -14053,7 +16059,21 @@
           "path": "internal/ast/BUILD.bazel",
           "input": "4ba90080f34999fa",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/internal/cli/BUILD.bazel",
@@ -14061,7 +16081,21 @@
           "path": "internal/cli/BUILD.bazel",
           "input": "7e05bde7e1b95565",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/internal/parser/BUILD.bazel",
@@ -14069,7 +16103,21 @@
           "path": "internal/parser/BUILD.bazel",
           "input": "1eb38920076992d3",
           "expected": "baselines/woven-by-toyota-go-zserio/blank-attributes/internal/parser/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/test/BUILD.bazel",
@@ -14077,7 +16125,21 @@
           "path": "test/BUILD.bazel",
           "input": "dbe6a430e93f3e80",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/test/reference/BUILD.bazel",
@@ -14085,7 +16147,21 @@
           "path": "test/reference/BUILD.bazel",
           "input": "2ee45e25a6cc4b59",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/blank-attributes/ztype/BUILD.bazel",
@@ -14093,7 +16169,21 @@
           "path": "ztype/BUILD.bazel",
           "input": "7a86dde8c99203ba",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/BUILD.bazel",
@@ -14101,7 +16191,21 @@
           "path": "BUILD.bazel",
           "input": "daec5f6d9d405820",
           "expected": "baselines/woven-by-toyota-go-zserio/remove-rules/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/cmd/go-zserio/BUILD.bazel",
@@ -14109,7 +16213,21 @@
           "path": "cmd/go-zserio/BUILD.bazel",
           "input": "fcc9e82be8fb4ccb",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/internal/ast/BUILD.bazel",
@@ -14117,7 +16235,21 @@
           "path": "internal/ast/BUILD.bazel",
           "input": "c7ed74354ad8f9d4",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/internal/cli/BUILD.bazel",
@@ -14125,7 +16257,21 @@
           "path": "internal/cli/BUILD.bazel",
           "input": "b37b5c0fd101ae3a",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/internal/generator/BUILD.bazel",
@@ -14133,7 +16279,21 @@
           "path": "internal/generator/BUILD.bazel",
           "input": "221323f6d09ebea1",
           "expected": "baselines/woven-by-toyota-go-zserio/remove-rules/internal/generator/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/internal/model/BUILD.bazel",
@@ -14141,7 +16301,21 @@
           "path": "internal/model/BUILD.bazel",
           "input": "7c3545b2b5812199",
           "expected": "baselines/woven-by-toyota-go-zserio/remove-rules/internal/model/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/internal/visitor/BUILD.bazel",
@@ -14149,7 +16323,21 @@
           "path": "internal/visitor/BUILD.bazel",
           "input": "2bf87893b46676a5",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-rules/test/reference/BUILD.bazel",
@@ -14157,7 +16345,21 @@
           "path": "test/reference/BUILD.bazel",
           "input": "7bab30a06268d870",
           "expected": "baselines/woven-by-toyota-go-zserio/remove-rules/test/reference/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/cmd/go-zserio/BUILD.bazel",
@@ -14165,7 +16367,21 @@
           "path": "cmd/go-zserio/BUILD.bazel",
           "input": "26ca6a09ab527a45",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/internal/BUILD.bazel",
@@ -14173,7 +16389,21 @@
           "path": "internal/BUILD.bazel",
           "input": "e7de583abfea623e",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/internal/ast/BUILD.bazel",
@@ -14181,7 +16411,21 @@
           "path": "internal/ast/BUILD.bazel",
           "input": "eb2dd0b8d570caf7",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/internal/generator/BUILD.bazel",
@@ -14189,7 +16433,21 @@
           "path": "internal/generator/BUILD.bazel",
           "input": "fc9b392574d601c0",
           "expected": "baselines/woven-by-toyota-go-zserio/remove-build-file/internal/generator/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/internal/model/BUILD.bazel",
@@ -14197,7 +16455,21 @@
           "path": "internal/model/BUILD.bazel",
           "input": "28599144ca4e0b88",
           "expected": "baselines/woven-by-toyota-go-zserio/remove-build-file/internal/model/BUILD.bazel.patch",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/internal/visitor/BUILD.bazel",
@@ -14205,7 +16477,21 @@
           "path": "internal/visitor/BUILD.bazel",
           "input": "55e6f65d00672b95",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/zstream/BUILD.bazel",
@@ -14213,7 +16499,21 @@
           "path": "zstream/BUILD.bazel",
           "input": "c97521488a8c6841",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         },
         {
           "id": "woven-by-toyota-go-zserio/remove-build-file/ztype/BUILD.bazel",
@@ -14221,7 +16521,21 @@
           "path": "ztype/BUILD.bazel",
           "input": "f90d8d696cb3b169",
           "expected": "checked-in",
-          "stderr_diagnostics": []
+          "stderr_diagnostics": [],
+          "stderr_unread": [
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/bitshift_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/boolean_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/extern_bytes_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/index_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/isset_operator/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_compound_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_int16_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_nested_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_position2d_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/packed_uint32_array/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtype_arithmetics/schema: exec: \"go\": executable file not found in $PATH",
+            "gazelle: finding module path for import gen/github.com/woven-planet/go-zserio/testdata/subtypes/schema: exec: \"go\": executable file not found in $PATH"
+          ]
         }
       ]
     },

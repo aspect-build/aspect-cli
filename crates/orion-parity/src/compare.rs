@@ -13,8 +13,8 @@
 //!
 //! Stdout and stderr bytes are compared after Gazelle's `cleanOutput` and
 //! recorded, but do not gate; the messages gate by cause ([`crate::stderr`]),
-//! as the [`Shape::StderrMissing`] and [`Shape::StderrExtra`] mismatches the
-//! runner adds.
+//! as the [`Shape::StderrMissing`], [`Shape::StderrExtra`] and
+//! [`Shape::StderrUnclassified`] mismatches the runner adds.
 
 use std::path::Path;
 
@@ -63,6 +63,9 @@ pub enum Shape {
     StderrMissing,
     /// The engine reports a diagnostic the reference does not.
     StderrExtra,
+    /// A line of the reference's stderr that no recogniser reads and no
+    /// `unclassified` entry lists; `kind` is the line.
+    StderrUnclassified,
 }
 
 impl Shape {
@@ -84,6 +87,7 @@ impl Shape {
             Shape::Panic => "panic",
             Shape::StderrMissing => "stderr-missing",
             Shape::StderrExtra => "stderr-extra",
+            Shape::StderrUnclassified => "stderr-unclassified",
         }
     }
 }

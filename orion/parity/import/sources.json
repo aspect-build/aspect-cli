@@ -134,6 +134,9 @@
       "discover": "top_markers",
       "dot_test_rename": true,
       "reference": "aspect-gazelle",
+      "stderr_skew": {
+        "tsx_css_not-found": {"reason": "No statement of an import replaces another (a known difference): aspect-gazelle keeps one of the bare `styles.css` and the relative `./styles.css`, which name one path, and reports it as an unknown dependency, where Orion keeps and reports both; the BUILD file and exit code agree.", "classes": ["unresolved-import"]}
+      },
       "languages": ["proto", "js"],
       "env": {"ASPECT_LOG_DEBUG": "trace"}
     },

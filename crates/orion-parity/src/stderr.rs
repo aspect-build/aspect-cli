@@ -1,9 +1,9 @@
 //! Holding a run's messages to the reference's by cause, not by wording.
 //!
-//! Each run's stderr becomes a set of [`Diagnostic`]s: a severity (`error`
-//! or `warning`), a class naming the cause (such as `unresolved-import`)
-//! and, where the message names one, the directory it is about. Both sides
-//! come from `orion/parity/stderr.json` ([`Tables`]):
+//! Each run's stderr becomes a list of [`Diagnostic`]s, one per message: a
+//! severity (`error` or `warning`), a class naming the cause (such as
+//! `unresolved-import`) and, where the message names one, the directory it
+//! is about. Both sides come from `orion/parity/stderr.json` ([`Tables`]):
 //!
 //! - The reference's, from its stderr, by the recognisers of the components
 //!   its binary holds (`binaries`): one table per reference generator
@@ -11,9 +11,9 @@
 //!   matching line has and how to read the subject from it (`subject`: a
 //!   `path`, a file or directory, or a `label`). A `header` pattern sets the
 //!   severity (and subject) of the `context` lines after it, as a validation
-//!   block lists its errors under one line saying whether they fail the run.
-//!   Lines no pattern matches are not compared: they are free-form logs, or
-//!   causes not compared yet (`unclassified` says which and why).
+//!   block lists its errors under one line saying whether they fail the run;
+//!   the block ends at the first line that is not one of its items (a
+//!   `context` line, a blank line, or an indented continuation line).
 //! - Orion's, from the run's structured diagnostics
 //!   ([`orion_core::failure::Diagnostic`]), never its text: the class of each
 //!   code (`orion`, where `*/<name>` stands for any language), an error,
@@ -21,13 +21,19 @@
 //!   line (what Gazelle's `log.Print` lines are) `warning`. A code without a
 //!   class is not compared.
 //!
-//! [`compare`] fails a case on a severity and class one side has and the
-//! other does not, and, where both sides name subjects for it, on a subject
-//! one side names and the other does not: an `stderr-missing` mismatch for
-//! what only the reference reports, `stderr-extra` for what only Orion
-//! reports. `known_differences` in the table allows a severity and class on
-//! one side for a reference binary, with the reason, and a case's
-//! `stderr_skew` the classes it names, with the reason.
+//! [`Tables::compare`] fails a case on a severity and class one side has and
+//! the other does not, and, where both sides name subjects for it, on a
+//! directory one side names more often than the other: an `stderr-missing`
+//! mismatch for what only the reference reports, `stderr-extra` for what
+//! only Orion reports. `known_differences` in the table allows a severity
+//! and class on one side for a reference binary, with the reason, and a
+//! case's `stderr_skew` the classes it names, with the reason.
+//!
+//! A reference line no recogniser reads is either listed in `unclassified`,
+//! a pattern with an example and the reason it is not compared (free-form
+//! logs and advice, or causes Orion does not share), or fails the case as
+//! `stderr-unclassified` ([`Tables::unclassified`]), so the list only grows
+//! on purpose.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -130,11 +136,13 @@ struct RuleSpec {
     subject: Option<SubjectKind>,
 }
 
-/// A reference line that no recogniser reads, and why.
+/// Reference lines that no recogniser reads, by a pattern, with a line it
+/// matches and why they are not compared.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Unclassified {
     reference: String,
+    pattern: String,
     example: String,
     why: String,
 }
@@ -185,7 +193,19 @@ pub struct Tables {
     orion: BTreeMap<String, String>,
     references: BTreeMap<String, Vec<Rule>>,
     binaries: BTreeMap<String, Vec<String>>,
+    /// The `unclassified` patterns, by reference generator.
+    unclassified: BTreeMap<String, Vec<Regex>>,
     known: Vec<KnownDifference>,
+}
+
+/// What the tables read in a reference's stderr.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Read {
+    /// Its diagnostics, sorted, a line per diagnostic.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The non-blank lines no recogniser reads, in order and without
+    /// repeats, with the case root written as `%WORKSPACEPATH%`.
+    pub unread: Vec<String>,
 }
 
 impl Tables {
@@ -256,44 +276,76 @@ impl Tables {
                 }
             }
         }
+        let mut unclassified: BTreeMap<String, Vec<Regex>> = BTreeMap::new();
         for u in &f.unclassified {
             if !references.contains_key(&u.reference) || u.why.is_empty() {
                 bail!(
                     "unclassified {:?} needs a known reference and a why",
+                    u.pattern
+                );
+            }
+            let re = Regex::new(&u.pattern)
+                .with_context(|| format!("unclassified pattern {:?}", u.pattern))?;
+            if !re.is_match(&u.example) {
+                bail!(
+                    "unclassified pattern {:?} does not match its example {:?}",
+                    u.pattern,
                     u.example
                 );
             }
+            unclassified
+                .entry(u.reference.clone())
+                .or_default()
+                .push(re);
         }
         Ok(Tables {
             classes: f.classes,
             orion: f.orion,
             references,
             binaries: f.binaries,
+            unclassified,
             known: f.known_differences,
         })
     }
 
-    /// The diagnostics of `stderr`, a run of the reference binary
-    /// `reference` on the case rooted at `root`. Fails for a binary the
-    /// tables do not list.
-    pub fn reference(
-        &self,
-        reference: &str,
-        stderr: &str,
-        root: &Path,
-    ) -> Result<BTreeSet<Diagnostic>> {
+    /// The recognisers of the reference binary `reference`, in order.
+    fn rules(&self, reference: &str) -> Result<Vec<&Rule>> {
         let parts = self
             .binaries
             .get(reference)
             .with_context(|| format!("{FILE} lists no recognisers for {reference:?}"))?;
-        let rules: Vec<&Rule> = parts.iter().flat_map(|p| &self.references[p]).collect();
-        let mut out = BTreeSet::new();
-        let mut context: (Severity, Option<String>) = (Severity::Error, None);
+        Ok(parts.iter().flat_map(|p| &self.references[p]).collect())
+    }
+
+    /// What the tables read in `stderr`, a run of the reference binary
+    /// `reference` on the case rooted at `root`. Fails for a binary the
+    /// tables do not list.
+    pub fn reference(&self, reference: &str, stderr: &str, root: &Path) -> Result<Read> {
+        let rules = self.rules(reference)?;
+        let root_text = root.display().to_string();
+        let mut out = Read::default();
+        let mut seen = BTreeSet::new();
+        let no_block: (Severity, Option<String>) = (Severity::Error, None);
+        let mut context = no_block.clone();
         for line in stderr.lines() {
-            let Some((rule, caps)) = rules
+            let found = rules
                 .iter()
-                .find_map(|r| r.re.captures(line).map(|c| (r, c)))
-            else {
+                .find_map(|r| r.re.captures(line).map(|c| (r, c)));
+            let in_block = line.trim().is_empty()
+                || line.starts_with(char::is_whitespace)
+                || found
+                    .as_ref()
+                    .is_some_and(|(r, _)| r.spec.severity == Some(LineSeverity::Context));
+            if !in_block {
+                context = no_block.clone();
+            }
+            let Some((rule, caps)) = found else {
+                if !line.trim().is_empty() {
+                    let unread = line.replace(&root_text, crate::fixture::WORKSPACE_PATH);
+                    if seen.insert(unread.clone()) {
+                        out.unread.push(unread);
+                    }
+                }
                 continue;
             };
             let subject = rule
@@ -310,11 +362,43 @@ impl Tables {
                 LineSeverity::Warning => (Severity::Warning, subject),
                 LineSeverity::Context => (context.0, subject.or_else(|| context.1.clone())),
             };
-            out.insert(Diagnostic {
+            out.diagnostics.push(Diagnostic {
                 severity,
                 class: rule.spec.class.clone().expect("checked at load"),
                 subject,
             });
+        }
+        out.diagnostics.sort();
+        Ok(out)
+    }
+
+    /// The `stderr-unclassified` mismatches of `unread`, lines of a run of
+    /// the reference binary `reference` that no recogniser read: one per
+    /// line that no `unclassified` pattern of the binary's components
+    /// matches either. Fails when a recogniser reads one of them, which
+    /// means `unread` was recorded with older tables and its case needs
+    /// settling again.
+    pub fn unclassified(&self, reference: &str, unread: &[String]) -> Result<Vec<Mismatch>> {
+        let rules = self.rules(reference)?;
+        let listed: Vec<&Regex> = self.binaries[reference]
+            .iter()
+            .flat_map(|p| self.unclassified.get(p).into_iter().flatten())
+            .collect();
+        let mut out = Vec::new();
+        for line in unread {
+            if rules.iter().any(|r| r.re.is_match(line)) {
+                bail!(
+                    "a recogniser of {FILE} reads the recorded unread line {line:?}; settle the case again"
+                );
+            }
+            if !listed.iter().any(|re| re.is_match(line)) {
+                out.push(Mismatch {
+                    shape: Shape::StderrUnclassified,
+                    path: None,
+                    kind: Some(line.clone()),
+                    attr: None,
+                });
+            }
         }
         Ok(out)
     }
@@ -328,10 +412,10 @@ impl Tables {
         })
     }
 
-    /// The diagnostics of Orion's structured `diags`.
-    pub fn orion(&self, diags: &[orion_core::failure::Diagnostic]) -> BTreeSet<Diagnostic> {
+    /// The diagnostics of Orion's structured `diags`, sorted.
+    pub fn orion(&self, diags: &[orion_core::failure::Diagnostic]) -> Vec<Diagnostic> {
         use orion_core::failure::Level;
-        diags
+        let mut out: Vec<Diagnostic> = diags
             .iter()
             .filter_map(|d| {
                 Some(Diagnostic {
@@ -343,7 +427,9 @@ impl Tables {
                     subject: d.subject.clone(),
                 })
             })
-            .collect()
+            .collect();
+        out.sort();
+        out
     }
 
     /// The mismatches between `want`, the reference's diagnostics for the
@@ -353,8 +439,8 @@ impl Tables {
     pub fn compare(
         &self,
         reference: &str,
-        want: &BTreeSet<Diagnostic>,
-        got: &BTreeSet<Diagnostic>,
+        want: &[Diagnostic],
+        got: &[Diagnostic],
         skewed: &[String],
     ) -> Result<Vec<Mismatch>> {
         if let Some(c) = skewed.iter().find(|c| !self.classes.contains_key(*c)) {
@@ -420,11 +506,12 @@ pub fn print_report(cases: &[crate::runner::CaseResult]) {
 /// What only one side of `want` (the reference's) and `got` (the engine's)
 /// reports, with the side: every diagnostic of a severity and class the
 /// other side lacks, and, where both sides name subjects for a severity and
-/// class, each subject only one side names.
-pub fn compare(want: &BTreeSet<Diagnostic>, got: &BTreeSet<Diagnostic>) -> Vec<(Side, Diagnostic)> {
-    let group = |set: &'_ BTreeSet<Diagnostic>| {
+/// class, each subject as many times as one side names it more often than
+/// the other.
+pub fn compare(want: &[Diagnostic], got: &[Diagnostic]) -> Vec<(Side, Diagnostic)> {
+    let group = |ds: &[Diagnostic]| {
         let mut m: BTreeMap<(Severity, String), Vec<Diagnostic>> = BTreeMap::new();
-        for d in set {
+        for d in ds {
             m.entry((d.severity, d.class.clone()))
                 .or_default()
                 .push(d.clone());
@@ -440,25 +527,31 @@ pub fn compare(want: &BTreeSet<Diagnostic>, got: &BTreeSet<Diagnostic>) -> Vec<(
             (Some(wd), None) => out.extend(wd.iter().map(|d| (Side::Reference, d.clone()))),
             (None, Some(gd)) => out.extend(gd.iter().map(|d| (Side::Orion, d.clone()))),
             (Some(wd), Some(gd)) => {
-                let subjects = |ds: &[Diagnostic]| -> BTreeSet<String> {
-                    ds.iter().filter_map(|d| d.subject.clone()).collect()
+                let counts = |ds: &[Diagnostic]| -> BTreeMap<String, usize> {
+                    let mut m = BTreeMap::new();
+                    for s in ds.iter().filter_map(|d| d.subject.clone()) {
+                        *m.entry(s).or_default() += 1;
+                    }
+                    m
                 };
-                let (ws, gs) = (subjects(wd), subjects(gd));
-                if ws.is_empty() || gs.is_empty() {
+                let (wc, gc) = (counts(wd), counts(gd));
+                if wc.is_empty() || gc.is_empty() {
                     continue;
                 }
-                let at = |side, s: &String| {
-                    (
-                        side,
-                        Diagnostic {
-                            severity: key.0,
-                            class: key.1.clone(),
-                            subject: Some(s.clone()),
-                        },
-                    )
-                };
-                out.extend(ws.difference(&gs).map(|s| at(Side::Reference, s)));
-                out.extend(gs.difference(&ws).map(|s| at(Side::Orion, s)));
+                let subjects: BTreeSet<&String> = wc.keys().chain(gc.keys()).collect();
+                for s in subjects {
+                    let (n, m) = (
+                        wc.get(s).copied().unwrap_or(0),
+                        gc.get(s).copied().unwrap_or(0),
+                    );
+                    let side = if n > m { Side::Reference } else { Side::Orion };
+                    let d = Diagnostic {
+                        severity: key.0,
+                        class: key.1.clone(),
+                        subject: Some(s.clone()),
+                    };
+                    out.extend(std::iter::repeat_n((side, d), n.abs_diff(m)));
+                }
             }
             (None, None) => unreachable!("a key comes from one side"),
         }
@@ -515,12 +608,14 @@ mod tests {
       "references": {
         "g": [
           {"pattern": "^gazelle: (?P<subject>\\S+):\\d+\\.\\d+-\\d+\\.\\d+: could not merge expression$", "severity": "warning", "class": "merge", "subject": "path"},
-          {"pattern": "^(?:Warning: )?Failed to validate dependencies for target (?P<subject>\\S+):$", "header": "error", "subject": "label"},
-          {"pattern": "^Warning: Failed", "header": "warning"},
-          {"pattern": "is an unknown dependency$", "severity": "context", "class": "import"}
+          {"pattern": "^gazelle: Error running gazelle: Import .* is an unknown dependency$", "severity": "error", "class": "import"},
+          {"pattern": "^Failed to validate dependencies for target (?P<subject>\\S+):$", "header": "error", "subject": "label"},
+          {"pattern": "^Warning: Failed to validate dependencies for target (?P<subject>\\S+):$", "header": "warning", "subject": "label"},
+          {"pattern": "^Import .* is an unknown dependency$", "severity": "context", "class": "import"}
         ]
       },
       "binaries": {"ref": ["g"]},
+      "unclassified": [{"reference": "g", "pattern": "^gazelle: free-form", "example": "gazelle: free-form log", "why": "w"}],
       "known_differences": [{"reference": "ref", "side": "orion", "severity": "warning", "class": "import", "reason": "r"}]
     }"#;
 
@@ -531,23 +626,83 @@ mod tests {
         fs::create_dir_all(root.path().join("a/b")).unwrap();
         let stderr = format!(
             "gazelle: %WORKSPACEPATH%/a/b/BUILD.bazel:3.4-3.9: could not merge expression\n\
-             gazelle: something free-form\n\
+             gazelle: free-form log\n\
              Failed to validate dependencies for target \"//x:y\":\n\
              \n\
              Import \"z\" from \"a.ts\" is an unknown dependency\n\
-             gazelle: {}/a/BUILD:1.1-1.2: could not merge expression\n",
+             \n\
+             Import \"w\" from \"a.ts\" is an unknown dependency\n\
+             gazelle: {}/a/BUILD:1.1-1.2: could not merge expression\n\
+             gazelle: something new at {}/a\n\
+             gazelle: something new at {}/a\n",
+            root.path().display(),
+            root.path().display(),
             root.path().display()
         );
         let got = t.reference("ref", &stderr, root.path()).unwrap();
         assert_eq!(
-            got.into_iter().collect::<Vec<_>>(),
+            got.diagnostics,
             [
+                d(Severity::Error, "import", Some("x")),
                 d(Severity::Error, "import", Some("x")),
                 d(Severity::Warning, "merge", Some("a")),
                 d(Severity::Warning, "merge", Some("a/b")),
             ]
         );
+        assert_eq!(
+            got.unread,
+            [
+                "gazelle: free-form log",
+                "gazelle: something new at %WORKSPACEPATH%/a"
+            ]
+        );
         assert!(t.reference("other", "", root.path()).is_err());
+    }
+
+    /// A block ends at a line that is not one of its items, so an error
+    /// line after a warning block, or an item with no header before it, is
+    /// not read with the block's severity.
+    #[test]
+    fn a_block_ends_at_a_line_that_is_not_one_of_its_items() {
+        let t = Tables::parse(TABLE).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let stderr = "Warning: Failed to validate dependencies for target \"//w\":\n\
+                      \n\
+                      Import \"a\" from \"w/m.ts\" is an unknown dependency\n\
+                      gazelle: Error running gazelle: Import \"b\" from \"m.ts\" is an unknown dependency\n\
+                      Warning: Failed to validate dependencies for target \"//v\":\n\
+                      gazelle: free-form log\n\
+                      Import \"c\" from \"m.ts\" is an unknown dependency\n";
+        assert_eq!(
+            t.reference("ref", stderr, root.path()).unwrap().diagnostics,
+            [
+                d(Severity::Error, "import", None),
+                d(Severity::Error, "import", None),
+                d(Severity::Warning, "import", Some("w")),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unread_line_no_entry_lists_is_unclassified() {
+        let t = Tables::parse(TABLE).unwrap();
+        let unread = [
+            "gazelle: free-form log".to_owned(),
+            "gazelle: new".to_owned(),
+        ];
+        let found = t.unclassified("ref", &unread).unwrap();
+        assert_eq!(
+            found
+                .into_iter()
+                .map(|m| (m.shape, m.kind))
+                .collect::<Vec<_>>(),
+            [(Shape::StderrUnclassified, Some("gazelle: new".to_owned()))]
+        );
+        let readable = ["Import \"a\" from \"m.ts\" is an unknown dependency".to_owned()];
+        assert!(
+            t.unclassified("ref", &readable).is_err(),
+            "a recorded line the recognisers read now means the case needs settling again"
+        );
     }
 
     #[test]
@@ -563,46 +718,48 @@ mod tests {
             o(Level::Info, "core/unmergeable-expression"),
             o(Level::Error, "js/unknown-dependency"),
             o(Level::Error, "js/name-clash"),
+            o(Level::Error, "js/unknown-dependency"),
         ]);
         assert_eq!(
-            got.into_iter().collect::<Vec<_>>(),
+            got,
             [
+                d(Severity::Error, "import", Some("a")),
                 d(Severity::Error, "import", Some("a")),
                 d(Severity::Warning, "merge", Some("a")),
             ]
         );
     }
 
+    fn shapes(ms: Vec<Mismatch>) -> Vec<(Shape, Option<String>, Option<String>, Option<String>)> {
+        ms.into_iter()
+            .map(|m| (m.shape, m.path, m.kind, m.attr))
+            .collect()
+    }
+
     #[test]
     fn fails_on_a_class_or_subject_one_side_lacks() {
         let t = Tables::parse(TABLE).unwrap();
-        let want = BTreeSet::from([
-            d(Severity::Warning, "merge", Some("a")),
+        let want = [
             d(Severity::Error, "import", None),
-        ]);
-        let same_class_no_subject = BTreeSet::from([
-            d(Severity::Warning, "merge", None),
+            d(Severity::Warning, "merge", Some("a")),
+        ];
+        let same_class_no_subject = [
             d(Severity::Error, "import", Some("q")),
-        ]);
+            d(Severity::Warning, "merge", None),
+        ];
         assert!(
             t.compare("ref", &want, &same_class_no_subject, &[])
                 .unwrap()
                 .is_empty()
         );
 
-        let got = BTreeSet::from([
-            d(Severity::Warning, "merge", Some("b")),
+        let got = [
             d(Severity::Warning, "import", None),
-        ]);
-        let shapes: Vec<(Shape, Option<String>, Option<String>, Option<String>)> = t
-            .compare("ref", &want, &got, &[])
-            .unwrap()
-            .into_iter()
-            .map(|m| (m.shape, m.path, m.kind, m.attr))
-            .collect();
+            d(Severity::Warning, "merge", Some("b")),
+        ];
         let s = |v: &str| Some(v.to_owned());
         assert_eq!(
-            shapes,
+            shapes(t.compare("ref", &want, &got, &[]).unwrap()),
             [
                 (Shape::StderrMissing, None, s("import"), s("error")),
                 (Shape::StderrMissing, s("a"), s("merge"), s("warning")),
@@ -618,6 +775,32 @@ mod tests {
         assert!(t.compare("ref", &want, &got, &["nope".into()]).is_err());
     }
 
+    /// A directory named more often on one side is a mismatch per extra
+    /// message, so a missing second message about it is caught.
+    #[test]
+    fn counts_the_messages_about_each_directory() {
+        let t = Tables::parse(TABLE).unwrap();
+        let a = d(Severity::Warning, "merge", Some("a"));
+        let b = d(Severity::Warning, "merge", Some("b"));
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            shapes(
+                t.compare(
+                    "ref",
+                    &[a.clone(), a.clone(), a.clone(), b.clone()],
+                    &[a.clone(), b.clone(), b.clone()],
+                    &[]
+                )
+                .unwrap()
+            ),
+            [
+                (Shape::StderrMissing, s("a"), s("merge"), s("warning")),
+                (Shape::StderrMissing, s("a"), s("merge"), s("warning")),
+                (Shape::StderrExtra, s("b"), s("merge"), s("warning")),
+            ]
+        );
+    }
+
     #[test]
     fn refuses_a_table_with_undeclared_classes_or_bad_rules() {
         let bad = TABLE.replace(
@@ -630,8 +813,16 @@ mod tests {
             "\"header\": \"warning\", \"class\": \"merge\"",
         );
         assert!(Tables::parse(&bad).is_err());
-        let bad = TABLE.replace("\"subject\": \"label\"", "");
+        let bad = TABLE.replacen("\"subject\": \"label\"", "", 1);
         assert!(Tables::parse(&bad).is_err());
+        let bad = TABLE.replace(
+            "\"example\": \"gazelle: free-form log\"",
+            "\"example\": \"other\"",
+        );
+        assert!(
+            Tables::parse(&bad).is_err(),
+            "an example its pattern does not match"
+        );
     }
 
     #[test]

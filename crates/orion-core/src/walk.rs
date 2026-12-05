@@ -401,14 +401,15 @@ impl WalkConfig {
     }
 
     /// This configuration updated by the walk directives of `f`, the BUILD
-    /// file of `rel`. Messages go to `log`; an unknown generation mode is
+    /// file of `rel`. Messages about a directive it refuses go to `log`,
+    /// coded [`failure::INVALID_DIRECTIVE`]; an unknown generation mode is
     /// fatal.
-    fn child(
-        &self,
-        rel: &str,
-        f: Option<&File>,
-        log: &mut Vec<String>,
-    ) -> Result<WalkConfig, Coded> {
+    fn child(&self, rel: &str, f: Option<&File>, log: &mut Vec<Note>) -> Result<WalkConfig, Coded> {
+        let refused = |text: String| Note {
+            text,
+            code: Some(failure::INVALID_DIRECTIVE),
+            subject: Some(rel.to_owned()),
+        };
         let mut wc = self.clone();
         wc.ignore = false;
         let Some(f) = f else { return Ok(wc) };
@@ -430,9 +431,9 @@ impl WalkConfig {
                 "exclude" => {
                     let p = join(rel, &d.value);
                     if glob::validate(&p).is_err() {
-                        log.push(format!(
+                        log.push(refused(format!(
                             "the exclusion pattern is not valid {p:?}: syntax error in pattern"
-                        ));
+                        )));
                         continue;
                     }
                     wc.excludes.push(p);
@@ -440,19 +441,19 @@ impl WalkConfig {
                 "follow" => {
                     let p = join(rel, &d.value);
                     if glob::validate(&p).is_err() {
-                        log.push(format!(
+                        log.push(refused(format!(
                             "the follow pattern is not valid {p:?}: syntax error in pattern"
-                        ));
+                        )));
                         continue;
                     }
                     wc.follow.push(p);
                 }
                 "ignore" => {
                     if !d.value.is_empty() {
-                        log.push(format!(
+                        log.push(refused(format!(
                             "the ignore directive does not take any arguments. Did you mean to use gazelle:exclude instead? in //{} '# gazelle:ignore {}'",
                             f.pkg, d.value
-                        ));
+                        )));
                     }
                     wc.ignore = true;
                 }
@@ -986,7 +987,7 @@ impl DirCache {
         }
         let mut child_log = Vec::new();
         let child = parent_walk.child(rel, file.as_ref(), &mut child_log);
-        log.extend(child_log.into_iter().map(Logged::Log));
+        log.extend(child_log.into_iter().map(Logged::from));
         let mut walk = child?;
         if let Some(g) = &walk.gitignore
             && listing.iter().any(|(n, _)| n == ".gitignore")
@@ -1760,9 +1761,12 @@ mod tests {
         ]);
         let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
         assert_eq!(visited(&r)[0], ("i".to_owned(), false));
-        assert!(matches!(&r.visits[0].log[0], Logged::Log(t) if t.contains(
-            "Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"
-        )));
+        assert!(
+            matches!(&r.visits[0].log[0], Logged::Note(Note { text, code, subject })
+            if text.contains(
+                "Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"
+            ) && *code == Some(failure::INVALID_DIRECTIVE) && subject.as_deref() == Some("i"))
+        );
     }
 
     #[test]

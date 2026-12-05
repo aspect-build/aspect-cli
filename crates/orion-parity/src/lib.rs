@@ -117,7 +117,8 @@
 //! BUILD file content and the exit code gate ([`compare`]), and so do the
 //! messages by cause ([`stderr`]): the errors and warnings a run reports,
 //! read from Orion's structured diagnostics and from the reference's stderr
-//! through `stderr.json`'s recognisers; stdout and stderr bytes are recorded
+//! through `stderr.json`'s recognisers, every reference line read or listed
+//! as unclassified; stdout and stderr bytes are recorded
 //! but do not. `run` writes one structured result per case to a results
 //! file; `ratchet` fails when a case `scoreboard.json` records as passing did not
 //! pass, or when the scoreboard and the run disagree on which cases exist;

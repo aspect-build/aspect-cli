@@ -276,7 +276,7 @@ def _sorted_imports(imports: dict[typing.Any, list]) -> list[list]:
 def _configure(ctx: orion.ConfigureContext) -> None:
     parent = ctx.data.get("cfg")
     cfg = _root_config() if parent == None else child(parent, ctx.rel)
-    _apply_directives(cfg, ctx.directives)
+    _apply_directives(ctx, cfg, ctx.directives)
     cfg["build_file_names"] = list(ctx.build_file_names)
     ctx.data["cfg"] = cfg
     ctx.data["package_cfgs"] = ctx.data.get("package_cfgs", []) + [cfg]
@@ -324,7 +324,7 @@ def _load_tsconfig(ctx, path: str) -> typing.Any:
 
     config, err = tsconfig.parse(lambda p: ctx.extract("json", p), resolver, path)
     if config == None:
-        print("Failed to parse tsconfig file %s: %s" % (path, err))
+        ctx.report("info", "Failed to parse tsconfig file %s: %s" % (path, err), path = path, code = "tsconfig-unparsable", plain = True)
     return config
 
 def _within(rel: str, dir: str) -> bool:
@@ -818,12 +818,12 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         src = sources_by_path.get(f)
         r = _parse_result(ctx, src.extracted.module if src != None else None, cfg, source_path, state)
         for e in r["errors"]:
-            errors.append("%s: syntax error: %s" % (source_path, e))
+            errors.append((source_path, "%s: syntax error: %s" % (source_path, e)))
         for i in r["imports"]:
             _add_import(imports, i)
         modules.extend([(m, f) for m in r["modules"]])
-    for e in sorted(errors):
-        print(e)
+    for path, e in sorted(errors, key = lambda pe: pe[1]):
+        ctx.report("info", e, path = path, code = "source-parse-error", plain = True)
     if tsc != None and tsconfig.is_react(tsc["jsx"]) and [s for s in sources if _is_tsx_ext(paths.ext(s))]:
         _add_import(imports, _new_import("react", tsc["jsx"], paths.join_pkg(tsc["config_dir"], tsc["config_name"]), PACKAGE | SOURCE))
     data_paths = {paths.join_pkg(ctx.rel, d): d for d in data_files}

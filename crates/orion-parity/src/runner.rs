@@ -296,28 +296,33 @@ fn try_run_case(
     {
         let t = &check.tables;
         let want = t.reference(&case.reference, &fixture.expected_stderr, &root)?;
-        let got = engine_diagnostics(t, &case.reference, &out, &root)?;
+        let got = read_stderr(t, &case.reference, &out, &root)?;
         let skewed = case
             .stderr_skew
             .as_ref()
             .map_or(&[][..], |s| s.classes.as_slice());
-        result.add_stderr(check, t.compare(&case.reference, &want, &got, skewed)?);
+        let mut found = t.compare(&case.reference, &want.diagnostics, &got.diagnostics, skewed)?;
+        found.extend(t.unclassified(&case.reference, &want.unread)?);
+        result.add_stderr(check, found);
     }
     Ok(())
 }
 
-/// The diagnostics of `out`, an engine's run on the case rooted at `root`
-/// of reference binary `reference`: its own, or, for an engine with none
-/// such as a reference, what the reference's recognisers read in its
-/// stderr.
-pub fn engine_diagnostics(
+/// What the tables read in `out`, an engine's run on the case rooted at
+/// `root` of reference binary `reference`: its own diagnostics, or, for an
+/// engine with none such as a reference, what the reference's recognisers
+/// read in its stderr, with the lines they do not read.
+pub fn read_stderr(
     t: &stderr::Tables,
     reference: &str,
     out: &EngineOutput,
     root: &Path,
-) -> Result<BTreeSet<stderr::Diagnostic>> {
+) -> Result<stderr::Read> {
     match &out.diagnostics {
-        Some(d) => Ok(t.orion(d)),
+        Some(d) => Ok(stderr::Read {
+            diagnostics: t.orion(d),
+            unread: Vec::new(),
+        }),
         None => t.reference(reference, &out.stderr, root),
     }
 }
@@ -636,6 +641,49 @@ mod tests {
             run(&unchecked, crate::stderr::Mode::Enforce).status,
             Status::Pass
         );
+    }
+
+    /// A reference line no recogniser reads fails the case until the
+    /// table's `unclassified` list names it.
+    #[test]
+    fn a_reference_line_no_table_entry_names_fails_the_case() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "fixtures/s/a/WORKSPACE", "");
+        write(
+            dir.path(),
+            "fixtures/s/a/expectedStderr.txt",
+            "gazelle: a new kind of line\n",
+        );
+        let table = |unclassified: &str| {
+            format!(
+                r#"{{"version": 1, "classes": {{}}, "orion": {{}}, "references": {{"g": []}},
+                    "binaries": {{"gazelle-v2": ["g"]}}, "unclassified": [{unclassified}]}}"#
+            )
+        };
+        let c = case("s/a", "fixtures/s/a", &[]);
+        let run = || {
+            let check =
+                crate::stderr::Check::load(dir.path(), crate::stderr::Mode::Enforce).unwrap();
+            run_case_keeping(&StubEngine, dir.path(), &c, None, Some(&check))
+        };
+
+        write(dir.path(), crate::stderr::FILE, &table(""));
+        let r = run();
+        assert_eq!(r.status, Status::Fail);
+        assert_eq!(r.mismatches[0].shape, Shape::StderrUnclassified);
+        assert_eq!(
+            r.mismatches[0].kind.as_deref(),
+            Some("gazelle: a new kind of line")
+        );
+
+        write(
+            dir.path(),
+            crate::stderr::FILE,
+            &table(
+                r#"{"reference": "g", "pattern": "^gazelle: a new", "example": "gazelle: a new kind of line", "why": "w"}"#,
+            ),
+        );
+        assert_eq!(run().status, Status::Pass);
     }
 
     #[test]

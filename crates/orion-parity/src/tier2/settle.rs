@@ -3,7 +3,8 @@
 //! 0 and leaves every BUILD file as the pinned commit has it, else a baseline
 //! patch from the checked-in BUILD files to the reference's, under
 //! `orion/parity/baselines/`, and its exit code; and the reference's
-//! messages by cause, read from its stderr ([`crate::stderr`]).
+//! messages by cause, read from its stderr ([`crate::stderr`]), with the
+//! lines of it no recogniser reads.
 //!
 //! A tier-3 case with a `reference_skew`, an instance of a known difference,
 //! is settled with Orion's output instead ([`crate::engine::DEFAULT`]), and
@@ -57,9 +58,9 @@ struct Settled {
     expected: String,
     exit_code: i32,
     patch: Option<Vec<u8>>,
-    /// The reference's messages by cause; None for a case settled with
-    /// Orion's output.
-    diagnostics: Option<Vec<crate::stderr::Diagnostic>>,
+    /// What the tables read in the reference's stderr; None for a case
+    /// settled with Orion's output.
+    read: Option<crate::stderr::Read>,
 }
 
 pub fn command(
@@ -175,7 +176,12 @@ pub fn command(
                 }
                 rc.cases[c].expected = Some(s.expected);
                 rc.cases[c].exit_code = s.exit_code;
-                rc.cases[c].stderr_diagnostics = s.diagnostics;
+                let (diagnostics, unread) = match s.read {
+                    Some(r) => (Some(r.diagnostics), r.unread),
+                    None => (None, Vec::new()),
+                };
+                rc.cases[c].stderr_diagnostics = diagnostics;
+                rc.cases[c].stderr_unread = unread;
             }
             manifest.put(rc);
         }
@@ -224,8 +230,8 @@ pub fn command(
     })
 }
 
-/// Settles case `c` of `rc` with `reference`'s output and its messages by
-/// cause, which `tables` reads from its stderr, or, for a case with a
+/// Settles case `c` of `rc` with `reference`'s output, its messages by
+/// cause and the lines of its stderr `tables` does not read, or, for a case with a
 /// `reference_skew`, with `orion`'s output and no messages, failing when
 /// the reference's output agrees.
 fn settle_one(
@@ -245,20 +251,16 @@ fn settle_one(
     if case::digest(&changes) != cr.input {
         bail!("the recipe no longer produces its recorded input; re-run `tier2 cases`");
     }
-    type Run = (i32, patch::Files, Vec<crate::stderr::Diagnostic>);
+    type Run = (i32, patch::Files, crate::stderr::Read);
     let run = |engine: &dyn Engine| -> Result<Run> {
         let m = case::materialize(tree, &changes)?;
         let out = case::run_engine(engine, rc, &cr.extra_arguments, &m.root);
-        let diagnostics = crate::runner::engine_diagnostics(tables, &rc.reference, &out, &m.root)?;
-        Ok((
-            out.exit_code,
-            super::tree::build_files(&m.root)?,
-            diagnostics.into_iter().collect(),
-        ))
+        let read = crate::runner::read_stderr(tables, &rc.reference, &out, &m.root)?;
+        Ok((out.exit_code, super::tree::build_files(&m.root)?, read))
     };
-    let (exit_code, got, diagnostics) = run(reference)?;
-    let (exit_code, got, diagnostics) = match &cr.reference_skew {
-        None => (exit_code, got, Some(diagnostics)),
+    let (exit_code, got, read) = run(reference)?;
+    let (exit_code, got, read) = match &cr.reference_skew {
+        None => (exit_code, got, Some(read)),
         Some(skew) => {
             let (e, g, _) = run(orion)?;
             if (e, &g) == (exit_code, &got) {
@@ -274,14 +276,14 @@ fn settle_one(
             expected: CHECKED_IN.into(),
             exit_code: 0,
             patch: None,
-            diagnostics,
+            read,
         });
     }
     Ok(Settled {
         expected: baseline_path(&cr.id),
         exit_code,
         patch: Some(patch::diff(&tree.build_files, &got)),
-        diagnostics,
+        read,
     })
 }
 

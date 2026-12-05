@@ -301,8 +301,8 @@ def _apply_group_map_kind(c: dict[str, typing.Any], value: str) -> None:
         kinds = kinds + [kind]
     g["kind_map"] = {"key": key, "kind": None if kind == "ts_project" else kind, "kinds": kinds}
 
-def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
-    """`readDirectives`: each JS directive of the directory, in file order, then each group `map_kind` (`_apply_group_map_kind`), once the directory's groups and naming are set."""
+def apply_directives(ctx: orion.ConfigureContext, c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
+    """`readDirectives`: each JS directive of the directory, in file order, then each group `map_kind` (`_apply_group_map_kind`), once the directory's groups and naming are set. A value it ignores is reported on `ctx` as aspect-gazelle prints it, coded `invalid-directive`."""
     group_map_kinds = []
     for d in directives:
         key = d.key
@@ -347,12 +347,12 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
                 tc = _group_tsconfig(c, group)
                 tc["ignored"] = tc["ignored"] + [prop]
             else:
-                print("Unknown ts_project attribute to ignore: %s\n\nIgnored attributes must be the ts_project attribute, not the tsconfig.json option name" % go_quote(prop))
+                ctx.report("info", "Unknown ts_project attribute to ignore: %s\n\nIgnored attributes must be the ts_project attribute, not the tsconfig.json option name" % go_quote(prop), code = "invalid-directive", plain = True)
         elif key == "js_tsconfig_package_deps":
             c["tsconfig_package_deps"] = _read_enabled(key, d.value)
         elif key == "js_ignore_imports":
             if not orion.glob.valid(value.strip()):
-                print("Invalid js ignore import glob: %s" % value)
+                ctx.report("info", "Invalid js ignore import glob: %s" % value, code = "invalid-directive", plain = True)
             else:
                 c["ignores"] = c["ignores"] + [value.strip()]
         elif key == "js_resolve":
@@ -363,7 +363,7 @@ def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> 
             # aspect-gazelle prints the empty label `label.Parse` returns with its error as `//:`.
             label = _parse_label(parts[1], "invalid label for directive \"js_resolve\": //: - ")
             if not orion.glob.valid(parts[0].strip()):
-                print("Invalid js resolve glob: %s" % parts[0])
+                ctx.report("info", "Invalid js resolve glob: %s" % parts[0], code = "invalid-directive", plain = True)
             else:
                 c["resolves"] = c["resolves"] + [[parts[0].strip(), label]]
         elif key == "js_validate_import_statements":

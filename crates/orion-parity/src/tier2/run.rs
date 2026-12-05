@@ -325,13 +325,14 @@ fn run_case(
         };
         if let Some(want) = &cr.stderr_diagnostics {
             let t = &check.tables;
-            let want = want.iter().cloned().collect();
-            let got = crate::runner::engine_diagnostics(t, &rc.reference, &out, &m.root)?;
+            let got = crate::runner::read_stderr(t, &rc.reference, &out, &m.root)?;
             let skewed = cr
                 .stderr_skew
                 .as_ref()
                 .map_or(&[][..], |s| s.classes.as_slice());
-            result.add_stderr(check, t.compare(&rc.reference, &want, &got, skewed)?);
+            let mut found = t.compare(&rc.reference, want, &got.diagnostics, skewed)?;
+            found.extend(t.unclassified(&rc.reference, &cr.stderr_unread)?);
+            result.add_stderr(check, found);
         }
         Ok(())
     })();

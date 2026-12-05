@@ -50,10 +50,12 @@
 //!   settle` records, and which the plan's known differences must name too;
 //!   and optionally `note`, what is known of the finding's cause.
 //! - `stderr_diagnostics` is the reference's messages by cause, from its
-//!   stderr ([`crate::stderr`]), which `tier2 settle` records with
-//!   `expected` (and `tier2 settle --resettle` again after the recognisers
-//!   change); `tier2 run` holds the engine's to them. A case may carry
-//!   `stderr_skew`, the classes in which its messages may differ, with why.
+//!   stderr ([`crate::stderr`]), and `stderr_unread` the lines of it no
+//!   recogniser reads, which `tier2 settle` records with `expected` (and
+//!   `tier2 settle --resettle` again after the recognisers change); `tier2
+//!   run` holds the engine's messages to the first and the second to the
+//!   table's `unclassified` list. A case may carry `stderr_skew`, the
+//!   classes in which its messages may differ, with why.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -128,6 +130,10 @@ pub struct CaseRecipe {
     /// output is not the reference's (a `reference_skew`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stderr_diagnostics: Option<Vec<crate::stderr::Diagnostic>>,
+    /// The lines of the reference's stderr no recogniser reads, recorded
+    /// with `stderr_diagnostics`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stderr_unread: Vec<String>,
     /// The diagnostic classes whose stderr mismatches the case allows, and
     /// why.
     #[serde(default, skip_serializing_if = "Option::is_none")]

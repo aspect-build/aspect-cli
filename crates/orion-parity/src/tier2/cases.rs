@@ -213,6 +213,7 @@ fn build(
             reference_skew: None,
             note: None,
             stderr_diagnostics: kept.and_then(|c| c.stderr_diagnostics.clone()),
+            stderr_unread: kept.map(|c| c.stderr_unread.clone()).unwrap_or_default(),
             stderr_skew: kept.and_then(|c| c.stderr_skew.clone()),
         });
     }
@@ -224,6 +225,7 @@ fn build(
                 c.expected = None;
                 c.exit_code = 0;
                 c.stderr_diagnostics = None;
+                c.stderr_unread = Vec::new();
             }
             rc.cases.push(c);
         }

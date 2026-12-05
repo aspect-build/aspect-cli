@@ -964,6 +964,7 @@ fn record(
             reference_skew: None,
             note: None,
             stderr_diagnostics: None,
+            stderr_unread: Vec::new(),
             stderr_skew: None,
         });
         manifest.put(rc);

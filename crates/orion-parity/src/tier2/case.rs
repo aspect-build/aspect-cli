@@ -461,6 +461,7 @@ mod tests {
             reference_skew: None,
             note: None,
             stderr_diagnostics: None,
+            stderr_unread: Vec::new(),
             stderr_skew: None,
         };
         let changes = tree.recipe_changes(&parity, "r", &cr).unwrap();
