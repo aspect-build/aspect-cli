@@ -312,6 +312,86 @@ mod tests {
         })
     }
 
+    /// Runs `code` as [`configure`] does and returns the layer it leaves with
+    /// its entries and, to check them against, the whole-value conversion of
+    /// the dict `code` left.
+    fn configure_and_convert(
+        data: &Data,
+        code: &str,
+    ) -> (Data, Vec<(String, AttrValue)>, Vec<(String, AttrValue)>) {
+        Module::with_temp_heap(|m| {
+            let d = data.thaw(m.heap());
+            m.set("d", d);
+            let ast = AstModule::parse("t.axl", code.to_owned(), &Dialect::Extended).unwrap();
+            Evaluator::new(&m)
+                .eval_module(ast, &Globals::standard())
+                .unwrap();
+            let want = crate::generate::dict_entries(d).unwrap();
+            let layer = data.after_configure(d).unwrap();
+            let got = layer.entries().unwrap();
+            (layer, got, want)
+        })
+    }
+
+    /// Each layer of a chain of `configure` calls holds what converting its
+    /// whole dict gives, however its values share parts with its ancestors',
+    /// and building a layer, or a sibling of one, off a layer changes no
+    /// ancestor.
+    #[test]
+    fn a_layer_holds_what_converting_its_whole_dict_gives() {
+        let chain = [
+            // Nested dicts, a list of a dict, and a tuple.
+            "d['cfg'] = {'rel': '', 'srcs': ['a', 'b'], 'n': {'x': (1, 2), 'y': None}}\n\
+             d['cfgs'] = [d['cfg']]\n\
+             d['t'] = (1, 'a', [2])",
+            // A nested dict overridden in a copy; one value used twice.
+            "c = dict(d['cfg'])\n\
+             c['rel'] = 'x'\n\
+             c['n'] = dict(c['n'])\n\
+             c['n']['x'] = c['n']['x'] + [3]\n\
+             d['cfg'] = c\n\
+             d['cfgs'] = d['cfgs'] + [c, c]",
+            // A prepended list, a value moved to another key, and a pop.
+            "d['cfgs'] = [d['cfg']] + d['cfgs']\n\
+             d['moved'] = d['cfg']['n']\n\
+             d.pop('t')",
+            // A key popped and set again, and a dict's values swapped.
+            "c = dict(d['cfg'])\n\
+             c.pop('srcs')\n\
+             c['srcs'] = ['z'] + d['cfg']['srcs']\n\
+             d['cfg'] = c\n\
+             d['moved'] = {'x': d['moved']['y'], 'y': d['moved']['x']}",
+            // A slice, and one list used twice under another key.
+            "d['cfgs'] = d['cfgs'][1:]\n\
+             d['t'] = d['cfgs']\n\
+             d['l'] = [d['t'], d['t'], d['cfg']['n']]",
+            // Values moved between keys, and a rebuilt list.
+            "d['cfg'] = {'rel': d['cfg']['rel'], 'srcs': 1, 'n': d['cfg']['srcs']}\n\
+             d['cfgs'] = [x for x in d['cfgs']]",
+            "d.clear()\nd['a'] = 1",
+        ];
+        let mut layers = Vec::new();
+        let mut data = Data::default();
+        for code in chain {
+            let (layer, got, want) = configure_and_convert(&data, code);
+            assert_eq!(got, want, "{code}");
+            layers.push((layer.clone(), want));
+            data = layer;
+        }
+        drop(data);
+        for (layer, want) in &layers {
+            assert_eq!(&layer.entries().unwrap(), want);
+        }
+        let sibling = "for k in list(d.keys()):\n  v = d[k]\n  d[k] = [v, v]\n";
+        for (i, (layer, _)) in layers.iter().enumerate() {
+            let (_, got, want) = configure_and_convert(layer, sibling);
+            assert_eq!(got, want, "a sibling of layer {i}");
+            for (ancestor, want) in &layers[..=i] {
+                assert_eq!(&ancestor.entries().unwrap(), want);
+            }
+        }
+    }
+
     /// The frozen value of `key` in `data`, by identity.
     fn value_of<'a>(data: &'a Data, key: &str) -> Value<'a> {
         DictRef::from_value(data.dict.as_ref().unwrap().value())
