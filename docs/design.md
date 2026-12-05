@@ -121,6 +121,7 @@ A command group is a command but not a task: it exists because tasks name it in 
 | Field | Effect |
 |---|---|
 | `keep_history` | Whether a run keeps an entry in the task history (`aspect history`): its record, its output and its builds' files. Default `True`. With `False` the run writes nothing there and its builds' logs go to the temp dir; the `aspect history` tasks set it, as they only read the history. |
+| `quiet` | A successful run prints only the task's own output, without Aspect's header, phase lines, verdict or end-of-run tips; a failed run still ends on its verdict. For small tasks whose output is their answer. Default `False`. See [`docs/axl.md`](axl.md) §20. |
 
 #### CLI arguments
 

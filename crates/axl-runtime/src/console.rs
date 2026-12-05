@@ -58,6 +58,14 @@
 //! Overrides are compiled when the console is resolved, so a syntax error fails
 //! the run before the task starts rather than mid-task.
 //!
+//! A quiet console ([`Console::with_quiet`], a task declared `task(quiet =
+//! True)`) renders `banner`, `header`, `phase` and `progress` blank, since
+//! they print before the run's outcome is known, and `verdict` and `outcome`
+//! blank for a run that passed, whatever the layout: a successful run shows
+//! only the task's own output, and any other still ends on its verdict. Where
+//! Buildkite sections open, the section slots keep their titles as for any
+//! blank render.
+//!
 //! A console never reads the process: whether it colors, which CI host it is
 //! on, whether a coding agent runs it and the environment's verbose level
 //! come from the [`Host`] it is built with,
@@ -727,6 +735,9 @@ pub struct Console {
     /// The `Console` feature's `expand_last_phase_group_on_failure`: `None` for
     /// `auto`; see [`Console::expand_last_phase_group_on_failure`].
     expand_last_phase_group_on_failure: Option<bool>,
+    /// Whether the framing of a successful run is left out; see
+    /// [`Console::with_quiet`].
+    quiet: bool,
 }
 
 /// The log groups a task has opened so far.
@@ -832,6 +843,37 @@ impl Console {
             expand_groups: BTreeSet::new(),
             collapse_groups: BTreeSet::new(),
             expand_last_phase_group_on_failure: None,
+            quiet: false,
+        }
+    }
+
+    /// This console quiet or not: quiet, it renders the slots that frame a
+    /// run (`banner`, `header`, `phase`, `progress`) blank, and `verdict` and
+    /// `outcome` blank when the context's `verdict` is `passed`, so a
+    /// successful run prints only the task's own output and a failed,
+    /// flagged or cancelled one still ends on its verdict. For a task
+    /// declared `task(quiet = True)` that the `Console` feature leaves quiet.
+    pub fn with_quiet(mut self, quiet: bool) -> Console {
+        self.quiet = quiet;
+        self
+    }
+
+    /// Whether this console is quiet ([`Console::with_quiet`]).
+    pub fn quiet(&self) -> bool {
+        self.quiet
+    }
+
+    /// Whether a quiet console leaves `slot` out for `context`.
+    fn hushed(&self, slot: Slot, context: &JinjaValue) -> bool {
+        if !self.quiet {
+            return false;
+        }
+        match slot {
+            Slot::Banner | Slot::Header | Slot::Phase | Slot::Progress => true,
+            Slot::Verdict | Slot::Outcome => context
+                .get_attr("verdict")
+                .is_ok_and(|v| v.as_str() == Some("passed")),
+            Slot::Section | Slot::Tip => false,
         }
     }
 
@@ -1085,8 +1127,9 @@ impl Console {
     /// Render `slot` with `context`, plus the shared `buildkite` and `task`
     /// keys; `buildkite` is whether the section slots open Buildkite sections
     /// ([`Console::buildkite_groups`]), which is what picks their layout.
-    /// Returns `""` for a slot the layout leaves blank, except where Buildkite
-    /// needs the line to open a section.
+    /// Returns `""` for a slot the layout leaves blank, or a quiet console
+    /// leaves out ([`Console::with_quiet`]), except where Buildkite needs the
+    /// line to open a section.
     pub fn render(&self, slot: Slot, context: JinjaValue) -> String {
         let context = minijinja::value::merge_maps([
             minijinja::context! {
@@ -1097,6 +1140,7 @@ impl Console {
             JinjaValue::from_serialize(&self.styles),
         ]);
         let rendered = match self.overrides.get(&slot) {
+            _ if self.hushed(slot, &context) => String::new(),
             None => render_builtin(self.preset, slot, &context),
             Some(template) => render_str(template, &context).unwrap_or_else(|e| {
                 self.warn_once(slot, &e);

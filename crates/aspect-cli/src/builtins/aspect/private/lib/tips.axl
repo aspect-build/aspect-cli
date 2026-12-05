@@ -1353,6 +1353,11 @@ def _insert_born(items: list, item, born: dict, births: list, key_of):
             return
     items.append(item)
 
+def _quiet_pass(ctx: TaskContext, conclusion: TaskConclusion) -> bool:
+    """Whether a quiet task's run passed (`ctx.console.quiet`), so its
+    end-of-run tips are left out with the rest of its framing."""
+    return ctx.console.quiet and conclusion.exit_code == 0 and not conclusion.flagged
+
 def _tips_impl(ctx):
     """Owner feature impl. Holds the per-task tips, the silenced ids and
     what the terminal has shown in closure state. At bind time reads the
@@ -1360,7 +1365,8 @@ def _tips_impl(ctx):
     propagate, and the `config.json` files' `tips.silence`, warning about an
     invalid one; the silenced ids are the union (`silence_sources`).
     Registers the end of the task's terminal output (see `_finish`) as a
-    post-task hook, so it runs however the task ended."""
+    post-task hook, so it runs however the task ended, but for a quiet
+    task's run that passed (`_quiet_pass`), which ends on its own output."""
     state = []
 
     # What silencing an id set aside: its stored tips, its `shows` entry and
@@ -1720,7 +1726,7 @@ def _tips_impl(ctx):
     ctx.traits[_TipsTrait]._set_auto_print = _set_auto_print
     ctx.traits[_TipsTrait]._set_sink = _set_sink
     ctx.traits[_TipsTrait]._finish = _finish
-    ctx.hooks.post_task(lambda task_ctx, _conclusion: _finish(task_ctx))
+    ctx.hooks.post_task(lambda task_ctx, conclusion: None if _quiet_pass(task_ctx, conclusion) else _finish(task_ctx))
 
 Tips = feature(
     display_name = "Tips",

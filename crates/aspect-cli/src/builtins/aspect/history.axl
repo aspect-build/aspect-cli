@@ -156,6 +156,7 @@ history_list = task(
     description = "List the task runs the history keeps for this workspace (outside one, this directory), newest first: when each started (local time), how it ended, how long it took, the task and its command line, redacted. By default the runs that started Bazel, or the runs of the tasks the History feature's `main_tasks` names in config.axl; `--all-tasks` lists every run. Runs whose files a prune removed are still listed, from the record kept of them; runs a newer aspect recorded are counted on stderr.",
     implementation = _list_impl,
     keep_history = False,
+    quiet = True,
     args = {
         "all_tasks": args.boolean(default = False, description = "Every task's runs, not only those the default listing shows (the runs that started Bazel, or those of the History feature's `main_tasks`)."),
         "kind": args.string(default = "", description = "Only runs of this task, as typed after `aspect` (`build`, `worktree add`) or by its kind, in place of the default listing."),
@@ -179,6 +180,7 @@ history_info = task(
     description = "Print one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure or when that build's files were removed (a task keeps the files of its newest 10 builds), and where the run's files are.",
     implementation = _info_impl,
     keep_history = False,
+    quiet = True,
     args = {
         "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
         "output": _OUTPUT,
@@ -209,6 +211,7 @@ history_open = task(
     description = "Open one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history info` finds it), in the Aspect terminal UI's run view, as it ran, whatever the `tui` setting; Esc leaves. It needs a terminal the TUI can take: it refuses with `--tui=false`, in a pipe, in CI, under a coding agent, with `TERM` unset or `dumb`, or on a terminal under 40x12, saying why, points at `aspect history info` and exits 2; an unknown run exits 1.",
     implementation = _open_impl,
     keep_history = False,
+    quiet = True,
     args = {
         "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
     },

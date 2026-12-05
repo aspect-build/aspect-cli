@@ -621,3 +621,42 @@ shell = task(
     implementation = _shell_impl,
 )
 ```
+
+**§20 Quiet tasks.** `task(quiet = True)` is for a small task whose output
+is its answer, such as `aspect auth status` or `aspect history list`. A run
+that passes prints only the task's own output: no banner, `▸ Running …`
+header, phase lines, closing verdict or end-of-run tips, under every
+preset. A run that fails, is flagged or is cancelled still ends on its
+verdict (`✗ Failed … (exit 1)`) and its tips, and an error still prints
+itself, so a failure is never silent. The rule is the declaration alone, never how long the run took or
+what it ran, so the output is the same on every machine: leave a task that
+builds or runs long unmarked, as its verdict and timing are worth reading.
+
+Nothing else changes: the run keeps its history record, `--output=json`
+and other stdout are the task's own, the TUI's pane shows the block's
+input line and the output (and the verdict of a failure), and on Buildkite
+the log sections still open. `ctx.console.quiet` is true for such a run,
+so a post-task hook that prints around every task can leave its line out
+when the run passed:
+
+```python
+def _post(ctx: TaskContext, outcome: TaskConclusion):
+    if ctx.console.quiet and outcome.exit_code == 0 and not outcome.flagged:
+        return
+    print("ended with " + str(outcome.exit_code))
+```
+
+A user who wants the framing back sets the `Console` feature's
+`quiet_tasks = False` (`--console:quiet-tasks=false`). `aspect describe`
+reports each task's `quiet`. The builtin quiet tasks are `auth status`,
+`history list`, `history info`, `history open`, `worktree list`,
+`worktree path`, `worktree inspect`, `setup workspace-data` and
+`github token`.
+
+```python
+whoami = task(
+    summary = "Print who you are logged in as",
+    quiet = True,
+    implementation = _whoami_impl,
+)
+```

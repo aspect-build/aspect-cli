@@ -106,6 +106,9 @@ pub trait TaskLike<'v> {
     /// their run view from their start, or with the terminal to
     /// themselves ([`TaskDisplay`]).
     fn display(&self) -> TaskDisplay;
+    /// Whether a successful run prints only the task's own output, without
+    /// Aspect's lines around it (the `quiet=` kwarg).
+    fn quiet(&self) -> bool;
     /// Whether it is one of the CLI's internal tasks, as registered
     /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
     fn internal(&self) -> bool {
@@ -201,6 +204,7 @@ pub struct Task<'v> {
     pub(super) keep_history: bool,
     #[trace(static)]
     pub(super) display: TaskDisplay,
+    pub(super) quiet: bool,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
@@ -267,6 +271,7 @@ impl<'v> Task<'v> {
             show_task_options: frozen.show_task_options,
             keep_history: frozen.keep_history,
             display: frozen.display,
+            quiet: frozen.quiet,
             group: frozen.group.clone(),
             kind: RefCell::new(frozen.kind.clone()),
             path: frozen.path.clone(),
@@ -303,6 +308,9 @@ impl<'v> TaskLike<'v> for Task<'v> {
     }
     fn display(&self) -> TaskDisplay {
         self.display
+    }
+    fn quiet(&self) -> bool {
+        self.quiet
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -386,6 +394,7 @@ impl<'v> values::Freeze for Task<'v> {
             show_task_options: self.show_task_options,
             keep_history: self.keep_history,
             display: self.display,
+            quiet: self.quiet,
             group: self.group,
             kind: self.kind.into_inner(),
             path: self.path,
@@ -408,6 +417,7 @@ pub struct FrozenTask {
     pub(super) keep_history: bool,
     #[trace(static)]
     pub(super) display: TaskDisplay,
+    pub(super) quiet: bool,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -465,6 +475,9 @@ impl<'v> TaskLike<'v> for FrozenTask {
     }
     fn display(&self) -> TaskDisplay {
         self.display
+    }
+    fn quiet(&self) -> bool {
+        self.quiet
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -545,8 +558,9 @@ fn resolve_task_metadata(
 }
 
 /// Build a fresh `Task<'v>` that aliases `base`. The alias shares the base's
-/// `implementation` callable and its `show_task_options`, `keep_history` and
-/// `display` settings (all properties of the shared implementation), and its
+/// `implementation` callable and its `show_task_options`, `keep_history`,
+/// `display` and `quiet` settings (all properties of the shared
+/// implementation), and its
 /// `category` unless `category` is given (`Some("")` makes it
 /// uncategorised). It inherits nothing else: `kind`, `group`, `summary`,
 /// `description` and `friendly_kind` come from the alias's own kwargs. An
@@ -606,6 +620,7 @@ fn build_alias<'v>(
         show_task_options: base.show_task_options(),
         keep_history: base.keep_history(),
         display: base.display(),
+        quiet: base.quiet(),
         group,
         kind: RefCell::new(kind),
         path: Env::current_script_path(eval)?,
@@ -747,6 +762,14 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   the terminal to a program it runs (`aspect run`). Such a task never runs as a
     ///   child of a screen that holds the terminal (the TUI): the TUI gives it the
     ///   terminal instead. Any other value fails at load.
+    /// - `quiet`: a successful run prints only the task's own output, without Aspect's
+    ///   lines around it: no banner, header, phase lines, closing verdict or end-of-run
+    ///   tips. A run that fails, is flagged or is cancelled still prints its closing
+    ///   verdict and tips, and an error still prints itself, so a failure is never silent.
+    ///   For a small task whose output is its answer (`aspect auth status`, `aspect
+    ///   history list`); not for one that builds or runs long, whose verdict and timing
+    ///   are worth reading. The `Console` feature's `quiet_tasks = False`
+    ///   (`--console:quiet-tasks=false`) frames such a task as any other. Default `False`.
     ///
     /// ## Traits
     ///
@@ -797,6 +820,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] show_task_options: bool,
         #[starlark(require = named, default = true)] keep_history: bool,
         #[starlark(require = named, default = "pane")] display: &str,
+        #[starlark(require = named, default = false)] quiet: bool,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let (friendly_kind, category) =
@@ -862,6 +886,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             show_task_options,
             keep_history,
             display,
+            quiet,
             group: group.items,
             kind: RefCell::new(kind),
             path: Env::current_script_path(eval)?,
@@ -1018,6 +1043,25 @@ prompts_alias = prompts.alias()
         ] {
             assert_eq!(display(symbol), want, "{symbol}");
         }
+    }
+
+    #[test]
+    fn quiet_defaults_off_and_is_inherited_by_aliases() {
+        let quiet = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+hushed = task(implementation = _impl, quiet = True)
+plain_alias = plain.alias()
+hushed_alias = hushed.alias()
+"#,
+            )
+            .with_value(symbol, |v| super::try_as_task(v).expect("a task").quiet())
+        };
+        assert!(!quiet("plain"));
+        assert!(quiet("hushed"));
+        assert!(!quiet("plain_alias"));
+        assert!(quiet("hushed_alias"));
     }
 
     #[test]

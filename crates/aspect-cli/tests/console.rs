@@ -12,6 +12,10 @@
 //! comes from: the command line, `ASPECT_FILE_HYPERLINK_FORMAT`, the `editor`
 //! in the user's `~/.aspect/config.json` (a temp `$HOME`), the one in the
 //! repository's `.aspect/config.json`, or `config.axl`.
+//!
+//! A task declared `task(quiet = True)` prints only its own output when it
+//! passes, under every layout, and still ends on its verdict, tips and all,
+//! when it fails; its history record is kept as any task's.
 
 mod common;
 
@@ -22,6 +26,7 @@ use std::process::Output;
 const TASKS: &str = r#"
 load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_section", "warn")
 load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
+load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -135,6 +140,26 @@ def _twins(ctx):
     return 0
 
 twins = task(implementation = _twins, summary = "Two phases titled alike.")
+
+def _answer(ctx):
+    if ctx.args.phase:
+        ph = phases.new(ctx, {})
+        ph.update("running", "phase progress", phase = Phase(name = "work"))
+    if ctx.args.tip:
+        add_tip(ctx, id = "quiet-tip", severity = TIP_SUGGESTION, title = "a tip at the end", body = "its body", show = TIP_SHOW_END)
+    ctx.std.io.stdout.write("quiet=%s\n" % ctx.console.quiet)
+    print("the answer")
+    return ctx.args.code
+
+_ANSWER_ARGS = {
+    "code": args.int(default = 0),
+    "phase": args.boolean(default = False),
+    "tip": args.boolean(default = False),
+}
+
+answer = task(implementation = _answer, summary = "Print an answer, quietly.", quiet = True, args = _ANSWER_ARGS)
+
+loud_answer = task(implementation = _answer, summary = "Print an answer, framed.", args = _ANSWER_ARGS)
 
 passthrough_conclude = task(
     implementation = _conclude,
@@ -1675,4 +1700,119 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
             );
         }
     }
+}
+
+/// A quiet task that passes prints only its own lines, under every layout,
+/// with a phase and an end-of-run tip too: no banner, header, phase lines,
+/// verdict or tips. `ctx.console.quiet` says so.
+#[test]
+fn a_quiet_task_that_passes_prints_only_its_own_output() {
+    for preset in ["", "full", "emoji", "compact", "agent", "silent"] {
+        let flag = format!("--console:template-preset={preset}");
+        let args: Vec<&str> = if preset.is_empty() {
+            vec!["answer", "--tip"]
+        } else {
+            vec!["answer", "--tip", &flag]
+        };
+        let output = run("", &args, false);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{preset}: {}",
+            stderr(&output)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "quiet=True\n",
+            "{preset}"
+        );
+        assert_eq!(stderr(&output), "the answer\n", "{preset}");
+    }
+    let output = run("", &["answer", "--phase", "--tip"], false);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "the answer\n");
+}
+
+/// A quiet task that fails still ends on its verdict, and its end-of-run
+/// tips print; `quiet_tasks = False`, on the command line or in
+/// `config.axl`, frames it as any task, whatever its outcome.
+#[test]
+fn a_quiet_task_that_fails_ends_on_its_verdict() {
+    let output = run("", &["answer", "--code", "3", "--tip"], false);
+    assert_eq!(output.status.code(), Some(3));
+    let err = without_colour(&stderr(&output));
+    assert!(err.starts_with("the answer\n"), "{err}");
+    assert!(err.contains("\n✗ Failed answer"), "{err}");
+    assert!(err.contains(" (exit 3) in "), "{err}");
+    assert!(err.contains("TIP[quiet-tip]"), "{err}");
+    assert!(!err.contains("Running"), "{err}");
+
+    for (config, args) in [
+        ("", &["answer", "--tip", "--console:quiet-tasks=false"][..]),
+        (
+            "ctx.features[Console].args.quiet_tasks = False",
+            &["answer", "--tip"][..],
+        ),
+    ] {
+        let output = run(config, args, false);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "quiet=False\n");
+        let err = without_colour(&stderr(&output));
+        assert!(err.contains("▸ Running answer"), "{config}: {err}");
+        assert!(err.contains("✓ Passed answer"), "{config}: {err}");
+        assert!(err.contains("TIP[quiet-tip]"), "{config}: {err}");
+    }
+}
+
+/// On Buildkite a quiet task's log sections still open, as under every
+/// layout, titled as a framed task's are; only the verdict line is left
+/// out.
+#[test]
+fn a_quiet_task_on_buildkite_keeps_its_sections() {
+    let output = run("", &["answer"], true);
+    assert_eq!(output.status.code(), Some(0));
+    let err = without_colour(&stderr(&output));
+    assert!(err.starts_with("--- :aspect: Running answer"), "{err}");
+    assert!(err.lines().any(|l| l == "+++ ✓ Passed"), "{err}");
+    assert!(!err.contains("Passed answer"), "{err}");
+}
+
+/// A quiet task's run is kept in the history as a framed one's is, the
+/// same record with the same outcome; its output is its own lines.
+#[test]
+fn a_quiet_task_keeps_its_history_record() {
+    let history = tempfile::tempdir().expect("history");
+    let mut records = Vec::new();
+    for task in ["answer", "loud-answer"] {
+        let before = common::history_entries(history.path());
+        let output = run_with_env(
+            "",
+            &[task],
+            false,
+            &[("ASPECT_HISTORY_DIR", history.path().to_str().unwrap())],
+        );
+        assert_eq!(output.status.code(), Some(0), "{task}: {}", stderr(&output));
+        let entry = common::history_entries(history.path())
+            .into_iter()
+            .find(|e| !before.contains(e))
+            .unwrap_or_else(|| panic!("{task}: a new entry"));
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(entry.join("task.json")).expect("task.json"))
+                .expect("a record");
+        let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+        records.push((task, record, log));
+    }
+    let (_, quiet, quiet_log) = &records[0];
+    let (_, loud, loud_log) = &records[1];
+    let keys = |r: &serde_json::Value| r.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(quiet), keys(loud));
+    for field in ["status", "exit_code", "cancelled"] {
+        assert_eq!(quiet[field], loud[field], "{field}");
+    }
+    assert_eq!(quiet["task"]["kind"], "answer");
+    assert_eq!(without_colour(quiet_log), "quiet=True\nthe answer\n");
+    assert!(
+        without_colour(loud_log).contains("Passed loud-answer"),
+        "{loud_log}"
+    );
 }
