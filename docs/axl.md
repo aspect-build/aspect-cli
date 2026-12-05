@@ -416,6 +416,26 @@ seconds after the signal is ended at its next blocking call with exit 130 (143
 for SIGTERM): post-task hooks, `ctx.defer` callbacks and the bookend still run,
 and `catch` never swallows it. A second Ctrl+C ends everything at once.
 
+A stop that comes before the task begins, while the CLI loads its AXL files
+or runs the `config.axl` files or the features, gets no grace: the rest of
+the start-up is skipped and the task never runs. What a config or feature is
+running ends at its next blocking call or evaluation step, once the processes
+it spawned have ended on the stop (at most about 2s, their SIGTERM rung), so
+its waits on them usually return how they ended; an AXL file being loaded
+still loads, but one whose own code runs long (a loop at its top level) is
+ended soon after. The task history keeps the run as stopped (`cancelled`,
+exit 130 or 143), started when the CLI did, with the start-up stage the stop
+came in (`stopped_in`: `load`, `configs` or `features`), and the run exits
+with that code. A second Ctrl+C ends what start-up is running at once;
+start-up still writes the record within its exit window (4s), or within a
+second while it is still loading. A command that runs no task (`version`,
+`help`) exits with the stop's code too, and a deliberate exit or error that
+ended start-up keeps its own. A run stopped before the CLI knows its task
+keeps no record: a command line that names no task (`--help`, a typo), a task
+a config that never ran would have added, a task in a file whose own code
+runs long as the stop comes, or a start-up still fetching or reading its
+modules when the exit window ends.
+
 The whole vocabulary is eight names: `ctx.cancellation.root`,
 `ctx.cancellation.new()` (a token nothing cancels but you), `tok.child()`,
 `tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, `cancellation = tok`

@@ -27,7 +27,10 @@
 //! holding its record, `task.json` (see [`task_record`]): what ran, where,
 //! how it ended, and each of its Bazel invocations, with a summary of each
 //! one's build event stream; and its output, `output.log` and `output.ansi`
-//! (see [`crate::out::keep_output`]). A subfolder per Bazel invocation that
+//! (see [`crate::out::keep_output`]). A run that never began its task (a
+//! stop ended it in the CLI's start-up, or the TUI that started it was gone)
+//! has its entry made as it ends, holding `task.json` alone
+//! ([`History::keep_unstarted_run`]). A subfolder per Bazel invocation that
 //! keeps a file (`bazel/<n>`, counting only those) is made at its spawn.
 //!
 //! A Bazel invocation's folder holds its compact execution log, workspace log,
@@ -420,7 +423,8 @@ pub fn record_closing_line() {
 const FORCED_WRITE_WAIT: Duration = Duration::from_millis(500);
 
 /// Set while [`History::begin_task`] makes the task's record, until it is
-/// published as [`RUNNING`]: a forced exit ([`end_forced`]) waits for it.
+/// published as [`RUNNING`], and while [`History::keep_unstarted_run`]
+/// writes an unstarted run's: a forced exit ([`end_forced`]) waits for it.
 static BEGINNING: AtomicBool = AtomicBool::new(false);
 
 /// Set once a forced exit began ([`end_forced`]): a record begun after it
@@ -431,12 +435,13 @@ static FORCED_EXIT: AtomicBool = AtomicBool::new(false);
 /// The exit code a forced exit ends the record with, set before [`FORCED_EXIT`].
 static FORCED_CODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// How long `begin_task` stalls before it makes its record, in a unit test
-/// of a record begun past [`FORCED_WRITE_WAIT`].
+/// How long `begin_task` and `keep_unstarted_run` stall before they make
+/// their records, in unit tests of a forced exit that comes meanwhile.
 #[cfg(test)]
 static BEGIN_STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// [`BEGINNING`] cleared when dropped, however `begin_task` returns.
+/// [`BEGINNING`] cleared when dropped, however `begin_task` or
+/// `keep_unstarted_run` returns.
 struct Beginning;
 
 impl Drop for Beginning {
@@ -450,9 +455,10 @@ impl Drop for Beginning {
 /// running is ended as a stopped run, `cancelled`, with `exit_code`, when
 /// it ended, how long it ran and its git details, so no surface reads it
 /// as abandoned.
-/// A record being begun ([`BEGINNING`]) is waited for, and none is begun
-/// from then on ([`FORCED_EXIT`]); one begun too slowly for the wait is ended by
-/// [`History::begin_task`] itself as it is published. Written on a thread
+/// A record being begun ([`BEGINNING`], by [`History::begin_task`] or
+/// [`History::keep_unstarted_run`]) is waited for, and none is begun from
+/// then on ([`FORCED_EXIT`]); one `begin_task` began too slowly for the wait
+/// is ended by it as it is published. Written on a thread
 /// of its own, all of it within [`FORCED_WRITE_WAIT`]: a record whose
 /// folder lock or file is slow to get, or that cannot be written, is left
 /// as it was rather than hold up the exit. Nothing where no record is
@@ -1189,15 +1195,100 @@ impl History {
         }
         #[cfg(test)]
         std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
-        self.begin(task_id);
+        let started = SystemTime::now();
+        self.begin_at(task_id, started);
         let dir = match self.current.lock().unwrap().as_ref() {
             Some(invocation) => invocation.dir.clone(),
             None => return,
         };
+        let git_root = start.git_root.clone();
+        let record = self.new_record(task_id, start, started);
+        let made = self
+            .make_dir(&dir)
+            .and_then(|()| RecordFile::begin(&dir, record, git_root));
+        match made {
+            Ok(file) => {
+                // Everything the task writes from now on, beside its record.
+                match crate::out::keep_output(&dir, file.secrets().to_vec()) {
+                    Ok(generation) => *self.output.lock().unwrap() = Some(generation),
+                    Err(e) => tracing::debug!("no output files in {}: {e}", dir.display()),
+                }
+                *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
+                *self.task_record.lock().unwrap() = Some(file.clone());
+                // A forced exit that gave up waiting for this record: ended
+                // here, as it would have ended it.
+                if FORCED_EXIT.load(Ordering::SeqCst) {
+                    not_running(&file);
+                    write_forced_end(&file, FORCED_CODE.load(Ordering::SeqCst));
+                }
+            }
+            Err(e) => tracing::debug!("no history record for this task in {}: {e}", dir.display()),
+        }
+    }
+
+    /// Keep the run `task_id`, which never began its task, in one write:
+    /// its entry made with its record alone, `task.json`, already ended
+    /// (cancelled, `exit_code`), as started at `started` and lasting
+    /// `duration`, with the git details that come within a moment. For a
+    /// run a stop ended in the CLI's start-up, with the start-up stage the
+    /// stop came in (`stopped_in`), and for a run the TUI was gone before
+    /// it began. No output files, and nothing published as [`RUNNING`]: the
+    /// record is never seen running. Nothing once a forced exit began
+    /// ([`end_forced`]), which waits for one being written ([`BEGINNING`]),
+    /// so the record is written whole or not at all. The records are then
+    /// capped, as a run's end caps them ([`History::cap_records`]), unless a
+    /// forced exit has begun meanwhile.
+    pub fn keep_unstarted_run(
+        &self,
+        task_id: &str,
+        start: TaskStart,
+        started: SystemTime,
+        duration: Duration,
+        exit_code: u8,
+        stopped_in: Option<&str>,
+    ) {
+        let dir = {
+            BEGINNING.store(true, Ordering::SeqCst);
+            let _beginning = Beginning;
+            if FORCED_EXIT.load(Ordering::SeqCst) {
+                return;
+            }
+            #[cfg(test)]
+            std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
+            self.begin_at(task_id, started);
+            let dir = match self.current.lock().unwrap().as_ref() {
+                Some(invocation) => invocation.dir.clone(),
+                None => return,
+            };
+            let git_root = start.git_root.clone();
+            let mut record = self.new_record(task_id, start, started);
+            record.status = "ended".into();
+            record.ended = Some(task_record::timestamp(started + duration));
+            record.duration_ms = Some(duration.as_millis() as u64);
+            record.exit_code = Some(exit_code);
+            record.cancelled = true;
+            record.stopped_in = stopped_in.map(str::to_owned);
+            let written = self
+                .make_dir(&dir)
+                .and_then(|()| RecordFile::write_ended(&dir, record, git_root));
+            if let Err(e) = written {
+                tracing::debug!("no history record for this run in {}: {e}", dir.display());
+                return;
+            }
+            dir
+        };
+        if !FORCED_EXIT.load(Ordering::SeqCst) {
+            self.cap_records(&dir);
+        }
+    }
+
+    /// The record of the task invocation `task_id` as it begins, `running`,
+    /// started at `started`, with the command line it runs with.
+    fn new_record(&self, task_id: &str, start: TaskStart, started: SystemTime) -> TaskRecord {
         let (argv, secret_flags, value_shorts) = self.command_line.lock().unwrap().clone();
         let typed = self.typed.lock().unwrap().clone();
         let (argv, argv_redacted) = task_record::recorded_argv(&argv, &typed);
-        let record = TaskRecord {
+        TaskRecord {
             schema: task_record::SCHEMA,
             status: "running".into(),
             cli_version: start.cli_version,
@@ -1218,29 +1309,8 @@ impl History {
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             workspace: start.workspace.map(|w| w.to_string_lossy().into_owned()),
-            started: task_record::timestamp(SystemTime::now()),
+            started: task_record::timestamp(started),
             ..Default::default()
-        };
-        let made = self
-            .make_dir(&dir)
-            .and_then(|()| RecordFile::begin(&dir, record, start.git_root));
-        match made {
-            Ok(file) => {
-                // Everything the task writes from now on, beside its record.
-                match crate::out::keep_output(&dir, file.secrets().to_vec()) {
-                    Ok(generation) => *self.output.lock().unwrap() = Some(generation),
-                    Err(e) => tracing::debug!("no output files in {}: {e}", dir.display()),
-                }
-                *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
-                *self.task_record.lock().unwrap() = Some(file.clone());
-                // A forced exit that gave up waiting for this record: ended
-                // here, as it would have ended it.
-                if FORCED_EXIT.load(Ordering::SeqCst) {
-                    not_running(&file);
-                    write_forced_end(&file, FORCED_CODE.load(Ordering::SeqCst));
-                }
-            }
-            Err(e) => tracing::debug!("no history record for this task in {}: {e}", dir.display()),
         }
     }
 
@@ -1709,15 +1779,20 @@ impl History {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
         }
-        // A run that started no prune (it kept no build's files, or another
-        // task had pruned) still caps the records, which runs like it add,
-        // unless one did within `every`; and only past a cap, which the
-        // entries' names alone tell ([`over_a_cap`]), does it look at them.
+        if let Some(current) = file.path().parent() {
+            self.cap_records(current);
+        }
+    }
+
+    /// Cap the records at the end of a run whose entry is `current`, unless
+    /// it started a prune, which caps them too: runs that start none (they
+    /// keep no build's files, or another task had pruned) add records, so
+    /// each caps them, unless one did within `every`; and only past a cap,
+    /// which the entries' names alone tell ([`over_a_cap`]), does it look at
+    /// them.
+    fn cap_records(&self, current: &Path) {
         let pruned = self.pruning.lock().unwrap().is_some();
-        if !pruned
-            && let Some(current) = file.path().parent()
-            && claim_marker(&self.root, RECORDS_PRUNED_MARKER, self.retention.every)
-        {
+        if !pruned && claim_marker(&self.root, RECORDS_PRUNED_MARKER, self.retention.every) {
             prune_records(&self.root, self.retention, current);
         }
     }
@@ -1838,9 +1913,13 @@ impl History {
     /// asks for a directory, unless [`begin_task`](Self::begin_task) makes
     /// its record.
     pub fn begin(&self, task_id: &str) {
-        let dir = self
-            .folder()
-            .join(format!("{}-{task_id}", stamp(SystemTime::now())));
+        self.begin_at(task_id, SystemTime::now());
+    }
+
+    /// [`begin`](Self::begin) the task invocation `task_id`, as started
+    /// `started`.
+    fn begin_at(&self, task_id: &str, started: SystemTime) {
+        let dir = self.folder().join(format!("{}-{task_id}", stamp(started)));
         *self.current.lock().unwrap() = Some(Invocation {
             dir,
             bazel_invocations: 0,
@@ -4033,6 +4112,105 @@ mod tests {
             ("ended", Some(130), true),
             "{record:?}"
         );
+    }
+
+    /// A run that never began its task is kept in one record, already
+    /// ended: cancelled, its exit code, the start-up stage a stop came in,
+    /// started when it says and lasting as long, and nothing beside it.
+    #[test]
+    fn an_unstarted_run_is_kept_ended() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        let started = SystemTime::now() - Duration::from_secs(2);
+        h.keep_unstarted_run(
+            &id(1),
+            TaskStart::default(),
+            started,
+            Duration::from_millis(1500),
+            143,
+            Some("configs"),
+        );
+        let (entry, record) = h.record(&id(1)).unwrap();
+        assert_eq!(
+            (
+                record.status.as_str(),
+                record.exit_code,
+                record.cancelled,
+                record.stopped_in.as_deref(),
+                record.duration_ms,
+            ),
+            ("ended", Some(143), true, Some("configs"), Some(1500)),
+            "{record:?}"
+        );
+        assert_eq!(record.started, task_record::timestamp(started));
+        let files: Vec<String> = fs::read_dir(&entry)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, [task_record::FILE_NAME], "{files:?}");
+    }
+
+    /// A forced exit that comes while an unstarted run's record is being
+    /// written waits for it, which is then whole; one that came first
+    /// leaves the next unwritten. Run in a process of its own (this test
+    /// binary again), as the forced exit's state is the process's.
+    #[test]
+    fn a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it() {
+        const CHILD: &str = "ASPECT_HISTORY_UNSTARTED_FORCED_EXIT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::history::tests::a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        let keep = |n| {
+            h.keep_unstarted_run(
+                &id(n),
+                TaskStart::default(),
+                SystemTime::now(),
+                Duration::from_millis(5),
+                130,
+                Some("load"),
+            )
+        };
+        // Within the forced exit's wait: written whole before it returns.
+        BEGIN_STALL_MS.store(FORCED_WRITE_WAIT.as_millis() as u64 / 2, Ordering::SeqCst);
+        let seen_by_forced_exit = std::thread::scope(|scope| {
+            let forced = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                end_forced(130);
+                h.record(&id(1)).is_some()
+            });
+            keep(1);
+            forced.join().unwrap()
+        });
+        assert!(seen_by_forced_exit, "the forced exit did not wait for it");
+        let record = h.record(&id(1)).expect("the record, whole").1;
+        assert_eq!(
+            (record.status.as_str(), record.stopped_in.as_deref()),
+            ("ended", Some("load")),
+            "{record:?}"
+        );
+        // After it: nothing.
+        BEGIN_STALL_MS.store(0, Ordering::SeqCst);
+        keep(2);
+        assert!(h.record(&id(2)).is_none());
     }
 
     /// A run's entry is the folder its record is in, from its start to its

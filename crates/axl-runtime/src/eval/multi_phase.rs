@@ -377,7 +377,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 
             // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
             for mode in modules.iter().chain(vec![root_mod]) {
-                for (abs_path, (label, symbols)) in mode.tasks.iter() {
+                // In path order, so which file a stop or a failure reaches
+                // first does not change from run to run.
+                let mut tasks: Vec<_> = mode.tasks.iter().collect();
+                tasks.sort_by(|a, b| a.0.cmp(b.0));
+                for (abs_path, (label, symbols)) in tasks {
                     if self.skips(mode, label) {
                         continue;
                     }
@@ -1029,25 +1033,36 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .clear();
     }
 
-    /// Record the task `task_index` as stopped before it started, as a stop
-    /// would end it (ended, cancelled, exit 130), without running anything of
-    /// it: no hook, no body, no Bazel. For a bridged run whose TUI was
-    /// gone before it began, so nothing would watch it. Nothing for a task
-    /// that keeps no history.
+    /// Record the task `task_index` as stopped before it started (ended,
+    /// cancelled, `exit_code`), without running anything of it: no hook, no
+    /// body, no Bazel. For a run a stop reached during the CLI's start-up,
+    /// with the start-up stage it came in (`stopped_in`), and for a bridged
+    /// run whose TUI was gone before it began, so nothing would watch it.
+    /// The record is written once, already ended
+    /// ([`History::keep_unstarted_run`](crate::engine::history::History::keep_unstarted_run)),
+    /// as started when this process did ([`crate::startup::process_start`])
+    /// and lasting until now.
+    /// Nothing for a task that keeps no history, nor for an explicit task ID
+    /// an earlier run used ([`clashing_run`]), which the task would have
+    /// been refused.
     pub fn record_unstarted(
         &mut self,
         task_index: usize,
         task_name: String,
         task_id: Option<String>,
+        exit_code: u8,
+        stopped_in: Option<&str>,
     ) -> Result<(), EvalError> {
         let task = *self.tasks().get(task_index).ok_or_else(|| {
             EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
         })?;
-        if !task.keep_history() {
+        let env = &self.loader.env;
+        if !task.keep_history() || clashing_run(env, task, task_id.as_deref()).is_some() {
             return Ok(());
         }
-        let env = &self.loader.env;
-        env.history.begin_task(
+        let ran = crate::startup::process_start().elapsed();
+        let now = std::time::SystemTime::now();
+        env.history.keep_unstarted_run(
             &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
             HistoryTaskStart {
                 name: task_name,
@@ -1057,13 +1072,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 workspace: Some(env.bazel_root_dir.clone()),
                 git_root: env.git_root_dir.clone(),
             },
-        );
-        env.history.end_task(
-            std::time::Duration::ZERO,
-            Some(130),
-            String::new(),
-            String::new(),
-            true,
+            now.checked_sub(ran).unwrap_or(now),
+            ran,
+            exit_code,
+            stopped_in,
         );
         Ok(())
     }
@@ -1110,13 +1122,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         })?;
 
         let heap = self.heap();
-        // A task ID names one run in the history: one already there is
-        // refused to a task that keeps a history. A task that keeps none
-        // makes no entry for an ID to clash with, so its ID is not checked.
-        // A generated one is fresh by construction.
         if let Some(id) = &task_id
-            && task.keep_history()
-            && let Some(earlier) = self.loader.env.history.earlier_run(id)
+            && let Some(earlier) = clashing_run(&self.loader.env, task, Some(id))
         {
             return Err(EvalError::UnknownError(anyhow!(
                 "--task:id {id} was already used by an earlier run on this machine ({}); a \
@@ -1423,6 +1430,21 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     pub fn finish(self) -> FinishedEval {
         FinishedEval
     }
+}
+
+/// The entry of the earlier run an explicit `task_id` clashes with, which
+/// refuses it to `task`. A task ID names one run in the history, so one
+/// already there is refused to a task that keeps a history. A task that
+/// keeps none makes no entry for an ID to clash with, so its ID is not
+/// checked, and a generated one is fresh by construction.
+fn clashing_run(
+    env: &crate::engine::store::Env,
+    task: &dyn TaskLike<'_>,
+    task_id: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    task_id
+        .filter(|_| task.keep_history())
+        .and_then(|id| env.history.earlier_run(id))
 }
 
 /// Report the flags a task left unclaimed in its `args.passthrough()`
