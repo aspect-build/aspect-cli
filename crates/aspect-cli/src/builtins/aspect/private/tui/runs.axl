@@ -164,7 +164,7 @@ def fold_build(state: dict, now_ms: int) -> None:
 _DROPPED_SUMS = ["targets_failed_own", "targets_blocked", "tests_failed", "tests_failed_to_build"]
 
 # What a folded build keeps for its tabs.
-_BUILD_KEYS = ["counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]
+_BUILD_KEYS = ["option_origins", "counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]
 
 # What of a build its events told, which Bazel restarting it in place
 # starts over; its console and what came of it (the closing block, the

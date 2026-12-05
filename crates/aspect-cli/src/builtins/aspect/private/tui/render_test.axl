@@ -25,6 +25,7 @@ load("../lib/console_settings.axl", "console_settings")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
+load("../lib/option_origins.axl", "option_origins")
 load("../lib/results_pages.axl", "ASPECT_PAGE", "BES_PAGE")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
@@ -775,11 +776,157 @@ def _details(ctx):
     own = dict(inv, canonical_command_line = struct(command_line_label = "canonical", sections = [struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--jobs=4", source = "/ws/.bazelrc")]))]))
     lines = [" ".join(_visible(l).split()) for l in details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = own))]
     _eq("an rc file Bazel read", lines[lines.index("Command line"):], ["Command line", "--jobs=4", "--keep_going", "--build_event_json_file=/b.json"])
+    _option_origins(ctx, inv, own)
 
     # Only what the events hold: a running build's status, no times it has
     # not got, no row for a field it does not name.
     running = _screen(ctx, ["x"], building = True, pages = [], inv = {"build_started": struct(uuid = "u-2", start_time_millis = 1795982102541, command = "test")})
     _eq("a running build", [" ".join(_visible(l).split()) for l in details_lines(running)], ["Invocation details", "Status In progress", "Uuid u-2", "Start time 2026-11-29T19:55:02Z", "Command test"])
+
+def _option_origins(ctx, inv: dict, own: dict):
+    """Details' Option origins: each option the task gave Bazel and where it
+    came from, `←` before it so it reads without colour, the requests that
+    expanded a config's option after it, a secret redacted; the flag and
+    then the origin wrapped on rows marked to go on, where the two do not
+    fit, which a copy joins to the line again; how many were left out;
+    with Bazel reading its rc itself, each option its canonical command
+    line names an rc file or a config the source of, that source, a path
+    shortened, then the call's own flags; nothing for a build that says
+    neither. Drawn once per width."""
+    requests = [
+        {"flag": "--config=ci", "config": "ci", "kind": "rc_file", "path": ".bazelrc", "line": 7, "section": "build:all"},
+        {"flag": "--config=all", "config": "all", "kind": "command_line", "arg": "bazel_flags", "typed_as": "--bazel-flag"},
+        {"flag": "--enable_platform_specific_config", "config": "linux", "kind": "trait", "field": "BazelTrait.extra_flags"},
+        {"flag": "--config=own", "config": "own", "kind": "call_flags"},
+        {"flag": "--config=lost", "config": "lost", "kind": "unspecified"},
+    ]
+    options = [
+        {"option": "--jobs=8", "kind": "rc_file", "path": ".bazelrc", "line": 12, "section": "build:ci", "requested_by": [0, 1]},
+        {"option": "--keep_going", "kind": "trait", "field": "BazelTrait.extra_flags"},
+        {"option": "--remote_cache=grpcs://c", "kind": "command_line"},
+        {"option": "--color=yes", "kind": "call_flags"},
+        {"option": "--mystery=1", "kind": "unspecified"},
+        {"option": "--x=1", "kind": "hook", "field": "BazelTrait.task_flags"},
+        {"option": "--y=1", "kind": "transform", "field": "BazelTrait.flags"},
+        {"option": "--z=1", "kind": "configured_arg", "arg": "bazel_flags"},
+        {"option": "--d=1", "kind": "task_default", "arg": "bazel_flags"},
+        {"option": "--e=1", "kind": "rc_file", "path": ".bazelrc", "line": 5, "section": "build:own", "requested_by": [3]},
+        {"option": "--f=1", "kind": "rc_file", "path": ".bazelrc", "line": 6, "section": "build:lost", "requested_by": [4]},
+        {"option": "--os=1", "kind": "rc_file", "path": ".bazelrc", "line": 3, "section": "build:linux", "requested_by": [2]},
+        {"option": "--define=API_TOKEN=s3cr3t", "kind": "rc_file", "path": ".bazelrc", "line": 4, "section": "build"},
+        {"option": "--esc\x1b[2J", "kind": "call_flags"},
+    ]
+
+    def read(origins):
+        return option_origins.read({"option_origins": origins})
+
+    def section(st, width = 0):
+        lines = [_visible(l).removeprefix("\x00+").rstrip(" ") for l in details_lines(st, width)]
+        return lines[lines.index("Option origins"):] if "Option origins" in lines else []
+
+    def screen(got, shown = inv, **kw):
+        return _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = shown, option_origins = got, **kw)
+
+    got = read({"options": options + ["junk", {"kind": "trait"}], "requests": requests, "omitted": 2})
+    wide = section(screen(got))
+    _eq("each option and where it came from", wide, [
+        "Option origins",
+        "  --jobs=8 ← .bazelrc:12 build:ci · via --config=ci at .bazelrc:7 build:all · via --config=all typed with --bazel-flag",
+        "  --keep_going ← BazelTrait.extra_flags",
+        "  --remote_cache=grpcs://c ← typed",
+        "  --color=yes ← added by the task",
+        "  --mystery=1 ← origin not known",
+        "  --x=1 ← BazelTrait.task_flags hook",
+        "  --y=1 ← BazelTrait.flags transform",
+        "  --z=1 ← bazel_flags in config.axl",
+        "  --d=1 ← the task's default for bazel_flags",
+        "  --e=1 ← .bazelrc:5 build:own · via --config=own added by the task",
+        "  --f=1 ← .bazelrc:6 build:lost · via --config=lost (origin not known)",
+        "  --os=1 ← .bazelrc:3 build:linux · via --enable_platform_specific_config (config linux) from BazelTrait.extra_flags",
+        "  " + bazel.redact_flags(["--define=API_TOKEN=s3cr3t"])[0] + " ← .bazelrc:4 build",
+        "  --esc\\u001b[2J ← added by the task",
+        "  and 2 more, not kept",
+    ])
+    _eq("a secret-named setting's value hidden", "s3cr3t" in "\n".join(wide), False)
+
+    narrow_rows = details_lines(screen(got), 40)
+    narrow = section(screen(got), 40)
+    _eq("narrow: a short one on its row still", "  --keep_going ← BazelTrait.extra_flags" in narrow, True)
+    at = narrow.index("  --jobs=8")
+    _eq("narrow: the origin below, wrapped", narrow[at:at + 5], [
+        "  --jobs=8",
+        "    ← .bazelrc:12 build:ci · via",
+        "    --config=ci at .bazelrc:7 build:all",
+        "    · via --config=all typed with",
+        "    --bazel-flag",
+    ])
+    marked = [r for r in narrow_rows[-len(narrow):] if r.startswith("\x00+")]
+    _eq("narrow: each row past an option's first marked to go on", len(marked), len([r for r in narrow if r.startswith("    ")]))
+    _eq("no row wider than the pane", [l for l in narrow if text_width(l) > 40], [])
+    long = section(screen(read({"options": [{"option": "--copt=" + "c" * 50, "kind": "call_flags"}]})), 40)
+    _eq("a flag wider than the pane wrapped too", (long[1:], [l for l in long if text_width(l) > 40]), (["  " + ("--copt=" + "c" * 50)[:36], "    " + ("--copt=" + "c" * 50)[36:], "    ← added by the task"], []))
+    if term_text.c("muted"):
+        row = [l for l in details_lines(screen(got)) if "--keep_going ←" in _visible(l)][0]
+        _eq("the origin muted", row, "  --keep_going " + term_text.c("muted") + "← BazelTrait.extra_flags" + term_text.RESET)
+
+    # Drawn in the tab, a drag across an option's rows copies its line.
+    copied = []
+    tab = screen(got, tab = "details", mouse = True, counts = dict(new_counts(), configured = 1), ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
+    frame = _visible(render(tab, 44, 120)).split("\n")
+    first = [i for i, r in enumerate(frame) if r.startswith("│   --jobs=8")][0]
+    on_key(tab, "mouse-press:4:%d" % first, 10)
+    on_key(tab, "mouse-drag:41:%d" % (first + 4), 10)
+    on_key(tab, "mouse-release:41:%d" % (first + 4), 10)
+    _eq("a copy of a wrapped option the line whole", copied[-1][1][0], "--jobs=8 ← .bazelrc:12 build:ci · via --config=ci at .bazelrc:7 build:all · via --config=all typed with --bazel-flag")
+
+    # Once per width: the rows kept, drawn anew at another width.
+    kept = screen(got)
+    details_lines(kept, 60)
+    _eq("drawn once per width", list(got["drawn"]), ["60:True"])
+    got["drawn"]["60:True"] = ["kept"]
+    _eq("the rows kept are the rows drawn", details_lines(kept, 60)[-1], "kept")
+    details_lines(kept, 80)
+    _eq("another width drawn anew", list(got["drawn"]), ["80:True"])
+
+    # No rc rendered: the file Bazel names, under the workspace relative to
+    # it, under the home folder from `~`, another as it is.
+    by_bazel = read({"rc_read_by_bazel": True, "options": [{"option": "--color=yes", "kind": "call_flags"}]})
+    sourced = dict(own, build_started = struct(workspace_directory = "/ws"), canonical_command_line = struct(command_line_label = "canonical", sections = [struct(section_label = "command options", section_type = struct(option = [
+        struct(combined_form = "--jobs=4", source = "/ws/.bazelrc"),
+        struct(combined_form = "--define=SECRET_KEY=s3cr3t", source = "/Users/u/.bazelrc"),
+        struct(combined_form = "--copt=-O2", source = "/etc/bazel.bazelrc"),
+        struct(combined_form = "--jobs=9", source = "expanded from --config=ci"),
+        struct(combined_form = "--cpu=k8", source = "enabled by --enable_platform_specific_config"),
+        struct(combined_form = "--flag_alias=a=b", source = "module resolution"),
+        struct(combined_form = "--keep_going", source = "command line options"),
+        struct(combined_form = "--isatty=0", source = "client"),
+        struct(combined_form = "--terminal_columns=80", source = "client"),
+        struct(combined_form = "--remote_download_outputs=minimal", source = "expanded from option '--remote_download_minimal' (source /ws/.bazelrc)"),
+        struct(combined_form = "--spawn_strategy=dynamic", source = "expanded from option '--experimental_spawn_scheduler' (source expanded from --config=ci)"),
+        struct(combined_form = "--remote_download_outputs=toplevel", source = "expanded from option '--remote_download_toplevel' (source command line options)"),
+    ] + [struct(combined_form = launched, source = "options generated by bazel launcher") for launched in [
+        "--rc_source=/ws/.bazelrc",
+        "--default_override=0:build=--jobs=4",
+        "--client_env=PATH=/usr/bin",
+        "--client_cwd=/ws",
+        "--isatty=1",
+    ]]))]))
+    _eq("Bazel reading its own rc: the rc files and configs it names, no launcher's, command line's or module's option", section(screen(by_bazel, sourced, home = "/Users/u")), [
+        "Option origins",
+        "  --jobs=4 ← .bazelrc, read by Bazel",
+        "  " + bazel.redact_flags(["--define=SECRET_KEY=s3cr3t"])[0] + " ← ~/.bazelrc, read by Bazel",
+        "  --copt=-O2 ← /etc/bazel.bazelrc, read by Bazel",
+        "  --jobs=9 ← expanded from --config=ci, read by Bazel",
+        "  --cpu=k8 ← enabled by --enable_platform_specific_config, read by Bazel",
+        "  --remote_download_outputs=minimal ← expanded from --remote_download_minimal, .bazelrc, read by Bazel",
+        "  --spawn_strategy=dynamic ← expanded from --experimental_spawn_scheduler, expanded from --config=ci, read by Bazel",
+        "  --color=yes ← added by the task",
+    ])
+    _eq("Bazel reading its own rc, naming none (Bazel 7 and 8): the call's own flags", section(screen(read({"rc_read_by_bazel": True, "options": [{"option": "--color=yes", "kind": "call_flags"}]}))), ["Option origins", "  --color=yes ← added by the task"])
+    _eq("Bazel reading its own rc, naming none, nothing passed", section(screen(read({"rc_read_by_bazel": True}))), [])
+    _eq("a build that says neither", (option_origins.read({"command": "build"}), section(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = inv))), (None, []))
+    _eq("an rc with no options", section(screen(read({}))), [])
+    _eq("a request index out of range left out", read({"options": [{"option": "--a", "kind": "trait", "field": "f", "requested_by": [0, 3, "x", -1]}], "requests": [requests[1]]})["options"][0]["requested_by"], [requests[1]])
 
 def _headed(block):
     """A kept block, its `ERROR:` header read as the collector reads one

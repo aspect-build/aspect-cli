@@ -6,6 +6,7 @@ Run with:
 """
 
 load("@aspect//bazel/flags.axl", "testonly_apply_plan", "testonly_flags_delta", "testonly_label_by_value", "testonly_plan_sections", "testonly_requested_config_names", "testonly_unscoped_injected")
+load("@aspect//bazel/rc.axl", "RC_FLAGS_HOOK", "flags_and_origins")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_flags", "bazel_rc")
 load("./aspect_flags.axl", "flag_text", "omit_flags")
 load("./auth_fakes.axl", "fake_auth")
@@ -757,6 +758,20 @@ def _test_rc_with_flags_layers_last(ctx):
         fail("bazel_rc.with_flags — merged expansion lost a flag: %r" % expanded)
     if expanded.index("--from-rc") > expanded.index("--extra"):
         fail("bazel_rc.with_flags — extras must expand after the rc: %r" % expanded)
+
+    # `flags` are labelled as the task's own and `hook_flags` as the
+    # `rc_flags` hooks'. Each requests a config no rc defines, so the
+    # unexpandable configs show each one's label.
+    labelled = bazel_rc.with_flags(ctx, None, flags = ["--config=own"], hook_flags = ["--config=hooked"])
+    named = {p.name: (p.requested_by[0].kind, p.requested_by[0].field) for p in labelled.unexpandable_configs(command = "build")}
+    _eq("with_flags labels its flags as the task's and its hook_flags as the hook's", named, {"hooked": ("hook", "BazelTrait.rc_flags"), "own": ("call_flags", None)})
+    _eq("with_flags puts the hook's flags before the task's", list(bazel_rc.with_flags(ctx, None, ["--own"], hook_flags = ["--hooked"]).expand(command = "build")), ["--hooked", "--own"])
+
+def _test_flags_and_origins(ctx):
+    """`flags_and_origins` puts `own_before`, then `hook_flags`, then
+    `own_flags` into one list, each flag with its `flag_origins` label."""
+    _eq("own_before, hook_flags and own_flags, in that order, each labelled", flags_and_origins(own_before = ["--a"], hook_flags = ["--b", ("--c", ">=8")], own_flags = ["--d"]), (["--a", "--b", ("--c", ">=8"), "--d"], ["call_flags", RC_FLAGS_HOOK, RC_FLAGS_HOOK, "call_flags"]))
+    _eq("no flags, no labels", flags_and_origins(), ([], []))
 
 # A test option: accepted by `build` and every command that inherits it, and
 # rejected outright by `query`, so it is the sharp edge of the scoping contract.
@@ -1545,6 +1560,7 @@ def _test_impl(ctx):
     _test_rc_sibling_transforms_startup(ctx)
     _test_expand_config_keeps_its_contract(ctx)
     _test_rc_with_flags_layers_last(ctx)
+    _test_flags_and_origins(ctx)
     _test_injected_flags_never_reach_a_query(ctx)
     _test_per_command_fields_reach_exactly_their_command(ctx)
     _test_build_rejected_flags_have_a_home(ctx)

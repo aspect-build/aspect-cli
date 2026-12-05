@@ -65,7 +65,7 @@ both sides or neither). The probe resolves flags from the same rc/config as
 """
 
 load("@aspect//bazel/invocation.axl", "target_patterns")
-load("@aspect//bazel/rc.axl", "resolve_rc")
+load("@aspect//bazel/rc.axl", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "exit_code_of")
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("@std//time.axl", "time")
@@ -136,7 +136,7 @@ def _invalidate_action_nodes(ctx: TaskContext, rc, endpoint_auth_flags: list, an
     `--nokeep_state_after_build`, which dropped the *entire* Skyframe graph and forced
     a full re-analysis on every probe."""
     err_path = "/tmp/aspect-cache-diff-invalidate-{}.log".format(ctx.task.name)
-    flags = endpoint_auth_flags + [
+    own_flags = [
         "--experimental_remote_require_cached",
         "--target_pattern_file=",  # the anchor is explicit, even with a pattern-file scope
         "--remote_default_exec_properties=" + _SALT_SENTINEL + "=1",
@@ -144,11 +144,13 @@ def _invalidate_action_nodes(ctx: TaskContext, rc, endpoint_auth_flags: list, an
         "--remote_download_outputs=minimal",
     ]
     if dummy:
-        flags.append("--remote_executor=" + dummy.grpc_uri)
+        own_flags.append("--remote_executor=" + dummy.grpc_uri)
+    (flags, origins) = flags_and_origins(hook_flags = endpoint_auth_flags, own_flags = own_flags)
     _t = time.monotonic()
     ctx.bazel.build(
         rc = rc,
         flags = flags,
+        flag_origins = origins,
         stdout = None,
         stderr = ctx.std.fs.create(err_path),
         announce_version = False,
@@ -183,7 +185,7 @@ def _run_probe(ctx: TaskContext, patterns: list, anchor: str, rc, endpoint_auth_
     # sentinel here). --nouse_action_cache clears the persistent action-cache
     # short-circuit; pass 1's salt-delete cleared the in-memory Skyframe one.
     # Neither is part of the action key, so digests still match the baseline.
-    flags = endpoint_auth_flags + [
+    own_flags = [
         "--experimental_remote_require_cached",
         "--nouse_action_cache",
         "--remote_grpc_log=" + log_path,
@@ -191,12 +193,14 @@ def _run_probe(ctx: TaskContext, patterns: list, anchor: str, rc, endpoint_auth_
         "--remote_download_outputs=minimal",
     ]
     if dummy:
-        flags.append("--remote_executor=" + dummy.grpc_uri)
+        own_flags.append("--remote_executor=" + dummy.grpc_uri)
+    (flags, origins) = flags_and_origins(hook_flags = endpoint_auth_flags, own_flags = own_flags)
 
     _t = time.monotonic()
     status = ctx.bazel.test(
         rc = rc,
         flags = flags,
+        flag_origins = origins,
         stdout = None,
         stderr = ctx.std.fs.create(err_path),
         announce_version = announce_version,
@@ -261,9 +265,11 @@ def _build_missing_non_test(ctx: TaskContext, bazel_trait, patterns: list, rc, e
     pattern_file = rc.flag_value("--target_pattern_file", command = "test")
     pattern_flags = ["--target_pattern_file=" + pattern_file] if pattern_file else []
     xl = bazel_exec_log.open(bazel_trait)
+    (flags, origins) = flags_and_origins(hook_flags = endpoint_auth_flags, own_flags = pattern_flags + ["--remote_upload_local_results", "--keep_going"])
     build = ctx.bazel.build(
         rc = rc,
-        flags = endpoint_auth_flags + pattern_flags + ["--remote_upload_local_results", "--keep_going"],
+        flags = flags,
+        flag_origins = origins,
         execution_log = xl.sinks or False,
         stdout = None,
         stderr = ctx.std.fs.create(err_path),

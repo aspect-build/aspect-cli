@@ -153,6 +153,7 @@ pub(crate) fn parse_file(
                             line: joined.line_at(*at),
                             section: key.clone(),
                         },
+                        requested_by: Vec::new(),
                     });
                 }
             }

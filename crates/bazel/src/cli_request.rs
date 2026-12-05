@@ -27,6 +27,12 @@ pub fn take(flags: Vec<String>) -> (Vec<String>, Requests) {
     )
 }
 
+/// Whether `option`, one option as Bazel would read it (`--flag=value`), is
+/// one of the CLI's requests [`take`] takes off.
+pub fn is_request(option: &str) -> bool {
+    take(vec![option.to_owned()]).1 != Requests::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +59,9 @@ mod tests {
             take(vec!["--a".into()]),
             (vec!["--a".into()], Requests::default())
         );
+        assert!(is_request("--execution_log_compact_file=%aspect_history%"));
+        assert!(is_request("--build_event_publish_all_actions=%aspect_cli%"));
+        assert!(!is_request("--build_event_publish_all_actions"));
+        assert!(!is_request("--keep_going"));
     }
 }

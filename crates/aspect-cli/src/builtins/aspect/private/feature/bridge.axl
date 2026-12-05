@@ -57,13 +57,16 @@ its builds as they ran:
 
 The runtime itself sends `build` (with `verb`, before it starts a Bazel
 build, test, run, coverage or mobile-install: the TUI gives the run its
-run view from there), `view` (for a task declared `task(display =
+run view from there; and `option_origins`: the build's options and where
+each came from, as its history folder keeps them,
+`lib/option_origins.axl`), `view` (for a task declared `task(display =
 "view")`, as it starts), `terminal` (a task declared `task(display =
-"terminal")`, which needs the terminal, so it did not run), `replaced` (the task handed its process
-over to another command, `exec()`, after the CLI's lines it had left),
-what is left of the CLI's lines (`cli`) and `exit`, with `code`,
-`cancelled` and `closing_line_printed`: the process's exit code, whether it was
-cancelled, and whether the CLI printed the task's closing line, last.
+"terminal")`, which needs the terminal, so it did not run), `replaced`
+(the task handed its process over to another command, `exec()`, after
+the CLI's lines it had left), what is left of the CLI's lines (`cli`)
+and `exit`, with `code`, `cancelled` and `closing_line_printed`: the
+process's exit code, whether it was cancelled, and whether the CLI
+printed the task's closing line, last.
 `ui.jsonl` alone may hold `cut`, with `max_bytes`: it stopped there, at
 its cap, but for the `exit` after it.
 

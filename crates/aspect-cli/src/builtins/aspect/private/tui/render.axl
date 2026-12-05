@@ -17,6 +17,7 @@ load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
+load("../lib/option_origins.axl", "option_origins")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
 load("../lib/text.axl", "printable")
@@ -1383,8 +1384,8 @@ def _canonical_section(inv: dict, label: str) -> list:
             return [(str(bes_get(o, "combined_form", "") or ""), str(bes_get(o, "source", "") or "")) for o in options]
     return []
 
-# Marks a row that goes on from the one above it, its leading cells
-# (`_WRAP_INDENT`) not its text, for `_tab_pane` to tell a copy (`continued`).
+# Marks a row that goes on from the one above it, its leading spaces not
+# its text, for `_tab_pane` to tell a copy (`continued`).
 _CONTINUED = "\x00+"
 
 _WRAP_INDENT = 2
@@ -1415,9 +1416,10 @@ def details_lines(state: dict, width: int = 0) -> list:
     patterns' events' targets, the result pages), its workspace status and
     build metadata, the explicit command line as one shell line
     (`_command_line`, wrapped to `width` cells, its rows past the first
-    `_CONTINUED`), and the parsed startup and command options an rc file
-    or the CLI gave (`_given`), not those Bazel set itself. Flags and
-    values that may hold a secret are redacted."""
+    `_CONTINUED`), the parsed startup and command options an rc file or
+    the CLI gave (`_given`), not those Bazel set itself, and where each
+    option the CLI gave came from (`_origin_lines`). Flags and values that
+    may hold a secret are redacted."""
     inv = state.get("inv", {})
     started = inv.get("build_started")
     finished = inv.get("build_finished")
@@ -1466,7 +1468,109 @@ def details_lines(state: dict, width: int = 0) -> list:
         for name, flags in (("Startup options", startup), ("Command line", cmd_line)):
             if flags:
                 out += ["  " + name] + ["    " + f for f in bazel.redact_flags(flags)]
-    return out
+    return out + _origin_lines(state, inv, width)
+
+# What Details says of an option Bazel took from an rc file it read itself,
+# beside the file: Bazel names no line or config.
+_READ_BY_BAZEL = ", read by Bazel"
+
+# The starts of the sources, in Bazel's canonical command line, that tie an
+# option to an rc: an rc file's path, a config's expansion, and the platform
+# config Bazel turned on. Any other source (the command line, Bazel's
+# launcher or client, its defaults, a module) is not the rc's.
+_RC_SOURCE_PREFIXES = ["/", "expanded from --config", "enabled by --enable_platform_specific_config"]
+
+# How Bazel words the source of an option an expansion flag set
+# (`expanded from option '--remote_download_minimal' (source S)`), `S` that
+# flag's own source.
+_EXPANDED_FROM_OPTION = "expanded from option '"
+_INNER_SOURCE = "' (source "
+
+def _origin_lines(state: dict, inv: dict, width: int) -> list:
+    """Details' Option origins, from what the build's history folder or
+    `build` message said of its options (`option_origins`,
+    `option_origins.read`): each option the task's rc and `flags =` gave
+    Bazel, in the order Bazel applies them, redacted, then, muted after
+    `← `, where it came from (`option_origins.describe`), then how many more
+    were left out. Where Bazel read its rc files itself, no rc being
+    rendered: each command option whose source in Bazel's canonical command
+    line is an rc file's or comes from one (`_rc_source`), with that
+    source as Bazel words it (`_READ_BY_BAZEL`), a path shortened as a
+    rendered rc's is (under the workspace relative to it, else under the
+    home folder from `~`), then the call's own `flags =`; Bazel 7 and 8 name
+    no source, so only those are listed with them. Nothing where the build
+    says neither, or there is no option to list. Drawn once per width
+    (and, for Bazel's rc, once the canonical command line is in), kept in
+    `drawn`."""
+    got = state.get("option_origins")
+    if got == None:
+        return []
+    key = "%d:%s" % (width, inv.get("canonical_command_line") != None)
+    drawn = got["drawn"]
+    if key not in drawn:
+        drawn.clear()
+        drawn[key] = _drawn_origins(state, got, inv, width)
+    return drawn[key]
+
+def _bazels_source(state: dict, inv: dict, source: str) -> str:
+    """`source`, as Bazel's canonical command line names an option's, for
+    Details: a path shortened (`_origin_lines`), other text as it is."""
+    if not source.startswith("/"):
+        return source
+    workspace = str(bes_get(inv.get("build_started"), "workspace_directory", "") or "").rstrip("/")
+    if workspace and source.startswith(workspace + "/"):
+        return source[len(workspace) + 1:]
+    return _home_short(state, source)
+
+def _rc_source(state: dict, inv: dict, source: str) -> str | None:
+    """An option's `source` in Bazel's canonical command line, for Details,
+    where it ties the option to an rc (`_RC_SOURCE_PREFIXES`): a path
+    shortened (`_bazels_source`), and an expansion flag's source
+    (`_EXPANDED_FROM_OPTION`) unwrapped to the flag and its own source,
+    nested ones in turn (`expanded from --remote_download_minimal,
+    .bazelrc`); None for any other source."""
+    via = []
+    for _ in range(len(source)):
+        if not (source.startswith(_EXPANDED_FROM_OPTION) and source.endswith(")") and _INNER_SOURCE in source):
+            break
+        flag, _, inner = source[len(_EXPANDED_FROM_OPTION):-1].partition(_INNER_SOURCE)
+        via.append("expanded from " + flag)
+        source = inner
+    if not any([source.startswith(p) for p in _RC_SOURCE_PREFIXES]):
+        return None
+    return ", ".join(via + [_bazels_source(state, inv, source)])
+
+def _drawn_origins(state: dict, got: dict, inv: dict, width: int) -> list:
+    """`_origin_lines`' rows, drawn anew (`_origin_rows`)."""
+    rows = []
+    if got["rc_read_by_bazel"]:
+        named = [(flag, _rc_source(state, inv, source)) for flag, source in _canonical_section(inv, "command options")]
+        rows = [(flag, source + _READ_BY_BAZEL) for flag, source in named if source != None]
+    rows += [(o["option"], option_origins.describe(o)) for o in got["options"]]
+    out = []
+    flags = bazel.redact_flags([flag for flag, _ in rows])
+    for flag, (_, where) in zip(flags, rows):
+        out += _origin_rows(printable(flag, keep = ""), printable(where, keep = ""), width)
+    if got["omitted"]:
+        out.append("  " + _c("muted") + _counts("and %d more, not kept", got["omitted"]) + _RESET)
+    return (["", _c("heading") + "Option origins" + _RESET] + out) if out else []
+
+def _origin_rows(flag: str, where: str, width: int) -> list:
+    """One option's rows in Details: `flag ← where` on one row where it
+    fits `width` cells; else the flag, wrapped, and below it `← where`,
+    wrapped, its rows indented `_WRAP_INDENT` past the flag's first and
+    marked to go on from the one above (`_CONTINUED`), so a copy joins them
+    to the line again."""
+    indent = " " * _WRAP_INDENT
+    if width <= 0 or _WRAP_INDENT + _text_width(flag + " ← " + where) <= width:
+        return [indent + flag + " " + _c("muted") + "← " + where + _RESET]
+    deeper = indent * 2
+    room = width - len(deeper)
+    rows = [(indent if i == 0 else _CONTINUED + deeper) + piece for i, (piece, _) in enumerate(_wrap_words(flag + " ", room))]
+    for piece, _ in _wrap_words("← " + where, room):
+        body = piece.rstrip(" ")
+        rows.append(_CONTINUED + deeper + _c("muted") + body + _RESET + piece[len(body):])
+    return rows
 
 def _folder_row(state: dict) -> str:
     """Details' row naming the folder the run ran in (`run_folder`), home
@@ -1510,7 +1614,8 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     state["pane"] = (len(out), len(out) + log_h - 1)
 
     # A wrapped line's rows past the first go on from the one above, for
-    # a copy to join them again without their indent and the padding
+    # a copy to join them again without their indent (the spaces each
+    # starts with) and the padding
     # past the text above (`wrap_ends`), and with the spaces a row ends
     # with past the pane (`wrap_words`), which are not drawn (`wrap_tails`).
     _clear_wraps(state)
@@ -1519,7 +1624,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
         line = lines[i] if i < len(lines) else ""
         if line.startswith(_CONTINUED):
             line = line[len(_CONTINUED):]
-            state["continued"][len(out)] = _WRAP_INDENT
+            state["continued"][len(out)] = len(line) - len(line.lstrip(" "))
             state["wrap_ends"][len(out) - 1] = 2 + visible
         wide = _text_width(_plain(line))
         if wide > width and i + 1 < len(lines) and lines[i + 1].startswith(_CONTINUED):

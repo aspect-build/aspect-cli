@@ -20,7 +20,9 @@
 //! A record is handed out as a dict, its command line redacted, with keys of
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
 //! word ([`outcome_of`]); each build's `build_events`, the stream its folder
-//! kept, for `bazel.build_events.read`; and, for a run whose
+//! kept, for `bazel.build_events.read`, and its `option_origins_file`, the
+//! JSON its folder kept of its options and where each came from
+//! (`engine::option_origins`); and, for a run whose
 //! record says `running`, `status` set to `abandoned` once its process is no
 //! longer running (gone, or silent for a week), as after a crash. Records of
 //! a newer schema are skipped by `list`; `get` gives one as only its folder,
@@ -398,7 +400,8 @@ fn unlinked(dir: &std::path::Path, rel: &str) -> bool {
 /// A record as handed out: redacted, with its folder (`dir`), how it ended
 /// (`outcome`, from `abandoned`, which the caller reads once per record so
 /// the two agree), a `running` one whose process is gone marked `abandoned`,
-/// and each build's kept stream (`build_events`) where its folder has one; a
+/// and each build's kept stream (`build_events`) and options
+/// (`option_origins_file`) where its folder has them; a
 /// build folder that would leave the entry (`within_entry`), or a stream
 /// reached through a symbolic link (`unlinked`), is not looked in; a dropped
 /// build's folder, though still there, is named by no build, nor by the
@@ -413,19 +416,26 @@ fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_j
     if let Some(dropped) = value.get_mut("dropped").and_then(|d| d.as_object_mut()) {
         dropped.remove("removing");
     }
-    // Each build's stream, where its folder kept one, for
-    // `bazel.build_events.read`.
+    // Each build's stream and options, where its folder kept them, for
+    // `bazel.build_events.read` and the Details tab.
     if let Some(builds) = value.get_mut("bazel").and_then(|b| b.as_array_mut()) {
         for (build, kept) in builds.iter_mut().zip(&record.bazel) {
-            let stream = bazel::bes::binary_file::FILE_NAME;
-            let file = kept
-                .folder
-                .as_ref()
-                .filter(|f| within_entry(f) && unlinked(dir, &format!("{f}/{stream}")))
-                .map(|f| dir.join(f).join(stream))
-                .filter(|f| f.is_file());
-            if let Some(file) = file {
-                build["build_events"] = file.to_string_lossy().into_owned().into();
+            for (key, name) in [
+                ("build_events", bazel::bes::binary_file::FILE_NAME),
+                (
+                    "option_origins_file",
+                    crate::engine::option_origins::FILE_NAME,
+                ),
+            ] {
+                let file = kept
+                    .folder
+                    .as_ref()
+                    .filter(|f| within_entry(f) && unlinked(dir, &format!("{f}/{name}")))
+                    .map(|f| dir.join(f).join(name))
+                    .filter(|f| f.is_file());
+                if let Some(file) = file {
+                    build[key] = file.to_string_lossy().into_owned().into();
+                }
             }
         }
     }
@@ -1462,6 +1472,24 @@ mod tests {
         assert_eq!(shown["bazel"].as_array().map(Vec::len), Some(1), "{shown}");
         assert_eq!(shown["bazel"][0]["number"], 12, "{shown}");
         assert!(shown["bazel"][0].get("build_events").is_some(), "{shown}");
+        assert!(
+            shown["bazel"][0].get("option_origins_file").is_none(),
+            "{shown}"
+        );
+        std::fs::write(
+            entry
+                .join("bazel/12")
+                .join(crate::engine::option_origins::FILE_NAME),
+            b"{}",
+        )
+        .unwrap();
+        let shown = super::shown(&entry, &record, false);
+        assert!(
+            shown["bazel"][0]["option_origins_file"]
+                .as_str()
+                .is_some_and(|f| f.ends_with("bazel/12/option_origins.json")),
+            "{shown}"
+        );
         let dropped = &shown["dropped"];
         assert_eq!(
             (&dropped["builds"], &dropped["first"], &dropped["failed"]),

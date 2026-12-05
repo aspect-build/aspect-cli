@@ -1,3 +1,4 @@
+use crate::engine::option_origins::OptionOrigins;
 use crate::engine::temp_console;
 use crate::errln;
 use std::cell::RefCell;
@@ -1296,6 +1297,13 @@ pub fn flush_build_events_each() {
     BUILD_EVENTS_FLUSHED_EACH.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// The bridge's `build` message for a build of `verb` about to start: the
+/// verb, and its options with where each came from (`option_origins`,
+/// [`OptionOrigins`]), the object its history folder keeps.
+fn build_message(verb: &str, options: &OptionOrigins) -> serde_json::Value {
+    serde_json::json!({"t": "build", "verb": verb, "option_origins": options})
+}
+
 /// How long [`Build::spawn`] gives a cancelled client to exit before killing
 /// it, so that abandoning the stream is bounded.
 const ABANDON_STOP: Duration = Duration::from_secs(30);
@@ -1523,6 +1531,12 @@ impl Build {
 
     /// Spawn one bazel command and the readers of what it writes.
     ///
+    /// `option_origins` are the options the task's rc rendered and the
+    /// call's `flags =` added, each with where it came from, redacted
+    /// ([`OptionOrigins`]): sent in the TUI's `build` message, and written
+    /// to the invocation's history folder, when it has one, once the client
+    /// is spawned.
+    ///
     /// The order is the contract: every output path is reserved and put on the
     /// command line before bazel is spawned; the readers start once the client
     /// pid exists, since its exit is what ends them (see `PidPair`); and the
@@ -1542,6 +1556,7 @@ impl Build {
         (workspace_events, workspace_event_iters): (bool, Vec<WorkspaceEventIter>),
         flags: Vec<String>,
         startup_flags: Vec<String>,
+        option_origins: OptionOrigins,
         stdout: Stdio,
         stderr: Stdio,
         console: Option<bazel::console::Config>,
@@ -1958,7 +1973,7 @@ impl Build {
         // reports of it: the TUI shows a run with a build in a view of its
         // own.
         if BUILD_VERBS.contains(&verb) {
-            let _ = crate::engine::bridge::send(&serde_json::json!({"t": "build", "verb": verb}));
+            let _ = crate::engine::bridge::send(&build_message(verb, &option_origins));
         }
 
         // Bound to `cancellation` (the root unless the task said otherwise):
@@ -1978,6 +1993,11 @@ impl Build {
             history_dir.as_deref(),
             Some(pid),
         );
+        if let Some(dir) = &history_dir
+            && let Err(e) = option_origins.write(dir)
+        {
+            tracing::debug!("no option origins in {}: {e}", dir.display());
+        }
 
         // The client pid ends the streams: the server outlives the invocation
         // and cannot say a build is over (see `PidPair`).
@@ -3000,6 +3020,31 @@ pub(super) mod tests {
     //! binary, selected per-test via `--scenario=<name>`.
 
     use crate::engine::history::bazel_dir;
+    use crate::engine::option_origins::OptionOrigins;
+
+    /// The bridge's `build` message carries the options as the build's
+    /// history folder keeps them, beside its verb, as one `option_origins`
+    /// object: listed with an rc, else that Bazel read its own.
+    #[test]
+    fn the_build_message_carries_the_options() {
+        let options = [bazel::rc::RenderedOption {
+            option: "--keep_going".to_owned(),
+            origin: bazel::rc::Origin::Trait {
+                field: "BazelTrait.extra_flags".to_owned(),
+            },
+            requested_by: Vec::new(),
+        }];
+        let with_rc = OptionOrigins::new(&options, false, &[]);
+        assert_eq!(
+            super::build_message("test", &with_rc),
+            serde_json::json!({"t": "build", "verb": "test", "option_origins": {"options": [{"option": "--keep_going", "kind": "trait", "field": "BazelTrait.extra_flags"}]}})
+        );
+        let without = OptionOrigins::new(&[], true, &[]);
+        assert_eq!(
+            super::build_message("build", &without),
+            serde_json::json!({"t": "build", "verb": "build", "option_origins": {"rc_read_by_bazel": true}})
+        );
+    }
 
     /// A bb_clientd runner is told by the same cases as
     /// `bazel_results.axl`'s `usable_bb_clientd_root` (`bazel_results_test.axl`

@@ -605,12 +605,12 @@ def _resolve_flags(ctx) -> list:
 def _arg_origin(ctx, name: str, typed_as: str) -> str:
     """The `parse_rc(flag_origins = ...)` label for the flags of the task arg
     `name`: typed as `typed_as` on the command line, the value a `config.axl`
-    assigned, or none for the task's own default."""
+    assigned, or the task's own default."""
     if ctx.args.is_explicit(name):
         return "command_line:%s:%s" % (name, typed_as)
     if ctx.args.configured(name) != None:
         return "configured_arg:" + name
-    return ""
+    return "task_default:" + name
 
 def _resolve_flags_and_origins(ctx) -> (list, list):
     """`_resolve_flags`, and where each flag came from, as the

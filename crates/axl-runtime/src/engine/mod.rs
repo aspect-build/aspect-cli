@@ -53,6 +53,7 @@ pub mod feature_map;
 pub mod frozen_handler;
 pub mod history;
 pub(crate) mod module_values;
+pub mod option_origins;
 pub mod store;
 pub mod task;
 pub mod task_context;

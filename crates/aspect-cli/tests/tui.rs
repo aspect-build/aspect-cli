@@ -2323,6 +2323,155 @@ def config(ctx: ConfigContext):
     assert!(left.contains("└ ✗ exit 1 · "), "{left:?}");
 }
 
+/// The Details tab of a build typed at the prompt names where each option
+/// came from (an rc line through the typed `--config` that expanded it, a
+/// `BazelTrait` field, a `BazelTrait.rc_flags` hook), and so does the run
+/// reopened from History; its
+/// history folder keeps the same, structured, without the CLI's requests
+/// to itself, and its `task.json` does not.
+#[test]
+fn details_name_where_each_option_came_from() {
+    let dir = with_task(DRIVEN);
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::write(dir.path().join(".bazelrc"), "build:ci --jobs=3\n").expect(".bazelrc");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def _verbose(ctx, rc, command):
+    return ["--verbose_failures"]
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=action_and_test_logs_console")
+    ctx.traits[BazelTrait].extra_flags.append("--basil-scratch={}")
+    ctx.traits[BazelTrait].rc_flags.append(_verbose)
+"#,
+            dir.path().join("basil").display()
+        ),
+    )
+    .expect("config.axl");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+    ];
+    let rc_line = "--jobs=3 ← .bazelrc:1 build:ci · via --config=ci typed";
+    let hook = "--verbose_failures ← BazelTrait.rc_flags hook";
+    let trait_field = "--scenario=action_and_test_logs_console ← BazelTrait.extra_flags";
+    let to_origins = |s: &mut Session| {
+        for _ in 0..5 {
+            if s.screen().contains("Option origins") {
+                break;
+            }
+            s.keys("\t");
+            s.keys(&"\x1b[B".repeat(80));
+        }
+        s.wait_for("Option origins", 10);
+    };
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("build //pkg:all --config=ci\r");
+    s.wait_for("exit 1", 30);
+    to_origins(&mut s);
+    s.wait_for(rc_line, 5);
+    s.wait_for(trait_field, 5);
+    s.wait_for(hook, 5);
+
+    let (entry, record) = records(dir.path())
+        .into_iter()
+        .find(|(_, r)| r["task"]["kind"] == "build")
+        .expect("the build's record");
+    assert!(
+        record["bazel"][0].get("option_origins").is_none(),
+        "{record}"
+    );
+    let folder = record["bazel"][0]["folder"].as_str().expect("its folder");
+    let origins: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(entry.join(folder).join("option_origins.json")).expect("its options"),
+    )
+    .expect("JSON");
+    let origins = &origins;
+    let options = origins["options"].as_array().expect("its options");
+    assert!(
+        options.iter().all(|o| !o["option"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("%aspect_")),
+        "the CLI's requests to itself are not listed: {options:?}"
+    );
+    assert!(
+        options.iter().all(|o| {
+            let option = o["option"].as_str().unwrap_or_default();
+            !["--isatty", "--curses", "--color", "--show_progress"]
+                .iter()
+                .any(|console| option.starts_with(console))
+        }),
+        "the console's capture flags are not listed: {options:?}"
+    );
+    let verbose = options
+        .iter()
+        .find(|o| o["option"] == "--verbose_failures")
+        .expect("--verbose_failures");
+    assert_eq!(
+        (&verbose["kind"], &verbose["field"]),
+        (
+            &serde_json::json!("hook"),
+            &serde_json::json!("BazelTrait.rc_flags")
+        ),
+        "{verbose}"
+    );
+    let jobs = options
+        .iter()
+        .find(|o| o["option"] == "--jobs=3")
+        .expect("--jobs=3");
+    assert_eq!(
+        (
+            &jobs["kind"],
+            &jobs["path"],
+            &jobs["line"],
+            &jobs["section"]
+        ),
+        (
+            &serde_json::json!("rc_file"),
+            &serde_json::json!(".bazelrc"),
+            &serde_json::json!(1),
+            &serde_json::json!("build:ci")
+        ),
+        "{jobs}"
+    );
+    let request = jobs["requested_by"][0].as_u64().expect("a request index") as usize;
+    assert_eq!(
+        origins["requests"][request],
+        serde_json::json!({"flag": "--config=ci", "config": "ci", "kind": "command_line"})
+    );
+
+    // Reopened from History once another run went after it: the same.
+    s.keys("\x1b");
+    s.wait_for("└ ✗ exit 1 · ", 30);
+    s.keys("lines --code=0\r");
+    s.wait_for("line 2 of the run", 30);
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x1b[D");
+    s.wait_for("Main tasks · 1 ─", 10);
+    s.keys("\r");
+    s.wait_for("exit 1", 10);
+    to_origins(&mut s);
+    s.wait_for(rc_line, 5);
+    s.wait_for(trait_field, 5);
+    s.wait_for(hook, 5);
+    s.keys("q");
+    s.wait_for("Main tasks · 1 ─", 10);
+    s.keys("q");
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+}
+
 /// A build typed at the prompt, its terminal resized while it runs: Bazel
 /// (basil, which fails the build with `basil: no SIGWINCH` where none
 /// comes within 10s, and the test with it at once) is told with a SIGWINCH

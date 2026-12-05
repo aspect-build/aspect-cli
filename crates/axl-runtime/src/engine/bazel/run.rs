@@ -437,12 +437,24 @@ fn start<'v>(
     super::require_claimed_flags(this)?;
     // `rc` is the only build input: the one given, else the active one from
     // `use_rc`, else none, in which case Bazel reads its own rc files.
-    let (mut flags, startup_flags) = match rc.or_else(|| super::read_active_rc(this)) {
+    let (mut flags, startup_flags, options) = match rc.or_else(|| super::read_active_rc(this)) {
         Some(rc) => {
-            let (startup, cmd) = rc.resolve_for_command(BUILD_COMMAND)?;
-            (cmd, startup)
+            let (startup, cmd, options) = rc.resolve_with_options(BUILD_COMMAND)?;
+            (
+                cmd,
+                startup,
+                crate::engine::option_origins::OptionOrigins::new(
+                    &options,
+                    false,
+                    &env.history.secret_values(),
+                ),
+            )
         }
-        None => (vec![], super::read_startup_flags(this)?),
+        None => (
+            vec![],
+            super::read_startup_flags(this)?,
+            crate::engine::option_origins::OptionOrigins::new(&[], true, &[]),
+        ),
     };
     let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
 
@@ -487,6 +499,7 @@ fn start<'v>(
         (false, vec![]),
         flags,
         startup_flags,
+        options,
         build_stdout,
         build_stderr,
         None,
