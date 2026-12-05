@@ -517,6 +517,20 @@ def _assert_status_surface_hooks(ctx):
         _eq("%s refuses a foreign style" % surface, refused.style, incoming)
         _eq("%s still publishes" % surface, refused.action, StatusSurfaceAction("publish"))
 
+    # A write that lands no conclusion (a GitHub check's mid-run PATCH) keeps
+    # none: a restyle there would conclude the check while its task runs. Its
+    # body rewrite still applies.
+    def _always_cancelled(ctx, info):
+        return surface_replace("MID", style = "cancelled")
+
+    mid_run = apply_status_surface_hooks(
+        ctx,
+        _fake_lifecycle([_always_cancelled]),
+        _surface_update("running", False, style = "", surface = "github_check"),
+    )
+    _eq("a no-conclusion write keeps no style", mid_run.style, "")
+    _eq("a no-conclusion write keeps the body rewrite", mid_run.body, "MID")
+
     # A refused style doesn't discard a body rewrite in the same verdict.
     def _foreign_style_with_body(ctx, info):
         return surface_replace("KEPT", style = "warning")

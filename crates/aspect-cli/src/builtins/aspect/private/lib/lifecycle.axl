@@ -396,10 +396,13 @@ def _threaded(ctx, update: StatusSurfaceUpdate, decision: StatusSurfaceDecision)
 
     Unset fields keep the incoming value. A style outside this surface's
     vocabulary (`_SURFACE_STYLES`) is refused, so a hook written for another
-    surface leaves this one's styling intact rather than corrupting it.
+    surface leaves this one's styling intact rather than corrupting it. A
+    write with no style (a GitHub check's mid-run PATCH, which lands no
+    conclusion) stays without one, so a restyle can't conclude a check while
+    its task still runs.
     """
     style = update.style
-    if decision.style and decision.style != update.style:
+    if update.style and decision.style and decision.style != update.style:
         if decision.style in (_SURFACE_STYLES.get(update.surface) or []):
             style = decision.style
         else:

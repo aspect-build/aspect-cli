@@ -24,7 +24,8 @@ new task kinds plug in there.
 returns a verdict — publish, or publish with a different style or body. Here
 `update.body` is the check run's details text and `update.style` is the conclusion
 this write would land (`""` when it lands none, e.g. a mid-run PATCH). A
-restyle overrides the conclusion, which decides whether the check blocks a PR:
+restyle overrides the conclusion, which decides whether the check blocks a PR;
+on a write that lands none it is ignored, so it can't conclude a running check:
 
     load("@aspect//traits.axl", "SURFACE_PUBLISH", "StatusSurfaceUpdate", "Phases", "surface_restyle")
 
