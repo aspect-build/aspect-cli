@@ -207,6 +207,10 @@ impl Default for Options {
 /// A `map_kind` replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappedKind {
+    /// The kind the meta-resolver reads the replacement's rules as: for a
+    /// directive, its key, or the kind before the `:` of a qualified key
+    /// such as `ts_project:{dirname}_tests`; for a replacement a run applied
+    /// to a rule, the rule's own kind.
     pub from_kind: String,
     pub kind_name: String,
     /// The `.bzl` file the replacement is loaded from.
@@ -296,6 +300,9 @@ pub struct Config {
     pub strict: bool,
     pub index_libraries: bool,
     pub index_lazy: bool,
+    /// `map_kind` replacements by the key the directive maps: a kind, or a
+    /// kind qualified as `<kind>:<qualifier>`, which renames only the rules
+    /// a language emits with that `map_kind_key` (see [`MappedKind`]).
     pub kind_map: BTreeMap<String, MappedKind>,
     pub alias_map: BTreeMap<String, String>,
     /// The languages to run; empty for all.
@@ -479,10 +486,11 @@ fn configure_common(c: &mut Config, directives: &[Directive]) -> Vec<String> {
                     ));
                     return errs;
                 }
+                let from_kind = vals[0].split_once(':').map_or(vals[0], |(kind, _)| kind);
                 c.kind_map.insert(
                     vals[0].to_owned(),
                     MappedKind {
-                        from_kind: vals[0].to_owned(),
+                        from_kind: from_kind.to_owned(),
                         kind_name: vals[1].to_owned(),
                         kind_load: vals[2].to_owned(),
                     },
@@ -912,6 +920,7 @@ mod tests {
             "pkg",
             &[
                 d("map_kind", "go_library my_library //:my.bzl"),
+                d("map_kind", "go_test:unit my_test //:my.bzl"),
                 d("alias_kind", "my_macro go_library"),
                 d("lang", "go,proto"),
                 d("resolve", "go example.com/x :x"),
@@ -921,6 +930,9 @@ mod tests {
         );
         assert!(errs.is_empty() && log.is_empty(), "{errs:?} {log:?}");
         assert_eq!(c.kind_map["go_library"].kind_name, "my_library");
+        assert_eq!(c.kind_map["go_library"].from_kind, "go_library");
+        assert_eq!(c.kind_map["go_test:unit"].kind_name, "my_test");
+        assert_eq!(c.kind_map["go_test:unit"].from_kind, "go_test");
         assert_eq!(c.alias_map["my_macro"], "go_library");
         assert_eq!(c.langs, vec!["go", "proto"]);
         assert_eq!(

@@ -277,6 +277,25 @@ pub fn lookup_map_kind(
     Ok(mapped)
 }
 
+/// The replacement `map_kind` gives a rule of kind `kind` that its language
+/// emitted with `map_kind_key` `key`: the key's, followed transitively, when
+/// a directive maps the key, else the kind's ([`lookup_map_kind`]). A keyed
+/// replacement's `from_kind` is `kind`, the kind the meta-resolver reads
+/// the rule as. An error on a loop.
+pub fn lookup_keyed_map_kind(
+    kind_map: &BTreeMap<String, MappedKind>,
+    key: Option<&str>,
+    kind: &str,
+) -> Result<Option<MappedKind>, String> {
+    match key.filter(|k| kind_map.contains_key(*k)) {
+        Some(key) => Ok(lookup_map_kind(kind_map, key)?.map(|m| MappedKind {
+            from_kind: kind.to_owned(),
+            ..m
+        })),
+        None => lookup_map_kind(kind_map, kind),
+    }
+}
+
 /// `alias_kind`'s map with each wrapped kind replaced by its `map_kind`
 /// replacement, so it names the kinds generated rules carry after mapping.
 pub fn resolve_alias_map(
@@ -327,5 +346,36 @@ mod tests {
         );
         let aliases = BTreeMap::from([("w".to_owned(), "a".to_owned())]);
         assert_eq!(resolve_alias_map(&aliases, &m).0["w"], "c");
+    }
+
+    #[test]
+    fn keyed_map_kind_follows_the_key_then_the_kind() {
+        let m = BTreeMap::from([
+            ("a".to_owned(), mk("a", "b")),
+            ("a:unit".to_owned(), mk("a", "u")),
+            ("u".to_owned(), mk("u", "v")),
+        ]);
+        let keyed = lookup_keyed_map_kind(&m, Some("a:unit"), "x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (keyed.from_kind.as_str(), keyed.kind_name.as_str()),
+            ("x", "v")
+        );
+        let unkeyed = lookup_keyed_map_kind(&m, None, "a").unwrap().unwrap();
+        assert_eq!(
+            (unkeyed.from_kind.as_str(), unkeyed.kind_name.as_str()),
+            ("a", "b")
+        );
+        let unmapped_key = lookup_keyed_map_kind(&m, Some("a:e2e"), "a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(unmapped_key.kind_name, "b");
+        assert_eq!(lookup_keyed_map_kind(&m, Some("a:e2e"), "z").unwrap(), None);
+        let looped = BTreeMap::from([
+            ("a:unit".to_owned(), mk("a", "b")),
+            ("b".to_owned(), mk("b", "a:unit")),
+        ]);
+        assert!(lookup_keyed_map_kind(&looped, Some("a:unit"), "a").is_err());
     }
 }

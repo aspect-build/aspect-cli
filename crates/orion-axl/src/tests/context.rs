@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use super::{Fixture, language_file};
-use crate::generate::{AttrValue, GenerateRequest, Provider, generate, with_worker};
+use crate::generate::{AttrValue, Empty, GenerateRequest, Provider, generate, with_worker};
 use crate::hooks::{ConfigWrite, ConfigureRequest, OtherConfigs, RuleRequest};
 use crate::host::{FindAnswer, FindQuery, Found, Host, HostRef, LackingAttr};
 use crate::ownership::{KeptBy, Ownership, State};
@@ -365,7 +365,9 @@ def _generate(ctx):
         "kept": _ownership(r),
         "match": [str(orion.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(orion.glob.valid("["))],
     })
-    ctx.targets.add("lib", "old", change_kind = True, lacks = ["tsconfig"])
+    ctx.targets.add("lib", "old", change_kind = True, lacks = ["tsconfig"], map_kind_key = "lib:unit")
+    ctx.targets.empty("lib", "gone")
+    ctx.targets.empty("lib", "gone_unit", map_kind_key = "lib:unit", change_kind = True)
 
 def _resolve(ctx, rule):
     rule.set_attr("deps", [f.label for f in ctx.find("proto", "p.proto", provider = "proto")] + ctx.files)
@@ -508,10 +510,33 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
             out.targets[1].name.as_str(),
             out.targets[1].change_kind,
             out.targets[1].lacks.clone(),
+            out.targets[1].map_kind_key.as_deref(),
             out.targets[0].change_kind,
             out.targets[0].lacks.clone(),
+            out.targets[0].map_kind_key.as_deref(),
         ),
-        ("old", true, vec!["tsconfig".to_string()], false, vec![])
+        (
+            "old",
+            true,
+            vec!["tsconfig".to_string()],
+            Some("lib:unit"),
+            false,
+            vec![],
+            None
+        )
+    );
+    let empty = |name: &str, key: Option<&str>, change_kind| Empty {
+        kind: "lib".into(),
+        name: name.into(),
+        map_kind_key: key.map(str::to_owned),
+        change_kind,
+    };
+    assert_eq!(
+        out.empty,
+        vec![
+            empty("gone", None, false),
+            empty("gone_unit", Some("lib:unit"), true)
+        ]
     );
     let out = with_worker(|w| {
         w.resolve(

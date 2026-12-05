@@ -93,7 +93,9 @@ use crate::glob;
 use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
 use crate::kind_change;
 use crate::label::Label;
-use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
+use crate::language::{
+    Languages, apply_kind_mappings, lookup_keyed_map_kind, lookup_map_kind, resolve_alias_map,
+};
 use crate::lookup;
 use crate::merge::{self, GlobMode, Globs, MergeOptions};
 use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file};
@@ -725,6 +727,15 @@ impl<'a> KindState<'a> {
         }
     }
 
+    /// The kind the merge renames rule `r` to: [`merged_as`](Self::merged_as)
+    /// of its `map_kind_key` when a directive maps the key, else of its kind.
+    fn rule_merged_as(&self, r: &Rule) -> String {
+        match lookup_keyed_map_kind(self.kind_map, r.private.map_kind_key.as_deref(), r.kind()) {
+            Ok(Some(m)) => m.kind_name,
+            Ok(None) | Err(_) => r.kind().to_owned(),
+        }
+    }
+
     /// The kind the merge matches a rule of kind `kind` with generated rules
     /// of: the kind it [merges as](Self::merged_as), or for an `alias_kind`
     /// wrapper the kind it wraps, renamed the same way.
@@ -742,8 +753,9 @@ impl<'a> KindState<'a> {
     /// every rule to the kind it [merges as](Self::merged_as) and matches a
     /// rule with generated rules of that kind or, for an `alias_kind`
     /// wrapper, of the kind it wraps, renamed the same way. Those are the
-    /// rules of the declared kind `map_kind` renames to it, else of that
-    /// kind itself; `None` when no declared kind merges as either.
+    /// rules of the declared kind a `map_kind` key renames to it (the kind
+    /// before the `:` of a qualified key), else of that kind itself; `None`
+    /// when no declared kind merges as either.
     fn kind_info(
         &self,
         kinds: &BTreeMap<String, Arc<KindInfo>>,
@@ -757,9 +769,10 @@ impl<'a> KindState<'a> {
         wrapped.into_iter().chain([kind]).find_map(|target| {
             let from = self
                 .kind_map
-                .keys()
-                .filter(|from| **from != target && kinds.contains_key(*from))
-                .find(|from| self.merged_as(from) == target);
+                .iter()
+                .filter(|(_, m)| m.from_kind != target && kinds.contains_key(&m.from_kind))
+                .find(|(key, _)| self.merged_as(key) == target)
+                .map(|(_, m)| &m.from_kind);
             kinds.get(from.unwrap_or(&target)).cloned()
         })
     }
@@ -3581,15 +3594,18 @@ fn generate_langs(
                     r.private.insert_at = t.insert_at;
                     r.private.change_kind = t.change_kind;
                     r.private.lacks = t.lacks;
+                    r.private.map_kind_key = t.map_kind_key;
                     r.private.provides = t.provides;
                     r.private.file_attrs = provides::file_attrs(&r, &v.rel);
                     r.private.data = t.private;
                     out.rules.push(r);
                 }
-                for (kind, name) in o.empty {
-                    let mut r = Rule::new(&kind, &name);
+                for e in o.empty {
+                    let mut r = Rule::new(&e.kind, &e.name);
                     r.private.lang = Some(li);
-                    r.private.kind = langs.kind_of(li, &kind);
+                    r.private.kind = langs.kind_of(li, &e.kind);
+                    r.private.change_kind = e.change_kind;
+                    r.private.map_kind_key = e.map_kind_key;
                     out.empty.push(r);
                 }
                 out.provided.extend(
@@ -3731,28 +3747,32 @@ fn generate_dir(
         return out;
     }
     if let Some(f) = &mut file {
-        change_kinds(run, v, f, &rules_gen, &mut out.events);
+        change_kinds(run, v, f, &rules_gen, &empty, &mut out.events);
     }
 
-    // map_kind applies to generated and existing rules alike.
+    // map_kind applies to generated and existing rules alike, by a rule's
+    // map_kind_key when a directive maps it.
     let mut mapped_kinds = Vec::new();
     let mut mapped_kind_info: BTreeMap<String, Arc<KindInfo>> = BTreeMap::new();
     {
-        let mut record =
-            |kind: &str, mapped_kinds: &mut Vec<MappedKind>| -> Result<Option<String>, String> {
-                let Some(repl) = lookup_map_kind(&c.kind_map, kind)? else {
-                    return Ok(None);
-                };
-                mapped_kind_info.insert(
-                    repl.kind_name.clone(),
-                    langs.kinds.get(kind).cloned().unwrap_or_default(),
-                );
-                mapped_kinds.push(repl.clone());
-                Ok(Some(repl.kind_name))
+        let mut record = |key: Option<&str>,
+                          kind: &str,
+                          mapped_kinds: &mut Vec<MappedKind>|
+         -> Result<Option<String>, String> {
+            let Some(repl) = lookup_keyed_map_kind(&c.kind_map, key, kind)? else {
+                return Ok(None);
             };
+            mapped_kind_info.insert(
+                repl.kind_name.clone(),
+                langs.kinds.get(kind).cloned().unwrap_or_default(),
+            );
+            mapped_kinds.push(repl.clone());
+            Ok(Some(repl.kind_name))
+        };
         let existing = file.iter_mut().flat_map(|f| f.rules.iter_mut());
         for r in rules_gen.iter_mut().chain(existing) {
-            match record(r.kind(), &mut mapped_kinds) {
+            let key = r.private.map_kind_key.clone();
+            match record(key.as_deref(), r.kind(), &mut mapped_kinds) {
                 Err(e) => out.walk_errors.push(Coded::new(
                     failure::MAP_KIND,
                     format!("looking up mapped kind: {e}"),
@@ -3768,7 +3788,7 @@ fn generate_dir(
             if let Some(ident) = first
                 && langs.kinds.contains_key(&ident)
             {
-                match record(&ident, &mut mapped_kinds) {
+                match record(None, &ident, &mut mapped_kinds) {
                     Err(e) => out.walk_errors.push(Coded::new(
                         failure::MAP_KIND,
                         format!("looking up mapped kind: {e}"),
@@ -3778,8 +3798,28 @@ fn generate_dir(
                 }
             }
         }
+        // An empty rule takes one map_kind step, as in Gazelle, unless a
+        // directive maps its key, whose chain it follows as `add`'s rules do.
         for r in &mut empty {
-            if let Some(repl) = c.kind_map.get(r.kind()).cloned() {
+            let keyed = r
+                .private
+                .map_kind_key
+                .as_deref()
+                .filter(|k| c.kind_map.contains_key(*k));
+            let repl = match keyed {
+                Some(key) => match lookup_keyed_map_kind(&c.kind_map, Some(key), r.kind()) {
+                    Ok(repl) => repl,
+                    Err(e) => {
+                        out.walk_errors.push(Coded::new(
+                            failure::MAP_KIND,
+                            format!("looking up mapped kind: {e}"),
+                        ));
+                        None
+                    }
+                },
+                None => c.kind_map.get(r.kind()).cloned(),
+            };
+            if let Some(repl) = repl {
                 mapped_kind_info.insert(
                     repl.kind_name.clone(),
                     langs.kinds.get(r.kind()).cloned().unwrap_or_default(),
@@ -3789,8 +3829,14 @@ fn generate_dir(
             }
         }
     }
-    let mut state_mapped: Vec<MappedKind> = c.kind_map.values().cloned().collect();
+    // The meta-resolver reads a mapped kind as the first mapping to it: the
+    // directory's plain ones, then those applied here, then its qualified
+    // ones, which a rule's own keyed mapping states more exactly.
+    let (qualified, plain): (Vec<_>, Vec<_>) =
+        c.kind_map.iter().partition(|(key, _)| key.contains(':'));
+    let mut state_mapped: Vec<MappedKind> = plain.into_iter().map(|(_, m)| m.clone()).collect();
     state_mapped.extend(mapped_kinds.iter().cloned());
+    state_mapped.extend(qualified.into_iter().map(|(_, m)| m.clone()));
     let (aliased, errs) = resolve_alias_map(&c.alias_map, &c.kind_map);
     out.walk_errors.extend(
         errs.into_iter()
@@ -3808,23 +3854,26 @@ fn generate_dir(
     out
 }
 
-/// Runs the kind-change step ([`kind_change`]) for each generated rule of
-/// directory `v` that asks for it, on the one rule of `f` with its name,
-/// before `map_kind` renames either. The two kinds are compared as the merge
-/// matches them, at the end of their `map_kind` chains with an `alias_kind`
-/// wrapper read as the kind it wraps, and the old kind's merge info is the
-/// one the ownership query answers with. A rule the step cannot reconcile
-/// stays as it was and fails the run, with an error from the generating
-/// language.
+/// Runs the kind-change step ([`kind_change`]) for each generated or empty
+/// rule of directory `v` that asks for it, on the one rule of `f` with its
+/// name, before `map_kind` renames either. The two kinds are compared as the
+/// merge matches them, at the end of their `map_kind` chains (from a
+/// generated rule's `map_kind_key` when a directive maps it) with an
+/// `alias_kind` wrapper read as the kind it wraps, and the old kind's merge
+/// info is the one the ownership query answers with. A rule whose kind
+/// changes takes the generated rule's `map_kind_key` too, so `map_kind`
+/// renames the two alike. A rule the step cannot reconcile stays as it was
+/// and fails the run, with an error from the generating language.
 fn change_kinds(
     run: &Run,
     v: &Visit<Config>,
     f: &mut File,
     rules_gen: &[Rule],
+    empty: &[Rule],
     events: &mut Vec<Event>,
 ) {
     let state = KindState::of(&v.config);
-    for g in rules_gen {
+    for g in rules_gen.iter().chain(empty) {
         if !g.private.change_kind && g.private.lacks.is_empty() {
             continue;
         }
@@ -3838,8 +3887,8 @@ fn change_kinds(
             continue;
         };
         let Some(new) = &g.private.kind else { continue };
-        let changes_kind = g.private.change_kind
-            && state.merge_target(existing.kind()) != state.merged_as(g.kind());
+        let changes_kind =
+            g.private.change_kind && state.merge_target(existing.kind()) != state.rule_merged_as(g);
         let old = state.kind_info(&run.langs.kinds, existing);
         let change = kind_change::Change {
             kind: g.kind(),
@@ -3851,7 +3900,12 @@ fn change_kinds(
         };
         match kind_change::reconcile(existing, change) {
             Ok(None) => {}
-            Ok(Some(r)) => f.rules[i] = r,
+            Ok(Some(mut r)) => {
+                if changes_kind {
+                    r.private.map_kind_key = g.private.map_kind_key.clone();
+                }
+                f.rules[i] = r;
+            }
             Err(refusals) => {
                 let lang = g
                     .private
@@ -3861,7 +3915,7 @@ fn change_kinds(
                 let label = Label::new("", &v.rel, &name).to_string();
                 let message = kind_change::refusal_message(
                     &label,
-                    &state.merged_as(g.kind()),
+                    &state.rule_merged_as(g),
                     changes_kind,
                     &refusals,
                 );

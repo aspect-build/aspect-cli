@@ -86,6 +86,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 insert_at: None,
                 change_kind: false,
                 lacks: vec![],
+                map_kind_key: None,
                 private: vec![],
             },
             Target {
@@ -109,6 +110,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 insert_at: None,
                 change_kind: false,
                 lacks: vec![],
+                map_kind_key: None,
                 private: vec![],
             },
         ]

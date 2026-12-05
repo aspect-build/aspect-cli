@@ -97,6 +97,11 @@ pub struct Private {
     /// Attributes this rule's kind lacks, which an existing rule of the same
     /// name loses before the merge (see [`crate::kind_change`]).
     pub lacks: Vec<String>,
+    /// The `map_kind` key the rule is renamed by in place of its kind, such
+    /// as `ts_project:{dirname}_tests`: given by its language, or taken by
+    /// an existing rule whose kind the kind-change step changed to such a
+    /// rule's.
+    pub map_kind_key: Option<String>,
     /// What the rule provides to the index.
     pub provides: Vec<Symbol>,
     /// For each file a symbol of `provides` names, the attributes the

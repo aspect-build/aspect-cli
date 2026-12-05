@@ -1556,6 +1556,112 @@ fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() 
     assert_eq!(read_tree(&root), before);
 }
 
+/// Generates a `lib` named `n` from a directory's `.src` files, renamed by
+/// the `map_kind_key` `lib:unit` (`lib:other` with an `other.marker` file),
+/// and marks it empty, asking for a kind change, when there are none.
+const KEYED: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    key = "lib:other" if "other.marker" in ctx.files.regular else "lib:unit"
+    if srcs:
+        ctx.targets.add("lib", "n", attrs = {"srcs": srcs}, change_kind = True, map_kind_key = key)
+    else:
+        ctx.targets.empty("lib", "n", map_kind_key = key, change_kind = True)
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", loaded_from = "//:lib.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+)
+"#;
+
+/// A rule emitted with a `map_kind_key` is renamed by the `map_kind` of the
+/// key, its chain followed and its load fixed, and by its kind's when no
+/// directive maps the key; an existing rule of another kind takes the keyed
+/// kind through the kind-change step, unless kept; an empty rule with the key
+/// deletes the rule of the keyed kind, after a kind change when it asks for
+/// one, and drops the load nothing uses any more.
+#[test]
+fn a_map_kind_key_renames_a_rule_by_the_keys_mapping() {
+    let (_dir, specs) = inline_language(KEYED);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let unit_load = "load(\"//:unit.bzl\", \"unit_lib\")\n\n";
+    let rule =
+        |kind: &str, src: &str| format!("{kind}(\n    name = \"n\",\n    srcs = [\"{src}\"],\n)\n");
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "BUILD.bazel",
+                "# aspect:map_kind lib:unit unit_lib //:unit.bzl\n",
+            ),
+            ("new/a.src", ""),
+            ("changed/a.src", ""),
+            ("changed/BUILD.bazel", &rule("lib", "old.src")),
+            ("chained/a.src", ""),
+            (
+                "chained/BUILD.bazel",
+                "# aspect:map_kind unit_lib unit_lib2 //:unit2.bzl\n",
+            ),
+            ("fallback/a.src", ""),
+            ("fallback/other.marker", ""),
+            (
+                "fallback/BUILD.bazel",
+                "# aspect:map_kind lib my_lib //:my.bzl\n",
+            ),
+            (
+                "emptied/BUILD.bazel",
+                &format!("{unit_load}{}", rule("unit_lib", "gone.src")),
+            ),
+            ("emptied_other_kind/BUILD.bazel", &rule("lib", "gone.src")),
+            ("kept/a.src", ""),
+            (
+                "kept/BUILD.bazel",
+                &format!("# keep\n{}", rule("lib", "old.src")),
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let build = |dir: &str| std::fs::read_to_string(root.join(dir).join("BUILD.bazel")).unwrap();
+    assert_eq!(
+        build("new"),
+        format!("{unit_load}{}", rule("unit_lib", "a.src"))
+    );
+    assert_eq!(
+        build("changed"),
+        format!("{unit_load}{}", rule("unit_lib", "a.src"))
+    );
+    assert_eq!(
+        build("chained"),
+        format!(
+            "load(\"//:unit2.bzl\", \"unit_lib2\")\n\n# aspect:map_kind unit_lib unit_lib2 //:unit2.bzl\n\n{}",
+            rule("unit_lib2", "a.src")
+        )
+    );
+    assert_eq!(
+        build("fallback"),
+        format!(
+            "load(\"//:my.bzl\", \"my_lib\")\n\n# aspect:map_kind lib my_lib //:my.bzl\n\n{}",
+            rule("my_lib", "a.src")
+        )
+    );
+    assert_eq!(build("emptied"), "");
+    assert_eq!(build("emptied_other_kind"), "");
+    assert_eq!(
+        build("kept"),
+        format!(
+            "load(\"//:lib.bzl\", \"lib\")\n\n# keep\n{}",
+            rule("lib", "old.src")
+        )
+    );
+}
+
 /// When a `ts_project` becomes a `js_library`, JS reports `assets` the kind
 /// change can't remove before a `js_asset_files` match its pinned `srcs`
 /// can't take, as aspect-gazelle does, and leaves a rule marked `# keep`, a

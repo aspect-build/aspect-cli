@@ -1,6 +1,7 @@
 //! The kind-change step: reconciling an existing rule with a generated rule
 //! of the same name that a language emits with `change_kind` or `lacks`
-//! (`ctx.targets.add`), before the merge.
+//! (`ctx.targets.add`), or an empty rule it marks with `change_kind`
+//! (`ctx.targets.empty`), before the merge.
 //!
 //! Gazelle's merge refuses a generated rule whose name an existing rule of
 //! another kind has. A language that turns one kind into another, as JS turns

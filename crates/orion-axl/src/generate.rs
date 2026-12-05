@@ -224,6 +224,9 @@ pub struct Target {
     /// Attributes this rule's kind lacks, whose values an existing rule of
     /// the same name loses before the merge (see `orion_core::kind_change`).
     pub lacks: Vec<String>,
+    /// The `map_kind` key the core renames the rule by in place of its
+    /// kind, such as `ts_project:{dirname}_tests`; `None` for its kind.
+    pub map_kind_key: Option<String>,
     /// Private data, never written to the BUILD file: what the language's
     /// own `resolve` and later languages' `generate` read with
     /// `rule.private(key)`.
@@ -241,6 +244,20 @@ pub enum Provider {
     Import(Import),
 }
 
+/// A rule a `generate` call marked for deletion with `ctx.targets.empty`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Empty {
+    pub kind: String,
+    pub name: String,
+    /// The `map_kind` key the core renames the rule by in place of its
+    /// kind; `None` for its kind.
+    pub map_kind_key: Option<String>,
+    /// Whether an existing rule of the same name and another kind takes this
+    /// rule's kind first, so the merge can empty it (see
+    /// `orion_core::kind_change`).
+    pub change_kind: bool,
+}
+
 /// What one `generate` call emitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateOutput {
@@ -248,8 +265,8 @@ pub struct GenerateOutput {
     /// What `ctx.targets.provide` indexed: each provider and what it
     /// provides, in call order.
     pub provided: Vec<(Provider, Vec<Symbol>)>,
-    /// `(kind, name)` of each rule `ctx.targets.empty` marked for deletion.
-    pub empty: Vec<(String, String)>,
+    /// Each rule `ctx.targets.empty` marked for deletion.
+    pub empty: Vec<Empty>,
     /// The directories `ctx.index_dirs` asked to index, relative to the
     /// repository root, in call order.
     pub index_dirs: Vec<String>,
@@ -666,7 +683,9 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
 
     /// The kind a `map_kind` directive in effect in the directory maps
     /// `kind` to, or None when none maps it, so a kind mapped to itself is
-    /// told from one not mapped.
+    /// told from one not mapped. `kind` may be a qualified key, such as
+    /// `ts_project:{dirname}_tests`, as a language passes it to
+    /// `ctx.targets.add` as `map_kind_key`.
     fn map_kind<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -912,7 +931,7 @@ pub struct Targets {
 #[derive(Debug, Default)]
 struct Emitted {
     targets: Vec<Target>,
-    empty: Vec<(String, String)>,
+    empty: Vec<Empty>,
     provided: Vec<(Provider, Vec<Symbol>)>,
     index_dirs: Vec<String>,
     contributed: Vec<(String, String, AttrValue)>,
@@ -976,6 +995,16 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// "kind_change")` is not `"owned"`) fails the run instead, naming the
     /// rule and attribute; a rule marked `# keep` is left as it is. See
     /// `orion_core::kind_change`.
+    ///
+    /// `map_kind_key` is the `map_kind` key the core renames the rule by in
+    /// place of its kind: with `# aspect:map_kind ts_project:{dirname}_tests
+    /// jest_ts_project //tools:jest.bzl` in effect, a `ts_project` emitted
+    /// with `map_kind_key = "ts_project:{dirname}_tests"` becomes a
+    /// `jest_ts_project`, loaded from `//tools:jest.bzl`, its chain followed
+    /// as for a kind, while other `ts_project` rules follow `ts_project`'s
+    /// mapping. A key no directive in effect maps leaves the rule to its
+    /// kind's. The kind-change step compares kinds with the rule renamed so,
+    /// and an existing rule whose kind it changes takes the key too.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -990,6 +1019,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         private: UnpackDictEntries<String, Value<'v>>,
         #[starlark(require = named, default = false)] change_kind: bool,
         #[starlark(require = named, default = UnpackList::default())] lacks: UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] map_kind_key: NoneOr<String>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check_kind(kind)?;
@@ -1036,6 +1066,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             },
             change_kind,
             lacks: lacks.items,
+            map_kind_key: map_kind_key.into_option(),
             private,
         });
         Ok(starlark::values::none::NoneType)
@@ -1089,16 +1120,26 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// sources left. A rule may be both marked empty and emitted: the
     /// existing rule is then emptied first and the emitted one merges into
     /// what is left, as Gazelle merges. Marking a rule twice is marking it
-    /// once.
+    /// once. `map_kind_key` renames the rule as for `add`, so it matches the
+    /// rules `add` emits with the key. With `change_kind`, an existing rule
+    /// of the same name that merges as another kind takes `kind` (and the
+    /// key) first, through the kind-change step, so the merge can empty it.
     fn empty<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
         #[starlark(require = pos)] name: &str,
+        #[starlark(require = named, default = NoneOr::None)] map_kind_key: NoneOr<String>,
+        #[starlark(require = named, default = false)] change_kind: bool,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check_kind(kind)?;
         let mut emitted = this.emitted.lock().unwrap();
-        let entry = (kind.to_owned(), name.to_owned());
+        let entry = Empty {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            map_kind_key: map_kind_key.into_option(),
+            change_kind,
+        };
         if !emitted.empty.contains(&entry) {
             emitted.empty.push(entry);
         }
