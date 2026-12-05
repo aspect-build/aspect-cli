@@ -3096,6 +3096,11 @@ impl Pipeline for Session {
         let _timed = orion_axl::timing::stage("resolve");
         let mut st = self.state();
         Session::flush(&mut st);
+        // A critical error ends the run where it is, as a fatal error ends
+        // Gazelle's: nothing after it resolves or reports.
+        if st.rep.stopped {
+            return Ok(());
+        }
         let index = match &st.finished {
             Some(ix) => ix.clone(),
             None => {

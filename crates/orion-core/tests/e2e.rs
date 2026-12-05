@@ -730,8 +730,8 @@ fn paths_join_a_linked_working_directory_as_gazelle_joins_them() {
 }
 
 /// A language of `lib` rules of each directory's `.src` files that reports
-/// a coded `info` line about a file and a coded warning where it finds
-/// `note.src`; that fails a directory holding `bad.src`; and whose `resolve`
+/// what `report.txt` names: a coded `info` line about a file and a coded
+/// warning; that fails a directory holding `bad.src`; and whose `resolve`
 /// reports an error.
 const DIAGNOSING: &str = r#"load("@orion//orion.axl", "orion")
 
@@ -760,9 +760,10 @@ lang = orion.language(
 "#;
 
 /// A run's diagnostics: every coded message with its level and the
-/// directory it is about, the core's merge line among them.
+/// directory it is about, the core's merge line among them; a critical
+/// error ends the run before resolution reports anything.
 #[test]
-fn diagnostics_list_coded_messages() {
+fn diagnostics_list_coded_messages_and_a_critical_error_stops_resolution() {
     use orion_core::failure::{Diagnostic, Level};
     let (_dir, specs) = inline_language(DIAGNOSING);
     let tmp = tempfile::tempdir().unwrap();
@@ -798,6 +799,12 @@ fn diagnostics_list_coded_messages() {
         out.stderr
     );
     assert_eq!(out.failure_codes, codes(&["lang/resolved"]));
+
+    std::fs::write(root.join("b/bad.src"), "").unwrap();
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1);
+    assert!(!out.stderr.contains("resolved"), "{}", out.stderr);
+    assert_eq!(out.failure_codes, codes(&["lang/bad-source"]));
 }
 
 #[test]

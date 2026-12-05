@@ -1981,7 +1981,7 @@ Severity follows v2:
 | warning | `ctx.report` | severity Warning: `gazelle: : warning: <lang><message>` | the run continues, even under `--strict` |
 | error | `ctx.report` | severity Error: `gazelle: : <lang><message>` | best-effort output; non-zero exit under `--strict` |
 | failing | `ctx.report` | an error gazelle_cc collects and exits 1 for in its `AfterResolvingDeps`, which Gazelle v2 calls after it writes every file: a line `log.Print` writes | best-effort output, every file written, printed or diffed; then a non-zero exit, with or without `--strict` |
-| critical | `fail()` | severity Critical | the run fails, writes nothing and exits non-zero |
+| critical | `fail()` | severity Critical | the run fails, writes nothing and exits non-zero; nothing resolves after it, so it is the last error reported, as a fatal error ends Gazelle |
 
 The prefixes are the Gazelle error handler's, byte for byte; the log prefix is the
 run's (`gazelle: ` in the parity harness).
