@@ -124,8 +124,9 @@ pub struct Output {
     /// failed it.
     pub failure_codes: BTreeSet<String>,
     /// Every coded message the run reported, errors, warnings and coded
-    /// `info` messages, one per code, sorted and without repeats: what a
-    /// caller holds to another generator's messages by cause.
+    /// `info` messages, one per code of each message, sorted, a message
+    /// reported twice listed twice: what a caller holds to another
+    /// generator's messages by cause.
     pub diagnostics: Vec<failure::Diagnostic>,
 }
 
@@ -232,14 +233,17 @@ impl Event {
 }
 
 /// The events of what a callback of language `lang` (None for the driver)
-/// said: prints as they are, `info` reports as log lines (notes, when coded)
-/// and warnings and errors with their severity, each after the absolute
-/// path of the file or directory it is about (`""` is the repository root),
-/// which is the directory, or the file's, the event is about
-/// ([`failure::subject_of`]). A report's codes are qualified with the
-/// language, `driver` for the driver; an error, of severity error or
-/// failing, reported without one gets [`failure::REPORT_ERROR`].
-fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
+/// said, run for directory `dir` (None for a callback of no directory):
+/// prints as they are, `info` reports as log lines (notes, when coded) and
+/// warnings and errors with their severity, each after the absolute path of
+/// the file or directory it is about (`""` is the repository root), which
+/// is the directory, or the file's, the event is about
+/// ([`failure::subject_of`]); a report with no path is about `dir`. A
+/// `plain` report is written as a print, its message alone. A report's
+/// codes are qualified with the language, `driver` for the driver; an
+/// error, of severity error or failing, reported without one gets
+/// [`failure::REPORT_ERROR`].
+fn said(root: &Path, lang: Option<&str>, dir: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
     messages
         .into_iter()
         .map(|m| match m {
@@ -263,7 +267,10 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
                     .iter()
                     .map(|c| failure::qualified(lang.unwrap_or("driver"), c))
                     .collect();
-                let subject = path.as_deref().map(|p| failure::subject_of(root, p));
+                let subject = match path.as_deref() {
+                    Some(p) => Some(failure::subject_of(root, p)),
+                    None => dir.map(str::to_owned),
+                };
                 let text = match path {
                     _ if plain => message,
                     Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
@@ -299,11 +306,11 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
         .collect()
 }
 
-/// The events of a callback that failed: what it said, then the failure,
-/// with the codes its `fail()` gave, else [`failure::CALLBACK_ERROR`], each
-/// qualified with the language.
-fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
-    let mut events = said(root, Some(&e.language), e.messages.clone());
+/// The events of a callback run for directory `dir` that failed: what it
+/// said, then the failure, about `dir`, with the codes its `fail()` gave,
+/// else [`failure::CALLBACK_ERROR`], each qualified with the language.
+fn failed_call(root: &Path, dir: Option<&str>, e: orion_axl::CallbackError) -> Vec<Event> {
+    let mut events = said(root, Some(&e.language), dir, e.messages.clone());
     let codes = if e.codes.is_empty() {
         vec![failure::qualified(&e.language, failure::CALLBACK_ERROR)]
     } else {
@@ -317,7 +324,7 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
         lang: Some(e.language.clone()),
         text: e.to_string(),
         codes,
-        subject: None,
+        subject: dir.map(str::to_owned),
     });
     events
 }
@@ -365,7 +372,7 @@ struct Reporter {
     stdout: Vec<u8>,
     stderr: String,
     codes: BTreeSet<String>,
-    diagnostics: BTreeSet<failure::Diagnostic>,
+    diagnostics: Vec<failure::Diagnostic>,
 }
 
 impl Reporter {
@@ -383,14 +390,14 @@ impl Reporter {
             stdout: Vec::new(),
             stderr: String::new(),
             codes: BTreeSet::new(),
-            diagnostics: BTreeSet::new(),
+            diagnostics: Vec::new(),
         }
     }
 
     /// Records a diagnostic of `level` per code of `codes`.
     fn diagnose(&mut self, level: failure::Level, codes: &[String], subject: &Option<String>) {
         for code in codes {
-            self.diagnostics.insert(failure::Diagnostic {
+            self.diagnostics.push(failure::Diagnostic {
                 level,
                 code: code.clone(),
                 subject: subject.clone(),
@@ -559,7 +566,10 @@ impl Reporter {
             stdout: self.stdout,
             stderr: self.stderr,
             failure_codes: self.codes,
-            diagnostics: self.diagnostics.into_iter().collect(),
+            diagnostics: {
+                self.diagnostics.sort();
+                self.diagnostics
+            },
         }
     }
 }
@@ -2567,8 +2577,8 @@ impl Session {
                     host: HostRef::new(NamesHost(self.run.apparent.clone())),
                 };
                 events.push(match worker.lifecycle(&lang.spec, hook, &request) {
-                    Ok(o) => said(&self.run.root, Some(&lang.spec.name), o.messages),
-                    Err(e) => failed_call(&self.run.root, e),
+                    Ok(o) => said(&self.run.root, Some(&lang.spec.name), None, o.messages),
+                    Err(e) => failed_call(&self.run.root, None, e),
                 });
             }
         });
@@ -3484,7 +3494,7 @@ impl Pipeline for Session {
 
     fn say(&self, messages: Vec<Message>) {
         let mut st = self.state();
-        for e in said(&self.run.root, None, messages) {
+        for e in said(&self.run.root, None, None, messages) {
             st.rep.report(e);
         }
     }
@@ -3681,7 +3691,12 @@ fn configure_languages(
         };
         let data = match worker.configure(&lang.spec, &request) {
             Ok(o) => {
-                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                events.extend(said(
+                    &run.root,
+                    Some(&lang.spec.name),
+                    Some(rel),
+                    o.messages,
+                ));
                 for w in o.writes {
                     let Some(target) = run.langs.names.iter().position(|n| *n == w.lang) else {
                         continue;
@@ -3701,7 +3716,7 @@ fn configure_languages(
                 o.data
             }
             Err(e) => {
-                events.extend(failed_call(&run.root, e));
+                events.extend(failed_call(&run.root, Some(rel), e));
                 parent[li].data.clone()
             }
         };
@@ -3750,9 +3765,14 @@ fn fix_langs(
             host: HostRef::new(NamesHost(run.apparent.clone())),
         };
         match worker.fix(&lang.spec, &request) {
-            Err(e) => events.extend(failed_call(&run.root, e)),
+            Err(e) => events.extend(failed_call(&run.root, Some(&v.rel), e)),
             Ok(o) => {
-                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                events.extend(said(
+                    &run.root,
+                    Some(&lang.spec.name),
+                    Some(&v.rel),
+                    o.messages,
+                ));
                 let mut log = Vec::new();
                 let applied = apply_fix(file, o.edits, &mut log);
                 events.extend(log.into_iter().map(Event::Log));
@@ -3897,9 +3917,14 @@ fn generate_langs(
         let result = worker.generate(&lang.spec, &request);
         events.append(&mut extract_errors.lock().unwrap().events);
         match result {
-            Err(e) => events.extend(failed_call(&run.root, e)),
+            Err(e) => events.extend(failed_call(&run.root, Some(&v.rel), e)),
             Ok(o) => {
-                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                events.extend(said(
+                    &run.root,
+                    Some(&lang.spec.name),
+                    Some(&v.rel),
+                    o.messages,
+                ));
                 out.index_dirs.extend(o.index_dirs);
                 for t in o.targets {
                     let mut r = Rule::new(&t.kind, &t.name);
@@ -4516,11 +4541,16 @@ fn index_rule(
         };
         match worker.imports(&lang.spec, &request) {
             Err(e) => {
-                events.extend(failed_call(&run.root, e));
+                events.extend(failed_call(&run.root, Some(rel), e));
                 return;
             }
             Ok(o) => {
-                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                events.extend(said(
+                    &run.root,
+                    Some(&lang.spec.name),
+                    Some(rel),
+                    o.messages,
+                ));
                 let Some(ix) = o.indexed.filter(|ix| ix.importable) else {
                     return;
                 };
@@ -4625,9 +4655,14 @@ fn resolve_dir(
             }),
         };
         match worker.resolve(&lang.spec, &request) {
-            Err(e) => events.extend(failed_call(&run.root, e)),
+            Err(e) => events.extend(failed_call(&run.root, Some(&v.rel), e)),
             Ok(o) => {
-                events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
+                events.extend(said(
+                    &run.root,
+                    Some(&lang.spec.name),
+                    Some(&v.rel),
+                    o.messages,
+                ));
                 for (k, val) in o.attrs {
                     set_resolved(target, &k, val);
                 }

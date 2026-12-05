@@ -760,8 +760,10 @@ lang = orion.language(
 "#;
 
 /// A run's diagnostics: every coded message with its level and the
-/// directory it is about, the core's merge line among them; a critical
-/// error ends the run before resolution reports anything.
+/// directory it is about, a report without a path about the directory or
+/// rule package its callback runs for, each `resolve` call's report listed,
+/// and the core's merge line among them; a critical error ends the run
+/// before resolution reports anything.
 #[test]
 fn diagnostics_list_coded_messages_and_a_critical_error_stops_resolution() {
     use orion_core::failure::{Diagnostic, Level};
@@ -789,8 +791,9 @@ fn diagnostics_list_coded_messages_and_a_critical_error_stops_resolution() {
     assert_eq!(
         out.diagnostics,
         [
-            d(Level::Error, "lang/resolved", None),
-            d(Level::Warning, "lang/warned", None),
+            d(Level::Error, "lang/resolved", Some("a")),
+            d(Level::Error, "lang/resolved", Some("b")),
+            d(Level::Warning, "lang/warned", Some("a")),
             d(Level::Info, "core/unmergeable-expression", Some("b")),
             d(Level::Info, "lang/also-seen", Some("a")),
             d(Level::Info, "lang/seen", Some("a")),

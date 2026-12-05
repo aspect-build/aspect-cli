@@ -16,8 +16,8 @@
 //!
 //! [`crate::Output::diagnostics`] holds every coded message a run reported,
 //! warnings and coded `info` messages included, each as a [`Diagnostic`]
-//! with its [`Level`] and, where the reporter knew it, the directory it is
-//! about. The core codes its own messages that mirror a line a reference
+//! per code with its [`Level`] and, where the reporter knew it, the
+//! directory it is about; a message reported twice is listed twice. The core codes its own messages that mirror a line a reference
 //! generator logs, such as [`UNMERGEABLE_EXPRESSION`], so the parity harness
 //! can hold a run's messages to the reference's by cause rather than by
 //! wording.
