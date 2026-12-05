@@ -811,6 +811,8 @@ def _generate(ctx):
         ctx.report("error", "an error", code = "bad-input")
     if ctx.rel == "uncoded":
         ctx.report("error", "an uncoded error")
+    if ctx.rel == "uncoded-failing":
+        ctx.report("failing", "an uncoded failing error")
     if ctx.rel == "one":
         fail("one cause", code = "first-cause")
     if ctx.rel == "two":
@@ -837,6 +839,13 @@ lang = orion.language(name = "lang", api = 0, generate = _generate)
             1,
             &["lang/report-error"][..],
             "an uncoded error",
+        ),
+        (
+            "uncoded-failing",
+            false,
+            1,
+            &["lang/report-error"][..],
+            "an uncoded failing error",
         ),
         (
             "one",
