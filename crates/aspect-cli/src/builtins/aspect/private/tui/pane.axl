@@ -32,8 +32,8 @@ background), then
   it is back (`end_terminal_block`).
 
 A run that hands over to a program (`exec()`) shows the program's output
-live, in its block; the next session's pane shows the run's own output
-alone (earlier_runs.axl), as the program's is no part of the run's record.
+in its block as the run's own lines, which its record keeps, so the next
+session's pane shows them too (earlier_runs.axl).
 
 A block ended is kept as drawn (`end_block`), with what its view opens
 from: its record, else what the run was (a task that keeps no history),

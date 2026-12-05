@@ -8,7 +8,8 @@
 //!   and stopped at once, stops as any stop does rather than dying by the
 //!   signal.
 //! - The program a bridged run handed over to tells the TUI how it ended
-//!   (`exit`, stopped or not), gets the run's SIGINT passed on when its
+//!   (`exit`, stopped or not), its lines kept though a stop ended it,
+//!   gets the run's SIGINT passed on when its
 //!   process group is not the run's or the stop came before it started,
 //!   and gets no second SIGINT once its TUI goes after a stop it already
 //!   had.
@@ -1415,6 +1416,81 @@ hands = task(implementation = _impl, summary = "x", args = {"stop": args.boolean
             got.iter().any(|m| m["t"] == "replaced"),
             "stop {stop}: {got:?}"
         );
+    }
+}
+
+/// A program a bridged run handed over to, stopped by the TUI's SIGINT to
+/// the run's group: it gets the stop, and what it wrote before and after
+/// it is the run's own lines, after `replaced`, sent to the TUI and kept in
+/// `ui.jsonl` and `output.log`; the run and its record read stopped, with
+/// the program's code.
+#[test]
+fn a_stopped_handed_over_programs_lines_are_kept() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "trap 'echo stopped by INT; exit 7' INT; echo tick one; echo up > up.txt; while :; do sleep 0.1; done"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+    // SAFETY: a signal to the group this test started, as the TUI's Ctrl+C.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+    let output = wait_output(child, 60);
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let exit = exit_of(&got);
+    assert_eq!(
+        (&exit["code"], &exit["cancelled"]),
+        (&serde_json::json!(7), &serde_json::json!(true)),
+        "{got:?}"
+    );
+    let replaced = got
+        .iter()
+        .position(|m| m["t"] == "replaced")
+        .unwrap_or_else(|| panic!("no replaced: {got:?}"));
+    let sent: Vec<(usize, &str)> = got
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["t"] == "cli")
+        .flat_map(|(i, m)| {
+            m["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |l| Some((i, l[0].as_str()?)))
+        })
+        .collect();
+    let at = |want: &str| {
+        sent.iter()
+            .position(|(_, l)| *l == want)
+            .unwrap_or_else(|| panic!("no {want:?}: {got:?}"))
+    };
+    assert!(at("tick one") < at("stopped by INT"), "{sent:?}");
+    assert!(sent[at("tick one")].0 > replaced, "{got:?}");
+    let records = records(dir.path());
+    let (entry, record) = records.first().expect("a record");
+    assert_eq!(
+        (&record["exit_code"], &record["cancelled"]),
+        (&serde_json::json!(7), &serde_json::json!(true)),
+        "{record}"
+    );
+    let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+    let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+    for line in ["tick one", "stopped by INT"] {
+        assert!(ui.contains(line), "{line:?} not in ui.jsonl: {ui}");
+        assert!(log.contains(line), "{line:?} not in output.log: {log}");
     }
 }
 

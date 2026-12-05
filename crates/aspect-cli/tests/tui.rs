@@ -11,7 +11,8 @@
 //!   nothing when its parent was gone before it started; its last message is `exit`
 //!   with its code and whether it was cancelled.
 //! - A task that keeps history and becomes another command (`exec()`)
-//!   ends its record first.
+//!   ends its record first; bridged, the program's output is the run's
+//!   own lines, kept with it.
 //! - `--tui` off a terminal changes nothing a run prints; on one it
 //!   says why it is ignored for a task that needs the terminal, or where
 //!   the TUI cannot take the terminal; a bad value is a usage error; the
@@ -2715,6 +2716,61 @@ def config(ctx: ConfigContext):
     assert_eq!(code, Some(0), "{written}");
 }
 
+/// A task typed at the prompt that hands its run over to a ticking
+/// program (`exec()`): the ticks show live, and once Ctrl+C stopped it,
+/// the next session's pane (from its `output.ansi`) and the run reopened
+/// from History (from its `ui.jsonl`) still show them.
+#[test]
+fn a_handed_over_programs_ticks_show_live_and_reopened() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("before the ticks")
+    ctx.std.process.command("sh").args(["-c", "for i in 1 2 3; do echo tick $i; sleep 0.3; done; echo ticks done; while :; do sleep 0.1; done"]).exec()
+    return 1
+
+ticker = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let mut s = Session::start(dir.path(), &[], &[]);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("ticker\r");
+    s.wait_for("tick 1", 30);
+    s.wait_for("ticks done", 30);
+    let live = s.screen();
+    let place = |text: &str| {
+        live.find(text)
+            .unwrap_or_else(|| panic!("{text:?}:\n{live}"))
+    };
+    assert!(place("before the ticks") < place("tick 1"), "{live}");
+    s.keys("\x03");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let _ = s.exit(30);
+
+    let mut s = Session::start(dir.path(), &[], &[]);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.wait_for("ticks done", 10);
+    assert!(s.screen().contains("tick 2"), "{}", s.screen());
+    s.keys("\x1b[D");
+    s.wait_for("f shows the 1 run", 10);
+    s.keys("f");
+    s.wait_for("All tasks · 1 ─", 10);
+    s.keys("\r");
+    s.wait_for("─ Output", 10);
+    s.wait_for("ticks done", 10);
+    let reopened = s.screen();
+    for tick in ["before the ticks", "tick 1", "tick 2", "tick 3"] {
+        assert!(reopened.contains(tick), "{tick:?}:\n{reopened}");
+    }
+    s.keys("q");
+    s.wait_for("All tasks · 1 ─", 10);
+    s.keys("q");
+    wait_for_prompt(&s, "", 10);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+}
+
 /// A build typed at the prompt, its terminal resized while it runs: Bazel
 /// (basil, which fails the build with `basil: no SIGWINCH` where none
 /// comes within 10s, and the test with it at once) is told with a SIGWINCH
@@ -2904,48 +2960,126 @@ fwd = task(implementation = _fwd, summary = "x", args = {"rest": args.passthroug
 }
 
 /// A bridged run that hands its process over to another command
-/// (`exec()`) sends the CLI's lines it has left, then `replaced`, before
-/// the program runs; the program's own output goes to the stdout it
-/// inherits, never the bridge; its record reads `replaced` with the
-/// program's exit code, not cancelled, and the process ends with it.
+/// (`exec()`) sends the CLI's lines it has left (an unended one ended),
+/// then `replaced`, then the program's output as the CLI's own lines, in
+/// the order written, never on the stdout or stderr the TUI reads raw: its
+/// colour kept, told to colour (`FORCE_COLOR`) as a child whose stdout
+/// reaches the TUI's screen, its unended last line ended, and the run's
+/// secret redacted from what the TUI gets, `ui.jsonl` and `output.log`,
+/// which keep the program's lines too. Its record reads `replaced` with
+/// the program's exit code, not cancelled, and the process ends with it.
 #[test]
-fn a_bridged_run_that_execs_sends_its_last_lines_first() {
+fn a_bridged_run_that_execs_sends_the_programs_lines_after_its_own() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.io.stdout.write("before exec\n")
-    ctx.std.process.command("sh").args(["-c", "echo replaced-output; exit 5"]).exec()
+    print("cli line one")
+    ctx.std.io.stdout.write("cli line two\n")
+    ctx.std.io.stdout.write("cli unended")
+    script = "echo prog one; echo \"prog $1 two\"; printf '\\033[31mprog red\\033[0m\\n'; echo \"prog colour ${FORCE_COLOR:-unset}\"; echo prog err >&2; printf 'prog unended'; exit 5"
+    ctx.std.process.command("sh").args(["-c", script, "sh", ctx.args.token]).exec()
     return 1
 
-hands = task(implementation = _impl, summary = "x")
+hands = task(implementation = _impl, summary = "x", args = {"token": args.string(secret = True)})
 "#,
     );
-    let (output, messages) = bridged(dir.path(), &["hands"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(5), "{stdout}\n{messages:?}");
-    assert!(stdout.contains("replaced-output"), "{stdout}");
-    let texts = cli_texts(&messages);
-    assert!(texts.iter().any(|l| l == "before exec"), "{texts:?}");
-    let before = messages
+    let token = "zq9Kp3mW7";
+    let (output, messages) = bridged(dir.path(), &["hands", &format!("--token={token}")]);
+    let raw = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(5), "{raw}\n{messages:?}");
+    assert!(
+        !raw.contains("prog"),
+        "the program's output read raw: {raw}"
+    );
+    let exit = messages.last().expect("messages");
+    assert_eq!(
+        (&exit["t"], &exit["code"], &exit["cancelled"]),
+        (
+            &serde_json::json!("exit"),
+            &serde_json::json!(5),
+            &serde_json::json!(false)
+        ),
+        "{messages:?}"
+    );
+
+    // Each CLI line with the index of the message that carried it.
+    let lines: Vec<(usize, String, String)> = messages
         .iter()
-        .position(|m| m["t"] == "cli" && m["lines"].to_string().contains("before exec"))
-        .expect("the line before the exec");
+        .enumerate()
+        .filter(|(_, m)| m["t"] == "cli")
+        .flat_map(|(i, m)| {
+            m["lines"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |l| {
+                    let text = l[0].as_str().unwrap_or_default().to_owned();
+                    (i, text, l[2].as_str().unwrap_or_default().to_owned())
+                })
+        })
+        .collect();
+    let at = |want: &str| -> usize {
+        lines
+            .iter()
+            .position(|(_, l, _)| l == want)
+            .unwrap_or_else(|| panic!("no {want:?}: {lines:?}"))
+    };
     let replaced = messages
         .iter()
         .position(|m| m["t"] == "replaced")
         .unwrap_or_else(|| panic!("no replaced message: {messages:?}"));
-    assert!(before < replaced, "{messages:?}");
+    let ordered = [
+        "cli line one",
+        "cli line two",
+        "cli unended",
+        "prog one",
+        "prog <REDACTED> two",
+        "prog red",
+        "prog colour 1",
+        "prog unended",
+    ];
+    let places: Vec<usize> = ordered.iter().map(|l| at(l)).collect();
+    assert!(places.windows(2).all(|w| w[0] < w[1]), "{lines:?}");
+    for (line, place) in ordered.iter().zip(&places) {
+        let sent = lines[*place].0;
+        if line.starts_with("cli") {
+            assert!(sent < replaced, "{line:?} after replaced: {messages:?}");
+        } else {
+            assert!(sent > replaced, "{line:?} before replaced: {messages:?}");
+        }
+    }
+    assert!(lines[at("prog err")].0 > replaced, "{messages:?}");
     assert!(
-        !messages
-            .iter()
-            .any(|m| m.to_string().contains("replaced-output")),
-        "the program's output on the bridge: {messages:?}"
+        lines[at("prog red")].2.contains("\x1b[31m"),
+        "its colour: {lines:?}"
     );
+    let all = serde_json::to_string(&messages).expect("json");
+    assert!(!all.contains(token), "the secret sent: {all}");
+
     let kept = records(dir.path());
     assert_eq!(kept.len(), 1, "{kept:?}");
-    let record = &kept[0].1;
+    let (entry, record) = &kept[0];
     assert_eq!(record["exit_code"], 5, "{record}");
     assert_eq!(record["handed_over"], true, "{record}");
     assert_eq!(record["cancelled"], false, "{record}");
+    let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+    let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+    for line in [
+        "prog one",
+        "prog <REDACTED> two",
+        "prog red",
+        "prog err",
+        "prog unended",
+    ] {
+        assert!(ui.contains(line), "{line:?} not in ui.jsonl: {ui}");
+        assert!(log.contains(line), "{line:?} not in output.log: {log}");
+    }
+    assert!(!ui.contains(token), "the secret in ui.jsonl: {ui}");
+    assert!(!log.contains(token), "the secret in output.log: {log}");
 }
 
 /// A bridged run whose `exec()` fails sends no `replaced`: it goes on, its
