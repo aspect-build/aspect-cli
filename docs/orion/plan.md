@@ -1603,15 +1603,19 @@ moves `library = ":x",  # keep` to `embed` all the same.
   file `path`, listing the directories on the way when the walk has not (as
   aspect-gazelle's `WalkHasPath`), so a file the walk leaves out does not count,
   nor one below a directory whose listing failed (a BUILD file that does not parse).
-- `ctx.report(severity, message, path = None, code = None)` reports a message (see
+- `ctx.report(severity, message, path = None, code = None, plain = False)` reports a message (see
   Errors). `path`, relative to the repository root (`""` for the root), names the
   file or directory it is about; the message is printed after that path made
   absolute, as Gazelle prints a file's path. `code` names the message's cause with
   a failure code, or a list of them for a message that joins several; a coded
   `info` or `warning` message is a diagnostic (see Errors), so a line that mirrors
   one a reference logs, such as gazelle_cc's `could not find a library providing
-  header` under `cc_unresolved_deps warn`, carries the code of its cause. What a
-  callback prints and reports keeps its order.
+  header` under `cc_unresolved_deps warn`, carries the code of its cause.
+  `plain = True` writes an `info` message as `print()` writes a line, the message
+  alone, with no log prefix and no path before it, for a line the reference writes
+  straight to stderr rather than through its logger (aspect-gazelle's `Warning:
+  Failed to validate dependencies`, a JS file's `syntax error`), while it keeps its
+  code and what it is about. What a callback prints and reports keeps its order.
 - In `configure` and `generate`, `ctx.list_dir(rel)` (a directory's `files` and
   `dirs`, sorted, a symbolic link counting as a file, or `None`) and
   `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
@@ -2039,10 +2043,18 @@ harness reads them from the run, never from its messages, and a tier-3 finding's
 names them (see Tier 3).
 
 **Diagnostics.** `orion_core::Output::diagnostics` lists every coded message a run
-reported, one per code: its level (error, for severity error, failing or critical;
-warning; or info, for a coded `info` message or core log line), its code and, where
-the reporter knew it, the directory it is about (a report's `path`, or its file's
-directory; the directory of a BUILD file, directive or label the core reports on).
+reported, one per code of each message, a message reported twice listed twice: its
+level (error, for severity error, failing or critical; warning; or info, for a coded
+`info` message or core log line), its code and, where the reporter knew it, the
+directory it is about (a report's `path`, or its file's directory; for a report
+without one, the directory its callback runs for: the directory a `configure`,
+`fix` or `generate` call is for, the package of the rule an `imports` or `resolve`
+call is for, none for a lifecycle or driver callback; the directory of a BUILD
+file, directive or label the core reports on). A `failing` error's diagnostics are
+listed when its held message is logged, so a run that stops before it logs them
+lists none of them, as it prints none. A message that joins several errors carries
+a code per error (the JS language's `Failed to validate dependencies` names
+`unknown-dependency` once per import), so the count matches the reference's lines.
 The core codes its own log lines that mirror a reference's:
 `core/unmergeable-expression` (Gazelle's `could not merge expression`) and
 `core/duplicate-label` (`multiple rules found with label`), and under
@@ -2160,7 +2172,7 @@ on which errors and warnings a run reports, by cause, never by wording: byte par
 of stderr is not a goal, erroring on the same cases is (`crates/orion-parity/src/stderr.rs`,
 tables in `orion/parity/stderr.json`).
 
-- Each side's stderr becomes a set of diagnostics: severity (`error` or `warning`),
+- Each side's stderr becomes a list of diagnostics, one per message: severity (`error` or `warning`),
   class (a cause such as `unresolved-import`, `ambiguous-import`, `name-clash`,
   `unmergeable-expression`, `build-file`, `unknown-directive`, `invalid-directive`)
   and subject (the directory the message is about, where it names one).
@@ -2172,25 +2184,51 @@ tables in `orion/parity/stderr.json`).
   Gazelle `log.Print` line that never fails a run is a warning; a line of an error
   that fails the run, or would under `-strict`, an error) or, for a validation
   block, takes it from the block's header (aspect-gazelle's `Failed to validate
-  dependencies` and `Warning: Failed to validate dependencies`). Lines no pattern
-  reads are not compared: free-form logs with no stable pattern, such as Go's
-  `finding module path for import` (which depends on the host's `go`) and
-  gazelle_cc's cycle advice.
+  dependencies` and `Warning: Failed to validate dependencies`). A block is its
+  header and its items: `context` lines, blank lines and indented continuation
+  lines; the first other line ends it, so a later `Error running gazelle: ...
+  unknown dependency` line is read as the error it is, not as an item of the block
+  before it. Items carry no logger prefix; a prefixed line has a pattern of its own.
+- A reference line no pattern reads is not compared only when the table's
+  `unclassified` list names it: a pattern, an example line and why (free-form logs
+  and advice with no failure behind them, such as Go's `finding module path for
+  import`, which depends on the host's `go`, and gazelle_cc's cycle advice;
+  continuation lines of a message a pattern reads; and causes Orion prints alike
+  but does not code yet, such as gazelle_cc's and rules_buf's directive messages).
+  Any other line fails the case as `stderr-unclassified`, so the list only grows on
+  purpose: a new kind of reference line is classified or listed with its reason.
+  The list holds 21 patterns; tier 1's compared cases have 72 lines they match.
+  Not listed, as no compared case prints them: the asset lines under aspect-gazelle's
+  `Warning: Failed to validate dependencies` (`... a file of another package` and
+  `...'s kept srcs don't hold ...`), which are Orion's own messages in the
+  `orion-regressions` cases whose expected output is Orion's (a `reference_skew`),
+  and Gazelle's `bazel_gazelle is not declared in WORKSPACE`, whose only case is
+  retired (Orion never edits WORKSPACE files).
 - Orion's come from `Output::diagnostics`, never its text: a code's class from the
   table (`*/<name>` for any language), error for severity error, failing or
   critical, warning for a warning or a coded `info` line. A code without a class is
   not compared.
 - A case fails on a severity and class one side reports and the other does not
   (`stderr-missing`, `stderr-extra` mismatches), and, where both sides name
-  subjects for one, on a subject only one side names.
+  subjects for one, on each message about a directory that one side has more of
+  than the other, so a missing second message about one directory is caught.
+  Messages without a subject are not counted: a reference line that names no
+  directory cannot be told from another about a different one.
+- gazelle_cc's `Found N error(s):` line before the errors it collects is coded
+  (`cc/collected-errors`, class `collected-errors`), so a run that drops the line, or
+  logs none of its held errors, fails the cases that hold them
+  (`gazelle_cc/cc_parsing_errors_error`, `gazelle_cc/cc_unresolved_deps_error`,
+  `orion-regressions/cc_failing_errors_*`).
 - Exceptions are recorded: per case, a `stderr_skew` (`reason`, `classes`) in
   `corpus.json` (from `import/sources.json` for an imported case) or
   `tier2/cases.json`; per known difference, `known_differences` in the table.
 - Tier 1 reads the reference's stderr from the fixture's `expectedStderr.txt` for
   cases that check stdio, other than `orion_only` cases and known differences'
   (whose expected output is Orion's). Tiers 2 and 3 read it from
-  `stderr_diagnostics`, which `tier2 settle` records from the pinned reference's
-  run; changing the reference tables means `tier2 settle --resettle`.
+  `stderr_diagnostics` and `stderr_unread` (the lines no pattern reads, held to the
+  `unclassified` list), which `tier2 settle` records from the pinned reference's
+  run; changing the reference tables means `tier2 settle --resettle`, and a
+  recorded unread line a pattern now reads fails the run until it is.
 - `--stderr=enforce`, the default, fails the case, and the scoreboards' ratchet holds
   every passing case to it; `--stderr=report` lists the mismatches without failing a
   case, for diagnosing them, as the rollout did first.
