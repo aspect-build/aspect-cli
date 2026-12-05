@@ -1776,7 +1776,13 @@ The core holds a language's `failing` errors back and logs them together, in run
 order, right after the language's `on_finish` (or at the end of a run that never
 calls it), as gazelle_cc logs the errors it collected across the whole run in one
 block. `on_finish` sees them as `ctx.failing`, so the C/C++ language puts
-gazelle_cc's `Found N error(s):` line before them.
+gazelle_cc's `Found N error(s):` line before them. A run that fails (a critical
+error, an error under `--strict` such as a BUILD file's syntax error, or an
+`on_finish` that fails) logs none of them, as Gazelle prints none of the errors a
+language collected when it ends on a fatal error: `on_finish` then sees an empty
+`ctx.failing`, and after one language's `on_finish` fails, what later languages'
+`on_finish` says is not reported. Their failure codes stay in the run's output, so
+a tier-3 key, which names the engine's failure codes, is the same either way.
 
 **`failing`, decided.** A language matches its reference: where the reference writes
 its output and then exits non-zero, the language reports `failing`, so a local run

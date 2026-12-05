@@ -739,7 +739,7 @@ lang = orion.language(
 
 /// An error of severity `failing` fails the run only once every file is
 /// written, with or without `strict`, the rule keeping what did resolve;
-/// a diff run prints every diff and exits non-zero.
+/// a diff run prints every diff, logs the held errors and exits non-zero.
 #[test]
 fn a_failing_error_writes_every_file_then_fails_the_run() {
     let (_dir, specs) = inline_language(FAILING);
@@ -784,6 +784,11 @@ fn a_failing_error_writes_every_file_then_fails_the_run() {
         );
         assert_eq!(out.exit_code, 1, "{}", out.stderr);
         assert_eq!(out.failure_codes, codes(&["core/diff", "lang/bad-source"]));
+        assert!(
+            out.stderr.contains("orion: //a: cannot resolve x.bad\n"),
+            "a diff does not fail the run so that held errors go: {}",
+            out.stderr
+        );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("+++ b/BUILD.bazel"), "{stdout}");
         assert!(!root.join("b/BUILD.bazel").exists());
@@ -851,6 +856,110 @@ lang = orion.language(
          orion:   generate a/x.bad\n\
          orion:   resolve //a/sub y.bad\n\
          orion:   resolve //a x.bad\n"
+    );
+}
+
+/// `generate` of the languages `first` and `second` holds an error of
+/// severity failing for every `.bad` file, and `on_finish` reports how many
+/// it sees; `first`'s `on_finish` fails when `fail_on_finish` is set.
+const HOLDING_LANGUAGES: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    for s in ctx.sources.src:
+        ctx.report("failing", "  generate %s/%s" % (ctx.rel, s.path))
+
+def _on_finish(ctx):
+    ctx.report("info", "Found %d error(s):" % len(ctx.failing))
+
+def _fail_on_finish(ctx):
+    fail("on_finish failed")
+
+def _language(name, on_finish):
+    return orion.language(
+        name = name,
+        api = 0,
+        sources = {"src": orion.match.extensions(".bad")},
+        generate = _generate,
+        on_finish = on_finish,
+    )
+
+first = _language("first", _fail_on_finish if FAIL_ON_FINISH else _on_finish)
+second = _language("second", _on_finish)
+"#;
+
+/// [`HOLDING_LANGUAGES`], `first`'s `on_finish` failing when
+/// `fail_on_finish` is set.
+fn holding_languages(fail_on_finish: bool) -> (tempfile::TempDir, Vec<LanguageSpec>) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = format!(
+        "FAIL_ON_FINISH = {}\n{HOLDING_LANGUAGES}",
+        if fail_on_finish { "True" } else { "False" }
+    );
+    std::fs::write(dir.path().join("lang.axl"), src).unwrap();
+    let specs = orion_axl::load(&[ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: vec!["first".into(), "second".into()],
+    }])
+    .unwrap()
+    .languages
+    .into_iter()
+    .map(|l| l.spec)
+    .collect();
+    (dir, specs)
+}
+
+/// A run that fails logs none of the held errors of severity failing, as
+/// Gazelle prints none of the errors a language collected when it ends on
+/// a fatal error, and keeps their failure codes: a run that `strict` fails
+/// on a BUILD file's syntax error before `on_finish`, and one in which a
+/// language's `on_finish` fails, after which what later languages'
+/// `on_finish` says is not reported either.
+#[test]
+fn a_failed_run_logs_no_held_failing_errors() {
+    let tree: &[(&str, &str)] = &[("WORKSPACE", ""), ("a/x.bad", ""), ("b/y.bad", "")];
+
+    let (_dir, specs) = holding_languages(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, tree);
+    write_tree(&root, &[("zz/BUILD.bazel", "foo(\n")]);
+    let out = run(
+        &specs,
+        &Options {
+            strict: true,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        format!(
+            "orion: {}/zz/BUILD.bazel:3:1: syntax error near EOF\n",
+            root.display()
+        )
+    );
+    assert!(
+        out.failure_codes.contains("first/report-error"),
+        "{:?}",
+        out.failure_codes
+    );
+
+    let (_dir, specs) = holding_languages(true);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, tree);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("on_finish failed"), "{}", out.stderr);
+    for absent in ["generate", "Found"] {
+        assert!(!out.stderr.contains(absent), "{absent}: {}", out.stderr);
+    }
+    assert!(
+        out.failure_codes.contains("second/report-error"),
+        "{:?}",
+        out.failure_codes
     );
 }
 

@@ -279,17 +279,22 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
 const REMOVED_GITIGNORE: &str = "gitignore";
 
 /// Writes events as Gazelle's error handler logs them and tracks failure:
-/// `failed`, a failure that stops the run writing anything, and
-/// `failing`, an error of severity failing, which fails only the exit code.
+/// `failed`, a failure that stops the run writing anything, `failing`, an
+/// error of severity failing, and `diffed`, a file diff mode would change,
+/// the last two failing only the exit code.
 /// The messages of errors of severity failing are held back, by language
 /// (None for the driver) in the order first reported, until
-/// [`Reporter::log_held`] or the run's output logs them together.
+/// [`Reporter::log_held`] or the run's output logs them together; a run
+/// that fails logs none of them, as Gazelle prints none of the errors a
+/// language collected when it ends on a fatal error, while their failure
+/// codes stay in the output.
 struct Reporter {
     prefix: String,
     strict: bool,
     fail_on_walk_errors: bool,
     failed: bool,
     failing: bool,
+    diffed: bool,
     held: Vec<(Option<String>, Vec<String>)>,
     stdout: Vec<u8>,
     stderr: String,
@@ -304,6 +309,7 @@ impl Reporter {
             fail_on_walk_errors: options.aspect_gazelle,
             failed: false,
             failing: false,
+            diffed: false,
             held: Vec::new(),
             stdout: Vec::new(),
             stderr: String::new(),
@@ -324,7 +330,7 @@ impl Reporter {
                 self.stderr.push('\n');
             }
             Event::Fail => {
-                self.failed = true;
+                self.diffed = true;
                 self.codes.insert(failure::DIFF.to_owned());
             }
             Event::Error {
@@ -398,16 +404,19 @@ impl Reporter {
         }
     }
 
-    /// What the run printed, the held messages logged last, and how it
-    /// ended.
+    /// What the run printed, the held messages logged last unless the run
+    /// failed, and how it ended.
     fn output(mut self) -> Output {
         for (_, texts) in std::mem::take(&mut self.held) {
+            if self.failed {
+                break;
+            }
             for text in texts {
                 self.line(&text);
             }
         }
         Output {
-            exit_code: i32::from(self.failed || self.failing),
+            exit_code: i32::from(self.failed || self.failing || self.diffed),
             stdout: self.stdout,
             stderr: self.stderr,
             failure_codes: self.codes,
@@ -2234,14 +2243,27 @@ impl Session {
     /// reports what they say; after `on_finish`, each language's what it
     /// said and then its held errors of severity failing, which every
     /// language logs then, whether it has an `on_finish` or not.
+    ///
+    /// A failed run logs no held errors (see [`Reporter`]): when the run
+    /// has failed before `on_finish`, its callbacks see none in
+    /// `ctx.failing`; when one language's `on_finish` fails, what later
+    /// languages' callbacks said is not reported either, as a fatal error
+    /// in one `AfterResolvingDeps` ends Gazelle's process.
     fn lifecycle(&self, hook: Hook) -> Result<(), String> {
-        let held: Vec<Vec<String>> = {
+        let (failed_before, held): (bool, Vec<Vec<String>>) = {
             let st = self.state();
             let langs = &self.run.langs.langs;
-            langs
+            let held = langs
                 .iter()
-                .map(|l| st.rep.held_by(Some(&l.spec.name)).to_vec())
-                .collect()
+                .map(|l| {
+                    if st.rep.failed {
+                        Vec::new()
+                    } else {
+                        st.rep.held_by(Some(&l.spec.name)).to_vec()
+                    }
+                })
+                .collect();
+            (st.rep.failed, held)
         };
         let mut events = Vec::new();
         with_worker(|worker| {
@@ -2263,10 +2285,14 @@ impl Session {
         });
         let mut st = self.state();
         for (lang, events) in self.run.langs.langs.iter().zip(events) {
+            let finishing = hook == Hook::OnFinish;
+            if finishing && st.rep.failed && !failed_before {
+                break;
+            }
             for e in events {
                 st.rep.report(e);
             }
-            if hook == Hook::OnFinish {
+            if finishing && !st.rep.failed {
                 st.rep.log_held(Some(&lang.spec.name));
             }
         }
@@ -3106,7 +3132,8 @@ impl Pipeline for Session {
     }
 
     fn failed(&self) -> bool {
-        self.state().rep.failed
+        let st = self.state();
+        st.rep.failed || st.rep.diffed
     }
 
     fn build_file(&self, dir: usize) -> Result<Option<Arc<BuildFileView>>, String> {
