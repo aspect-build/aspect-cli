@@ -27,8 +27,9 @@
 //! one. See `docs/orion/spikes/parallel-axl.md`.
 //!
 //! The `generate` ctx carries `ctx.rel`, `ctx.repo_name` (the repository's
-//! name, or `""`), `ctx.dir_name` (the directory's base name, the root
-//! directory's own name at the root), `ctx.config` (the language's typed
+//! name, or `""`), `ctx.main_repo_names` (the names a label may give the
+//! main repository after a single `@`), `ctx.dir_name` (the directory's base
+//! name, the root directory's own name at the root), `ctx.config` (the language's typed
 //! directive values), `ctx.data` (what its `configure` callbacks derived,
 //! the directory's frozen layer, see [`crate::data`]), `ctx.files` (`regular`,
 //! `subdirs` and `generated` file names, and `build_file_name`),
@@ -167,6 +168,10 @@ pub struct GenerateRequest {
     /// The repository's name, `ctx.repo_name`: the `module` name of
     /// `MODULE.bazel` or the `workspace` name of `WORKSPACE`, or empty.
     pub repo_name: String,
+    /// The names a label may give the main repository after a single `@`,
+    /// `ctx.main_repo_names`: the root module's apparent name, or the
+    /// `workspace` name without a `MODULE.bazel`.
+    pub main_repo_names: Arc<Vec<String>>,
     /// The directory's base name, `ctx.dir_name`: the last element of `rel`,
     /// or the name of the repository root directory at the root.
     pub dir_name: String,
@@ -449,6 +454,13 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let ctx = heap.alloc_complex_no_freeze(GenerateContext {
             rel: heap.alloc(request.rel.as_str()),
             repo_name: heap.alloc(request.repo_name.as_str()),
+            main_repo_names: heap.alloc(
+                request
+                    .main_repo_names
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ),
             dir_name: heap.alloc(request.dir_name.as_str()),
             config: alloc_struct(heap, &request.config),
             data: frozen_data(heap, &request.data, &language.name),
@@ -599,6 +611,7 @@ fn alloc_sources<'v>(
 pub struct GenerateContext<'v> {
     rel: Value<'v>,
     repo_name: Value<'v>,
+    main_repo_names: Value<'v>,
     dir_name: Value<'v>,
     config: Value<'v>,
     data: Value<'v>,
@@ -636,6 +649,7 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
         match attr {
             "rel" => Some(self.rel),
             "repo_name" => Some(self.repo_name),
+            "main_repo_names" => Some(self.main_repo_names),
             "dir_name" => Some(self.dir_name),
             "config" => Some(self.config),
             "data" => Some(self.data),
@@ -653,6 +667,7 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
         [
             "rel",
             "repo_name",
+            "main_repo_names",
             "dir_name",
             "config",
             "data",

@@ -360,6 +360,7 @@ def _generate(ctx):
         "has": [str(ctx.has_file("a/package.json")), str(ctx.has_file("a/x.json"))],
         "kind": [ctx.map_kind("lib"), str(ctx.map_kind("bin"))],
         "repo": ctx.repo_name,
+        "main": ctx.main_repo_names,
         "list": srcs.concat[0].literal,
         "glob": g.patterns + g.excludes,
         "kept": _ownership(r),
@@ -436,6 +437,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         &spec,
         &GenerateRequest {
             repo_name: "repo".into(),
+            main_repo_names: Arc::new(vec!["r".into()]),
             build_file: Some(Arc::new(BuildFileView {
                 rules: vec![old],
                 ..Default::default()
@@ -454,6 +456,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
             ("has".into(), l(&["True", "False"])),
             ("kind".into(), l(&["my_lib", "None"])),
             ("repo".into(), s("repo")),
+            ("main".into(), l(&["r"])),
             ("list".into(), l(&["a.x"])),
             ("glob".into(), l(&["**/*.x", "b.x"])),
             (

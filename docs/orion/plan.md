@@ -1605,7 +1605,9 @@ expression inside parentheses) and `.keep`
 
 - Reads:
   - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
-    `ctx.dir_name` (the directory's base name, and the repository root directory's
+    `ctx.main_repo_names` (the names a label may give the main repository after a
+    single `@`: the root module's `repo_name`, else its `name`, or without a
+    `MODULE.bazel` the `workspace` name), `ctx.dir_name` (the directory's base name, and the repository root directory's
     own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
     `ctx.config`, `ctx.data`;
   - `ctx.files` (`regular`, `subdirs`, `generated`, and `build_file_name`: the name
@@ -2768,9 +2770,12 @@ finding that shows one of the differences below.
     it is or an entry marked `# keep` (no generated value names a file of another
     package), the import needs nothing more where no rule provides the file: Orion
     adds no dep, reports nothing and leaves the rule as it is. A label names the
-    main repository with no repository, as `@//` or `@@//`, or by an apparent name
-    after a single `@`: the `module` name (or the WORKSPACE `workspace` name) and
-    the `repo_name` the module gives itself. Only this check reads apparent names:
+    main repository with no repository, as `@//` or `@@//`, or by the name Bazel
+    makes it visible as after a single `@` (`ctx.main_repo_names`): the root
+    module's `repo_name`, else its `name`, so under `module(name = "probe",
+    repo_name = "p")` `@probe` names no repository, or one a `bazel_dep` takes;
+    without a `MODULE.bazel`, the WORKSPACE `workspace` name as written. Only this
+    check reads those names:
     what a rule holds of its own package, as a pinned `srcs` (`_pinned_src_files`)
     or a value the merge leaves as it is (`_merged_rule_holds`), counts an entry
     of any named repository as holding nothing. The file's label is in the nearest
@@ -2828,6 +2833,14 @@ finding that shows one of the differences below.
   `repo_name`, `@p//shared:s.svg` under `module(name = "probe", repo_name = "p")`
   (`orion-regressions/js_other_package_asset_kept_assets_repo_name`),
   aspect-gazelle adds `//shared:s.svg` to `deps`; Orion leaves the rule as it is.
+  With the entry written `@probe//shared:s.svg` under `module(name = "probe",
+  repo_name = "p")`
+  (`orion-regressions/js_other_package_asset_kept_assets_module_name_under_repo_name`),
+  where Bazel finds no repository visible as `@probe`, or with `bazel_dep(name =
+  "y", repo_name = "probe")` too
+  (`orion-regressions/js_other_package_asset_kept_assets_module_name_of_dep`), where
+  it is dependency `y`'s file, aspect-gazelle adds the same; Orion fails the run, as
+  nothing satisfies the import.
   The boundaries, settled by the reference, where both exit 0:
   `orion-regressions/js_other_package_asset_kept_rule` (the rule marked `# keep`,
   which both leave as it is), `orion-regressions/js_other_package_asset_kept_deps`

@@ -2047,6 +2047,10 @@ impl Base {
         let apparent = check!(
             config::apparent_names(&root).map_err(|e| format!("failed to parse MODULE.bazel: {e}"))
         );
+        let main_repo_names = check!(
+            config::main_repo_names(&root)
+                .map_err(|e| format!("failed to parse MODULE.bazel: {e}"))
+        );
 
         if options.patch.is_some() && options.mode != Mode::Diff {
             let mode = match options.mode {
@@ -2152,6 +2156,7 @@ impl Base {
             alias_map: BTreeMap::new(),
             langs: options.langs.clone(),
             apparent_names: apparent.clone(),
+            main_repo_names: Arc::new(main_repo_names),
             walk: root_walk.clone(),
             resolve: Arc::default(),
             lang: root_lang.clone(),
@@ -3714,6 +3719,7 @@ fn generate_langs(
         let request = GenerateRequest {
             rel: v.rel.clone(),
             repo_name: c.repo_name.clone(),
+            main_repo_names: c.main_repo_names.clone(),
             dir_name: dir_name(&run.root, &v.rel),
             config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),

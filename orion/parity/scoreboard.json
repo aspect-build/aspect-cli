@@ -651,6 +651,8 @@
     "orion-regressions/js_non_ascii_package": "pass",
     "orion-regressions/js_other_package_asset_kept_assets": "pass",
     "orion-regressions/js_other_package_asset_kept_assets_module_name": "pass",
+    "orion-regressions/js_other_package_asset_kept_assets_module_name_of_dep": "pass",
+    "orion-regressions/js_other_package_asset_kept_assets_module_name_under_repo_name": "pass",
     "orion-regressions/js_other_package_asset_kept_assets_other_file": "pass",
     "orion-regressions/js_other_package_asset_kept_assets_provided": "pass",
     "orion-regressions/js_other_package_asset_kept_assets_repo_name": "pass",

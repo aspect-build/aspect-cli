@@ -319,6 +319,9 @@ pub struct Config {
     pub langs: Vec<String>,
     /// Module name to apparent repository name, from `MODULE.bazel`.
     pub apparent_names: Arc<BTreeMap<String, String>>,
+    /// The names a label may give the main repository after a single `@`
+    /// ([`main_repo_names`]).
+    pub main_repo_names: Arc<Vec<String>>,
     pub walk: Arc<WalkConfig>,
     pub resolve: Arc<ResolveConfig>,
     /// Each language's configuration, in the run's language order.
@@ -789,17 +792,53 @@ pub fn repo_name(root: &Path) -> Result<String, String> {
             return Ok(String::new());
         }
     }
-    let Ok(Some(f)) = parse_starlark(&workspace_file(root)) else {
-        return Ok(String::new());
-    };
-    let name = calls(&f)
-        .find_map(|(k, n, _)| (k == "workspace").then(|| n.unwrap_or_default()))
-        .unwrap_or_default();
+    let name = workspace_name(root);
     Ok(if name == "com_google_googleapis" {
         "go_googleapis".to_owned()
     } else {
         name
     })
+}
+
+/// The `workspace(name = ...)` of the WORKSPACE file, or empty.
+fn workspace_name(root: &Path) -> String {
+    let Ok(Some(f)) = parse_starlark(&workspace_file(root)) else {
+        return String::new();
+    };
+    calls(&f)
+        .find_map(|(k, n, _)| (k == "workspace").then(|| n.unwrap_or_default()))
+        .unwrap_or_default()
+}
+
+/// The names a label may give the main repository after a single `@`, as
+/// Bazel maps them. With a `MODULE.bazel`, the root module's apparent name:
+/// its `repo_name`, else its `name`, so under `module(name = "probe",
+/// repo_name = "p")` only `@p` names it and `@probe` is another repository
+/// or none; none when the file has no `module` call or it names nothing.
+/// Bazel refuses a `bazel_dep` that takes the root module's
+/// apparent name, so no other repository has it. Without a `MODULE.bazel`,
+/// the WORKSPACE file's `workspace` name as written, which [`repo_name`]
+/// renames for Go when it is `com_google_googleapis`.
+pub fn main_repo_names(root: &Path) -> Result<Vec<String>, String> {
+    let Some(f) = parse_starlark(&root.join("MODULE.bazel"))? else {
+        let name = workspace_name(root);
+        return Ok(if name.is_empty() {
+            Vec::new()
+        } else {
+            vec![name]
+        });
+    };
+    Ok(calls(&f)
+        .find(|(k, _, _)| *k == "module")
+        .and_then(|(_, name, call)| {
+            call.kwarg("repo_name")
+                .and_then(crate::rule::string_value)
+                .filter(|r| !r.is_empty())
+                .or(name)
+        })
+        .filter(|n| !n.is_empty())
+        .into_iter()
+        .collect())
 }
 
 /// Module name to apparent repository name for each `bazel_dep` and the
@@ -1053,6 +1092,7 @@ mod tests {
             alias_map: BTreeMap::new(),
             langs: Vec::new(),
             apparent_names: Arc::default(),
+            main_repo_names: Arc::default(),
             walk: Arc::new(WalkConfig::root(
                 root,
                 &[],
@@ -1086,6 +1126,46 @@ mod tests {
         assert_eq!(names["gazelle"], "gazelle");
         assert_eq!(names["main"], "main");
         assert_eq!(names["rules_x"], "x");
+        assert_eq!(main_repo_names(dir.path()).unwrap(), ["main"]);
+    }
+
+    #[test]
+    fn main_repo_names_follow_bazel() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = |module: Option<&str>, workspace: Option<&str>| {
+            for (f, text) in [("MODULE.bazel", module), ("WORKSPACE", workspace)] {
+                let path = dir.path().join(f);
+                match text {
+                    Some(t) => std::fs::write(&path, t).unwrap(),
+                    None => {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            main_repo_names(dir.path()).unwrap()
+        };
+        let ws = Some("workspace(name = \"com_google_googleapis\")\n");
+        assert_eq!(names(None, ws), ["com_google_googleapis"]);
+        assert_eq!(names(None, None), Vec::<String>::new());
+        assert_eq!(
+            names(
+                Some(
+                    "module(name = \"probe\", repo_name = \"p\")\nbazel_dep(name = \"y\", repo_name = \"probe\")\n"
+                ),
+                ws
+            ),
+            ["p"]
+        );
+        assert_eq!(names(Some("module(name = \"probe\")\n"), ws), ["probe"]);
+        assert_eq!(
+            names(Some("module(name = \"probe\", repo_name = \"\")\n"), None),
+            ["probe"]
+        );
+        assert_eq!(names(Some("module()\n"), ws), Vec::<String>::new());
+        assert_eq!(
+            names(Some("bazel_dep(name = \"y\")\n"), ws),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
