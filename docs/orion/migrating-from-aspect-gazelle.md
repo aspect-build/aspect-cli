@@ -592,7 +592,11 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 `aspect configure` leaves out the files and directories that `.gitignore` files
 match, as aspect-gazelle does by default. **This differs from Gazelle**, which reads
 them. Each directory's `.gitignore` adds to the patterns of the directories above
-it; `.git/info/exclude` and git's global excludes file are not read. To generate
+it, from the workspace root down: a `.gitignore` above the workspace root (in a
+repository whose workspace is a subdirectory) is not read, nor are
+`.git/info/exclude` and git's global excludes file. A file is left out whether git
+tracks it or not, so check a path with `git check-ignore --no-index`, which
+matches tracked files too. To generate
 for ignored files too, as Gazelle does, pass `--gitignore=false` on every run (CI
 included). `aspect setup configure` prints a note saying so for a Gazelle target,
 and keeps an aspect-gazelle target's `-gitignore=false` as `--gitignore=false`.
