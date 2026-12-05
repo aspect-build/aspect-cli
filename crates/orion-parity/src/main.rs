@@ -1,7 +1,7 @@
 //! `orion-parity`: run the parity corpus, enforce the ratchet, rank failure groups.
 //!
 //! ```text
-//! cargo run -p orion-parity -- run [--suite S]... [--case C]... [--update-scoreboard] [--keep-output DIR]
+//! cargo run -p orion-parity -- run [--suite S]... [--case C]... [--update-scoreboard] [--keep-output DIR] [--stderr enforce|report]
 //! cargo run -p orion-parity -- ratchet
 //! cargo run -p orion-parity -- groups [--by suite,shape,kind,attr] [--limit N] [--json]
 //! cargo run -p orion-parity -- settle --case C [--expect-exit-code N]
@@ -12,7 +12,9 @@
 //!
 //! `run` scores with the engine `--engine` names, else `ORION_PARITY_ENGINE`, else
 //! `engine::DEFAULT`. `--keep-output` leaves each case's expected and actual output
-//! under the directory (see `runner`). `settle` writes the expected output of a
+//! under the directory (see `runner`). `--stderr=report` lists the cases whose
+//! messages differ by cause from the reference's instead of failing them (see
+//! `stderr`). `settle` writes the expected output of a
 //! hand-authored case from the pinned reference (see `settle`).
 //!
 //! `watch` holds watch mode to fresh runs on the tier-1 cases whose oracle is

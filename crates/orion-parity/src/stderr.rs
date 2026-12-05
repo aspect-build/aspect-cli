@@ -73,10 +73,10 @@ pub struct Diagnostic {
 /// Whether stderr mismatches fail a case or are only listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Mode {
-    /// List them in the results without failing the case.
-    #[default]
+    /// List them in the results without failing the case, to diagnose them.
     Report,
-    /// Fail the case on them.
+    /// Fail the case on them: what the branch gates on.
+    #[default]
     Enforce,
 }
 

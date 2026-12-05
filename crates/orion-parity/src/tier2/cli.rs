@@ -4,7 +4,7 @@
 //! orion-parity tier2 fetch  [SELECTION]
 //! orion-parity tier2 cases  [SELECTION] [--full]
 //! orion-parity tier2 settle [SELECTION] [--resettle] [--dry-run] [--no-inputs] [--report FILE]
-//! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard] [--keep-output DIR]
+//! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard] [--keep-output DIR] [--stderr enforce|report]
 //! orion-parity tier2 ratchet
 //! orion-parity tier2 bench  --repo ID... [--runs N] [--scenario S]... [--tool T]... --out FILE [--work DIR] [--timings]
 //! orion-parity tier2 watch  [SELECTION] [--bench N]

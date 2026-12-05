@@ -2152,9 +2152,8 @@ How the runner works:
 
 ### Gates
 
-- **Gating:** BUILD file bytes and exit code.
-- **Tracked but not gating:** stdout and stderr bytes, and, while it rolls out, the
-  messages by cause (below).
+- **Gating:** BUILD file bytes, exit code, and the messages by cause (below).
+- **Tracked but not gating:** stdout and stderr bytes.
 
 **Messages by cause, decided.** A case fails when Orion and the reference disagree
 on which errors and warnings a run reports, by cause, never by wording: byte parity
@@ -2192,8 +2191,9 @@ tables in `orion/parity/stderr.json`).
   (whose expected output is Orion's). Tiers 2 and 3 read it from
   `stderr_diagnostics`, which `tier2 settle` records from the pinned reference's
   run; changing the reference tables means `tier2 settle --resettle`.
-- `--stderr=report`, the default, lists the mismatches without failing a case, for
-  diagnosing them; `--stderr=enforce` fails the case.
+- `--stderr=enforce`, the default, fails the case, and the scoreboards' ratchet holds
+  every passing case to it; `--stderr=report` lists the mismatches without failing a
+  case, for diagnosing them, as the rollout did first.
 
 ### Corpus
 
