@@ -2619,8 +2619,14 @@ finding that shows one of the differences below.
   `ts_project`'s `assets` or a `js_library`'s `srcs`, a `.json` file in `srcs`. A
   gitignored or excluded
   file is not collected, and neither is a source file, as a directory of sources is
-  a package. aspect-gazelle collects only the files of the importing directory (its
-  `dataFiles`), except under `generation_mode update_only`, where the walk lists a
+  a package. Nor is a file another rule of the package already holds, which the
+  import resolves to, as aspect-gazelle's does: a `ts_project` or `js_library` the
+  run does not generate there holds what the index records for it, the files its
+  `srcs` list (`_rule_provides`, as the `imports` hook indexes it), and a group's
+  rule holds what it collected, so a file goes to the first group's rule that
+  imports it and a later group's rule depends on that one, as for a data file of
+  the package directory. aspect-gazelle collects only the files of the importing
+  directory (its `dataFiles`), except under `generation_mode update_only`, where the walk lists a
   subdirectory's files in its parent's, and otherwise resolves the import to the raw
   file labelled as if the subdirectory were a package, `//img:logo.svg`, which
   Bazel rejects: there is no such package, and `deps` take no files. Repro, against
@@ -2646,7 +2652,11 @@ finding that shows one of the differences below.
     directory, where aspect-gazelle drops the `assets`;
   - `orion-regressions/js_subdir_assets_new_package_warn`, with the next entry:
     `plain/`, holding only `p.svg`, is part of the root package, and `fresh/`, whose
-    `f.ts` makes the run write its BUILD file, is not.
+    `f.ts` makes the run write its BUILD file, is not;
+  - `orion-regressions/js_subdir_asset_main_and_test`: `main.ts` and `main.spec.ts`
+    both import `./img/logo.svg` and `./logo.svg`; both go in `//:root`'s `assets`,
+    and `//:root_tests` depends on `//:root`, where aspect-gazelle gives both rules
+    `//img:logo.svg`.
 
   The boundaries, settled by the reference, where both agree:
   `orion-regressions/js_subdir_assets_update_only` (`generation_mode update_only`,
@@ -2656,10 +2666,15 @@ finding that shows one of the differences below.
   `orion-regressions/js_subdir_assets_opt_out` (`js_assets jsx`, so the import
   collects nothing and both depend on `//img:logo.svg`) and
   `orion-regressions/js_subdir_assets_gitignored` (a gitignored `img/ignored.svg`, an
-  unknown dependency to both) and `orion-regressions/js_subdir_assets_at_name`
+  unknown dependency to both), `orion-regressions/js_subdir_assets_at_name`
   (`./@icons/x.svg`: a path from the package that starts with `@` reads as a
   repository in a label, which fails the whole package, and one holding `:` names
-  another target, so Orion collects neither, and both depend on `//@icons:x.svg`).
+  another target, so Orion collects neither, and both depend on `//@icons:x.svg`),
+  `orion-regressions/js_subdir_asset_held_by_rule` (the root's hand-written
+  `js_library` `imgs` lists `img/logo.svg`, so both give `//:root` `deps =
+  [":imgs"]`) and `orion-regressions/js_subdir_asset_held_by_rule_cross_package`
+  (the same with `app/main.ts` importing `../img/logo.svg`, so both give `//app`
+  `deps = ["//:imgs"]`).
   Upstream:
   https://github.com/aspect-build/aspect-gazelle/issues/464; pull request #470, open,
   collects such files too, but reads only the BUILD files that exist, so it would
@@ -2893,7 +2908,6 @@ finding that shows one of the differences below.
   `atoms.splitter.private` would both generate `private_proto`, and
   `atoms-co-splitter/fuzz/s7103-1133`, where the empty `core0.proto` and
   `atoms.splitter` would both generate `splitter_proto`.
-
 ### Scoreboard and ratchet
 
 - `orion/parity/scoreboard.json` holds pass and fail per case.

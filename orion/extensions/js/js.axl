@@ -32,10 +32,11 @@ identity is its class, mode, origin and name, and the statements of one
 identity merge into one import whatever their order (`_add_import`). Only an
 import parsed from the target's own sources makes a file of the package one
 of the target's sources, a file of a subdirectory that is not a package too
-(`_package_subdir_file`). Such an import of a file of another package
-resolves only to a rule there that holds it, never to the raw file, which
-`deps` do not take (`_OTHER_PACKAGE`). A `js_import ... nearest` import is a
-path relative to each directory from the rule's package up to the root, and
+(`_package_subdir_file`) unless another rule of the package holds it
+(`_held_files`). Such an import of a file of another package resolves only
+to a rule there that holds it, never to the raw file, which `deps` do not
+take (`_OTHER_PACKAGE`). A `js_import ... nearest` import is a path
+relative to each directory from the rule's package up to the root, and
 resolves to the nearest provider.
 
 Each rule asks for the directories its imports may live in with
@@ -587,9 +588,11 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
     package_name = _package_name(ctx)
     walkable = {f: True for f in ctx.files.regular}
     sources_by_path = {s.path: s for s in ctx.sources.js}
+    names = {g["name"]: render_source_target_name(cfg, g["name"], package_name, has_package_target) for g in cfg["targets"]}
+    held_files = _held_files(ctx, names.values())
     source_rules = {}
     for g in cfg["targets"]:
-        name = render_source_target_name(cfg, g["name"], package_name, has_package_target)
+        name = names[g["name"]]
         existing = _existing(ctx, name)
         managed = existing != None and (existing.kind in SOURCE_KINDS or existing.kind in _group_kinds(ctx, g))
         pinned = managed and _srcs_pinned(existing)
@@ -611,7 +614,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
                 _remove_rule(ctx, name, g)
             continue
         gc = group_configs[g["name"]]
-        rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, sources_by_path)
+        rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, held_files, sources_by_path)
         source_rules[g["name"]] = rule_name
     if has_package_target:
         src_label = None
@@ -619,6 +622,18 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
             src_label = ":" + source_rules[LIBRARY]
         _add_package_rule(ctx, cfg, package_name, data_files, src_label)
     return source_rules
+
+def _held_files(ctx: orion.GenerateContext, names: list[str]) -> dict[str, bool]:
+    """The workspace paths the existing `ts_project` and `js_library` rules of the package are indexed as providing (`_rule_provides`), but for those named `names`, the source rules the run generates here, whose contents it decides. The merge leaves such a rule as it is, so the index holds what it lists."""
+    held = {}
+    if ctx.build_file == None:
+        return held
+    own = {n: True for n in names}
+    for r in ctx.build_file.rules:
+        if r.kind in ["ts_project", "js_library"] and r.name not in own:
+            for p in _rule_provides(ctx.rel, ctx.files.regular, r) or []:
+                held[p.imp] = True
+    return held
 
 def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
     """`kind` as the `map_kind` directive in effect renames it."""
@@ -669,8 +684,8 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
         src = paths.join_pkg(out_dir, src)
     return src
 
-def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, in this directory or, imported by a name with an extension that is no source's, a subdirectory that is no package (`_package_subdir_file`), and mark an import of such a file of another package (`_OTHER_PACKAGE`), then those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. A group `map_kind` renames it by the group's key (`_group_map_key`). An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
+def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, held_files, sources_by_path) -> str:
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, in this directory or, imported by a name with an extension that is no source's, a subdirectory that is no package (`_package_subdir_file`), and mark an import of such a file of another package (`_OTHER_PACKAGE`). A data file goes to the first group's rule that imports it, and a later group's import resolves to that rule: a file of this directory leaves `data_files`, and one of a subdirectory joins `held_files`, the workspace paths of the files the package's rules hold, which start with what the rules the run does not generate here provide (`_held_files`). A subdirectory's file already in `held_files` is not collected. Then come those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. A group `map_kind` renames it by the group's key (`_group_map_key`). An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name, group)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -710,7 +725,9 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
             continue
         f, other_package = _package_subdir_file(ctx, i[_IMP])
         if f != None:
-            sources[f] = True
+            if i[_IMP] not in held_files:
+                sources[f] = True
+                held_files[i[_IMP]] = True
         elif other_package:
             imports[(i[_TAG] & _IDENTITY_BITS, i[_IMP])] = _new_import(i[_IMP], i[_PATH], i[_SRC], i[_TAG] | _OTHER_PACKAGE)
     for d in group["imports"]:
@@ -1379,17 +1396,7 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
         src = rule.attr("src")
         return orion.Indexed(imports = [orion.ImportSpec(LANG, paths.join(ctx.rel, src if type(src) == "string" else ""))])
     if rule.kind in ["ts_project", "js_library"]:
-        srcs = _expand_srcs(ctx.files, rule.attr("srcs"))
-        if srcs == None:
-            return None
-
-        def string_attr(key):
-            v = rule.attr(key)
-            return paths.clean(v) if type(v) == "string" else "."
-
-        out_dir = string_attr("out_dir")
-        decl_dir = string_attr("declaration_dir") if "declaration_dir" in rule.attrs else out_dir
-        provides = _source_provides(ctx.rel, srcs, out_dir, decl_dir, string_attr("root_dir"))
+        provides = _rule_provides(ctx.rel, ctx.files, rule)
         if not provides:
             return None
         lang = LANG
@@ -1397,6 +1404,20 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
             lang = PACKAGE_JSON_LANG
         return orion.Indexed(imports = [orion.ImportSpec(lang, imp) for imp in {s.imp: True for s in provides}])
     return None
+
+def _rule_provides(rel: str, files: list[str], rule: orion.Rule) -> list[typing.Any] | None:
+    """What `rule`, an existing `ts_project` or `js_library` of package `rel` whose regular files are `files`, is indexed as providing (`_imports`): its `srcs`, expanded, at their paths and under its `out_dir`, `declaration_dir` and `root_dir`. None when `srcs` is a value `_expand_srcs` can't read."""
+    srcs = _expand_srcs(files, rule.attr("srcs"))
+    if srcs == None:
+        return None
+
+    def string_attr(key):
+        v = rule.attr(key)
+        return paths.clean(v) if type(v) == "string" else "."
+
+    out_dir = string_attr("out_dir")
+    decl_dir = string_attr("declaration_dir") if "declaration_dir" in rule.attrs else out_dir
+    return _source_provides(rel, srcs, out_dir, decl_dir, string_attr("root_dir"))
 
 # Resolution
 
