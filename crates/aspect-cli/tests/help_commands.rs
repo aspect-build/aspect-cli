@@ -237,6 +237,38 @@ fn a_repo_declaration_overrides_a_builtin_group() {
     }
 }
 
+/// A repo task that takes a builtin command's name fails every command,
+/// naming the repo's file first and then the builtin's: the builtin module
+/// loads before the repo's scripts, so the repo's task is the later
+/// definition.
+#[test]
+fn a_task_named_like_a_builtin_names_both_files() {
+    let cases = [
+        (
+            "build = task(summary = \"Mine.\", implementation = _impl)",
+            "error: task \"build\" in .aspect/mine.axl conflicts with the builtin task \
+             \"build\" in @aspect//build.axl; rename the task or nest it under a group",
+        ),
+        (
+            "fast = task(group = [\"build\"], summary = \"Mine.\", implementation = _impl)",
+            "error: group \"build\" (of task \"build fast\" in .aspect/mine.axl) conflicts \
+             with the builtin task \"build\" in @aspect//build.axl; rename the group",
+        ),
+        (
+            "auth = task(summary = \"Mine.\", implementation = _impl)",
+            "error: task \"auth\" in .aspect/mine.axl conflicts with the builtin group \
+             \"auth\" (of task \"auth ",
+        ),
+    ];
+    for (task, expected) in cases {
+        let mine = format!("def _impl(ctx):\n    return 0\n\n{task}\n");
+        let output = run_with(&[("mine.axl", &mine)], &["scratch"], "en_US.UTF-8");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{task}: {err}");
+        assert!(err.contains(expected), "{task}: {err}");
+    }
+}
+
 #[test]
 fn a_config_declares_the_group_of_the_tasks_it_adds() {
     let config = r#"
