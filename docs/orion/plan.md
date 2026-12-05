@@ -240,6 +240,10 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
      whose arguments pass `-gitignore=false`. In a watch session a change to a
      `.gitignore` lists its directory again, and the directories below it when the
      patterns in effect changed; a rescan finds a new one (`crates/orion-core/tests/watch.rs`).
+   - **Decided: `.gitignore` applies only to files git does not track**, as git
+     itself reads it, though aspect-gazelle's walk leaves out tracked files too (a
+     known difference, "A file git tracks is never left out for a `.gitignore`").
+     See that entry for how, the fallback and watch mode.
    - `.bazelignore` and `REPO.bazel`'s `ignore_directories` are always honoured,
      with or without `--gitignore`, as in Gazelle.
 2. **Walk.**
@@ -369,6 +373,11 @@ gives.
   with the profiling build, a quiet one takes 0.3 ms on publish-to-bcr (96
   directories) and 20 ms on cockroach (2,804), where a fresh run takes 11 ms and
   468 ms (`orion-parity tier2 watch --bench`).
+- **The git index:** the watcher leaves `.git` out, so a cycle and a rescan each stat
+  the index and, when it changed, ask git again which files it tracks, as a `git add
+  -f` or `git rm --cached` of a file a `.gitignore` matches changes what the walk
+  lists (Known differences, "A file git tracks is never left out for a
+  `.gitignore`").
 - **Modes:** `fix`, `diff` and `print` all mean per cycle what they mean for one
   run, so none is refused with `--watch`. The task prints a line per cycle
   (directories regenerated out of those updated, files written, time) and the
@@ -2141,7 +2150,11 @@ Gazelle's `gazelle_generation_test` layout:
 - `BUILD.in` and `BUILD.out` per directory;
 - `arguments.txt`;
 - `expectedStdout.txt`, `expectedStderr.txt` and `expectedExitCode.txt`;
-- marker files for the repo root.
+- marker files for the repo root;
+- Orion's addition, `gitTracked.txt` at the case root: the case's copy becomes a git
+  work tree whose index holds every file `.gitignore` files do not match and the
+  ignored files it lists, one per line (empty for none), for the cases of
+  `.gitignore` applying only to untracked files.
 
 How the runner works:
 
@@ -3301,6 +3314,68 @@ finding that shows one of the differences below.
   `bzl_library`. The boundary, settled by the reference, is the argument `..`
   (`orion-regressions/dir_arg_parent`), which both reject with `..: not a
   subdirectory of repo root <root>`. Upstream: none filed yet (bazel-gazelle).
+- **A file git tracks is never left out for a `.gitignore`.** A `.gitignore`
+  applies only to files git does not track, as git itself reads it ("Files already
+  tracked by Git are not affected", gitignore(5)). aspect-gazelle's walk leaves out
+  whatever its patterns match, tracked or not. Cockroach tracks 20 files git's own
+  rules ignore and michelangelo 6 (`go/base/env/*`, matched by `env/`, and
+  `go/kubeproto/tags/*`); on michelangelo with the BUILD files of those two
+  directories deleted and `.gitignore` honoured, leaving tracked files out leaves
+  both unwritten and 11 other BUILD files without their `//go/base/env` and
+  `//go/kubeproto/tags` deps, which breaks the build, while Orion writes both and
+  keeps the deps (the harness's Orion run on the pinned checkout with its `.git`,
+  with and without the change). When `.gitignore` files are
+  honoured (`aspect configure`'s default; the harness's aspect-gazelle cases) and
+  the root is in a git work tree, Orion lists an entry its patterns leave out when
+  git tracks it, or a file below it, and in a directory the patterns leave out it
+  lists nothing else, as git ignores the rest (`crates/orion-core/src/tracked.rs`).
+  - Which files git tracks comes from `git ls-files -z` in the root (after `git
+    rev-parse --git-path index`), so a root below the top of the work tree gets
+    paths relative to itself. It runs on a thread of its own while directories are
+    listed: an entry the listing meets before git answers is held and decided when
+    the walk gets the directory, so git's time overlaps the listing's.
+  - **Decided: every tracked file, not `git ls-files -ci --exclude-standard`.** The
+    walk asks only about entries its own patterns leave out, so it lists exactly
+    what they leave out and git tracks. `-ci` names only the tracked files git's own
+    rules ignore, and the two readings disagree: cockroach's `pkg/ui/.gitignore` has
+    `dist*/**` and `!distccl/distccl.go`; go-git's `dist*/**` leaves out
+    `distccl` itself, git's only what it holds. With `-ci`, the tracked, ignored
+    `distccl/assets/.gitkeep` kept `distccl`, but `distccl.go`, which git does not
+    ignore, was not named, so the run deleted `distccl`'s `go_library` and
+    `//pkg/cmd/cockroach`'s dep on it. Listing every tracked file also leaves
+    `.git/info/exclude` and `core.excludesFile` out of it, which the walk does not
+    read, keeps a `.gitignore` edit from changing the answer, and is faster (a
+    median of 14 ms against 74 ms on cockroach's 20,514 files). The answer is the
+    output itself, sorted, with two offsets per path (1.1 MB on cockroach).
+  - Cost, measured with the profiling build on a cockroach checkout with `.git`
+    and `.gitignore` honoured, 12 interleaved runs each: cold (an empty extraction
+    cache) 0.613 s against 0.608 s without the change, warm 0.412 s against 0.411
+    s; the walk stage takes 23.5 ms against 21.6 ms and setup, which the listing
+    overlaps, 93 ms either way, so git's 25 ms (`rev-parse` and `ls-files`) stay
+    off the critical path. The output is the same: of cockroach's tracked files
+    its patterns leave out, none changes a BUILD file. A watch cycle or rescan
+    adds one `stat` of the index; an index change adds git's 25 ms.
+  - **Decided: fall back silently.** Without a work tree (no `.git` in the root or
+    above it and no `GIT_DIR`, checked before git runs), without git, or on a git
+    error, the walk leaves out all its patterns match, as before, and the debug log
+    says why. A warning would fire on every run of the repositories that track no
+    ignored file, which are most, where the answer changes nothing.
+  - Watch mode: the watcher leaves `.git` out, so each cycle and each rescan
+    compares the index's size, times and inode with those it had when git answered
+    (the index of a linked worktree or a `GIT_INDEX_FILE` included, as `git
+    rev-parse --git-path index` names it). When the index changed, git is asked
+    again, and each path the new answer adds or drops, the directories that gain or
+    lose their last tracked file included, changes in that cycle when its listed
+    parent's patterns leave it out. A `git add -f` or `git rm --cached` alone shows
+    at the next cycle or rescan (`crates/orion-core/tests/watch.rs`).
+  - Repro: `orion-regressions/js_gitignored_tracked` (Orion's output), whose
+    `gitTracked.txt` tracks `env/env.ts` and `kept.gen.ts`, matched by `env/` and
+    `*.gen.ts`: `//env` is generated from `env.ts` alone, without the untracked
+    `env/scratch.ts`, and `//:root` holds `kept.gen.ts` and depends on `//env`;
+    aspect-gazelle reports both imports as unknown dependencies. The boundary,
+    settled by the reference, is the same tree with neither file tracked
+    (`orion-regressions/js_gitignored_untracked`), where both report all three
+    imports. Upstream: none filed yet.
 
 ### Scoreboard and ratchet
 

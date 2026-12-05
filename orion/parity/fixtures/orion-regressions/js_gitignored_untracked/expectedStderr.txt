@@ -1,0 +1,7 @@
+Warning: Failed to validate dependencies for target "//:root":
+
+Import "./env/env" from "main.ts" is an unknown js dependency
+
+Import "./kept.gen" from "main.ts" is an unknown js dependency
+
+Import "./other.gen" from "main.ts" is an unknown js dependency
