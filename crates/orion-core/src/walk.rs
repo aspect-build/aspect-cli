@@ -1923,7 +1923,7 @@ mod tests {
 
 /// When `path` last changed status (`ctime`), not following a symbolic
 /// link; None when it does not exist.
-fn changed_at(path: &Path) -> Option<std::time::SystemTime> {
+pub(crate) fn changed_at(path: &Path) -> Option<std::time::SystemTime> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(path).ok()?;
     let secs = u64::try_from(m.ctime()).ok()?;

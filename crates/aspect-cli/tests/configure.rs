@@ -231,8 +231,9 @@ impl Drop for Session {
 }
 
 /// Writes `files` under `root` and starts `aspect <args>` there, its stderr
-/// going to `stderr_path` (outside `root`, so the session does not see its
-/// own output change).
+/// going to `stderr_path` and its cache and home in `cache` and `home` beside
+/// `root`: all outside `root`, so the session sees no write of its own but
+/// the BUILD files it writes.
 fn start_session(
     root: &std::path::Path,
     files: &[(&str, &str)],
@@ -250,8 +251,8 @@ fn start_session(
             .current_dir(root)
             .env_clear()
             .envs(base_env())
-            .env("ASPECT_CLI_CACHE", root.join("cache"))
-            .env("HOME", root.join("home"))
+            .env("ASPECT_CLI_CACHE", root.with_file_name("cache"))
+            .env("HOME", root.with_file_name("home"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(stderr_path).expect("stderr file"))
@@ -264,8 +265,9 @@ fn start_session(
 #[test]
 fn watch_updates_build_files_after_each_change_until_ctrl_c() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let root = dir.path().canonicalize().expect("canonical");
-    let stderr_path = root.join("stderr.txt");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
     let mut session = start_session(
         &root,
         &with_example(SOURCES),
@@ -307,8 +309,9 @@ fn watch_updates_build_files_after_each_change_until_ctrl_c() {
 #[test]
 fn watch_ends_with_the_last_cycles_result() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let root = dir.path().canonicalize().expect("canonical");
-    let stderr_path = root.join("stderr.txt");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
     let mut files = with_example(SOURCES);
     files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
     let mut session = start_session(

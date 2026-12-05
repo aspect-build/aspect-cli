@@ -27,7 +27,10 @@
 //! them again. A batch whose paths are all files cycles wrote, each still as
 //! it was written, is the session's own: its cycle only reads them again,
 //! which leaves the tree as it is unless a language is not idempotent, and
-//! a batch of files read again already runs nothing. A batch
+//! a batch of files read again already runs nothing. A reported path that
+//! has not changed status since shortly before the session's first cycle
+//! started, which read it, counts as no change: a watcher can report a
+//! write made before it started watching. A batch
 //! that loses track of what changed (`rescan`), or that changes what a run
 //! sets up from (`MODULE.bazel`, `REPO.bazel`, `.bazelignore`, the WORKSPACE
 //! files, the repository configuration file, the directories to update, a
@@ -60,11 +63,12 @@ pub struct Cycle {
     /// What the run printed and how it ended, as a fresh run on the same
     /// tree would.
     pub output: Output,
-    /// False when the changes were all files earlier cycles wrote and the
-    /// session had read them again, so the cycle ran nothing.
+    /// False when the changes were all files earlier cycles wrote, which
+    /// the session had read again, or paths the first cycle read as they
+    /// are, so the cycle ran nothing.
     pub ran: bool,
     /// Whether the changes were all files earlier cycles wrote, each still
-    /// as written.
+    /// as written, or paths the first cycle read as they are.
     pub own: bool,
     /// How many directories the run updates.
     pub updated: usize,
@@ -105,11 +109,16 @@ pub struct Watch {
     /// When the session last looked at the whole tree: the start of the run
     /// that set it up, or of the last [`Watch::rescan`].
     verified: Option<SystemTime>,
+    /// The start of the first cycle that set the session up, which loaded
+    /// the languages and read the tree afresh.
+    first: Option<SystemTime>,
 }
 
-/// How far before the last look at the tree [`Watch::rescan`] looks back, for
-/// file systems whose timestamps lag the clock: Linux stamps with a clock
-/// that advances once a scheduler tick, at most 10 ms.
+/// How far before a look at the tree a status change still counts as after
+/// it, for file systems whose timestamps lag the clock: Linux stamps with a
+/// clock that advances once a scheduler tick, at most 10 ms. [`Watch::rescan`]
+/// looks back this far, and a cycle takes a path as the first cycle read it
+/// only when its status changed further back.
 pub const RESCAN_MARGIN: Duration = Duration::from_millis(100);
 
 impl Watch {
@@ -126,6 +135,7 @@ impl Watch {
             own: BTreeMap::new(),
             wrote: Vec::new(),
             verified: None,
+            first: None,
         }
     }
 
@@ -141,7 +151,10 @@ impl Watch {
         let start = Instant::now();
         let started = SystemTime::now();
         let changed: Vec<String> = changed.iter().filter_map(|p| self.rel(p)).collect();
-        let theirs: Vec<String> = changed.into_iter().filter(|c| !self.is_own(c)).collect();
+        let theirs: Vec<String> = changed
+            .into_iter()
+            .filter(|c| !self.is_own(c) && !self.read_by_first(c))
+            .collect();
         let own = self.base.is_some() && theirs.is_empty() && !rescan;
         if own && self.wrote.is_empty() {
             return Cycle {
@@ -192,6 +205,7 @@ impl Watch {
                     self.root = Some(base.root().to_path_buf());
                     self.base = Some(base.clone());
                     self.verified = Some(started);
+                    self.first.get_or_insert(started);
                     base
                 }
                 Err(output) => {
@@ -258,6 +272,31 @@ impl Watch {
         };
         let path = root.join(rel);
         loaded.files.iter().any(|f| f.starts_with(&path))
+    }
+
+    /// Whether the session's first cycle read `rel`, relative to the root,
+    /// as it is now: `rel`, or when it is gone the nearest directory above
+    /// it that is not, last changed status more than [`RESCAN_MARGIN`]
+    /// before that cycle started. A watcher can report a change made before
+    /// it started watching (FSEvents delivers each change that reaches it
+    /// after its stream starts, and a write made just before can reach it
+    /// later), which that cycle already read.
+    fn read_by_first(&self, rel: &str) -> bool {
+        let (Some(root), Some(first)) = (self.root(), self.first) else {
+            return false;
+        };
+        let Some(before) = first.checked_sub(RESCAN_MARGIN) else {
+            return false;
+        };
+        let mut path = root.join(rel);
+        loop {
+            if let Some(t) = crate::walk::changed_at(&path) {
+                return t < before;
+            }
+            if path == root || !path.pop() {
+                return false;
+            }
+        }
     }
 
     /// `p` relative to the repository root, or None when it is outside it.

@@ -10,7 +10,8 @@
 //! `ctx.list_dir`, `ctx.has_file` and `ctx.glob` read, contributions to directories
 //! above, the directories below in which a rule is generated
 //! (`ctx.generates_rules`), an edit of a kept `srcs` that changes what a rule provides, a
-//! failing cycle, a batch of only the session's own writes, a
+//! failing cycle, a batch of only the session's own writes, a batch of
+//! writes made before the first cycle, a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
 //! out), a driver of the repository's own that skips resolution, and an
 //! extension's data file (`orion.data_file`) changing. Some
@@ -764,6 +765,35 @@ fn a_rescan_catches_up_with_changes_no_event_reported() {
     let after = read_tree(&s.root);
     assert_eq!(rescan_until_quiet(&mut s), Vec::<String>::new());
     assert_eq!(read_tree(&s.root), after, "a quiet rescan writes nothing");
+}
+
+/// A watcher can report a write made before it started watching, which the
+/// first cycle read: a batch of only such paths, a removal included, runs
+/// nothing, while a write made after the first cycle runs.
+#[test]
+fn a_change_made_before_the_first_cycle_runs_nothing() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("a/a.src", ""),
+            ("b/b.src", ""),
+        ],
+        index_all,
+    );
+    s.remove("b");
+    past_rescan_margin();
+    s.cycle("the first cycle", &[]);
+    let late: Vec<PathBuf> = ["WORKSPACE", "a/a.src", "b", "b/b.src"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let c = s.watch.cycle(&late, false);
+    assert!(!c.ran && c.own, "{c:?}");
+    s.write("a/a.src", "");
+    s.cycle("a write after the first cycle", &["a/a.src"]);
 }
 
 fn index_all_gitignore(root: &Path) -> Options {
