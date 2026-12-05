@@ -583,8 +583,22 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-exclude x`, `-build_file_name a,b`, `-lang a,b` | `# aspect:exclude x`, `# aspect:build_file_name a,b`, `# aspect:lang a,b` |
 | `command = "fix"`, `-fix` | `--fix` |
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
+| aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
 | `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` | no equivalent |
+
+### Ignored files
+
+`aspect configure` leaves out the files and directories that `.gitignore` files
+match, as aspect-gazelle does by default. **This differs from Gazelle**, which reads
+them. Each directory's `.gitignore` adds to the patterns of the directories above
+it; `.git/info/exclude` and git's global excludes file are not read. To generate
+for ignored files too, as Gazelle does, pass `--gitignore=false` on every run (CI
+included). `aspect setup configure` prints a note saying so for a Gazelle target,
+and keeps an aspect-gazelle target's `-gitignore=false` as `--gitignore=false`.
+
+`.bazelignore` and the `ignore_directories` of `REPO.bazel` always leave out what
+they name, with or without `--gitignore`, as in Gazelle.
 
 ### Formatting
 
@@ -632,6 +646,7 @@ changes on their own.
 | `-index=true\|false`; v2 `-index=lazy` | `--index=all\|none\|lazy` (default `lazy`) |
 | `-lang=a,b` | `--lang=a --lang=b` |
 | `-strict` | `--strict` |
+| Gazelle reads `.gitignore`d files; aspect-gazelle's `-gitignore=true\|false` (default `true`) | `--gitignore=true\|false` (default `true`; see [Ignored files](#ignored-files)) |
 | positional directories | positional directories |
 | language and walk flags such as `-go_prefix`, `-exclude`, `-build_file_name` | root directives (see [Gazelle rule arguments](#gazelle-rule-arguments)) |
 | `-bzlmod`, `-repo_config` | derived from `MODULE.bazel` (see [What `aspect configure` derives](#what-aspect-configure-derives)) |
@@ -664,6 +679,9 @@ changes on their own.
    - **A `load` added for a kind no rule of yours generates** (such as
      `cc_library`): a declared language your Gazelle binary does not have; remove
      its declaration.
+   - **Files that `.gitignore` matches left out of rules** (a Gazelle repository
+     whose generated or checked-in files are ignored): pass `--gitignore=false`
+     (see [Ignored files](#ignored-files)).
    - **Missing rules of a language**: the language is not declared (see Declare the
      languages), or Orion has no extension for it yet (Java, for example).
    - **Directives that stopped applying**: an Orion-only directive under

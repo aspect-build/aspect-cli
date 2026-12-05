@@ -91,7 +91,10 @@ Check each one. If any fails, stop and report which.
    file and prints the `aspect configure` command to use from then on (with
    `--fix` for a `fix` command). If it exits 1, fix what it names: a language not
    declared or declared out of order, or an argument with no equivalent (stop on
-   the latter).
+   the latter). It notes, for a Gazelle target, that `aspect configure` leaves out
+   what `.gitignore` files match, which Gazelle reads: if Verify then shows a hunk
+   that drops only files `git check-ignore` lists, add `--gitignore=false` to the
+   command wherever you use it, CI included.
 
 5. **Fix directives that name the old host language.** Run
    `git grep -n -e 'gazelle:resolve [^ ]* orion ' -e 'gazelle:lang .*orion'`.

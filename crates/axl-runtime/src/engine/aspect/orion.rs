@@ -144,6 +144,7 @@ struct Flags<'a> {
     lang: Vec<String>,
     strict: bool,
     fix: bool,
+    gitignore: bool,
     dirs: Vec<String>,
     driver: &'a str,
 }
@@ -167,6 +168,7 @@ fn options<'v>(
         langs: flags.lang,
         strict: flags.strict,
         fix: flags.fix,
+        gitignore: flags.gitignore,
         dirs: flags.dirs,
         work_dir: orion_core::config::go_getwd(
             std::env::var_os("PWD").as_deref(),
@@ -299,7 +301,9 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// `driver`, `"<file>.axl:<function>"` with the file relative to the
     /// repository root, names an AXL driver that composes the run's stages
     /// (an `orion.Run`) in place of `fix_update` of `@orion//driver.axl`.
-    /// `format_profile` is the `Profile` (from
+    /// With `gitignore` (the default), what `.gitignore` files match is left
+    /// out, as `.bazelignore` and `REPO.bazel`'s `ignore_directories` always
+    /// leave theirs out. `format_profile` is the `Profile` (from
     /// `@aspect//starlark_format/profile.axl`) BUILD files format with;
     /// without it, buildtools 2eb4fccefb52's, the Gazelle v2 reference's. A
     /// root BUILD file's `# aspect:format_profile <name>` directive replaces
@@ -316,6 +320,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] lang: UnpackList<String>,
         #[starlark(require = named, default = false)] strict: bool,
         #[starlark(require = named, default = false)] fix: bool,
+        #[starlark(require = named, default = true)] gitignore: bool,
         #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
         #[starlark(require = named, default = "")] driver: &str,
         #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
@@ -331,6 +336,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 lang: lang.items.clone(),
                 strict,
                 fix,
+                gitignore,
                 dirs: dirs.items,
                 driver,
             },
@@ -371,7 +377,8 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// with no equivalent, or languages the target runs that no module
     /// declares or that run in another order. Returns a struct with
     /// `problems` (what stood in the way), `notes` (configured languages the
-    /// target does not run), `directives` (`key value` strings), `written`
+    /// target does not run, and where `aspect configure` behaves otherwise
+    /// than the target's generator), `directives` (`key value` strings), `written`
     /// (the root BUILD file's path relative to the root, or None when it
     /// had every directive) and `flags` (the `aspect configure` flags and
     /// directories that replace the rest). Fails when the target's rule
@@ -419,13 +426,14 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 theirs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
             ));
         }
-        let notes: Vec<String> = configured
+        let mut notes: Vec<String> = configured
             .iter()
             .filter(|l| !m.languages.contains(l) && l.as_str() != "visibility")
             .map(|l| {
                 format!("{l} is configured but {target} does not run it; aspect configure will")
             })
             .collect();
+        notes.extend(m.notes.iter().cloned());
         let mut written = None;
         if problems.is_empty() && !m.directives.is_empty() {
             let names = orion_core::Options::default().build_file_names;
@@ -490,6 +498,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] lang: UnpackList<String>,
         #[starlark(require = named, default = false)] strict: bool,
         #[starlark(require = named, default = false)] fix: bool,
+        #[starlark(require = named, default = true)] gitignore: bool,
         #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
         #[starlark(require = named, default = "")] driver: &str,
         #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
@@ -509,6 +518,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 lang: lang.items.clone(),
                 strict,
                 fix,
+                gitignore,
                 dirs: dirs.items,
                 driver,
             },

@@ -115,6 +115,7 @@ Flags:
 | `--lang` | restrict to these languages |
 | `--strict` | treat errors as failures |
 | `--fix` | allow destructive fixes |
+| `--gitignore` | leave out what `.gitignore` files match: on by default, `--gitignore=false` turns it off (see Discover below) |
 | `--watch` | watch mode: `true` (bare), `false`, `no-rescan`, or a rescan interval in seconds (see Watch mode) |
 | positional | directories |
 
@@ -226,13 +227,21 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
 1. **Discover.**
    - Repo root, `MODULE.bazel` (module name, `bazel_dep` apparent names), `REPO.bazel`
      `ignore_directories`, `.bazelignore`.
-   - `.gitignore` only where the reference honours it. aspect-gazelle enables it by
-     default (its `-gitignore` flag); upstream Gazelle does not. The core honours
-     them under `Options::gitignore` as aspect-gazelle does (`orion_core::gitignore`:
-     each directory's `.gitignore` adds to its parent's patterns, matched as go-git
-     matches them, and an entry they exclude is not listed), and the harness sets
-     it for aspect-gazelle's cases. `aspect configure` does not expose it yet:
-     whether its default follows Gazelle or aspect-gazelle is open.
+   - `.gitignore` files. **Decided: `aspect configure` honours them by default**,
+     as aspect-gazelle does (its `-gitignore` flag) and Gazelle does not, because a
+     file git ignores is not part of the repository; `--gitignore=false` turns it
+     off. The core honours them under `Options::gitignore` as aspect-gazelle does
+     (`orion_core::gitignore`: each directory's `.gitignore` adds to its parent's
+     patterns, matched as go-git matches them, and an entry they exclude is not
+     listed); the option's own default stays off, Gazelle's. The harness sets it
+     per reference, so parity is unchanged: on for aspect-gazelle's cases (unless
+     `-gitignore=false`), off for Gazelle's. `aspect setup configure` notes the
+     difference for a Gazelle target and turns it off for an aspect-gazelle target
+     whose arguments pass `-gitignore=false`. In a watch session a change to a
+     `.gitignore` lists its directory again, and the directories below it when the
+     patterns in effect changed; a rescan finds a new one (`crates/orion-core/tests/watch.rs`).
+   - `.bazelignore` and `REPO.bazel`'s `ignore_directories` are always honoured,
+     with or without `--gitignore`, as in Gazelle.
 2. **Walk.**
    - A parallel directory listing that honours `exclude`, `ignore`, `follow`,
      `build_file_name` and `generation_mode`.

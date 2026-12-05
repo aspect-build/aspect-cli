@@ -2,7 +2,9 @@
 //! `use_orion_language` and generates BUILD files with them: it writes them,
 //! prints a diff and exits 1 when one would change, or prints them. With
 //! `--watch` it stays running and updates them after each change until
-//! Ctrl-C, which ends it with the last cycle's result. An API version the CLI cannot run and an unknown `--lang` fail
+//! Ctrl-C, which ends it with the last cycle's result. What `.gitignore` files
+//! match is left out unless `--gitignore=false`, and a watch session follows
+//! an edit of one. An API version the CLI cannot run and an unknown `--lang` fail
 //! with a message instead. A task of the repository's own can run the
 //! pipeline with a driver of its own through
 //! `ctx.aspect.orion.run(driver = ...)`.
@@ -533,6 +535,10 @@ fn setup_configure_moves_gazelle_arguments_to_root_directives() {
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
     assert!(out.contains("Run `aspect configure --fix`"), "{out}");
+    assert!(
+        out.contains("NOTE: aspect configure leaves out what .gitignore files match"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -679,4 +685,63 @@ fn watch_takes_true_false_no_rescan_or_seconds() {
     );
     assert_ok(&output);
     assert_eq!(files[0].as_deref(), Some(LIBRARY_BUILD));
+}
+
+#[test]
+fn gitignore_files_leave_out_what_they_match_unless_turned_off() {
+    let mut files = with_example(SOURCES);
+    files.extend_from_slice(&[
+        (".gitignore", "b.ex\n"),
+        ("lib/ignored/.gitignore", "*\n"),
+        ("lib/ignored/c.ex", ""),
+    ]);
+    let read = ["lib/strings/BUILD.bazel", "lib/ignored/BUILD.bazel"];
+    let (output, on) = run_reading(&files, &["configure"], &read);
+    assert_ok(&output);
+    let on_build = on[0].as_deref().expect("a BUILD file");
+    assert!(!on_build.contains("\"b.ex\""), "{on_build}");
+    assert_eq!(on[1], None, "a directory whose files are all ignored");
+
+    let (output, off) = run_reading(&files, &["configure", "--gitignore=false"], &read);
+    assert_ok(&output);
+    assert_eq!(off[0].as_deref(), Some(LIBRARY_BUILD));
+    assert!(
+        off[1].as_deref().is_some_and(|b| b.contains("\"c.ex\"")),
+        "{off:?}"
+    );
+}
+
+#[test]
+fn watch_follows_an_edited_gitignore_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
+    let mut files = with_example(SOURCES);
+    files.push((".gitignore", "*.log\n"));
+    let _session = start_session(
+        &root,
+        &files,
+        &["configure", "--watch=no-rescan"],
+        &stderr_path,
+    );
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    let build = root.join("lib/strings/BUILD.bazel");
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert_eq!(
+        std::fs::read_to_string(&build).ok().as_deref(),
+        Some(LIBRARY_BUILD)
+    );
+
+    std::fs::write(root.join(".gitignore"), "*.log\nb.ex\n").expect("edit .gitignore");
+    wait_for("a cycle that leaves out b.ex", &stderr_path, || {
+        std::fs::read_to_string(&build).is_ok_and(|b| !b.contains("\"b.ex\""))
+    });
+
+    std::fs::write(root.join(".gitignore"), "*.log\n").expect("restore .gitignore");
+    wait_for("a cycle that lists b.ex again", &stderr_path, || {
+        std::fs::read_to_string(&build).is_ok_and(|b| b == LIBRARY_BUILD)
+    });
 }

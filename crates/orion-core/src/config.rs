@@ -134,7 +134,9 @@ pub struct Options {
     /// Globs of paths to leave out, relative to the repository root.
     pub excludes: Vec<String>,
     /// Leave out what `.gitignore` files match, as aspect-gazelle's
-    /// `-gitignore` (on by default there) does; Gazelle has no such option.
+    /// `-gitignore` (on by default there) does. Off by default, as Gazelle
+    /// has no such option; `aspect configure` turns it on unless given
+    /// `--gitignore=false`.
     pub gitignore: bool,
     /// In fix mode, print the path of each file written, each followed by a
     /// NUL byte.

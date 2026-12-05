@@ -15,7 +15,7 @@
 //! made between a callback's listing of their directory and the walk's, writes in the first cycle's second
 //! on a file system with whole-second times (an HFS+ image, on macOS), a
 //! rescan (one finding a new `.gitignore` that a `.gitignore` above leaves
-//! out), a driver of the repository's own that skips resolution, and an
+//! out), `.gitignore` files added, edited and removed, a driver of the repository's own that skips resolution, and an
 //! extension's data file (`orion.data_file`) changing. Some
 //! steps also pin which directories were generated again, so the cycles stay
 //! incremental.
@@ -1114,6 +1114,45 @@ fn a_rescan_reads_a_new_gitignore_file_a_gitignore_file_leaves_out() {
         "the rescan leaves what a fresh run does"
     );
     assert!(!s.read("BUILD.bazel").contains("\"gen\""));
+}
+
+#[test]
+fn edits_of_gitignore_files_match_a_fresh_run() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            (".gitignore", "*.log\n"),
+            ("a/a.src", ""),
+            ("a/x.src", ""),
+            ("b/b.src", ""),
+        ],
+        index_all_gitignore,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("a/BUILD.bazel").contains("\"x.src\""));
+
+    s.write(".gitignore", "*.log\nx.src\nb/\n");
+    s.cycle(
+        "a root .gitignore that leaves out a file and a directory",
+        &[".gitignore"],
+    );
+    assert!(!s.read("a/BUILD.bazel").contains("\"x.src\""));
+    assert!(!s.read("BUILD.bazel").contains("\"b\""));
+
+    s.write("a/.gitignore", "a.src\n");
+    s.cycle("a new .gitignore below", &["a/.gitignore"]);
+
+    s.write(".gitignore", "*.log\n");
+    s.cycle("the root .gitignore restored", &[".gitignore"]);
+    assert!(s.read("a/BUILD.bazel").contains("\"x.src\""));
+    assert!(s.read("BUILD.bazel").contains("\"b\""));
+
+    s.remove("a/.gitignore");
+    s.cycle("the .gitignore below removed", &["a/.gitignore"]);
+    assert!(s.read("a/BUILD.bazel").contains("\"a.src\""));
 }
 
 /// A language where `<name>.lib` is a `lib` providing `x:<name>`,

@@ -21,7 +21,8 @@
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect configure` flags that stay on the command line,
-//! and what has no equivalent; [`with_directives`] adds the directives to the
+//! what has no equivalent, and notes where `aspect configure` behaves
+//! otherwise than the target's generator; [`with_directives`] adds the directives to the
 //! root BUILD file. The parity harness derives its reference invocations from
 //! the same reading.
 
@@ -446,12 +447,21 @@ pub struct Migration {
     pub flags: Vec<String>,
     /// What has no equivalent, each with why.
     pub unsupported: Vec<String>,
+    /// Where `aspect configure` behaves otherwise than the target's
+    /// generator, each with how to keep the generator's behaviour.
+    pub notes: Vec<String>,
 }
+
+/// The note for a Gazelle target, whose generator reads the files
+/// `.gitignore` files match, which `aspect configure` leaves out by default.
+pub const GITIGNORE_NOTE: &str = "aspect configure leaves out what .gitignore files match, which Gazelle reads; add --gitignore=false to generate for those files too";
 
 /// The migration of the Gazelle target `target` (an absolute label) of the
 /// repository at `root`: what [`runner_args`] gives for its rule, as
-/// directives, flags and what has no equivalent. Fails when the target's
-/// rule cannot be read.
+/// directives, flags and what has no equivalent, and, for a rule that runs
+/// Gazelle rather than aspect-gazelle (which honours `.gitignore` files by
+/// default too), [`GITIGNORE_NOTE`] unless its arguments turn `-gitignore`
+/// off. Fails when the target's rule cannot be read.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -480,6 +490,9 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         )),
     }
     translate(root, rest, &mut m);
+    if rule.kind != "aspect_gazelle" && !m.flags.iter().any(|f| f == "--gitignore=false") {
+        m.notes.push(GITIGNORE_NOTE.to_owned());
+    }
     Ok(m)
 }
 
@@ -562,7 +575,8 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
                     m.flags.push("--fix".into());
                 }
             }
-            ("r" | "strict" | "fix", _) => {}
+            ("gitignore", _) if on() == Some(false) => m.flags.push("--gitignore=false".into()),
+            ("r" | "strict" | "fix" | "gitignore", _) => {}
             ("bzlmod", _) => {
                 if on() != Some(root.join("MODULE.bazel").is_file()) {
                     m.unsupported.push(format!(
@@ -766,6 +780,33 @@ gazelle(
                 "-nope: not a flag Gazelle or Orion defines",
             ]
         );
+    }
+
+    #[test]
+    fn notes_that_gitignore_files_apply_unless_the_target_turns_them_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "gazelle")
+gazelle(name = "off", args = ["-gitignore=false"])
+aspect_gazelle(name = "aspect", languages = ["js"])
+aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=false"])
+"#,
+        );
+        let m = migrate(root, "//:gazelle").unwrap();
+        assert_eq!(m.notes, [GITIGNORE_NOTE]);
+        assert!(m.flags.is_empty());
+        let m = migrate(root, "//:off").unwrap();
+        assert!(m.notes.is_empty());
+        assert_eq!(m.flags, ["--gitignore=false"]);
+        let m = migrate(root, "//:aspect").unwrap();
+        assert!(m.notes.is_empty() && m.flags.is_empty(), "{m:?}");
+        let m = migrate(root, "//:aspect_off").unwrap();
+        assert_eq!(m.flags, ["--gitignore=false"]);
+        assert!(m.unsupported.is_empty(), "{m:?}");
     }
 
     #[test]
