@@ -39,7 +39,7 @@ _DETAILS_LIMIT = 65000
 # the target's skip policy found its digest already delivered; "warn" = informational
 # warning (no output_sha / no entrypoint); "fail" = delivery target run
 # exited non-zero; "pending" = dry-run marker or not-yet-attempted.
-_OUTCOME_ORDER = ["fail", "warn", "ok", "pending", "skip"]
+OUTCOME_ORDER = ["fail", "warn", "ok", "pending", "skip"]
 
 _OUTCOME_ICONS = {
     "ok": "✅",
@@ -435,7 +435,7 @@ def _group_deliveries(data):
         by_outcome.setdefault(outcome, []).append(d)
 
     groups = []
-    for outcome in _OUTCOME_ORDER:
+    for outcome in OUTCOME_ORDER:
         rows = by_outcome.get(outcome, [])
         if not rows:
             continue

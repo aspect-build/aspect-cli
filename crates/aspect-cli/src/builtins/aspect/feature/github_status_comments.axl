@@ -121,6 +121,7 @@ load(
 load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "snippet_budget_for")
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_host_link_label", "ci_identity", "detect_ci_host", "resolve_build_url")
+load("../private/lib/delivery_results.axl", "OUTCOME_ORDER")
 load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "github")
 load("../private/lib/lifecycle.axl", "Phases")
@@ -859,18 +860,18 @@ def _progress_dict(progress_styles):
 
 # Caps on `entry.delivery`. The entry rides in every contribution to the
 # Aspect API, in the server's size-limited per-PR state and in the comment's
-# base64 state block (within GitHub's 65,536-character comment limit), so it
-# must stay small however many targets a delivery has. A PR summary seldom
-# lists targets one by one, so a few rows, failures first, are enough.
+# base64 state block, which shares GitHub's 65,536-character comment limit
+# with every other task's entry, so it must stay small however many targets a
+# delivery has. A PR summary seldom lists targets one by one, so a few rows,
+# failures first, are enough.
 _DELIVERY_ROWS_MAX = 10
 _DELIVERY_ROWS_MAX_JSON_CHARS = 4096
 _DELIVERY_ROW_METADATA_MAX_JSON_CHARS = 512
 _DELIVERY_MESSAGE_MAX = 300
 
-# Rows are kept in this order when `deliveries` is capped, the order the
-# delivery check run lists its sections in. An outcome a `delivery_target`
-# hook rewrote to anything else comes last.
-_DELIVERY_OUTCOMES = ["fail", "warn", "ok", "pending", "skip"]
+# Rows are kept in `OUTCOME_ORDER`, the order the delivery check run lists its
+# sections in. An outcome a `delivery_target` hook cleared counts as pending,
+# as in the check run; one it rewrote to anything else comes last.
 
 def _delivery_row_metadata(metadata, keys):
     """Return `(selected, dropped)`: a deep copy of `metadata` restricted to
@@ -892,7 +893,7 @@ def _delivery_row(item, metadata_keys):
     metadata, dropped = _delivery_row_metadata(item.get("metadata") or {}, metadata_keys)
     row = {
         "label": item.get("label") or "",
-        "outcome": item.get("outcome") or "",
+        "outcome": item.get("outcome") or "pending",
         "message": truncate_for_title(str(item.get("message") or ""), _DELIVERY_MESSAGE_MAX),
         "output_sha": item.get("output_sha") or "",
         "is_forced": bool(item.get("is_forced")),
@@ -908,12 +909,11 @@ def _delivery_subset(data, metadata_keys):
     """Slice `data["delivery"]` to the bounded `entry.delivery` dict a
     `body_template` reads, or None for a task that isn't a delivery.
 
-    `counts` covers every target and has every outcome in
-    `_DELIVERY_OUTCOMES`, 0 when none. `deliveries` holds at most
-    `_DELIVERY_ROWS_MAX` rows within `_DELIVERY_ROWS_MAX_JSON_CHARS`
-    characters of JSON, chosen in `_DELIVERY_OUTCOMES` order (delivery order
-    within an outcome) and listed in delivery order; `deliveries_dropped` counts the rest. Each
-    row has `label`, `outcome`, `message` (cut to `_DELIVERY_MESSAGE_MAX`),
+    `counts` covers every target and has every outcome in `OUTCOME_ORDER`,
+    0 when none. `deliveries` holds at most `_DELIVERY_ROWS_MAX` rows whose
+    JSON list fits `_DELIVERY_ROWS_MAX_JSON_CHARS` characters, chosen in
+    `OUTCOME_ORDER` (delivery order within an outcome) and listed in
+    delivery order; `deliveries_dropped` counts the rest. Each row has `label`, `outcome`, `message` (cut to `_DELIVERY_MESSAGE_MAX`),
     `output_sha`, `is_forced`, `metadata`, and `delivered` when the target was
     delivered. `metadata` holds only the top-level keys named in
     `metadata_keys`, so nothing reaches the Aspect API or the state block
@@ -923,19 +923,21 @@ def _delivery_subset(data, metadata_keys):
     if not d:
         return None
     items = d["deliveries"]
-    by_outcome = {o: [] for o in _DELIVERY_OUTCOMES}
+    by_outcome = {o: [] for o in OUTCOME_ORDER}
     other = []
     for i, item in enumerate(items):
-        by_outcome.get(item.get("outcome"), other).append(i)
+        by_outcome.get(item.get("outcome") or "pending", other).append(i)
     order = []
-    for o in _DELIVERY_OUTCOMES:
+    for o in OUTCOME_ORDER:
         order.extend(by_outcome[o])
     order.extend(other)
     kept = {}
-    used = 0
+
+    # The encoded list's length: `[`, then each row and its `,` or `]`.
+    used = 1
     for i in order[:_DELIVERY_ROWS_MAX]:
         row = _delivery_row(items[i], metadata_keys)
-        used += len(json.encode(row))
+        used += len(json.encode(row)) + 1
         if used > _DELIVERY_ROWS_MAX_JSON_CHARS:
             break
         kept[i] = row
@@ -944,7 +946,7 @@ def _delivery_subset(data, metadata_keys):
         "mode": d["mode"],
         "dry_run": d["dry_run"],
         "track_state": d["track_state"],
-        "counts": {o: 0 for o in _DELIVERY_OUTCOMES} | d["counts"],
+        "counts": {o: 0 for o in OUTCOME_ORDER} | d["counts"],
         "deliveries": [kept[i] for i in sorted(kept.keys())],
         "deliveries_dropped": len(items) - len(kept),
     }

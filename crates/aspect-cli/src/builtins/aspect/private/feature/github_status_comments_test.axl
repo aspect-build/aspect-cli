@@ -1962,10 +1962,7 @@ def _check_delivery_subset_caps(ctx):
     _eq("caps keep counts for every target", d["counts"], {"fail": 2, "warn": 0, "ok": 0, "pending": 0, "skip": 998})
     _eq("caps count dropped rows", d["deliveries_dropped"], 1000 - len(rows))
     _eq("caps keep a few rows", len(rows) > 2 and len(rows) <= 10, True)
-    used = 0
-    for r in rows:
-        used += len(json.encode(r))
-    _eq("caps keep rows within the JSON budget", used <= 4096, True)
+    _eq("caps keep the rows' JSON list within budget", len(json.encode(rows)) <= 4096, True)
     _eq("caps keep both failures", "//services/service_500:deploy" in labels and "//services/service_999:deploy" in labels, True)
     _eq("caps list kept rows in delivery order", indexes, sorted(indexes))
     _eq("caps cut a long message", len(rows[-1]["message"]), 300)
@@ -1999,9 +1996,11 @@ def _check_delivery_subset_caps(ctx):
     _eq("state block round-trips the capped rows", parse_state(body)["entries"][0]["delivery"]["deliveries"], rows)
 
 def _check_delivery_subset_edges():
-    """Small rows stop at the 10-row cap; rows are chosen fail, warn, ok,
+    """Small rows stop at the 10-row cap and the budget measures the rows'
+    JSON list; rows are chosen fail, warn, ok,
     pending, skip; a delivery with no targets has no rows; an entry a
-    `delivery_target` hook rewrote still slices; and metadata selection
+    `delivery_target` hook rewrote still slices, a cleared outcome reading as
+    pending; and metadata selection
     ignores repeated and absent keys and drops only the largest key when
     that is enough."""
     data = delivery_init_data()
@@ -2018,17 +2017,29 @@ def _check_delivery_subset_edges():
     rows = results_subset(data, 1)["delivery"]["deliveries"]
     _eq("edges: priority is fail, warn, ok, pending, skip", [r["outcome"] for r in rows], ["ok"] * 8 + ["warn", "fail"])
 
+    # Ten 409-character rows sum to 4,090, but their JSON list is 4,101.
+    probe = delivery_init_data()
+    delivery_add_result(probe, "//p:10", "ok")
+    pad = 409 - len(json.encode(results_subset(probe, 1)["delivery"]["deliveries"][0]))
+    data = delivery_init_data()
+    for i in range(10, 20):
+        delivery_add_result(data, "//p:%d" % i + "x" * pad, "ok")
+    _eq("edges: budget counts the list's brackets and commas", len(results_subset(data, 1)["delivery"]["deliveries"]), 9)
+
     d = results_subset(delivery_init_data(), 1)["delivery"]
     _eq("edges: no targets", (d["counts"], d["deliveries"], d["deliveries_dropped"]), ({"fail": 0, "warn": 0, "ok": 0, "pending": 0, "skip": 0}, [], 0))
 
     data = delivery_init_data()
     delivery_add_result(data, "//p:hooked", "ok", message = "m", output_sha = "s")
+    delivery_add_result(data, "//p:cleared", "ok")
     hooked = data["delivery"]["deliveries"][0]
     hooked["message"] = None
     hooked["outcome"] = "rewritten"
     hooked.pop("output_sha")
-    row = results_subset(data, 1)["delivery"]["deliveries"][0]
-    _eq("edges: hook-rewritten entry", (row["outcome"], row["message"], row["output_sha"]), ("rewritten", "", ""))
+    data["delivery"]["deliveries"][1]["outcome"] = None
+    rows = results_subset(data, 1)["delivery"]["deliveries"]
+    _eq("edges: hook-rewritten entry", (rows[0]["outcome"], rows[0]["message"], rows[0]["output_sha"]), ("rewritten", "", ""))
+    _eq("edges: hook-cleared outcome reads as pending", rows[1]["outcome"], "pending")
 
     data = delivery_init_data()
     delivery_add_result(data, "//p:meta", "ok", metadata = {"a": "x" * 300, "b": "y" * 200, "c": "z"})
