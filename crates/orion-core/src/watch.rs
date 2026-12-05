@@ -124,8 +124,8 @@ pub struct Watch {
     /// Whether a cycle has set the session up, and so recorded `first`.
     recorded: bool,
     /// What the first cycle that set the session up listed, when `filter`,
-    /// and when that cycle ended: until [`LATE_REPORTS`] after, or until
-    /// the session is set up again.
+    /// and when that cycle ended: until a cycle or a rescan starts
+    /// [`LATE_REPORTS`] after, or until the session is set up again.
     first: Option<(Arc<Snapshot>, Instant)>,
 }
 
@@ -142,8 +142,10 @@ pub const COARSE_MARGIN: Duration = Duration::from_secs(2);
 
 /// How long after the first cycle a watcher's report may still be of a
 /// write made before it started watching, which a busy machine can hold up
-/// for seconds. The session keeps what that cycle listed this long, a
-/// status per path, and takes every report after it as a change.
+/// for seconds. The session keeps what that cycle listed, a status per
+/// path, until the first [`Watch::cycle`] or [`Watch::rescan`] that starts
+/// this long after it ended, which frees it, and takes every report from
+/// then on as a change.
 pub const LATE_REPORTS: Duration = Duration::from_secs(60);
 
 impl Watch {
@@ -187,13 +189,7 @@ impl Watch {
     pub fn cycle(&mut self, changed: &[PathBuf], rescan: bool) -> Cycle {
         let start = Instant::now();
         let started = SystemTime::now();
-        if self
-            .first
-            .as_ref()
-            .is_some_and(|(_, ended)| ended.elapsed() > LATE_REPORTS)
-        {
-            self.first = None;
-        }
+        self.expire_first();
         let changed: Vec<String> = changed.iter().filter_map(|p| self.rel(p)).collect();
         let theirs: Vec<String> = changed
             .into_iter()
@@ -310,6 +306,7 @@ impl Watch {
     /// (`ran` false). Paths a cycle since then already had come back here,
     /// which redoes their directories to the same result.
     pub fn rescan(&mut self) -> Option<Cycle> {
+        self.expire_first();
         let base = self.base.clone()?;
         let since = self.verified?;
         let started = SystemTime::now();
@@ -320,6 +317,18 @@ impl Watch {
         }
         let paths: Vec<PathBuf> = changed.into_iter().map(PathBuf::from).collect();
         Some(self.cycle(&paths, false))
+    }
+
+    /// Frees what the first cycle listed once [`LATE_REPORTS`] have passed
+    /// since it ended.
+    fn expire_first(&mut self) {
+        if self
+            .first
+            .as_ref()
+            .is_some_and(|(_, ended)| ended.elapsed() > LATE_REPORTS)
+        {
+            self.first = None;
+        }
     }
 
     /// Whether a change of `rel`, relative to the root, changes the
@@ -390,5 +399,22 @@ mod tests {
     fn only_a_session_on_fsevents_drops_reports() {
         let w = Watch::new(Box::new(|| Ok(Loaded::default())), Options::default());
         assert_eq!(w.filter, cfg!(target_os = "macos"));
+    }
+
+    /// A rescan frees what the first cycle listed once [`LATE_REPORTS`]
+    /// have passed, though it runs nothing; before then it keeps it.
+    #[test]
+    fn a_rescan_frees_the_first_cycles_listing_after_late_reports() {
+        let mut w = Watch::new(Box::new(|| Ok(Loaded::default())), Options::default());
+        let snapshot = Arc::new(Snapshot::new(SystemTime::now()));
+        w.first = Some((snapshot.clone(), Instant::now()));
+        assert!(w.rescan().is_none());
+        assert!(w.first.is_some(), "kept before LATE_REPORTS");
+        let ended = Instant::now()
+            .checked_sub(LATE_REPORTS + Duration::from_secs(1))
+            .expect("the clock is past LATE_REPORTS");
+        w.first = Some((snapshot, ended));
+        assert!(w.rescan().is_none());
+        assert!(w.first.is_none(), "freed after LATE_REPORTS");
     }
 }
