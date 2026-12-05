@@ -212,6 +212,8 @@ fn build(
             accepted: None,
             reference_skew: None,
             note: None,
+            stderr_diagnostics: kept.and_then(|c| c.stderr_diagnostics.clone()),
+            stderr_skew: kept.and_then(|c| c.stderr_skew.clone()),
         });
     }
     if let Some(p) = previous {
@@ -221,6 +223,7 @@ fn build(
             if !same {
                 c.expected = None;
                 c.exit_code = 0;
+                c.stderr_diagnostics = None;
             }
             rc.cases.push(c);
         }

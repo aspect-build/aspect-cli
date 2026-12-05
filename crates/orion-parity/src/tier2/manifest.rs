@@ -49,6 +49,11 @@
 //!   whose expected output is then the engine under test's, which `tier2
 //!   settle` records, and which the plan's known differences must name too;
 //!   and optionally `note`, what is known of the finding's cause.
+//! - `stderr_diagnostics` is the reference's messages by cause, from its
+//!   stderr ([`crate::stderr`]), which `tier2 settle` records with
+//!   `expected` (and `tier2 settle --resettle` again after the recognisers
+//!   change); `tier2 run` holds the engine's to them. A case may carry
+//!   `stderr_skew`, the classes in which its messages may differ, with why.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -118,6 +123,15 @@ pub struct CaseRecipe {
     pub reference_skew: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The reference's messages by cause ([`crate::stderr`]), which `tier2
+    /// settle` records; absent until it does, and for a case whose expected
+    /// output is not the reference's (a `reference_skew`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_diagnostics: Option<Vec<crate::stderr::Diagnostic>>,
+    /// The diagnostic classes whose stderr mismatches the case allows, and
+    /// why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_skew: Option<crate::corpus::StderrSkew>,
 }
 
 fn is_zero(n: &i32) -> bool {

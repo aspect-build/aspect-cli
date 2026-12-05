@@ -152,6 +152,11 @@
         "rule-removal": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
         "starlark_load": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established."
       },
+      "stderr_skew": {
+        "query-bad-json": {"reason": "Orion checks an extension's extractions when it loads, so a query or an extractor it cannot use fails the load (core/load) where aspect-gazelle's host reports a per-file query error when it runs the query; the run fails before it writes either way.", "classes": ["extract"]},
+        "query-bad-syntax": {"reason": "Orion checks an extension's extractions when it loads, so a query or an extractor it cannot use fails the load (core/load) where aspect-gazelle's host reports a per-file query error when it runs the query; the run fails before it writes either way.", "classes": ["extract"]},
+        "query-bad-yaml": {"reason": "Orion checks an extension's extractions when it loads, so a query or an extractor it cannot use fails the load (core/load) where aspect-gazelle's host reports a per-file query error when it runs the query; the run fails before it writes either way.", "classes": ["extract"]}
+      },
       "retired": {
         "bad_axl": "Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.",
         "context-attrs": "The expected output lists the attributes of the old API's callback contexts (`dir(ctx)`), which the AXL API's contexts do not reproduce.",

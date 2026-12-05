@@ -265,7 +265,9 @@ def convert(source, root, rewrites=None, kept=None, settled=None):
     skew = source.get("reference_skew", {})
     retired = source.get("retired", {})
     settles = source.get("settled", {})
-    unknown = sorted((set(exclude) | set(skew) | set(retired) | set(settles)) - set(case_dirs))
+    stderr_skew = source.get("stderr_skew", {})
+    named = set(exclude) | set(skew) | set(retired) | set(settles) | set(stderr_skew)
+    unknown = sorted(named - set(case_dirs))
     if unknown:
         raise SourceError("%s: excluded, skewed, retired or settled cases not found: %s" % (source["suite"], unknown))
     both = sorted(set(skew) & set(settles))
@@ -509,6 +511,10 @@ def corpus_entry(source, case, rel, config, all_cases):
     expected output is the pinned reference's, which `orion-parity settle` writes,
     rather than the upstream suite's.
 
+    A case listed in its source's `stderr_skew` gets that entry, the reason and
+    the diagnostic classes, in `stderr_skew`: its messages may differ from the
+    reference's by cause in those classes, for that reason.
+
     A case listed in its source's `retired` gets the reason in `retired`: it tests
     only a behaviour Orion deliberately does not have (a detail of aspect-gazelle's
     Starlark orion API that Orion's AXL API drops, a non-goal such as editing
@@ -556,6 +562,9 @@ def corpus_entry(source, case, rel, config, all_cases):
     if settled:
         entry["settled"] = settled
     entry["tags"] = tags
+    stderr_skew = source.get("stderr_skew", {}).get(case)
+    if stderr_skew:
+        entry["stderr_skew"] = stderr_skew
     retired = source.get("retired", {}).get(case)
     if retired:
         entry["retired"] = retired

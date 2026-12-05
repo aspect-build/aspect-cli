@@ -165,10 +165,13 @@ pub fn normalize_space(s: &str) -> String {
     s.replace("\r\n", "\n").trim().to_string()
 }
 
+/// What [`clean_output`] writes for the workspace path.
+pub const WORKSPACE_PATH: &str = "%WORKSPACEPATH%";
+
 /// Gazelle's `cleanOutput` for stdout and stderr: the workspace path redacted,
 /// backslashes made forward slashes, then [`normalize_space`].
 pub fn clean_output(s: &str, workspace: &Path) -> String {
-    let redacted = s.replace(&*workspace.to_string_lossy(), "%WORKSPACEPATH%");
+    let redacted = s.replace(&*workspace.to_string_lossy(), WORKSPACE_PATH);
     normalize_space(&redacted.replace('\\', "/"))
 }
 

@@ -118,6 +118,20 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual(entry["retired"], "why")
         self.assertNotIn("retired", importer.corpus_entry(source, "d", "s/d", {}, {"d"}))
 
+    def test_stderr_skewed_cases_carry_their_skew(self):
+        skew = {"reason": "why", "classes": ["extract"]}
+        source = {
+            "suite": "s",
+            "dest": "",
+            "converter": "generation_test",
+            "languages": ["orion"],
+            "reference": "aspect-gazelle",
+            "stderr_skew": {"c": skew},
+        }
+        entry = importer.corpus_entry(source, "c", "s/c", {}, {"c"})
+        self.assertEqual(entry["stderr_skew"], skew)
+        self.assertNotIn("stderr_skew", importer.corpus_entry(source, "d", "s/d", {}, {"d"}))
+
     def test_settled_cases_keep_their_fixture_expected_output(self):
         source = {
             "suite": "s",

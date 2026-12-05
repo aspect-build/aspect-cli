@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "classes": {
+    "unmergeable-expression": "an existing attribute value the merge cannot combine with the generated one, left as it is",
+    "duplicate-label": "a second rule of a label the index already holds",
+    "build-file": "a BUILD file that does not parse",
+    "unknown-directive": "a directive no language reads",
+    "invalid-directive": "a directive whose value is refused",
+    "map-kind": "a map_kind chain that cannot be followed",
+    "unresolved-import": "an import nothing provides",
+    "ambiguous-import": "an import several rules provide",
+    "import-cycle": "providers whose imports form a cycle",
+    "name-clash": "a generated target whose name another kind's target has",
+    "js-library-assets": "a ts_project becoming a js_library that cannot take or lose its assets",
+    "source-parse-error": "a source file that does not parse",
+    "extract": "an extraction that fails on a file",
+    "embed-pattern": "a go:embed pattern that matches nothing or cannot be read",
+    "go-prefix-unset": "a directory of Go sources with no import path, as no go_prefix is set",
+    "multiple-proto-packages": "a directory holding protos of several packages"
+  },
+  "orion": {
+    "core/unmergeable-expression": "unmergeable-expression",
+    "core/duplicate-label": "duplicate-label",
+    "core/build-file": "build-file",
+    "core/unknown-directive": "unknown-directive",
+    "core/invalid-directive": "invalid-directive",
+    "*/invalid-directive": "invalid-directive",
+    "core/map-kind": "map-kind",
+    "core/extract": "extract",
+    "*/unresolved-import": "unresolved-import",
+    "*/unknown-dependency": "unresolved-import",
+    "cc/unresolved-include": "unresolved-import",
+    "*/ambiguous-import": "ambiguous-import",
+    "cc/ambiguous-include": "ambiguous-import",
+    "*/import-cycle": "import-cycle",
+    "*/name-clash": "name-clash",
+    "js/asset-files-not-addable": "js-library-assets",
+    "js/assets-not-removable": "js-library-assets",
+    "js/pinned-srcs-lack-assets": "js-library-assets",
+    "cc/source-parse-error": "source-parse-error",
+    "js/unknown-group": "invalid-directive",
+    "js/testonly-group-clash": "invalid-directive",
+    "go/embed-pattern": "embed-pattern",
+    "go/prefix-unset": "go-prefix-unset",
+    "proto/multiple-packages": "multiple-proto-packages"
+  },
+  "references": {
+    "gazelle": [
+      {
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>\\S+):\\d+\\.\\d+-\\d+\\.\\d+: could not merge expression$",
+        "severity": "warning",
+        "class": "unmergeable-expression",
+        "subject": "path"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: multiple rules found with label (?P<subject>\\S+)$",
+        "severity": "warning",
+        "class": "duplicate-label",
+        "subject": "label"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>\\S+):\\d+:\\d+: syntax error",
+        "severity": "error",
+        "class": "build-file",
+        "subject": "path"
+      },
+      {
+        "pattern": "^gazelle: (?P<subject>\\S+): unknown directive: gazelle:",
+        "severity": "error",
+        "class": "unknown-directive",
+        "subject": "path"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: looking up mapped kind: ",
+        "severity": "error",
+        "class": "map-kind"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: multiple rules \\(\\S+ and \\S+\\) may be imported with \\S+ from (?P<subject>\\S+)$",
+        "severity": "warning",
+        "class": "ambiguous-import",
+        "subject": "label"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>\\S+):\\d+:\\d+: pattern \\S+: ",
+        "severity": "warning",
+        "class": "embed-pattern",
+        "subject": "path"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>\\S+): go prefix is not set, so importpath can't be determined",
+        "severity": "warning",
+        "class": "go-prefix-unset",
+        "subject": "path"
+      },
+      {
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>\\S+): directory contains multiple proto packages\\. ",
+        "severity": "warning",
+        "class": "multiple-proto-packages",
+        "subject": "path"
+      }
+    ],
+    "gazelle_cc": [
+      {
+        "pattern": "^gazelle:   (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: could not find a library providing header ",
+        "severity": "error",
+        "class": "unresolved-import",
+        "subject": "label"
+      },
+      {
+        "pattern": "^gazelle: (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: could not find a library providing header ",
+        "severity": "warning",
+        "class": "unresolved-import",
+        "subject": "label"
+      },
+      {
+        "pattern": "^gazelle: (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: multiple libraries provide the same header ",
+        "severity": "warning",
+        "class": "ambiguous-import",
+        "subject": "label"
+      },
+      {
+        "pattern": "^gazelle:   (?P<subject>\\S+):\\d+:\\d+: expected ",
+        "severity": "error",
+        "class": "source-parse-error",
+        "subject": "path"
+      },
+      {
+        "pattern": "^gazelle: (?P<subject>\\S+):\\d+:\\d+: expected ",
+        "severity": "warning",
+        "class": "source-parse-error",
+        "subject": "path"
+      }
+    ],
+    "rules_python": [
+      {
+        "pattern": "^gazelle: ERROR: failed to validate dependencies for target ",
+        "header": "error"
+      },
+      {
+        "pattern": "^\\S+, line \\d+: \\S+ is an invalid dependency: ",
+        "severity": "context",
+        "class": "unresolved-import"
+      },
+      {
+        "pattern": "^\\S+, line \\d+: multiple targets \\(.*\\) may be imported with ",
+        "severity": "context",
+        "class": "ambiguous-import"
+      },
+      {
+        "pattern": "^gazelle: ERROR: failed to generate target \\S+ of kind \\S+: a target of kind \\S+ with the same name already exists",
+        "severity": "error",
+        "class": "name-clash"
+      },
+      {
+        "pattern": "^gazelle: failed to generate target \\S+ of kind \\S+: a target of kind \\S+ with the same name already exists",
+        "severity": "warning",
+        "class": "name-clash"
+      },
+      {
+        "pattern": "^gazelle: (?:invalid glob pattern '|directive '\\S+' requires a value$)",
+        "severity": "error",
+        "class": "invalid-directive"
+      }
+    ],
+    "skylib": [
+      {
+        "pattern": "^gazelle: (?P<subject>//\\S*): \\S+ \\(\\S+\\) was not found in dependency index\\. ",
+        "severity": "warning",
+        "class": "unresolved-import",
+        "subject": "label"
+      }
+    ],
+    "aspect-gazelle": [
+      {
+        "pattern": "^aspect-gazelle: (?P<subject>\\S+): unknown directive: gazelle:",
+        "severity": "warning",
+        "class": "unknown-directive",
+        "subject": "path"
+      },
+      {
+        "pattern": "^(?:aspect-gazelle: Error running gazelle: )?Failed to validate dependencies for target (?P<subject>\\S+):$",
+        "header": "error",
+        "subject": "label"
+      },
+      {
+        "pattern": "^Warning: Failed to validate dependencies for target (?P<subject>\\S+):$",
+        "header": "warning",
+        "subject": "label"
+      },
+      {
+        "pattern": "is an unknown (?:\\S+ )?dependency$",
+        "severity": "context",
+        "class": "unresolved-import"
+      },
+      {
+        "pattern": "resolved to multiple targets \\(",
+        "severity": "context",
+        "class": "ambiguous-import"
+      },
+      {
+        "pattern": "^(?:aspect-gazelle: Error running gazelle: )?Attribute \\S+ on \\S+ has resolved to multiple values: ",
+        "severity": "error",
+        "class": "ambiguous-import"
+      },
+      {
+        "pattern": "^(?:aspect-gazelle: Error running gazelle: )?Resolution Error: add_symbol\\(\\) Imports form a cycle: ",
+        "severity": "error",
+        "class": "import-cycle"
+      },
+      {
+        "pattern": "failed to generate target \\S+ of kind \\S+: a target of kind \\S+ with the same name already exists",
+        "severity": "error",
+        "class": "name-clash"
+      },
+      {
+        "pattern": "^(?:aspect-gazelle: Error running gazelle: )?Source rule generation error: target \\S+ (?:in \\S+ )?has no transpiled sources and resolves to (?:a )?js_library",
+        "severity": "error",
+        "class": "js-library-assets"
+      },
+      {
+        "pattern": "^(?:aspect-gazelle: Error running gazelle: )?Plugin source query error: ",
+        "severity": "error",
+        "class": "extract"
+      },
+      {
+        "pattern": "^(?:aspect-gazelle: Error running gazelle: )?(?:directive \\S+: |invalid value for directive |invalid label for directive |Invalid js_visibility: )",
+        "severity": "error",
+        "class": "invalid-directive"
+      },
+      {
+        "pattern": "^aspect-gazelle: (?:could not parse directive: |expected two arguments \\(gazelle:alias_kind )",
+        "severity": "warning",
+        "class": "invalid-directive"
+      }
+    ],
+    "rules_buf": [
+      {
+        "pattern": "^aspect-gazelle: unable to resolve proto dependency: ",
+        "severity": "warning",
+        "class": "unresolved-import"
+      }
+    ]
+  },
+  "binaries": {
+    "gazelle-v2": [
+      "gazelle",
+      "gazelle_cc",
+      "rules_python",
+      "skylib"
+    ],
+    "gazelle-v1": [
+      "gazelle"
+    ],
+    "aspect-gazelle": [
+      "gazelle",
+      "aspect-gazelle",
+      "rules_buf"
+    ]
+  },
+  "unclassified": [
+    {
+      "reference": "gazelle",
+      "example": "gazelle: finding module path for import encoding/json/jsontext: exec: \"go\": executable file not found in $PATH",
+      "why": "Go's resolver shells out to the host's go command, so whether the line appears depends on the machine, not the case."
+    },
+    {
+      "reference": "gazelle_cc",
+      "example": "gazelle: Existing cc_library rules [c d] defined in BUILD.bazel form a cyclic dependency. Possible resolutions:",
+      "why": "Free-form advice over several lines, with no failure behind it; the rules it names are the case's input."
+    },
+    {
+      "reference": "gazelle_cc",
+      "example": "gazelle: gazelle_cc: invalid cc_platform input: ...",
+      "why": "gazelle_cc words each directive problem in its own free-form message, with no shared pattern to read a class from."
+    },
+    {
+      "reference": "rules_buf",
+      "example": "aspect-gazelle: error trying to load default configbuf: unable to parse buf config file at buf.yaml, err: yaml: ...",
+      "why": "rules_buf's configuration messages wrap YAML parser output over several lines, with no stable pattern."
+    },
+    {
+      "reference": "skylib",
+      "example": "gazelle: //a: import of \"x\" is invalid: label parse error: ...",
+      "why": "A label parse error is free-form text from the label parser."
+    }
+  ],
+  "known_differences": []
+}

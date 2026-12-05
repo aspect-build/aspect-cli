@@ -15,6 +15,7 @@ rust_library(
         "//crates/starlark-cst",
         "@crates//:anyhow",
         "@crates//:clap",
+        "@crates//:regex",
         "@crates//:serde",
         "@crates//:serde_json",
         "@crates//:tempfile",

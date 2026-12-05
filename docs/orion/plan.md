@@ -2047,7 +2047,8 @@ The core codes its own log lines that mirror a reference's:
 `core/unmergeable-expression` (Gazelle's `could not merge expression`) and
 `core/duplicate-label` (`multiple rules found with label`), and under
 `aspect_gazelle` the directive errors it logs rather than reports
-(`core/unknown-directive`, `core/invalid-directive`).
+(`core/unknown-directive`, `core/invalid-directive`). The parity harness holds them to
+the reference's messages by cause (see Gates).
 
 | Code | Cause |
 | --- | --- |
@@ -2152,8 +2153,47 @@ How the runner works:
 ### Gates
 
 - **Gating:** BUILD file bytes and exit code.
-- **Tracked but not gating** until the BUILD output is at parity: stdout and stderr
-  messages.
+- **Tracked but not gating:** stdout and stderr bytes, and, while it rolls out, the
+  messages by cause (below).
+
+**Messages by cause, decided.** A case fails when Orion and the reference disagree
+on which errors and warnings a run reports, by cause, never by wording: byte parity
+of stderr is not a goal, erroring on the same cases is (`crates/orion-parity/src/stderr.rs`,
+tables in `orion/parity/stderr.json`).
+
+- Each side's stderr becomes a set of diagnostics: severity (`error` or `warning`),
+  class (a cause such as `unresolved-import`, `ambiguous-import`, `name-clash`,
+  `unmergeable-expression`, `build-file`, `unknown-directive`, `invalid-directive`)
+  and subject (the directory the message is about, where it names one).
+- The reference's come from its stderr through small recogniser tables, one per
+  reference generator (`gazelle`, `gazelle_cc`, `rules_python`, `skylib`,
+  `aspect-gazelle`, `rules_buf`), whose patterns are the formats in those generators'
+  Go sources; a binary (`gazelle-v2`, `gazelle-v1`, `aspect-gazelle`) reads with the
+  tables of the generators it holds. A pattern gives the severity a line has (a
+  Gazelle `log.Print` line that never fails a run is a warning; a line of an error
+  that fails the run, or would under `-strict`, an error) or, for a validation
+  block, takes it from the block's header (aspect-gazelle's `Failed to validate
+  dependencies` and `Warning: Failed to validate dependencies`). Lines no pattern
+  reads are not compared: free-form logs with no stable pattern, such as Go's
+  `finding module path for import` (which depends on the host's `go`) and
+  gazelle_cc's cycle advice.
+- Orion's come from `Output::diagnostics`, never its text: a code's class from the
+  table (`*/<name>` for any language), error for severity error, failing or
+  critical, warning for a warning or a coded `info` line. A code without a class is
+  not compared.
+- A case fails on a severity and class one side reports and the other does not
+  (`stderr-missing`, `stderr-extra` mismatches), and, where both sides name
+  subjects for one, on a subject only one side names.
+- Exceptions are recorded: per case, a `stderr_skew` (`reason`, `classes`) in
+  `corpus.json` (from `import/sources.json` for an imported case) or
+  `tier2/cases.json`; per known difference, `known_differences` in the table.
+- Tier 1 reads the reference's stderr from the fixture's `expectedStderr.txt` for
+  cases that check stdio, other than `orion_only` cases and known differences'
+  (whose expected output is Orion's). Tiers 2 and 3 read it from
+  `stderr_diagnostics`, which `tier2 settle` records from the pinned reference's
+  run; changing the reference tables means `tier2 settle --resettle`.
+- `--stderr=report`, the default, lists the mismatches without failing a case, for
+  diagnosing them; `--stderr=enforce` fails the case.
 
 ### Corpus
 

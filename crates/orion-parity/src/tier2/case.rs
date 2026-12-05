@@ -460,6 +460,8 @@ mod tests {
             accepted: None,
             reference_skew: None,
             note: None,
+            stderr_diagnostics: None,
+            stderr_skew: None,
         };
         let changes = tree.recipe_changes(&parity, "r", &cr).unwrap();
         assert_eq!(

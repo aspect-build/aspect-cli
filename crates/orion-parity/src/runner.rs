@@ -30,6 +30,7 @@ use crate::compare::{self, Mismatch, Shape, is_build_file};
 use crate::corpus::{Case, Oracle, ReferenceSkew, Source};
 use crate::engine::{Engine, EngineInput, EngineOutput};
 use crate::fixture::{self, BUILD_WANT, Fixture};
+use crate::stderr;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -71,7 +72,31 @@ pub struct CaseResult {
     /// non-zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failure_codes: Vec<String>,
+    /// The engine's messages that differ by cause from the reference's
+    /// ([`crate::stderr`]), when they are only reported; when they are
+    /// enforced they are among `mismatches`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stderr_mismatches: Vec<Mismatch>,
     pub millis: u64,
+}
+
+impl CaseResult {
+    /// Adds `found`, the case's stderr mismatches, as `check` says: among
+    /// the mismatches, failing a passing case, when enforced, else listed
+    /// apart.
+    pub fn add_stderr(&mut self, check: &stderr::Check, found: Vec<Mismatch>) {
+        match check.mode {
+            stderr::Mode::Report => self.stderr_mismatches = found,
+            stderr::Mode::Enforce if !found.is_empty() => {
+                self.mismatches.extend(found);
+                self.mismatches.sort();
+                if self.status == Status::Pass {
+                    self.status = Status::Fail;
+                }
+            }
+            stderr::Mode::Enforce => {}
+        }
+    }
 }
 
 /// A run's results, as `run` writes them and `ratchet` and `groups` read them.
@@ -109,17 +134,19 @@ pub fn run(
     cases: &[&Case],
     jobs: usize,
 ) -> Vec<CaseResult> {
-    run_keeping(engine, parity_dir, cases, jobs, None)
+    run_keeping(engine, parity_dir, cases, jobs, None, None)
 }
 
 /// [`run`], also writing each case's output under `keep` when given (see the
-/// module docs).
+/// module docs), and holding each case's messages to the reference's by
+/// cause as `stderr` says, when given.
 pub fn run_keeping(
     engine: &dyn Engine,
     parity_dir: &Path,
     cases: &[&Case],
     jobs: usize,
     keep: Option<&Path>,
+    stderr: Option<&stderr::Check>,
 ) -> Vec<CaseResult> {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::with_capacity(cases.len()));
@@ -129,7 +156,7 @@ pub fn run_keeping(
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(i) else { break };
-                    let result = run_case_keeping(engine, parity_dir, case, keep);
+                    let result = run_case_keeping(engine, parity_dir, case, keep, stderr);
                     results.lock().unwrap().push(result);
                 }
             });
@@ -144,16 +171,20 @@ pub fn run_keeping(
 /// the engine declines a `skip` result, and an engine panic fails the case with a
 /// `panic` mismatch.
 pub fn run_case(engine: &dyn Engine, parity_dir: &Path, case: &Case) -> CaseResult {
-    run_case_keeping(engine, parity_dir, case, None)
+    run_case_keeping(engine, parity_dir, case, None, None)
 }
 
-/// [`run_case`], also writing the case's output under `keep` when given. Failing
-/// to write it makes the case an `error`.
+/// [`run_case`], also writing the case's output under `keep` when given, and
+/// holding its messages to the reference's by cause as `stderr` says, when
+/// given and the case's expected stderr is the reference's
+/// ([`Case::compares_stderr`]). Failing to write the output or to read the
+/// messages makes the case an `error`.
 pub fn run_case_keeping(
     engine: &dyn Engine,
     parity_dir: &Path,
     case: &Case,
     keep: Option<&Path>,
+    stderr: Option<&stderr::Check>,
 ) -> CaseResult {
     let start = Instant::now();
     let mut result = CaseResult {
@@ -168,9 +199,10 @@ pub fn run_case_keeping(
         directives: Vec::new(),
         error: None,
         failure_codes: Vec::new(),
+        stderr_mismatches: Vec::new(),
         millis: 0,
     };
-    match try_run_case(engine, parity_dir, case, &mut result, keep) {
+    match try_run_case(engine, parity_dir, case, &mut result, keep, stderr) {
         Ok(()) => {}
         Err(e) => {
             result.status = Status::Error;
@@ -187,6 +219,7 @@ fn try_run_case(
     case: &Case,
     result: &mut CaseResult,
     keep: Option<&Path>,
+    stderr: Option<&stderr::Check>,
 ) -> Result<()> {
     let Source::Fixture { fixture } = &case.source else {
         bail!("tier-{} repository cases are not generated yet", case.tier);
@@ -258,7 +291,35 @@ fn try_run_case(
     result.mismatches = cmp.mismatches;
     result.stdout_match = cmp.stdout_match;
     result.stderr_match = cmp.stderr_match;
+    if let Some(check) = stderr
+        && case.compares_stderr()
+    {
+        let t = &check.tables;
+        let want = t.reference(&case.reference, &fixture.expected_stderr, &root)?;
+        let got = engine_diagnostics(t, &case.reference, &out, &root)?;
+        let skewed = case
+            .stderr_skew
+            .as_ref()
+            .map_or(&[][..], |s| s.classes.as_slice());
+        result.add_stderr(check, t.compare(&case.reference, &want, &got, skewed)?);
+    }
     Ok(())
+}
+
+/// The diagnostics of `out`, an engine's run on the case rooted at `root`
+/// of reference binary `reference`: its own, or, for an engine with none
+/// such as a reference, what the reference's recognisers read in its
+/// stderr.
+pub fn engine_diagnostics(
+    t: &stderr::Tables,
+    reference: &str,
+    out: &EngineOutput,
+    root: &Path,
+) -> Result<BTreeSet<stderr::Diagnostic>> {
+    match &out.diagnostics {
+        Some(d) => Ok(t.orion(d)),
+        None => t.reference(reference, &out.stderr, root),
+    }
 }
 
 /// Writes one case's output under `dest`, replacing what was there; the layout is
@@ -371,6 +432,7 @@ mod tests {
             settled: None,
             retired: None,
             check_stdio: true,
+            stderr_skew: None,
         }
     }
 
@@ -480,7 +542,7 @@ mod tests {
         let keep = dir.path().join("keep");
         std::fs::create_dir(&keep).unwrap();
         std::fs::create_dir_all(keep.join("s/a/actual/stale")).unwrap();
-        let r = run_case_keeping(&EchoEngine, dir.path(), &c, Some(&keep));
+        let r = run_case_keeping(&EchoEngine, dir.path(), &c, Some(&keep), None);
         assert_eq!(r.status, Status::Fail, "{r:?}");
         let read = |rel: &str| fs::read_to_string(keep.join("s/a").join(rel)).unwrap();
         assert_eq!(read("expected/BUILD.bazel"), "x(name = \"want\")\n");
@@ -516,6 +578,63 @@ mod tests {
         assert_eq!(
             r.mismatches[0].attr.as_deref(),
             Some("unsupported directive: go_naming_convention")
+        );
+    }
+
+    /// The stub engine reports nothing, so a reference warning it lacks is
+    /// listed in report mode, fails the case in enforce mode, and passes
+    /// it when the case's `stderr_skew` allows the class; a case that does
+    /// not check stdio is not compared.
+    #[test]
+    fn messages_the_engine_lacks_are_reported_or_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "fixtures/s/a/WORKSPACE", "");
+        write(
+            dir.path(),
+            "fixtures/s/a/expectedStderr.txt",
+            "gazelle: %WORKSPACEPATH%/BUILD.bazel:1.1-1.9: could not merge expression\n",
+        );
+        write(
+            dir.path(),
+            crate::stderr::FILE,
+            r#"{"version": 1, "classes": {"m": "merge"}, "orion": {},
+                "references": {"g": [{"pattern": "could not merge expression$", "severity": "warning", "class": "m"}]},
+                "binaries": {"gazelle-v2": ["g"]}}"#,
+        );
+        let check = |mode| crate::stderr::Check::load(dir.path(), mode).unwrap();
+        let c = case("s/a", "fixtures/s/a", &[]);
+        let run =
+            |c: &Case, mode| run_case_keeping(&StubEngine, dir.path(), c, None, Some(&check(mode)));
+
+        let r = run(&c, crate::stderr::Mode::Report);
+        assert_eq!(r.status, Status::Pass);
+        assert_eq!(r.stderr_mismatches.len(), 1);
+        assert_eq!(r.stderr_mismatches[0].shape, Shape::StderrMissing);
+        assert_eq!(r.stderr_mismatches[0].kind.as_deref(), Some("m"));
+
+        let r = run(&c, crate::stderr::Mode::Enforce);
+        assert_eq!(r.status, Status::Fail);
+        assert_eq!(r.mismatches[0].shape, Shape::StderrMissing);
+        assert!(r.stderr_mismatches.is_empty());
+
+        let skewed = Case {
+            stderr_skew: Some(crate::corpus::StderrSkew {
+                reason: "why".into(),
+                classes: vec!["m".into()],
+            }),
+            ..c.clone()
+        };
+        assert_eq!(
+            run(&skewed, crate::stderr::Mode::Enforce).status,
+            Status::Pass
+        );
+        let unchecked = Case {
+            check_stdio: false,
+            ..c.clone()
+        };
+        assert_eq!(
+            run(&unchecked, crate::stderr::Mode::Enforce).status,
+            Status::Pass
         );
     }
 

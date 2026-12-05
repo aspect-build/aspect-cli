@@ -77,6 +77,31 @@ pub struct Case {
     /// Whether the reference checks stdout and stderr for this case.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub check_stdio: bool,
+    /// The diagnostic classes whose stderr mismatches the case allows, and
+    /// why ([`crate::stderr`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_skew: Option<StderrSkew>,
+}
+
+/// Diagnostic classes a case's messages may differ in from the
+/// reference's, with the reason.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StderrSkew {
+    pub reason: String,
+    pub classes: Vec<String>,
+}
+
+impl Case {
+    /// Whether the case's expected stderr is the reference's, so its
+    /// messages are held to it by cause ([`crate::stderr`]): the reference
+    /// checks stdio, and the expected output is not Orion's own (an
+    /// `orion_only` case, or a known difference's).
+    pub fn compares_stderr(&self) -> bool {
+        self.check_stdio
+            && self.orion_only.is_none()
+            && !matches!(self.reference_skew, Some(ReferenceSkew::Difference(_)))
+    }
 }
 
 /// Why the pinned reference does not reproduce a case's expected output.

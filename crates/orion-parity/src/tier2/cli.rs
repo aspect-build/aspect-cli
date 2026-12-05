@@ -109,6 +109,10 @@ pub enum Command {
         /// Write each case's expected and actual BUILD files under this directory.
         #[arg(long)]
         keep_output: Option<PathBuf>,
+        /// Whether a case whose messages differ by cause from the reference's
+        /// fails (`enforce`) or only lists them (`report`); see `stderr`.
+        #[arg(long, value_enum, default_value_t = crate::stderr::Mode::default())]
+        stderr: crate::stderr::Mode,
     },
     /// Fail if a case tier2/scoreboard.json records as passing did not pass in the
     /// last run, or if an unfiltered run and the scoreboard disagree on the cases.
@@ -221,6 +225,7 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
             engine,
             update_scoreboard,
             keep_output,
+            stderr,
         } => super::run::command(
             parity_dir,
             results,
@@ -231,6 +236,7 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
                 engine,
                 update_scoreboard,
                 keep_output,
+                stderr,
             },
         ),
         Command::Ratchet => super::run::ratchet(parity_dir, results),

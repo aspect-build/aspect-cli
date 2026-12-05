@@ -11,8 +11,10 @@
 //!   `BUILD.want` byte for byte, CRLF in the expected file made LF.
 //! - The exit code must match.
 //!
-//! Stdout and stderr are compared after Gazelle's `cleanOutput` and recorded, but
-//! do not gate.
+//! Stdout and stderr bytes are compared after Gazelle's `cleanOutput` and
+//! recorded, but do not gate; the messages gate by cause ([`crate::stderr`]),
+//! as the [`Shape::StderrMissing`] and [`Shape::StderrExtra`] mismatches the
+//! runner adds.
 
 use std::path::Path;
 
@@ -56,6 +58,11 @@ pub enum Shape {
     ContentDiffers,
     /// The engine panicked; `attr` is the first line of the panic message.
     Panic,
+    /// The reference reports a diagnostic the engine does not: `kind` is its
+    /// class, `attr` its severity, `path` its subject ([`crate::stderr`]).
+    StderrMissing,
+    /// The engine reports a diagnostic the reference does not.
+    StderrExtra,
 }
 
 impl Shape {
@@ -75,6 +82,8 @@ impl Shape {
             Shape::Unparsed => "unparsed",
             Shape::ContentDiffers => "content-differs",
             Shape::Panic => "panic",
+            Shape::StderrMissing => "stderr-missing",
+            Shape::StderrExtra => "stderr-extra",
         }
     }
 }
@@ -410,6 +419,7 @@ filegroup(name = "x")
             settled: None,
             retired: None,
             check_stdio,
+            stderr_skew: None,
         }
     }
 

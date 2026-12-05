@@ -410,6 +410,11 @@ impl OrionEngine {
             exit_code: 1,
             stderr: format!("gazelle: {message}\n"),
             failure_codes: vec![code.to_owned()],
+            diagnostics: Some(vec![orion_core::failure::Diagnostic {
+                level: orion_core::failure::Level::Error,
+                code: code.to_owned(),
+                subject: None,
+            }]),
             ..EngineOutput::default()
         };
         let options = match options(input) {
@@ -518,6 +523,7 @@ impl Engine for OrionEngine {
             stderr: out.stderr,
             generated,
             failure_codes: out.failure_codes.into_iter().collect(),
+            diagnostics: Some(out.diagnostics),
         }
     }
 }

@@ -443,6 +443,7 @@ mod tests {
             settled: None,
             retired: None,
             check_stdio: true,
+            stderr_skew: None,
         }
     }
 

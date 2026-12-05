@@ -46,6 +46,7 @@ use orion_parity::groups;
 use orion_parity::repos::Repos;
 use orion_parity::runner::{self, Results, Status};
 use orion_parity::scoreboard::{self, Scoreboard};
+use orion_parity::stderr;
 use orion_parity::tier2;
 use orion_parity::tier3;
 
@@ -142,6 +143,10 @@ struct RunArgs {
     /// Write each case's expected and actual output under this directory.
     #[arg(long)]
     keep_output: Option<PathBuf>,
+    /// Whether a case whose messages differ by cause from the reference's
+    /// fails (`enforce`) or only lists them (`report`); see `stderr`.
+    #[arg(long, value_enum, default_value_t = stderr::Mode::default())]
+    stderr: stderr::Mode,
 }
 
 /// The allocator `aspect configure` runs with, so the engine performs here as it
@@ -307,6 +312,7 @@ fn run(
         &selected,
         jobs,
         args.keep_output.as_deref(),
+        Some(&stderr::Check::load(parity_dir, args.stderr)?),
     );
     let results = Results {
         engine: engine.name().to_string(),
@@ -352,6 +358,7 @@ fn run(
         start.elapsed().as_secs_f64(),
         results_path.display()
     );
+    stderr::print_report(&results.cases);
     for c in results.cases.iter().filter(|c| c.status == Status::Error) {
         eprintln!("error: {}: {}", c.id, c.error.as_deref().unwrap_or(""));
     }

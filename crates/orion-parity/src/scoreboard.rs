@@ -138,6 +138,7 @@ mod tests {
             directives: vec![],
             error: None,
             failure_codes: Vec::new(),
+            stderr_mismatches: Vec::new(),
             millis: 0,
         }
     }

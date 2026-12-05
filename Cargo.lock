@@ -3368,6 +3368,7 @@ dependencies = [
  "orion-axl",
  "orion-core",
  "orion-extract",
+ "regex",
  "serde",
  "serde_json",
  "starlark-cst",

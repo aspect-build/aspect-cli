@@ -43,6 +43,16 @@
         "tags": {"type": "array", "items": {"type": "string"}},
         "holdout": {"type": "boolean", "default": false},
         "check_stdio": {"type": "boolean", "default": true},
+        "stderr_skew": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason", "classes"],
+          "properties": {
+            "reason": {"type": "string", "minLength": 1},
+            "classes": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+          },
+          "description": "The diagnostic classes (orion/parity/stderr.json) in which the case's messages may differ from the reference's by cause, and why. The importer writes it for an imported case from sources.json."
+        },
         "retired": {
      "type": "string",
      "minLength": 1,

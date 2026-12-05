@@ -56,6 +56,8 @@ pub struct Options {
     pub update_scoreboard: bool,
     /// Where to keep each case's output.
     pub keep_output: Option<PathBuf>,
+    /// Whether stderr mismatches fail a case ([`crate::stderr`]).
+    pub stderr: crate::stderr::Mode,
 }
 
 pub fn command(
@@ -81,6 +83,7 @@ pub fn command(
     let kinds = KindsTable::load(&dir.join("kinds.json"))?;
     let selected = sel.apply(&repos.repos)?;
     let engine = engine::by_name(engine_name, parity_dir)?;
+    let check = crate::stderr::Check::load(parity_dir, opts.stderr)?;
     let cache = fetch::cache_root()?;
 
     struct Repo<'a> {
@@ -126,6 +129,7 @@ pub fn command(
             repo.tree.as_ref(),
             &repo.rc.cases[c],
             opts.keep_output.as_deref(),
+            &check,
         )
     });
     cases.sort_by(|a, b| a.id.cmp(&b.id));
@@ -193,6 +197,7 @@ pub fn command(
             n[3]
         );
     }
+    crate::stderr::print_report(&results.cases);
     for c in results.cases.iter().filter(|c| c.status == Status::Error) {
         eprintln!("error: {}: {}", c.id, c.error.as_deref().unwrap_or(""));
     }
@@ -232,6 +237,7 @@ fn run_case(
     tree: Result<&RepoTree, &anyhow::Error>,
     cr: &CaseRecipe,
     keep: Option<&Path>,
+    check: &crate::stderr::Check,
 ) -> CaseResult {
     let start = Instant::now();
     let mut result = CaseResult {
@@ -246,6 +252,7 @@ fn run_case(
         directives: Vec::new(),
         error: None,
         failure_codes: Vec::new(),
+        stderr_mismatches: Vec::new(),
         millis: 0,
     };
     let outcome = (|| -> Result<()> {
@@ -316,6 +323,16 @@ fn run_case(
         } else {
             Status::Fail
         };
+        if let Some(want) = &cr.stderr_diagnostics {
+            let t = &check.tables;
+            let want = want.iter().cloned().collect();
+            let got = crate::runner::engine_diagnostics(t, &rc.reference, &out, &m.root)?;
+            let skewed = cr
+                .stderr_skew
+                .as_ref()
+                .map_or(&[][..], |s| s.classes.as_slice());
+            result.add_stderr(check, t.compare(&rc.reference, &want, &got, skewed)?);
+        }
         Ok(())
     })();
     if let Err(e) = outcome {

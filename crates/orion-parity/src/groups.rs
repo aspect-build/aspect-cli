@@ -294,6 +294,7 @@ mod tests {
             directives: directives.iter().map(|d| d.to_string()).collect(),
             error: None,
             failure_codes: Vec::new(),
+            stderr_mismatches: Vec::new(),
             millis: 0,
         }
     }

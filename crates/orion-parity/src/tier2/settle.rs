@@ -2,7 +2,8 @@
 //! expected output in `tier2/cases.json`: `checked-in` when the reference exits
 //! 0 and leaves every BUILD file as the pinned commit has it, else a baseline
 //! patch from the checked-in BUILD files to the reference's, under
-//! `orion/parity/baselines/`, and its exit code.
+//! `orion/parity/baselines/`, and its exit code; and the reference's
+//! messages by cause, read from its stderr ([`crate::stderr`]).
 //!
 //! A tier-3 case with a `reference_skew`, an instance of a known difference,
 //! is settled with Orion's output instead ([`crate::engine::DEFAULT`]), and
@@ -56,6 +57,9 @@ struct Settled {
     expected: String,
     exit_code: i32,
     patch: Option<Vec<u8>>,
+    /// The reference's messages by cause; None for a case settled with
+    /// Orion's output.
+    diagnostics: Option<Vec<crate::stderr::Diagnostic>>,
 }
 
 pub fn command(
@@ -72,6 +76,7 @@ pub fn command(
     let kinds = KindsTable::load(&dir.join("kinds.json"))?;
     let selected = sel.apply(&repos.repos)?;
     let engine = engine::by_name("reference", parity_dir)?;
+    let tables = crate::stderr::Tables::load(parity_dir)?;
     let orion = engine::by_name(engine::DEFAULT, parity_dir)?;
     let cache = fetch::cache_root()?;
 
@@ -107,7 +112,8 @@ pub fn command(
         )?;
         let r = trees.len();
         for (c, cr) in rc.cases.iter().enumerate() {
-            if opts.resettle || opts.dry_run || cr.expected.is_none() {
+            let unrecorded = cr.stderr_diagnostics.is_none() && cr.reference_skew.is_none();
+            if opts.resettle || opts.dry_run || cr.expected.is_none() || unrecorded {
                 work.push((r, c));
             }
         }
@@ -116,8 +122,16 @@ pub fn command(
 
     let results = super::parallel(&work, jobs, |&(r, c)| {
         let (rc, tree) = &trees[r];
-        settle_one(engine.as_ref(), orion.as_ref(), parity_dir, rc, tree, c)
-            .with_context(|| rc.cases[c].id.clone())
+        settle_one(
+            engine.as_ref(),
+            orion.as_ref(),
+            &tables,
+            parity_dir,
+            rc,
+            tree,
+            c,
+        )
+        .with_context(|| rc.cases[c].id.clone())
     });
 
     let mut reports: BTreeMap<String, RepoReport> = BTreeMap::new();
@@ -161,6 +175,7 @@ pub fn command(
                 }
                 rc.cases[c].expected = Some(s.expected);
                 rc.cases[c].exit_code = s.exit_code;
+                rc.cases[c].stderr_diagnostics = s.diagnostics;
             }
             manifest.put(rc);
         }
@@ -209,11 +224,14 @@ pub fn command(
     })
 }
 
-/// Settles case `c` of `rc` with `reference`'s output, or, for a case with
-/// a `reference_skew`, with `orion`'s, failing when the reference's agrees.
+/// Settles case `c` of `rc` with `reference`'s output and its messages by
+/// cause, which `tables` reads from its stderr, or, for a case with a
+/// `reference_skew`, with `orion`'s output and no messages, failing when
+/// the reference's output agrees.
 fn settle_one(
     reference: &dyn Engine,
     orion: &dyn Engine,
+    tables: &crate::stderr::Tables,
     parity_dir: &Path,
     rc: &RepoCases,
     tree: &RepoTree,
@@ -227,22 +245,28 @@ fn settle_one(
     if case::digest(&changes) != cr.input {
         bail!("the recipe no longer produces its recorded input; re-run `tier2 cases`");
     }
-    let run = |engine: &dyn Engine| -> Result<(i32, patch::Files)> {
+    type Run = (i32, patch::Files, Vec<crate::stderr::Diagnostic>);
+    let run = |engine: &dyn Engine| -> Result<Run> {
         let m = case::materialize(tree, &changes)?;
         let out = case::run_engine(engine, rc, &cr.extra_arguments, &m.root);
-        Ok((out.exit_code, super::tree::build_files(&m.root)?))
+        let diagnostics = crate::runner::engine_diagnostics(tables, &rc.reference, &out, &m.root)?;
+        Ok((
+            out.exit_code,
+            super::tree::build_files(&m.root)?,
+            diagnostics.into_iter().collect(),
+        ))
     };
-    let (exit_code, got) = run(reference)?;
-    let (exit_code, got) = match &cr.reference_skew {
-        None => (exit_code, got),
+    let (exit_code, got, diagnostics) = run(reference)?;
+    let (exit_code, got, diagnostics) = match &cr.reference_skew {
+        None => (exit_code, got, Some(diagnostics)),
         Some(skew) => {
-            let ours = run(orion)?;
-            if ours == (exit_code, got) {
+            let (e, g, _) = run(orion)?;
+            if (e, &g) == (exit_code, &got) {
                 bail!(
                     "the reference's output is Orion's, so the case shows no difference: drop its reference_skew ({skew})"
                 );
             }
-            ours
+            (e, g, None)
         }
     };
     if exit_code == 0 && got == tree.build_files {
@@ -250,12 +274,14 @@ fn settle_one(
             expected: CHECKED_IN.into(),
             exit_code: 0,
             patch: None,
+            diagnostics,
         });
     }
     Ok(Settled {
         expected: baseline_path(&cr.id),
         exit_code,
         patch: Some(patch::diff(&tree.build_files, &got)),
+        diagnostics,
     })
 }
 

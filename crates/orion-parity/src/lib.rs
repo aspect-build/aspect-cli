@@ -36,6 +36,8 @@
 //!   tier-2 cases of the mutation `fuzz` ([`tier3`]).
 //! - `scoreboard.json`: pass or fail per case ([`scoreboard`]).
 //! - `schema/`: JSON schemas of `corpus.json` and `repos.json`.
+//! - `stderr.json`: the diagnostic classes, Orion's code of each and the
+//!   reference generators' recognisers ([`stderr`]).
 //!
 //! # Fixture format
 //!
@@ -74,6 +76,7 @@
 //! | `tags` | free-form labels; Gazelle's `tests/` cases carry `v1` and/or `v2`, the cores the reference runs them on |
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
+//! | `stderr_skew` | `{"reason", "classes"}`: the diagnostic classes in which the case's messages may differ from the reference's by cause, and why ([`stderr`]); for an imported case, from its source in `import/sources.json` |
 //! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`, and the reference engine skips it): a string when an imported suite's generator differs from the reference, or for a deliberate difference the plan documents, `{"reason", "reference", "upstream", "matching"}`: what Orion does and why, what the reference does and why that is wrong, the aspect-gazelle issue or pull request URL or exactly `none filed yet`, alone or followed by the repository of a difference in another reference in parentheses (`none filed yet (bazel-gazelle)`), and the ids of the cases of the nearest inputs where Orion still matches the reference, at least one, each a tier-1 case that is not retired and has no `reference_skew`; every `orion-regressions` skew is the latter, and `run` fails unless the plan's known differences name each such case and its matching cases |
 //! | `orion_only` | what feature beyond the references the case tests, for a case of the hand-authored `orion-only` suite, which every case of that suite has and no other case does (optional): no reference has the feature, so the expected output is Orion's own, checked by hand against the plan; the reference engine skips the case, `settle` refuses it, and `reference` names the core behaviour Orion runs it with |
 //! | `settled` | why the expected output is the pinned reference's, which `settle` wrote, rather than the imported suite's (optional) |
@@ -111,8 +114,11 @@
 //!
 //! # Gates, scoreboard and ratchet
 //!
-//! BUILD file content and the exit code gate; stdout and stderr are recorded but do
-//! not ([`compare`]). `run` writes one structured result per case to a results
+//! BUILD file content and the exit code gate ([`compare`]), and so do the
+//! messages by cause ([`stderr`]): the errors and warnings a run reports,
+//! read from Orion's structured diagnostics and from the reference's stderr
+//! through `stderr.json`'s recognisers; stdout and stderr bytes are recorded
+//! but do not. `run` writes one structured result per case to a results
 //! file; `ratchet` fails when a case `scoreboard.json` records as passing did not
 //! pass, or when the scoreboard and the run disagree on which cases exist;
 //! `groups` ranks failures by signature ([`groups`]).
@@ -129,6 +135,7 @@ pub mod repos;
 pub mod runner;
 pub mod scoreboard;
 pub mod settle;
+pub mod stderr;
 pub mod tier2;
 pub mod tier3;
 pub mod watch;

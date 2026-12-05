@@ -963,6 +963,8 @@ fn record(
             accepted: None,
             reference_skew: None,
             note: None,
+            stderr_diagnostics: None,
+            stderr_skew: None,
         });
         manifest.put(rc);
         f.recorded = Some(id);
@@ -994,6 +996,7 @@ fn record(
             engine: opts.engine.clone(),
             update_scoreboard: true,
             keep_output: None,
+            stderr: Default::default(),
         },
     )?;
     Ok(())

@@ -50,6 +50,10 @@ pub struct EngineOutput {
     /// The failure codes of the engine's errors (`orion_core::failure`),
     /// sorted; none for an engine that has no codes, such as a reference.
     pub failure_codes: Vec<String>,
+    /// The engine's coded messages (`orion_core::failure::Diagnostic`); None
+    /// for an engine that has none, whose stderr the reference recognisers
+    /// read instead ([`crate::stderr`]).
+    pub diagnostics: Option<Vec<orion_core::failure::Diagnostic>>,
 }
 
 /// A BUILD file generator the harness can score. Engines are called from several

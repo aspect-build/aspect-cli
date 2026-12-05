@@ -25,6 +25,7 @@ mimalloc = { version = "0.1", default-features = false, features = ["secure"] }
 orion-axl = { path = "../orion-axl" }
 orion-core = { path = "../orion-core" }
 orion-extract = { path = "../orion-extract" }
+regex = "1.11.3"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0"
 starlark-cst = { path = "../starlark-cst" }
