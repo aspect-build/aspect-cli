@@ -199,7 +199,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
     ci_host = detect_ci_host(env) or {"label": "GitLab CI", "icon": "🦊"}
     min_poll_interval_seconds = max(1, ctx.args.min_poll_interval_seconds)
     coordinate = ctx.args.coordinate
-    delivery_metadata_keys = list(ctx.args.delivery_metadata_keys or [])
+    delivery_metadata_keys = list(ctx.args.delivery_metadata_keys)
 
     _state = {}
     _state["_workflow_name"] = workflow_name
@@ -706,10 +706,10 @@ GitlabStatusComments = feature(
         "delivery_metadata_keys": args.string_list(
             default = [],
             long = "gitlab-status-comments:delivery-metadata-key",
-            description = "Top-level delivery target metadata keys to forward in " +
-                          "`entry.delivery.deliveries[*].metadata`. Empty by default so " +
-                          "delivery metadata is not sent to the Aspect API or embedded in " +
-                          "the MR note state block unless explicitly selected.",
+            description = "Top-level delivery metadata keys, by exact name, to include " +
+                          "in the `entry.delivery.deliveries` rows a custom `body_template` " +
+                          "reads (up to 1 KiB of JSON per row). Empty by default, so no " +
+                          "delivery metadata is sent to the Aspect API or embedded in the note.",
         ),
     } | template_presets.args(),
 )

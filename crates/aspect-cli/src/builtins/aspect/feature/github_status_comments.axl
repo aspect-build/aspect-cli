@@ -79,17 +79,20 @@ Body-template variables:
     entries        - per-task entry dicts, alphabetical by (job, kind, name).
                      `entry.kind` is the task kind (the command); `entry.name`
                      is the per-invocation name. Rows render as `<name> [<kind>]`.
-                     Delivery entries also carry `entry.delivery` (`prefix`,
-                     `mode`, `dry_run`, `track_state`, `counts`, and `deliveries`
-                     with `label`, `outcome`, `message`, `output_sha`,
-                     `is_forced`, `metadata`, and optional `delivered`).
-                     `metadata` carries only top-level keys listed in
-                     `delivery_metadata_keys` (empty by default). When a
-                     comment exceeds the size budget, bulky per-target
-                     `metadata` keys are trimmed largest-first (recording
-                     dropped names in `omitted_metadata_keys`) before omitting
-                     per-target rows from `deliveries`.
-                     If the delivery summaries still exceed the limit, the comment omits `entry.delivery`.
+                     Delivery entries also carry `entry.delivery`: `prefix`,
+                     `mode`, `dry_run`, `track_state`, `counts` (every
+                     target), `deliveries` and `deliveries_dropped`.
+                     `deliveries` holds up to 25 per-target rows within
+                     4 KiB of JSON, chosen failures first and listed in
+                     delivery order; `deliveries_dropped` counts the rows
+                     left out. A row has `label`, `outcome`, `message` (cut
+                     to 300 characters), `output_sha`, `is_forced`,
+                     `metadata` and, when the target was delivered,
+                     `delivered`. `metadata` holds only the keys named in
+                     `delivery_metadata_keys`, within 1 KiB of JSON; when
+                     keys are dropped to fit, the row also has
+                     `dropped_metadata_keys`. On a skip row, `metadata` and
+                     `delivered` are the earlier delivery's.
     sections       - `entries` bucketed by status (see `_bucket_entries`);
                      count one with `sections.failed|length`.
     build_snippets / test_snippets / repro_rows / fix_rows - selected items per section.
@@ -116,7 +119,7 @@ load(
 load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "snippet_budget_for")
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_host_link_label", "ci_identity", "detect_ci_host", "resolve_build_url")
-load("../private/lib/environment.axl", "feature_logger", "warn", "workflows_results_url")
+load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "github")
 load("../private/lib/lifecycle.axl", "Phases")
 load("../private/lib/links.axl", "INSTALL_LINK_MARKDOWN")
@@ -134,7 +137,7 @@ load(
 load("../private/lib/repro_commands.axl", "dedup_and_attribute", "rehydrate_commands")
 load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets")
-load("../private/lib/text.axl", "did_you_mean_then")
+load("../private/lib/text.axl", "did_you_mean_then", "truncate_for_title")
 load(
     "../private/lib/tips.axl",
     "SURFACE_GITHUB_PR_SUMMARY",
@@ -682,9 +685,6 @@ def _prepare_for_render(entries):
         e["_links_text"] = _links_cell_text(e)
         e["_elapsed_text"] = _elapsed_text(e)
         e["_result_text"] = _result_cell_text(e)
-    return _sort_for_render(entries)
-
-def _sort_for_render(entries):
     return sorted(entries, key = lambda e: (
         e.get("job", ""),
         e.get("kind", ""),
@@ -855,50 +855,87 @@ def _progress_dict(progress_styles):
         "short": progress_styles.short or "",
     }
 
-def _delivery_subset(data: dict, delivery_metadata_keys = None) -> dict | None:
-    """Slice `data["delivery"]` to the JSON-safe fields a status-comment
-    template needs. Drops `custom` (alias of `metadata`) and local runner
-    paths (`entrypoint_path`, `runfiles_dir`, ...). Copies only top-level
-    `metadata` keys explicitly listed in `delivery_metadata_keys` (empty by
-    default so arbitrary metadata is never sent to the Aspect API or embedded
-    in the comment state block). Returns None for non-delivery tasks so other
-    kinds carry no extra payload."""
+# Caps on `entry.delivery`. The entry rides in every contribution to the
+# Aspect API, in the server's size-limited per-PR state and in the comment's
+# base64 state block (within GitHub's 65,536-character comment limit), so it
+# must stay small however many targets a delivery has.
+_DELIVERY_ROWS_MAX = 25
+_DELIVERY_ROWS_MAX_JSON_CHARS = 4096
+_DELIVERY_ROW_METADATA_MAX_JSON_CHARS = 1024
+_DELIVERY_MESSAGE_MAX = 300
+
+# Rows are kept in this order when `deliveries` is capped; an outcome a
+# `delivery_target` hook rewrote to anything else comes last.
+_DELIVERY_OUTCOME_PRIORITY = {"fail": 0, "warn": 1, "pending": 2, "ok": 3, "skip": 4}
+
+def _delivery_row_metadata(metadata, keys):
+    """Return `(selected, dropped)`: a deep copy of `metadata` restricted to
+    `keys`, and the sorted names of selected keys dropped, largest value
+    first, until the rest encodes within `_DELIVERY_ROW_METADATA_MAX_JSON_CHARS`."""
+    selected = {k: metadata[k] for k in keys if k in metadata}
+    dropped = []
+    for k in sorted(selected.keys(), key = lambda name: (-len(json.encode(selected[name])), name)):
+        if len(json.encode(selected)) <= _DELIVERY_ROW_METADATA_MAX_JSON_CHARS:
+            break
+        selected.pop(k)
+        dropped.append(k)
+    return json.decode(json.encode(selected)), sorted(dropped)
+
+def _delivery_row(item, metadata_keys):
+    """One `entry.delivery.deliveries` row from a `delivery_results.add_result`
+    entry. See `_delivery_subset` for the shape. Fields are read with defaults
+    because `delivery_target` hooks receive the entry and may rewrite it."""
+    metadata, dropped = _delivery_row_metadata(item.get("metadata") or {}, metadata_keys)
+    row = {
+        "label": item.get("label") or "",
+        "outcome": item.get("outcome") or "",
+        "message": truncate_for_title(item.get("message") or "", _DELIVERY_MESSAGE_MAX),
+        "output_sha": item.get("output_sha") or "",
+        "is_forced": bool(item.get("is_forced")),
+        "metadata": metadata,
+    }
+    if dropped:
+        row["dropped_metadata_keys"] = dropped
+    if item.get("delivered"):
+        row["delivered"] = dict(item["delivered"])
+    return row
+
+def _delivery_subset(data, metadata_keys):
+    """Slice `data["delivery"]` to the bounded `entry.delivery` dict a
+    `body_template` reads, or None for a task that isn't a delivery.
+
+    `counts` covers every target. `deliveries` holds at most
+    `_DELIVERY_ROWS_MAX` rows within `_DELIVERY_ROWS_MAX_JSON_CHARS` of JSON,
+    chosen failures first (`_DELIVERY_OUTCOME_PRIORITY`, then delivery order)
+    and listed in delivery order; `deliveries_dropped` counts the rest. Each
+    row has `label`, `outcome`, `message` (cut to `_DELIVERY_MESSAGE_MAX`),
+    `output_sha`, `is_forced`, `metadata`, and `delivered` when the target was
+    delivered. `metadata` holds only the top-level keys named in
+    `metadata_keys`, so nothing reaches the Aspect API or the state block
+    unless a repo selects it; keys that don't fit the per-row cap are listed
+    in `dropped_metadata_keys`. Runner-local paths and `custom` are left out."""
     d = data.get("delivery")
-    if type(d) != "dict":
+    if not d:
         return None
-    allowed_meta = {k: True for k in (delivery_metadata_keys or []) if type(k) == "string"}
-    deliveries = []
-    for item in (d.get("deliveries") or []):
-        if type(item) != "dict":
-            continue
-        raw_meta = item.get("metadata")
-        meta = {}
-        if allowed_meta and type(raw_meta) == "dict" and raw_meta:
-            selected = {k: v for k, v in raw_meta.items() if k in allowed_meta}
-            if selected:
-                err, encoded = catch(json.encode, selected)
-                if not err:
-                    meta = json.decode(encoded)
-        row = {
-            "label": item.get("label", "") or "",
-            "outcome": item.get("outcome", "") or "",
-            "message": item.get("message", "") or "",
-            "output_sha": item.get("output_sha", "") or "",
-            "is_forced": bool(item.get("is_forced", False)),
-            "metadata": meta,
-        }
-        delivered = item.get("delivered")
-        if type(delivered) == "dict" and delivered:
-            row["delivered"] = dict(delivered)
-        deliveries.append(row)
-    counts = d.get("counts")
+    items = d["deliveries"]
+    last = len(_DELIVERY_OUTCOME_PRIORITY)
+    order = sorted(range(len(items)), key = lambda i: (_DELIVERY_OUTCOME_PRIORITY.get(items[i].get("outcome"), last), i))
+    kept = {}
+    used = 0
+    for i in order[:_DELIVERY_ROWS_MAX]:
+        row = _delivery_row(items[i], metadata_keys)
+        used += len(json.encode(row))
+        if used > _DELIVERY_ROWS_MAX_JSON_CHARS:
+            break
+        kept[i] = row
     return {
-        "prefix": d.get("prefix", "") or "",
-        "mode": d.get("mode", "") or "",
-        "dry_run": bool(d.get("dry_run", False)),
-        "track_state": bool(d.get("track_state", True)),
-        "counts": dict(counts) if type(counts) == "dict" else {},
-        "deliveries": deliveries,
+        "prefix": d["prefix"],
+        "mode": d["mode"],
+        "dry_run": d["dry_run"],
+        "track_state": d["track_state"],
+        "counts": dict(d["counts"]),
+        "deliveries": [kept[i] for i in sorted(kept.keys())],
+        "deliveries_dropped": len(items) - len(kept),
     }
 
 def _results_subset(
@@ -923,7 +960,10 @@ def _results_subset(
     only this job can read its log, stdout and stderr paths), extracted on the terminal
     update by the caller and shipped in the contribution, since other jobs
     can't re-derive them. The renderer dedupes them across tasks and
-    sticky-selects against the global budget."""
+    sticky-selects against the global budget.
+
+    A delivery task's subset also carries `delivery` (see `_delivery_subset`),
+    with per-target metadata limited to `delivery_metadata_keys`."""
     bz = data.get("bazel", {})
     subset = {
         "elapsed_ms": elapsed_ms,
@@ -947,7 +987,7 @@ def _results_subset(
         # detail text only, rendered when `aborted` is set.
         "abort_reason": bz.get("abort_reason", ""),
     }
-    delivery = _delivery_subset(data, delivery_metadata_keys = delivery_metadata_keys)
+    delivery = _delivery_subset(data, delivery_metadata_keys or [])
     if delivery != None:
         subset["delivery"] = delivery
     return subset
@@ -1390,134 +1430,7 @@ def _format_overflow_note(overflow, noun_singular, noun_plural):
     suffix = " (across %s)" % ", ".join(["`%s`" % tk for tk in tasks]) if tasks else ""
     return "_+ %d more %s — not shown%s._" % (total, noun, suffix)
 
-# GitHub issue/PR comments cap the body at 65,536 characters. Per-target
-# delivery details are budgeted against this final comment size while
-# preserving delivery counts.
-_MAX_COMMENT_BODY_CHARS = 65536
-
-def _fit_by_trimming(render_prefix, candidate_count, max_body_chars):
-    """Find a fitting comment by measuring progressively larger removals.
-
-    Try smaller prefixes in the last interval to retain more detail.
-    """
-    too_large = 0
-    removed = 1
-    body = render_prefix(removed)
-    for _ in range(candidate_count):
-        if len(body) <= max_body_chars:
-            break
-        if removed == candidate_count:
-            return body
-        too_large = removed
-        removed = min(removed * 2, candidate_count)
-        body = render_prefix(removed)
-
-    for _ in range(removed - too_large - 1):
-        if removed - too_large <= 1:
-            break
-        middle = (too_large + removed) // 2
-        trial = render_prefix(middle)
-        if len(trial) <= max_body_chars:
-            removed = middle
-            body = trial
-        else:
-            too_large = middle
-    return body
-
-def _without_metadata(row, keys):
-    trimmed = dict(row)
-    trimmed["metadata"] = {key: value for key, value in row["metadata"].items() if key not in keys}
-    omitted = row.get("omitted_metadata_keys")
-    prior = omitted if type(omitted) == "list" else []
-    trimmed["omitted_metadata_keys"] = sorted({key: True for key in prior + keys})
-    return trimmed
-
-def _budget_delivery_comment(render_once, entries, state, body, max_body_chars, select_entries):
-    """Trim metadata before rows and preserve delivery counts while they fit.
-
-    Use the same delivery data for the template and its persisted state.
-    """
-    source_entries = state.get("entries", []) if state != None else entries
-    snapshot = [dict(entry) for entry in source_entries]
-    deliveries = []
-    for entry in snapshot:
-        delivery = entry.get("delivery")
-        if type(delivery) == "dict":
-            rows = [row for row in (delivery.get("deliveries") or []) if type(row) == "dict"]
-            entry["delivery"] = dict(delivery, deliveries = rows)
-            deliveries.append((entry["delivery"], rows))
-    if not deliveries:
-        return body
-
-    comment_state = dict(state, entries = snapshot) if state != None else None
-    visible_entries = select_entries(snapshot) if state != None else snapshot
-    sections = _bucket_entries(visible_entries)
-
-    def _render_snapshot():
-        return render_once(visible_entries, sections, comment_state)
-
-    metadata = []
-    for delivery_index, (_, rows) in enumerate(deliveries):
-        for row_index, row in enumerate(rows):
-            fields = row.get("metadata")
-            if type(fields) == "dict":
-                for key, value in fields.items():
-                    metadata.append((-len(json.encode({key: value})), delivery_index, row_index, key))
-    metadata = sorted(metadata)
-
-    def _render_without_metadata(count):
-        omissions = {}
-        for _, delivery_index, row_index, key in metadata[:count]:
-            omissions.setdefault((delivery_index, row_index), []).append(key)
-        for delivery_index, (delivery, rows) in enumerate(deliveries):
-            delivery["deliveries"] = [
-                _without_metadata(row, omissions[(delivery_index, row_index)]) if (delivery_index, row_index) in omissions else row
-                for row_index, row in enumerate(rows)
-            ]
-        return _render_snapshot()
-
-    if metadata:
-        body = _fit_by_trimming(_render_without_metadata, len(metadata), max_body_chars)
-        if len(body) <= max_body_chars:
-            return body
-
-    # Drop rows from the ends of the delivery lists so each keeps its leading rows.
-    remaining = [(delivery, delivery.get("deliveries") or []) for delivery, _ in deliveries]
-    tail_rows = sorted([
-        (-row_index, delivery_index)
-        for delivery_index, (_, rows) in enumerate(remaining)
-        for row_index in range(len(rows))
-    ])
-
-    def _render_without_rows(count):
-        tails = {delivery_index: len(rows) for delivery_index, (_, rows) in enumerate(remaining)}
-        for negative_row_index, delivery_index in tail_rows[:count]:
-            tails[delivery_index] = -negative_row_index
-        for delivery_index, (delivery, rows) in enumerate(remaining):
-            delivery["deliveries"] = rows[:tails[delivery_index]]
-        return _render_snapshot()
-
-    if tail_rows:
-        body = _fit_by_trimming(_render_without_rows, len(tail_rows), max_body_chars)
-        if len(body) <= max_body_chars:
-            return body
-
-    # Even delivery summaries can put a comment over the limit.
-    for entry in snapshot:
-        entry.pop("delivery", None)
-    err, fallback = catch(_render_snapshot)
-    if err or len(fallback) > max_body_chars:
-        return body
-    notice = "\n_Delivery results omitted._\n"
-    return fallback + notice if len(fallback) + len(notice) <= max_body_chars else fallback
-
-def _comment_body_fits(ctx, body):
-    if len(body) <= _MAX_COMMENT_BODY_CHARS:
-        return True
-    warn(ctx.std, "Status comment exceeds the %d-character limit" % _MAX_COMMENT_BODY_CHARS)
-    return False
-
-def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None, max_body_chars = _MAX_COMMENT_BODY_CHARS, select_entries = _sort_for_render):
+def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None):
     """Render the comment body via the (possibly overridden) Jinja2 template.
 
     `entries` must be `_prepare_for_render`-d so the template is a pure
@@ -1534,8 +1447,6 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     `sections` (snapshot tests / non-merge callers that don't carry state).
     `tip_rows` is `_collect_tip_rows`'s output.
 
-    When state is present, `select_entries` selects the visible entries from the same snapshot used for serialization.
-
     `state` — when set, appends the cross-workflow state block (the
     canonical source of truth across PR workflows). `None` omits it
     (snapshot tests / non-merge callers)."""
@@ -1545,42 +1456,31 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
         _finalize_command_rows(fix_rows)
     tip_rows = _collect_tip_rows(ctx, entries)
     build_snippets, test_snippets = _split_snippet_rows(snippet_rows or [])
-    repro_overflow_note = _format_overflow_note(repro_overflow, "reproduce command", "reproduce commands")
-    fix_overflow_note = _format_overflow_note(fix_overflow, "fix command", "fix commands")
-    snippet_overflow_note = _format_overflow_note(snippet_overflow, "failure", "failures")
-    cli_version = ctx.std.env.aspect_cli_version()
-
-    def _render_once(cur_entries, cur_sections, cur_state):
-        rendered = ctx.template.jinja2(body_template, data = {
-            "marker": marker,
-            "entries": cur_entries,
-            "started_at": started_at,
-            "status_badges": status_badges,
-            "sections": cur_sections,
-            "repro_rows": repro_rows,
-            "fix_rows": fix_rows,
-            "repro_overflow_note": repro_overflow_note,
-            "fix_overflow_note": fix_overflow_note,
-            "tip_rows": tip_rows,
-            # Snippets grouped by bucket so the template renders a "Build Failures" /
-            # "Test Failures" section; each row decorated with `task_label` + `verb`.
-            "build_snippets": build_snippets,
-            "test_snippets": test_snippets,
-            "snippet_overflow_note": snippet_overflow_note,
-            "api_usage": api_usage,
-            "last_updated_at": last_updated_at,
-            "cli_version": cli_version,
-        })
-        if not rendered.endswith("\n"):
-            rendered = rendered + "\n"
-        if cur_state != None:
-            rendered = rendered + _serialize_state(cur_state) + "\n"
-        return rendered
-
-    body = _render_once(entries, sections, state)
-    if max_body_chars <= 0 or len(body) <= max_body_chars:
-        return body
-    return _budget_delivery_comment(_render_once, entries, state, body, max_body_chars, select_entries)
+    body = ctx.template.jinja2(body_template, data = {
+        "marker": marker,
+        "entries": entries,
+        "started_at": started_at,
+        "status_badges": status_badges,
+        "sections": sections,
+        "repro_rows": repro_rows,
+        "fix_rows": fix_rows,
+        "repro_overflow_note": _format_overflow_note(repro_overflow, "reproduce command", "reproduce commands"),
+        "fix_overflow_note": _format_overflow_note(fix_overflow, "fix command", "fix commands"),
+        "tip_rows": tip_rows,
+        # Snippets grouped by bucket so the template renders a "Build Failures" /
+        # "Test Failures" section; each row decorated with `task_label` + `verb`.
+        "build_snippets": build_snippets,
+        "test_snippets": test_snippets,
+        "snippet_overflow_note": _format_overflow_note(snippet_overflow, "failure", "failures"),
+        "api_usage": api_usage,
+        "last_updated_at": last_updated_at,
+        "cli_version": ctx.std.env.aspect_cli_version(),
+    })
+    if not body.endswith("\n"):
+        body = body + "\n"
+    if state != None:
+        body = body + _serialize_state(state) + "\n"
+    return body
 
 def _serialize_state(state):
     """Encode the cross-workflow state as a single-line HTML comment.
@@ -1843,7 +1743,7 @@ def _github_status_comments(ctx: FeatureContext):
     ci_run_url = _ci_run_url(ctx.std.env) if host["marker"] == "GITHUB_ACTIONS" else ""
     min_poll_interval_seconds = max(1, ctx.args.min_poll_interval_seconds)
     coordinate = ctx.args.coordinate
-    delivery_metadata_keys = list(ctx.args.delivery_metadata_keys or [])
+    delivery_metadata_keys = list(ctx.args.delivery_metadata_keys)
 
     _state = {}
 
@@ -1908,8 +1808,6 @@ def _github_status_comments(ctx: FeatureContext):
         Returns `True` on success so the caller stamps the lease; `False`
         on failure so the caller skips the stamp and a sibling can take
         over rather than honor a stale lease behind a broken upsert."""
-        if not _comment_body_fits(ctx, body):
-            return False
         if "_comment_id" in _state:
             res = github.issues.update_comment(ctx, token, owner, repo, _state["_comment_id"], body, skippable = skippable)
             if not res.get("success"):
@@ -1966,8 +1864,6 @@ def _github_status_comments(ctx: FeatureContext):
         if not changed:
             return True
         _stable, body = _render_state(ctx, parsed, merged, epoch_now_s(ctx.std))
-        if not _comment_body_fits(ctx, body):
-            return False
         res = github.issues.update_comment(ctx, token, owner, repo, survivor_id, body)
         if not res.get("success"):
             _LOG.warn(ctx.std, "Merging a duplicate comment failed: %s" % res.get("error", "unknown"))
@@ -2109,7 +2005,6 @@ def _github_status_comments(ctx: FeatureContext):
                 fix_rows = sel["fix_rows"],
                 repro_overflow = sel["repro_overflow"],
                 fix_overflow = sel["fix_overflow"],
-                select_entries = lambda snapshot: _sort_for_render(_dedup_for_display(snapshot)),
             )
 
         return (_body(True), _body(False))
@@ -2611,7 +2506,7 @@ def dedup_for_display(entries):
     """Public test hook; see `_dedup_for_display`."""
     return _dedup_for_display(entries)
 
-def render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, state = None, snippet_rows = None, snippet_overflow = None, max_body_chars = _MAX_COMMENT_BODY_CHARS):
+def render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, state = None, snippet_rows = None, snippet_overflow = None):
     """Public test hook; see `_render_body`."""
     return _render_body(
         ctx,
@@ -2624,7 +2519,6 @@ def render_body(ctx, marker, entries, started_at, body_template, status_badges, 
         state = state,
         snippet_rows = snippet_rows,
         snippet_overflow = snippet_overflow,
-        max_body_chars = max_body_chars,
     )
 
 def serialize_state(state):
@@ -2723,7 +2617,6 @@ def _status_badges(feature: str, overrides) -> dict:
 
 DEFAULT_BODY_TEMPLATE = _DEFAULT_BODY_TEMPLATE
 DEFAULT_STATUS_BADGES = _DEFAULT_STATUS_BADGES
-MAX_COMMENT_BODY_CHARS = _MAX_COMMENT_BODY_CHARS
 status_badge_errors = _status_badge_errors
 status_badges = _status_badges
 MARKER_FMT = _MARKER_FMT
@@ -2782,10 +2675,10 @@ GithubStatusComments = feature(
         "delivery_metadata_keys": args.string_list(
             default = [],
             long = "github-status-comments:delivery-metadata-key",
-            description = "Top-level delivery target metadata keys to forward in " +
-                          "`entry.delivery.deliveries[*].metadata`. Empty by default so " +
-                          "delivery metadata is not sent to the Aspect API or embedded in " +
-                          "the PR comment state block unless explicitly selected.",
+            description = "Top-level delivery metadata keys, by exact name, to include " +
+                          "in the `entry.delivery.deliveries` rows a custom `body_template` " +
+                          "reads (up to 1 KiB of JSON per row). Empty by default, so no " +
+                          "delivery metadata is sent to the Aspect API or embedded in the comment.",
         ),
     } | template_presets.args(),
 )

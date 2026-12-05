@@ -28,7 +28,6 @@ load(
     "DEFAULT_STATUS_BADGES",
     "GITHUB_STATUS_COMMENT_ROLES",
     "MARKER_FMT",
-    "MAX_COMMENT_BODY_CHARS",
     "TERMINAL_DENIED",
     "TERMINAL_DONE",
     "TERMINAL_POSTED",
@@ -1869,12 +1868,14 @@ def _check_results_subset_delivery(ctx):
     _eq("delivery track_state", d["track_state"], True)
     _eq("delivery counts", d["counts"], {"ok": 1, "skip": 1, "fail": 1})
     _eq("delivery entries count", len(d["deliveries"]), 3)
+    _eq("delivery drops no rows", d["deliveries_dropped"], 0)
 
     ok_row, skip_row, fail_row = d["deliveries"]
     _eq("ok label", ok_row["label"], "//pkg:app")
     _eq("ok outcome", ok_row["outcome"], "ok")
     _eq("ok metadata", ok_row["metadata"], {"run_url": "https://github.com/org/repo/actions/runs/201", "nested": {"count": 2}})
     _eq("unlisted ok metadata dropped", "secret_token" in ok_row["metadata"], False)
+    _eq("small metadata drops nothing", "dropped_metadata_keys" in ok_row, False)
     _eq("ok delivered", ok_row["delivered"]["commit_sha"], "aaa111")
     for stripped in ("custom", "entrypoint_path", "runfiles_dir", "runfiles_workspace_dir", "default_outputs"):
         _eq("stripped field " + stripped, stripped in ok_row, False)
@@ -1925,236 +1926,116 @@ def _check_results_subset_delivery(ctx):
     _eq("state round-trip preserves delivery counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 1, "skip": 1, "fail": 1})
     _eq("state round-trip preserves delivery entries", parsed["entries"][0]["delivery"]["deliveries"], d["deliveries"])
 
-def _check_delivery_comment_budget(ctx):
-    """Per-target delivery details are budgeted against the final comment size
-    (`MAX_COMMENT_BODY_CHARS` = 65,536) while preserving `counts`, keeping
-    compact metadata keys intact when dropping bulky keys is enough, and never
-    mutating caller-owned state dicts."""
-
-    # 1. Valid 52KB+ opted-in metadata detail (`failed_jobs`) alongside compact
-    #    fields (`verdict`, `run_name`, `run_url`, `run_conclusion`) and a small
-    #    sibling target: unbudgeted comment exceeds 65,536 chars; budgeted
-    #    comment fits under 65,536, drops only `failed_jobs`, preserves the
-    #    compact keys and `counts`, records `omitted_metadata_keys`, and leaves
-    #    caller state untouched.
+def _check_delivery_subset_caps(ctx):
+    """`entry.delivery` stays small however many targets a delivery has: rows
+    are capped, failures kept first and listed in delivery order, with
+    `deliveries_dropped` counting the rest; metadata over the per-row cap
+    loses its largest keys into `dropped_metadata_keys`; long messages are
+    cut; and a 1,000-target delivery renders the default comment, state block
+    included, far below GitHub's 65,536-character limit."""
+    url = "https://buildkite.com/acme/monorepo/builds/123456#0190abcd-1234-5678-9abc-def012345678"
+    failed_jobs = [{"name": "shard-%d" % j, "url": url} for j in range(50)]
     data = delivery_init_data()
-    data["delivery"]["prefix"] = "release"
-    data["delivery"]["mode"] = "selective"
-    delivery_add_result(
-        data,
-        "//pkg:small",
-        "ok",
-        metadata = {"verdict": "clean", "run_url": "https://example.invalid/runs/1"},
-    )
-    large_failed_jobs = [
-        {
-            "name": "advisory / shard-%d" % i,
-            "conclusion": "failure",
-            "url": "https://example.invalid/runs/2/job/%d" % i,
-            "duration": "1m 10s",
-        }
-        for i in range(420)
-    ]
-    delivery_add_result(
-        data,
-        "//pkg:huge",
-        "ok",
-        metadata = {
-            "verdict": "tolerated",
-            "run_name": "Synthetic Huge",
-            "run_url": "https://example.invalid/runs/2",
-            "run_conclusion": "failure",
-            "failed_jobs": large_failed_jobs,
-        },
-    )
-    subset = results_subset(
-        data,
-        5000,
-        delivery_metadata_keys = ["verdict", "run_name", "run_url", "run_conclusion", "failed_jobs"],
-    )
+    for i in range(1000):
+        label = "//services/service_%d:deploy" % i
+        failed = i in (500, 999)
+        delivery_add_result(
+            data,
+            label,
+            "fail" if failed else "skip",
+            message = ("x" * 2000) if i == 999 else url,
+            output_sha = "0123456789abcdef" * 4,
+            metadata = {"verdict": "clean", "run_url": url, "failed_jobs": failed_jobs},
+            delivered = None if failed else {
+                "label": label,
+                "build_url": url,
+                "commit_sha": "0" * 40,
+                "at": "2026-12-01T12:00:00Z",
+            },
+        )
+    subset = results_subset(data, 8000, delivery_metadata_keys = ["verdict", "run_url", "failed_jobs"])
+    d = subset["delivery"]
+    rows = d["deliveries"]
+    labels = [r["label"] for r in rows]
+    indexes = [int(label.split("_")[1].split(":")[0]) for label in labels]
+
+    _eq("caps keep counts for every target", d["counts"], {"skip": 998, "fail": 2})
+    _eq("caps count dropped rows", d["deliveries_dropped"], 1000 - len(rows))
+    _eq("caps keep a few rows", len(rows) > 2 and len(rows) <= 25, True)
+    used = 0
+    for r in rows:
+        used += len(json.encode(r))
+    _eq("caps keep rows within the JSON budget", used <= 4096, True)
+    _eq("caps keep both failures", "//services/service_500:deploy" in labels and "//services/service_999:deploy" in labels, True)
+    _eq("caps list kept rows in delivery order", indexes, sorted(indexes))
+    _eq("caps cut a long message", len(rows[-1]["message"]), 300)
+    _eq("caps drop the oversized metadata key", rows[0]["metadata"], {"verdict": "clean", "run_url": url})
+    _eq("caps name the dropped metadata key", rows[0]["dropped_metadata_keys"], ["failed_jobs"])
+
     entry = dict(subset)
     entry["kind"] = "delivery"
     entry["name"] = "delivery"
     entry["job"] = "delivery"
-    entry["status"] = "passed"
-    entry["workflow_run_id"] = "201"
+    entry["status"] = "failed"
+    entry["workflow_run_id"] = "202"
     state = {
         "head_sha": "abc",
         "last_upsert_epoch_s": 1700000000,
-        "workflow_runs": [{"run_id": "201", "workflow_name": "ci"}],
+        "workflow_runs": [{"run_id": "202", "workflow_name": "ci"}],
         "entries": [entry],
     }
     prepared = prepare_for_render(state["entries"])
-
-    detail_tmpl = """{{ marker }}
-{% for e in entries %}{% if e.delivery %}{% for r in e.delivery.deliveries %}ITEM:{{ r.label }}|{{ r.metadata.verdict|default("") }}|{{ r.metadata.run_url|default("") }}|jobs={{ (r.metadata.failed_jobs|default([]))|length }}|omitted={{ (r.omitted_metadata_keys|default([]))|join(",") }}
-{% for j in r.metadata.failed_jobs|default([]) %}JOB:{{ j.name }}|{{ j.url }}|{{ j.duration }}
-{% endfor %}{% endfor %}{% endif %}{% endfor %}"""
-
-    unbudgeted = render_body(
-        ctx,
-        MARKER_FMT % 50,
-        prepared,
-        "2026-01-01 00:00:00 UTC",
-        detail_tmpl,
-        DEFAULT_STATUS_BADGES,
-        bucket_entries(prepared),
-        state = state,
-        max_body_chars = 0,
-    )
-    _eq("unbudgeted 52KB+ metadata exceeds GitHub limit", len(unbudgeted) > MAX_COMMENT_BODY_CHARS, True)
-
-    budgeted = render_body(
-        ctx,
-        MARKER_FMT % 50,
-        prepared,
-        "2026-01-01 00:00:00 UTC",
-        detail_tmpl,
-        DEFAULT_STATUS_BADGES,
-        bucket_entries(prepared),
-        state = state,
-    )
-    _eq("budgeted 52KB+ metadata fits GitHub limit", len(budgeted) <= MAX_COMMENT_BODY_CHARS, True)
-    _eq(
-        "rendered huge row keeps verdict and run_url and notes omitted failed_jobs",
-        "ITEM://pkg:huge|tolerated|https://example.invalid/runs/2|jobs=0|omitted=failed_jobs" in budgeted,
-        True,
-    )
-    parsed = parse_state(budgeted)
-    _eq("budgeted 52KB+ preserves counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 2})
-    rows = parsed["entries"][0]["delivery"]["deliveries"]
-    _eq("budgeted 52KB+ keeps both rows", [r["label"] for r in rows], ["//pkg:small", "//pkg:huge"])
-    _eq("budgeted 52KB+ keeps small metadata", rows[0]["metadata"], {"verdict": "clean", "run_url": "https://example.invalid/runs/1"})
-    _eq("untouched sibling has no omitted_metadata_keys", "omitted_metadata_keys" in rows[0], False)
-    _eq(
-        "budgeted 52KB+ trims only bulky key on huge row",
-        rows[1]["metadata"],
-        {
-            "verdict": "tolerated",
-            "run_name": "Synthetic Huge",
-            "run_url": "https://example.invalid/runs/2",
-            "run_conclusion": "failure",
-        },
-    )
-    _eq("budgeted 52KB+ records omitted key", rows[1].get("omitted_metadata_keys"), ["failed_jobs"])
-    _eq("caller state not mutated", len(state["entries"][0]["delivery"]["deliveries"][1]["metadata"]["failed_jobs"]), 420)
-
-    # 2. Many targets with empty metadata exceed 65,536 chars via rows alone:
-    #    Phase 2 omits tail rows while preserving `counts` and leading rows.
-    many_data = delivery_init_data()
-    for i in range(400):
-        delivery_add_result(
-            many_data,
-            "//pkg/service_%d:deploy" % i,
-            "ok",
-            message = "https://github.com/org/repo/actions/runs/90000000000",
-            output_sha = "0123456789abcdef0123456789abcdef",
-        )
-    many_entry = dict(results_subset(many_data, 8000))
-    many_entry["kind"] = "delivery"
-    many_entry["name"] = "delivery"
-    many_entry["job"] = "delivery"
-    many_entry["status"] = "passed"
-    many_entry["workflow_run_id"] = "202"
-    many_state = {
-        "head_sha": "abc",
-        "last_upsert_epoch_s": 1700000000,
-        "workflow_runs": [{"run_id": "202", "workflow_name": "ci"}],
-        "entries": [many_entry],
-    }
-    many_prepared = prepare_for_render(many_state["entries"])
-    many_body = render_body(
+    body = render_body(
         ctx,
         MARKER_FMT % 51,
-        many_prepared,
+        prepared,
         "2026-01-01 00:00:00 UTC",
         DEFAULT_BODY_TEMPLATE,
         DEFAULT_STATUS_BADGES,
-        bucket_entries(many_prepared),
-        state = many_state,
+        bucket_entries(prepared),
+        state = state,
     )
-    _eq("many-target delivery fits GitHub limit", len(many_body) <= MAX_COMMENT_BODY_CHARS, True)
-    many_parsed = parse_state(many_body)
-    _eq("many-target preserves counts", many_parsed["entries"][0]["delivery"]["counts"], {"ok": 400})
-    kept_rows = many_parsed["entries"][0]["delivery"]["deliveries"]
-    _eq("many-target omits overflow rows", len(kept_rows) < 400 and len(kept_rows) > 0, True)
-    _eq("many-target keeps leading row", kept_rows[0]["label"], "//pkg/service_0:deploy")
+    _eq("1,000-target default comment stays small", len(body) < 20000, True)
+    _eq("state block round-trips the capped rows", parse_state(body)["entries"][0]["delivery"]["deliveries"], rows)
 
-    # 3. Custom template rendering delivery rows stays consistent with the
-    #    embedded state block under a tight comment budget.
-    custom_tmpl = """{{ marker }}
-{% for e in entries %}{% if e.delivery %}total={{ e.delivery.counts.ok }}
-{% for r in e.delivery.deliveries %}ROW:{{ r.label }}
-{% endfor %}{% endif %}{% endfor %}"""
-    tight_body = render_body(
-        ctx,
-        MARKER_FMT % 52,
-        many_prepared,
-        "2026-01-01 00:00:00 UTC",
-        custom_tmpl,
-        DEFAULT_STATUS_BADGES,
-        bucket_entries(many_prepared),
-        state = many_state,
-        max_body_chars = 1800,
-    )
-    _eq("tight custom template fits budget", len(tight_body) <= 1800, True)
-    _eq("tight custom template renders counts", "total=400" in tight_body, True)
-    tight_parsed = parse_state(tight_body)
-    _eq("tight custom state preserves counts", tight_parsed["entries"][0]["delivery"]["counts"], {"ok": 400})
-    tight_labels = [r["label"] for r in tight_parsed["entries"][0]["delivery"]["deliveries"]]
-    visible_labels = [line[4:] for line in tight_body.splitlines() if line.startswith("ROW:")]
-    _eq("rendered rows match state-block rows", visible_labels, tight_labels)
+def _check_delivery_subset_edges():
+    """Small rows stop at the 25-row cap; rows are chosen fail, warn, pending,
+    ok, skip; a delivery with no targets has no rows; an entry a
+    `delivery_target` hook rewrote still slices; and metadata selection
+    ignores repeated and absent keys and drops only the largest key when
+    that is enough."""
+    data = delivery_init_data()
+    for i in range(40):
+        delivery_add_result(data, "//p:%d" % i, "ok")
+    d = results_subset(data, 1)["delivery"]
+    _eq("edges: row cap", len(d["deliveries"]), 25)
+    _eq("edges: row cap dropped", d["deliveries_dropped"], 15)
+    _eq("edges: row cap keeps leading rows", d["deliveries"][-1]["label"], "//p:24")
 
-def _check_delivery_comment_budget_edges(ctx):
-    def _render(entry, template, max_body_chars):
-        entries = prepare_for_render([entry])
-        return render_body(
-            ctx,
-            MARKER_FMT % 53,
-            entries,
-            "",
-            template,
-            DEFAULT_STATUS_BADGES,
-            bucket_entries(entries),
-            state = {"entries": entries},
-            max_body_chars = max_body_chars,
-        )
+    data = delivery_init_data()
+    for i, outcome in enumerate(["skip"] * 30 + ["ok", "pending", "warn", "fail"]):
+        delivery_add_result(data, "//p:%d" % i, outcome)
+    rows = results_subset(data, 1)["delivery"]["deliveries"]
+    _eq("edges: priority keeps every non-skip", [r["outcome"] for r in rows if r["outcome"] != "skip"], ["ok", "pending", "warn", "fail"])
+    _eq("edges: priority fills with leading skips", len([r for r in rows if r["outcome"] == "skip"]), 21)
 
-    run_url = "https://github.com/example/" + "workflows-" * 8 + "/actions/runs/12345678901"
-    failed_jobs = [
-        {"name": "integration tests", "url": run_url + "/job/" + str(i), "conclusion": "failure"}
-        for i in range(2)
-    ]
-    row = {"label": "//pkg:app", "outcome": "ok", "metadata": {"run_url": run_url, "failed_jobs": failed_jobs}}
-    delivery = {"counts": {"ok": 1}, "deliveries": [row]}
-    entry = {"job": "delivery", "name": "delivery", "kind": "delivery", "status": "passed", "delivery": delivery}
-    template = """{{ marker }}
-{% for e in entries %}{% for r in e.delivery.deliveries %}{{ r.metadata.run_url | default("") }}
-{% for job in r.metadata.failed_jobs | default([]) %}- [{{ job.name }}]({{ job.url }})
-{% endfor %}{% endfor %}{% endfor %}"""
-    expected_row = dict(row, metadata = {"run_url": run_url}, omitted_metadata_keys = ["failed_jobs"])
-    expected_entry = dict(entry, delivery = dict(delivery, deliveries = [expected_row]))
-    budget = len(_render(expected_entry, template, 0))
+    d = results_subset(delivery_init_data(), 1)["delivery"]
+    _eq("edges: no targets", (d["counts"], d["deliveries"], d["deliveries_dropped"]), ({}, [], 0))
 
-    body = _render(entry, template, budget)
-    saved_rows = parse_state(body)["entries"][0]["delivery"]["deliveries"]
-    _eq("comment retains run link after dropping rendered job list", run_url in body, True)
-    _eq("saved delivery drops only the failed jobs", saved_rows, [expected_row])
-    _eq("budget uses the actual rendered size", len(body), budget)
+    data = delivery_init_data()
+    delivery_add_result(data, "//p:hooked", "ok", message = "m", output_sha = "s")
+    hooked = data["delivery"]["deliveries"][0]
+    hooked["message"] = None
+    hooked["outcome"] = "rewritten"
+    hooked.pop("output_sha")
+    row = results_subset(data, 1)["delivery"]["deliveries"][0]
+    _eq("edges: hook-rewritten entry", (row["outcome"], row["message"], row["output_sha"]), ("rewritten", "", ""))
 
-    # The base comment fits, but even the delivery counts alone would put it over the limit.
-    base_entry = {key: value for key, value in entry.items() if key != "delivery"}
-    base_template = "{{ marker }}\n{% for e in entries %}status={{ e.status }}\n{% endfor %}"
-    padding = MAX_COMMENT_BODY_CHARS - len(_render(base_entry, base_template, 0)) - 40
-    padded_template = base_template + "x" * padding
-    summary_entry = dict(entry, delivery = dict(delivery, deliveries = []))
-    _eq("delivery summary alone exceeds the limit", len(_render(summary_entry, padded_template, 0)) > MAX_COMMENT_BODY_CHARS, True)
-
-    fallback = _render(entry, padded_template, MAX_COMMENT_BODY_CHARS)
-    _eq("fallback fits the limit", len(fallback) <= MAX_COMMENT_BODY_CHARS, True)
-    _eq("fallback keeps the task status", "status=passed" in fallback, True)
-    _eq("fallback explains the omitted results", "Delivery results omitted." in fallback, True)
-    _eq("fallback omits delivery from state", "delivery" in parse_state(fallback)["entries"][0], False)
+    data = delivery_init_data()
+    delivery_add_result(data, "//p:meta", "ok", metadata = {"a": "x" * 600, "b": "y" * 500, "c": "z"})
+    row = results_subset(data, 1, delivery_metadata_keys = ["a", "b", "c", "c", "missing"])["delivery"]["deliveries"][0]
+    _eq("edges: drops only the largest key", row["metadata"], {"b": "y" * 500, "c": "z"})
+    _eq("edges: names the dropped key", row["dropped_metadata_keys"], ["a"])
 
 def _check_row_renders_name_and_kind(ctx):
     """Per-task rows lead with the invocation name; the kind is bracketed
@@ -2501,8 +2382,8 @@ def _test_impl(ctx):
     _check_render_body_emits_state_block(ctx)
     _check_render_body_no_state_block_when_state_none(ctx)
     _check_results_subset_delivery(ctx)
-    _check_delivery_comment_budget(ctx)
-    _check_delivery_comment_budget_edges(ctx)
+    _check_delivery_subset_caps(ctx)
+    _check_delivery_subset_edges()
     _check_row_renders_name_and_kind(ctx)
     _check_ci_host_link_label(ctx)
     _check_select_snippets(ctx)
