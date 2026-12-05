@@ -11,7 +11,8 @@
 //!
 //! In a settled fixture, settling owns every `.out` file and the three
 //! `expected*.txt` files; the author writes the inputs, `arguments.txt`, a
-//! root `MODULE.aspect` and the case's `corpus.json` entry. Settling:
+//! root `MODULE.aspect` and `gitTracked.txt`, and the case's `corpus.json`
+//! entry. Settling:
 //!
 //! 1. runs the engine (the reference engine, from the CLI) on the inputs, and
 //!    refuses when the engine cannot run the case, is killed, or exits with any
@@ -101,7 +102,7 @@ fn inputs(dir: &Path) -> Result<(BTreeMap<String, Input>, Vec<String>)> {
             owned.push(rel);
             continue;
         }
-        if name == ARGUMENTS || rel == fixture::MODULE {
+        if name == ARGUMENTS || rel == fixture::MODULE || rel == fixture::GIT_TRACKED {
             continue;
         }
         let logical = fixture::undot_test(&rel);

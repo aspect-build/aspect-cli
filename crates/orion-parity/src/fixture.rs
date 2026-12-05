@@ -9,7 +9,10 @@
 //! tree, as in Gazelle's runner. A `MODULE.aspect` at the case root is
 //! configuration too: the extensions a case of aspect-gazelle's orion carries,
 //! declared with `use_orion_language`, as the reference took them from
-//! `ORION_EXTENSIONS_DIR` rather than from a file of the tree.
+//! `ORION_EXTENSIONS_DIR` rather than from a file of the tree. So is a
+//! `gitTracked.txt` at the case root, which makes the tree a git work tree
+//! ([`Fixture::materialize`]): git tracks every file `.gitignore` files do not
+//! match, and the ignored files it lists, one path of the tree per line.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,6 +25,7 @@ pub const EXPECTED_STDOUT: &str = "expectedStdout.txt";
 pub const EXPECTED_STDERR: &str = "expectedStderr.txt";
 pub const EXPECTED_EXIT_CODE: &str = "expectedExitCode.txt";
 pub const MODULE: &str = "MODULE.aspect";
+pub const GIT_TRACKED: &str = "gitTracked.txt";
 
 /// The file that marks an expected rendering in a `generated_rules` case.
 pub const BUILD_WANT: &str = "BUILD.want";
@@ -40,6 +44,9 @@ pub struct Fixture {
     /// The case root's `MODULE.aspect`, declaring the extensions the case
     /// carries, if it has one.
     pub module: Option<String>,
+    /// The ignored files git tracks, from the case root's `gitTracked.txt`,
+    /// when the tree is a git work tree.
+    pub git_tracked: Option<Vec<String>>,
     /// Input files by slash-separated path relative to the case root.
     pub inputs: BTreeMap<String, Vec<u8>>,
     /// Files that must exist after the run, with their expected content.
@@ -57,6 +64,16 @@ impl Fixture {
             let content = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             match name {
                 MODULE if rel == MODULE => fixture.module = Some(utf8(&path, content)?),
+                GIT_TRACKED if rel == GIT_TRACKED => {
+                    fixture.git_tracked = Some(
+                        utf8(&path, content)?
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    );
+                }
                 ARGUMENTS => fixture.arguments = parse_arguments(&content),
                 EXPECTED_STDOUT => fixture.expected_stdout = utf8(&path, content)?,
                 EXPECTED_STDERR => fixture.expected_stderr = utf8(&path, content)?,
@@ -82,7 +99,10 @@ impl Fixture {
         Ok(fixture)
     }
 
-    /// Writes the input tree under `dest`, which must exist.
+    /// Writes the input tree under `dest`, which must exist. With
+    /// `git_tracked`, `dest` becomes a git work tree whose index holds every
+    /// file `.gitignore` files do not match (`git add -A`) and the listed
+    /// ones (`git add -f`); git runs without system or global configuration.
     pub fn materialize(&self, dest: &Path) -> Result<()> {
         for (rel, content) in &self.inputs {
             let path = dest.join(rel);
@@ -90,6 +110,37 @@ impl Fixture {
                 fs::create_dir_all(parent)?;
             }
             fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
+        }
+        if let Some(tracked) = &self.git_tracked {
+            let git = |args: &[&str]| -> Result<()> {
+                let out = std::process::Command::new("git")
+                    .args(["-c", "init.defaultBranch=main"])
+                    .args(args)
+                    .current_dir(dest)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_INDEX_FILE")
+                    .env_remove("GIT_WORK_TREE")
+                    .output()
+                    .context("running git")?;
+                if !out.status.success() {
+                    bail!(
+                        "git {} in {}: {}",
+                        args.join(" "),
+                        dest.display(),
+                        String::from_utf8_lossy(&out.stderr).trim_end()
+                    );
+                }
+                Ok(())
+            };
+            git(&["init", "-q"])?;
+            git(&["add", "-A"])?;
+            if !tracked.is_empty() {
+                let mut args = vec!["add", "-f", "--"];
+                args.extend(tracked.iter().map(String::as_str));
+                git(&args)?;
+            }
         }
         Ok(())
     }
@@ -113,6 +164,8 @@ impl Fixture {
 
 /// Collects (relative path, absolute path) of every file below `dir`, in the
 /// order Go's `filepath.WalkDir` visits them: depth first, entries sorted by name.
+/// A `.git` directory at the top, the work tree a `gitTracked.txt` makes, is
+/// not part of the tree.
 pub(crate) fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -127,6 +180,9 @@ pub(crate) fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> R
             format!("{rel}/{name}")
         };
         let path = entry.path();
+        if rel.is_empty() && name == ".git" {
+            continue;
+        }
         if path.is_dir() {
             walk(&path, &child_rel, out)?;
         } else {
@@ -277,6 +333,36 @@ mod tests {
         assert_eq!(fs::read_to_string(dest.path().join("a/x.py")).unwrap(), "x");
         assert!(!dest.path().join("a/BUILD.out").exists());
         assert!(!dest.path().join("a/BUILD.in").exists());
+    }
+
+    #[test]
+    fn git_tracked_makes_a_work_tree_tracking_the_listed_ignored_files() {
+        let src = tempfile::tempdir().unwrap();
+        write(src.path(), ".test-gitignore", "*.gen\n");
+        write(src.path(), "a.go", "");
+        write(src.path(), "x.gen", "");
+        write(src.path(), "y.gen", "");
+        write(src.path(), GIT_TRACKED, "x.gen\n\n");
+        let f = Fixture::load(src.path()).unwrap();
+        assert_eq!(f.git_tracked, Some(vec!["x.gen".to_owned()]));
+        assert!(!f.inputs.contains_key(GIT_TRACKED));
+        let dest = tempfile::tempdir().unwrap();
+        f.materialize(dest.path()).unwrap();
+        let out = std::process::Command::new("git")
+            .args(["ls-files"])
+            .current_dir(dest.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            ".gitignore\na.go\nx.gen\n"
+        );
+        let mut files = Vec::new();
+        walk(dest.path(), "", &mut files).unwrap();
+        let files: Vec<_> = files.into_iter().map(|(rel, _)| rel).collect();
+        assert_eq!(files, [".gitignore", "a.go", "x.gen", "y.gen"]);
     }
 
     #[test]

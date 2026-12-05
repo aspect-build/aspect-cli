@@ -243,12 +243,19 @@ fn apply(root: &Path, edits: &[Edit]) -> Result<()> {
     Ok(())
 }
 
-/// Copies the directory `from` to `to`, `.git` left out.
+/// Copies the directory `from` to `to`, a `.git` work tree's (from a case's
+/// `gitTracked.txt`) included, empty directories and all.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    for (rel, content) in files(from)? {
-        let p = to.join(rel);
-        fs::create_dir_all(p.parent().expect("under the copy"))?;
-        fs::write(p, content)?;
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let ty = e.file_type()?;
+        if ty.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else if ty.is_file() {
+            fs::copy(&src, &dst)?;
+        }
     }
     Ok(())
 }

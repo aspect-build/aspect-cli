@@ -58,6 +58,10 @@
 //!   `use_orion_language` declarations of the extensions a case of
 //!   aspect-gazelle's orion or runner suites carries, which run as the case's
 //!   `orion` language.
+//! - A `gitTracked.txt` at the case root is configuration too: the case's copy
+//!   becomes a git work tree whose index holds every file `.gitignore` files do
+//!   not match and the ignored files it lists, one per line, for cases of
+//!   `.gitignore` applying only to untracked files.
 //!
 //! # Corpus
 //!
