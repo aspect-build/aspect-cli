@@ -427,32 +427,6 @@ const FORCED_WRITE_WAIT: Duration = Duration::from_millis(500);
 /// writes an unstarted run's: a forced exit ([`end_forced`]) waits for it.
 static BEGINNING: AtomicBool = AtomicBool::new(false);
 
-/// Set while [`History::end_for_exec`] ends the task's record for an exec,
-/// from before it claims it from [`RUNNING`] until the record is ended and
-/// published for the program's end ([`HANDED_OVER`]): a forced exit
-/// ([`end_forced`]) waits for it, as for [`BEGINNING`].
-static ENDING_FOR_EXEC: AtomicBool = AtomicBool::new(false);
-
-/// The longest a forced exit waits for a record being ended for an exec
-/// ([`ENDING_FOR_EXEC`]): longer than [`FORCED_WRITE_WAIT`], as that end,
-/// bounded by its git details' wait and its entry's lock, is what gives
-/// the record its code, and the process may not exit under it.
-const FORCED_EXEC_END_WAIT: Duration = Duration::from_secs(2);
-
-/// [`ENDING_FOR_EXEC`] cleared when dropped, however `end_for_exec` returns.
-struct EndingForExec;
-
-impl Drop for EndingForExec {
-    fn drop(&mut self) {
-        ENDING_FOR_EXEC.store(false, Ordering::SeqCst);
-    }
-}
-
-/// How long `end_for_exec` stalls between claiming the record and ending
-/// it, in unit tests of a forced exit that comes meanwhile.
-#[cfg(test)]
-static EXEC_END_STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Set once a forced exit began ([`end_forced`]): a record begun after it
 /// is not made. With [`BEGINNING`], one of the two always sees the other
 /// (both `SeqCst`): a record is either never made or ended.
@@ -484,16 +458,12 @@ impl Drop for Beginning {
 /// A record being begun ([`BEGINNING`], by [`History::begin_task`] or
 /// [`History::keep_unstarted_run`]) is waited for, and none is begun from
 /// then on ([`FORCED_EXIT`]); one `begin_task` began too slowly for the wait
-/// is ended by it as it is published. A record being ended for an exec
-/// ([`ENDING_FOR_EXEC`]) is waited for too, [`FORCED_EXEC_END_WAIT`] at
-/// most. Written on a thread
+/// is ended by it as it is published. Written on a thread
 /// of its own, all of it within [`FORCED_WRITE_WAIT`]: a record whose
 /// folder lock or file is slow to get, or that cannot be written, is left
 /// as it was rather than hold up the exit. Nothing where no record is
 /// running (none kept, or the task's end already written,
-/// [`write_forced_end`]), but for a run that handed over, whose record
-/// [`History::end_for_exec`] ended: it takes `exit_code`
-/// ([`hand_over_ended`]).
+/// [`write_forced_end`]).
 pub fn end_forced(exit_code: u8) {
     let until = std::time::Instant::now() + FORCED_WRITE_WAIT;
     FORCED_CODE.store(exit_code, Ordering::SeqCst);
@@ -501,14 +471,7 @@ pub fn end_forced(exit_code: u8) {
     while BEGINNING.load(Ordering::SeqCst) && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let exec_until = std::time::Instant::now() + FORCED_EXEC_END_WAIT;
-    while ENDING_FOR_EXEC.load(Ordering::SeqCst) && std::time::Instant::now() < exec_until {
-        std::thread::sleep(Duration::from_millis(1));
-    }
     let Some(file) = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
-        // None running: where the task ended its record for an exec
-        // ([`History::end_for_exec`]), that record takes this code.
-        hand_over_ended(exit_code, true);
         return;
     };
     let (done, wait) = std::sync::mpsc::channel();
@@ -546,16 +509,12 @@ fn write_forced_end(file: &RecordFile, exit_code: u8) {
     });
 }
 
-/// [`RUNNING`] let go of, where it is `file`: whether it was, so the caller
-/// ends `file`'s record, which a forced exit ([`end_forced`]) then finds
-/// none of.
-fn claim_running(file: &Arc<RecordFile>) -> bool {
+/// [`RUNNING`] let go of, where it is `file`: its end is written.
+fn not_running(file: &Arc<RecordFile>) {
     let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
     if running.as_ref().is_some_and(|r| Arc::ptr_eq(r, file)) {
         *running = None;
-        return true;
     }
-    false
 }
 
 /// The common git directory of the checkout at `dir` (`git rev-parse
@@ -1259,7 +1218,7 @@ impl History {
                 // A forced exit that gave up waiting for this record: ended
                 // here, as it would have ended it.
                 if FORCED_EXIT.load(Ordering::SeqCst) {
-                    claim_running(&file);
+                    not_running(&file);
                     write_forced_end(&file, FORCED_CODE.load(Ordering::SeqCst));
                 }
             }
@@ -1817,7 +1776,7 @@ impl History {
             file.note_output_count(task_record::OutputCount { bytes, line_ends });
         }
         file.end(duration, exit_code, conclusion, error, cancelled);
-        claim_running(&file);
+        not_running(&file);
         if super::bridge::accepted().is_some() {
             *AWAITING_CLOSING_LINE
                 .lock()
@@ -1841,14 +1800,18 @@ impl History {
         }
     }
 
-    /// What the task's end would do before it ends its record, for a task
-    /// about to become another command (`Command.exec()`): its builds
-    /// summarized, its output files written out whole, and the temp console
-    /// folders not to be kept removed, but for those of builds still
-    /// running ([`super::temp_console::before_exec`]). Before
-    /// [`end_for_exec`](Self::end_for_exec), and before the program is
-    /// started, so what a stop waits on while it starts stays short.
-    pub fn prepare_for_exec(&self) {
+    /// The task is about to become another command (`Command.exec()`),
+    /// whose process this one turns into, or, in a run the TUI shows, which
+    /// it runs and waits on: its builds summarized, its output files written
+    /// out whole, and its record ended as a run that handed over
+    /// (`handed_over`, no exit code, as the command's own is not known yet)
+    /// with `conclusion` saying to what and its git details, kept open in case the exec fails
+    /// ([`exec_failed`](Self::exec_failed)) and for the program's end where
+    /// it is waited on ([`hand_over_ended`]); the temp console folders not
+    /// to be kept removed, as the task's end would, but for those of builds
+    /// still running ([`super::temp_console::before_exec`]). Nothing else for
+    /// a run that keeps no record.
+    pub fn end_for_exec(&self, conclusion: &str) {
         for slot in self.slots.lock().unwrap().iter() {
             slot.summarize(true);
         }
@@ -1858,45 +1821,9 @@ impl History {
         // As the task's end would, but for builds still running: no end
         // follows an exec that replaces the process.
         super::temp_console::before_exec();
-    }
-
-    /// The task is about to become another command (`Command.exec()`),
-    /// whose process this one turns into, or, in a run the TUI shows, which
-    /// it runs and waits on, prepared for it
-    /// ([`prepare_for_exec`](Self::prepare_for_exec)): its record ended as
-    /// a run that handed over (`handed_over`, no exit code, as the
-    /// command's own is not known yet) with `conclusion` saying to what and
-    /// its git details, kept open in case the exec fails
-    /// ([`exec_failed`](Self::exec_failed)) and for the program's end where
-    /// it is waited on ([`hand_over_ended`]).
-    ///
-    /// Whether the exec is the run's end, as it was: false where a forced
-    /// exit ([`end_forced`]) is ending the run instead, for the caller to
-    /// start nothing and wait for that end. The two never both end the
-    /// record: this marks itself ending one ([`ENDING_FOR_EXEC`]), which the
-    /// forced exit waits for, and leaves the record to a forced exit that
-    /// came first; one that comes once this claimed the record finds none
-    /// running, and its code is given to the record here, after it was
-    /// ended, or by the forced exit, where it stopped waiting (the record is
-    /// then the program's to end, which a forced exit never lets run).
-    /// True for a run that keeps no record.
-    pub fn end_for_exec(&self, conclusion: &str) -> bool {
         let Some(file) = self.task_record.lock().unwrap().clone() else {
-            return !FORCED_EXIT.load(Ordering::SeqCst);
+            return;
         };
-        ENDING_FOR_EXEC.store(true, Ordering::SeqCst);
-        let _ending = EndingForExec;
-        if FORCED_EXIT.load(Ordering::SeqCst) {
-            return false;
-        }
-        let claimed = claim_running(&file);
-        #[cfg(test)]
-        std::thread::sleep(Duration::from_millis(
-            EXEC_END_STALL_MS.load(Ordering::SeqCst),
-        ));
-        if !claimed && FORCED_EXIT.load(Ordering::SeqCst) {
-            return false;
-        }
         let duration = file.started().elapsed().unwrap_or_default();
         // The git details as the task's end would keep them: no end
         // follows, and the branch is what its run is filed by.
@@ -1912,12 +1839,8 @@ impl History {
                 r.git = git;
             }
         });
+        not_running(&file);
         *HANDED_OVER.lock().unwrap_or_else(|p| p.into_inner()) = Some(file);
-        if FORCED_EXIT.load(Ordering::SeqCst) {
-            hand_over_ended(FORCED_CODE.load(Ordering::SeqCst), true);
-            return false;
-        }
-        true
     }
 
     /// The exec [`end_for_exec`](Self::end_for_exec) ended the record for
@@ -4192,57 +4115,6 @@ mod tests {
             ("ended", Some(130), true),
             "{record:?}"
         );
-    }
-
-    /// A forced exit that comes while the task ends its record for an exec
-    /// (stalled between claiming the record and ending it) waits for that
-    /// end and gives the record its code, the exec told the run is ending
-    /// instead; one that came first ends the record itself, the exec told
-    /// so too. Run in a process of its own (this test binary again), as
-    /// the forced exit's state is the process's.
-    #[test]
-    fn a_forced_exit_during_an_execs_record_end_gives_it_its_code() {
-        const CHILD: &str = "ASPECT_HISTORY_EXEC_FORCED_EXIT_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::history::tests::a_forced_exit_during_an_execs_record_end_gives_it_its_code",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let h = history(root.path(), 1 << 30, 10);
-        h.begin_task(&id(1), TaskStart::default());
-        EXEC_END_STALL_MS.store(200, Ordering::SeqCst);
-        let forced = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
-            end_forced(130);
-        });
-        let exec_ends_run = h.end_for_exec("replaced by sh (exec)");
-        forced.join().unwrap();
-        EXEC_END_STALL_MS.store(0, Ordering::SeqCst);
-        assert!(!exec_ends_run, "the forced exit ends the run");
-        let record = h.record(&id(1)).unwrap().1;
-        assert_eq!(
-            (record.status.as_str(), record.exit_code, record.cancelled),
-            ("ended", Some(130), true),
-            "{record:?}"
-        );
-        // A forced exit under way already: the record is its to end.
-        h.begin_task(&id(2), TaskStart::default());
-        assert!(!h.end_for_exec("replaced by sh (exec)"));
     }
 
     /// A run that never began its task is kept in one record, already

@@ -931,15 +931,10 @@ impl Command {
 
     /// `exec()` in a run the TUI shows: the program run as this process's
     /// child in its process group, with this process's stdin and signal
-    /// dispositions as an exec would leave them, `spawned` once it was
-    /// spawned (the run's record ended for it, whether the exec is the
-    /// run's end), before it counts as the run's
-    /// ([`bridge::handed_over_to`]), so a stop that ends it finds the
-    /// record ended for it, and `started` once it does (the TUI told),
-    /// then waited for, its end
-    /// written to the record (its code, 128 + the signal that killed it,
-    /// and whether the run was stopped:
-    /// [`crate::engine::history::hand_over_ended`]),
+    /// dispositions as an exec would leave them, `started` once it runs
+    /// (the record ended, the TUI told), then waited for, its end written to
+    /// the record (its code, 128 + the signal that killed it, and whether
+    /// the run was stopped: [`crate::engine::history::hand_over_ended`]),
     /// and this process ended as it ended: its exit code, or the signal that
     /// killed it raised again, the TUI told first (`{"t": "exit"}` with that
     /// code and whether the run was stopped, [`bridge::finish_by`]).
@@ -990,12 +985,7 @@ impl Command {
     /// start (or is refused, [`Command::exec_refusal`]), having called
     /// nothing.
     #[cfg(unix)]
-    fn hand_over_bridged(
-        &self,
-        colour: bool,
-        spawned: impl FnOnce() -> bool,
-        started: impl FnOnce(),
-    ) -> anyhow::Error {
+    fn hand_over_bridged(&self, colour: bool, started: impl FnOnce()) -> anyhow::Error {
         use std::io::Write;
         use std::os::unix::process::ExitStatusExt;
         if let Some(refused) = self.exec_refusal() {
@@ -1035,7 +1025,7 @@ impl Command {
             drop(cmd);
             bridge::park_until_exit();
         }
-        if let Some(delay) = test_hand_over_delay("ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS") {
+        if let Some(delay) = test_hand_over_delay() {
             std::thread::sleep(delay);
         }
         // Read before the spawn: a stop after it reaches the program as
@@ -1065,23 +1055,12 @@ impl Command {
                 return anyhow!("failed to exec command {}: {err}", self.describe());
             }
         };
-        // The run is ending while it started (the hand-over closed, or a
-        // forced exit ending the record): the program never runs as the
-        // run's, and the task goes no further.
-        let refuse = |mut child: process::Child| -> ! {
+        if !bridge::handed_over_to(child.id() as i32) {
+            // The run is ending while it started: it never runs as the
+            // run's, and the task goes no further.
             let _ = child.kill();
             let _ = child.wait();
-            bridge::hand_over_failed();
             bridge::park_until_exit();
-        };
-        if bridge::hand_over_closed() || !spawned() {
-            refuse(child);
-        }
-        if !bridge::handed_over_to(child.id() as i32) {
-            refuse(child);
-        }
-        if let Some(delay) = test_hand_over_delay("ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS") {
-            std::thread::sleep(delay);
         }
         started();
         if stopped_before {
@@ -1594,7 +1573,11 @@ struct Activity {
     busy: std::sync::atomic::AtomicBool,
     /// When it last read, in ms of [`Activity::now`].
     read_ms: std::sync::atomic::AtomicU64,
-    /// How many bytes it read ([`forward_to_bridge`]'s count).
+    /// How many bytes it took from its pipe, counted under this lock with
+    /// each read, so that a count of what is left in the pipe taken under
+    /// it too is exact ([`Activity::note_leftovers`]).
+    taken: std::sync::Mutex<u64>,
+    /// How many of those it passed on.
     read_bytes: std::sync::atomic::AtomicU64,
     /// The pipe it reads, where its owner asks how much is left in it
     /// ([`Activity::note_leftovers`]).
@@ -1615,15 +1598,15 @@ impl Activity {
         let Some(&fd) = self.pipe_fd.get() else {
             return;
         };
-        let read = self.read_bytes.load(SeqCst);
+        let taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
         let mut left: libc::c_int = 0;
         // SAFETY: FIONREAD into an int, on the pipe this forwarder owns.
         if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut left) } == 0 && left > 0 {
-            self.left_until.store(read + left as u64, SeqCst);
+            self.left_until.store(*taken + left as u64, SeqCst);
         }
     }
 
-    /// Whether it has yet to read what its child left in its pipe
+    /// Whether it has yet to pass on what its child left in its pipe
     /// ([`Activity::note_leftovers`]).
     fn owes_leftovers(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
@@ -1689,8 +1672,10 @@ pub const FORWARD_BOUND: Duration = Duration::from_secs(2);
 /// at most, or until `cancelled`; one still running then is left to
 /// finish at the CLI's exit ([`leave_running`]). What the child itself
 /// left in a pipe, where noted ([`Activity::note_leftovers`]), is waited for
-/// past `deadline`, for [`FORWARD_BOUND`] more at most: however loaded the
-/// machine, its last lines are passed on.
+/// past `deadline`, without a bound but a stop's (`cancelled`): it is in
+/// the pipe already, at most the pipe's capacity, and passing it on waits
+/// on no reader past the bridge's own bound ([`bridge::bound_sends`]), so
+/// however loaded the machine, the child's last lines are passed on.
 fn settle_forwarders(
     forwarders: Vec<Forwarder>,
     deadline: std::time::Instant,
@@ -1698,10 +1683,9 @@ fn settle_forwarders(
 ) {
     let reaped = Activity::now();
     for f in forwarders {
-        let owing_until = deadline + FORWARD_BOUND;
         while !f.handle.is_finished()
             && !cancelled()
-            && ((f.activity.owes_leftovers() && std::time::Instant::now() < owing_until)
+            && (f.activity.owes_leftovers()
                 || (std::time::Instant::now() < deadline
                     && !f.activity.quiet_since(reaped, FORWARD_GRACE)))
         {
@@ -1852,14 +1836,11 @@ fn forward(
     Forwarder { handle, activity }
 }
 
-/// A wait in a hand-over, for tests, named by `var`, at most 2 s: between
-/// its start and its spawn (`ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`), to
-/// widen the moment a stop's backstop can close it in; and between the
-/// program counting as the run's and the TUI being told
-/// (`ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS`), to widen the moment a stop
-/// can end the program in before the run went on.
-fn test_hand_over_delay(var: &str) -> Option<Duration> {
-    std::env::var(var)
+/// A wait between the start of a hand-over and its spawn, for tests, to
+/// widen the moment a stop's backstop can close it in
+/// (`ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`, at most 2 s).
+fn test_hand_over_delay() -> Option<Duration> {
+    std::env::var("ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS")
         .ok()?
         .parse::<u64>()
         .ok()
@@ -1979,12 +1960,33 @@ fn forward_to_bridge(
         .push(line.clone());
     let handle = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
+        let fd = pipe.as_raw_fd();
         loop {
-            let n = match pipe.read(&mut buf) {
-                Ok(0) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-                Ok(n) => n,
+            // Wait for the pipe to have something, or to end, before the
+            // read under `taken`'s lock, which then never blocks on it.
+            let mut ready = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: a poll of the pipe this thread owns.
+            if unsafe { libc::poll(&mut ready, 1, -1) } < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            let n = {
+                let mut taken = mine.taken.lock().unwrap_or_else(|p| p.into_inner());
+                match pipe.read(&mut buf) {
+                    Ok(0) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                    Ok(n) => {
+                        *taken += n as u64;
+                        n
+                    }
+                }
             };
             mine.busy.store(true, SeqCst);
             mine.read_ms.store(Activity::now(), SeqCst);
@@ -2185,13 +2187,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// defer, hook or closing line. A task that keeps history has its
     /// output files written out and its record ended first, as a run that
     /// handed over: no exit code, its outcome `replaced` and its closing
-    /// line `replaced by <program> (exec)`; where a stop's forced exit is
-    /// ending the run meanwhile (a second Ctrl+C), the record is its to
-    /// end, and nothing replaces this process before it exits. Returns
-    /// only by failing, when the exec does (no such program; the record
-    /// then running again, this process in the directory it was in), or
-    /// for a command with `bridge()` or `process_group(...)`, refused
-    /// before anything. Unix only.
+    /// line `replaced by <program> (exec)`. Returns only by failing, when
+    /// the exec does (no such program; the record then running again, this
+    /// process in the directory it was in), or for a command with `bridge()`
+    /// or `process_group(...)`, refused before anything. Unix only.
     ///
     /// In a run the TUI shows (a bridged child), the program does not take
     /// this process's place: it runs as this process's child, in its
@@ -2232,22 +2231,15 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
             if bridge::accepted().is_some() {
                 let summary = cmd.summary();
                 let colour = crate::color::stdout_supports_color();
-                if ending {
-                    history.prepare_for_exec();
-                }
-                return Err(cmd.hand_over_bridged(
-                    colour,
-                    || !ending || history.end_for_exec(&format!("replaced by {summary} (exec)")),
-                    bridge::before_exec,
-                ));
+                return Err(cmd.hand_over_bridged(colour, || {
+                    if ending {
+                        history.end_for_exec(&format!("replaced by {summary} (exec)"));
+                    }
+                    bridge::before_exec();
+                }));
             }
             if ending {
-                history.prepare_for_exec();
-                if !history.end_for_exec(&format!("replaced by {} (exec)", cmd.summary())) {
-                    // A forced exit is ending the run and its record: nothing
-                    // replaces this process before it has.
-                    bridge::park_until_exit();
-                }
+                history.end_for_exec(&format!("replaced by {} (exec)", cmd.summary()));
             }
             let err = cmd.exec_replacing();
             if ending {
@@ -3522,7 +3514,7 @@ t = task(implementation = _impl)
             .borrow_mut()
             .current_dir("/nonexistent/dir___axl_test");
         let err = failed
-            .hand_over_bridged(true, || panic!("spawned"), || panic!("started"))
+            .hand_over_bridged(true, || panic!("started"))
             .to_string();
         assert!(err.contains("failed to exec"), "{err}");
         assert_eq!(colour_entries(&failed.inner.borrow()), before);

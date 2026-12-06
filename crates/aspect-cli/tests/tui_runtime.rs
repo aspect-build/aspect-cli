@@ -1782,11 +1782,16 @@ hands = task(implementation = _impl, summary = "x")
     assert!(log.contains("partial-progress"), "{log}");
 }
 
-/// The task the hand-over stop tests run: it waits for its stop, says so
-/// (`cancelled.txt`), then hands itself over to a program that ignores
-/// stops, notes its pid and, had it run on past the run, says so
-/// (`leaked.txt`).
-const STOPPED_HAND_OVER: &str = r#"load("@std//time.axl", "sleep")
+/// A second stop that lands while the run is starting the program it
+/// hands itself over to (widened with `ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`,
+/// past the stop's wait on it too) leaks no program: one that started is
+/// killed with the run (it outlasts the stop's grace), one still starting
+/// never runs as the run's, and the run's record has an exit code either
+/// way.
+#[test]
+fn a_second_stop_during_the_hand_overs_spawn_leaks_nothing() {
+    let dir = with_task(
+        r#"load("@std//time.axl", "sleep")
 
 def _impl(ctx):
     ctx.std.fs.write("up.txt", "up\n")
@@ -1795,77 +1800,17 @@ def _impl(ctx):
             break
         sleep(20)
     ctx.std.fs.write("cancelled.txt", "cancelled\n")
-    ctx.std.process.command("sh").args(["-c", "trap '' INT TERM; echo $$ > pid.txt; sleep 2.5; echo leaked > leaked.txt"]).exec()
+    ctx.std.process.command("sh").args(["-c", "trap '' INT TERM; sleep 2.5; echo leaked > leaked.txt"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
-"#;
-
-/// Wait, 10 s at most, for the program [`STOPPED_HAND_OVER`] started, if it
-/// started, to be gone: whether it wrote `leaked.txt` by then.
-fn program_leaked(dir: &Path) -> bool {
-    let pid: Option<i32> = std::fs::read_to_string(dir.join("pid.txt"))
-        .ok()
-        .and_then(|p| p.trim().parse().ok());
-    if let Some(pid) = pid {
-        let until = Instant::now() + Duration::from_secs(10);
-        // SAFETY: a probe of a pid this test's run started.
-        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    dir.join("leaked.txt").exists()
-}
-
-/// One way a stop meets a run's hand-over ([`STOPPED_HAND_OVER`]).
-struct HandOverStop {
-    /// A test hook (`ASPECT_TEST_HAND_OVER_*_DELAY_MS`) and its delay.
-    hook: Option<(&'static str, &'static str)>,
-    /// The stops that come on `cancelled.txt`, in ms after it (the entry
-    /// held, once the program spawned too).
-    stops: &'static [u64],
-    /// How long the run's history entry is held locked from
-    /// `cancelled.txt` on, the record's end for the exec held up with it.
-    held_ms: Option<u64>,
-}
-
-/// Stops that land as the run starts the program it hands itself over to
-/// ([`STOPPED_HAND_OVER`]): inside the spawn, widened with
-/// `ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`, past the stop's wait on it too;
-/// once the program counts as the run's, before the run went on
-/// (`ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS`); or once the program
-/// spawned, while the record's end for it is held up by its entry's lock
-/// (550 and 1200 ms from `cancelled.txt`), past the stop's wait on the
-/// start. None leaks a program: one that started is
-/// killed with the run (it outlasts the stop's grace), one still starting
-/// never runs as the run's; and the run's record is ended either way,
-/// with the code the process exited with.
-#[test]
-fn a_second_stop_as_the_hand_over_starts_leaks_nothing_and_keeps_the_code() {
-    let dir = with_task(STOPPED_HAND_OVER);
-    let spawn = "ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS";
-    let running = "ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS";
-    let at = |hook, stops, held_ms| HandOverStop {
-        hook,
-        stops,
-        held_ms,
-    };
-    let runs = [
-        at(Some((spawn, "300")), &[0], None),
-        at(Some((spawn, "800")), &[0], None),
-        at(Some((spawn, "300")), &[0, 5], None),
-        at(Some((spawn, "800")), &[0, 5], None),
-        at(Some((running, "1500")), &[0], None),
-        at(Some((running, "1500")), &[0, 5], None),
-        at(None, &[0], Some(550)),
-        at(None, &[0, 5], Some(1200)),
-    ];
-    for run in runs {
-        let what = format!(
-            "hook {:?}, stops {:?}, held {:?}",
-            run.hook, run.stops, run.held_ms
-        );
-        for file in ["up.txt", "cancelled.txt", "leaked.txt", "pid.txt"] {
+"#,
+    );
+    let runs: Vec<Option<&str>> = std::iter::repeat_n(None, 6)
+        .chain([Some("300"), Some("800"), Some("300"), Some("800")])
+        .collect();
+    for delay in runs {
+        for file in ["up.txt", "cancelled.txt", "leaked.txt"] {
             let _ = std::fs::remove_file(dir.path().join(file));
         }
         let (read, write) = std::io::pipe().expect("pipe");
@@ -1873,8 +1818,8 @@ fn a_second_stop_as_the_hand_over_starts_leaks_nothing_and_keeps_the_code() {
         cmd.arg("hands")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some((hook, ms)) = run.hook {
-            cmd.env(hook, ms);
+        if let Some(delay) = delay {
+            cmd.env("ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS", delay);
         }
         bridged(&mut cmd, &write, false);
         let mut child = cmd.spawn().expect("spawn");
@@ -1883,12 +1828,6 @@ fn a_second_stop_as_the_hand_over_starts_leaks_nothing_and_keeps_the_code() {
         let got = messages(read);
         let group = child.id() as i32;
         wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-        // The run's entry, newest first, held locked from `cancelled.txt`.
-        let entry = records(dir.path())
-            .into_iter()
-            .max_by_key(|(_, r)| r["started"].as_str().unwrap_or_default().to_owned())
-            .map(|(e, _)| e)
-            .expect("an entry");
         // SAFETY: signals to the group this test started, as the TUI's
         // Ctrl+C.
         unsafe { libc::kill(-group, libc::SIGINT) };
@@ -1897,95 +1836,24 @@ fn a_second_stop_as_the_hand_over_starts_leaks_nothing_and_keeps_the_code() {
         while !cancelled.exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let held = run.held_ms.map(|ms| {
-            let lock = std::fs::File::open(&entry).expect("entry");
-            // SAFETY: an advisory lock on a descriptor this test owns.
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-            (lock, ms)
-        });
-        let seen = Instant::now();
-        if held.is_some() {
-            // The program spawned: the record's end for it under way, and
-            // held up by the lock.
-            let pid = dir.path().join("pid.txt");
-            while !pid.exists() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-        for &at in run.stops {
-            std::thread::sleep(Duration::from_millis(at).saturating_sub(seen.elapsed()));
-            unsafe { libc::kill(-group, libc::SIGINT) };
-        }
-        if let Some((lock, ms)) = held {
-            std::thread::sleep(Duration::from_millis(ms).saturating_sub(seen.elapsed()));
-            drop(lock);
-        }
+        unsafe { libc::kill(-group, libc::SIGINT) };
         let output = wait_output_any(child, 30);
         let _ = got.join();
-        let leaked = program_leaked(dir.path());
+        // Past the program's own end, had it run on.
+        std::thread::sleep(Duration::from_millis(3000));
+        let leaked = dir.path().join("leaked.txt").exists();
         // SAFETY: anything left in the group this test started.
         unsafe { libc::kill(-group, libc::SIGKILL) };
-        assert!(!leaked, "{what}: the program ran on: {output:?}");
+        assert!(!leaked, "delay {delay:?}: the program ran on: {output:?}");
         let records = records(dir.path());
         let record = records
             .iter()
             .map(|(_, r)| r)
             .max_by_key(|r| r["started"].as_str().unwrap_or_default().to_owned())
             .expect("a record");
-        let code = output
-            .status
-            .code()
-            .or(output.status.signal().map(|s| 128 + s))
-            .expect("a code or a signal");
-        assert_eq!(
-            (&record["status"], &record["exit_code"]),
-            (&serde_json::json!("ended"), &serde_json::json!(code)),
-            "{what}: {output:?} {record}"
-        );
-    }
-}
-
-/// A run outside the TUI (no bridge) that `exec()`s once its stop came,
-/// stopped again as it does ([`STOPPED_HAND_OVER`]): its record ends, as
-/// on main, whichever of the exec and the stop's forced exit ends it.
-#[test]
-fn a_double_stop_at_an_exec_outside_the_tui_ends_its_record() {
-    let dir = with_task(STOPPED_HAND_OVER);
-    for round in 0..8 {
-        for file in ["up.txt", "cancelled.txt", "leaked.txt", "pid.txt"] {
-            let _ = std::fs::remove_file(dir.path().join(file));
-        }
-        let mut cmd = cli(dir.path());
-        cmd.arg("hands")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        let mut child = cmd.spawn().expect("spawn");
-        drop(cmd);
-        let group = child.id() as i32;
-        wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-        // SAFETY: signals to the group this test started, as a terminal's
-        // Ctrl+C.
-        unsafe { libc::kill(-group, libc::SIGINT) };
-        let cancelled = dir.path().join("cancelled.txt");
-        let until = Instant::now() + Duration::from_secs(30);
-        while !cancelled.exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        unsafe { libc::kill(-group, libc::SIGINT) };
-        let output = wait_output_any(child, 30);
-        let _ = program_leaked(dir.path());
-        // SAFETY: anything left in the group this test started.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
-        let records = records(dir.path());
-        let record = records
-            .iter()
-            .map(|(_, r)| r)
-            .max_by_key(|r| r["started"].as_str().unwrap_or_default().to_owned())
-            .expect("a record");
-        assert_eq!(
-            record["status"], "ended",
-            "round {round}: {output:?} {record}"
+        assert!(
+            record["exit_code"].is_u64(),
+            "delay {delay:?}: no exit code: {output:?} {record}"
         );
     }
 }
