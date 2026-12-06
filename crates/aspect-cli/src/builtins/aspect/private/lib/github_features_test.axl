@@ -542,6 +542,22 @@ def _impl(ctx):
         conclusion = ph.update("failed", "Lint failed", kind = "lint_results", final = True, exit_code = 1)
         ctx.cancellation.root.cancel()
         return conclusion
+    if ctx.std.env.var("PROBE_MODE") == "restyle":
+        # The first update creates the check run; the first priority update
+        # after it is a mid-run PATCH sent past the throttle. Then the task
+        # fails early and keeps failing, all at once: the first update that
+        # reaches the throttle passes (its clock starts there) and the rest
+        # are held.
+        for update in [
+            TaskUpdate(kind = "bazel_results", status = "running", priority = True),
+            TaskUpdate(kind = "bazel_results", status = "running", priority = True),
+            TaskUpdate(kind = "bazel_results", status = "failing"),
+            TaskUpdate(kind = "bazel_results", status = "failing"),
+            TaskUpdate(kind = "bazel_results", status = "failing"),
+        ]:
+            for handler in ctx.traits[Phases].task_update:
+                handler(proxy, update)
+        return 0
     for update in [
         TaskUpdate(kind = "bazel_results", status = "running", priority = True),
         TaskUpdate(kind = "bazel_results", status = "aborted", priority = True, final = True, cancelled = True, conclusion = "canceled"),
@@ -565,14 +581,24 @@ def config(ctx):
         ctx.features[f].enabled = False
 """
 
-def _run_status_check_probe(ctx, mode = ""):
-    """Run the status-check probe on a GHES runner with `PROBE_MODE=mode`
-    and return the HTTP calls it made."""
+# `_STATUS_CHECK_CONFIG` plus a hook that restyles every check-run write.
+_RESTYLE_HOOK_CONFIG = """
+load("@aspect//traits.axl", "Phases", "surface_restyle")
+
+def _always_cancelled(ctx, update):
+    return surface_restyle("cancelled")
+""" + _STATUS_CHECK_CONFIG + """
+    ctx.traits[Phases].status_surface_update.append(_always_cancelled)
+"""
+
+def _run_status_check_probe(ctx, mode = "", config = _STATUS_CHECK_CONFIG):
+    """Run the status-check probe on a GHES runner with `PROBE_MODE=mode` and
+    `config` as its config.axl, and return the HTTP calls it made."""
     root = ctx.std.fs.mkdtemp(prefix = "github-status-checks-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(root))
     ctx.std.fs.create_dir_all(root + "/.aspect")
     ctx.std.fs.write(root + "/MODULE.aspect", "")
-    ctx.std.fs.write(root + "/.aspect/config.axl", _STATUS_CHECK_CONFIG)
+    ctx.std.fs.write(root + "/.aspect/config.axl", config)
     ctx.std.fs.write(root + "/.aspect/probe.axl", _STATUS_CHECK_PROBE)
     cmd = ctx.std.process.command(ctx.std.env.current_exe()).arg("probe").env("HOME", root).current_dir(root)
     for name in _STRIPPED_ENV:
@@ -606,6 +632,15 @@ def _test_status_check_cancellation(ctx):
     _eq("cancel after the final - one conclusion", [p["conclusion"] for p in patches if p.get("conclusion")], ["failure"])
     annotated = [p["output"]["annotations"] for p in patches if (p.get("output") or {}).get("annotations")]
     _eq("cancel after the final - annotated once", [len(a) for a in annotated], [1])
+
+    # A hook that restyles every write to `cancelled` concludes the check on
+    # the first write that lands a conclusion (the early failure), not on the
+    # mid-run PATCH before it. The failures after it aren't conclusion changes,
+    # so they go through the throttle: the first passes as its clock starts,
+    # and the last is held.
+    calls = _run_status_check_probe(ctx, mode = "restyle", config = _RESTYLE_HOOK_CONFIG)
+    patches = [c["data"] for c in calls if c["method"] == "patch" and c["data"]]
+    _eq("restyle - conclusion per PATCH", [p.get("conclusion", "") for p in patches], ["", "", "cancelled", ""])
 
 def _rows_by_job(body):
     return {e["job"]: e["status"] for e in parse_state(body)["entries"]}
