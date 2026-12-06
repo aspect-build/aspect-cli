@@ -228,16 +228,18 @@ pub enum Existing {
 
 /// Where a task comes from: the file that defines it, the file that
 /// registered it when that is another one, whether the builtin module
-/// registered it, whether a module defines it, and how many files re-export
-/// its definition. Each file is labelled as help labels it
-/// ([`defined_in_label`]).
+/// registered it, whether a module (a dependency or the built-in one)
+/// holds the defining file and the registering one, and how many
+/// registrations its definition has in all. Each file is labelled as help
+/// labels it ([`defined_in_label`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     defined_in: String,
     registered_by: Option<RegisteredBy>,
-    builtin: bool,
+    by_builtin_module: bool,
     defined_in_module: bool,
-    reexports: usize,
+    registered_in_module: bool,
+    registrations: usize,
 }
 
 /// How a file registered a task another file defines ([`Registration`]),
@@ -259,38 +261,74 @@ impl std::fmt::Display for RegisteredBy {
     }
 }
 
-/// How many of `tasks` re-export each definition, by its file and kind: a
-/// task registered by a file other than its own that exports it.
-fn reexports<'v>(tasks: &[&'v dyn TaskLike<'v>]) -> HashMap<(PathBuf, String), usize> {
-    let mut counts = HashMap::new();
-    for task in tasks {
-        if let Some(Registration::Exported(by)) = task.registration()
-            && by != *task.path()
-        {
+/// What every task's [`Origin`] is judged against: how many registrations
+/// each definition has, and where the modules are.
+struct Registrations {
+    /// The registrations of each definition, by its file and kind: its own
+    /// file's, re-exports, `use_task`s and adds alike.
+    counts: HashMap<(PathBuf, String), usize>,
+    /// Each module's root, as the loader has it and as it resolves: a local
+    /// dependency's root is a link to a folder, which may be in the repo
+    /// and so reachable by a root `use_task` too. A resolved root inside
+    /// the repo is also kept under the repo root as written, so a repo path
+    /// is matched without resolving it.
+    module_roots: Vec<PathBuf>,
+}
+
+impl Registrations {
+    fn new<'v>(
+        tasks: &[&'v dyn TaskLike<'v>],
+        aspect_root: &Path,
+        modules: &[Mod],
+    ) -> Registrations {
+        let mut counts = HashMap::new();
+        for task in tasks.iter().filter(|t| !t.internal()) {
             *counts
                 .entry((task.path().clone(), task.kind()))
                 .or_insert(0) += 1;
         }
+        let resolved_repo = std::fs::canonicalize(aspect_root).ok();
+        let mut module_roots = vec![];
+        for r#mod in modules.iter().filter(|m| !m.is_root()) {
+            module_roots.push(r#mod.root.clone());
+            let Ok(resolved) = std::fs::canonicalize(&r#mod.root) else {
+                continue;
+            };
+            if let Some(rel) = resolved_repo
+                .as_ref()
+                .and_then(|repo| resolved.strip_prefix(repo).ok())
+            {
+                module_roots.push(aspect_root.join(rel));
+            }
+            module_roots.push(resolved);
+        }
+        Registrations {
+            counts,
+            module_roots,
+        }
     }
-    counts
+
+    /// Whether `path` is in a module, under any form of its root.
+    fn in_module(&self, path: &Path) -> bool {
+        self.module_roots.iter().any(|root| path.starts_with(root))
+    }
 }
 
 impl Origin {
-    /// Where `task` comes from, `reexports` being [`reexports`] of every
-    /// task.
     fn of(
         task: &dyn TaskLike<'_>,
         aspect_root: &Path,
         modules: &[Mod],
-        reexports: &HashMap<(PathBuf, String), usize>,
+        registrations: &Registrations,
     ) -> Origin {
         let label = |path: &Path| defined_in_label(path, aspect_root, modules);
         let registration = task.registration().filter(|r| r.path() != task.path());
         let registered_in = registration
             .as_ref()
             .map_or(task.path(), Registration::path);
-        let builtin =
+        let by_builtin_module =
             module_of(registered_in, modules).is_some_and(|m| m.name == AXL_BUILTIN_MODULE_NAME);
+        let registered_in_module = registrations.in_module(registered_in);
         Origin {
             defined_in: label(task.path()),
             registered_by: registration.map(|r| match r {
@@ -298,28 +336,25 @@ impl Origin {
                 Registration::Used(path) => RegisteredBy::Used(label(&path)),
                 Registration::Added(path) => RegisteredBy::Added(label(&path)),
             }),
-            builtin,
-            defined_in_module: module_of(task.path(), modules).is_some(),
-            reexports: reexports
+            by_builtin_module,
+            defined_in_module: registrations.in_module(task.path()),
+            registered_in_module,
+            registrations: registrations
+                .counts
                 .get(&(task.path().clone(), task.kind()))
                 .copied()
                 .unwrap_or(0),
         }
     }
 
-    /// The file that re-exports the task, when it is the only file that
-    /// re-exports its definition.
-    fn sole_reexport(&self) -> Option<&String> {
-        match &self.registered_by {
-            Some(RegisteredBy::Exported(file)) if self.reexports == 1 => Some(file),
-            _ => None,
-        }
-    }
-
     /// `the built-in ` for a task the builtin module registers, else
     /// nothing.
     fn builtin_prefix(&self) -> &'static str {
-        if self.builtin { "the built-in " } else { "" }
+        if self.by_builtin_module {
+            "the built-in "
+        } else {
+            ""
+        }
     }
 }
 
@@ -372,7 +407,7 @@ impl std::fmt::Display for Existing {
 fn conflict_message(later: &Definition, existing: &Existing) -> String {
     if *existing == Existing::Definition(later.clone()) {
         return format!(
-            "{later} clashes with another registration of that name from the same file"
+            "{later} conflicts with another registration of that name from the same file"
         );
     }
     let head = format!("{later} conflicts with {existing}");
@@ -383,37 +418,39 @@ fn conflict_message(later: &Definition, existing: &Existing) -> String {
 }
 
 /// How to resolve the clash of `later` with `existing`, or none: a missing
-/// hint is better than a wrong one, so the only hints are those that clear
-/// the error when followed.
+/// hint is better than a wrong one, so each hint is given only where
+/// following it provably clears the clash.
 ///
-/// - One re-export of a task against its original, or against a built-in
-///   task, when no other file re-exports it: drop that export.
-/// - `later` defined in a file the user owns, which registered it itself:
-///   rename the task or nest it under a group, or rename its group.
+/// - "drop the export in X": both sides tasks of one definition (one
+///   defining file, one kind), which has exactly these two registrations,
+///   and the side to drop, the later one when both qualify, a re-export by
+///   a file in the repo, not in a module.
+/// - "rename the task or nest it under a group", or "rename the group":
+///   `later`'s definition in a file in the repo, not in a module, with
+///   exactly one registration, whatever made it (its own file, a root
+///   `use_task` or one re-export), so renaming its `kind` renames all of
+///   it.
 ///
 /// Anything else, a dependency's task among it, gets none.
 fn conflict_hint(later: &Definition, existing: &Existing) -> Option<String> {
     let origin = later.origin();
     if let (Definition::Task { .. }, Existing::Definition(Definition::Task { origin: other, .. })) =
         (later, existing)
+        && other.defined_in == origin.defined_in
     {
-        if let Some(file) = origin.sole_reexport()
-            && other.registered_by.is_none()
-            && (other.defined_in == origin.defined_in || other.builtin)
-        {
-            return Some(format!("drop the export in {file}"));
-        }
-        if let Some(file) = other.sole_reexport()
-            && origin.registered_by.is_none()
-            && other.defined_in == origin.defined_in
-        {
-            return Some(format!("drop the export in {file}"));
-        }
-        if other.defined_in == origin.defined_in {
+        if origin.registrations != 2 {
             return None;
         }
+        return [origin, other]
+            .into_iter()
+            .find_map(|side| match &side.registered_by {
+                Some(RegisteredBy::Exported(file)) if !side.registered_in_module => {
+                    Some(format!("drop the export in {file}"))
+                }
+                _ => None,
+            });
     }
-    if origin.registered_by.is_some() || origin.defined_in_module {
+    if origin.defined_in_module || origin.registrations != 1 {
         return None;
     }
     Some(
@@ -436,10 +473,10 @@ pub fn check_command_paths<'v>(
     aspect_root: &Path,
     modules: &[Mod],
 ) -> Result<(), CmdError> {
-    let reexports = reexports(tasks);
+    let registrations = Registrations::new(tasks, aspect_root, modules);
     let mut tree = Tree::default();
     for task in tasks.iter().filter(|t| !t.internal()) {
-        let origin = Origin::of(*task, aspect_root, modules, &reexports);
+        let origin = Origin::of(*task, aspect_root, modules, &registrations);
         tree.insert(*task, origin, Command::new(task.kind()))?;
     }
     Ok(())
@@ -562,9 +599,9 @@ impl<'a, 'v> Cmd<'a, 'v> {
         // The internal tasks go on the root alone, hidden, never in the
         // tree whose rows the help lists.
         let mut internal_cmds = vec![];
-        let reexports = reexports(&self.tasks);
+        let registrations = Registrations::new(&self.tasks, self.aspect_root, self.modules);
         for (idx, task) in self.tasks.iter().enumerate() {
-            let origin = Origin::of(*task, self.aspect_root, self.modules, &reexports);
+            let origin = Origin::of(*task, self.aspect_root, self.modules, &registrations);
             let task_cmd = task_command(
                 idx,
                 *task,
@@ -5017,14 +5054,14 @@ mod tests {
         let t2 = stub_task("dup", &[], SmallMap::new());
         assert_eq!(
             conflict(vec![&t1, &t2]),
-            "task \"dup\" in tasks/test.axl clashes with another registration of that name \
-             from the same file"
+            "task \"dup\" in tasks/test.axl conflicts with another registration of that \
+             name from the same file"
         );
         let use_task = || registered("t", &[], "/repo/tools/foo.axl", used("/repo/MODULE.aspect"));
         let (first, second) = (use_task(), use_task());
         assert_eq!(
             conflict(vec![&first, &second]),
-            "task \"t\" (from tools/foo.axl) used by MODULE.aspect clashes with another \
+            "task \"t\" (from tools/foo.axl) used by MODULE.aspect conflicts with another \
              registration of that name from the same file"
         );
     }
@@ -5063,12 +5100,52 @@ mod tests {
              \"worktree\" (of task \"worktree add\" in @aspect//worktree.axl); rename the \
              task or nest it under a group"
         );
+        let task = stub_task_in("build", &[], "/repo/.aspect/x.axl");
+        let group = stub_task_in("fast", &["build"], "/repo/.aspect/x.axl");
+        assert_eq!(
+            conflict(vec![&task, &group]),
+            "group \"build\" (of task \"build fast\" in .aspect/x.axl) conflicts with task \
+             \"build\" in .aspect/x.axl; rename the group"
+        );
     }
 
-    /// One re-export of a task, against its original, before or after it,
-    /// or against a built-in task: the export is what to drop.
+    /// A repo task whose only registration is another repo file's, a root
+    /// `use_task` or one re-export, is renamed where it is defined: that
+    /// renames its only registration.
     #[test]
-    fn a_sole_reexport_says_to_drop_it() {
+    fn a_repo_task_registered_once_says_to_rename_it() {
+        let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+        let used_task = registered(
+            "build",
+            &[],
+            "/repo/tools/foo.axl",
+            used("/repo/MODULE.aspect"),
+        );
+        assert_eq!(
+            conflict(vec![&builtin, &used_task]),
+            "task \"build\" (from tools/foo.axl) used by MODULE.aspect conflicts with the \
+             built-in task \"build\" in @aspect//build.axl; rename the task or nest it under \
+             a group"
+        );
+        let forwarded = registered(
+            "build",
+            &[],
+            "/repo/.aspect/lib/foo.axl",
+            exported("/repo/.aspect/index.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&builtin, &forwarded]),
+            "task \"build\" (from .aspect/lib/foo.axl) re-exported by .aspect/index.axl \
+             conflicts with the built-in task \"build\" in @aspect//build.axl; rename the task \
+             or nest it under a group"
+        );
+    }
+
+    /// A definition registered exactly twice, once by a re-export from a
+    /// repo file: that export is what to drop, the later side's when both
+    /// are.
+    #[test]
+    fn a_repo_reexport_of_a_twice_registered_task_says_to_drop_it() {
         let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
         let again = registered(
             "build",
@@ -5082,18 +5159,6 @@ mod tests {
              conflicts with the built-in task \"build\" in @aspect//build.axl; drop the export \
              in .aspect/mine.axl"
         );
-        let forwarded = registered(
-            "build",
-            &[],
-            "/repo/.aspect/lib/foo.axl",
-            exported("/repo/.aspect/index.axl"),
-        );
-        assert_eq!(
-            conflict(vec![&builtin, &forwarded]),
-            "task \"build\" (from .aspect/lib/foo.axl) re-exported by .aspect/index.axl \
-             conflicts with the built-in task \"build\" in @aspect//build.axl; drop the export \
-             in .aspect/index.axl"
-        );
         let first = registered(
             "t",
             &[],
@@ -5106,11 +5171,30 @@ mod tests {
             "task \"t\" in .aspect/z.axl conflicts with task \"t\" (from .aspect/z.axl) \
              re-exported by .aspect/b.axl; drop the export in .aspect/b.axl"
         );
+        let dep = registered(
+            "t",
+            &[],
+            "/mods/dep/tasks.axl",
+            exported("/mods/dep/index.axl"),
+        );
+        let mine = registered(
+            "t",
+            &[],
+            "/mods/dep/tasks.axl",
+            exported("/repo/.aspect/x.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&dep, &mine]),
+            "task \"t\" (from @dep//tasks.axl) re-exported by .aspect/x.axl conflicts with task \
+             \"t\" (from @dep//tasks.axl) re-exported by @dep//index.axl; drop the export in \
+             .aspect/x.axl"
+        );
     }
 
     /// No hint where none is known to clear the error: a chain of
-    /// re-exports, a dependency's task, a task registered by another file
-    /// of the workspace than its own, or a group a re-export brings.
+    /// re-exports, a re-export of a repo task registered elsewhere too, a
+    /// dependency's task, two registrations of one file neither of which
+    /// is a re-export, or a dependency's group a repo file re-exports.
     #[test]
     fn a_clash_with_no_known_fix_has_no_hint() {
         let b = registered(
@@ -5132,6 +5216,18 @@ mod tests {
              \"t\" (from .aspect/z.axl) re-exported by .aspect/b.axl"
         );
         let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+        let a = registered(
+            "build",
+            &[],
+            "/repo/.aspect/z.axl",
+            exported("/repo/.aspect/a.axl"),
+        );
+        let z = stub_task_in("build", &[], "/repo/.aspect/z.axl");
+        assert_eq!(
+            conflict(vec![&builtin, &a, &z]),
+            "task \"build\" (from .aspect/z.axl) re-exported by .aspect/a.axl conflicts with \
+             the built-in task \"build\" in @aspect//build.axl"
+        );
         let dep = registered(
             "build",
             &[],

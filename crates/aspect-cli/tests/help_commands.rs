@@ -349,7 +349,7 @@ const CLASHES: &[Clash] = &[
                 @aspect//build.axl; drop the export in .aspect/mine.axl",
         fix: &[(".aspect/mine.axl", "")],
     },
-    // An index file, the only registration of a task defined elsewhere.
+    // An index file, the only registration of a repo task.
     Clash {
         files: &[
             (".aspect/lib/foo.axl", MINE),
@@ -360,8 +360,40 @@ const CLASHES: &[Clash] = &[
         ],
         error: "error: task \"build\" (from .aspect/lib/foo.axl) re-exported by \
                 .aspect/index.axl conflicts with the built-in task \"build\" in \
-                @aspect//build.axl; drop the export in .aspect/index.axl",
-        fix: &[(".aspect/index.axl", "")],
+                @aspect//build.axl; rename the task or nest it under a group",
+        fix: &[(".aspect/lib/foo.axl", MINE_RENAMED_KIND)],
+    },
+    // A root `use_task`, the only registration of a repo task.
+    Clash {
+        files: &[
+            ("MODULE.aspect", "use_task(\"tools/foo.axl\", \"build\")"),
+            ("tools/foo.axl", MINE),
+        ],
+        error: "error: task \"build\" (from tools/foo.axl) used by MODULE.aspect conflicts \
+                with the built-in task \"build\" in @aspect//build.axl; rename the task or nest \
+                it under a group",
+        fix: &[("tools/foo.axl", MINE_RENAMED_KIND)],
+    },
+    // A repo re-export of a dependency's task the dependency registers
+    // through its own index file.
+    Clash {
+        files: &[
+            ("MODULE.aspect", DEP),
+            ("dep/MODULE.aspect", "use_task(\"index.axl\", \"t\")"),
+            ("dep/tasks.axl", T),
+            (
+                "dep/index.axl",
+                "load(\"./tasks.axl\", _t = \"t\")\n\nt = _t",
+            ),
+            (
+                ".aspect/x.axl",
+                "load(\"@dep//tasks.axl\", _t = \"t\")\n\nt = _t",
+            ),
+        ],
+        error: "error: task \"t\" (from @dep//tasks.axl) re-exported by .aspect/x.axl \
+                conflicts with task \"t\" (from @dep//tasks.axl) re-exported by \
+                @dep//index.axl; drop the export in .aspect/x.axl",
+        fix: &[(".aspect/x.axl", "")],
     },
     // A re-export that loads, and so registers, before the task's own file.
     Clash {
@@ -394,7 +426,7 @@ const CLASHES: &[Clash] = &[
                  b = task(kind = \"t\", summary = \"B.\", implementation = _impl)",
             ),
         ],
-        error: "error: task \"t\" (from tools/foo.axl) used by MODULE.aspect clashes with \
+        error: "error: task \"t\" (from tools/foo.axl) used by MODULE.aspect conflicts with \
                 another registration of that name from the same file",
         fix: &[],
     },
@@ -404,8 +436,8 @@ const CLASHES: &[Clash] = &[
             ".aspect/x.axl",
             "t = task(summary = \"Mine.\", implementation = _impl)\nu = t",
         )],
-        error: "error: task \"t\" in .aspect/x.axl clashes with another registration of that \
-                name from the same file",
+        error: "error: task \"t\" in .aspect/x.axl conflicts with another registration of \
+                that name from the same file",
         fix: &[],
     },
     // A dependency naming one task in two `use_task`s.
@@ -418,8 +450,8 @@ const CLASHES: &[Clash] = &[
             ),
             ("dep/tasks.axl", T),
         ],
-        error: "error: task \"t\" in @dep//tasks.axl clashes with another registration of that \
-                name from the same file",
+        error: "error: task \"t\" in @dep//tasks.axl conflicts with another registration of \
+                that name from the same file",
         fix: &[],
     },
     // The repo's own `use_task` of a file in a local dependency's folder.
@@ -434,6 +466,85 @@ const CLASHES: &[Clash] = &[
         ],
         error: "error: task \"t\" (from dep/tasks.axl) used by MODULE.aspect conflicts with \
                 task \"t\" in @dep//tasks.axl",
+        fix: &[],
+    },
+    // A re-export of a repo script's task, which registers it too.
+    Clash {
+        files: &[
+            (".aspect/z.axl", MINE),
+            (
+                ".aspect/a.axl",
+                "load(\"./z.axl\", _b = \"build\")\n\nbuild = _b",
+            ),
+        ],
+        error: "error: task \"build\" (from .aspect/z.axl) re-exported by .aspect/a.axl \
+                conflicts with the built-in task \"build\" in @aspect//build.axl",
+        fix: &[],
+    },
+    // A dependency's index file re-exporting its own task.
+    Clash {
+        files: &[
+            ("MODULE.aspect", DEP),
+            ("dep/MODULE.aspect", "use_task(\"index.axl\", \"build\")"),
+            ("dep/tasks.axl", MINE),
+            (
+                "dep/index.axl",
+                "load(\"./tasks.axl\", _b = \"build\")\n\nbuild = _b",
+            ),
+        ],
+        error: "error: task \"build\" (from @dep//tasks.axl) re-exported by @dep//index.axl \
+                conflicts with the built-in task \"build\" in @aspect//build.axl",
+        fix: &[],
+    },
+    // A dependency's index file re-exporting a built-in task.
+    Clash {
+        files: &[
+            ("MODULE.aspect", DEP),
+            ("dep/MODULE.aspect", "use_task(\"index.axl\", \"build\")"),
+            (
+                "dep/index.axl",
+                "load(\"@aspect//build.axl\", _b = \"build\")\n\nbuild = _b",
+            ),
+        ],
+        error: "error: task \"build\" (from @aspect//build.axl) re-exported by \
+                @dep//index.axl conflicts with the built-in task \"build\" in \
+                @aspect//build.axl",
+        fix: &[],
+    },
+    // One dependency's index file re-exporting another's task, which that
+    // one uses itself.
+    Clash {
+        files: &[
+            (
+                "MODULE.aspect",
+                "axl_local_dep(name = \"dep1\", path = \"dep1\", auto_use_tasks = True)\n\
+                 axl_local_dep(name = \"dep2\", path = \"dep2\", auto_use_tasks = True)",
+            ),
+            ("dep1/MODULE.aspect", "use_task(\"index.axl\", \"t\")"),
+            (
+                "dep1/index.axl",
+                "load(\"@dep2//tasks.axl\", _t = \"t\")\n\nt = _t",
+            ),
+            ("dep2/MODULE.aspect", "use_task(\"tasks.axl\", \"t\")"),
+            ("dep2/tasks.axl", T),
+        ],
+        error: "error: task \"t\" in @dep2//tasks.axl conflicts with task \"t\" (from \
+                @dep2//tasks.axl) re-exported by @dep1//index.axl",
+        fix: &[],
+    },
+    // A repo re-export of a dependency's task the dependency does not use.
+    Clash {
+        files: &[
+            ("MODULE.aspect", DEP),
+            ("dep/MODULE.aspect", ""),
+            ("dep/tasks.axl", MINE),
+            (
+                ".aspect/mine.axl",
+                "load(\"@dep//tasks.axl\", _b = \"build\")\n\nbuild = _b",
+            ),
+        ],
+        error: "error: task \"build\" (from @dep//tasks.axl) re-exported by .aspect/mine.axl \
+                conflicts with the built-in task \"build\" in @aspect//build.axl",
         fix: &[],
     },
     // A dependency's task named like a built-in one.
@@ -453,6 +564,9 @@ const CLASHES: &[Clash] = &[
 const MINE: &str = "build = task(summary = \"Mine.\", implementation = _impl)";
 /// [`MINE`] renamed.
 const MINE_RENAMED: &str = "my_build = task(summary = \"Mine.\", implementation = _impl)";
+/// [`MINE`] renamed, bound to the same name so a file loading it still does.
+const MINE_RENAMED_KIND: &str =
+    "build = task(kind = \"my-build\", summary = \"Mine.\", implementation = _impl)";
 /// A task named like no built-in one.
 const T: &str = "t = task(summary = \"Mine.\", implementation = _impl)";
 /// A `MODULE.aspect` using every task of the dependency at `dep/`.
