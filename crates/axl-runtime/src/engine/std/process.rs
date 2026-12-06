@@ -180,37 +180,47 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
 /// The variables that tell a program to colour its output ([`set_colour`]).
 const COLOUR_VARS: [&str; 2] = ["FORCE_COLOR", "CLICOLOR_FORCE"];
 
-/// Each of [`COLOUR_VARS`]' entry in `cmd`'s environment: none, a value,
-/// or (`Some(None)`) taken out.
-fn colour_entries(cmd: &process::Command) -> Vec<Option<Option<std::ffi::OsString>>> {
+/// One of [`COLOUR_VARS`]' entry in a command's environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ColourEntry {
+    /// None: the child gets the CLI's own.
+    Unset,
+    /// Taken out (`env_remove`).
+    Removed,
+    /// Set to this.
+    Set(std::ffi::OsString),
+}
+
+/// Each of [`COLOUR_VARS`]' entry in `cmd`'s environment.
+fn colour_entries(cmd: &process::Command) -> Vec<ColourEntry> {
     COLOUR_VARS
         .iter()
-        .map(|var| {
-            cmd.get_envs()
-                .find(|(k, _)| k == var)
-                .map(|(_, v)| v.map(std::ffi::OsStr::to_os_string))
+        .map(|var| match cmd.get_envs().find(|(k, _)| k == var) {
+            None => ColourEntry::Unset,
+            Some((_, None)) => ColourEntry::Removed,
+            Some((_, Some(value))) => ColourEntry::Set(value.to_os_string()),
         })
         .collect()
 }
 
 /// [`COLOUR_VARS`] in `cmd`'s environment as `before` ([`colour_entries`])
-/// had them: an entry back as it was, or, where there was none, one the
+/// had them: an entry back as it was, or, where it was unset, one the
 /// runtime added since taken out (the CLI has no value of its own for it,
 /// or [`set_colour`] would have left it be, so taken out reads as unset,
 /// and the runtime's still).
-fn put_back_colour(cmd: &mut process::Command, before: &[Option<Option<std::ffi::OsString>>]) {
+fn restore_colour(cmd: &mut process::Command, before: &[ColourEntry]) {
     for (var, was) in COLOUR_VARS.iter().zip(before) {
         match was {
-            Some(Some(value)) => {
+            ColourEntry::Set(value) => {
                 cmd.env(var, value);
             }
-            Some(None) => {
+            ColourEntry::Removed => {
                 cmd.env_remove(var);
             }
-            None if cmd.get_envs().any(|(k, _)| k == *var) => {
+            ColourEntry::Unset if cmd.get_envs().any(|(k, _)| k == *var) => {
                 cmd.env_remove(var);
             }
-            None => {}
+            ColourEntry::Unset => {}
         }
     }
 }
@@ -361,8 +371,9 @@ enum Forward {
 enum Sink {
     /// The CLI's stdout and stderr, as its own output goes ([`forward`]).
     CliStreams,
-    /// The bridge alone, sent as it comes ([`forward_to_bridge`]): the
-    /// program a bridged run handed itself over to.
+    /// The bridge's feed and the task's output files, never the CLI's
+    /// streams ([`forward_to_bridge`]): the program a bridged run handed
+    /// itself over to.
     Bridge,
 }
 
@@ -937,17 +948,20 @@ impl Command {
     /// follow them; a thread sends any other line of the CLI's every
     /// [`IDLE_EVERY`], as the task's idle hook would. Once the program has
     /// been reaped, its record ends with when it did, and only then is
-    /// what it left passed on ([`settle_forwarders`]): what is still in its
-    /// pipe passed in without being sent read by read, and a grandchild
-    /// holding the pipe open waited for [`FORWARD_BOUND`] at most, or until
-    /// a stop asks for the end ([`bridge::handed_over_end_asked`]); an
-    /// unended line it held copied ended ([`HeldLine::copy_and_close`]).
-    /// The end then sends the rest, its `exit` timed at the reap, the whole
-    /// end [`FORWARD_BOUND`] at most, so a TUI that stopped reading holds it
-    /// up no longer. The program is told to colour its output as a spawned
-    /// child whose stdout reaches the TUI's screen is ([`set_colour`]). One
-    /// that fails to start leaves the command inheriting the CLI's stdout
-    /// and stderr, its colour variables as they were.
+    /// what it left passed on ([`settle_forwarders`]), sent as it comes,
+    /// sends to the bridge giving up [`FORWARD_BOUND`] after the reap
+    /// ([`bridge::bound_sends`]), and the whole of it, a grandchild holding
+    /// the pipe open included, over [`FORWARD_GRACE`] after that, or once a
+    /// stop asks for the end ([`bridge::handed_over_end_asked`]). The end
+    /// ([`bridge::finish_within`], [`FORWARD_GRACE`] at most) sends the
+    /// rest, its `exit` timed at the reap, then an unended line the program
+    /// left is copied ended ([`HeldLine::copy_and_close`]). A TUI that
+    /// stopped reading holds up none of this past those bounds, and
+    /// `ui.jsonl` and the output files get every line. The program is told to colour its
+    /// output as a spawned child whose stdout reaches the TUI's screen is
+    /// (`colour`, [`set_colour`]). One that fails to start leaves the
+    /// command inheriting the CLI's stdout and stderr, its colour
+    /// variables as they were.
     ///
     /// [`IDLE_EVERY`]: crate::engine::task_hooks::IDLE_EVERY
     ///
@@ -961,11 +975,11 @@ impl Command {
     /// one landing in the forked child before its signals are reset is
     /// raised again there, ending the child before the program runs. The
     /// signal watch waits out the moments around the spawn
-    /// ([`bridge::set_handing_over`]). Returns only when the program cannot
+    /// ([`bridge::begin_hand_over`]). Returns only when the program cannot
     /// start (or is refused, [`Command::exec_refusal`]), having called
     /// nothing.
     #[cfg(unix)]
-    fn hand_over_bridged(&self, started: impl FnOnce()) -> anyhow::Error {
+    fn hand_over_bridged(&self, colour: bool, started: impl FnOnce()) -> anyhow::Error {
         use std::io::Write;
         use std::os::unix::process::ExitStatusExt;
         if let Some(refused) = self.exec_refusal() {
@@ -988,7 +1002,7 @@ impl Command {
         let undo = |cmd: &mut process::Command| {
             cmd.stdout(Stdio::inherit());
             cmd.stderr(Stdio::inherit());
-            put_back_colour(cmd, &colour_before);
+            restore_colour(cmd, &colour_before);
         };
         let plan = match pipe_output(&mut cmd, true, true) {
             Ok(plan) => plan,
@@ -997,13 +1011,9 @@ impl Command {
                 return anyhow!("failed to exec command {}: {err}", self.describe());
             }
         };
-        set_colour(
-            &mut cmd,
-            &mut self.added_env.borrow_mut(),
-            crate::color::stdout_supports_color(),
-        );
+        set_colour(&mut cmd, &mut self.added_env.borrow_mut(), colour);
         self.install_pre_exec(&mut cmd);
-        bridge::set_handing_over(true);
+        bridge::begin_hand_over();
         // Read before the spawn: a stop after it reaches the program as
         // the run's group's, and must not be passed on a second time.
         let stopped_before = crate::engine::cancellation::stop_noted()
@@ -1027,12 +1037,11 @@ impl Command {
         let mut child = match spawned {
             Ok(child) => child,
             Err(err) => {
-                bridge::set_handing_over(false);
+                bridge::hand_over_failed();
                 return anyhow!("failed to exec command {}: {err}", self.describe());
             }
         };
-        bridge::set_handed_over(child.id() as i32);
-        bridge::set_handing_over(false);
+        bridge::handed_over_to(child.id() as i32);
         started();
         if stopped_before {
             bridge::pass_stop_once(bridge::stop_signal());
@@ -1079,10 +1088,11 @@ impl Command {
         };
         let reaped_at = std::time::Instant::now();
         // Reaped: its pid is free for another process, which nothing may
-        // signal now. What is left in its pipe is passed in without being
-        // sent read by read: the end sends it.
-        bridge::set_handed_over(0);
-        HANDED_OVER_REAPED.store(true, std::sync::atomic::Ordering::SeqCst);
+        // signal now. What it left is sent on as it was, but writes to the
+        // bridge give up at `sends_until`.
+        let sends_until = reaped_at + FORWARD_BOUND;
+        bridge::bound_sends(sends_until);
+        bridge::note_reaped();
         let code = status
             .signal()
             .map_or_else(|| status.code().unwrap_or(1), |signal| 128 + signal);
@@ -1104,14 +1114,25 @@ impl Command {
         // TUI and the output files, a grandchild holding its pipes waited
         // for a while at most, or until a stop asks for the end.
         let held: Vec<_> = forwarders.iter().filter_map(|f| f.held.clone()).collect();
-        settle_forwarders(forwarders, bridge::handed_over_end_asked);
-        for line in held {
-            line.copy_and_close();
-        }
+        settle_forwarders(
+            forwarders,
+            sends_until + FORWARD_GRACE,
+            bridge::handed_over_end_asked,
+        );
         // The run ends here: what was left of its temp console folders for
         // its end (builds still running at the hand-over) goes as it would.
         crate::engine::temp_console::end();
-        bridge::finish_within(Some(FORWARD_BOUND), code, stopped, Some(reaped_at));
+        bridge::finish_within(
+            Some(std::time::Instant::now() + FORWARD_GRACE),
+            code,
+            stopped,
+            Some(reaped_at),
+        );
+        // After the bridge's end, which ends the feed's unended line, the
+        // output files' too; nothing the feed missed goes uncopied.
+        for line in held {
+            line.copy_and_close();
+        }
         if let Some(signal) = status.signal() {
             // SAFETY: this process ends here by the program's own signal.
             unsafe {
@@ -1594,12 +1615,15 @@ pub const FORWARD_BOUND: Duration = Duration::from_secs(2);
 
 /// Once their child is reaped: `forwarders` pass on what it wrote until
 /// their pipes end, a pipe still open (a grandchild holding it) until it
-/// has been quiet for [`FORWARD_GRACE`] since the reap, for
-/// [`FORWARD_BOUND`] at most, or until `cancelled`; one still running then
-/// is left to finish at the CLI's exit ([`leave_running`]).
-fn settle_forwarders(forwarders: Vec<Forwarder>, cancelled: impl Fn() -> bool) {
+/// has been quiet for [`FORWARD_GRACE`] since the reap, until `deadline`
+/// at most, or until `cancelled`; one still running then is left to
+/// finish at the CLI's exit ([`leave_running`]).
+fn settle_forwarders(
+    forwarders: Vec<Forwarder>,
+    deadline: std::time::Instant,
+    cancelled: impl Fn() -> bool,
+) {
     let reaped = Activity::now();
-    let deadline = std::time::Instant::now() + FORWARD_BOUND;
     for f in forwarders {
         while !f.handle.is_finished()
             && std::time::Instant::now() < deadline
@@ -1757,57 +1781,56 @@ fn forward(
     }
 }
 
-/// Set once the program a bridged run handed itself over to has been
-/// reaped: its forwarders pass in what is left in its pipe without sending
-/// it read by read ([`forward_to_bridge`]), the end sending what the feed
-/// keeps of it. A process hands over once at most.
-static HANDED_OVER_REAPED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// The unended line a [`forward_to_bridge`] thread holds back from the
 /// task's output, and the descriptor it came on.
 struct HeldLine {
     fd: i32,
-    /// The line, and whether it was copied for good ([`HeldLine::copy_and_close`]):
-    /// nothing more is copied after it.
-    bytes: std::sync::Mutex<(Vec<u8>, bool)>,
+    held: std::sync::Mutex<Held>,
+}
+
+/// What a [`HeldLine`] holds.
+struct Held {
+    /// The line so far.
+    line: Vec<u8>,
+    /// Copied for good ([`HeldLine::copy_and_close`]): nothing more is
+    /// copied after it.
+    closed: bool,
 }
 
 impl HeldLine {
     /// Copy what of `bytes`, the next the pipe gave, ends a line to the
     /// task's output, holding back the rest (up to [`MAX_FORWARD_LINE`],
     /// past which it is copied too); nothing once closed.
-    fn take(&self, bytes: &[u8]) {
-        let mut held = self.bytes.lock().unwrap_or_else(|p| p.into_inner());
-        let (line, closed) = &mut *held;
-        if *closed {
+    fn copy_whole_lines(&self, bytes: &[u8]) {
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if held.closed {
             return;
         }
-        line.extend_from_slice(bytes);
-        let whole = line
+        held.line.extend_from_slice(bytes);
+        let whole = held
+            .line
             .iter()
             .rposition(|&b| b == b'\n')
             .map(|end| end + 1)
-            .or((line.len() > MAX_FORWARD_LINE).then_some(line.len()));
+            .or((held.line.len() > MAX_FORWARD_LINE).then_some(held.line.len()));
         if let Some(end) = whole {
-            crate::out::copy_std(self.fd, &line[..end]);
-            line.drain(..end);
+            crate::out::copy_std(self.fd, &held.line[..end]);
+            held.line.drain(..end);
         }
     }
 
     /// Copy the line held back to the task's output, ended, and copy
-    /// nothing more: at the pipe's end, or at the run's while a grandchild
-    /// still holds the pipe, as the feed's unended line is sent at the
-    /// bridge's end. Once.
+    /// nothing more: at the pipe's end, or, a grandchild still holding the
+    /// pipe, once the bridge's end has ended the feed's unended line too.
+    /// Once.
     fn copy_and_close(&self) {
-        let mut held = self.bytes.lock().unwrap_or_else(|p| p.into_inner());
-        let (line, closed) = &mut *held;
-        if std::mem::replace(closed, true) || line.is_empty() {
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if std::mem::replace(&mut held.closed, true) || held.line.is_empty() {
             return;
         }
-        line.push(b'\n');
-        crate::out::copy_std(self.fd, line);
-        line.clear();
+        held.line.push(b'\n');
+        crate::out::copy_std(self.fd, &held.line);
+        held.line.clear();
     }
 }
 
@@ -1818,17 +1841,16 @@ impl HeldLine {
 /// waits in the feed for its end, or the bridge's
 /// ([`bridge::finish_within`]).
 ///
-/// - No task's AXL drains the feed once the run handed over, so while the
-///   program runs the forwarder sends what each read passed in
+/// - No task's AXL drains the feed once the run handed over, so the
+///   forwarder sends what each read passed in
 ///   ([`bridge::send_cli_lines_now`]): one read passes in fewer lines than
 ///   the feed keeps, and a TUI slow to read them holds the program back,
 ///   as a full pipe would. A bridged child's stderr is its stdout
 ///   (`main`'s `dup2`), so the program's two are one pipe, one forwarder
 ///   ([`pipe_output`]).
-/// - Once the program is reaped ([`HANDED_OVER_REAPED`]), what is left in
-///   the pipe is passed in without being sent, so a slow TUI holds up none
-///   of it: the end sends what the feed keeps, and how many lines it let
-///   go (`dropped`), while the output files get all of it.
+/// - Once the program is reaped, writes to the bridge give up at a bound
+///   ([`bridge::bound_sends`]): a TUI slow to read what it left gets what
+///   it took by then, and `ui.jsonl` and the output files all of it.
 /// - Nothing goes to the CLI's stdout or stderr, which the TUI reads
 ///   unredacted of the run's secret flags: what comes once the bridge has
 ///   sent its end (a grandchild still writing to the pipe, in the moment
@@ -1840,7 +1862,10 @@ fn forward_to_bridge(mut pipe: impl std::io::Read + Send + 'static, stderr: bool
     let mine = activity.clone();
     let held = Arc::new(HeldLine {
         fd: if stderr { 2 } else { 1 },
-        bytes: std::sync::Mutex::new((Vec::new(), false)),
+        held: std::sync::Mutex::new(Held {
+            line: Vec::new(),
+            closed: false,
+        }),
     });
     let line = held.clone();
     let handle = std::thread::spawn(move || {
@@ -1855,8 +1880,8 @@ fn forward_to_bridge(mut pipe: impl std::io::Read + Send + 'static, stderr: bool
             mine.busy.store(true, SeqCst);
             mine.read_ms.store(Activity::now(), SeqCst);
             let fed = bridge::route(line.fd, &buf[..n]);
-            line.take(&buf[..n]);
-            if fed && !HANDED_OVER_REAPED.load(SeqCst) {
+            line.copy_whole_lines(&buf[..n]);
+            if fed {
                 bridge::send_cli_lines_now();
             }
             mine.busy.store(false, SeqCst);
@@ -2097,7 +2122,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
             let ending = cmd.exec_refusal().is_none();
             if bridge::accepted().is_some() {
                 let summary = cmd.summary();
-                return Err(cmd.hand_over_bridged(|| {
+                let colour = crate::color::stdout_supports_color();
+                return Err(cmd.hand_over_bridged(colour, || {
                     if ending {
                         history.end_for_exec(&format!("replaced by {summary} (exec)"));
                     }
@@ -2397,7 +2423,11 @@ impl Child {
     /// interactive one's screen back and the line after it.
     fn ended(&self, status: &process::ExitStatus) {
         let forwarders: Vec<_> = self.forwarders.borrow_mut().drain(..).collect();
-        settle_forwarders(forwarders, || self.bound.token().is_cancelled());
+        settle_forwarders(
+            forwarders,
+            std::time::Instant::now() + FORWARD_BOUND,
+            || self.bound.token().is_cancelled(),
+        );
         if let Some((summary, started, suspended)) = self.interactive.borrow_mut().take() {
             if suspended {
                 crate::engine::std::term::resume();
@@ -3308,7 +3338,7 @@ t = task(implementation = _impl)
     /// The colour variables a failed exec set are put back as they were: a
     /// value, one taken out by a spawn without colour, or none.
     #[test]
-    fn colour_entries_are_put_back_as_they_were() {
+    fn colour_entries_are_restored_as_they_were() {
         for earlier in [None, Some(true), Some(false)] {
             let mut cmd = process::Command::new("sh");
             let mut added = vec![];
@@ -3318,11 +3348,13 @@ t = task(implementation = _impl)
             }
             let before = colour_entries(&cmd);
             set_colour(&mut cmd, &mut added, true);
-            put_back_colour(&mut cmd, &before);
+            restore_colour(&mut cmd, &before);
             let after = colour_entries(&cmd);
             if earlier.is_none() {
                 assert!(
-                    after.iter().all(|e| matches!(e, None | Some(None))),
+                    after
+                        .iter()
+                        .all(|e| matches!(e, ColourEntry::Unset | ColourEntry::Removed)),
                     "{after:?}"
                 );
             } else {
@@ -3331,9 +3363,10 @@ t = task(implementation = _impl)
         }
     }
 
-    /// A run's exec that fails to start (bridged or not, the same spawn)
-    /// leaves the command's environment as it was, and a spawn after it
-    /// runs as one of a command never exec'd.
+    /// A run's exec that fails to start, told to colour, leaves a command
+    /// whose colour a spawn without colour took out as it was: its
+    /// environment's colour entries, and a spawn after it running as one
+    /// of a command never exec'd.
     #[cfg(unix)]
     #[test]
     fn a_failed_hand_over_leaves_the_command_as_it_was() {
@@ -3358,13 +3391,23 @@ t = task(implementation = _impl)
             child.wait(None).unwrap();
         };
         let (fresh, failed) = (make("fresh"), make("failed"));
-        once(&failed);
+        // A coloured spawn, then one without: the colour taken out.
+        for colour in [true, false] {
+            set_colour(
+                &mut failed.inner.borrow_mut(),
+                &mut failed.added_env.borrow_mut(),
+                colour,
+            );
+        }
         let before = colour_entries(&failed.inner.borrow());
+        assert_eq!(before, vec![ColourEntry::Removed; 2]);
         failed
             .inner
             .borrow_mut()
             .current_dir("/nonexistent/dir___axl_test");
-        let err = failed.hand_over_bridged(|| panic!("started")).to_string();
+        let err = failed
+            .hand_over_bridged(true, || panic!("started"))
+            .to_string();
         assert!(err.contains("failed to exec"), "{err}");
         assert_eq!(colour_entries(&failed.inner.borrow()), before);
         once(&failed);

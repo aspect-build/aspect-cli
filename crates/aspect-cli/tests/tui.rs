@@ -3149,30 +3149,38 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
     }
 }
 
-/// A flood from a program a bridged run hands over to reaches the TUI
-/// in order, and whole but for lines the feed let go and says so
-/// (`dropped`): only what was left in the program's pipe when it ended,
-/// passed in without being sent, can overflow the feed.
+/// A flood from a program a bridged run hands over to reaches a TUI that
+/// keeps up whole: every line, in order, none let go (`dropped`), long
+/// lines or short.
 #[test]
 fn a_handed_over_programs_flood_is_sent_whole() {
     let dir = with_task(
         r#"def _impl(ctx):
+    if ctx.args.short:
+        ctx.std.process.command("sh").args(["-c", "yes y | head -n 200001"]).exec()
     ctx.std.process.command("seq").args(["1", "50000"]).exec()
     return 1
 
-flood = task(implementation = _impl, summary = "x")
+flood = task(implementation = _impl, summary = "x", args = {"short": args.boolean(default = False)})
 "#,
     );
+    let dropped = |messages: &[serde_json::Value]| -> u64 {
+        messages.iter().filter_map(|m| m["dropped"].as_u64()).sum()
+    };
     let (output, messages) = bridged(dir.path(), &["flood"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let dropped: u64 = messages.iter().filter_map(|m| m["dropped"].as_u64()).sum();
+    assert_eq!(dropped(&messages), 0, "lines let go");
     let numbers: Vec<u64> = cli_texts(&messages)
         .iter()
         .filter_map(|l| l.parse().ok())
         .collect();
-    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "in order");
-    assert_eq!(numbers.len() as u64 + dropped, 50000, "dropped {dropped}");
-    assert!(dropped < 20000, "only the pipe's last lines: {dropped}");
+    assert_eq!(numbers, (1..=50000).collect::<Vec<u64>>());
+
+    let (output, messages) = bridged(dir.path(), &["flood", "--short"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(dropped(&messages), 0, "lines let go");
+    let ys = cli_texts(&messages).iter().filter(|l| *l == "y").count();
+    assert_eq!(ys, 200001);
 }
 
 /// A bridged run whose `exec()` fails sends no `replaced`: it goes on, its

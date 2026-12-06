@@ -1853,10 +1853,7 @@ fn install_signal_watcher() {
             // A run starting the program it hands itself over to: which
             // path the stop takes waits until it runs, or could not start.
             let until = tokio::time::Instant::now() + HANDING_OVER_WAIT;
-            while bridge::handing_over()
-                && bridge::handed_over_pid() == 0
-                && tokio::time::Instant::now() < until
-            {
+            while bridge::handing_over() && tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             if bridge::handed_over() {
@@ -2040,11 +2037,14 @@ const LATE_PROGRAM_GRACE: Duration = Duration::from_secs(1);
 /// program that started too late for the stop to wait on it gets the stop
 /// first, unless it got one already
 /// ([`axl_runtime::engine::bridge::pass_stop_once`]), and either way
-/// [`LATE_PROGRAM_GRACE`] from that pass to end on it.
+/// [`LATE_PROGRAM_GRACE`] from that pass to end on it. A program that has
+/// ended already (the run passing on what it left) is no one's to kill:
+/// the run ends with its code, sooner ([`axl_runtime::engine::bridge::end_handed_over`]).
+/// Nothing where the run handed over to none.
 #[cfg(unix)]
 fn kill_handed_over(code: u8) {
     use axl_runtime::engine::bridge;
-    if bridge::handed_over_pid() <= 0 {
+    if !bridge::handed_over() {
         return;
     }
     bridge::pass_stop_once(bridge::stop_signal());
@@ -2679,10 +2679,7 @@ fn block_sigint(block: bool) {
 fn stop_handed_over(group_reached: bool) {
     use axl_runtime::engine::bridge;
     let until = std::time::Instant::now() + HANDING_OVER_WAIT;
-    while bridge::handing_over()
-        && bridge::handed_over_pid() == 0
-        && std::time::Instant::now() < until
-    {
+    while bridge::handing_over() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
     let program = bridge::handed_over_pid();
