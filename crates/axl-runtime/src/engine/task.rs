@@ -194,12 +194,16 @@ pub fn try_as_task<'v>(value: Value<'v>) -> Option<&'v dyn TaskLike<'v>> {
 
 /// How a task came into `ctx.tasks`, and the file that put it there,
 /// which is not the file that defines it when that file exports, or a
-/// config adds, a task loaded from elsewhere.
+/// config adds, a task loaded from elsewhere, or when the workspace's own
+/// `MODULE.aspect` names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Registration {
     /// Exported by a discovered `.aspect/*.axl` script, or by a file a
-    /// `use_task` names.
+    /// module's `use_task` names.
     Exported(PathBuf),
+    /// Named by a `use_task` in the workspace's own `MODULE.aspect`, this
+    /// file.
+    Used(PathBuf),
     /// Added by `ctx.tasks.add(...)` while this config ran, whichever file
     /// it loaded made the call.
     Added(PathBuf),
@@ -209,7 +213,9 @@ impl Registration {
     /// The file that registered the task.
     pub fn path(&self) -> &PathBuf {
         match self {
-            Registration::Exported(path) | Registration::Added(path) => path,
+            Registration::Exported(path) | Registration::Used(path) | Registration::Added(path) => {
+                path
+            }
         }
     }
 }

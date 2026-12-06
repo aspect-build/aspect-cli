@@ -177,8 +177,10 @@ fn task_map_methods(registry: &mut MethodsBuilder) {
     ///
     /// The task value must be a frozen task (i.e. defined at module level, not inside a
     /// function). After adding, the task is accessible via iteration and by key:
-    /// `ctx.tasks["group/name"].args.x = val`. A name clash with another task
-    /// names the config that added it as well as the file defining the task.
+    /// `ctx.tasks["group/name"].args.x = val`. A task at a path another task
+    /// takes fails here. One that clashes with a command group, or makes a
+    /// group of another task's name, fails when the command line is built,
+    /// naming the config that added it as well as the file defining it.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] task: Value<'v>,

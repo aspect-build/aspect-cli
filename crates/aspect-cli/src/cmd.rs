@@ -27,9 +27,9 @@
 //!   --help`, rejecting an unknown name the same way.
 //!   [`is_identity_command`] names the built-ins that may run against a
 //!   workspace that did not fully load.
-//! * [`check_task_names`]: the names two tasks, or a task and one of the CLI's
-//!   own commands, both take ([`CmdError::NameConflict`]), which `main`
-//!   checks once the AXL has loaded, before any config runs.
+//! * [`check_command_paths`]: a command path two tasks, or a task and one
+//!   of the CLI's own commands, both take ([`CmdError::NameConflict`]),
+//!   which `main` checks once the AXL has loaded, before any config runs.
 //! * [`Dispatch`] — carries `task_id`, `task_name`, `task_friendly_name`, `task_uuid`, and the parsed
 //!   matches. `task_args(...)` and `feature_args(...)` produce the merged
 //!   runtime [`Arguments`] for a given task or feature.
@@ -168,18 +168,19 @@ fn listed_builtins() -> impl Iterator<Item = &'static BuiltinCommand> {
 pub enum CmdError {
     #[error("task {0:?} in {1} cannot have more than {2} group levels")]
     TooManyGroups(String, String, usize),
-    /// A command name taken twice: by `later`, and by `existing`, the
+    /// A command path taken twice: by `later`, and by `existing`, the
     /// definition it clashes with: an earlier one, or a CLI command.
-    #[error("{later} conflicts with {existing}; {hint}", hint = conflict_hint(later, existing))]
+    #[error("{}", conflict_message(later, existing))]
     NameConflict {
         later: Definition,
-        existing: Definition,
+        existing: Existing,
     },
     #[error("no task selected")]
     NoTaskSelected,
 }
 
-/// One side of a [`CmdError::NameConflict`], as the error names it.
+/// A task, or the command group a task puts there, as a
+/// [`CmdError::NameConflict`] names it.
 #[derive(Debug, Clone)]
 pub enum Definition {
     /// A task at command path `path`, defined and registered where `origin`
@@ -194,20 +195,25 @@ pub enum Definition {
         task_path: String,
         origin: Origin,
     },
+}
+
+impl Definition {
+    fn origin(&self) -> &Origin {
+        match self {
+            Definition::Task { origin, .. } | Definition::Group { origin, .. } => origin,
+        }
+    }
+}
+
+/// What a later [`Definition`] clashes with.
+#[derive(Debug, Clone)]
+pub enum Existing {
+    /// A definition registered earlier.
+    Defined(Definition),
     /// One of the binary's own commands ([`BUILTIN_COMMANDS`]): any name it
     /// takes at the top level is unreachable as a task or group, as `main`
     /// routes or parses it first.
     CliCommand(String),
-}
-
-impl Definition {
-    /// Where the task it names comes from; none for a CLI command.
-    fn origin(&self) -> Option<&Origin> {
-        match self {
-            Definition::Task { origin, .. } | Definition::Group { origin, .. } => Some(origin),
-            Definition::CliCommand(_) => None,
-        }
-    }
 }
 
 /// Where a task comes from: the file that defines it, the file that
@@ -224,10 +230,21 @@ pub struct Origin {
 
 /// How a file registered a task another file defines ([`Registration`]),
 /// with that file's label.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RegisteredBy {
     Exported(String),
+    Used(String),
     Added(String),
+}
+
+impl std::fmt::Display for RegisteredBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RegisteredBy::Exported(file) => write!(f, "re-exported by {file}"),
+            RegisteredBy::Used(file) => write!(f, "used by {file}"),
+            RegisteredBy::Added(file) => write!(f, "added by {file}"),
+        }
+    }
 }
 
 /// Who owns the file that registered a task.
@@ -257,6 +274,7 @@ impl Origin {
             defined_in: label(task.path()),
             registered_by: registration.map(|r| match r {
                 Registration::Exported(path) => RegisteredBy::Exported(label(&path)),
+                Registration::Used(path) => RegisteredBy::Used(label(&path)),
                 Registration::Added(path) => RegisteredBy::Added(label(&path)),
             }),
             owner,
@@ -273,102 +291,151 @@ impl Origin {
             ""
         }
     }
-
-    /// How another file registered it, as the error says it (`re-exported
-    /// by`, `added by`), and that file; none when its own file did.
-    fn registered(&self) -> Option<(&'static str, &str)> {
-        match &self.registered_by {
-            None => None,
-            Some(RegisteredBy::Exported(by)) => Some(("re-exported by", by)),
-            Some(RegisteredBy::Added(by)) => Some(("added by", by)),
-        }
-    }
-}
-
-/// How to resolve the clash of `later` with `existing`, told to whoever
-/// can change the later one:
-///
-/// - a dependency module's: its maintainers, or the user dropping it;
-/// - one task registered twice, once by a file that re-exports or adds it:
-///   dropping that registration;
-/// - a group: renaming it;
-/// - a module's task a workspace file re-exports or adds: dropping that, or
-///   registering an `.alias()` of it under another name;
-/// - otherwise: renaming the task, in the file that defines it.
-fn conflict_hint(later: &Definition, existing: &Definition) -> String {
-    let Some(origin) = later.origin() else {
-        return "rename one of them".to_owned();
-    };
-    if let Owner::Module(dep) = &origin.owner {
-        return format!(
-            "@{dep} registers it too; ask @{dep}'s maintainers to rename it or nest it under \
-             a group, or drop the dependency on @{dep}"
-        );
-    }
-    if let Some(other) = existing.origin()
-        && other.defined_in == origin.defined_in
-        && let Some(by) = origin
-            .registered_by
-            .as_ref()
-            .or(other.registered_by.as_ref())
-    {
-        return match by {
-            RegisteredBy::Exported(file) => format!("drop the export in {file}"),
-            RegisteredBy::Added(file) => format!("drop the `ctx.tasks.add` of it in {file}"),
-        };
-    }
-    match (later, &origin.registered_by) {
-        (Definition::Group { .. }, _) => "rename the group",
-        (_, Some(RegisteredBy::Exported(_))) if origin.defined_in_module => {
-            "drop the export, or export an `.alias()` of it under another name"
-        }
-        (_, Some(RegisteredBy::Added(_))) if origin.defined_in_module => {
-            "add an `.alias()` of it under another name instead"
-        }
-        _ => "rename the task or nest it under a group",
-    }
-    .to_owned()
 }
 
 impl std::fmt::Display for Definition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Definition::Task { path, origin } => {
-                let (prefix, file) = (origin.builtin_prefix(), &origin.defined_in);
-                match origin.registered() {
-                    None => write!(f, "{prefix}task {path:?} in {file}"),
-                    Some((how, by)) => write!(f, "{prefix}task {path:?} (from {file}) {how} {by}"),
-                }
+        let origin = self.origin();
+        let (prefix, file) = (origin.builtin_prefix(), &origin.defined_in);
+        match (self, &origin.registered_by) {
+            (Definition::Task { path, .. }, None) => write!(f, "{prefix}task {path:?} in {file}"),
+            (Definition::Task { path, .. }, Some(by)) => {
+                write!(f, "{prefix}task {path:?} (from {file}) {by}")
             }
-            Definition::Group {
-                path,
-                task_path,
-                origin,
-            } => {
-                let (prefix, file) = (origin.builtin_prefix(), &origin.defined_in);
-                match origin.registered() {
-                    None => write!(
-                        f,
-                        "{prefix}group {path:?} (of task {task_path:?} in {file})"
-                    ),
-                    Some((how, by)) => write!(
-                        f,
-                        "{prefix}group {path:?} (of task {task_path:?} from {file}, {how} {by})"
-                    ),
-                }
+            (
+                Definition::Group {
+                    path, task_path, ..
+                },
+                None,
+            ) => {
+                write!(
+                    f,
+                    "{prefix}group {path:?} (of task {task_path:?} in {file})"
+                )
             }
-            Definition::CliCommand(name) => write!(f, "the CLI's own command {name:?}"),
+            (
+                Definition::Group {
+                    path, task_path, ..
+                },
+                Some(by),
+            ) => write!(
+                f,
+                "{prefix}group {path:?} (of task {task_path:?} from {file}, {by})"
+            ),
         }
     }
 }
 
-/// Check the names of `tasks` as [`Cmd::build_with`] does, without
-/// building any command: the first one taken twice, by two tasks or by a
-/// task and a CLI command ([`CmdError::NameConflict`]), or a task nested
-/// too deep. `main` calls it once the AXL has loaded, before any config
+impl std::fmt::Display for Existing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Existing::Defined(definition) => definition.fmt(f),
+            Existing::CliCommand(name) => write!(f, "the CLI's own command {name:?}"),
+        }
+    }
+}
+
+/// The [`CmdError::NameConflict`] message: the two sides, then the hint
+/// ([`conflict_hint`]) when there is one. Two sides that would read the
+/// same are told apart: the same registration twice, or two tasks of one
+/// file.
+fn conflict_message(later: &Definition, existing: &Existing) -> String {
+    let head = match existing {
+        Existing::Defined(other) if other.to_string() == later.to_string() => {
+            match later.origin().registered_by {
+                Some(_) => format!("{later} is registered twice"),
+                None => {
+                    format!("{later} conflicts with another task of that name in the same file")
+                }
+            }
+        }
+        _ => format!("{later} conflicts with {existing}"),
+    };
+    match conflict_hint(later, existing) {
+        Some(hint) => format!("{head}; {hint}"),
+        None => head,
+    }
+}
+
+/// How to resolve the clash of `later` with `existing`, or none: a missing
+/// hint is better than a wrong one, so each one here is one that clears the
+/// error when followed. In order:
+///
+/// - `later` registered by a dependency module: only its maintainers can
+///   rename it, or the user can drop the dependency.
+/// - One task registered twice (two tasks with the same command path and
+///   defining file): drop the registration that repeats it, the later
+///   one's when both re-export it; a duplicate `use_task`, or one naming a
+///   script `.aspect/` loads anyway.
+/// - `later` defined in a file the user owns: rename its group, or rename
+///   the task or nest it under a group.
+/// - `later` defined in a module and registered by the workspace: drop the
+///   export or the add, or register an `.alias()` under another name or
+///   group instead.
+fn conflict_hint(later: &Definition, existing: &Existing) -> Option<String> {
+    let origin = later.origin();
+    let group = matches!(later, Definition::Group { .. });
+    if let Owner::Module(dep) = &origin.owner {
+        let what = if group { "the group" } else { "it" };
+        return Some(format!(
+            "the dependency @{dep} defines it; ask its maintainers to rename {what}, or drop \
+             @{dep} from MODULE.aspect"
+        ));
+    }
+    if let (
+        Definition::Task { .. },
+        Existing::Defined(Definition::Task {
+            origin: other_origin,
+            ..
+        }),
+    ) = (later, existing)
+        && other_origin.defined_in == origin.defined_in
+    {
+        use RegisteredBy::{Exported, Used};
+        return match (&origin.registered_by, &other_origin.registered_by) {
+            (Some(Exported(a)), Some(Exported(b))) if a == b => {
+                Some(format!("drop one of the exports in {a}"))
+            }
+            (Some(Exported(file)), _) | (None, Some(Exported(file))) => {
+                Some(format!("drop the export in {file}"))
+            }
+            (Some(Used(module)), Some(Used(_))) => {
+                Some(format!("drop the duplicate `use_task` in {module}"))
+            }
+            (Some(Used(module)), None) => Some(format!(
+                "drop the `use_task` of it in {module}; scripts in .aspect/ are loaded already"
+            )),
+            (Some(Used(module)), Some(_)) => Some(format!("drop the `use_task` of it in {module}")),
+            _ => None,
+        };
+    }
+    let hint = match (group, origin.defined_in_module, &origin.registered_by) {
+        (true, false, _) => "rename the group",
+        (false, false, _) => "rename the task or nest it under a group",
+        (true, true, Some(RegisteredBy::Exported(_))) => {
+            "drop the export, or export an `.alias(group = [...])` of it under another group"
+        }
+        (false, true, Some(RegisteredBy::Exported(_))) => {
+            "drop the export, or export an `.alias()` of it under another name"
+        }
+        (true, true, Some(RegisteredBy::Added(_))) => {
+            "add an `.alias(kind = ..., group = [...])` of it under another group instead"
+        }
+        (false, true, Some(RegisteredBy::Added(_))) => {
+            "add an `.alias(kind = ...)` of it under another name instead"
+        }
+        _ => return None,
+    };
+    Some(hint.to_owned())
+}
+
+/// Check the command paths of `tasks` as [`Cmd::build_with`] does,
+/// without building any command: the first one taken twice, by two tasks
+/// or by a task and a CLI command ([`CmdError::NameConflict`]), or a task
+/// nested too deep. `main` calls it once the AXL has loaded, before any config
 /// runs, so a clash is reported alone rather than after a config trips over
 /// the duplicate.
-pub fn check_task_names<'v>(
+pub fn check_command_paths<'v>(
     tasks: &[&'v dyn TaskLike<'v>],
     aspect_root: &Path,
     modules: &[Mod],
@@ -471,7 +538,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// of categories; every subcommand stays registered for parsing. A
     /// `task_group()` declaration [`GroupIndex`] sets aside or cannot match
     /// is a warning, never an error, which [`Cmd::group_warnings`] gives
-    /// for `main` to say once. A name clash fails it as [`check_task_names`]
+    /// for `main` to say once. A name clash fails it as [`check_command_paths`]
     /// does, which also catches the clashes of the tasks a config added.
     pub fn build_with(
         &self,
@@ -3461,7 +3528,7 @@ impl Tree {
             };
             return Err(CmdError::NameConflict {
                 later,
-                existing: Definition::CliCommand(top),
+                existing: Existing::CliCommand(top),
             });
         }
         let entry = TaskEntry {
@@ -3497,7 +3564,7 @@ impl Tree {
                         path: task_path.to_owned(),
                         origin: entry.origin,
                     },
-                    existing,
+                    existing: Existing::Defined(existing),
                 });
             }
             self.tasks.insert(name.to_owned(), entry);
@@ -3511,10 +3578,10 @@ impl Tree {
                     task_path: task_path.to_owned(),
                     origin: entry.origin,
                 },
-                existing: Definition::Task {
+                existing: Existing::Defined(Definition::Task {
                     path,
                     origin: taken.origin.clone(),
-                },
+                }),
             });
         }
         let sub = self.subgroups.entry(head.clone()).or_default();
@@ -4889,32 +4956,10 @@ mod tests {
         assert!(rendered(greet).contains(banner), "task help missing banner");
     }
 
-    #[test]
-    fn build_rejects_duplicate_task_names() {
-        let t1 = stub_task("dup", &[], SmallMap::new());
-        let t2 = stub_task("dup", &[], SmallMap::new());
-        let cmd = Cmd {
-            tasks: vec![&t1, &t2],
-            features: vec![],
-            aspect_root: Path::new("/repo"),
-            modules: &[],
-            groups: vec![],
-            layout: Layout::PIPED,
-        };
-        match cmd.build("0.0.0") {
-            Err(err @ CmdError::NameConflict { .. }) => assert_eq!(
-                err.to_string(),
-                "task \"dup\" in tasks/test.axl conflicts with task \"dup\" in \
-                 tasks/test.axl; rename the task or nest it under a group"
-            ),
-            other => panic!("expected NameConflict, got {:?}", other),
-        }
-    }
-
     /// The conflict error for `tasks`, registered in that order with the
     /// builtin module at `/mods/aspect`, the dependency module `dep` at
-    /// `/mods/dep` and the workspace at `/repo`. [`check_task_names`] gives the
-    /// same error as [`Cmd::build`].
+    /// `/mods/dep` and the workspace at `/repo`. [`check_command_paths`]
+    /// gives the same error as [`Cmd::build`].
     fn conflict<'v>(tasks: Vec<&'v dyn TaskLike<'v>>) -> String {
         let mut modules = builtin_module();
         modules.push(Mod::new(
@@ -4922,7 +4967,7 @@ mod tests {
             "dep".to_owned(),
             PathBuf::from("/mods/dep"),
         ));
-        let checked = match check_task_names(&tasks, Path::new("/repo"), &modules) {
+        let checked = match check_command_paths(&tasks, Path::new("/repo"), &modules) {
             Err(err @ CmdError::NameConflict { .. }) => err.to_string(),
             other => panic!("expected NameConflict, got {:?}", other),
         };
@@ -4949,6 +4994,40 @@ mod tests {
         }
     }
 
+    /// A stub task at `path` registered by `registration`.
+    fn registered(name: &str, group: &[&str], path: &str, registration: Registration) -> StubTask {
+        StubTask {
+            registration: Some(registration),
+            ..stub_task_in(name, group, path)
+        }
+    }
+
+    fn exported(path: &str) -> Registration {
+        Registration::Exported(PathBuf::from(path))
+    }
+
+    fn used(path: &str) -> Registration {
+        Registration::Used(PathBuf::from(path))
+    }
+
+    fn added(path: &str) -> Registration {
+        Registration::Added(PathBuf::from(path))
+    }
+
+    /// Two tasks of one file that take one command path read the same, so
+    /// the error says they share the file, and gives no hint: renaming one
+    /// does not help when both are one task bound twice.
+    #[test]
+    fn two_tasks_of_one_file_are_told_apart() {
+        let t1 = stub_task("dup", &[], SmallMap::new());
+        let t2 = stub_task("dup", &[], SmallMap::new());
+        assert_eq!(
+            conflict(vec![&t1, &t2]),
+            "task \"dup\" in tasks/test.axl conflicts with another task of that name in the \
+             same file"
+        );
+    }
+
     /// A workspace task named like a built-in one is the later definition,
     /// as modules load first, and the error names the workspace's file
     /// first, then the built-in's.
@@ -4965,9 +5044,10 @@ mod tests {
 
     /// A workspace task that makes a group of a built-in task's name, and
     /// one named like a built-in group, are each named with the built-in
-    /// definition they clash with.
+    /// definition they clash with. A group clash is never one task
+    /// registered twice, even within one file.
     #[test]
-    fn a_group_clashing_with_a_builtin_names_both_files() {
+    fn a_group_clashing_with_a_task_names_both_files() {
         let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
         let mine = stub_task_in("fast", &["build"], "/repo/.aspect/x.axl");
         assert_eq!(
@@ -4984,30 +5064,20 @@ mod tests {
              \"worktree\" (of task \"worktree add\" in @aspect//worktree.axl); rename the \
              task or nest it under a group"
         );
+
+        let task = stub_task_in("build", &[], "/repo/.aspect/x.axl");
+        let group = stub_task_in("fast", &["build"], "/repo/.aspect/x.axl");
+        assert_eq!(
+            conflict(vec![&task, &group]),
+            "group \"build\" (of task \"build fast\" in .aspect/x.axl) conflicts with task \
+             \"build\" in .aspect/x.axl; rename the group"
+        );
     }
 
-    /// A stub task at `path` registered by `registration`.
-    fn registered(name: &str, group: &[&str], path: &str, registration: Registration) -> StubTask {
-        StubTask {
-            registration: Some(registration),
-            ..stub_task_in(name, group, path)
-        }
-    }
-
-    fn exported(path: &str) -> Registration {
-        Registration::Exported(PathBuf::from(path))
-    }
-
-    fn added(path: &str) -> Registration {
-        Registration::Added(PathBuf::from(path))
-    }
-
-    /// A built-in task that a workspace file re-exports, or a config adds,
-    /// is named by the file that registered it as well as by the file that
-    /// defines it, and owned by the workspace, which can drop that
-    /// registration; a built-in group's task is named the same way.
+    /// A built-in task a workspace file re-exports is one task registered
+    /// twice: the export is what to drop.
     #[test]
-    fn a_reregistered_builtin_task_names_the_file_that_registered_it() {
+    fn a_reexported_builtin_task_says_to_drop_the_export() {
         let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
         let again = registered(
             "build",
@@ -5021,61 +5091,75 @@ mod tests {
              conflicts with the built-in task \"build\" in @aspect//build.axl; drop the export \
              in .aspect/mine.axl"
         );
-        let again = registered(
-            "build",
-            &[],
-            "/mods/aspect/build.axl",
-            added("/repo/.aspect/config.axl"),
-        );
-        assert_eq!(
-            conflict(vec![&builtin, &again]),
-            "task \"build\" (from @aspect//build.axl) added by .aspect/config.axl conflicts \
-             with the built-in task \"build\" in @aspect//build.axl; drop the `ctx.tasks.add` \
-             of it in .aspect/config.axl"
-        );
     }
 
-    /// A module's task a workspace file re-exports or adds under a name
-    /// another task takes can only be registered as an `.alias()` under
-    /// another name, or not at all: its own file is not the user's to edit.
+    /// A module's task that a workspace file re-exports under a path
+    /// another task takes is renamed by registering an `.alias()` instead,
+    /// under another name, or for a group clash under another group: its
+    /// own file is not the user's to edit.
     #[test]
-    fn a_reregistered_module_task_says_to_alias_it() {
+    fn a_reexported_module_task_says_to_alias_it() {
         let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
-        let exported_task = registered(
+        let task = registered(
             "build",
             &[],
             "/mods/dep/tasks.axl",
             exported("/repo/.aspect/mine.axl"),
         );
         assert_eq!(
-            conflict(vec![&builtin, &exported_task]),
+            conflict(vec![&builtin, &task]),
             "task \"build\" (from @dep//tasks.axl) re-exported by .aspect/mine.axl conflicts \
              with the built-in task \"build\" in @aspect//build.axl; drop the export, or export \
              an `.alias()` of it under another name"
         );
-        let added_task = registered(
-            "build",
-            &[],
-            "/mods/dep/tasks.axl",
-            added("/repo/.aspect/config.axl"),
-        );
-        assert_eq!(
-            conflict(vec![&builtin, &added_task]),
-            "task \"build\" (from @dep//tasks.axl) added by .aspect/config.axl conflicts with \
-             the built-in task \"build\" in @aspect//build.axl; add an `.alias()` of it under \
-             another name instead"
-        );
-        let reexported_group = registered(
+        let group = registered(
             "fast",
             &["build"],
             "/mods/dep/fast.axl",
             exported("/repo/.aspect/mine.axl"),
         );
         assert_eq!(
-            conflict(vec![&builtin, &reexported_group]),
+            conflict(vec![&builtin, &group]),
             "group \"build\" (of task \"build fast\" from @dep//fast.axl, re-exported by \
              .aspect/mine.axl) conflicts with the built-in task \"build\" in \
-             @aspect//build.axl; rename the group"
+             @aspect//build.axl; drop the export, or export an `.alias(group = [...])` of it \
+             under another group"
+        );
+    }
+
+    /// A config adding a module's task fails only on a clash `ctx.tasks.add`
+    /// does not catch, with a group: an added task named like a built-in
+    /// group, or one whose group is a built-in task's name. Either is
+    /// resolved by adding an `.alias()` of it, which in a config takes an
+    /// explicit `kind`.
+    #[test]
+    fn an_added_module_task_says_to_add_an_alias() {
+        let group = stub_task_in("login", &["auth"], "/mods/aspect/auth.axl");
+        let task = registered(
+            "auth",
+            &[],
+            "/mods/dep/auth.axl",
+            added("/repo/.aspect/config.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&group, &task]),
+            "task \"auth\" (from @dep//auth.axl) added by .aspect/config.axl conflicts with the \
+             built-in group \"auth\" (of task \"auth login\" in @aspect//auth.axl); add an \
+             `.alias(kind = ...)` of it under another name instead"
+        );
+        let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+        let grouped = registered(
+            "fast",
+            &["build"],
+            "/mods/dep/fast.axl",
+            added("/repo/.aspect/config.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&builtin, &grouped]),
+            "group \"build\" (of task \"build fast\" from @dep//fast.axl, added by \
+             .aspect/config.axl) conflicts with the built-in task \"build\" in \
+             @aspect//build.axl; add an `.alias(kind = ..., group = [...])` of it under \
+             another group instead"
         );
     }
 
@@ -5117,23 +5201,139 @@ mod tests {
         );
     }
 
-    /// A dependency module's task that clashes with a built-in one is for
-    /// the module's maintainers to rename, or the user to drop the module:
-    /// a `use_task` of the root module cannot name another module's file.
+    /// Two re-exports of one task: the later one is dropped, whether the
+    /// earlier is the workspace's or a dependency's own index file, which
+    /// the user cannot edit.
     #[test]
-    fn a_dependency_task_clashing_with_a_builtin_names_the_dependency() {
-        let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+    fn of_two_reexports_the_later_is_the_one_to_drop() {
+        let a = registered(
+            "t",
+            &[],
+            "/repo/.aspect/lib/foo.axl",
+            exported("/repo/.aspect/a.axl"),
+        );
+        let b = registered(
+            "t",
+            &[],
+            "/repo/.aspect/lib/foo.axl",
+            exported("/repo/.aspect/b.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&a, &b]),
+            "task \"t\" (from .aspect/lib/foo.axl) re-exported by .aspect/b.axl conflicts with \
+             task \"t\" (from .aspect/lib/foo.axl) re-exported by .aspect/a.axl; drop the \
+             export in .aspect/b.axl"
+        );
         let dep = registered(
+            "t",
+            &[],
+            "/mods/dep/tasks.axl",
+            exported("/mods/dep/index.axl"),
+        );
+        let mine = registered(
+            "t",
+            &[],
+            "/mods/dep/tasks.axl",
+            exported("/repo/.aspect/x.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&dep, &mine]),
+            "task \"t\" (from @dep//tasks.axl) re-exported by .aspect/x.axl conflicts with task \
+             \"t\" (from @dep//tasks.axl) re-exported by @dep//index.axl; drop the export in \
+             .aspect/x.axl"
+        );
+    }
+
+    /// The same registration twice reads the same on both sides, so the
+    /// error says it is registered twice: one file exporting a task twice,
+    /// or `MODULE.aspect` naming it in two `use_task`s.
+    #[test]
+    fn a_task_registered_twice_the_same_way_says_so() {
+        let index = |_| {
+            registered(
+                "t",
+                &[],
+                "/repo/.aspect/lib/foo.axl",
+                exported("/repo/.aspect/index.axl"),
+            )
+        };
+        let (first, second) = (index(0), index(1));
+        assert_eq!(
+            conflict(vec![&first, &second]),
+            "task \"t\" (from .aspect/lib/foo.axl) re-exported by .aspect/index.axl is \
+             registered twice; drop one of the exports in .aspect/index.axl"
+        );
+        let use_task = |_| registered("t", &[], "/repo/tools/foo.axl", used("/repo/MODULE.aspect"));
+        let (first, second) = (use_task(0), use_task(1));
+        assert_eq!(
+            conflict(vec![&first, &second]),
+            "task \"t\" (from tools/foo.axl) used by MODULE.aspect is registered twice; drop the \
+             duplicate `use_task` in MODULE.aspect"
+        );
+    }
+
+    /// A root `use_task` of a task registered already, by the script that
+    /// defines it or one that re-exports it, is the registration to drop.
+    #[test]
+    fn a_use_task_of_a_registered_task_says_to_drop_it() {
+        let script = stub_task_in("t", &[], "/repo/.aspect/foo.axl");
+        let again = registered(
+            "t",
+            &[],
+            "/repo/.aspect/foo.axl",
+            used("/repo/MODULE.aspect"),
+        );
+        assert_eq!(
+            conflict(vec![&script, &again]),
+            "task \"t\" (from .aspect/foo.axl) used by MODULE.aspect conflicts with task \"t\" \
+             in .aspect/foo.axl; drop the `use_task` of it in MODULE.aspect; scripts in \
+             .aspect/ are loaded already"
+        );
+        let reexport = registered(
+            "t",
+            &[],
+            "/repo/tools/foo.axl",
+            exported("/repo/.aspect/index.axl"),
+        );
+        let again = registered("t", &[], "/repo/tools/foo.axl", used("/repo/MODULE.aspect"));
+        assert_eq!(
+            conflict(vec![&reexport, &again]),
+            "task \"t\" (from tools/foo.axl) used by MODULE.aspect conflicts with task \"t\" \
+             (from tools/foo.axl) re-exported by .aspect/index.axl; drop the `use_task` of it \
+             in MODULE.aspect"
+        );
+    }
+
+    /// A dependency module's task or group that clashes with a built-in one
+    /// is for the module's maintainers to rename, or the user to drop the
+    /// module: a `use_task` of the root module cannot name another module's
+    /// file, and `auto_use_tasks = False` drops the module whole.
+    #[test]
+    fn a_dependency_clashing_with_a_builtin_names_the_dependency() {
+        let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+        let task = registered(
             "build",
             &[],
             "/mods/dep/tasks.axl",
             exported("/mods/dep/tasks.axl"),
         );
         assert_eq!(
-            conflict(vec![&builtin, &dep]),
+            conflict(vec![&builtin, &task]),
             "task \"build\" in @dep//tasks.axl conflicts with the built-in task \"build\" in \
-             @aspect//build.axl; @dep registers it too; ask @dep's maintainers to rename it or \
-             nest it under a group, or drop the dependency on @dep"
+             @aspect//build.axl; the dependency @dep defines it; ask its maintainers to rename \
+             it, or drop @dep from MODULE.aspect"
+        );
+        let group = registered(
+            "fast",
+            &["build"],
+            "/mods/dep/tasks.axl",
+            exported("/mods/dep/tasks.axl"),
+        );
+        assert_eq!(
+            conflict(vec![&builtin, &group]),
+            "group \"build\" (of task \"build fast\" in @dep//tasks.axl) conflicts with the \
+             built-in task \"build\" in @aspect//build.axl; the dependency @dep defines it; ask \
+             its maintainers to rename the group, or drop @dep from MODULE.aspect"
         );
     }
 
