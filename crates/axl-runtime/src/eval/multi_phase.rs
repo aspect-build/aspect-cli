@@ -1150,7 +1150,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         } else {
             env.history.keep_none();
         }
-        crate::engine::bridge::task_started(
+        crate::engine::bridge::send_task_start(
             &task_id,
             env.history.shown_command_line(),
             env.history.shown_typed_command_line(),

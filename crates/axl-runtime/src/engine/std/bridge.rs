@@ -29,7 +29,8 @@
 //! live is what it shows reopened. Each line a message carries is timed
 //! by when it ended (`times`: the CLI's lines in
 //! [`crate::engine::std::term::lines_linked_and_coloured`], Bazel's in
-//! `build.output_feed()` with [`ms_at`]), not when it was sent.
+//! `build.output_feed()` with [`ms_at`]), not when it was sent. As the
+//! task starts, [`send_task_start`] sends `task` and the command's `echo`.
 //! `cli_lines()` drains the feed and `cli_dropped()` counts what it let
 //! go. What is sent before the history entry is known (a `view`
 //! as the task starts) is held and written to `ui.jsonl` first once it is.
@@ -1326,14 +1327,13 @@ fn exit_message(code: u8, cancelled: bool) -> serde_json::Value {
 /// values), sent by the runtime as the task starts, before any pre-task
 /// or idle hook runs: the `task` message's `ms` is the start its run's
 /// times count from. Nothing in a process that is no bridged child.
-pub fn task_started(id: &str, argv: Vec<String>, typed_argv: Vec<String>) {
+pub fn send_task_start(id: &str, argv: Vec<String>, typed_argv: Vec<String>) {
     if ACCEPTED.get().is_none() {
         return;
     }
     let _ = send(serde_json::json!({"t": "task", "id": id}));
     let cwd = std::env::current_dir()
-        .ok()
-        .and_then(|d| d.to_str().map(str::to_owned))
+        .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
     let _ =
         send(serde_json::json!({"t": "echo", "cwd": cwd, "argv": argv, "typed_argv": typed_argv}));
@@ -1432,32 +1432,6 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<String> {
         this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
         Ok(crate::out::redact_shown(text, &crate::out::secrets()).into_owned())
-    }
-
-    /// The command line this run was started with, as the task history
-    /// keeps it: the program first, each secret flag's value redacted, and
-    /// each value the TUI's variables gave it.
-    fn command_line<'v>(
-        this: Value<'v>,
-        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Vec<String>> {
-        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
-        Ok(crate::engine::store::Env::from_eval(eval)?
-            .history
-            .shown_command_line())
-    }
-
-    /// For a run the TUI typed with variables, its words as typed, redacted
-    /// as `command_line()` is but for each word that names a variable
-    /// (`$TOKEN`), kept as typed; empty for any other run.
-    fn typed_command_line<'v>(
-        this: Value<'v>,
-        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Vec<String>> {
-        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
-        Ok(crate::engine::store::Env::from_eval(eval)?
-            .history
-            .shown_typed_command_line())
     }
 
     /// How many of the CLI's lines were let go since the last call, unsent:

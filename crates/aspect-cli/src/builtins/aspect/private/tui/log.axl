@@ -875,7 +875,7 @@ def _column_shown(state: dict) -> bool:
     file open over them, the `?` list closed, its tab chosen)."""
     return _column_mode(state) != "" and state.get("latest_ms") != None and state.get("view") == None and not state.get("help") and state.get("tab", "output") == "output"
 
-def _task_start_run_ms(state: dict) -> int:
+def _task_offset_ms(state: dict) -> int:
     """When the run's task started, ms on the run's clock: what its header
     counts from too (`task_start_ms`, the `task` message's time once it
     came, else the run's start)."""
@@ -883,20 +883,21 @@ def _task_start_run_ms(state: dict) -> int:
 
 def _time_text(state: dict, ms: int, mode: str, offset: int = 0) -> str:
     """A time `ms` on the run's clock as the time column writes it: since
-    the run's task started (`_task_start_run_ms`, as the header and the closing
-    line count it; `+1m03s`, `+` first, never below `+0s`), or the time of
-    day (`14:02:11`, `offset` seconds ahead of UTC) from the run's clock
-    (`bridge_epoch_ms`)."""
+    the run's task started (`_task_offset_ms`, as the header and the
+    closing line count it; `+1m03s`, `+` first, never below `+0s`), or the
+    time of day (`14:02:11`, `offset` seconds ahead of UTC) from the run's
+    clock (`bridge_epoch_ms`)."""
     if mode == "clock":
         _, hm, seconds, _ = local_parts(state["bridge_epoch_ms"] + ms, offset)
         return hm + ":" + ("0" if seconds < 10 else "") + str(seconds)
-    return "+" + _elapsed(max(0, ms - _task_start_run_ms(state)))
+    return "+" + _elapsed(max(0, ms - _task_offset_ms(state)))
 
 def time_column_width(state: dict) -> int:
     """The cells the time column takes before each Output row, its gap
     after it included: the time of day's, or as wide as the latest time
     since the start needs (`latest_ms`, `_ELAPSED_CELLS` at least), so it
-    holds still as the view scrolls; 0 when it is not drawn (`_column_shown`)."""
+    holds still as the view scrolls; 0 when it is not drawn
+    (`_column_shown`)."""
     if not _column_shown(state):
         return 0
     if _column_mode(state) == "clock":
