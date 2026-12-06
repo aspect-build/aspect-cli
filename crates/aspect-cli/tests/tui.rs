@@ -3084,8 +3084,9 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
 
 /// A program a bridged run hands over to that leaves a grandchild writing
 /// the run's secret to its pipe as it exits: the run ends with the
-/// program's code at once, its record timed to the program's end, not to
-/// how long the grandchild was waited for; and nothing the grandchild
+/// program's code at once, its record and its `exit` timed to the
+/// program's end, not to how long the grandchild was waited for; and
+/// nothing the grandchild
 /// writes reaches the CLI's own stdout or stderr, which the TUI reads
 /// unredacted, nor any secret the bridge, `ui.jsonl` or `output.log`.
 /// Repeated, as the grandchild's last writes race the bridge's end.
@@ -3115,6 +3116,15 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
             (&exit["t"], &exit["code"]),
             (&serde_json::json!("exit"), &serde_json::json!(4)),
             "{round}: {messages:?}"
+        );
+        let task = messages
+            .iter()
+            .find(|m| m["t"] == "task")
+            .expect("a task message");
+        let (start, end) = (task["ms"].as_u64(), exit["ms"].as_u64());
+        assert!(
+            end.zip(start).is_some_and(|(e, s)| e - s < 1500),
+            "{round}: the exit timed to the grandchild's wait: {task} {exit}"
         );
         let texts = cli_texts(&messages);
         assert!(texts.iter().any(|l| l == "main"), "{round}: {texts:?}");

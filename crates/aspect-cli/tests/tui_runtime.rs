@@ -1538,6 +1538,136 @@ hands = task(implementation = _impl, summary = "x")
     );
 }
 
+/// A program a bridged run handed over to ends while the TUI reads nothing
+/// and the bridge's pipe is full: the run still ends, with the program's
+/// code, its end given up on the bridge within its bound.
+#[test]
+fn a_handed_over_programs_end_is_bounded_on_a_full_bridge() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "echo started; echo up > up.txt; sleep 1.5; exit 3"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    let mut filler = write.try_clone().expect("dup");
+    drop(write);
+    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+    // The bridge's pipe filled, as a TUI that stopped reading leaves it.
+    let fd = filler.as_raw_fd();
+    // SAFETY: flags of this test's own copy of the pipe's write end.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    let chunk = [b'x'; 4096];
+    while std::io::Write::write(&mut filler, &chunk).is_ok() {}
+    unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    drop(filler);
+    let filled = Instant::now();
+    let output = wait_output(child, 30);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(
+        filled.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        filled.elapsed()
+    );
+    drop(read);
+    let records = records(dir.path());
+    let (entry, record) = records.first().expect("a record");
+    assert_eq!(record["exit_code"], 3, "{record}");
+    let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+    assert!(ui.lines().any(|l| l.contains(r#""t":"exit""#)), "{ui}");
+}
+
+/// A second Ctrl+C while a run whose handed-over program already ended
+/// waits for what a grandchild ignoring it still writes ends the run at
+/// once, with the program's code, rather than after the wait.
+#[test]
+fn a_second_stop_ends_the_wait_for_a_handed_over_programs_grandchild() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "(trap '' INT; while :; do echo bg; sleep 0.01; done) & trap 'echo gone > gone.txt; exit 7' INT; echo up > up.txt; while :; do sleep 0.1; done"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let group = child.id() as i32;
+    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+    // SAFETY: signals to the group this test started, as the TUI's Ctrl+C.
+    unsafe { libc::kill(-group, libc::SIGINT) };
+    wait_lines(&mut child, &dir.path().join("gone.txt"), 1);
+    std::thread::sleep(Duration::from_millis(200));
+    let second = Instant::now();
+    unsafe { libc::kill(-group, libc::SIGINT) };
+    let output = wait_output_any(child, 30);
+    let took = second.elapsed();
+    // SAFETY: the grandchild left in the group this test started.
+    unsafe { libc::kill(-group, libc::SIGKILL) };
+    let _ = got.join();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(took < Duration::from_millis(1000), "{took:?}");
+}
+
+/// A grandchild of a program a bridged run handed over to that holds the
+/// pipe with an unended line: the line is the run's last, in `ui.jsonl`
+/// and in `output.log` alike.
+#[test]
+fn a_held_unended_line_reaches_the_output_files() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "(printf 'held part'; sleep 5) & sleep 0.2; exit 4"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let group = child.id() as i32;
+    let output = wait_output(child, 30);
+    // SAFETY: the grandchild left in the group this test started.
+    unsafe { libc::kill(-group, libc::SIGKILL) };
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(
+        serde_json::to_string(&got).unwrap().contains("held part"),
+        "{got:?}"
+    );
+    let records = records(dir.path());
+    let (entry, _) = records.first().expect("a record");
+    for file in ["ui.jsonl", "output.log"] {
+        let text = std::fs::read_to_string(entry.join(file)).expect(file);
+        assert!(text.contains("held part"), "{file}: {text}");
+    }
+}
+
 /// A run the TUI typed with a variable hands over to a program that prints
 /// the value: its line is redacted of it, as the run's own are, on the
 /// bridge, in `ui.jsonl` and in `output.log`.

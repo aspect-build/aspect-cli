@@ -1352,10 +1352,11 @@ fn main() -> ExitCode {
             axl_runtime::engine::route_cli_output();
             errln!("error: {message}");
             #[cfg(unix)]
-            axl_runtime::engine::bridge::finish_with(
-                true,
+            axl_runtime::engine::bridge::finish_within(
+                None,
                 2,
                 axl_runtime::engine::cancellation::blocked_stop_pending(),
+                None,
             );
             return ExitCode::from(2);
         }
