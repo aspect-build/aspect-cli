@@ -1539,13 +1539,15 @@ hands = task(implementation = _impl, summary = "x")
 }
 
 /// A program a bridged run handed over to ends while the TUI reads nothing
-/// and the bridge's pipe is full: the run still ends, with the program's
-/// code, its end given up on the bridge within its bound.
+/// and the bridge's pipe is full (filled once the program's first line and
+/// `replaced` arrived, as a TUI that stopped reading leaves it): the run
+/// still ends, with the program's code, its end given up on the bridge
+/// within its bound and kept whole in `ui.jsonl`.
 #[test]
 fn a_handed_over_programs_end_is_bounded_on_a_full_bridge() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "echo started; echo up > up.txt; sleep 1.5; exit 3"]).exec()
+    ctx.std.process.command("sh").args(["-c", "echo started; sleep 1.5; exit 3"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
@@ -1557,12 +1559,36 @@ hands = task(implementation = _impl, summary = "x")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     bridged(&mut cmd, &write, false);
-    let mut child = cmd.spawn().expect("spawn");
+    let child = cmd.spawn().expect("spawn");
     drop(cmd);
     let mut filler = write.try_clone().expect("dup");
     drop(write);
-    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-    // The bridge's pipe filled, as a TUI that stopped reading leaves it.
+    // Read until `replaced` and the program's first line came, then stop
+    // reading, the read end kept open.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut lines = std::io::BufReader::new(read);
+        let (mut replaced, mut started) = (false, false);
+        let mut line = String::new();
+        while !(replaced && started) {
+            line.clear();
+            if lines.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            replaced |= line.contains(r#""t":"replaced""#);
+            started |= replaced && line.contains(r#""started""#);
+        }
+        let _ = tx.send(lines);
+    });
+    let Ok(read) = rx.recv_timeout(Duration::from_secs(60)) else {
+        // SAFETY: a signal to the group this test started.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        panic!(
+            "no replaced and started line: {:?}",
+            wait_output_any(child, 5)
+        );
+    };
     let fd = filler.as_raw_fd();
     // SAFETY: flags of this test's own copy of the pipe's write end.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -1573,13 +1599,10 @@ hands = task(implementation = _impl, summary = "x")
     drop(filler);
     let filled = Instant::now();
     let output = wait_output(child, 30);
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    assert!(
-        filled.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        filled.elapsed()
-    );
+    let took = filled.elapsed();
     drop(read);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(took < Duration::from_secs(6), "{took:?}");
     let records = records(dir.path());
     let (entry, record) = records.first().expect("a record");
     assert_eq!(record["exit_code"], 3, "{record}");
@@ -1587,9 +1610,75 @@ hands = task(implementation = _impl, summary = "x")
     assert!(ui.lines().any(|l| l.contains(r#""t":"exit""#)), "{ui}");
 }
 
+/// A run whose handed-over program ended while a grandchild ignoring
+/// SIGINT still writes to its pipe, the CLI's signal watch slow or not
+/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`): a stop then, and a second one,
+/// end the run's wait at once, the run ending with the program's code and
+/// not cancelled, as its record says and its `exit` tells the TUI.
+#[test]
+fn a_stop_after_a_handed_over_program_ended_keeps_its_code() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "(trap '' INT; while :; do echo bg; sleep 0.01; done) & sleep 0.5; echo done > done.txt; exit 5"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    for delay in [None, Some("300")] {
+        let _ = std::fs::remove_file(dir.path().join("done.txt"));
+        let (read, write) = std::io::pipe().expect("pipe");
+        let mut cmd = cli(dir.path());
+        cmd.arg("hands")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(delay) = delay {
+            cmd.env("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS", delay);
+        }
+        bridged(&mut cmd, &write, false);
+        let mut child = cmd.spawn().expect("spawn");
+        drop(cmd);
+        drop(write);
+        let got = messages(read);
+        let group = child.id() as i32;
+        wait_lines(&mut child, &dir.path().join("done.txt"), 1);
+        std::thread::sleep(Duration::from_millis(150));
+        // SAFETY: signals to the group this test started, as the TUI's
+        // Ctrl+C.
+        unsafe { libc::kill(-group, libc::SIGINT) };
+        std::thread::sleep(Duration::from_millis(300));
+        let second = Instant::now();
+        unsafe { libc::kill(-group, libc::SIGINT) };
+        let output = wait_output_any(child, 30);
+        let took = second.elapsed();
+        // SAFETY: the grandchild left in the group this test started.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let got = got.join().expect("bridge reader");
+        assert_eq!(output.status.code(), Some(5), "delay {delay:?}: {output:?}");
+        assert!(
+            took < Duration::from_millis(1500),
+            "delay {delay:?}: {took:?}"
+        );
+        let exit = exit_of(&got);
+        assert_eq!(
+            (&exit["code"], &exit["cancelled"]),
+            (&serde_json::json!(5), &serde_json::json!(false)),
+            "delay {delay:?}: {got:?}"
+        );
+    }
+    for (_, record) in records(dir.path()) {
+        assert_eq!(
+            (&record["exit_code"], &record["cancelled"]),
+            (&serde_json::json!(5), &serde_json::json!(false)),
+            "{record}"
+        );
+    }
+}
+
 /// A second Ctrl+C while a run whose handed-over program already ended
 /// waits for what a grandchild ignoring it still writes ends the run at
-/// once, with the program's code, rather than after the wait.
+/// once, with the program's code, rather than after the wait, the CLI's
+/// signal watch slow or not (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`).
 #[test]
 fn a_second_stop_ends_the_wait_for_a_handed_over_programs_grandchild() {
     let dir = with_task(
@@ -1600,31 +1689,108 @@ fn a_second_stop_ends_the_wait_for_a_handed_over_programs_grandchild() {
 hands = task(implementation = _impl, summary = "x")
 "#,
     );
-    let (read, write) = std::io::pipe().expect("pipe");
+    for delay in [None, Some("300")] {
+        for file in ["up.txt", "gone.txt"] {
+            let _ = std::fs::remove_file(dir.path().join(file));
+        }
+        let (read, write) = std::io::pipe().expect("pipe");
+        let mut cmd = cli(dir.path());
+        cmd.arg("hands")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(delay) = delay {
+            cmd.env("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS", delay);
+        }
+        bridged(&mut cmd, &write, false);
+        let mut child = cmd.spawn().expect("spawn");
+        drop(cmd);
+        drop(write);
+        let got = messages(read);
+        let group = child.id() as i32;
+        wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+        // SAFETY: signals to the group this test started, as the TUI's
+        // Ctrl+C.
+        unsafe { libc::kill(-group, libc::SIGINT) };
+        wait_lines(&mut child, &dir.path().join("gone.txt"), 1);
+        std::thread::sleep(Duration::from_millis(200));
+        let second = Instant::now();
+        unsafe { libc::kill(-group, libc::SIGINT) };
+        let output = wait_output_any(child, 30);
+        let took = second.elapsed();
+        // SAFETY: the grandchild left in the group this test started.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let _ = got.join();
+        assert_eq!(output.status.code(), Some(7), "delay {delay:?}: {output:?}");
+        assert!(
+            took < Duration::from_millis(1500),
+            "delay {delay:?}: {took:?}"
+        );
+    }
+}
+
+/// A program a bridged run handed over to that writes faster than a slow
+/// TUI reads, and exits with output still in its pipe: `output.log` keeps
+/// every line, and what `ui.jsonl` keeps of them plus the lines it says
+/// the feed let go (`dropped`) is all of them.
+#[test]
+fn a_slow_tui_loses_none_of_a_handed_over_programs_last_lines() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "i=0; while [ $i -lt 5 ]; do seq 1 10000; i=$((i+1)); done; exit 3"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (mut read, write) = std::io::pipe().expect("pipe");
     let mut cmd = cli(dir.path());
     cmd.arg("hands")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     bridged(&mut cmd, &write, false);
-    let mut child = cmd.spawn().expect("spawn");
+    let child = cmd.spawn().expect("spawn");
     drop(cmd);
     drop(write);
-    let got = messages(read);
-    let group = child.id() as i32;
-    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-    // SAFETY: signals to the group this test started, as the TUI's Ctrl+C.
-    unsafe { libc::kill(-group, libc::SIGINT) };
-    wait_lines(&mut child, &dir.path().join("gone.txt"), 1);
-    std::thread::sleep(Duration::from_millis(200));
-    let second = Instant::now();
-    unsafe { libc::kill(-group, libc::SIGINT) };
-    let output = wait_output_any(child, 30);
-    let took = second.elapsed();
-    // SAFETY: the grandchild left in the group this test started.
-    unsafe { libc::kill(-group, libc::SIGKILL) };
-    let _ = got.join();
-    assert_eq!(output.status.code(), Some(7), "{output:?}");
-    assert!(took < Duration::from_millis(1000), "{took:?}");
+    // 4 KiB every 20 ms, till the end.
+    let slow = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while read.read(&mut buf).unwrap_or(0) > 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let output = wait_output(child, 120);
+    let _ = slow.join();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let records = records(dir.path());
+    let (entry, _) = records.first().expect("a record");
+    let numbers = |text: &str| {
+        text.lines()
+            .filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()))
+            .count()
+    };
+    let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+    assert_eq!(numbers(&log), 50000, "output.log");
+    let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+    let (mut kept, mut dropped) = (0, 0);
+    for message in ui
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+    {
+        if message["t"] == "cli" {
+            dropped += message["dropped"].as_u64().unwrap_or(0);
+            kept += message["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|l| {
+                    l[0].as_str()
+                        .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .count() as u64;
+        }
+    }
+    assert_eq!(kept + dropped, 50000, "kept {kept}, dropped {dropped}");
+    assert!(ui.lines().any(|l| l.contains(r#""t":"exit""#)), "no exit");
 }
 
 /// A grandchild of a program a bridged run handed over to that holds the

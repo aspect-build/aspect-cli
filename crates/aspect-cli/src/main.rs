@@ -1859,7 +1859,7 @@ fn install_signal_watcher() {
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            if bridge::handed_over_pid() > 0 {
+            if bridge::handed_over() {
                 stop_with_handed_over(first, origin, hangup, signals.on_ci()).await;
             }
         }
@@ -1984,7 +1984,10 @@ fn install_signal_watcher() {
 /// [`bridged_grace`] to end; past it, or on a second signal, it is killed
 /// with what is left in the run's group, its own children among them, and
 /// the run ends with the signal's code, whatever the kill did to the
-/// program (`bridge::end_handed_over`).
+/// program (`bridge::end_handed_over`). A stop that comes once the program
+/// has ended (its run passing on what it left) takes this path too: the
+/// run ends with the program's code, as its record says, and a second
+/// signal, or the grace running out, only ends that wait sooner.
 #[cfg(unix)]
 async fn stop_with_handed_over(
     first: SignalKind,
@@ -2007,7 +2010,9 @@ async fn stop_with_handed_over(
         kind = another_signal(first) => kind,
         _ = tokio::time::sleep(bridged_grace(on_ci)) => first,
     };
-    errln!("aspect-cli: exiting with code {}", kind.exit_code());
+    if bridge::handed_over_running() {
+        errln!("aspect-cli: exiting with code {}", kind.exit_code());
+    }
     axl_runtime::engine::bridge::end_handed_over(kind.exit_code());
 }
 

@@ -11,7 +11,9 @@ was shown). Each object's `t` says what it is, and `ms` when it was sent,
 in milliseconds from when the run's process took its bridge, which the
 runtime stamps on every message; the first, the `task` and the `exit`
 carry `epoch_ms` too, the wall clock as each was sent (`epoch_ms - ms`
-the wall clock at `ms` 0). A message's lines carry their own times,
+the wall clock at `ms` 0). The `exit` of a run that handed over to a
+program (`exec()`) is timed when the program ended instead, though sent
+after what it left. A message's lines carry their own times,
 `times`, as runs `[[ms, count], ...]` in order: when each line ended,
 which the CLI may send well after (a task busy in its own code drains
 them late); so a run read back times its lines and builds as they came.

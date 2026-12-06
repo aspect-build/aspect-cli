@@ -21,7 +21,7 @@
 //! The task's AXL sees the bridge as `ctx.std.bridge` ([`Bridge`]):
 //! `send()` writes a message, one JSON object a line, to the descriptor,
 //! and to `ui.jsonl` in the run's history entry (the owner's alone). Each
-//! message is stamped with when it was sent ([`Writer::stamp`]: `ms` since
+//! message is stamped with when it was sent ([`MessageLog::stamp`]: `ms` since
 //! the bridge was accepted, and on some, `epoch_ms`, the wall clock then),
 //! and redacted of the run's secrets as its output files are (the
 //! runtime's one set, [`crate::out::secrets`], which the CLI notes as it
@@ -55,6 +55,9 @@
 //! Writes are whole lines under one process-wide lock, and block while the
 //! pipe is full: a slow parent pauses the child, never kills it. Once the
 //! reader is gone a write's `EPIPE` is ignored, and nothing more is sent.
+//! `ui.jsonl` has a lock of its own, so an end bounded in time
+//! ([`finish_within`]) keeps its messages there though a send blocked on a
+//! full pipe holds the bridge's.
 
 use std::fs::File;
 use std::io::Write;
@@ -291,22 +294,33 @@ struct Accepted {
     /// When it was accepted: the `ms` of every message and line counts
     /// from it ([`ms_at`]).
     started: std::time::Instant,
-    writer: Mutex<Writer>,
+    /// The bridge's write end, held for a message's whole write. Whoever
+    /// holds both takes it before `log`.
+    pipe: Mutex<Pipe>,
+    /// How messages are stamped and kept in `ui.jsonl`, under a lock of its
+    /// own: an end that cannot take `pipe` (a send blocked on a full pipe
+    /// holds it) still keeps its messages there.
+    log: Mutex<MessageLog>,
     /// The CLI's own output, for `cli_lines()` and [`finish`].
     feed: Arc<Feed>,
 }
 
-/// The bridge's write end and the run's `ui.jsonl`.
-struct Writer {
+/// The bridge's write end.
+struct Pipe {
     out: File,
-    /// Whether a message was stamped yet: the first carries `epoch_ms`.
-    stamped: bool,
     /// The reader went (`EPIPE`), or a bounded end ran out of time
-    /// ([`Writer::deadline`]): nothing more is written to `out`.
+    /// ([`Pipe::deadline`]): nothing more is written to `out`.
     gone: bool,
     /// Set by a bounded end ([`finish_within`]): writes to `out` give up
     /// at it, `out` non-blocking from then on.
     deadline: Option<std::time::Instant>,
+}
+
+/// How the bridge's messages are stamped, and the run's `ui.jsonl` that
+/// keeps them.
+struct MessageLog {
+    /// Whether a message was stamped yet: the first carries `epoch_ms`.
+    stamped: bool,
     /// The run's `ui.jsonl`, once its history entry is known.
     ui: Option<UiLog>,
     /// The run's `ui.jsonl` could not be opened: not tried again, and
@@ -363,13 +377,10 @@ impl UiLog {
     }
 }
 
-impl Writer {
-    fn new(out: File) -> Writer {
-        Writer {
-            out,
+impl MessageLog {
+    fn new() -> MessageLog {
+        MessageLog {
             stamped: false,
-            gone: false,
-            deadline: None,
             ui: None,
             ui_failed: false,
             early: vec![],
@@ -386,16 +397,19 @@ impl Writer {
     /// `task` and the `exit`, so a reader tells the time of day of any `ms`
     /// (`epoch_ms - ms` is the wall clock at `ms` 0) though one of them be
     /// lost. One clock for every message, whether the task's AXL or the
-    /// runtime sent it. An `exit` that already has its `ms` (when the run
-    /// ended, before what it left was passed on: [`exit_message`]) keeps
-    /// it, its `epoch_ms` the wall clock at that `ms`.
-    fn stamp(&mut self, message: &mut serde_json::Value, started: std::time::Instant) {
+    /// runtime sent it. With `at`, the message is timed then rather than
+    /// now (a handed-over run's `exit`, at the program's reap, before what
+    /// it left was passed on: [`finish_within`]), its `epoch_ms` the wall
+    /// clock at that `ms`.
+    fn stamp(
+        &mut self,
+        message: &mut serde_json::Value,
+        started: std::time::Instant,
+        at: Option<std::time::Instant>,
+    ) {
         let now = std::time::SystemTime::now();
         let sent = ms_since(std::time::Instant::now(), started);
-        let ms = match message["ms"].as_u64() {
-            Some(ms) if message["t"] == "exit" => ms.min(sent),
-            _ => sent,
-        };
+        let ms = at.map_or(sent, |at| ms_since(at, started).min(sent));
         let clocked = !std::mem::replace(&mut self.stamped, true)
             || matches!(message["t"].as_str(), Some("task" | "exit"));
         message["ms"] = ms.into();
@@ -409,7 +423,7 @@ impl Writer {
 
     /// Keep `message`, redacted already ([`write_line`]), in `ui.jsonl`:
     /// written there once it is open, held until then, within
-    /// [`MAX_EARLY_UI`] ([`Writer::early`]); nothing once it could not be
+    /// [`MAX_EARLY_UI`] ([`MessageLog::early`]); nothing once it could not be
     /// opened.
     fn keep(&mut self, message: &serde_json::Value) {
         let Some(ui) = self.ui.as_mut() else {
@@ -499,7 +513,12 @@ pub fn accept(offer: Offer) {
         .set(Accepted {
             offer,
             started,
-            writer: Mutex::new(Writer::new(out)),
+            pipe: Mutex::new(Pipe {
+                out,
+                gone: false,
+                deadline: None,
+            }),
+            log: Mutex::new(MessageLog::new()),
             feed: Arc::new(Feed::default()),
         })
         .is_ok()
@@ -568,7 +587,7 @@ pub(crate) fn route(fd: i32, bytes: &[u8]) -> bool {
 
 /// Send `message` as one line, to the bridge and to the run's `ui.jsonl`
 /// (held for it until the run's history entry is known), stamped with when
-/// it was sent ([`Writer::stamp`]): the line written whole, waiting while
+/// it was sent ([`MessageLog::stamp`]): the line written whole, waiting while
 /// the pipe is full. A reader gone is no error: the line still goes to
 /// `ui.jsonl`. Nothing once [`finish`] has sent the end, or in a process
 /// that is no bridged child. A `build` or `view` message notes that the run
@@ -583,8 +602,8 @@ pub fn send(message: serde_json::Value) -> std::io::Result<()> {
     if matches!(message["t"].as_str(), Some("build" | "view")) {
         HAS_VIEW.store(true, Ordering::SeqCst);
     }
-    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
-    write_line(&mut writer, message, a.started)
+    let mut pipe = a.pipe.lock().unwrap_or_else(|p| p.into_inner());
+    write_line(a, Some(&mut pipe), message, None)
 }
 
 /// Set once this bridged child sent a `build` or `view` message: the
@@ -638,29 +657,35 @@ pub fn display() -> Option<&'static str> {
     Some(TASK_DISPLAY.get().copied().unwrap_or("pane"))
 }
 
-/// [`send`]'s write, under the writer's lock: stamped ([`Writer::stamp`],
-/// `ms` since `started`, the bridge's [`Accepted::started`]),
-/// redacted of the run's secrets ([`crate::out::secrets`]: its typed
-/// variables' values from the start, its secret flags' once its flags are
-/// read), to `ui.jsonl` ([`Writer::keep`]) and to the bridge, so the TUI
-/// shows live what a run reopened shows.
+/// [`send`]'s write, `pipe` held by the caller: stamped
+/// ([`MessageLog::stamp`], `ms` since the bridge's [`Accepted::started`],
+/// or at `at`), redacted of the run's secrets ([`crate::out::secrets`]: its
+/// typed variables' values from the start, its secret flags' once its
+/// flags are read), to `ui.jsonl` ([`MessageLog::keep`]) and to the bridge,
+/// so the TUI shows live what a run reopened shows; with no `pipe`, to
+/// `ui.jsonl` alone.
 fn write_line(
-    writer: &mut Writer,
+    a: &Accepted,
+    pipe: Option<&mut Pipe>,
     mut message: serde_json::Value,
-    started: std::time::Instant,
+    at: Option<std::time::Instant>,
 ) -> std::io::Result<()> {
-    open_ui(writer);
-    writer.stamp(&mut message, started);
-    let shown = redacted(&message, &crate::out::secrets());
-    let message = shown.as_ref().unwrap_or(&message);
-    let line = json_line(message)?;
-    writer.keep(message);
-    if writer.gone {
+    let line = {
+        let mut log = a.log.lock().unwrap_or_else(|p| p.into_inner());
+        log.open_ui();
+        log.stamp(&mut message, a.started, at);
+        let shown = redacted(&message, &crate::out::secrets());
+        let message = shown.as_ref().unwrap_or(&message);
+        let line = json_line(message)?;
+        log.keep(message);
+        line
+    };
+    let Some(pipe) = pipe.filter(|p| !p.gone) else {
         return Ok(());
-    }
-    let wrote = match writer.deadline {
-        Some(deadline) => write_by(&mut writer.out, &line, deadline),
-        None => writer.out.write_all(&line),
+    };
+    let wrote = match pipe.deadline {
+        Some(deadline) => write_before(&mut pipe.out, &line, deadline),
+        None => pipe.out.write_all(&line),
     };
     match wrote {
         Ok(()) => Ok(()),
@@ -670,7 +695,7 @@ fn write_line(
                 std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::TimedOut
             ) =>
         {
-            writer.gone = true;
+            pipe.gone = true;
             Ok(())
         }
         Err(e) => Err(e),
@@ -679,7 +704,11 @@ fn write_line(
 
 /// Write `bytes` to `out`, non-blocking, waiting for room until `deadline`
 /// at most: past it, `TimedOut`, what was written of them left cut short.
-fn write_by(out: &mut File, mut bytes: &[u8], deadline: std::time::Instant) -> std::io::Result<()> {
+fn write_before(
+    out: &mut File,
+    mut bytes: &[u8],
+    deadline: std::time::Instant,
+) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     while !bytes.is_empty() {
         match out.write(bytes) {
@@ -695,7 +724,7 @@ fn write_by(out: &mut File, mut bytes: &[u8], deadline: std::time::Instant) -> s
                     events: libc::POLLOUT,
                     revents: 0,
                 };
-                // SAFETY: poll of one descriptor this writer owns.
+                // SAFETY: poll of one descriptor the bridge's pipe owns.
                 unsafe { libc::poll(&mut room, 1, left.as_millis().max(1) as i32) };
             }
             Err(e) => return Err(e),
@@ -704,15 +733,17 @@ fn write_by(out: &mut File, mut bytes: &[u8], deadline: std::time::Instant) -> s
     Ok(())
 }
 
-/// Open the run's `ui.jsonl` once its history entry is known
-/// ([`crate::out::kept_output`], [`Writer::open_ui_at`]), unless it could
-/// not be opened before.
-fn open_ui(writer: &mut Writer) {
-    if writer.ui.is_none()
-        && !writer.ui_failed
-        && let Some((ansi, _)) = crate::out::kept_output()
-    {
-        writer.open_ui_at(&ansi.with_file_name(UI_LOG));
+impl MessageLog {
+    /// Open the run's `ui.jsonl` once its history entry is known
+    /// ([`crate::out::kept_output`], [`MessageLog::open_ui_at`]), unless it
+    /// could not be opened before.
+    fn open_ui(&mut self) {
+        if self.ui.is_none()
+            && !self.ui_failed
+            && let Some((ansi, _)) = crate::out::kept_output()
+        {
+            self.open_ui_at(&ansi.with_file_name(UI_LOG));
+        }
     }
 }
 
@@ -1053,16 +1084,17 @@ fn take_times(entries: &mut [serde_json::Value]) -> serde_json::Value {
 /// "code": N, "cancelled": B}` ([`exit_message`]), `cancelled` whether the
 /// run was stopped as its root token records it. From then on the CLI's
 /// own output goes to fds 1 and 2 again; a handed-over program's still
-/// coming is dropped (`process.rs`'s `forward_to_bridge`). With `wait`
-/// the end takes as long as it takes, as any send does; without it (a
-/// forced exit) [`FORCED_END_WAIT`] at most ([`finish_within`]). Nothing,
-/// and no wait on the stop's watcher, for a process with no bridge.
+/// coming no longer reaches the feed (`process.rs`'s `forward_to_bridge`).
+/// With `wait` the end takes as long as it takes, as any send does;
+/// without it (a forced exit) [`FORCED_END_BOUND`] at most
+/// ([`finish_within`]). Nothing, and no wait on the stop's watcher, for a
+/// process with no bridge.
 pub fn finish(wait: bool, code: u8) {
     if ACCEPTED.get().is_none() {
         return;
     }
     finish_within(
-        (!wait).then_some(FORCED_END_WAIT),
+        (!wait).then_some(FORCED_END_BOUND),
         code,
         root_cancelled(),
         None,
@@ -1075,70 +1107,73 @@ pub fn finish(wait: bool, code: u8) {
 /// watcher recorded it, as its record does; a bad `--tui` argument, before
 /// any handler, a SIGINT held blocked,
 /// [`crate::engine::cancellation::blocked_stop_pending`]), its `exit`
-/// timed `ended` where given (when a handed-over program was reaped,
-/// before what it left was passed on).
+/// timed at `reaped_at` where given (a handed-over program's reap, before
+/// what it left was passed on).
 ///
 /// With `within`, the whole end takes that long at most, for a caller
-/// about to exit: the writer's lock is waited for until then (a send
-/// holds it for a moment, but one blocked on a full pipe, a TUI that
-/// stopped reading, for as long as that stays so), past which the end is
-/// skipped and the TUI reads the run's end from how the process exited;
-/// and once it is held, the bridge is written to without blocking, given
-/// up on at the same deadline, `ui.jsonl` still getting every message of
-/// the end. A message cut short on the bridge, by that deadline or by the
-/// process exiting while a send was writing it, is dropped by its reader
-/// as a line that is no JSON (`child.axl`'s `json.try_decode`); an end
-/// skipped leaves `ui.jsonl` without its `exit`, the run's record saying
-/// how it ended.
+/// about to exit. The bridge's pipe is waited for until then (a send holds
+/// it for a moment, but one blocked on a full pipe, a TUI that stopped
+/// reading, for as long as that stays so); once held, it is written to
+/// without blocking, given up on at the same deadline; and where it never
+/// comes, the end goes to `ui.jsonl` alone, which has a lock of its own,
+/// the TUI reading the run's end from how the process exited. Either way
+/// `ui.jsonl` gets every message of the end. A message cut short on the
+/// bridge, by that deadline or by the process exiting while a send was
+/// writing it, is dropped by its reader as a line that is no JSON
+/// (`child.axl`'s `json.try_decode`).
 pub fn finish_within(
     within: Option<std::time::Duration>,
     code: u8,
     cancelled: bool,
-    ended: Option<std::time::Instant>,
+    reaped_at: Option<std::time::Instant>,
 ) {
     let Some(a) = ACCEPTED.get() else {
         return;
     };
     let deadline = within.map(|w| std::time::Instant::now() + w);
-    let mut writer = match deadline {
-        None => a.writer.lock().unwrap_or_else(|p| p.into_inner()),
+    let mut pipe = match deadline {
+        None => Some(a.pipe.lock().unwrap_or_else(|p| p.into_inner())),
         Some(deadline) => loop {
-            match a.writer.try_lock() {
-                Ok(w) => break w,
-                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+            match a.pipe.try_lock() {
+                Ok(p) => break Some(p),
+                Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
                 Err(std::sync::TryLockError::WouldBlock)
                     if std::time::Instant::now() < deadline =>
                 {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                Err(std::sync::TryLockError::WouldBlock) => return,
+                Err(std::sync::TryLockError::WouldBlock) => break None,
             }
         },
     };
     if FINISHED.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(deadline) = deadline {
+    if let (Some(pipe), Some(deadline)) = (pipe.as_mut(), deadline) {
         use std::os::fd::AsRawFd;
         // SAFETY: flags of the bridge's own write end, which nothing this
         // process runs shares (closed on exec).
         unsafe {
-            let fd = writer.out.as_raw_fd();
+            let fd = pipe.out.as_raw_fd();
             libc::fcntl(
                 fd,
                 libc::F_SETFL,
                 libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
             );
         }
-        writer.deadline = Some(deadline);
+        pipe.deadline = Some(deadline);
     }
-    send_cli_lines(&mut writer, a.started, true);
-    let exit = exit_message(code, cancelled, ended.map(|at| ms_since(at, a.started)));
-    let _ = write_line(&mut writer, exit, a.started);
+    send_cli_lines(a, pipe.as_deref_mut(), true);
+    let _ = write_line(
+        a,
+        pipe.as_deref_mut(),
+        exit_message(code, cancelled),
+        reaped_at,
+    );
 }
 
 /// How long a forced end ([`finish`] without `wait`) takes at most.
-const FORCED_END_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+const FORCED_END_BOUND: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The CLI's lines that ended since the last drain, sent now, as
 /// `feature/bridge.axl`'s hooks send them while the task's AXL runs: for a
@@ -1149,24 +1184,24 @@ pub fn send_cli_lines_now() -> bool {
     let Some(a) = ACCEPTED.get() else {
         return false;
     };
-    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
+    let mut pipe = a.pipe.lock().unwrap_or_else(|p| p.into_inner());
     if FINISHED.load(Ordering::SeqCst) {
         return false;
     }
-    send_cli_lines(&mut writer, a.started, false);
+    send_cli_lines(a, Some(&mut pipe), false);
     true
 }
 
 /// The CLI's own lines since the last drain (with `ended`, a line still
 /// being written too: what is left of them), as [`cli_messages`] of at
-/// most [`MAX_MESSAGE_BYTES`] each, under the writer's lock.
-fn send_cli_lines(writer: &mut Writer, started: std::time::Instant, ended: bool) {
-    open_ui(writer);
+/// most [`MAX_MESSAGE_BYTES`] each, written as [`write_line`] writes them
+/// (`pipe` held by the caller; with none, to `ui.jsonl` alone).
+fn send_cli_lines(a: &Accepted, mut pipe: Option<&mut Pipe>, ended: bool) {
     let secrets = crate::out::secrets();
     let lines = cli_lines(ended, &secrets);
     let dropped = CLI_DROPPED.swap(0, Ordering::SeqCst);
     for message in cli_messages(lines, dropped, MAX_MESSAGE_BYTES, &secrets) {
-        let _ = write_line(writer, message, started);
+        let _ = write_line(a, pipe.as_deref_mut(), message, None);
     }
 }
 
@@ -1193,9 +1228,24 @@ pub fn handing_over() -> bool {
     HANDING_OVER.load(Ordering::SeqCst)
 }
 
-/// Note the program a bridged run handed itself over to ([`HANDED_OVER_PID`]).
+/// Note the program a bridged run handed itself over to ([`HANDED_OVER_PID`]),
+/// 0 once it was reaped.
 pub fn set_handed_over(pid: i32) {
+    if pid > 0 {
+        HANDED_OVER.store(true, Ordering::SeqCst);
+    }
     HANDED_OVER_PID.store(pid, Ordering::SeqCst);
+}
+
+/// Set once a bridged run handed itself over to a program that started
+/// ([`set_handed_over`]); never cleared.
+static HANDED_OVER: AtomicBool = AtomicBool::new(false);
+
+/// Whether this run handed itself over to a program that started: the
+/// run's end is that program's, before and after it was reaped, which a
+/// stop takes its own path to ([`end_handed_over`]).
+pub fn handed_over() -> bool {
+    HANDED_OVER.load(Ordering::SeqCst)
 }
 
 /// The program a bridged run handed itself over to, 0 for none or once it
@@ -1355,7 +1405,7 @@ pub fn end_handed_over(code: u8) -> ! {
         }
     }
     crate::engine::history::hand_over_ended(code, true);
-    finish_within(Some(FORCED_END_WAIT), code, true, None);
+    finish_within(Some(FORCED_END_BOUND), code, true, None);
     crate::engine::temp_console::end();
     // Not yet reaped, as the program had not ended: its pid is its own.
     let pid = handed_over_pid();
@@ -1429,12 +1479,17 @@ pub fn before_exec() {
     let Some(a) = ACCEPTED.get() else {
         return;
     };
-    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
+    let mut pipe = a.pipe.lock().unwrap_or_else(|p| p.into_inner());
     if FINISHED.load(Ordering::SeqCst) {
         return;
     }
-    send_cli_lines(&mut writer, a.started, true);
-    let _ = write_line(&mut writer, serde_json::json!({"t": "replaced"}), a.started);
+    send_cli_lines(a, Some(&mut pipe), true);
+    let _ = write_line(
+        a,
+        Some(&mut pipe),
+        serde_json::json!({"t": "replaced"}),
+        None,
+    );
 }
 
 /// Whether the run was stopped as its root token records it (a SIGINT,
@@ -1450,15 +1505,10 @@ fn root_cancelled() -> bool {
 /// "closing_line_printed": C}`, `code` the process's exit code,
 /// `cancelled` whether its run was stopped and `closing_line_printed`
 /// whether its console printed the task's closing line
-/// ([`note_closing_line`]); with `ms`, when the run ended, which its stamp
-/// keeps ([`Writer::stamp`]).
-fn exit_message(code: u8, cancelled: bool, ms: Option<u64>) -> serde_json::Value {
+/// ([`note_closing_line`]).
+fn exit_message(code: u8, cancelled: bool) -> serde_json::Value {
     let printed = closing_line_printed().unwrap_or(false);
-    let mut exit = serde_json::json!({"t": "exit", "code": code, "cancelled": cancelled, "closing_line_printed": printed});
-    if let Some(ms) = ms {
-        exit["ms"] = ms.into();
-    }
-    exit
+    serde_json::json!({"t": "exit", "code": code, "cancelled": cancelled, "closing_line_printed": printed})
 }
 
 /// Tell the TUI that this bridged child's task `id` started: `{"t":
@@ -1530,7 +1580,7 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
     /// `output_feed()`'s `seqs`, and `ms` when it ended, in the `ms` of the
     /// bridge's messages. A line past 64 KiB is cut as it is written,
     /// ending short of any part of the task's secret values the cut split,
-    /// then `…`.
+    /// and ends with `…`.
     /// What is left at the end goes to the TUI by itself.
     ///
     /// With `max_chars`, a line whose entry alone would take more than that
@@ -1911,9 +1961,9 @@ mod tests {
         );
     }
 
-    /// A writer whose bridge goes nowhere, for what it keeps in `ui.jsonl`.
-    fn writer() -> Writer {
-        Writer::new(File::create("/dev/null").unwrap())
+    /// A message log, for what it keeps in `ui.jsonl`.
+    fn writer() -> MessageLog {
+        MessageLog::new()
     }
 
     /// The messages `path`, a `ui.jsonl`, holds.
@@ -2033,11 +2083,11 @@ mod tests {
         let mut second = serde_json::json!({"t": "cli", "lines": []});
         let mut task = serde_json::json!({"t": "task", "id": "x"});
         let mut exit = serde_json::json!({"t": "exit", "code": 0});
-        writer.stamp(&mut first, started);
+        writer.stamp(&mut first, started, None);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        writer.stamp(&mut second, started);
-        writer.stamp(&mut task, started);
-        writer.stamp(&mut exit, started);
+        writer.stamp(&mut second, started, None);
+        writer.stamp(&mut task, started, None);
+        writer.stamp(&mut exit, started, None);
         let (a, b) = (
             first["ms"].as_u64().unwrap(),
             second["ms"].as_u64().unwrap(),

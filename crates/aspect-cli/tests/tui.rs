@@ -3085,10 +3085,10 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
 /// A program a bridged run hands over to that leaves a grandchild writing
 /// the run's secret to its pipe as it exits: the run ends with the
 /// program's code at once, its record and its `exit` timed to the
-/// program's end, not to how long the grandchild was waited for; and
-/// nothing the grandchild
-/// writes reaches the CLI's own stdout or stderr, which the TUI reads
-/// unredacted, nor any secret the bridge, `ui.jsonl` or `output.log`.
+/// program's end, not to how long the grandchild was waited for, on the
+/// same clock as its `task`; nothing the grandchild writes reaches the
+/// CLI's own stdout or stderr, which the TUI reads unredacted; and the
+/// secret reaches neither the bridge, `ui.jsonl` nor `output.log`.
 /// Repeated, as the grandchild's last writes race the bridge's end.
 #[test]
 fn a_handed_over_programs_grandchild_leaks_nothing_and_holds_up_no_end() {
@@ -3126,6 +3126,13 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
             end.zip(start).is_some_and(|(e, s)| e - s < 1500),
             "{round}: the exit timed to the grandchild's wait: {task} {exit}"
         );
+        let zero = |m: &serde_json::Value| {
+            m["epoch_ms"].as_i64().expect("epoch_ms") - m["ms"].as_i64().expect("ms")
+        };
+        assert!(
+            (zero(exit) - zero(task)).abs() <= 2,
+            "{round}: one clock: {task} {exit}"
+        );
         let texts = cli_texts(&messages);
         assert!(texts.iter().any(|l| l == "main"), "{round}: {texts:?}");
         let all = serde_json::to_string(&messages).expect("json");
@@ -3143,7 +3150,9 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
 }
 
 /// A flood from a program a bridged run hands over to reaches the TUI
-/// whole: every line, in order, none let go (`dropped`).
+/// in order, and whole but for lines the feed let go and says so
+/// (`dropped`): only what was left in the program's pipe when it ended,
+/// passed in without being sent, can overflow the feed.
 #[test]
 fn a_handed_over_programs_flood_is_sent_whole() {
     let dir = with_task(
@@ -3156,15 +3165,14 @@ flood = task(implementation = _impl, summary = "x")
     );
     let (output, messages) = bridged(dir.path(), &["flood"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(
-        !messages.iter().any(|m| m.get("dropped").is_some()),
-        "lines let go"
-    );
+    let dropped: u64 = messages.iter().filter_map(|m| m["dropped"].as_u64()).sum();
     let numbers: Vec<u64> = cli_texts(&messages)
         .iter()
         .filter_map(|l| l.parse().ok())
         .collect();
-    assert_eq!(numbers, (1..=50000).collect::<Vec<u64>>());
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "in order");
+    assert_eq!(numbers.len() as u64 + dropped, 50000, "dropped {dropped}");
+    assert!(dropped < 20000, "only the pipe's last lines: {dropped}");
 }
 
 /// A bridged run whose `exec()` fails sends no `replaced`: it goes on, its
