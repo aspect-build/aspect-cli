@@ -931,10 +931,12 @@ impl Command {
 
     /// `exec()` in a run the TUI shows: the program run as this process's
     /// child in its process group, with this process's stdin and signal
-    /// dispositions as an exec would leave them, `end_record` once it was
-    /// spawned, before it counts as the run's ([`bridge::handed_over_to`]),
-    /// so a stop that ends it finds the run's record ended for it, and
-    /// `started` once it does (the TUI told), then waited for, its end
+    /// dispositions as an exec would leave them, `spawned` once it was
+    /// spawned (the run's record ended for it, whether the exec is the
+    /// run's end), before it counts as the run's
+    /// ([`bridge::handed_over_to`]), so a stop that ends it finds the
+    /// record ended for it, and `started` once it does (the TUI told),
+    /// then waited for, its end
     /// written to the record (its code, 128 + the signal that killed it,
     /// and whether the run was stopped:
     /// [`crate::engine::history::hand_over_ended`]),
@@ -991,7 +993,7 @@ impl Command {
     fn hand_over_bridged(
         &self,
         colour: bool,
-        end_record: impl FnOnce(),
+        spawned: impl FnOnce() -> bool,
         started: impl FnOnce(),
     ) -> anyhow::Error {
         use std::io::Write;
@@ -1046,30 +1048,37 @@ impl Command {
             .store(!stopped_before, std::sync::atomic::Ordering::SeqCst);
         self.exec_reset
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let spawned = cmd.spawn();
+        let spawn = cmd.spawn();
         self.exec_reset
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.reraise_early_stop
             .store(false, std::sync::atomic::Ordering::SeqCst);
         plan.drop_write_ends_from(&mut cmd);
-        if spawned.is_err() {
+        if spawn.is_err() {
             undo(&mut cmd);
         }
         drop(cmd);
-        let mut child = match spawned {
+        let mut child = match spawn {
             Ok(child) => child,
             Err(err) => {
                 bridge::hand_over_failed();
                 return anyhow!("failed to exec command {}: {err}", self.describe());
             }
         };
-        end_record();
-        if !bridge::handed_over_to(child.id() as i32) {
-            // The run is ending while it started: it never runs as the
-            // run's, and the task goes no further.
+        // The run is ending while it started (the hand-over closed, or a
+        // forced exit ending the record): the program never runs as the
+        // run's, and the task goes no further.
+        let refuse = |mut child: process::Child| -> ! {
             let _ = child.kill();
             let _ = child.wait();
+            bridge::hand_over_failed();
             bridge::park_until_exit();
+        };
+        if bridge::hand_over_closed() || !spawned() {
+            refuse(child);
+        }
+        if !bridge::handed_over_to(child.id() as i32) {
+            refuse(child);
         }
         if let Some(delay) = test_hand_over_delay("ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS") {
             std::thread::sleep(delay);
@@ -1125,7 +1134,7 @@ impl Command {
         let sends_until = reaped_at + FORWARD_BOUND;
         bridge::bound_sends(sends_until);
         for f in forwarders.iter().filter(|f| !f.handle.is_finished()) {
-            f.activity.note_left();
+            f.activity.note_leftovers();
         }
         let code = status
             .signal()
@@ -1588,10 +1597,10 @@ struct Activity {
     /// How many bytes it read ([`forward_to_bridge`]'s count).
     read_bytes: std::sync::atomic::AtomicU64,
     /// The pipe it reads, where its owner asks how much is left in it
-    /// ([`Activity::note_left`]).
+    /// ([`Activity::note_leftovers`]).
     pipe_fd: std::sync::OnceLock<i32>,
     /// The count of bytes read the child's leftovers end at, once noted
-    /// ([`Activity::note_left`]); 0 for none.
+    /// ([`Activity::note_leftovers`]); 0 for none.
     left_until: std::sync::atomic::AtomicU64,
 }
 
@@ -1601,7 +1610,7 @@ impl Activity {
     /// forwarder lets it read ([`settle_forwarders`]); what comes after is
     /// a grandchild's.
     #[cfg(unix)]
-    fn note_left(&self) {
+    fn note_leftovers(&self) {
         use std::sync::atomic::Ordering::SeqCst;
         let Some(&fd) = self.pipe_fd.get() else {
             return;
@@ -1615,7 +1624,7 @@ impl Activity {
     }
 
     /// Whether it has yet to read what its child left in its pipe
-    /// ([`Activity::note_left`]).
+    /// ([`Activity::note_leftovers`]).
     fn owes_leftovers(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.read_bytes.load(SeqCst) < self.left_until.load(SeqCst)
@@ -1679,7 +1688,7 @@ pub const FORWARD_BOUND: Duration = Duration::from_secs(2);
 /// has been quiet for [`FORWARD_GRACE`] since the reap, until `deadline`
 /// at most, or until `cancelled`; one still running then is left to
 /// finish at the CLI's exit ([`leave_running`]). What the child itself
-/// left in a pipe, where noted ([`Activity::note_left`]), is waited for
+/// left in a pipe, where noted ([`Activity::note_leftovers`]), is waited for
 /// past `deadline`, for [`FORWARD_BOUND`] more at most: however loaded the
 /// machine, its last lines are passed on.
 fn settle_forwarders(
@@ -2176,10 +2185,13 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// defer, hook or closing line. A task that keeps history has its
     /// output files written out and its record ended first, as a run that
     /// handed over: no exit code, its outcome `replaced` and its closing
-    /// line `replaced by <program> (exec)`. Returns only by failing, when
-    /// the exec does (no such program; the record then running again, this
-    /// process in the directory it was in), or for a command with `bridge()`
-    /// or `process_group(...)`, refused before anything. Unix only.
+    /// line `replaced by <program> (exec)`; where a stop's forced exit is
+    /// ending the run meanwhile (a second Ctrl+C), the record is its to
+    /// end, and nothing replaces this process before it exits. Returns
+    /// only by failing, when the exec does (no such program; the record
+    /// then running again, this process in the directory it was in), or
+    /// for a command with `bridge()` or `process_group(...)`, refused
+    /// before anything. Unix only.
     ///
     /// In a run the TUI shows (a bridged child), the program does not take
     /// this process's place: it runs as this process's child, in its
@@ -2220,18 +2232,22 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
             if bridge::accepted().is_some() {
                 let summary = cmd.summary();
                 let colour = crate::color::stdout_supports_color();
+                if ending {
+                    history.prepare_for_exec();
+                }
                 return Err(cmd.hand_over_bridged(
                     colour,
-                    || {
-                        if ending {
-                            history.end_for_exec(&format!("replaced by {summary} (exec)"));
-                        }
-                    },
+                    || !ending || history.end_for_exec(&format!("replaced by {summary} (exec)")),
                     bridge::before_exec,
                 ));
             }
             if ending {
-                history.end_for_exec(&format!("replaced by {} (exec)", cmd.summary()));
+                history.prepare_for_exec();
+                if !history.end_for_exec(&format!("replaced by {} (exec)", cmd.summary())) {
+                    // A forced exit is ending the run and its record: nothing
+                    // replaces this process before it has.
+                    bridge::park_until_exit();
+                }
             }
             let err = cmd.exec_replacing();
             if ending {

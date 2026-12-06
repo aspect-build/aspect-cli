@@ -1475,6 +1475,11 @@ pub fn close_hand_over() -> bool {
     true
 }
 
+/// Whether a stop's backstop closed the hand-over ([`close_hand_over`]).
+pub fn hand_over_closed() -> bool {
+    hand_over().stage == Stage::Closed
+}
+
 /// Whether a bridged run is starting the program it hands itself over to.
 pub fn handing_over() -> bool {
     hand_over().stage == Stage::Starting
@@ -1621,7 +1626,8 @@ pub fn handed_over_end_asked() -> bool {
 /// killed first. Where this process leads its own group (as a run the TUI
 /// starts does), everything left in that group, the program's own children
 /// among them, is killed as it exits ([`kill_group_after_exit`]). Called
-/// only where a program was handed over to.
+/// only where a program was handed over to; were it not, the run would
+/// end with `code` all the same, nothing killed.
 ///
 /// A program that has exited (its exit seen by the waiting thread or not
 /// yet) is not killed: the run ends with its own code, and this call waits
@@ -1641,16 +1647,22 @@ pub fn end_handed_over(code: u8) -> ! {
                 drop(state);
                 park_until_exit();
             }
-            Stage::Killing(_) | Stage::Idle | Stage::Starting | Stage::Closed => {
+            Stage::Killing(_) => {
                 drop(state);
                 park_until_exit();
+            }
+            Stage::Idle | Stage::Starting | Stage::Closed => {
+                debug_assert!(false, "no program was handed over to: {:?}", state.stage);
+                0
             }
         }
     };
     // `Killing`: the waiting thread never reaps it, so its pid is its own.
     // Killed first, so what it writes stops before the end is sent.
-    // SAFETY: a signal to this process's own child.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    if pid > 0 {
+        // SAFETY: a signal to this process's own child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
     crate::errln!("aspect-cli: exiting with code {code}");
     crate::engine::history::hand_over_ended(code, true);
     finish_by(
