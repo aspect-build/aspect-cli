@@ -55,7 +55,8 @@ fn run_with(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
 
 /// [`run`], with `files` (path under the repo root, content) added to an
 /// empty `MODULE.aspect` and [`TASKS`] in `.aspect/tasks.axl`, either of
-/// which `files` may replace.
+/// which `files` may replace. Content starting [`LINK`] makes a link to
+/// the rest of it.
 fn run_in_repo(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
@@ -65,7 +66,10 @@ fn run_in_repo(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
     for (name, content) in files {
         let path = dir.path().join(name);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
-        std::fs::write(path, content).expect(name);
+        match content.strip_prefix(LINK) {
+            Some(target) => std::os::unix::fs::symlink(target, &path).expect(name),
+            None => std::fs::write(path, content).expect(name),
+        }
     }
     let mut env = base_env();
     for var in ["LANG", "LC_ALL", "LC_CTYPE"] {
@@ -261,12 +265,14 @@ struct Clash {
 }
 
 /// `files` as the repo holds them: each `.axl` file after the `_impl` all
-/// of them may use.
+/// of them may use, and a link ([`LINK`]) as it is.
 fn repo_files(files: &[(&str, &str)]) -> Vec<(String, String)> {
     files
         .iter()
         .map(|(name, body)| {
-            let body = if name.ends_with(".axl") {
+            let body = if body.starts_with(LINK) {
+                body.to_string()
+            } else if name.ends_with(".axl") {
                 format!("def _impl(ctx):\n    return 0\n\n{body}\n")
             } else {
                 format!("{body}\n")
@@ -291,7 +297,8 @@ const CLASHES: &[Clash] = &[
             "fast = task(group = [\"build\"], summary = \"Mine.\", implementation = _impl)",
         )],
         error: "error: group \"build\" (of task \"build fast\" in .aspect/mine.axl) conflicts \
-                with the built-in task \"build\" in @aspect//build.axl; rename the group",
+                with the built-in task \"build\" in @aspect//build.axl; rename the group in every \
+                task that uses it",
         fix: &[(
             ".aspect/mine.axl",
             "fast = task(group = [\"mine\"], summary = \"Mine.\", implementation = _impl)",
@@ -346,8 +353,26 @@ const CLASHES: &[Clash] = &[
         )],
         error: "error: task \"build\" (from @aspect//build.axl) re-exported by \
                 .aspect/mine.axl conflicts with the built-in task \"build\" in \
-                @aspect//build.axl; drop the export in .aspect/mine.axl",
-        fix: &[(".aspect/mine.axl", "")],
+                @aspect//build.axl",
+        fix: &[],
+    },
+    // The same, with another repo file loading the export, which dropping
+    // it would break.
+    Clash {
+        files: &[
+            (
+                ".aspect/mine.axl",
+                "load(\"@aspect//build.axl\", _b = \"build\")\n\nbuild = _b",
+            ),
+            (
+                ".aspect/fast.axl",
+                "load(\"./mine.axl\", \"build\")\n\n_build = build",
+            ),
+        ],
+        error: "error: task \"build\" (from @aspect//build.axl) re-exported by \
+                .aspect/mine.axl conflicts with the built-in task \"build\" in \
+                @aspect//build.axl",
+        fix: &[],
     },
     // An index file, the only registration of a repo task.
     Clash {
@@ -392,8 +417,8 @@ const CLASHES: &[Clash] = &[
         ],
         error: "error: task \"t\" (from @dep//tasks.axl) re-exported by .aspect/x.axl \
                 conflicts with task \"t\" (from @dep//tasks.axl) re-exported by \
-                @dep//index.axl; drop the export in .aspect/x.axl",
-        fix: &[(".aspect/x.axl", "")],
+                @dep//index.axl",
+        fix: &[],
     },
     // A re-export that loads, and so registers, before the task's own file.
     Clash {
@@ -402,8 +427,8 @@ const CLASHES: &[Clash] = &[
             (".aspect/b.axl", "load(\"./z.axl\", _t = \"t\")\n\nt = _t"),
         ],
         error: "error: task \"t\" in .aspect/z.axl conflicts with task \"t\" (from \
-                .aspect/z.axl) re-exported by .aspect/b.axl; drop the export in .aspect/b.axl",
-        fix: &[(".aspect/b.axl", "")],
+                .aspect/z.axl) re-exported by .aspect/b.axl",
+        fix: &[],
     },
     // A chain of re-exports: dropping either one leaves the other.
     Clash {
@@ -547,6 +572,23 @@ const CLASHES: &[Clash] = &[
                 conflicts with the built-in task \"build\" in @aspect//build.axl",
         fix: &[],
     },
+    // The repo's own `use_task` of a file in a local dependency's folder,
+    // through a link.
+    Clash {
+        files: &[
+            (
+                "MODULE.aspect",
+                "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks = True)\n\
+                 use_task(\"tools/link/tasks.axl\", \"t\")",
+            ),
+            ("tools/link", "-> ../dep"),
+            ("dep/MODULE.aspect", "use_task(\"tasks.axl\", \"t\")"),
+            ("dep/tasks.axl", T),
+        ],
+        error: "error: task \"t\" (from tools/link/tasks.axl) used by MODULE.aspect conflicts \
+                with task \"t\" in @dep//tasks.axl",
+        fix: &[],
+    },
     // A dependency's task named like a built-in one.
     Clash {
         files: &[
@@ -560,6 +602,9 @@ const CLASHES: &[Clash] = &[
     },
 ];
 
+/// What content of a file in [`run_in_repo`] starts with to make it a link
+/// to the rest.
+const LINK: &str = "-> ";
 /// A task the repo defines, named like a built-in one.
 const MINE: &str = "build = task(summary = \"Mine.\", implementation = _impl)";
 /// [`MINE`] renamed.
@@ -580,39 +625,73 @@ const DEP: &str = "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks 
 #[test]
 fn a_name_clash_names_both_definitions_and_its_fix_clears_it() {
     for clash in CLASHES {
-        let files = repo_files(clash.files);
-        let files: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(n, b)| (n.as_str(), b.as_str()))
-            .collect();
-        let output = run_in_repo(&files, &["scratch"], "en_US.UTF-8");
-        let err = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{files:?}: {err}");
-        assert_eq!(err.trim_end(), clash.error, "{files:?}");
-        if clash.fix.is_empty() {
-            assert!(!clash.error.contains("; "), "{}", clash.error);
-            continue;
-        }
-        let fixed: Vec<(&str, &str)> = clash
-            .files
-            .iter()
-            .filter(|(name, _)| !clash.fix.iter().any(|(fixed, _)| fixed == name))
-            .chain(clash.fix.iter())
-            .copied()
-            .collect();
-        let fixed = repo_files(&fixed);
-        let fixed: Vec<(&str, &str)> = fixed
-            .iter()
-            .map(|(n, b)| (n.as_str(), b.as_str()))
-            .collect();
-        let output = run_in_repo(&fixed, &["scratch"], "en_US.UTF-8");
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{fixed:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        check_clash(clash);
     }
+}
+
+/// A repo use_task's path spelt in another case reaches a local
+/// dependency's folder on a case-insensitive filesystem, as macOS has by
+/// default, and is in the module: no hint.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_use_task_spelt_in_another_case_into_a_dependency_has_no_hint() {
+    let probe = tempfile::tempdir().expect("temp dir");
+    std::fs::write(probe.path().join("x"), "").expect("x");
+    if !probe.path().join("X").exists() {
+        return;
+    }
+    check_clash(&Clash {
+        files: &[
+            (
+                "MODULE.aspect",
+                "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks = True)\n\
+                 use_task(\"DEP/tasks.axl\", \"t\")",
+            ),
+            ("dep/MODULE.aspect", "use_task(\"tasks.axl\", \"t\")"),
+            ("dep/tasks.axl", T),
+        ],
+        error: "error: task \"t\" (from DEP/tasks.axl) used by MODULE.aspect conflicts with \
+                task \"t\" in @dep//tasks.axl",
+        fix: &[],
+    });
+}
+
+/// Run `aspect scratch` in a repo with `clash`'s files: it fails with
+/// `clash.error` alone, then, for a clash with a hint, passes once the fix
+/// is made, and one with no hint has none in its error.
+fn check_clash(clash: &Clash) {
+    let files = repo_files(clash.files);
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_str()))
+        .collect();
+    let output = run_in_repo(&files, &["scratch"], "en_US.UTF-8");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{files:?}: {err}");
+    assert_eq!(err.trim_end(), clash.error, "{files:?}");
+    if clash.fix.is_empty() {
+        assert!(!clash.error.contains("; "), "{}", clash.error);
+        return;
+    }
+    let fixed: Vec<(&str, &str)> = clash
+        .files
+        .iter()
+        .filter(|(name, _)| !clash.fix.iter().any(|(fixed, _)| fixed == name))
+        .chain(clash.fix.iter())
+        .copied()
+        .collect();
+    let fixed = repo_files(&fixed);
+    let fixed: Vec<(&str, &str)> = fixed
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_str()))
+        .collect();
+    let output = run_in_repo(&fixed, &["scratch"], "en_US.UTF-8");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{fixed:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
