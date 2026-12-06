@@ -193,14 +193,14 @@ impl CmdError {
     }
 
     /// A [`CmdError::NameConflict`] with its [`conflict_hint`], judged
-    /// against `modules`; any other error as it is. Called only once a
-    /// clash happens, as the hint resolves paths.
-    fn with_hint(self, modules: &[Mod]) -> CmdError {
+    /// against `counts` and `modules`; any other error as it is. Called
+    /// only once a clash happens, as the hint resolves paths.
+    fn with_hint(self, counts: &RegistrationCounts, modules: &[Mod]) -> CmdError {
         match self {
             CmdError::NameConflict {
                 later, existing, ..
             } => {
-                let hint = conflict_hint(&later, modules);
+                let hint = conflict_hint(&later, counts, modules);
                 CmdError::NameConflict {
                     later,
                     existing,
@@ -258,8 +258,10 @@ pub struct Origin {
     defined_in: String,
     /// The defining file's path, as the loader has it.
     defined_path: PathBuf,
+    /// The task's kind.
+    kind: String,
     registered_by: Option<RegisteredBy>,
-    in_builtin_module: bool,
+    registered_by_builtin: bool,
     registration_count: usize,
 }
 
@@ -284,22 +286,37 @@ impl std::fmt::Display for RegisteredBy {
 
 /// How many registrations each definition has, by its file and kind:
 /// what every task's [`Origin`] counts.
-struct RegistrationIndex {
+struct RegistrationCounts {
     counts: HashMap<(PathBuf, String), usize>,
 }
 
-impl RegistrationIndex {
+impl RegistrationCounts {
     /// The registrations of `tasks` but the CLI's internal ones: each
     /// task is one, whether its own file, a re-export, a `use_task` or an
     /// add made it.
-    fn new<'v>(tasks: &[&'v dyn TaskLike<'v>]) -> RegistrationIndex {
+    fn new<'v>(tasks: &[&'v dyn TaskLike<'v>]) -> RegistrationCounts {
         let mut counts = HashMap::new();
         for task in tasks.iter().filter(|t| !t.internal()) {
             *counts
                 .entry((task.path().clone(), task.kind()))
                 .or_insert(0) += 1;
         }
-        RegistrationIndex { counts }
+        RegistrationCounts { counts }
+    }
+
+    /// Whether a definition of `kind` at another path than `path` is in the
+    /// same file once both are resolved: one file registered under two
+    /// paths, by a link or another spelling, which [`Self::count`] counts
+    /// apart. Resolves only the paths of that kind.
+    fn elsewhere(&self, path: &Path, kind: &str) -> bool {
+        let Ok(resolved) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        self.counts.keys().any(|(other, other_kind)| {
+            other_kind == kind
+                && other != path
+                && std::fs::canonicalize(other).is_ok_and(|other| other == resolved)
+        })
     }
 
     /// How many registrations `task`'s definition has.
@@ -314,37 +331,38 @@ impl RegistrationIndex {
 impl Origin {
     /// Where `task` comes from: its files labelled relative to
     /// `aspect_root` or as `@<module>//` of `modules`, and its definition's
-    /// registrations counted in `index`.
+    /// registrations counted in `counts`.
     fn of(
         task: &dyn TaskLike<'_>,
         aspect_root: &Path,
         modules: &[Mod],
-        index: &RegistrationIndex,
+        counts: &RegistrationCounts,
     ) -> Origin {
         let label = |path: &Path| defined_in_label(path, aspect_root, modules);
         let registration = task.registration().filter(|r| r.path() != task.path());
         let registered_in = registration
             .as_ref()
             .map_or(task.path(), Registration::path);
-        let in_builtin_module =
+        let registered_by_builtin =
             module_of(registered_in, modules).is_some_and(|m| m.name == AXL_BUILTIN_MODULE_NAME);
         Origin {
             defined_in: label(task.path()),
             defined_path: task.path().clone(),
+            kind: task.kind(),
             registered_by: registration.map(|r| match r {
                 Registration::Exported(path) => RegisteredBy::Exported(label(&path)),
                 Registration::Used(path) => RegisteredBy::Used(label(&path)),
                 Registration::Added(path) => RegisteredBy::Added(label(&path)),
             }),
-            in_builtin_module,
-            registration_count: index.count(task),
+            registered_by_builtin,
+            registration_count: counts.count(task),
         }
     }
 
     /// `the built-in ` for a task the builtin module registers, else
     /// nothing.
     fn builtin_prefix(&self) -> &'static str {
-        if self.in_builtin_module {
+        if self.registered_by_builtin {
             "the built-in "
         } else {
             ""
@@ -409,18 +427,27 @@ fn conflict_message(later: &Definition, existing: &Existing, hint: Option<&str>)
     }
 }
 
-/// How to resolve the clash of `later` with what it clashes with, or none:
+/// How to resolve the clash of `later` with what it clashes with, judged
+/// against `counts` and `modules`, or none:
 /// a missing hint is better than a wrong one, so the one hint is given only
 /// where following it provably clears the clash.
 ///
 /// "Rename the task or nest it under a group", or "rename the group in
 /// every task that uses it": `later`'s definition is not in a module (it
 /// is a repo file or in `~/.aspect`), and has exactly one registration,
-/// whatever made it (its own file, a root `use_task` or one re-export), so
-/// renaming its `kind` renames all of it. Anything else gets none.
-fn conflict_hint(later: &Definition, modules: &[Mod]) -> Option<String> {
+/// whatever made it (its own file, a root `use_task` or one re-export), and
+/// none under another path to the same file, so renaming its `kind`
+/// renames all of it. Anything else gets none.
+fn conflict_hint(
+    later: &Definition,
+    counts: &RegistrationCounts,
+    modules: &[Mod],
+) -> Option<String> {
     let origin = later.origin();
-    if origin.registration_count != 1 || in_module(&origin.defined_path, modules) {
+    if origin.registration_count != 1
+        || resolves_into_module(&origin.defined_path, modules)
+        || counts.elsewhere(&origin.defined_path, &origin.kind)
+    {
         return None;
     }
     Some(
@@ -438,7 +465,7 @@ fn conflict_hint(later: &Definition, modules: &[Mod]) -> Option<String> {
 /// path can reach too, by another link or, on a case-insensitive
 /// filesystem, another spelling. A path that does not resolve is compared
 /// as it is.
-fn in_module(path: &Path, modules: &[Mod]) -> bool {
+fn resolves_into_module(path: &Path, modules: &[Mod]) -> bool {
     let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let resolved = resolve(path);
     modules
@@ -458,12 +485,12 @@ pub fn check_command_paths<'v>(
     aspect_root: &Path,
     modules: &[Mod],
 ) -> Result<(), CmdError> {
-    let index = RegistrationIndex::new(tasks);
+    let counts = RegistrationCounts::new(tasks);
     let mut tree = Tree::default();
     for task in tasks.iter().filter(|t| !t.internal()) {
-        let origin = Origin::of(*task, aspect_root, modules, &index);
+        let origin = Origin::of(*task, aspect_root, modules, &counts);
         tree.insert(*task, origin, Command::new(task.kind()))
-            .map_err(|err| err.with_hint(modules))?;
+            .map_err(|err| err.with_hint(&counts, modules))?;
     }
     Ok(())
 }
@@ -585,9 +612,9 @@ impl<'a, 'v> Cmd<'a, 'v> {
         // The internal tasks go on the root alone, hidden, never in the
         // tree whose rows the help lists.
         let mut internal_cmds = vec![];
-        let index = RegistrationIndex::new(&self.tasks);
+        let counts = RegistrationCounts::new(&self.tasks);
         for (idx, task) in self.tasks.iter().enumerate() {
-            let origin = Origin::of(*task, self.aspect_root, self.modules, &index);
+            let origin = Origin::of(*task, self.aspect_root, self.modules, &counts);
             let task_cmd = task_command(
                 idx,
                 *task,
@@ -604,7 +631,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
                 continue;
             }
             tree.insert(*task, origin, task_cmd)
-                .map_err(|err| err.with_hint(self.modules))?;
+                .map_err(|err| err.with_hint(&counts, self.modules))?;
         }
 
         let mut rows = tree.rows(&[], &groups);

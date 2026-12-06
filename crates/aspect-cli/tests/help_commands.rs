@@ -589,6 +589,12 @@ const CLASHES: &[Clash] = &[
                 with task \"t\" in @dep//tasks.axl",
         fix: &[],
     },
+    // One script under two paths, by a link: renaming one renames both.
+    Clash {
+        files: &[(".aspect/b.axl", T), (".aspect/a.axl", "-> b.axl")],
+        error: "error: task \"t\" in .aspect/b.axl conflicts with task \"t\" in .aspect/a.axl",
+        fix: &[],
+    },
     // A dependency's task named like a built-in one.
     Clash {
         files: &[
@@ -635,9 +641,7 @@ fn a_name_clash_names_both_definitions_and_its_fix_clears_it() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_use_task_spelt_in_another_case_into_a_dependency_has_no_hint() {
-    let probe = tempfile::tempdir().expect("temp dir");
-    std::fs::write(probe.path().join("x"), "").expect("x");
-    if !probe.path().join("X").exists() {
+    if !case_insensitive() {
         return;
     }
     check_clash(&Clash {
@@ -654,6 +658,35 @@ fn a_use_task_spelt_in_another_case_into_a_dependency_has_no_hint() {
                 task \"t\" in @dep//tasks.axl",
         fix: &[],
     });
+}
+
+/// A repo `use_task` of a script spelt in another case is one file under
+/// two paths on a case-insensitive filesystem: renaming one renames both,
+/// so no hint.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_use_task_of_a_script_spelt_in_another_case_has_no_hint() {
+    if !case_insensitive() {
+        return;
+    }
+    check_clash(&Clash {
+        files: &[
+            ("MODULE.aspect", "use_task(\".ASPECT/x.axl\", \"t\")"),
+            (".aspect/x.axl", T),
+        ],
+        error: "error: task \"t\" (from .ASPECT/x.axl) used by MODULE.aspect conflicts with \
+                task \"t\" in .aspect/x.axl",
+        fix: &[],
+    });
+}
+
+/// Whether the filesystem temp directories are on ignores case, as macOS's
+/// does by default.
+#[cfg(target_os = "macos")]
+fn case_insensitive() -> bool {
+    let probe = tempfile::tempdir().expect("temp dir");
+    std::fs::write(probe.path().join("x"), "").expect("x");
+    probe.path().join("X").exists()
 }
 
 /// Run `aspect scratch` in a repo with `clash`'s files: it fails with
