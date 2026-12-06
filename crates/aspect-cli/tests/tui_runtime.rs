@@ -109,6 +109,32 @@ fn bridged(cmd: &mut Command, write: &std::io::PipeWriter, sigint_blocked: bool)
     }
 }
 
+/// [`messages`], and a receiver told once a message of kind `t` came.
+fn messages_telling(
+    read: std::io::PipeReader,
+    t: &'static str,
+) -> (
+    std::sync::mpsc::Receiver<()>,
+    std::thread::JoinHandle<Vec<serde_json::Value>>,
+) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut got = vec![];
+        for line in std::io::BufReader::new(read).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) {
+                if message["t"] == t {
+                    let _ = tx.send(());
+                }
+                got.push(message);
+            }
+        }
+        got
+    });
+    (rx, handle)
+}
+
 /// What a bridge's read end carries until every writer has closed it, as
 /// JSON messages, read on a thread of its own.
 fn messages(mut read: std::io::PipeReader) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
@@ -1756,14 +1782,17 @@ hands = task(implementation = _impl, summary = "x")
     assert!(log.contains("partial-progress"), "{log}");
 }
 
-/// A second stop that lands while the run is starting the program it
-/// hands itself over to (widened with `ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`,
-/// past the stop's wait on it too) leaks no program: one that started is
-/// killed with the run (it outlasts the stop's grace), one still starting
-/// never runs as the run's, and the run's record has an exit code either
-/// way.
+/// Stops that land as the run starts the program it hands itself over to
+/// (at once and 5 ms after the task's last step, git slow to answer or
+/// not; inside the spawn, widened with
+/// `ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`, past the stop's wait on it too;
+/// or once the program counts as the run's, before the run went on,
+/// widened with `ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS`) leak no program: one that started is killed
+/// with the run (it outlasts the stop's grace), one still starting never
+/// runs as the run's; and the run's record is ended either way, with the
+/// code the process exited with.
 #[test]
-fn a_second_stop_during_the_hand_overs_spawn_leaks_nothing() {
+fn a_second_stop_as_the_hand_over_starts_leaks_nothing_and_keeps_the_code() {
     let dir = with_task(
         r#"load("@std//time.axl", "sleep")
 
@@ -1780,10 +1809,37 @@ def _impl(ctx):
 hands = task(implementation = _impl, summary = "x")
 "#,
     );
-    let runs: Vec<Option<&str>> = std::iter::repeat_n(None, 6)
-        .chain([Some("300"), Some("800"), Some("300"), Some("800")])
-        .collect();
-    for delay in runs {
+    // A `git` that answers slowly, so ending the run's record for the exec
+    // waits out its git details' wait.
+    let bin = dir.path().join("slow-git");
+    std::fs::create_dir_all(&bin).expect("slow-git");
+    let git = bin.join("git");
+    std::fs::write(&git, "#!/bin/sh\nsleep 1\nexec /usr/bin/git \"$@\"\n").expect("git");
+    std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let slow_path = format!(
+        "{}:{}",
+        bin.display(),
+        base_env().get("PATH").cloned().unwrap_or_default()
+    );
+    // A test hook's delay (the spawn's, or once the program counts as the
+    // run's), the stops that come on `cancelled.txt` (in ms after it), and
+    // whether git answers slowly.
+    let spawn = "ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS";
+    let running = "ASPECT_TEST_HAND_OVER_RUNNING_DELAY_MS";
+    let runs: Vec<(Option<(&str, &str)>, &[u64], bool)> =
+        std::iter::repeat_n((None, &[0, 5][..], false), 4)
+            .chain(std::iter::repeat_n((None, &[0, 5][..], true), 2))
+            .chain([
+                (Some((spawn, "300")), &[0][..], false),
+                (Some((spawn, "800")), &[0][..], false),
+                (Some((spawn, "300")), &[0, 5][..], true),
+                (Some((spawn, "800")), &[0, 5][..], true),
+                (Some((running, "1500")), &[0][..], false),
+                (Some((running, "1500")), &[0, 5][..], true),
+            ])
+            .collect();
+    for (delay, stops, slow_git) in runs {
         for file in ["up.txt", "cancelled.txt", "leaked.txt"] {
             let _ = std::fs::remove_file(dir.path().join(file));
         }
@@ -1792,8 +1848,11 @@ hands = task(implementation = _impl, summary = "x")
         cmd.arg("hands")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(delay) = delay {
-            cmd.env("ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS", delay);
+        if let Some((hook, ms)) = delay {
+            cmd.env(hook, ms);
+        }
+        if slow_git {
+            cmd.env("PATH", &slow_path);
         }
         bridged(&mut cmd, &write, false);
         let mut child = cmd.spawn().expect("spawn");
@@ -1810,7 +1869,11 @@ hands = task(implementation = _impl, summary = "x")
         while !cancelled.exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(1));
         }
-        unsafe { libc::kill(-group, libc::SIGINT) };
+        let seen = Instant::now();
+        for &at in stops {
+            std::thread::sleep(Duration::from_millis(at).saturating_sub(seen.elapsed()));
+            unsafe { libc::kill(-group, libc::SIGINT) };
+        }
         let output = wait_output_any(child, 30);
         let _ = got.join();
         // Past the program's own end, had it run on.
@@ -1818,16 +1881,25 @@ hands = task(implementation = _impl, summary = "x")
         let leaked = dir.path().join("leaked.txt").exists();
         // SAFETY: anything left in the group this test started.
         unsafe { libc::kill(-group, libc::SIGKILL) };
-        assert!(!leaked, "delay {delay:?}: the program ran on: {output:?}");
+        assert!(
+            !leaked,
+            "delay {delay:?}, stops {stops:?}, slow git {slow_git}: the program ran on: {output:?}"
+        );
         let records = records(dir.path());
         let record = records
             .iter()
             .map(|(_, r)| r)
             .max_by_key(|r| r["started"].as_str().unwrap_or_default().to_owned())
             .expect("a record");
-        assert!(
-            record["exit_code"].is_u64(),
-            "delay {delay:?}: no exit code: {output:?} {record}"
+        let code = output
+            .status
+            .code()
+            .or(output.status.signal().map(|s| 128 + s))
+            .expect("a code or a signal");
+        assert_eq!(
+            (&record["status"], &record["exit_code"]),
+            (&serde_json::json!("ended"), &serde_json::json!(code)),
+            "delay {delay:?}, stops {stops:?}, slow git {slow_git}: {output:?} {record}"
         );
     }
 }
@@ -1924,7 +1996,8 @@ hands = task(implementation = _impl, summary = "x")
     }
 }
 
-/// A run whose handed-over program ended while a grandchild ignoring
+/// A run whose handed-over program ended (once the TUI saw `replaced`, its
+/// `go.txt`, so the run was waiting on it) while a grandchild ignoring
 /// SIGINT still writes to its pipe, the CLI's signal watch slow or not
 /// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`): a stop then, and a second one,
 /// end the run's wait at once, the run ending with the program's code and
@@ -1933,14 +2006,16 @@ hands = task(implementation = _impl, summary = "x")
 fn a_stop_after_a_handed_over_program_ended_keeps_its_code() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "(trap '' INT; while :; do echo bg; sleep 0.01; done) & sleep 0.5; echo done > done.txt; exit 5"]).exec()
+    ctx.std.process.command("sh").args(["-c", "(trap '' INT; while :; do echo bg; sleep 0.01; done) & while [ ! -f go.txt ]; do sleep 0.01; done; echo done > done.txt; exit 5"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
 "#,
     );
     for delay in [None, Some("300")] {
-        let _ = std::fs::remove_file(dir.path().join("done.txt"));
+        for file in ["done.txt", "go.txt"] {
+            let _ = std::fs::remove_file(dir.path().join(file));
+        }
         let (read, write) = std::io::pipe().expect("pipe");
         let mut cmd = cli(dir.path());
         cmd.arg("hands")
@@ -1953,8 +2028,13 @@ hands = task(implementation = _impl, summary = "x")
         let mut child = cmd.spawn().expect("spawn");
         drop(cmd);
         drop(write);
-        let got = messages(read);
+        let (replaced, got) = messages_telling(read, "replaced");
         let group = child.id() as i32;
+        // The program ends once the run is waiting on it.
+        replaced
+            .recv_timeout(Duration::from_secs(60))
+            .expect("replaced");
+        std::fs::write(dir.path().join("go.txt"), "go").expect("go.txt");
         wait_lines(&mut child, &dir.path().join("done.txt"), 1);
         std::thread::sleep(Duration::from_millis(150));
         // SAFETY: signals to the group this test started, as the TUI's

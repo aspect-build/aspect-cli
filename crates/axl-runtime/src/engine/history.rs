@@ -463,7 +463,9 @@ impl Drop for Beginning {
 /// folder lock or file is slow to get, or that cannot be written, is left
 /// as it was rather than hold up the exit. Nothing where no record is
 /// running (none kept, or the task's end already written,
-/// [`write_forced_end`]).
+/// [`write_forced_end`]), but for a run that handed over, whose record
+/// [`History::end_for_exec`] ended: it takes `exit_code`
+/// ([`hand_over_ended`]).
 pub fn end_forced(exit_code: u8) {
     let until = std::time::Instant::now() + FORCED_WRITE_WAIT;
     FORCED_CODE.store(exit_code, Ordering::SeqCst);
@@ -472,6 +474,9 @@ pub fn end_forced(exit_code: u8) {
         std::thread::sleep(Duration::from_millis(1));
     }
     let Some(file) = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        // A run that handed over ended its record already
+        // ([`History::end_for_exec`]): its exit code is this one.
+        hand_over_ended(exit_code, true);
         return;
     };
     let (done, wait) = std::sync::mpsc::channel();
@@ -511,10 +516,19 @@ fn write_forced_end(file: &RecordFile, exit_code: u8) {
 
 /// [`RUNNING`] let go of, where it is `file`: its end is written.
 fn not_running(file: &Arc<RecordFile>) {
+    take_running(file);
+}
+
+/// [`RUNNING`] let go of, where it is `file`: whether it was, so the caller
+/// ends `file`'s record, which a forced exit ([`end_forced`]) then finds
+/// none of.
+fn take_running(file: &Arc<RecordFile>) -> bool {
     let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
     if running.as_ref().is_some_and(|r| Arc::ptr_eq(r, file)) {
         *running = None;
+        return true;
     }
+    false
 }
 
 /// The common git directory of the checkout at `dir` (`git rev-parse
@@ -1810,7 +1824,11 @@ impl History {
     /// it is waited on ([`hand_over_ended`]); the temp console folders not
     /// to be kept removed, as the task's end would, but for those of builds
     /// still running ([`super::temp_console::before_exec`]). Nothing else for
-    /// a run that keeps no record.
+    /// a run that keeps no record. A forced exit ([`end_forced`]) that took
+    /// the record first is left to end it; one that comes while this ends
+    /// it, finding none running, ends it as the program's end would
+    /// ([`hand_over_ended`], its code the forced exit's): one or the other,
+    /// whichever comes second, so the record always gets a code.
     pub fn end_for_exec(&self, conclusion: &str) {
         for slot in self.slots.lock().unwrap().iter() {
             slot.summarize(true);
@@ -1824,6 +1842,10 @@ impl History {
         let Some(file) = self.task_record.lock().unwrap().clone() else {
             return;
         };
+        // A forced exit that took the record first ends it itself.
+        if !take_running(&file) && FORCED_EXIT.load(Ordering::SeqCst) {
+            return;
+        }
         let duration = file.started().elapsed().unwrap_or_default();
         // The git details as the task's end would keep them: no end
         // follows, and the branch is what its run is filed by.
@@ -1839,8 +1861,11 @@ impl History {
                 r.git = git;
             }
         });
-        not_running(&file);
         *HANDED_OVER.lock().unwrap_or_else(|p| p.into_inner()) = Some(file);
+        // One that came meanwhile found no record running: its code.
+        if FORCED_EXIT.load(Ordering::SeqCst) {
+            hand_over_ended(FORCED_CODE.load(Ordering::SeqCst), true);
+        }
     }
 
     /// The exec [`end_for_exec`](Self::end_for_exec) ended the record for
