@@ -3329,11 +3329,16 @@ finding that shows one of the differences below.
   the root is in a git work tree, Orion lists an entry its patterns leave out when
   git tracks it, or a file below it, and in a directory the patterns leave out it
   lists nothing else, as git ignores the rest (`crates/orion-core/src/tracked.rs`).
-  - Which files git tracks comes from `git ls-files -z` in the root (after `git
-    rev-parse --git-path index`), so a root below the top of the work tree gets
-    paths relative to itself. It runs on a thread of its own while directories are
-    listed: an entry the listing meets before git answers is held and decided when
-    the walk gets the directory, so git's time overlaps the listing's.
+  - Which files git tracks comes from `git ls-files -z --recurse-submodules` in the
+    root (after `git rev-parse --git-path index --show-toplevel`), so a root below
+    the top of the work tree gets paths relative to itself, and a file an
+    initialised submodule tracks counts as tracked, its own `.gitignore` applying
+    only to what it does not track. It runs on a thread of its own while
+    directories are listed: an entry the listing meets before git answers is held
+    and decided when the walk gets the directory, so git's time overlaps the
+    listing's. `--recurse-submodules` costs nothing without submodules (103 ms
+    against 108 ms on a 500,000-file index) and about 0.2 ms a submodule with them
+    (9 ms against 18 ms for 50).
   - **Decided: git reads the caller's repository variables only under `aspect
     configure`.** `Options::inherit_git_env` passes `GIT_DIR`, `GIT_INDEX_FILE`,
     `GIT_WORK_TREE` and the rest of `git rev-parse --local-env-vars`, plus
@@ -3343,6 +3348,10 @@ finding that shows one of the differences below.
     absolute `GIT_INDEX_FILE`). It is off by default, so the tests and the parity
     harness, run from such a hook by `orion/ci.sh`, read their fixtures'
     repositories, not the hook's.
+  - Known limitation: on a case-insensitive file system, a tracked path whose case
+    differs from the file's on disk (`Env/A.go` tracked, `env/a.go` on disk) is
+    tracked for git but not matched by Orion's byte comparison, so the walk leaves
+    the file out.
   - **Decided: every tracked file, not `git ls-files -ci --exclude-standard`.** The
     walk asks only about entries its own patterns leave out, so it lists exactly
     what they leave out and git tracks. `-ci` names only the tracked files git's own
@@ -3363,7 +3372,8 @@ finding that shows one of the differences below.
     overlaps, 93 ms either way, so git's 25 ms (`rev-parse` and `ls-files`) stay
     off the critical path. The output is the same: of cockroach's tracked files
     its patterns leave out, none changes a BUILD file. A watch cycle or rescan
-    adds one `stat` of the index; an index change adds git's 25 ms.
+    adds one `stat` of the index, and one of each submodule's; an index change
+    adds git's 25 ms.
   - **Decided: fall back silently.** Without a work tree (no `.git` in the root or
     above it and no `GIT_DIR`, checked before git runs), without git, or on a git
     error, the walk leaves out all its patterns match, as before, and the debug log
@@ -3372,7 +3382,10 @@ finding that shows one of the differences below.
   - Watch mode: the watcher leaves `.git` out, so each cycle and each rescan
     compares the index's size, times and inode with those it had when git answered
     (the index of a linked worktree or a `GIT_INDEX_FILE` included, as `git
-    rev-parse --git-path index` names it). When the index changed, git is asked
+    rev-parse --git-path index` names it), and those of the submodules each
+    `.gitmodules` names, found from the submodule's `.git` (an uninitialised
+    submodule's `.git` itself, which `git submodule update --init` makes); 50
+    submodules' stats take 54 us a cycle. When an index changed, git is asked
     again, and each path the new answer adds or drops, the directories that gain or
     lose their last tracked file included, changes in that cycle when its listed
     parent's patterns leave it out. A `git add -f` or `git rm --cached` alone shows

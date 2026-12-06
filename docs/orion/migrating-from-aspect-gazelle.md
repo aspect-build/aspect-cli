@@ -598,13 +598,15 @@ stay left out. Each directory's `.gitignore` adds to the patterns of the directo
 above it, from the workspace root down: a `.gitignore` above the workspace root (in
 a repository whose workspace is a subdirectory) is not read, nor are
 `.git/info/exclude` and git's global excludes file. Which files git tracks comes
-from `git ls-files`; outside a git work tree, or when git is not installed or
-fails, everything a `.gitignore` matches is left out. `git check-ignore <path>`
+from `git ls-files --recurse-submodules`, so a file an initialised submodule tracks
+counts as tracked too; outside a git work tree, or when git is not installed or
+fails, everything a `.gitignore` matches is left out. On a case-insensitive file
+system, a tracked path whose case differs from the file's on disk does not count. `git check-ignore <path>`
 names an ignored path as `aspect configure` sees it, tracked files counting as not
 ignored, except that it also reads `.git/info/exclude`, the global excludes file and
 the `.gitignore` files above the workspace root. With `--watch`, a `git add -f` or
-`git rm --cached` of an ignored file takes effect at the next cycle or rescan, as the
-file watcher does not watch `.git`. To generate for ignored files too, as Gazelle
+`git rm --cached` of an ignored file, in the repository or a submodule, takes effect
+at the next cycle or rescan, as the file watcher does not watch `.git`. To generate for ignored files too, as Gazelle
 does, pass `--gitignore=false` on every run (CI included). `aspect setup configure` prints a note saying so for a Gazelle target,
 and keeps an aspect-gazelle target's `-gitignore=false` as `--gitignore=false`.
 

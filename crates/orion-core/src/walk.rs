@@ -2129,6 +2129,12 @@ mod tests {
         }
         let out = cmd
             .args(["-c", "init.defaultBranch=main"])
+            .args([
+                "-c",
+                "user.name=orion",
+                "-c",
+                "user.email=orion@example.com",
+            ])
             .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -2296,6 +2302,87 @@ mod tests {
         assert_eq!(listed(&cache, "env").0, ["sub"]);
         assert_eq!(listed(&cache, "env/sub").1, ["c.go"]);
         assert!(cache.refresh_tracked().is_empty());
+    }
+
+    /// A repository whose submodule `sub`, its git directory absorbed into
+    /// the repository's, tracks `gen/x.go` its `.gitignore` leaves out, and
+    /// whose own submodule `nested`, its `.git` a directory, tracks
+    /// `gen/i.go` likewise; `unin` is a submodule not initialised.
+    fn submodule_tree(dir: &Path) {
+        let write = |p: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let text = if p.ends_with(".gitignore") {
+                "gen/\n"
+            } else {
+                ""
+            };
+            std::fs::write(p, text).unwrap();
+        };
+        for p in [
+            "WORKSPACE",
+            "sub/.gitignore",
+            "sub/gen/x.go",
+            "sub/gen/u.go",
+        ] {
+            write(p);
+        }
+        git(dir, &["init", "-q"]);
+        let sub = dir.join("sub");
+        git(&sub, &["init", "-q"]);
+        git(&sub, &["add", "."]);
+        git(&sub, &["add", "-f", "gen/x.go"]);
+        git(&sub, &["commit", "-qm", "sub"]);
+        git(dir, &["submodule", "add", "-q", "./sub", "sub"]);
+        git(dir, &["submodule", "absorbgitdirs"]);
+        for p in ["sub/nested/.gitignore", "sub/nested/gen/i.go"] {
+            write(p);
+        }
+        let nested = sub.join("nested");
+        git(&nested, &["init", "-q"]);
+        git(&nested, &["add", "."]);
+        git(&nested, &["add", "-f", "gen/i.go"]);
+        git(&nested, &["commit", "-qm", "nested"]);
+        git(&sub, &["submodule", "add", "-q", "./nested", "nested"]);
+        git(&sub, &["commit", "-qm", "nested"]);
+        std::fs::create_dir(dir.join("unin")).unwrap();
+        let gitmodules = dir.join(".gitmodules");
+        let mut text = std::fs::read_to_string(&gitmodules).unwrap();
+        text.push_str("[submodule \"unin\"]\n\tpath = unin\n\turl = ./unin\n");
+        std::fs::write(&gitmodules, text).unwrap();
+        let gitlink = "160000,0123456789abcdef0123456789abcdef01234567,unin";
+        git(dir, &["update-index", "--add", "--cacheinfo", gitlink]);
+        git(dir, &["add", ".gitmodules"]);
+    }
+
+    #[test]
+    fn a_submodule_keeps_the_ignored_files_it_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        submodule_tree(dir.path());
+        let cache = gitignore_cache(dir.path());
+        assert_eq!(listed(&cache, "sub").0, ["gen", "nested"]);
+        assert_eq!(listed(&cache, "sub/gen").1, ["x.go"]);
+        assert_eq!(listed(&cache, "sub/nested/gen").1, ["i.go"]);
+        assert!(listed(&cache, "").0.contains(&"unin".to_owned()));
+        assert!(!cache.tracked_index_changed());
+
+        let sub = dir.path().join("sub");
+        git(&sub, &["add", "-f", "gen/u.go"]);
+        assert!(
+            cache.tracked_index_changed(),
+            "the submodule's index changed"
+        );
+        let changed = cache.refresh_tracked();
+        assert_eq!(changed, ["sub/gen/u.go"]);
+        cache.invalidate(&changed);
+        assert_eq!(listed(&cache, "sub/gen").1, ["u.go", "x.go"]);
+
+        std::fs::write(
+            dir.path().join("unin/.git"),
+            "gitdir: ../.git/modules/unin\n",
+        )
+        .unwrap();
+        assert!(cache.tracked_index_changed(), "unin is initialised");
     }
 
     #[test]

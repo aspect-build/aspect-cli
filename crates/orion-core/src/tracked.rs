@@ -4,15 +4,21 @@
 //! leave out, and the directories that lead to it.
 //!
 //! [`Tracked::start`] asks git on a thread of its own, so the walk lists
-//! directories meanwhile: `git rev-parse --git-path index` for the index the
-//! answer comes from, then `git ls-files -z` run in the repository root, which
+//! directories meanwhile: `git rev-parse --git-path index --show-toplevel`
+//! for the index the answer comes from and the top of the work tree, then
+//! `git ls-files -z --recurse-submodules` run in the repository root, which
 //! names the files git tracks under it, relative to it, whether the root is
-//! the top of the work tree or a directory below it. The walk asks about an
-//! entry only when its own patterns leave it out, so it lists exactly what
-//! they leave out and git tracks; git's own ignore rules, which read
+//! the top of the work tree or a directory below it, and those each
+//! initialised submodule below it tracks, as a submodule's own `.gitignore`
+//! applies only to what it does not track. The walk asks about an entry only
+//! when its own patterns leave it out, so it lists exactly what they leave
+//! out and git tracks; git's own ignore rules, which read
 //! `.git/info/exclude` and `core.excludesFile` and can disagree with the
 //! patterns (go-git's `dist*/**` leaves out the directory itself, git's only
-//! what it holds), play no part.
+//! what it holds), play no part. On a file system that ignores case, a
+//! tracked path whose case differs from the file's on disk (`Env/A.go`
+//! tracked, `env/a.go` on disk) does not match it, and the walk leaves the
+//! file out.
 //!
 //! Git runs with the repository variables ([`GIT_ENV`]: `GIT_DIR`,
 //! `GIT_INDEX_FILE`, `GIT_WORK_TREE` and the like) this process has only
@@ -29,13 +35,19 @@
 //! match has nothing to restore, so a git that cannot answer is not worth a
 //! warning.
 //!
-//! A watch session asks again ([`Tracked::refresh`]) when the index changes,
+//! A watch session asks again ([`Tracked::refresh`]) when an index changes,
 //! by its size, times or inode, as a `git add -f` or `git rm --cached` of an
-//! ignored file changes it.
+//! ignored file changes it: the repository's own, or that of a submodule its
+//! `.gitmodules` (or a submodule's, below it) names, each found from the
+//! submodule's `.git`; for a submodule not initialised yet, its `.git`,
+//! which `git submodule update --init` makes. A stat each is all a cycle
+//! costs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
@@ -90,23 +102,24 @@ impl Stamp {
 }
 
 /// Git's answer: the files it tracks, relative to the repository root, and
-/// the index it read. The paths are `git ls-files -z`'s output as it came,
-/// sorted bytewise, so a directory's files are one run of them: a large
-/// repository's answer costs its paths' bytes and eight more each.
+/// the files whose change can change it. The paths are `git ls-files -z`'s
+/// output as it came, sorted bytewise, so a directory's files are one run
+/// of them: a large repository's answer costs its paths' bytes and eight
+/// more each.
 #[derive(Debug, Default)]
 pub(crate) struct Answer {
     names: Vec<u8>,
     /// Where each path is in `names`, sorted by path.
     paths: Vec<(u32, u32)>,
-    /// The index file, when the root is in a work tree.
-    index: Option<PathBuf>,
-    /// The index as it was before git read it.
-    stamp: Option<Stamp>,
+    /// The index files, the repository's and its submodules', and the
+    /// `.git` of each submodule not initialised, each as it was before git
+    /// read the indexes; empty when the root is not in a work tree.
+    stamps: Vec<(PathBuf, Option<Stamp>)>,
 }
 
 impl Answer {
     /// The answer of `git ls-files -z` output `names`, at most 4 GiB.
-    fn new(names: Vec<u8>, index: Option<PathBuf>, stamp: Option<Stamp>) -> Answer {
+    fn new(names: Vec<u8>, stamps: Vec<(PathBuf, Option<Stamp>)>) -> Answer {
         let mut paths = Vec::new();
         let mut start = 0;
         for (i, &b) in names.iter().enumerate() {
@@ -123,8 +136,7 @@ impl Answer {
         let mut a = Answer {
             names,
             paths,
-            index,
-            stamp,
+            stamps,
         };
         let mut paths = std::mem::take(&mut a.paths);
         paths.sort_by(|x, y| a.at(*x).cmp(a.at(*y)));
@@ -136,7 +148,7 @@ impl Answer {
     /// An answer tracking `files`, for tests.
     #[cfg(test)]
     pub(crate) fn of_files(files: &[&str]) -> Answer {
-        Answer::new(files.join("\0").into_bytes(), None, None)
+        Answer::new(files.join("\0").into_bytes(), Vec::new())
     }
 
     fn at(&self, (start, end): (u32, u32)) -> &[u8] {
@@ -297,16 +309,17 @@ impl Tracked {
         self.answer(wait).map(|a| a.keeps(rel, is_dir))
     }
 
-    /// Whether the index changed since git's answer was read from it.
+    /// Whether an index, the repository's or a submodule's, changed since
+    /// git's answer was read from it, or a submodule was initialised.
     pub(crate) fn index_changed(&self) -> bool {
         if !self.honoured {
             return false;
         }
         let a = self.answer(true).expect("waited");
-        a.index.as_deref().is_some_and(|i| Stamp::of(i) != a.stamp)
+        a.stamps.iter().any(|(p, s)| Stamp::of(p) != *s)
     }
 
-    /// Asks git again when the index changed since its answer, and returns
+    /// Asks git again when an index changed since its answer, and returns
     /// the paths, relative to the root, git tracks now and did not, or the
     /// other way round, with each directory above one that holds a tracked
     /// file now and did not, or the other way round; nothing when the index
@@ -346,31 +359,51 @@ fn ask(root: &Path, inherit_env: bool) -> Answer {
     {
         return Answer::default();
     }
-    let git = |args: &[&str]| -> Option<Vec<u8>> {
-        match git_command(root, inherit_env).args(args).output() {
+    let git = |dir: &Path, args: &[&str]| -> Option<Vec<u8>> {
+        match git_command(dir, inherit_env).args(args).output() {
             Ok(out) if out.status.success() => Some(out.stdout),
             Ok(out) => {
                 tracing::debug!(
                     "git {} in {} failed ({}): {}",
                     args.join(" "),
-                    root.display(),
+                    dir.display(),
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim_end()
                 );
                 None
             }
             Err(e) => {
-                tracing::debug!("cannot run git in {}: {e}", root.display());
+                tracing::debug!("cannot run git in {}: {e}", dir.display());
                 None
             }
         }
     };
-    let Some(index) = git(&["rev-parse", "--git-path", "index"]) else {
+    let Some(out) = git(
+        root,
+        &["rev-parse", "--git-path", "index", "--show-toplevel"],
+    ) else {
         return Answer::default();
     };
-    let index = root.join(String::from_utf8_lossy(&index).trim_end_matches('\n'));
-    let stamp = Stamp::of(&index);
-    let mut names = git(&["ls-files", "-z"]).unwrap_or_default();
+    let mut lines = out.split(|&b| b == b'\n');
+    let (Some(index), Some(top)) = (lines.next(), lines.next()) else {
+        tracing::debug!("git rev-parse in {} named no index or top", root.display());
+        return Answer::default();
+    };
+    let mut watched = vec![root.join(OsStr::from_bytes(index))];
+    let top = Path::new(OsStr::from_bytes(top));
+    let mut seen = HashSet::new();
+    if let Some(id) = dir_id(top) {
+        seen.insert(id);
+    }
+    submodules(&git, top, &mut seen, &mut watched);
+    let stamps = watched
+        .into_iter()
+        .map(|p| {
+            let s = Stamp::of(&p);
+            (p, s)
+        })
+        .collect();
+    let mut names = git(root, &["ls-files", "-z", "--recurse-submodules"]).unwrap_or_default();
     if u32::try_from(names.len()).is_err() {
         tracing::debug!(
             "git ls-files in {} named over 4 GiB of paths",
@@ -378,7 +411,78 @@ fn ask(root: &Path, inherit_env: bool) -> Answer {
         );
         names.clear();
     }
-    Answer::new(names, Some(index), stamp)
+    Answer::new(names, stamps)
+}
+
+/// A directory's device and inode, which tell it apart however it is named.
+fn dir_id(dir: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(dir).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
+/// Adds to `watched`, for each submodule the `.gitmodules` of the work tree
+/// at `top` names, and for theirs in turn, the file whose change can change
+/// what git tracks there: an initialised submodule's index, or the `.git`
+/// an uninitialised one gets when initialised. A path that is not relative
+/// and below `top` is skipped, and a work tree in `seen` (by device and
+/// inode) is not visited again, so a link back up ends the recursion. Git
+/// recurses only into active submodules, so a change to an inactive one's
+/// index asks again for the same answer.
+fn submodules(
+    git: &impl Fn(&Path, &[&str]) -> Option<Vec<u8>>,
+    top: &Path,
+    seen: &mut HashSet<(u64, u64)>,
+    watched: &mut Vec<PathBuf>,
+) {
+    if !top.join(".gitmodules").is_file() {
+        return;
+    }
+    let args = [
+        "config",
+        "-z",
+        "--file",
+        ".gitmodules",
+        "--get-regexp",
+        r"^submodule\..*\.path$",
+    ];
+    let Some(out) = git(top, &args) else {
+        return;
+    };
+    for entry in out.split(|&b| b == 0) {
+        let Some(at) = entry.iter().position(|&b| b == b'\n') else {
+            continue;
+        };
+        let path = Path::new(OsStr::from_bytes(&entry[at + 1..]));
+        if path.as_os_str().is_empty()
+            || !path.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            continue;
+        }
+        let dir = top.join(path);
+        match git_dir(&dir) {
+            Some(git_dir) => {
+                watched.push(git_dir.join("index"));
+                if dir_id(&dir).is_some_and(|id| seen.insert(id)) {
+                    submodules(git, &dir, seen, watched);
+                }
+            }
+            None => watched.push(dir.join(".git")),
+        }
+    }
+}
+
+/// The git directory of the work tree at `dir`: its `.git` directory, or the
+/// one its `.git` file names (`gitdir: <path>`, relative to `dir` or
+/// absolute), as an initialised submodule's is; None when it has neither.
+fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    let m = std::fs::metadata(&dot_git).ok()?;
+    if m.is_dir() {
+        return Some(dot_git);
+    }
+    let text = std::fs::read(&dot_git).ok()?;
+    let target = text.strip_prefix(b"gitdir: ")?.trim_ascii_end();
+    Some(dir.join(OsStr::from_bytes(target)))
 }
 
 #[cfg(test)]
