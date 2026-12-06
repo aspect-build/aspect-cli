@@ -267,7 +267,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // A name two tasks take is reported now, alone, rather than
             // after a config that customises one of them trips over the
             // other.
-            cmd::check_names(&mpe.tasks(), &aspect_root, &modules)
+            cmd::check_task_names(&mpe.tasks(), &aspect_root, &modules)
                 .map_err(|err| unloadable.reporting(err.into()))?;
 
             // Phase 2: run config files, none once a stop came.

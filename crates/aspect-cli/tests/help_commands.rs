@@ -45,13 +45,26 @@ fn run(args: &[&str], lc_all: &str) -> Output {
 
 /// [`run`], with `files` (name, content) added to `.aspect/`.
 fn run_with(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
+    let files: Vec<(String, &str)> = files
+        .iter()
+        .map(|(name, content)| (format!(".aspect/{name}"), *content))
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+    run_rooted(&files, args, lc_all)
+}
+
+/// [`run`], with `files` (path under the workspace root, content) added,
+/// over an empty `MODULE.aspect`.
+fn run_rooted(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
     let aspect = dir.path().join(".aspect");
     std::fs::create_dir(&aspect).expect(".aspect");
     std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
     for (name, content) in files {
-        std::fs::write(aspect.join(name), content).expect(name);
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
+        std::fs::write(path, content).expect(name);
     }
     let mut env = base_env();
     for var in ["LANG", "LC_ALL", "LC_CTYPE"] {
@@ -240,25 +253,23 @@ fn a_repo_declaration_overrides_a_builtin_group() {
 /// A repo task that takes a built-in command's name fails every command
 /// with one error, and nothing before it, naming the repo's file first and
 /// then the built-in's: the builtin module loads before the repo's
-/// scripts, so the repo's task is the later definition. A built-in task
-/// the repo exports again is named by the repo's file that exported it,
-/// and a config that customises the repo's own same-named task never runs:
-/// names are checked before any config.
+/// scripts, so the repo's task is the later definition. A task another
+/// file registers names that file too, and the hint says which side to
+/// change. A config that customises the repo's own same-named task never
+/// runs: names are checked before any config.
 #[test]
 fn a_task_named_like_a_builtin_names_both_files() {
     const IMPL: &str = "def _impl(ctx):\n    return 0\n\n";
-    let cases: [(&[(&str, &str)], &str); 5] = [
+    const MINE: &str = "build = task(summary = \"Mine.\", implementation = _impl)";
+    let cases: [(&[(&str, &str)], &str); 8] = [
         (
-            &[(
-                "mine.axl",
-                "build = task(summary = \"Mine.\", implementation = _impl)",
-            )],
+            &[(".aspect/mine.axl", MINE)],
             "error: task \"build\" in .aspect/mine.axl conflicts with the built-in task \
              \"build\" in @aspect//build.axl; rename the task or nest it under a group",
         ),
         (
             &[(
-                "mine.axl",
+                ".aspect/mine.axl",
                 "fast = task(group = [\"build\"], summary = \"Mine.\", implementation = _impl)",
             )],
             "error: group \"build\" (of task \"build fast\" in .aspect/mine.axl) conflicts \
@@ -266,32 +277,72 @@ fn a_task_named_like_a_builtin_names_both_files() {
         ),
         (
             &[(
-                "mine.axl",
+                ".aspect/mine.axl",
                 "auth = task(summary = \"Mine.\", implementation = _impl)",
             )],
             "error: task \"auth\" in .aspect/mine.axl conflicts with the built-in group \
              \"auth\" (of task \"auth configure\" in @aspect//auth.axl); rename the task or \
              nest it under a group",
         ),
+        // A built-in task a workspace file re-exports.
         (
             &[(
-                "mine.axl",
+                ".aspect/mine.axl",
                 "load(\"@aspect//build.axl\", _b = \"build\")\n\nbuild = _b",
             )],
-            "error: task \"build\" (from @aspect//build.axl) exported again by \
-             .aspect/mine.axl conflicts with the built-in task \"build\" in \
-             @aspect//build.axl; drop the export, or export an `.alias()` of it under another \
-             name",
+            "error: task \"build\" (from @aspect//build.axl) re-exported by .aspect/mine.axl \
+             conflicts with the built-in task \"build\" in @aspect//build.axl; drop the export \
+             in .aspect/mine.axl",
+        ),
+        // An index file, the only registration of a task defined elsewhere.
+        (
+            &[
+                (".aspect/lib/foo.axl", MINE),
+                (
+                    ".aspect/index.axl",
+                    "load(\"./lib/foo.axl\", _build = \"build\")\n\nbuild = _build",
+                ),
+            ],
+            "error: task \"build\" (from .aspect/lib/foo.axl) re-exported by \
+             .aspect/index.axl conflicts with the built-in task \"build\" in \
+             @aspect//build.axl; rename the task or nest it under a group",
+        ),
+        // A re-export that loads, and so registers, before the task's own
+        // file.
+        (
+            &[
+                (
+                    ".aspect/z.axl",
+                    "t = task(summary = \"Mine.\", implementation = _impl)",
+                ),
+                (".aspect/b.axl", "load(\"./z.axl\", _t = \"t\")\n\nt = _t"),
+            ],
+            "error: task \"t\" in .aspect/z.axl conflicts with task \"t\" (from \
+             .aspect/z.axl) re-exported by .aspect/b.axl; drop the export in .aspect/b.axl",
+        ),
+        // A dependency module whose tasks are all used.
+        (
+            &[
+                (
+                    "MODULE.aspect",
+                    "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks = True)",
+                ),
+                ("dep/MODULE.aspect", "use_task(\"tasks.axl\", \"build\")"),
+                ("dep/tasks.axl", MINE),
+            ],
+            "error: task \"build\" in @dep//tasks.axl conflicts with the built-in task \
+             \"build\" in @aspect//build.axl; @dep registers it too; ask @dep's maintainers \
+             to rename it or nest it under a group, or drop the dependency on @dep",
         ),
         (
             &[
                 (
-                    "mine.axl",
+                    ".aspect/mine.axl",
                     "build = task(summary = \"Mine.\", implementation = _impl, \
                      args = {\"mine\": args.string(default = \"a\")})",
                 ),
                 (
-                    "config.axl",
+                    ".aspect/config.axl",
                     "def config(ctx):\n    ctx.tasks[\"build\"].args.mine = \"b\"",
                 ),
             ],
@@ -302,10 +353,17 @@ fn a_task_named_like_a_builtin_names_both_files() {
     for (files, expected) in cases {
         let files: Vec<(&str, String)> = files
             .iter()
-            .map(|(name, body)| (*name, format!("{IMPL}{body}\n")))
+            .map(|(name, body)| {
+                let body = if name.ends_with(".axl") {
+                    format!("{IMPL}{body}\n")
+                } else {
+                    format!("{body}\n")
+                };
+                (*name, body)
+            })
             .collect();
         let files: Vec<(&str, &str)> = files.iter().map(|(n, b)| (*n, b.as_str())).collect();
-        let output = run_with(&files, &["scratch"], "en_US.UTF-8");
+        let output = run_rooted(&files, &["scratch"], "en_US.UTF-8");
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{files:?}: {err}");
         assert_eq!(err.trim_end(), expected, "{files:?}");

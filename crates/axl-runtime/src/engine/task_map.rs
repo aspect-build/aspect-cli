@@ -25,8 +25,7 @@ use starlark::values::{
     StarlarkValue, Trace, Tracer, Value, ValueLike, none::NoneType, starlark_value,
 };
 
-use super::store::Env;
-use super::task::{FrozenTask, Registration, Task};
+use super::task::{FrozenTask, Task};
 
 /// Compute the canonical path key for a task.
 ///
@@ -179,7 +178,7 @@ fn task_map_methods(registry: &mut MethodsBuilder) {
     /// The task value must be a frozen task (i.e. defined at module level, not inside a
     /// function). After adding, the task is accessible via iteration and by key:
     /// `ctx.tasks["group/name"].args.x = val`. A name clash with another task
-    /// names the file that calls `add` as well as the one defining the task.
+    /// names the config that added it as well as the file defining the task.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] task: Value<'v>,
@@ -224,11 +223,6 @@ fn task_map_methods(registry: &mut MethodsBuilder) {
                 return Err(anyhow!("ctx.tasks.add: task {:?} already exists", key));
             }
         }
-        let added_by = Env::current_script_path(eval)?;
-        task_value
-            .downcast_ref::<Task>()
-            .expect("ctx.tasks.add holds a live task")
-            .set_registration(Registration::Added(added_by));
         map.entries
             .try_borrow_mut()
             .map_err(|_| anyhow!("cannot mutate ctx.tasks while iterating over it"))?

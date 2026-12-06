@@ -310,7 +310,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         self.loader.eval_module(scope, abs_path)
     }
 
-    /// Phase 1: evaluate task and feature scripts plus module specs.
+    /// Phase 1: evaluate the modules' `use_task` and `use_feature` files,
+    /// then the workspace's discovered scripts and its own entries.
     ///
     /// Each file is loaded into its own frozen module (via `AxlLoader::eval_module`).
     /// `FrozenTask` and `FrozenFeature` values discovered in those modules are
@@ -341,7 +342,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// An error that must end the run whatever the command comes back as
     /// [`PhaseFailures::ended`] — see [`Self::ends_the_run`]. It does not cut
     /// this phase short: every script is still loaded, so one pass reports
-    /// every typo and the output does not depend on `read_dir` order.
+    /// every typo, not just those in files that load before the ending one.
     ///
     /// A caller that needs the whole surface must treat a non-empty return as
     /// the failure it is — `aspect-cli`'s `main` holds the policy for which
@@ -427,9 +428,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Returns whether an ending error has now been seen, which is Phase 2's
     /// cue to stop. The two phases answer that differently on purpose. Phase 1
     /// keeps loading: the files it has yet to read may hold typos of their own,
-    /// reporting them all in one pass is the point of the tolerance, and
-    /// stopping early would make the output depend on directory order, since
-    /// scripts are discovered by `read_dir`. Phase 2 stops: a config body has
+    /// and reporting them all in one pass is the point of the tolerance.
+    /// Phase 2 stops: a config body has
     /// a `ctx` and can write files and send requests, and running more of them
     /// after an author's `exit()` would be doing the work that exit exists to
     /// prevent.
@@ -717,7 +717,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// (`ctx.traits`), which features and the task read. Config functions
     /// mutate `Task` and `Feature` values in-place via `set_attr`: the same `Value<'v>` objects
     /// discovered in Phase 1 are reused, so subsequent phases see the updated state.
-    /// `ctx.tasks.add(...)` may insert additional tasks into `self.tasks`.
+    /// `ctx.tasks.add(...)` may insert additional tasks into `self.tasks`,
+    /// each recorded as added by the config that was running
+    /// ([`Registration::Added`]), even when a file it loaded made the call.
     ///
     /// Each config is an absolute path paired with the module scope its `load()`
     /// statements resolve against. Files are evaluated in order, so a later
@@ -763,9 +765,22 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             self.loader.env.stream_color,
         ));
 
+        let task_map = self
+            .tasks
+            .downcast_ref::<TaskMap>()
+            .expect("self.tasks is a TaskMap");
         let mut out = PhaseFailures::default();
         for (config_path, scope) in configs {
-            if let Err(error) = self.run_config(scope, config_path, context_value) {
+            let before = task_map.values().len();
+            let result = self.run_config(scope, config_path, context_value);
+            // Whatever helper file called `ctx.tasks.add`, the config that
+            // ran it is the one a user edits.
+            for added in &task_map.values()[before..] {
+                if let Some(task) = added.downcast_ref::<Task>() {
+                    task.set_registration(Registration::Added(config_path.to_path_buf()));
+                }
+            }
+            if let Err(error) = result {
                 // Stop only once an ending error has been seen. An ordinary
                 // failure is recorded and the remaining configs still run.
                 if self.record(&mut out, config_path, AxlFileRole::Config, error) {
@@ -2356,7 +2371,7 @@ def config(ctx):
                 &modules,
             );
             let mut mpe = MultiPhaseEval::new(env, &loader);
-            let failures = mpe.eval(&[script.clone()], &root_mod, &modules);
+            let failures = mpe.eval(std::slice::from_ref(&script), &root_mod, &modules);
             assert!(failures.is_empty(), "{:?}", failures.files);
             let kinds: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
             assert_eq!(kinds, ["builtin", "dep", "script", "used"]);
@@ -2366,8 +2381,9 @@ def config(ctx):
     }
 
     /// Each task records the file that registered it: the file exporting
-    /// it in phase 1, its own or one that loaded it from elsewhere, and the
-    /// config calling `ctx.tasks.add` in phase 2.
+    /// it in phase 1, its own or one that loaded it from elsewhere, and in
+    /// phase 2 the config that ran `ctx.tasks.add`, even through a helper
+    /// of the workspace's or of a dependency.
     #[test]
     fn a_task_records_the_file_that_registered_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2377,7 +2393,8 @@ def config(ctx):
         std::fs::write(
             &defined,
             "def _impl(ctx):\n    pass\n\nb = task(implementation = _impl, args = {})\n\
-             c = task(group = [\"g\"], implementation = _impl, args = {})\n",
+             c = task(group = [\"g\"], implementation = _impl, args = {})\n\
+             d = task(group = [\"h\"], implementation = _impl, args = {})\n",
         )
         .unwrap();
         let mut aspect = Mod::new(
@@ -2389,16 +2406,32 @@ def config(ctx):
             defined.clone(),
             ("b.axl".to_string(), vec!["b".to_string()]),
         );
-        let modules = vec![aspect];
+        let dep_root = dir.path().join("dep");
+        std::fs::create_dir_all(&dep_root).unwrap();
+        std::fs::write(
+            dep_root.join("helper.axl"),
+            "def add_there(ctx, t):\n    ctx.tasks.add(t)\n",
+        )
+        .unwrap();
+        let dep = Mod::new(dep_root.clone(), "dep".to_string(), dep_root.clone());
+        let modules = vec![aspect, dep];
         let proj = dir.path().join("proj");
-        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(proj.join("lib")).unwrap();
+        std::fs::write(
+            proj.join("lib/helper.axl"),
+            "def add_here(ctx, t):\n    ctx.tasks.add(t)\n",
+        )
+        .unwrap();
         let root_mod = Mod::new(proj.clone(), "_root".to_string(), proj.clone());
         let script = proj.join("again.axl");
         std::fs::write(&script, "load(\"@aspect//b.axl\", _b = \"b\")\n\nb = _b\n").unwrap();
         let config = proj.join("config.axl");
         std::fs::write(
             &config,
-            "load(\"@aspect//b.axl\", \"c\")\n\ndef config(ctx):\n    ctx.tasks.add(c)\n",
+            "load(\"@aspect//b.axl\", \"c\", \"d\")\n\
+             load(\"./lib/helper.axl\", \"add_here\")\n\
+             load(\"@dep//helper.axl\", \"add_there\")\n\n\
+             def config(ctx):\n    add_here(ctx, c)\n    add_there(ctx, d)\n",
         )
         .unwrap();
 
@@ -2413,7 +2446,7 @@ def config(ctx):
                 &modules,
             );
             let mut mpe = MultiPhaseEval::new(env, &loader);
-            let failures = mpe.eval(&[script.clone()], &root_mod, &modules);
+            let failures = mpe.eval(std::slice::from_ref(&script), &root_mod, &modules);
             assert!(failures.is_empty(), "{:?}", failures.files);
             let failures = mpe.execute_configs(&[(config.as_path(), &root_mod)]);
             assert!(failures.is_empty(), "{:?}", failures.files);
@@ -2433,6 +2466,7 @@ def config(ctx):
                         defined.clone(),
                         Some(Registration::Exported(script.clone()))
                     ),
+                    (defined.clone(), Some(Registration::Added(config.clone()))),
                     (defined.clone(), Some(Registration::Added(config.clone()))),
                 ]
             );

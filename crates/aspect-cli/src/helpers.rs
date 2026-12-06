@@ -45,14 +45,13 @@ pub fn get_default_axl_search_paths(
     }
 }
 
-/// Asynchronously searches through the provided list of directories (`search_paths`) and collects
-/// all files that have the extension matching `axl`.
-/// For each directory, it checks if it exists and is a directory, then reads its entries and
-/// filters for files with the specified extension.
-/// Returns the scripts and the `config.axl` files found, each in `search_paths` order, the
-/// scripts of one directory sorted by path so the order they load in, and so which of two
-/// clashing tasks is the later, does not depend on the filesystem; or an error if a file
-/// system operation fails.
+/// The `.axl` scripts and the `config.axl` files directly in each of `search_paths` that
+/// exists as a directory, `version.axl` left out, or the error of a filesystem operation
+/// that failed.
+///
+/// Both lists follow `search_paths` order. Within one directory the scripts are sorted by
+/// path, so the order they load in does not depend on the filesystem, and neither does
+/// which of two clashing tasks is the later definition.
 #[instrument]
 pub async fn search_sources(
     search_paths: &Vec<PathBuf>,
@@ -138,15 +137,18 @@ mod tests {
     }
 
     /// A directory's scripts come back sorted by path, after those of the
-    /// directories searched before it, whatever order `read_dir` gives.
+    /// directories searched before it, whatever order `read_dir` gives:
+    /// the files are created out of order, neither sorted nor reversed.
     #[tokio::test]
     async fn scripts_come_back_sorted_within_each_directory() {
         let (_tmp, root) = setup(&[
+            "b/mid.axl",
             "b/zeta.axl",
             "b/alpha.axl",
             "a/mid.axl",
             "a/config.axl",
             "a/early.axl",
+            "a/late.axl",
         ])
         .await;
         let (scripts, configs) = search_sources(&vec![root.join("b"), root.join("a")])
@@ -154,7 +156,15 @@ mod tests {
             .unwrap();
         assert_eq!(
             scripts,
-            ["b/alpha.axl", "b/zeta.axl", "a/early.axl", "a/mid.axl"].map(|p| root.join(p))
+            [
+                "b/alpha.axl",
+                "b/mid.axl",
+                "b/zeta.axl",
+                "a/early.axl",
+                "a/late.axl",
+                "a/mid.axl",
+            ]
+            .map(|p| root.join(p))
         );
         assert_eq!(configs, [root.join("a/config.axl")]);
     }

@@ -200,7 +200,8 @@ pub enum Registration {
     /// Exported by a discovered `.aspect/*.axl` script, or by a file a
     /// `use_task` names.
     Exported(PathBuf),
-    /// Added by `ctx.tasks.add(...)`, called from this file.
+    /// Added by `ctx.tasks.add(...)` while this config ran, whichever file
+    /// it loaded made the call.
     Added(PathBuf),
 }
 
