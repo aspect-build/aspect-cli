@@ -50,13 +50,13 @@ fn run_with(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
         .map(|(name, content)| (format!(".aspect/{name}"), *content))
         .collect();
     let files: Vec<(&str, &str)> = files.iter().map(|(n, c)| (n.as_str(), *c)).collect();
-    run_in_workspace(&files, args, lc_all)
+    run_in_repo(&files, args, lc_all)
 }
 
-/// [`run`], with `files` (path under the workspace root, content) added
-/// to an empty `MODULE.aspect` and `.aspect/tasks.axl`, either of which
-/// `files` may replace.
-fn run_in_workspace(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
+/// [`run`], with `files` (path under the repo root, content) added to an
+/// empty `MODULE.aspect` and [`TASKS`] in `.aspect/tasks.axl`, either of
+/// which `files` may replace.
+fn run_in_repo(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
     let aspect = dir.path().join(".aspect");
@@ -251,18 +251,18 @@ fn a_repo_declaration_overrides_a_builtin_group() {
     }
 }
 
-/// One name clash: the workspace's files, the error they fail every
-/// command with, and the change the error's hint asks for, which must
-/// clear it.
+/// One name clash: the repo's files, the error they fail every command
+/// with, and the change the error's hint asks for, which must clear it;
+/// none for an error with no hint.
 struct Clash {
     files: &'static [(&'static str, &'static str)],
     error: &'static str,
     fix: &'static [(&'static str, &'static str)],
 }
 
-/// `files` as the workspace holds them: each `.axl` file after the
-/// `_impl` all of them may use.
-fn workspace_files(files: &[(&str, &str)]) -> Vec<(String, String)> {
+/// `files` as the repo holds them: each `.axl` file after the `_impl` all
+/// of them may use.
+fn repo_files(files: &[(&str, &str)]) -> Vec<(String, String)> {
     files
         .iter()
         .map(|(name, body)| {
@@ -277,7 +277,7 @@ fn workspace_files(files: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 /// The clashes [`a_name_clash_names_both_definitions_and_its_fix_clears_it`]
-/// checks.
+/// checks: every hint, then clashes with no hint.
 const CLASHES: &[Clash] = &[
     Clash {
         files: &[(".aspect/mine.axl", MINE)],
@@ -310,219 +310,6 @@ const CLASHES: &[Clash] = &[
             "my_auth = task(summary = \"Mine.\", implementation = _impl)",
         )],
     },
-    // A built-in task a workspace file re-exports.
-    Clash {
-        files: &[(
-            ".aspect/mine.axl",
-            "load(\"@aspect//build.axl\", _b = \"build\")\n\nbuild = _b",
-        )],
-        error: "error: task \"build\" (from @aspect//build.axl) re-exported by \
-                .aspect/mine.axl conflicts with the built-in task \"build\" in \
-                @aspect//build.axl; drop the export in .aspect/mine.axl",
-        fix: &[(".aspect/mine.axl", "")],
-    },
-    // An index file, the only registration of a task defined elsewhere.
-    Clash {
-        files: &[
-            (".aspect/lib/foo.axl", MINE),
-            (
-                ".aspect/index.axl",
-                "load(\"./lib/foo.axl\", _build = \"build\")\n\nbuild = _build",
-            ),
-        ],
-        error: "error: task \"build\" (from .aspect/lib/foo.axl) re-exported by \
-                .aspect/index.axl conflicts with the built-in task \"build\" in \
-                @aspect//build.axl; rename the task or nest it under a group",
-        fix: &[(".aspect/lib/foo.axl", MINE_RENAMED_KIND)],
-    },
-    // A re-export that loads, and so registers, before the task's own file.
-    Clash {
-        files: &[
-            (
-                ".aspect/z.axl",
-                "t = task(summary = \"Mine.\", implementation = _impl)",
-            ),
-            (".aspect/b.axl", "load(\"./z.axl\", _t = \"t\")\n\nt = _t"),
-        ],
-        error: "error: task \"t\" in .aspect/z.axl conflicts with task \"t\" (from \
-                .aspect/z.axl) re-exported by .aspect/b.axl; drop the export in .aspect/b.axl",
-        fix: &[(".aspect/b.axl", "")],
-    },
-    // Two re-exports of one task: the later is dropped.
-    Clash {
-        files: &[
-            (
-                ".aspect/lib/foo.axl",
-                "t = task(summary = \"Mine.\", implementation = _impl)",
-            ),
-            (
-                ".aspect/a.axl",
-                "load(\"./lib/foo.axl\", _t = \"t\")\n\nt = _t",
-            ),
-            (
-                ".aspect/b.axl",
-                "load(\"./lib/foo.axl\", _t = \"t\")\n\nt = _t",
-            ),
-        ],
-        error: "error: task \"t\" (from .aspect/lib/foo.axl) re-exported by .aspect/b.axl \
-                conflicts with task \"t\" (from .aspect/lib/foo.axl) re-exported by \
-                .aspect/a.axl; drop the export in .aspect/b.axl",
-        fix: &[(".aspect/b.axl", "")],
-    },
-    // A task a dependency's index file registers, and the workspace
-    // re-exports: the workspace's export is dropped, not the dependency's.
-    Clash {
-        files: &[
-            ("MODULE.aspect", DEP),
-            ("dep/MODULE.aspect", "use_task(\"index.axl\", \"t\")"),
-            (
-                "dep/tasks.axl",
-                "t = task(summary = \"Theirs.\", implementation = _impl)",
-            ),
-            (
-                "dep/index.axl",
-                "load(\"./tasks.axl\", _t = \"t\")\n\nt = _t",
-            ),
-            (
-                ".aspect/x.axl",
-                "load(\"@dep//tasks.axl\", _t = \"t\")\n\nt = _t",
-            ),
-        ],
-        error: "error: task \"t\" (from @dep//tasks.axl) re-exported by .aspect/x.axl \
-                conflicts with task \"t\" (from @dep//tasks.axl) re-exported by \
-                @dep//index.axl; drop the export in .aspect/x.axl",
-        fix: &[(".aspect/x.axl", "")],
-    },
-    // A dependency module whose tasks are all used.
-    Clash {
-        files: &[
-            ("MODULE.aspect", DEP),
-            ("dep/MODULE.aspect", "use_task(\"tasks.axl\", \"build\")"),
-            ("dep/tasks.axl", MINE),
-        ],
-        error: "error: task \"build\" in @dep//tasks.axl conflicts with the built-in task \
-                \"build\" in @aspect//build.axl; the dependency @dep defines it; ask its \
-                maintainers to rename it, or drop @dep from MODULE.aspect",
-        fix: &[("MODULE.aspect", "")],
-    },
-    // A dependency's task, and its grouped task, a workspace file
-    // re-exports.
-    Clash {
-        files: &[
-            ("MODULE.aspect", DEP),
-            ("dep/MODULE.aspect", ""),
-            ("dep/tasks.axl", MINE),
-            (
-                ".aspect/mine.axl",
-                "load(\"@dep//tasks.axl\", _b = \"build\")\n\nbuild = _b",
-            ),
-        ],
-        error: "error: task \"build\" (from @dep//tasks.axl) re-exported by .aspect/mine.axl \
-                conflicts with the built-in task \"build\" in @aspect//build.axl; drop the \
-                export, or export an `.alias()` of it under another name",
-        fix: &[(
-            ".aspect/mine.axl",
-            "load(\"@dep//tasks.axl\", _b = \"build\")\n\nmy_build = _b.alias()",
-        )],
-    },
-    Clash {
-        files: &[
-            ("MODULE.aspect", DEP),
-            ("dep/MODULE.aspect", ""),
-            (
-                "dep/fast.axl",
-                "fast = task(group = [\"build\"], summary = \"Theirs.\", implementation = _impl)",
-            ),
-            (
-                ".aspect/mine.axl",
-                "load(\"@dep//fast.axl\", _f = \"fast\")\n\nfast = _f",
-            ),
-        ],
-        error: "error: group \"build\" (of task \"build fast\" from @dep//fast.axl, \
-                re-exported by .aspect/mine.axl) conflicts with the built-in task \"build\" in \
-                @aspect//build.axl; drop the export, or export an `.alias(group = [...])` of it \
-                under another group",
-        fix: &[(
-            ".aspect/mine.axl",
-            "load(\"@dep//fast.axl\", _f = \"fast\")\n\nfast = _f.alias(group = [\"mine\"])",
-        )],
-    },
-    // A dependency's task, and its grouped task, a config adds.
-    Clash {
-        files: &[
-            ("MODULE.aspect", DEP),
-            ("dep/MODULE.aspect", ""),
-            (
-                "dep/auth.axl",
-                "auth = task(summary = \"Theirs.\", implementation = _impl)",
-            ),
-            (
-                ".aspect/config.axl",
-                "load(\"@dep//auth.axl\", \"auth\")\n\ndef config(ctx):\n    ctx.tasks.add(auth)",
-            ),
-        ],
-        error: "error: task \"auth\" (from @dep//auth.axl) added by .aspect/config.axl \
-                conflicts with the built-in group \"auth\" (of task \"auth configure\" in \
-                @aspect//auth.axl); add an `.alias(kind = ...)` of it under another name instead",
-        fix: &[(
-            ".aspect/config.axl",
-            "load(\"@dep//auth.axl\", \"auth\")\n\ndef config(ctx):\n    \
-             ctx.tasks.add(auth.alias(kind = \"their-auth\"))",
-        )],
-    },
-    Clash {
-        files: &[
-            ("MODULE.aspect", DEP),
-            ("dep/MODULE.aspect", ""),
-            (
-                "dep/fast.axl",
-                "fast = task(group = [\"build\"], summary = \"Theirs.\", implementation = _impl)",
-            ),
-            (
-                ".aspect/config.axl",
-                "load(\"@dep//fast.axl\", \"fast\")\n\ndef config(ctx):\n    ctx.tasks.add(fast)",
-            ),
-        ],
-        error: "error: group \"build\" (of task \"build fast\" from @dep//fast.axl, added by \
-                .aspect/config.axl) conflicts with the built-in task \"build\" in \
-                @aspect//build.axl; add an `.alias(kind = ..., group = [...])` of it under \
-                another group instead",
-        fix: &[(
-            ".aspect/config.axl",
-            "load(\"@dep//fast.axl\", \"fast\")\n\ndef config(ctx):\n    \
-             ctx.tasks.add(fast.alias(kind = \"fast\", group = [\"mine\"]))",
-        )],
-    },
-    // The workspace's `MODULE.aspect` naming one task twice.
-    Clash {
-        files: &[
-            (
-                "MODULE.aspect",
-                "use_task(\"tools/foo.axl\", \"t\")\nuse_task(\"tools/foo.axl\", \"t\")",
-            ),
-            (
-                "tools/foo.axl",
-                "t = task(summary = \"Mine.\", implementation = _impl)",
-            ),
-        ],
-        error: "error: task \"t\" (from tools/foo.axl) used by MODULE.aspect is registered \
-                twice; drop the duplicate `use_task` in MODULE.aspect",
-        fix: &[("MODULE.aspect", "use_task(\"tools/foo.axl\", \"t\")")],
-    },
-    // The workspace's `MODULE.aspect` naming a script `.aspect/` loads.
-    Clash {
-        files: &[
-            ("MODULE.aspect", "use_task(\".aspect/foo.axl\", \"t\")"),
-            (
-                ".aspect/foo.axl",
-                "t = task(summary = \"Mine.\", implementation = _impl)",
-            ),
-        ],
-        error: "error: task \"t\" (from .aspect/foo.axl) used by MODULE.aspect conflicts with \
-                task \"t\" in .aspect/foo.axl; drop the `use_task` of it in MODULE.aspect; \
-                scripts in .aspect/ are loaded already",
-        fix: &[("MODULE.aspect", "")],
-    },
     // A config customising the repo's own same-named task never runs:
     // names are checked before any config.
     Clash {
@@ -551,35 +338,147 @@ const CLASHES: &[Clash] = &[
             ),
         ],
     },
+    // A built-in task a repo file re-exports.
+    Clash {
+        files: &[(
+            ".aspect/mine.axl",
+            "load(\"@aspect//build.axl\", _b = \"build\")\n\nbuild = _b",
+        )],
+        error: "error: task \"build\" (from @aspect//build.axl) re-exported by \
+                .aspect/mine.axl conflicts with the built-in task \"build\" in \
+                @aspect//build.axl; drop the export in .aspect/mine.axl",
+        fix: &[(".aspect/mine.axl", "")],
+    },
+    // An index file, the only registration of a task defined elsewhere.
+    Clash {
+        files: &[
+            (".aspect/lib/foo.axl", MINE),
+            (
+                ".aspect/index.axl",
+                "load(\"./lib/foo.axl\", _build = \"build\")\n\nbuild = _build",
+            ),
+        ],
+        error: "error: task \"build\" (from .aspect/lib/foo.axl) re-exported by \
+                .aspect/index.axl conflicts with the built-in task \"build\" in \
+                @aspect//build.axl; drop the export in .aspect/index.axl",
+        fix: &[(".aspect/index.axl", "")],
+    },
+    // A re-export that loads, and so registers, before the task's own file.
+    Clash {
+        files: &[
+            (".aspect/z.axl", T),
+            (".aspect/b.axl", "load(\"./z.axl\", _t = \"t\")\n\nt = _t"),
+        ],
+        error: "error: task \"t\" in .aspect/z.axl conflicts with task \"t\" (from \
+                .aspect/z.axl) re-exported by .aspect/b.axl; drop the export in .aspect/b.axl",
+        fix: &[(".aspect/b.axl", "")],
+    },
+    // A chain of re-exports: dropping either one leaves the other.
+    Clash {
+        files: &[
+            (".aspect/z.axl", T),
+            (".aspect/b.axl", "load(\"./z.axl\", _t = \"t\")\n\nt = _t"),
+            (".aspect/c.axl", "load(\"./b.axl\", _t = \"t\")\n\nt = _t"),
+        ],
+        error: "error: task \"t\" (from .aspect/z.axl) re-exported by .aspect/c.axl conflicts \
+                with task \"t\" (from .aspect/z.axl) re-exported by .aspect/b.axl",
+        fix: &[],
+    },
+    // Two tasks of one kind, both named by one `use_task`.
+    Clash {
+        files: &[
+            ("MODULE.aspect", "use_task(\"tools/foo.axl\", \"a\", \"b\")"),
+            (
+                "tools/foo.axl",
+                "a = task(kind = \"t\", summary = \"A.\", implementation = _impl)\n\
+                 b = task(kind = \"t\", summary = \"B.\", implementation = _impl)",
+            ),
+        ],
+        error: "error: task \"t\" (from tools/foo.axl) used by MODULE.aspect clashes with \
+                another registration of that name from the same file",
+        fix: &[],
+    },
+    // One task bound twice in a script.
+    Clash {
+        files: &[(
+            ".aspect/x.axl",
+            "t = task(summary = \"Mine.\", implementation = _impl)\nu = t",
+        )],
+        error: "error: task \"t\" in .aspect/x.axl clashes with another registration of that \
+                name from the same file",
+        fix: &[],
+    },
+    // A dependency naming one task in two `use_task`s.
+    Clash {
+        files: &[
+            ("MODULE.aspect", DEP),
+            (
+                "dep/MODULE.aspect",
+                "use_task(\"tasks.axl\", \"t\")\nuse_task(\"tasks.axl\", \"t\")",
+            ),
+            ("dep/tasks.axl", T),
+        ],
+        error: "error: task \"t\" in @dep//tasks.axl clashes with another registration of that \
+                name from the same file",
+        fix: &[],
+    },
+    // The repo's own `use_task` of a file in a local dependency's folder.
+    Clash {
+        files: &[
+            (
+                "MODULE.aspect",
+                "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks = True)\nuse_task(\"dep/tasks.axl\", \"t\")",
+            ),
+            ("dep/MODULE.aspect", "use_task(\"tasks.axl\", \"t\")"),
+            ("dep/tasks.axl", T),
+        ],
+        error: "error: task \"t\" (from dep/tasks.axl) used by MODULE.aspect conflicts with \
+                task \"t\" in @dep//tasks.axl",
+        fix: &[],
+    },
+    // A dependency's task named like a built-in one.
+    Clash {
+        files: &[
+            ("MODULE.aspect", DEP),
+            ("dep/MODULE.aspect", "use_task(\"tasks.axl\", \"build\")"),
+            ("dep/tasks.axl", MINE),
+        ],
+        error: "error: task \"build\" in @dep//tasks.axl conflicts with the built-in task \
+                \"build\" in @aspect//build.axl",
+        fix: &[],
+    },
 ];
 
-/// A task the workspace defines, named like a built-in one.
+/// A task the repo defines, named like a built-in one.
 const MINE: &str = "build = task(summary = \"Mine.\", implementation = _impl)";
 /// [`MINE`] renamed.
 const MINE_RENAMED: &str = "my_build = task(summary = \"Mine.\", implementation = _impl)";
-/// [`MINE`] renamed, bound to the same name so a file loading it still does.
-const MINE_RENAMED_KIND: &str =
-    "build = task(kind = \"my-build\", summary = \"Mine.\", implementation = _impl)";
+/// A task named like no built-in one.
+const T: &str = "t = task(summary = \"Mine.\", implementation = _impl)";
 /// A `MODULE.aspect` using every task of the dependency at `dep/`.
 const DEP: &str = "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks = True)";
 
 /// A clash fails every command with one error, and nothing before it,
 /// naming the later definition first: the builtin module loads before the
-/// workspace's own files, so a workspace task that clashes with a built-in
-/// one is the later. Making the change its hint asks for clears it.
+/// repo's own files, so a repo task that clashes with a built-in one is
+/// the later. Making the change its hint asks for clears it; one with no
+/// hint ends at the clash.
 #[test]
 fn a_name_clash_names_both_definitions_and_its_fix_clears_it() {
     for clash in CLASHES {
-        let files = workspace_files(clash.files);
+        let files = repo_files(clash.files);
         let files: Vec<(&str, &str)> = files
             .iter()
             .map(|(n, b)| (n.as_str(), b.as_str()))
             .collect();
-        let output = run_in_workspace(&files, &["scratch"], "en_US.UTF-8");
+        let output = run_in_repo(&files, &["scratch"], "en_US.UTF-8");
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{files:?}: {err}");
         assert_eq!(err.trim_end(), clash.error, "{files:?}");
-
+        if clash.fix.is_empty() {
+            assert!(!clash.error.contains("; "), "{}", clash.error);
+            continue;
+        }
         let fixed: Vec<(&str, &str)> = clash
             .files
             .iter()
@@ -587,12 +486,12 @@ fn a_name_clash_names_both_definitions_and_its_fix_clears_it() {
             .chain(clash.fix.iter())
             .copied()
             .collect();
-        let fixed = workspace_files(&fixed);
+        let fixed = repo_files(&fixed);
         let fixed: Vec<(&str, &str)> = fixed
             .iter()
             .map(|(n, b)| (n.as_str(), b.as_str()))
             .collect();
-        let output = run_in_workspace(&fixed, &["scratch"], "en_US.UTF-8");
+        let output = run_in_repo(&fixed, &["scratch"], "en_US.UTF-8");
         assert_eq!(
             output.status.code(),
             Some(0),

@@ -199,13 +199,14 @@ pub fn try_as_task<'v>(value: Value<'v>) -> Option<&'v dyn TaskLike<'v>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Registration {
     /// Exported by a discovered `.aspect/*.axl` script, or by a file a
-    /// module's `use_task` names.
+    /// dependency's or the built-in module's `use_task` names; the path is
+    /// that file.
     Exported(PathBuf),
-    /// Named by a `use_task` in the workspace's own `MODULE.aspect`, this
-    /// file.
+    /// Named by a `use_task` in the workspace's own `MODULE.aspect`; the
+    /// path is that file.
     Used(PathBuf),
-    /// Added by `ctx.tasks.add(...)` while this config ran, whichever file
-    /// it loaded made the call.
+    /// Added by `ctx.tasks.add(...)` while a config ran, whichever file it
+    /// loaded made the call; the path is that config.
     Added(PathBuf),
 }
 
