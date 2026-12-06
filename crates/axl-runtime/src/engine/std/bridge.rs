@@ -1621,8 +1621,10 @@ pub fn handed_over_end_asked() -> bool {
 /// killed first. Where this process leads its own group (as a run the TUI
 /// starts does), everything left in that group, the program's own children
 /// among them, is killed as it exits ([`kill_group_after_exit`]). A run
-/// that handed over to none ends with `code` all the same, nothing
-/// killed.
+/// that handed over to none ends with `code` all the same, nothing killed
+/// but, where this process leads its group, that group as it exits; no
+/// caller reaches that today, as each calls this only once a program was
+/// handed over to.
 ///
 /// A program that has exited (its exit seen by the waiting thread or not
 /// yet) is not killed: the run ends with its own code, and this call waits

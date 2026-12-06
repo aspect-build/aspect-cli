@@ -393,7 +393,11 @@ impl Forward {
     /// the pipes they read taken from it.
     fn start(self, child: &mut process::Child, to: Sink) -> Vec<Forwarder> {
         fn one(
-            pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
+            pipe: impl std::io::Read
+            + std::os::fd::AsRawFd
+            + Into<std::os::fd::OwnedFd>
+            + Send
+            + 'static,
             stderr: bool,
             to: Sink,
         ) -> Forwarder {
@@ -950,9 +954,12 @@ impl Command {
     /// been reaped, its record ends with when it did, and only then is
     /// what it left passed on ([`settle_forwarders`]), sent as it comes,
     /// sends to the bridge giving up [`FORWARD_BOUND`] after the reap
-    /// ([`bridge::bound_sends`]), and the whole of it, a grandchild holding
-    /// the pipe open included, over [`FORWARD_GRACE`] after that, or once a
-    /// stop asks for the end ([`bridge::handed_over_end_asked`]). The end
+    /// ([`bridge::bound_sends`]). What it left in its pipes is passed on
+    /// whole, with no time bound; a grandchild holding a pipe open is
+    /// waited for until [`FORWARD_GRACE`] after that bound at most. Any
+    /// stop that reaches [`bridge::end_handed_over`] cuts both short
+    /// ([`bridge::handed_over_end_asked`]), a first one too once its grace
+    /// runs out. The end
     /// ([`bridge::finish_by`], [`bridge::END_BOUND`] at most) sends the
     /// rest, its `exit` timed at the reap, then an unended line the program
     /// left is copied ended ([`copy_held_lines`]). A TUI that
@@ -1565,52 +1572,58 @@ struct Forwarder {
     activity: Arc<Activity>,
 }
 
-/// What a [`forward`] thread is doing, for a wait deciding whether the
-/// child's output has all been passed on.
+/// What a forwarder thread is doing ([`forward`] to the CLI's streams,
+/// [`forward_to_bridge`] to the bridge), for a wait deciding whether the
+/// child's output has all been passed on. Only [`forward_to_bridge`]
+/// counts what it reads and passes on, for [`Activity::note_leftovers`].
 #[derive(Default)]
 struct Activity {
     /// Writing what it read: a slow reader is progress.
     busy: std::sync::atomic::AtomicBool,
     /// When it last read, in ms of [`Activity::now`].
     read_ms: std::sync::atomic::AtomicU64,
-    /// How many bytes it took from its pipe, counted under this lock with
-    /// each read, so that a count of what is left in the pipe taken under
-    /// it too is exact ([`Activity::note_leftovers`]).
-    taken: std::sync::Mutex<u64>,
-    /// How many of those it passed on.
-    read_bytes: std::sync::atomic::AtomicU64,
-    /// The pipe it reads, where its owner asks how much is left in it
+    /// The pipe it reads, shared with the thread, so that it stays open
+    /// while its owner asks how much is left in it
     /// ([`Activity::note_leftovers`]).
-    pipe_fd: std::sync::OnceLock<i32>,
-    /// The count of bytes read the child's leftovers end at, once noted
+    pipe: std::sync::OnceLock<Arc<std::fs::File>>,
+    /// Held over each read of the pipe, and counting the bytes read, so
+    /// that a count of what is left in the pipe taken under it too is
+    /// exact ([`Activity::note_leftovers`]).
+    read: std::sync::Mutex<u64>,
+    /// How many of the bytes read it passed on.
+    passed_on: std::sync::atomic::AtomicU64,
+    /// The count of bytes passed on ([`Activity::passed_on`]) that what was
+    /// left in the pipe at the reap ends at, once noted
     /// ([`Activity::note_leftovers`]); 0 for none.
-    left_until: std::sync::atomic::AtomicU64,
+    leftovers_end: std::sync::atomic::AtomicU64,
 }
 
 impl Activity {
-    /// Note what is left in its pipe now, its child reaped: written by the
-    /// child alone, at most the pipe's capacity, all of which a wait on the
-    /// forwarder lets it read ([`settle_forwarders`]); what comes after is
-    /// a grandchild's.
+    /// Note what is left in its pipe now, its child reaped: at most the
+    /// pipe's capacity, written by the child or by a grandchild sharing the
+    /// pipe before the reap, all of which a wait on the forwarder lets it
+    /// pass on ([`settle_forwarders`]); what comes after is a grandchild's.
     #[cfg(unix)]
     fn note_leftovers(&self) {
+        use std::os::fd::AsRawFd;
         use std::sync::atomic::Ordering::SeqCst;
-        let Some(&fd) = self.pipe_fd.get() else {
+        let Some(pipe) = self.pipe.get() else {
             return;
         };
-        let taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
+        let read = self.read.lock().unwrap_or_else(|p| p.into_inner());
         let mut left: libc::c_int = 0;
-        // SAFETY: FIONREAD into an int, on the pipe this forwarder owns.
-        if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut left) } == 0 && left > 0 {
-            self.left_until.store(*taken + left as u64, SeqCst);
+        // SAFETY: FIONREAD into an int, on the pipe this activity keeps
+        // open.
+        if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut left) } == 0 && left > 0 {
+            self.leftovers_end.store(*read + left as u64, SeqCst);
         }
     }
 
-    /// Whether it has yet to pass on what its child left in its pipe
+    /// Whether it has yet to pass on what was left in its pipe at the reap
     /// ([`Activity::note_leftovers`]).
     fn owes_leftovers(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
-        self.read_bytes.load(SeqCst) < self.left_until.load(SeqCst)
+        self.passed_on.load(SeqCst) < self.leftovers_end.load(SeqCst)
     }
 
     fn now() -> u64 {
@@ -1836,6 +1849,18 @@ fn forward(
     Forwarder { handle, activity }
 }
 
+/// A wait after each read of a handed-over program's pipe before it is
+/// passed on, for tests, to make passing on what the program left at its
+/// reap outlast the forwarders' other bounds
+/// (`ASPECT_TEST_FORWARD_PASS_DELAY_MS`, at most 2 s).
+fn test_forward_pass_delay() -> Option<Duration> {
+    std::env::var("ASPECT_TEST_FORWARD_PASS_DELAY_MS")
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .map(|ms| Duration::from_millis(ms.min(2000)))
+}
+
 /// A wait between the start of a hand-over and its spawn, for tests, to
 /// widen the moment a stop's backstop can close it in
 /// (`ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`, at most 2 s).
@@ -1939,13 +1964,12 @@ impl HeldLine {
 ///   sent its end (a grandchild still writing to the pipe, in the moment
 ///   before this process exits) reaches no feed, and once the held line is
 ///   copied for good, no output file either.
-fn forward_to_bridge(
-    mut pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
-    stderr: bool,
-) -> Forwarder {
+fn forward_to_bridge(pipe: impl Into<std::os::fd::OwnedFd>, stderr: bool) -> Forwarder {
+    use std::os::fd::AsRawFd;
     use std::sync::atomic::Ordering::SeqCst;
+    let pipe = Arc::new(std::fs::File::from(pipe.into()));
     let activity = Arc::new(Activity::default());
-    let _ = activity.pipe_fd.set(pipe.as_raw_fd());
+    let _ = activity.pipe.set(pipe.clone());
     let mine = activity.clone();
     let line = Arc::new(HeldLine {
         fd: if stderr { 2 } else { 1 },
@@ -1961,9 +1985,10 @@ fn forward_to_bridge(
     let handle = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let fd = pipe.as_raw_fd();
+        let pass_delay = test_forward_pass_delay();
         loop {
             // Wait for the pipe to have something, or to end, before the
-            // read under `taken`'s lock, which then never blocks on it.
+            // read under `read`'s lock, which then never blocks on it.
             let mut ready = libc::pollfd {
                 fd,
                 events: libc::POLLIN,
@@ -1977,25 +2002,28 @@ fn forward_to_bridge(
                 break;
             }
             let n = {
-                let mut taken = mine.taken.lock().unwrap_or_else(|p| p.into_inner());
-                match pipe.read(&mut buf) {
+                let mut read = mine.read.lock().unwrap_or_else(|p| p.into_inner());
+                match std::io::Read::read(&mut &*pipe, &mut buf) {
                     Ok(0) => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                     Ok(n) => {
-                        *taken += n as u64;
+                        *read += n as u64;
                         n
                     }
                 }
             };
             mine.busy.store(true, SeqCst);
             mine.read_ms.store(Activity::now(), SeqCst);
+            if let Some(delay) = pass_delay {
+                std::thread::sleep(delay);
+            }
             let fed = bridge::route(line.fd, &buf[..n]);
             line.copy_whole_lines(&buf[..n]);
             if fed {
                 bridge::send_cli_lines_now();
             }
-            mine.read_bytes.fetch_add(n as u64, SeqCst);
+            mine.passed_on.fetch_add(n as u64, SeqCst);
             mine.busy.store(false, SeqCst);
         }
         line.copy_and_close();

@@ -2142,6 +2142,64 @@ hands = task(implementation = _impl, summary = "x")
     assert!(ui.lines().any(|l| l.contains(r#""t":"exit""#)), "no exit");
 }
 
+/// A program a bridged run handed over to that exits with a full pipe
+/// (about 60 KiB), each read of it passed on slowly
+/// (`ASPECT_TEST_FORWARD_PASS_DELAY_MS`), so that passing on what it left
+/// outlasts the sends' bound and the grace after it: `output.log` and
+/// `ui.jsonl` still keep every line.
+#[test]
+fn a_handed_over_programs_leftovers_are_passed_on_however_slowly() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "seq 1 12000; exit 3"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .env("ASPECT_TEST_FORWARD_PASS_DELAY_MS", "700")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let output = wait_output(child, 120);
+    let _ = got.join();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let records = records(dir.path());
+    let (entry, _) = records.first().expect("a record");
+    let wanted: Vec<String> = (1..=12000).map(|n| n.to_string()).collect();
+    let numbers = |lines: Vec<&str>| -> Vec<String> {
+        lines
+            .into_iter()
+            .filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect()
+    };
+    let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+    let in_log = numbers(log.lines().collect());
+    assert!(in_log == wanted, "output.log has {} of 12000", in_log.len());
+    let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+    let messages: Vec<serde_json::Value> = ui
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let in_ui = numbers(
+        messages
+            .iter()
+            .filter(|m| m["t"] == "cli")
+            .flat_map(|m| m["lines"].as_array().into_iter().flatten())
+            .filter_map(|l| l[0].as_str())
+            .collect(),
+    );
+    assert!(in_ui == wanted, "ui.jsonl has {} of 12000", in_ui.len());
+}
+
 /// A grandchild of a program a bridged run handed over to that holds the
 /// pipe with an unended line: the line is the run's last, in `ui.jsonl`
 /// and in `output.log` alike.

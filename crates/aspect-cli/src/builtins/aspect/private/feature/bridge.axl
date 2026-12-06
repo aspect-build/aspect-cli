@@ -33,9 +33,10 @@ The feature sends:
 - `cli`, with `lines`, `times` and maybe `dropped`: the CLI's own lines
   while no build draws frames (and, from the runtime, the last of them as
   the process ends), their times, and how many the CLI let go unsent
-  before them (on the first message of a burst). After a run handed over
-  to a program (`exec()`), a write to a TUI that stopped reading gives up
-  at a bound; the bridge then gets nothing more but, just before the
+  before them (on the first message of a burst). Once the program a run
+  handed over to (`exec()`) has ended, a write to a TUI that stopped
+  reading gives up 2 s after that end; the bridge then gets nothing more
+  but, just before the
   `exit`, one `cli` with no lines whose `dropped` counts the lines it
   missed (on the bridge alone: `ui.jsonl` has every line);
 - `events`, with `path`: the task history's copy of a build's event
