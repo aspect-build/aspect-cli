@@ -237,35 +237,78 @@ fn a_repo_declaration_overrides_a_builtin_group() {
     }
 }
 
-/// A repo task that takes a builtin command's name fails every command,
-/// naming the repo's file first and then the builtin's: the builtin module
-/// loads before the repo's scripts, so the repo's task is the later
-/// definition.
+/// A repo task that takes a built-in command's name fails every command
+/// with one error, and nothing before it, naming the repo's file first and
+/// then the built-in's: the builtin module loads before the repo's
+/// scripts, so the repo's task is the later definition. A built-in task
+/// the repo exports again is named by the repo's file that exported it,
+/// and a config that customises the repo's own same-named task never runs:
+/// names are checked before any config.
 #[test]
 fn a_task_named_like_a_builtin_names_both_files() {
-    let cases = [
+    const IMPL: &str = "def _impl(ctx):\n    return 0\n\n";
+    let cases: [(&[(&str, &str)], &str); 5] = [
         (
-            "build = task(summary = \"Mine.\", implementation = _impl)",
-            "error: task \"build\" in .aspect/mine.axl conflicts with the builtin task \
+            &[(
+                "mine.axl",
+                "build = task(summary = \"Mine.\", implementation = _impl)",
+            )],
+            "error: task \"build\" in .aspect/mine.axl conflicts with the built-in task \
              \"build\" in @aspect//build.axl; rename the task or nest it under a group",
         ),
         (
-            "fast = task(group = [\"build\"], summary = \"Mine.\", implementation = _impl)",
+            &[(
+                "mine.axl",
+                "fast = task(group = [\"build\"], summary = \"Mine.\", implementation = _impl)",
+            )],
             "error: group \"build\" (of task \"build fast\" in .aspect/mine.axl) conflicts \
-             with the builtin task \"build\" in @aspect//build.axl; rename the group",
+             with the built-in task \"build\" in @aspect//build.axl; rename the group",
         ),
         (
-            "auth = task(summary = \"Mine.\", implementation = _impl)",
-            "error: task \"auth\" in .aspect/mine.axl conflicts with the builtin group \
-             \"auth\" (of task \"auth ",
+            &[(
+                "mine.axl",
+                "auth = task(summary = \"Mine.\", implementation = _impl)",
+            )],
+            "error: task \"auth\" in .aspect/mine.axl conflicts with the built-in group \
+             \"auth\" (of task \"auth configure\" in @aspect//auth.axl); rename the task or \
+             nest it under a group",
+        ),
+        (
+            &[(
+                "mine.axl",
+                "load(\"@aspect//build.axl\", _b = \"build\")\n\nbuild = _b",
+            )],
+            "error: task \"build\" (from @aspect//build.axl) exported again by \
+             .aspect/mine.axl conflicts with the built-in task \"build\" in \
+             @aspect//build.axl; drop the export, or export an `.alias()` of it under another \
+             name",
+        ),
+        (
+            &[
+                (
+                    "mine.axl",
+                    "build = task(summary = \"Mine.\", implementation = _impl, \
+                     args = {\"mine\": args.string(default = \"a\")})",
+                ),
+                (
+                    "config.axl",
+                    "def config(ctx):\n    ctx.tasks[\"build\"].args.mine = \"b\"",
+                ),
+            ],
+            "error: task \"build\" in .aspect/mine.axl conflicts with the built-in task \
+             \"build\" in @aspect//build.axl; rename the task or nest it under a group",
         ),
     ];
-    for (task, expected) in cases {
-        let mine = format!("def _impl(ctx):\n    return 0\n\n{task}\n");
-        let output = run_with(&[("mine.axl", &mine)], &["scratch"], "en_US.UTF-8");
+    for (files, expected) in cases {
+        let files: Vec<(&str, String)> = files
+            .iter()
+            .map(|(name, body)| (*name, format!("{IMPL}{body}\n")))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, b)| (*n, b.as_str())).collect();
+        let output = run_with(&files, &["scratch"], "en_US.UTF-8");
         let err = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{task}: {err}");
-        assert!(err.contains(expected), "{task}: {err}");
+        assert_eq!(output.status.code(), Some(1), "{files:?}: {err}");
+        assert_eq!(err.trim_end(), expected, "{files:?}");
     }
 }
 

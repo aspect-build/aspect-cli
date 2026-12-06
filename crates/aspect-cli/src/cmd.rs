@@ -27,6 +27,9 @@
 //!   --help`, rejecting an unknown name the same way.
 //!   [`is_identity_command`] names the built-ins that may run against a
 //!   workspace that did not fully load.
+//! * [`check_names`]: the names two tasks, or a task and one of the CLI's
+//!   own commands, both take ([`CmdError::NameConflict`]), which `main`
+//!   checks once the AXL has loaded, before any config runs.
 //! * [`Dispatch`] — carries `task_id`, `task_name`, `task_friendly_name`, `task_uuid`, and the parsed
 //!   matches. `task_args(...)` and `feature_args(...)` produce the merged
 //!   runtime [`Arguments`] for a given task or feature.
@@ -47,7 +50,7 @@ use axl_runtime::engine::arg::{Arg, PassthroughPosition};
 use axl_runtime::engine::arguments::Arguments;
 use axl_runtime::engine::feature::FeatureLike;
 use axl_runtime::engine::names::to_display_name;
-use axl_runtime::engine::task::{MAX_TASK_GROUPS, TaskDisplay, TaskLike};
+use axl_runtime::engine::task::{MAX_TASK_GROUPS, Registration, TaskDisplay, TaskLike};
 use axl_runtime::engine::task_group::TaskGroupInfo;
 use axl_runtime::engine::task_map::task_key;
 use axl_runtime::eval::TimingMode;
@@ -90,11 +93,6 @@ struct BuiltinCommand {
     /// defines, which is what lets it run against a workspace that did not
     /// fully load (see `Unloadable` in `main.rs`).
     identity: bool,
-    /// Whether `main` intercepts it before task parsing, so a top-level task
-    /// of that kind would be unreachable and is rejected at build time (see
-    /// `Tree::insert`); nested under a group it is reachable. The others are
-    /// clap subcommands, which a top-level task conflicts with instead.
-    reserved: bool,
 }
 
 /// The binary's own commands. Their clap subcommands take `about` from here,
@@ -108,7 +106,6 @@ const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         category: "cli",
         listed: true,
         identity: false,
-        reserved: true,
     },
     BuiltinCommand {
         name: FEATURE_COMMAND,
@@ -116,7 +113,6 @@ const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         category: "cli",
         listed: true,
         identity: false,
-        reserved: true,
     },
     BuiltinCommand {
         name: VERSION_COMMAND,
@@ -124,7 +120,6 @@ const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         category: "cli",
         listed: true,
         identity: true,
-        reserved: false,
     },
     BuiltinCommand {
         name: HELP_COMMAND,
@@ -132,7 +127,6 @@ const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         category: "cli",
         listed: true,
         identity: true,
-        reserved: false,
     },
     BuiltinCommand {
         name: crate::credential_helper::GET_COMMAND,
@@ -140,7 +134,6 @@ const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         category: "",
         listed: false,
         identity: false,
-        reserved: true,
     },
 ];
 
@@ -173,19 +166,16 @@ fn listed_builtins() -> impl Iterator<Item = &'static BuiltinCommand> {
 
 #[derive(Error, Debug)]
 pub enum CmdError {
-    #[error("task {0:?} (defined in {1:?}) cannot have more than {2} group levels")]
+    #[error("task {0:?} in {1} cannot have more than {2} group levels")]
     TooManyGroups(String, String, usize),
-    /// The command name `.0` is taken twice: by `.1`, the later definition,
-    /// then by `.2`, the one registered first. Modules load before the
-    /// workspace's own files, so `.1` is the workspace's when only one of
-    /// the two is.
-    #[error("{1} conflicts with {2}; {hint}", hint = .1.hint())]
-    NameConflict(String, Definition, Definition),
-    #[error(
-        "task {0:?} (defined in {1:?}) uses the reserved command name {2:?}; \
-         rename it or nest it under a group"
-    )]
-    ReservedName(String, String, String),
+    /// The command name `name` is taken twice: by `later`, and by `first`,
+    /// the definition it clashes with: an earlier one, or a CLI command.
+    #[error("{later} conflicts with {first}; {hint}", hint = later.hint())]
+    NameConflict {
+        name: String,
+        later: Definition,
+        first: Definition,
+    },
     #[error("no task selected")]
     NoTaskSelected,
 }
@@ -193,48 +183,108 @@ pub enum CmdError {
 /// One side of a [`CmdError::NameConflict`], as the error names it.
 #[derive(Debug, Clone)]
 pub enum Definition {
-    /// A task at command path `path`, defined where `origin` says.
+    /// A task at command path `path`, defined and registered where `origin`
+    /// says.
     Task { path: String, origin: Origin },
-    /// The command group at `path`, which the task at command path `task`,
-    /// defined where `origin` says, put there first.
+    /// The command group at `path`, which the task at command path
+    /// `task_path`, defined and registered where `origin` says, put there
+    /// first.
     Group {
         path: String,
-        task: String,
+        task_path: String,
         origin: Origin,
     },
-    /// One of the binary's own commands ([`BUILTIN_COMMANDS`]).
-    Command(String),
+    /// One of the binary's own commands ([`BUILTIN_COMMANDS`]): any name it
+    /// takes at the top level is unreachable as a task or group, as `main`
+    /// routes it first.
+    CliCommand(String),
 }
 
-/// Where a task is defined: its file as help labels it
-/// ([`defined_in_label`]), and whether that file is the builtin module's.
+/// Where a task comes from: the file that defines it, the file that
+/// registered it when that is another one, and who owns the registering
+/// file. Each file is labelled as help labels it ([`defined_in_label`]).
 #[derive(Debug, Clone)]
 pub struct Origin {
-    label: String,
-    builtin: bool,
+    defined_in: String,
+    reexport: Option<Reexport>,
+    owner: Owner,
+}
+
+/// How a file registered a task another file defines
+/// ([`Registration`]), with that file's label.
+#[derive(Debug, Clone)]
+enum Reexport {
+    Exported(String),
+    Added(String),
+}
+
+/// Who owns the file that registered a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Owner {
+    /// The builtin `@aspect` module.
+    BuiltIn,
+    /// A dependency module, by name.
+    Module(String),
+    /// The workspace, or the user's own `~/.aspect`.
+    Workspace,
 }
 
 impl Origin {
-    fn of(path: &Path, aspect_root: &Path, modules: &[Mod]) -> Origin {
+    fn of(task: &dyn TaskLike<'_>, aspect_root: &Path, modules: &[Mod]) -> Origin {
+        let label = |path: &Path| defined_in_label(path, aspect_root, modules);
+        let registration = task.registration().filter(|r| r.path() != task.path());
+        let registered_by = registration
+            .as_ref()
+            .map_or(task.path(), Registration::path);
+        let owner = match module_of(registered_by, modules) {
+            Some(m) if m.name == AXL_BUILTIN_MODULE_NAME => Owner::BuiltIn,
+            Some(m) => Owner::Module(m.name.clone()),
+            None => Owner::Workspace,
+        };
         Origin {
-            label: defined_in_label(path, aspect_root, modules),
-            builtin: module_of(path, modules).is_some_and(|m| m.name == AXL_BUILTIN_MODULE_NAME),
+            defined_in: label(task.path()),
+            reexport: registration.map(|r| match r {
+                Registration::Exported(path) => Reexport::Exported(label(&path)),
+                Registration::Added(path) => Reexport::Added(label(&path)),
+            }),
+            owner,
         }
     }
 
-    /// `the builtin ` for the builtin module's file, else nothing.
-    fn article(&self) -> &'static str {
-        if self.builtin { "the builtin " } else { "" }
+    /// `the built-in ` for the builtin module's own registration, else
+    /// nothing.
+    fn qualifier(&self) -> &'static str {
+        if self.owner == Owner::BuiltIn {
+            "the built-in "
+        } else {
+            ""
+        }
     }
 }
 
 impl Definition {
     /// How to resolve a conflict this definition, the later one, is in.
-    fn hint(&self) -> &'static str {
-        match self {
-            Definition::Group { .. } => "rename the group",
+    fn hint(&self) -> String {
+        let origin = match self {
+            Definition::Task { origin, .. } | Definition::Group { origin, .. } => origin,
+            Definition::CliCommand(_) => {
+                unreachable!("a CLI command is never the later definition")
+            }
+        };
+        if let Owner::Module(name) = &origin.owner {
+            return format!(
+                "set `auto_use_tasks = False` on @{name} and `use_task` the tasks you want from it"
+            );
+        }
+        match (self, &origin.reexport) {
+            (Definition::Group { .. }, _) => "rename the group",
+            (_, Some(Reexport::Exported(_))) => {
+                "drop the export, or export an `.alias()` of it under another name"
+            }
+            (_, Some(Reexport::Added(_))) => "add an `.alias()` of it under another name instead",
             _ => "rename the task or nest it under a group",
         }
+        .to_owned()
     }
 }
 
@@ -242,17 +292,59 @@ impl std::fmt::Display for Definition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Definition::Task { path, origin } => {
-                write!(f, "{}task {path:?} in {}", origin.article(), origin.label)
+                write!(f, "{}task {path:?} ", origin.qualifier())?;
+                match &origin.reexport {
+                    None => write!(f, "in {}", origin.defined_in),
+                    Some(Reexport::Exported(by)) => {
+                        write!(f, "(from {}) exported again by {by}", origin.defined_in)
+                    }
+                    Some(Reexport::Added(by)) => {
+                        write!(f, "(from {}) added by {by}", origin.defined_in)
+                    }
+                }
             }
-            Definition::Group { path, task, origin } => write!(
-                f,
-                "{}group {path:?} (of task {task:?} in {})",
-                origin.article(),
-                origin.label
-            ),
-            Definition::Command(name) => write!(f, "the CLI's own command {name:?}"),
+            Definition::Group {
+                path,
+                task_path,
+                origin,
+            } => {
+                write!(
+                    f,
+                    "{}group {path:?} (of task {task_path:?} ",
+                    origin.qualifier()
+                )?;
+                match &origin.reexport {
+                    None => write!(f, "in {})", origin.defined_in),
+                    Some(Reexport::Exported(by)) => {
+                        write!(f, "from {}, exported again by {by})", origin.defined_in)
+                    }
+                    Some(Reexport::Added(by)) => {
+                        write!(f, "from {}, added by {by})", origin.defined_in)
+                    }
+                }
+            }
+            Definition::CliCommand(name) => write!(f, "the CLI's own command {name:?}"),
         }
     }
+}
+
+/// Check the names of `tasks` as [`Cmd::build_with`] does, without
+/// building any command: the first one taken twice, by two tasks or by a
+/// task and a CLI command ([`CmdError::NameConflict`]), or a task nested
+/// too deep. `main` calls it once the AXL has loaded, before any config
+/// runs, so a clash is reported alone rather than after a config trips over
+/// the duplicate.
+pub fn check_names<'v>(
+    tasks: &[&'v dyn TaskLike<'v>],
+    aspect_root: &Path,
+    modules: &[Mod],
+) -> Result<(), CmdError> {
+    let mut tree = Tree::default();
+    for task in tasks.iter().filter(|t| !t.internal()) {
+        let origin = Origin::of(*task, aspect_root, modules);
+        tree.insert(*task, origin, Command::new(task.kind()))?;
+    }
+    Ok(())
 }
 
 /// Bridge from runtime values (tasks, features, modules) to a parsed Clap surface.
@@ -345,7 +437,8 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// of categories; every subcommand stays registered for parsing. A
     /// `task_group()` declaration [`GroupIndex`] sets aside or cannot match
     /// is a warning, never an error, which [`Cmd::group_warnings`] gives
-    /// for `main` to say once.
+    /// for `main` to say once. A name clash fails it as [`check_names`]
+    /// does, which also catches the clashes of the tasks a config added.
     pub fn build_with(
         &self,
         version: &str,
@@ -372,11 +465,11 @@ impl<'a, 'v> Cmd<'a, 'v> {
         // tree whose rows the help lists.
         let mut internal_cmds = vec![];
         for (idx, task) in self.tasks.iter().enumerate() {
-            let origin = Origin::of(task.path(), self.aspect_root, self.modules);
+            let origin = Origin::of(*task, self.aspect_root, self.modules);
             let task_cmd = task_command(
                 idx,
                 *task,
-                &origin.label,
+                &origin.defined_in,
                 &feature_blocks,
                 &cli_header,
                 surface,
@@ -493,7 +586,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
                 options = help_style("title", "Options:"),
             ));
 
-        let root = tree.attach(root, version, &[], &groups, &self.layout)?;
+        let root = tree.attach(root, version, &[], &groups, &self.layout);
         Ok(internal_cmds.into_iter().fold(root, Command::subcommand))
     }
 
@@ -3277,8 +3370,8 @@ impl GroupIndex {
     }
 }
 
-/// A task's clap command, the category it declares, and where it is
-/// defined.
+/// A task's clap command, the category it declares, and where it comes
+/// from.
 struct TaskEntry {
     cmd: Command,
     category: String,
@@ -3294,11 +3387,15 @@ struct Tree {
     subgroups: BTreeMap<String, Tree>,
     tasks: BTreeMap<String, TaskEntry>,
     /// For a group, the command path of the task that put it there first,
-    /// and where that task is defined.
-    first: Option<(String, Origin)>,
+    /// and where that task comes from.
+    first_task: Option<(String, Origin)>,
 }
 
 impl Tree {
+    /// Insert `task` into this tree, the root. A top-level task or group
+    /// named like one of [`BUILTIN_COMMANDS`] is a conflict: `main` routes
+    /// those first, so it would never run; nested under a group it is
+    /// reachable.
     fn insert(
         &mut self,
         task: &dyn TaskLike<'_>,
@@ -3309,94 +3406,99 @@ impl Tree {
         if group.len() > MAX_TASK_GROUPS {
             return Err(CmdError::TooManyGroups(
                 task.kind(),
-                origin.label,
+                origin.defined_in,
                 MAX_TASK_GROUPS,
             ));
         }
-        // `main` routes these top-level commands before task parsing, so a
-        // top-level task of the same kind would never run. Reject it rather than
-        // let it silently disappear; nested under a group it is reachable.
-        if group.is_empty()
-            && BUILTIN_COMMANDS
-                .iter()
-                .any(|b| b.reserved && b.name == task.kind())
-        {
-            return Err(CmdError::ReservedName(
-                task.kind(),
-                origin.label,
-                task.kind(),
-            ));
+        let task_path = [group.as_slice(), &[task.kind()]].concat().join(" ");
+        let top = group.first().cloned().unwrap_or_else(|| task.kind());
+        if is_builtin_command(&top) {
+            let later = if group.is_empty() {
+                Definition::Task {
+                    path: task_path,
+                    origin,
+                }
+            } else {
+                Definition::Group {
+                    path: top.clone(),
+                    task_path,
+                    origin,
+                }
+            };
+            return Err(CmdError::NameConflict {
+                name: top.clone(),
+                later,
+                first: Definition::CliCommand(top),
+            });
         }
-        let path = [group.as_slice(), &[task.kind()]].concat().join(" ");
         let entry = TaskEntry {
             cmd,
             category: task.category().clone(),
             origin,
         };
-        self.insert_at(&task.kind(), &path, &group, 0, entry)
+        self.insert_at(&task.kind(), &task_path, &group, 0, entry)
     }
 
-    /// Insert `entry`, the task at command path `task` named `name` in
+    /// Insert `entry`, the task at command path `task_path` named `name` in
     /// `group`, into this tree, which is `group[..depth]`.
     fn insert_at(
         &mut self,
         name: &str,
-        task: &str,
+        task_path: &str,
         group: &[String],
         depth: usize,
         entry: TaskEntry,
     ) -> Result<(), CmdError> {
         let Some(head) = group.get(depth) else {
-            let existing = if let Some(taken) = self.tasks.get(name) {
+            let first = if let Some(taken) = self.tasks.get(name) {
                 Some(Definition::Task {
-                    path: task.to_owned(),
+                    path: task_path.to_owned(),
                     origin: taken.origin.clone(),
                 })
             } else {
-                self.subgroups.get(name).map(|sub| {
-                    sub.as_group(&[group, std::slice::from_ref(&name.to_owned())].concat())
-                })
+                self.subgroups.get(name).map(|sub| sub.as_group(task_path))
             };
-            if let Some(existing) = existing {
-                return Err(CmdError::NameConflict(
-                    name.to_owned(),
-                    Definition::Task {
-                        path: task.to_owned(),
+            if let Some(first) = first {
+                return Err(CmdError::NameConflict {
+                    name: name.to_owned(),
+                    later: Definition::Task {
+                        path: task_path.to_owned(),
                         origin: entry.origin,
                     },
-                    existing,
-                ));
+                    first,
+                });
             }
             self.tasks.insert(name.to_owned(), entry);
             return Ok(());
         };
         if let Some(taken) = self.tasks.get(head) {
             let path = group[..=depth].join(" ");
-            return Err(CmdError::NameConflict(
-                head.clone(),
-                Definition::Group {
+            return Err(CmdError::NameConflict {
+                name: head.clone(),
+                later: Definition::Group {
                     path: path.clone(),
-                    task: task.to_owned(),
+                    task_path: task_path.to_owned(),
                     origin: entry.origin,
                 },
-                Definition::Task {
+                first: Definition::Task {
                     path,
                     origin: taken.origin.clone(),
                 },
-            ));
+            });
         }
         let sub = self.subgroups.entry(head.clone()).or_default();
-        sub.first
-            .get_or_insert_with(|| (task.to_owned(), entry.origin.clone()));
-        sub.insert_at(name, task, group, depth + 1, entry)
+        sub.first_task
+            .get_or_insert_with(|| (task_path.to_owned(), entry.origin.clone()));
+        sub.insert_at(name, task_path, group, depth + 1, entry)
     }
 
-    /// This tree as the command group at `path` a conflict names.
-    fn as_group(&self, path: &[String]) -> Definition {
-        let (task, origin) = self.first.clone().expect("a group has a first task");
+    /// This tree as the command group at command path `path` a conflict
+    /// names.
+    fn as_group(&self, path: &str) -> Definition {
+        let (task_path, origin) = self.first_task.clone().expect("a group has a first task");
         Definition::Group {
-            path: path.join(" "),
-            task,
+            path: path.to_owned(),
+            task_path,
             origin,
         }
     }
@@ -3448,7 +3550,7 @@ impl Tree {
         path: &[String],
         groups: &GroupIndex,
         layout: &Layout,
-    ) -> Result<Command, CmdError> {
+    ) -> Command {
         let header = layout.glyphs.banner(banner::line(version));
         for (name, sub) in self.subgroups {
             let sub_path = [path, std::slice::from_ref(&name)].concat();
@@ -3474,36 +3576,17 @@ impl Tree {
                 .after_help(render_rows(command_list::COMMANDS_TITLE, &rows, layout))
                 .hide(true)
                 .help_template(template);
-            if root.find_subcommand(&name).is_some() {
-                let group = sub.as_group(&sub_path);
-                return Err(CmdError::NameConflict(
-                    name.clone(),
-                    group,
-                    Definition::Command(name),
-                ));
-            }
-            subcmd = sub.attach(subcmd, version, &sub_path, groups, layout)?;
+            subcmd = sub.attach(subcmd, version, &sub_path, groups, layout);
             root = root.subcommand(subcmd);
         }
         // Leaf task subcommands.
-        for (name, entry) in self.tasks {
-            if root.find_subcommand(&name).is_some() {
-                let task = Definition::Task {
-                    path: [path, std::slice::from_ref(&name)].concat().join(" "),
-                    origin: entry.origin,
-                };
-                return Err(CmdError::NameConflict(
-                    name.clone(),
-                    task,
-                    Definition::Command(name),
-                ));
-            }
+        for (_, entry) in self.tasks {
             root = root.subcommand(entry.cmd);
         }
         if root.get_subcommands().next().is_some() {
             root = root.arg_required_else_help(true);
         }
-        Ok(root)
+        root
     }
 }
 
@@ -3893,6 +3976,7 @@ mod tests {
         summary: String,
         category: String,
         show_task_options: bool,
+        registration: Option<Registration>,
     }
 
     impl<'v> TaskLike<'v> for StubTask {
@@ -3929,6 +4013,9 @@ mod tests {
         fn path(&self) -> &PathBuf {
             &self.path
         }
+        fn registration(&self) -> Option<Registration> {
+            self.registration.clone()
+        }
         fn overrides(&self) -> Value<'v> {
             FrozenValue::new_none().to_value()
         }
@@ -3952,6 +4039,7 @@ mod tests {
             summary: format!("Stub {name} task."),
             category: String::new(),
             show_task_options: false,
+            registration: None,
         }
     }
 
@@ -4783,7 +4871,7 @@ mod tests {
             layout: Layout::PIPED,
         };
         match cmd.build("0.0.0") {
-            Err(err @ CmdError::NameConflict(..)) => assert_eq!(
+            Err(err @ CmdError::NameConflict { .. }) => assert_eq!(
                 err.to_string(),
                 "task \"dup\" in tasks/test.axl conflicts with task \"dup\" in \
                  tasks/test.axl; rename the task or nest it under a group"
@@ -4793,9 +4881,20 @@ mod tests {
     }
 
     /// The conflict error for `tasks`, registered in that order with the
-    /// builtin module at `/mods/aspect` and the workspace at `/repo`.
+    /// builtin module at `/mods/aspect`, the dependency module `dep` at
+    /// `/mods/dep` and the workspace at `/repo`. [`check_names`] gives the
+    /// same error as [`Cmd::build`].
     fn conflict<'v>(tasks: Vec<&'v dyn TaskLike<'v>>) -> String {
-        let modules = builtin_module();
+        let mut modules = builtin_module();
+        modules.push(Mod::new(
+            PathBuf::from("/mods/dep"),
+            "dep".to_owned(),
+            PathBuf::from("/mods/dep"),
+        ));
+        let checked = match check_names(&tasks, Path::new("/repo"), &modules) {
+            Err(err @ CmdError::NameConflict { .. }) => err.to_string(),
+            other => panic!("expected NameConflict, got {:?}", other),
+        };
         let cmd = Cmd {
             tasks,
             features: vec![],
@@ -4805,9 +4904,10 @@ mod tests {
             layout: Layout::PIPED,
         };
         match cmd.build("0.0.0") {
-            Err(err @ CmdError::NameConflict(..)) => err.to_string(),
+            Err(err @ CmdError::NameConflict { .. }) => assert_eq!(err.to_string(), checked),
             other => panic!("expected NameConflict, got {:?}", other),
         }
+        checked
     }
 
     /// A stub task at `path`.
@@ -4818,22 +4918,22 @@ mod tests {
         }
     }
 
-    /// A workspace task named like a builtin one is the later definition,
+    /// A workspace task named like a built-in one is the later definition,
     /// as modules load first, and the error names the workspace's file
-    /// first, then the builtin's.
+    /// first, then the built-in's.
     #[test]
     fn a_task_named_like_a_builtin_task_names_both_files() {
         let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
         let mine = stub_task_in("build", &[], "/repo/.aspect/x.axl");
         assert_eq!(
             conflict(vec![&builtin, &mine]),
-            "task \"build\" in .aspect/x.axl conflicts with the builtin task \"build\" in \
+            "task \"build\" in .aspect/x.axl conflicts with the built-in task \"build\" in \
              @aspect//build.axl; rename the task or nest it under a group"
         );
     }
 
-    /// A workspace task that makes a group of a builtin task's name, and
-    /// one named like a builtin group, are each named with the builtin
+    /// A workspace task that makes a group of a built-in task's name, and
+    /// one named like a built-in group, are each named with the built-in
     /// definition they clash with.
     #[test]
     fn a_group_clashing_with_a_builtin_names_both_files() {
@@ -4842,53 +4942,98 @@ mod tests {
         assert_eq!(
             conflict(vec![&builtin, &mine]),
             "group \"build\" (of task \"build fast\" in .aspect/x.axl) conflicts with the \
-             builtin task \"build\" in @aspect//build.axl; rename the group"
+             built-in task \"build\" in @aspect//build.axl; rename the group"
         );
 
         let builtin = stub_task_in("add", &["worktree"], "/mods/aspect/worktree.axl");
         let mine = stub_task_in("worktree", &[], "/repo/.aspect/x.axl");
         assert_eq!(
             conflict(vec![&builtin, &mine]),
-            "task \"worktree\" in .aspect/x.axl conflicts with the builtin group \"worktree\" \
-             (of task \"worktree add\" in @aspect//worktree.axl); rename the task or nest it \
-             under a group"
+            "task \"worktree\" in .aspect/x.axl conflicts with the built-in group \
+             \"worktree\" (of task \"worktree add\" in @aspect//worktree.axl); rename the \
+             task or nest it under a group"
         );
     }
 
-    /// A task or group named like one of the CLI's own commands clashes
-    /// with that command.
+    /// A built-in task that a workspace file exports again, or a config
+    /// adds, is named by the file that registered it as well as by the
+    /// file that defines it, and owned by the workspace.
+    #[test]
+    fn a_reexported_builtin_task_names_the_file_that_registered_it() {
+        let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+        let exported = StubTask {
+            registration: Some(Registration::Exported(PathBuf::from(
+                "/repo/.aspect/mine.axl",
+            ))),
+            ..stub_task_in("build", &[], "/mods/aspect/build.axl")
+        };
+        assert_eq!(
+            conflict(vec![&builtin, &exported]),
+            "task \"build\" (from @aspect//build.axl) exported again by .aspect/mine.axl \
+             conflicts with the built-in task \"build\" in @aspect//build.axl; drop the \
+             export, or export an `.alias()` of it under another name"
+        );
+        let added = StubTask {
+            registration: Some(Registration::Added(PathBuf::from(
+                "/repo/.aspect/config.axl",
+            ))),
+            ..stub_task_in("fast", &["build"], "/mods/aspect/fast.axl")
+        };
+        assert_eq!(
+            conflict(vec![&builtin, &added]),
+            "group \"build\" (of task \"build fast\" from @aspect//fast.axl, added by \
+             .aspect/config.axl) conflicts with the built-in task \"build\" in \
+             @aspect//build.axl; rename the group"
+        );
+    }
+
+    /// A dependency module's task that clashes with a built-in one is
+    /// resolved by choosing which of its tasks to use.
+    #[test]
+    fn a_dependency_task_clashing_with_a_builtin_says_to_pick_its_tasks() {
+        let builtin = stub_task_in("build", &[], "/mods/aspect/build.axl");
+        let dep = StubTask {
+            registration: Some(Registration::Exported(PathBuf::from("/mods/dep/tasks.axl"))),
+            ..stub_task_in("build", &[], "/mods/dep/tasks.axl")
+        };
+        assert_eq!(
+            conflict(vec![&builtin, &dep]),
+            "task \"build\" in @dep//tasks.axl conflicts with the built-in task \"build\" in \
+             @aspect//build.axl; set `auto_use_tasks = False` on @dep and `use_task` the tasks \
+             you want from it"
+        );
+    }
+
+    /// A top-level task or group named like one of the CLI's own commands
+    /// clashes with that command, whether `main` intercepts it before
+    /// parsing (`describe`, `feature`, `get`) or clap parses it. That no
+    /// task path starts with `feature` is what lets `aspect describe
+    /// 'feature <name>'` name a feature.
     #[test]
     fn a_task_named_like_a_cli_command_names_the_command() {
-        let mine = stub_task_in(VERSION_COMMAND, &[], "/repo/.aspect/x.axl");
-        assert_eq!(
-            conflict(vec![&mine]),
-            "task \"version\" in .aspect/x.axl conflicts with the CLI's own command \
-             \"version\"; rename the task or nest it under a group"
-        );
-        let mine = stub_task_in("all", &[HELP_COMMAND], "/repo/.aspect/x.axl");
-        assert_eq!(
-            conflict(vec![&mine]),
-            "group \"help\" (of task \"help all\" in .aspect/x.axl) conflicts with the CLI's \
-             own command \"help\"; rename the group"
-        );
-    }
-
-    #[test]
-    fn build_rejects_top_level_task_named_get() {
-        let t = stub_task(crate::credential_helper::GET_COMMAND, &[], SmallMap::new());
-        let cmd = Cmd {
-            tasks: vec![&t],
-            features: vec![],
-            aspect_root: Path::new("/repo"),
-            modules: &[],
-            groups: vec![],
-            layout: Layout::PIPED,
-        };
-        match cmd.build("0.0.0") {
-            Err(CmdError::ReservedName(name, ..)) => {
-                assert_eq!(name, crate::credential_helper::GET_COMMAND);
-            }
-            other => panic!("expected ReservedName, got {:?}", other),
+        for command in [
+            VERSION_COMMAND,
+            HELP_COMMAND,
+            DESCRIBE_COMMAND,
+            FEATURE_COMMAND,
+            crate::credential_helper::GET_COMMAND,
+        ] {
+            let mine = stub_task_in(command, &[], "/repo/.aspect/x.axl");
+            assert_eq!(
+                conflict(vec![&mine]),
+                format!(
+                    "task \"{command}\" in .aspect/x.axl conflicts with the CLI's own command \
+                     \"{command}\"; rename the task or nest it under a group"
+                )
+            );
+            let mine = stub_task_in("all", &[command], "/repo/.aspect/x.axl");
+            assert_eq!(
+                conflict(vec![&mine]),
+                format!(
+                    "group \"{command}\" (of task \"{command} all\" in .aspect/x.axl) conflicts \
+                     with the CLI's own command \"{command}\"; rename the group"
+                )
+            );
         }
     }
 
@@ -4914,42 +5059,6 @@ mod tests {
             dev.find_subcommand(crate::credential_helper::GET_COMMAND)
                 .is_some()
         );
-    }
-
-    #[test]
-    fn build_rejects_top_level_task_named_feature() {
-        let t = stub_task(FEATURE_COMMAND, &[], SmallMap::new());
-        let cmd = Cmd {
-            tasks: vec![&t],
-            features: vec![],
-            aspect_root: Path::new("/repo"),
-            modules: &[],
-            groups: vec![],
-            layout: Layout::PIPED,
-        };
-        match cmd.build("0.0.0") {
-            Err(CmdError::ReservedName(name, ..)) => assert_eq!(name, FEATURE_COMMAND),
-            other => panic!("expected ReservedName, got {:?}", other),
-        }
-    }
-
-    /// What lets `aspect describe 'feature <name>'` name a feature: no task
-    /// path can start with `feature`.
-    #[test]
-    fn build_rejects_a_group_named_feature() {
-        let t = stub_task("console", &[FEATURE_COMMAND], SmallMap::new());
-        let cmd = Cmd {
-            tasks: vec![&t],
-            features: vec![],
-            aspect_root: Path::new("/repo"),
-            modules: &[],
-            groups: vec![],
-            layout: Layout::PIPED,
-        };
-        match cmd.build("0.0.0") {
-            Err(CmdError::NameConflict(name, ..)) => assert_eq!(name, FEATURE_COMMAND),
-            other => panic!("expected NameConflict, got {:?}", other),
-        }
     }
 
     #[test]

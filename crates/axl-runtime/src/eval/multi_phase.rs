@@ -22,7 +22,7 @@ use crate::engine::feature::{Feature, FeatureLike, FrozenFeature};
 use crate::engine::feature_context::FeatureContext;
 use crate::engine::feature_map::FeatureMap;
 use crate::engine::passthrough;
-use crate::engine::task::{FrozenTask, Task, TaskLike};
+use crate::engine::task::{FrozenTask, Registration, Task, TaskLike};
 use crate::engine::task_context::TaskContext;
 use crate::engine::task_group::TaskGroupInfo;
 use crate::engine::task_hooks::{self, TaskHooks};
@@ -356,12 +356,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     ) -> PhaseFailures {
         let mut out = PhaseFailures::default();
 
-        let skip_internal = !self.internal_tasks;
-        let specs = |r#mod: &'m Mod| {
+        let this = &*self;
+        let prefetch_roots = |r#mod: &'m Mod| {
             let tasks = r#mod
                 .tasks
                 .iter()
-                .filter(move |(_, (label, _))| !(skip_internal && internal_task_file(r#mod, label)))
+                .filter(move |(_, (label, _))| !this.skips(r#mod, label))
                 .map(move |(path, _)| (r#mod, path.clone()));
             let features = r#mod
                 .features
@@ -371,21 +371,21 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         };
         let roots = modules
             .iter()
-            .flat_map(specs)
+            .flat_map(prefetch_roots)
             .chain(scripts.iter().map(|path| (root_mod, path.clone())))
-            .chain(specs(root_mod))
+            .chain(prefetch_roots(root_mod))
             .collect();
         let loader = self.loader;
         loader.with_prefetch(roots, || {
             for r#mod in modules {
-                self.eval_module_specs(r#mod, &mut out);
+                self.eval_module_uses(r#mod, &mut out);
             }
             for path in scripts {
                 if let Err(error) = self.eval_script_tasks(root_mod, path) {
                     self.record(&mut out, path, AxlFileRole::Tasks, error);
                 }
             }
-            self.eval_module_specs(root_mod, &mut out);
+            self.eval_module_uses(root_mod, &mut out);
         });
 
         out
@@ -395,7 +395,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// recording each file that fails into `out`. The `use_task` files load
     /// in path order, so which file a stop or a failure reaches first does
     /// not change from run to run.
-    fn eval_module_specs(&self, r#mod: &'m Mod, out: &mut PhaseFailures) {
+    fn eval_module_uses(&self, r#mod: &'m Mod, out: &mut PhaseFailures) {
         let mut tasks: Vec<_> = r#mod.tasks.iter().collect();
         tasks.sort_by(|a, b| a.0.cmp(b.0));
         for (abs_path, (label, symbols)) in tasks {
@@ -483,7 +483,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .into_iter()
             .chain(frozen.task_groups())
             .collect();
-        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
+        self.register_tasks(scope, path, &frozen, symbols.iter().map(String::as_str))
     }
 
     /// Register the tasks and `task_group()` declarations one
@@ -515,13 +515,20 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             }
         }
         let internal = internal_task_file(scope, label);
-        self.register_tasks_as(scope, &frozen, symbols.iter().map(String::as_str), internal)
+        self.register_tasks_as(
+            scope,
+            abs_path,
+            &frozen,
+            symbols.iter().map(String::as_str),
+            internal,
+        )
     }
 
-    /// Thaw `symbols` out of `frozen` and insert them into the shared
-    /// `TaskMap`, all of them or none. A symbol naming a `task_group()`
-    /// declaration is recorded in [`Self::task_groups`] instead, as `scope`'s,
-    /// under the same all-or-nothing rule.
+    /// Thaw `symbols` out of `frozen`, the file at `path`, and insert them
+    /// into the shared `TaskMap`, all of them or none, each recorded as
+    /// exported by `path` ([`Registration::Exported`]). A symbol naming a
+    /// `task_group()` declaration is recorded in [`Self::task_groups`]
+    /// instead, as `scope`'s, under the same all-or-nothing rule.
     ///
     /// Every task is thawed before the first is inserted, so a file whose
     /// later symbol is missing leaves no half of itself behind for `aspect
@@ -531,10 +538,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     fn register_tasks<'s>(
         &self,
         scope: &Mod,
+        path: &Path,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
     ) -> Result<(), EvalError> {
-        self.register_tasks_as(scope, frozen, symbols, false)
+        self.register_tasks_as(scope, path, frozen, symbols, false)
     }
 
     /// [`Self::register_tasks`], `internal` ones apart
@@ -543,6 +551,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     fn register_tasks_as<'s>(
         &self,
         scope: &Mod,
+        path: &Path,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
         internal: bool,
@@ -574,6 +583,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             thawed.push(Task::from_frozen(frozen_value, heap));
         }
         for live_task in thawed {
+            live_task.set_registration(Registration::Exported(path.to_path_buf()));
             if internal {
                 live_task.mark_internal();
                 task_map.insert_internal(heap.alloc(live_task));
@@ -1869,10 +1879,12 @@ mod tests {
     };
     use crate::engine::arguments::Arguments;
     use crate::engine::passthrough;
+    use crate::engine::task::Registration;
     use crate::engine::task_info::PhaseRecord;
     use crate::eval::Loader;
     use crate::module::Mod;
     use starlark::values::ValueLike;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -2348,6 +2360,82 @@ def config(ctx):
             assert!(failures.is_empty(), "{:?}", failures.files);
             let kinds: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
             assert_eq!(kinds, ["builtin", "dep", "script", "used"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Each task records the file that registered it: the file exporting
+    /// it in phase 1, its own or one that loaded it from elsewhere, and the
+    /// config calling `ctx.tasks.add` in phase 2.
+    #[test]
+    fn a_task_records_the_file_that_registered_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let builtin_root = dir.path().join("aspect");
+        std::fs::create_dir_all(&builtin_root).unwrap();
+        let defined = builtin_root.join("b.axl");
+        std::fs::write(
+            &defined,
+            "def _impl(ctx):\n    pass\n\nb = task(implementation = _impl, args = {})\n\
+             c = task(group = [\"g\"], implementation = _impl, args = {})\n",
+        )
+        .unwrap();
+        let mut aspect = Mod::new(
+            builtin_root.clone(),
+            AXL_BUILTIN_MODULE_NAME.to_string(),
+            builtin_root.clone(),
+        );
+        aspect.tasks.insert(
+            defined.clone(),
+            ("b.axl".to_string(), vec!["b".to_string()]),
+        );
+        let modules = vec![aspect];
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let root_mod = Mod::new(proj.clone(), "_root".to_string(), proj.clone());
+        let script = proj.join("again.axl");
+        std::fs::write(&script, "load(\"@aspect//b.axl\", _b = \"b\")\n\nb = _b\n").unwrap();
+        let config = proj.join("config.axl");
+        std::fs::write(
+            &config,
+            "load(\"@aspect//b.axl\", \"c\")\n\ndef config(ctx):\n    ctx.tasks.add(c)\n",
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                proj.clone(),
+                proj.clone(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(&[script.clone()], &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let failures = mpe.execute_configs(&[(config.as_path(), &root_mod)]);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let seen: Vec<(PathBuf, Option<Registration>)> = mpe
+                .tasks()
+                .iter()
+                .map(|t| (t.path().clone(), t.registration()))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (
+                        defined.clone(),
+                        Some(Registration::Exported(defined.clone()))
+                    ),
+                    (
+                        defined.clone(),
+                        Some(Registration::Exported(script.clone()))
+                    ),
+                    (defined.clone(), Some(Registration::Added(config.clone()))),
+                ]
+            );
             Ok(())
         })
         .unwrap();

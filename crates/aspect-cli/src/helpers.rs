@@ -49,7 +49,10 @@ pub fn get_default_axl_search_paths(
 /// all files that have the extension matching `axl`.
 /// For each directory, it checks if it exists and is a directory, then reads its entries and
 /// filters for files with the specified extension.
-/// Returns a vector of `PathBuf` for the found files, or an error if a file system operation fails.
+/// Returns the scripts and the `config.axl` files found, each in `search_paths` order, the
+/// scripts of one directory sorted by path so the order they load in, and so which of two
+/// clashing tasks is the later, does not depend on the filesystem; or an error if a file
+/// system operation fails.
 #[instrument]
 pub async fn search_sources(
     search_paths: &Vec<PathBuf>,
@@ -62,6 +65,7 @@ pub async fn search_sources(
 
         if dir_metadata.map_or_else(|_| false, |meta| meta.is_dir()) {
             let mut entries = fs::read_dir(&dir).await?;
+            let mut scripts = vec![];
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
                 if !path.is_file() {
@@ -75,9 +79,11 @@ pub async fn search_sources(
                     .extension()
                     .map_or(false, |e| e == AXL_SCRIPT_EXTENSION)
                 {
-                    found.push(path);
+                    scripts.push(path);
                 }
             }
+            scripts.sort();
+            found.extend(scripts);
         }
     }
 
@@ -129,5 +135,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(find_user_config(Some(&home)).await, None);
+    }
+
+    /// A directory's scripts come back sorted by path, after those of the
+    /// directories searched before it, whatever order `read_dir` gives.
+    #[tokio::test]
+    async fn scripts_come_back_sorted_within_each_directory() {
+        let (_tmp, root) = setup(&[
+            "b/zeta.axl",
+            "b/alpha.axl",
+            "a/mid.axl",
+            "a/config.axl",
+            "a/early.axl",
+        ])
+        .await;
+        let (scripts, configs) = search_sources(&vec![root.join("b"), root.join("a")])
+            .await
+            .unwrap();
+        assert_eq!(
+            scripts,
+            ["b/alpha.axl", "b/zeta.axl", "a/early.axl", "a/mid.axl"].map(|p| root.join(p))
+        );
+        assert_eq!(configs, [root.join("a/config.axl")]);
     }
 }

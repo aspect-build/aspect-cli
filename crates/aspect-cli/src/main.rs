@@ -264,6 +264,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             {
                 return Err(unloadable.reporting(error.into()));
             }
+            // A name two tasks take is reported now, alone, rather than
+            // after a config that customises one of them trips over the
+            // other.
+            cmd::check_names(&mpe.tasks(), &aspect_root, &modules)
+                .map_err(|err| unloadable.reporting(err.into()))?;
 
             // Phase 2: run config files, none once a stop came.
             enter_stage(StartupStage::Configs);
@@ -300,9 +305,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 aspect_root: &aspect_root,
                 modules: &modules,
             };
-            // A name conflict or a reserved name is judged here, on the
-            // finished surface, so it is one of the raise paths that has to
-            // report what did not load on its way out.
+            // A name conflict among the tasks a config added is judged
+            // here, on the finished surface, so it is one of the raise
+            // paths that has to report what did not load on its way out.
             let cli_step = StepTimer::start("cli");
             let argv: Vec<std::ffi::OsString> = args().to_vec();
             let typed_internal = typed_internal_command(&argv);
