@@ -180,7 +180,7 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
 /// The variables that tell a program to colour its output ([`set_colour`]).
 const COLOUR_VARS: [&str; 2] = ["FORCE_COLOR", "CLICOLOR_FORCE"];
 
-/// One of [`COLOUR_VARS`]' entry in a command's environment.
+/// The entry one of [`COLOUR_VARS`] has in a command's environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ColourEntry {
     /// None: the child gets the CLI's own.
@@ -191,7 +191,7 @@ enum ColourEntry {
     Set(std::ffi::OsString),
 }
 
-/// Each of [`COLOUR_VARS`]' entry in `cmd`'s environment.
+/// The entry each of [`COLOUR_VARS`] has in `cmd`'s environment.
 fn colour_entries(cmd: &process::Command) -> Vec<ColourEntry> {
     COLOUR_VARS
         .iter()
@@ -937,7 +937,7 @@ impl Command {
     /// the run was stopped: [`crate::engine::history::hand_over_ended`]),
     /// and this process ended as it ended: its exit code, or the signal that
     /// killed it raised again, the TUI told first (`{"t": "exit"}` with that
-    /// code and whether the run was stopped, [`bridge::finish_within`]).
+    /// code and whether the run was stopped, [`bridge::finish_by`]).
     ///
     /// Its stdout and stderr are piped ([`pipe_output`]) and passed on into
     /// the bridge's feed as the CLI's own lines, each timed by when it
@@ -953,9 +953,9 @@ impl Command {
     /// ([`bridge::bound_sends`]), and the whole of it, a grandchild holding
     /// the pipe open included, over [`FORWARD_GRACE`] after that, or once a
     /// stop asks for the end ([`bridge::handed_over_end_asked`]). The end
-    /// ([`bridge::finish_within`], [`FORWARD_GRACE`] at most) sends the
+    /// ([`bridge::finish_by`], [`HANDED_OVER_END_BOUND`] at most) sends the
     /// rest, its `exit` timed at the reap, then an unended line the program
-    /// left is copied ended ([`HeldLine::copy_and_close`]). A TUI that
+    /// left is copied ended ([`copy_held_lines`]). A TUI that
     /// stopped reading holds up none of this past those bounds, and
     /// `ui.jsonl` and the output files get every line. The program is told to colour its
     /// output as a spawned child whose stdout reaches the TUI's screen is
@@ -975,7 +975,11 @@ impl Command {
     /// one landing in the forked child before its signals are reset is
     /// raised again there, ending the child before the program runs. The
     /// signal watch waits out the moments around the spawn
-    /// ([`bridge::begin_hand_over`]). Returns only when the program cannot
+    /// ([`bridge::begin_hand_over`]). Once a stop's backstop closed the
+    /// hand-over ([`bridge::close_hand_over`]), which ends the run and its
+    /// record, an exec starts nothing, and a program that started as it
+    /// closed is killed, never the run's: either way this waits for that
+    /// end ([`park_for_the_runs_end`]). Returns only when the program cannot
     /// start (or is refused, [`Command::exec_refusal`]), having called
     /// nothing.
     #[cfg(unix)]
@@ -1013,7 +1017,15 @@ impl Command {
         };
         set_colour(&mut cmd, &mut self.added_env.borrow_mut(), colour);
         self.install_pre_exec(&mut cmd);
-        bridge::begin_hand_over();
+        if !bridge::begin_hand_over() {
+            // A stop's backstop is ending the run, its record with it: the
+            // task goes no further, as after an exec.
+            drop(cmd);
+            park_for_the_runs_end();
+        }
+        if let Some(delay) = test_hand_over_delay() {
+            std::thread::sleep(delay);
+        }
         // Read before the spawn: a stop after it reaches the program as
         // the run's group's, and must not be passed on a second time.
         let stopped_before = crate::engine::cancellation::stop_noted()
@@ -1041,7 +1053,13 @@ impl Command {
                 return anyhow!("failed to exec command {}: {err}", self.describe());
             }
         };
-        bridge::handed_over_to(child.id() as i32);
+        if !bridge::handed_over_to(child.id() as i32) {
+            // The run is ending while it started: it never runs as the
+            // run's, and the task goes no further.
+            let _ = child.kill();
+            let _ = child.wait();
+            park_for_the_runs_end();
+        }
         started();
         if stopped_before {
             bridge::pass_stop_once(bridge::stop_signal());
@@ -1074,7 +1092,7 @@ impl Command {
                 break;
             }
         }
-        if !bridge::claim_handed_over_end() {
+        if !bridge::claim_program_exit() {
             loop {
                 std::thread::park();
             }
@@ -1086,13 +1104,14 @@ impl Command {
                 Err(_) => std::process::exit(1),
             }
         };
-        let reaped_at = std::time::Instant::now();
         // Reaped: its pid is free for another process, which nothing may
-        // signal now. What it left is sent on as it was, but writes to the
-        // bridge give up at `sends_until`.
+        // signal now.
+        bridge::note_program_reaped();
+        let reaped_at = std::time::Instant::now();
+        // What it left is sent on as it was, but sends to the bridge give
+        // up at `sends_until`.
         let sends_until = reaped_at + FORWARD_BOUND;
         bridge::bound_sends(sends_until);
-        bridge::note_reaped();
         let code = status
             .signal()
             .map_or_else(|| status.code().unwrap_or(1), |signal| 128 + signal);
@@ -1113,7 +1132,6 @@ impl Command {
         // Its record ended as it ended; what it left still goes to the
         // TUI and the output files, a grandchild holding its pipes waited
         // for a while at most, or until a stop asks for the end.
-        let held: Vec<_> = forwarders.iter().filter_map(|f| f.held.clone()).collect();
         settle_forwarders(
             forwarders,
             sends_until + FORWARD_GRACE,
@@ -1122,17 +1140,15 @@ impl Command {
         // The run ends here: what was left of its temp console folders for
         // its end (builds still running at the hand-over) goes as it would.
         crate::engine::temp_console::end();
-        bridge::finish_within(
-            Some(std::time::Instant::now() + FORWARD_GRACE),
+        bridge::finish_by(
+            Some(std::time::Instant::now() + HANDED_OVER_END_BOUND),
             code,
             stopped,
             Some(reaped_at),
         );
         // After the bridge's end, which ends the feed's unended line, the
         // output files' too; nothing the feed missed goes uncopied.
-        for line in held {
-            line.copy_and_close();
-        }
+        copy_held_lines();
         if let Some(signal) = status.signal() {
             // SAFETY: this process ends here by the program's own signal.
             unsafe {
@@ -1544,9 +1560,6 @@ fn has_terminal() -> bool {
 struct Forwarder {
     handle: std::thread::JoinHandle<()>,
     activity: Arc<Activity>,
-    /// A [`forward_to_bridge`] thread's unended line, not yet copied to the
-    /// task's output.
-    held: Option<Arc<HeldLine>>,
 }
 
 /// What a [`forward`] thread is doing, for a wait deciding whether the
@@ -1774,10 +1787,49 @@ fn forward(
             }
         }
     });
-    Forwarder {
-        handle,
-        activity,
-        held: None,
+    Forwarder { handle, activity }
+}
+
+/// Wait for the run's end, which a stop's backstop has under way
+/// ([`bridge::close_hand_over`]) and which ends the process: the task goes
+/// no further, as after an exec, so its own end cannot race the backstop's
+/// to the run's record. Never returns.
+fn park_for_the_runs_end() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
+
+/// How long the end of a run whose handed-over program was reaped takes
+/// at most, once what the program left was passed on ([`finish_by`]).
+///
+/// [`finish_by`]: bridge::finish_by
+const HANDED_OVER_END_BOUND: Duration = Duration::from_millis(500);
+
+/// A wait between the start of a hand-over and its spawn, for tests, to
+/// widen the moment a stop's backstop can close it in
+/// (`ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`, at most 2 s).
+fn test_hand_over_delay() -> Option<Duration> {
+    std::env::var("ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS")
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .map(|ms| Duration::from_millis(ms.min(2000)))
+}
+
+/// The lines a handed-over program's forwarders hold back
+/// ([`forward_to_bridge`]), for the run's end to copy, whichever way it
+/// ends ([`copy_held_lines`]).
+static HELD_LINES: std::sync::Mutex<Vec<Arc<HeldLine>>> = std::sync::Mutex::new(Vec::new());
+
+/// Copy the unended line each handed-over program's forwarder holds to the
+/// task's output, ended, and copy nothing more ([`HeldLine::copy_and_close`]):
+/// at the run's end, its program reaped or killed by a stop
+/// ([`bridge::end_handed_over`]).
+pub(crate) fn copy_held_lines() {
+    let held = HELD_LINES.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    for line in held {
+        line.copy_and_close();
     }
 }
 
@@ -1785,11 +1837,11 @@ fn forward(
 /// task's output, and the descriptor it came on.
 struct HeldLine {
     fd: i32,
-    held: std::sync::Mutex<Held>,
+    state: std::sync::Mutex<Pending>,
 }
 
 /// What a [`HeldLine`] holds.
-struct Held {
+struct Pending {
     /// The line so far.
     line: Vec<u8>,
     /// Copied for good ([`HeldLine::copy_and_close`]): nothing more is
@@ -1802,7 +1854,7 @@ impl HeldLine {
     /// task's output, holding back the rest (up to [`MAX_FORWARD_LINE`],
     /// past which it is copied too); nothing once closed.
     fn copy_whole_lines(&self, bytes: &[u8]) {
-        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if held.closed {
             return;
         }
@@ -1824,7 +1876,7 @@ impl HeldLine {
     /// pipe, once the bridge's end has ended the feed's unended line too.
     /// Once.
     fn copy_and_close(&self) {
-        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if std::mem::replace(&mut held.closed, true) || held.line.is_empty() {
             return;
         }
@@ -1839,7 +1891,8 @@ impl HeldLine {
 /// as the CLI's own lines, and copy it to the task's output a whole line
 /// at a time ([`HeldLine`]), as [`forward`] copies them. An unended line
 /// waits in the feed for its end, or the bridge's
-/// ([`bridge::finish_within`]).
+/// ([`bridge::finish_by`]); in the output files for the pipe's, or the
+/// run's ([`copy_held_lines`]).
 ///
 /// - No task's AXL drains the feed once the run handed over, so the
 ///   forwarder sends what each read passed in
@@ -1860,14 +1913,17 @@ fn forward_to_bridge(mut pipe: impl std::io::Read + Send + 'static, stderr: bool
     use std::sync::atomic::Ordering::SeqCst;
     let activity = Arc::new(Activity::default());
     let mine = activity.clone();
-    let held = Arc::new(HeldLine {
+    let line = Arc::new(HeldLine {
         fd: if stderr { 2 } else { 1 },
-        held: std::sync::Mutex::new(Held {
+        state: std::sync::Mutex::new(Pending {
             line: Vec::new(),
             closed: false,
         }),
     });
-    let line = held.clone();
+    HELD_LINES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(line.clone());
     let handle = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
@@ -1888,11 +1944,7 @@ fn forward_to_bridge(mut pipe: impl std::io::Read + Send + 'static, stderr: bool
         }
         line.copy_and_close();
     });
-    Forwarder {
-        handle,
-        activity,
-        held: Some(held),
-    }
+    Forwarder { handle, activity }
 }
 
 impl<'v> AllocValue<'v> for Command {

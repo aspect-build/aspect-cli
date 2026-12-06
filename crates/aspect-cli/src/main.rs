@@ -1352,7 +1352,7 @@ fn main() -> ExitCode {
             axl_runtime::engine::route_cli_output();
             errln!("error: {message}");
             #[cfg(unix)]
-            axl_runtime::engine::bridge::finish_within(
+            axl_runtime::engine::bridge::finish_by(
                 None,
                 2,
                 axl_runtime::engine::cancellation::blocked_stop_pending(),
@@ -2007,9 +2007,6 @@ async fn stop_with_handed_over(
         kind = another_signal(first) => kind,
         _ = tokio::time::sleep(bridged_grace(on_ci)) => first,
     };
-    if bridge::handed_over_running() {
-        errln!("aspect-cli: exiting with code {}", kind.exit_code());
-    }
     axl_runtime::engine::bridge::end_handed_over(kind.exit_code());
 }
 
@@ -2039,12 +2036,19 @@ const LATE_PROGRAM_GRACE: Duration = Duration::from_secs(1);
 /// ([`axl_runtime::engine::bridge::pass_stop_once`]), and either way
 /// [`LATE_PROGRAM_GRACE`] from that pass to end on it. A program that has
 /// ended already (the run passing on what it left) is no one's to kill:
-/// the run ends with its code, sooner ([`axl_runtime::engine::bridge::end_handed_over`]).
-/// Nothing where the run handed over to none.
+/// the run ends with its code, sooner. A hand-over being started is waited
+/// out ([`HANDING_OVER_WAIT`]), as the signal watch waits it out; where none
+/// runs then, the hand-over is closed
+/// ([`axl_runtime::engine::bridge::close_hand_over`]): no program starts
+/// from then on, and one that was starting is killed as it starts.
 #[cfg(unix)]
 fn kill_handed_over(code: u8) {
     use axl_runtime::engine::bridge;
-    if !bridge::handed_over() {
+    let until = std::time::Instant::now() + HANDING_OVER_WAIT;
+    while bridge::handing_over() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if bridge::close_hand_over() {
         return;
     }
     bridge::pass_stop_once(bridge::stop_signal());
