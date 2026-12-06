@@ -139,6 +139,13 @@ pub struct Options {
     /// Gazelle has no such option; `aspect configure` turns it on unless
     /// given `--gitignore=false`.
     pub gitignore: bool,
+    /// Under `gitignore`, run git, which says which files it tracks, with
+    /// the `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE` and other repository
+    /// variables this process has, so a run from a git hook reads the index
+    /// the hook commits. Off by default: git then finds the repository from
+    /// the root alone, so a test or harness run from a hook reads its own
+    /// fixture's repository. `aspect configure` turns it on.
+    pub inherit_git_env: bool,
     /// In fix mode, print the path of each file written, each followed by a
     /// NUL byte.
     pub print0: bool,
@@ -198,6 +205,7 @@ impl Default for Options {
             build_file_names: vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()],
             excludes: Vec::new(),
             gitignore: false,
+            inherit_git_env: false,
             print0: false,
             patch: None,
             remove_noop_keep_comments: false,

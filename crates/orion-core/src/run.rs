@@ -634,8 +634,8 @@ impl Prefetch {
                     options.gitignore,
                     &mut Vec::new(),
                 ));
-                let cache =
-                    DirCache::new(&root, root_walk, &profile).with_threads(threads(&options));
+                let cache = DirCache::new(&root, root_walk, &profile, options.inherit_git_env)
+                    .with_threads(threads(&options));
                 cache.prefetch(&[String::new()]);
                 Some((root, profile.name.clone(), cache))
             })
@@ -2299,7 +2299,8 @@ impl Base {
             .and_then(|p| p.take(&root, &options.profile.name))
         {
             Some(cache) => cache,
-            None => DirCache::new(&root, root_walk, &options.profile).with_threads(threads),
+            None => DirCache::new(&root, root_walk, &options.profile, options.inherit_git_env)
+                .with_threads(threads),
         };
         let extract_cache = options
             .extract_cache

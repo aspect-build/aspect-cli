@@ -14,11 +14,20 @@
 //! patterns (go-git's `dist*/**` leaves out the directory itself, git's only
 //! what it holds), play no part.
 //!
+//! Git runs with the repository variables ([`GIT_ENV`]: `GIT_DIR`,
+//! `GIT_INDEX_FILE`, `GIT_WORK_TREE` and the like) this process has only
+//! when the run inherits them ([`crate::Options::inherit_git_env`]), as
+//! `aspect configure` does: run from a git hook, it then reads the index
+//! the hook commits. Otherwise git finds the repository from the root
+//! alone, so a test or harness run from a hook reads its own fixture's
+//! repository.
+//!
 //! The answer is empty, and the walk leaves out all its patterns match, when
 //! the root is not in a work tree (no `.git` in it or a directory above it,
-//! and no `GIT_DIR`), when git is not installed, or when it fails; the debug
-//! log says why. A repository that tracks no file the patterns match has
-//! nothing to restore, so a git that cannot answer is not worth a warning.
+//! and no inherited `GIT_DIR`), when git is not installed, or when it fails;
+//! the debug log says why. A repository that tracks no file the patterns
+//! match has nothing to restore, so a git that cannot answer is not worth a
+//! warning.
 //!
 //! A watch session asks again ([`Tracked::refresh`]) when the index changes,
 //! by its size, times or inode, as a `git add -f` or `git rm --cached` of an
@@ -30,6 +39,32 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
+
+/// The variables that pick the repository git reads, its index or its
+/// configuration: those `git rev-parse --local-env-vars` names, which git
+/// itself clears when it runs in a submodule, and those that steer how it
+/// finds the repository from the working directory.
+pub(crate) const GIT_ENV: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
 
 /// What identifies a version of the index file: its size, modification and
 /// status change times, and inode, which a rewrite (git writes a new file
@@ -184,23 +219,26 @@ pub(crate) struct Tracked {
     /// Whether the walk honours `.gitignore` files; otherwise nothing is
     /// asked and the answer is empty.
     honoured: bool,
+    /// Whether git runs with this process's [`GIT_ENV`] variables.
+    inherit_env: bool,
     asking: Mutex<Option<JoinHandle<Answer>>>,
     answer: RwLock<Option<Arc<Answer>>>,
 }
 
 impl Tracked {
     /// Starts asking git about the repository at `root`, on a thread of its
-    /// own.
-    pub(crate) fn start(root: &Path) -> Tracked {
+    /// own, with this process's [`GIT_ENV`] variables when `inherit_env`.
+    pub(crate) fn start(root: &Path, inherit_env: bool) -> Tracked {
         let at = root.to_path_buf();
         let asking = std::thread::Builder::new()
             .name("orion-git".into())
-            .spawn(move || ask(&at))
+            .spawn(move || ask(&at, inherit_env))
             .map_err(|e| tracing::debug!("not asking git which files it tracks: {e}"))
             .ok();
         Tracked {
             root: root.to_path_buf(),
             honoured: true,
+            inherit_env,
             answer: RwLock::new(asking.is_none().then(Arc::default)),
             asking: Mutex::new(asking),
         }
@@ -212,6 +250,7 @@ impl Tracked {
         Tracked {
             root: root.to_path_buf(),
             honoured: true,
+            inherit_env: false,
             asking: Mutex::new(Some(asking)),
             answer: RwLock::new(None),
         }
@@ -222,6 +261,7 @@ impl Tracked {
         Tracked {
             root: root.to_path_buf(),
             honoured: false,
+            inherit_env: false,
             asking: Mutex::new(None),
             answer: RwLock::new(Some(Arc::default())),
         }
@@ -276,16 +316,30 @@ impl Tracked {
             return Vec::new();
         }
         let old = self.answer(true).expect("waited");
-        let new = Arc::new(ask(&self.root));
+        let new = Arc::new(ask(&self.root, self.inherit_env));
         *self.answer.write().unwrap() = Some(new.clone());
         old.differences(&new).into_iter().collect()
     }
 }
 
-/// Asks git which files it tracks under `root`; empty, with the reason in
-/// the debug log, when it cannot say.
-fn ask(root: &Path) -> Answer {
-    if std::env::var_os("GIT_DIR").is_none()
+/// A git command run in `dir`, with this process's [`GIT_ENV`] variables
+/// only when `inherit_env`.
+fn git_command(dir: &Path, inherit_env: bool) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir).stdin(Stdio::null());
+    if !inherit_env {
+        for v in GIT_ENV {
+            cmd.env_remove(v);
+        }
+    }
+    cmd
+}
+
+/// Asks git which files it tracks under `root`, with this process's
+/// [`GIT_ENV`] variables when `inherit_env`; empty, with the reason in the
+/// debug log, when it cannot say.
+fn ask(root: &Path, inherit_env: bool) -> Answer {
+    if !(inherit_env && std::env::var_os("GIT_DIR").is_some())
         && !root
             .ancestors()
             .any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
@@ -293,12 +347,7 @@ fn ask(root: &Path) -> Answer {
         return Answer::default();
     }
     let git = |args: &[&str]| -> Option<Vec<u8>> {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .output();
-        match out {
+        match git_command(root, inherit_env).args(args).output() {
             Ok(out) if out.status.success() => Some(out.stdout),
             Ok(out) => {
                 tracing::debug!(
@@ -353,6 +402,31 @@ mod tests {
         assert!(!a.keeps("go/base-x", true));
         assert!(!a.keeps("go/bas", true));
         assert!(!Answer::default().keeps("go", true));
+    }
+
+    #[test]
+    fn git_env_names_every_variable_git_clears_in_a_submodule() {
+        let out = git_command(Path::new("."), false)
+            .args(["rev-parse", "--local-env-vars"])
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{out:?}");
+        let local = String::from_utf8(out.stdout).unwrap();
+        let missing: Vec<&str> = local.lines().filter(|v| !GIT_ENV.contains(v)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn git_runs_with_the_git_env_only_when_inherited() {
+        let removed = |inherit: bool| -> Vec<String> {
+            git_command(Path::new("."), inherit)
+                .get_envs()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.to_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(removed(false), GIT_ENV);
+        assert!(removed(true).is_empty());
     }
 
     #[test]

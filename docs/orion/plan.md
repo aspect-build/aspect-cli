@@ -3334,6 +3334,15 @@ finding that shows one of the differences below.
     paths relative to itself. It runs on a thread of its own while directories are
     listed: an entry the listing meets before git answers is held and decided when
     the walk gets the directory, so git's time overlaps the listing's.
+  - **Decided: git reads the caller's repository variables only under `aspect
+    configure`.** `Options::inherit_git_env` passes `GIT_DIR`, `GIT_INDEX_FILE`,
+    `GIT_WORK_TREE` and the rest of `git rev-parse --local-env-vars`, plus
+    `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and
+    `GIT_NAMESPACE`, through to git; `aspect configure` sets it, so a run from a
+    pre-commit hook reads the index the hook commits (`git commit -a` sets an
+    absolute `GIT_INDEX_FILE`). It is off by default, so the tests and the parity
+    harness, run from such a hook by `orion/ci.sh`, read their fixtures'
+    repositories, not the hook's.
   - **Decided: every tracked file, not `git ls-files -ci --exclude-standard`.** The
     walk asks only about entries its own patterns leave out, so it lists exactly
     what they leave out and git tracks. `-ci` names only the tracked files git's own

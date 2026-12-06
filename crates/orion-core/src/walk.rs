@@ -573,14 +573,17 @@ impl DirCache {
     /// A cache for the repository at `root`, parsing BUILD files with
     /// `profile`. When `root_walk` honours `.gitignore` files, it starts
     /// asking git which files it tracks, which the listings keep where the
-    /// patterns leave them out.
+    /// patterns leave them out, with this process's `GIT_DIR`,
+    /// `GIT_INDEX_FILE` and other repository variables when
+    /// `inherit_git_env` (see [`crate::Options::inherit_git_env`]).
     pub fn new(
         root: &Path,
         root_walk: Arc<WalkConfig>,
         profile: impl bazel_starlark::IntoProfile,
+        inherit_git_env: bool,
     ) -> DirCache {
         let tracked = if root_walk.gitignore.is_some() {
-            Tracked::start(root)
+            Tracked::start(root, inherit_git_env)
         } else {
             Tracked::none(root)
         };
@@ -1712,6 +1715,7 @@ mod tests {
             dir,
             Arc::new(WalkConfig::root(dir, &[], &names, false, &mut log)),
             bazel_starlark::Buildtools::default(),
+            false,
         )
         .with_threads(threads);
         let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
@@ -1916,6 +1920,7 @@ mod tests {
                 &mut Vec::new(),
             )),
             bazel_starlark::Buildtools::default(),
+            false,
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
             Ok((rel.to_owned(), Vec::new(), Vec::new()))
@@ -1973,6 +1978,7 @@ mod tests {
                     &mut Vec::new(),
                 )),
                 bazel_starlark::Buildtools::default(),
+                false,
             );
             let root = cache.listing("", false).unwrap();
             let sub = cache.listing("sub", false).unwrap();
@@ -2013,6 +2019,7 @@ mod tests {
                 &mut Vec::new(),
             )),
             bazel_starlark::Buildtools::default(),
+            false,
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
             Ok((rel.to_owned(), Vec::new(), Vec::new()))
@@ -2066,6 +2073,7 @@ mod tests {
                 &mut Vec::new(),
             )),
             bazel_starlark::Buildtools::default(),
+            false,
         );
         let shared = cache.clone();
         assert!(shared.has_file("a/b/f.yaml"));
@@ -2100,6 +2108,7 @@ mod tests {
                 &mut Vec::new(),
             )),
             bazel_starlark::Buildtools::default(),
+            false,
         );
         assert!(cache.listing("a", false).is_none());
         assert!(cache.listing("a/b", false).is_none());
@@ -2111,17 +2120,19 @@ mod tests {
         assert!(cache.listing("a", true).is_some());
     }
 
-    /// Runs git in `dir` with no system or global configuration.
+    /// Runs git in `dir` with no system or global configuration and none of
+    /// the repository variables this process has.
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
+        let mut cmd = std::process::Command::new("git");
+        for v in crate::tracked::GIT_ENV {
+            cmd.env_remove(v);
+        }
+        let out = cmd
             .args(["-c", "init.defaultBranch=main"])
             .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE")
             .output()
             .expect("git runs");
         assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -2169,6 +2180,7 @@ mod tests {
                 &mut Vec::new(),
             )),
             bazel_starlark::Buildtools::default(),
+            false,
         )
     }
 

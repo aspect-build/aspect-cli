@@ -169,6 +169,7 @@ fn options<'v>(
         strict: flags.strict,
         fix: flags.fix,
         gitignore: flags.gitignore,
+        inherit_git_env: true,
         dirs: flags.dirs,
         work_dir: orion_core::config::go_getwd(
             std::env::var_os("PWD").as_deref(),
