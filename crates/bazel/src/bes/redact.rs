@@ -409,11 +409,11 @@ pub fn redact_event(event: &mut BuildEvent) -> bool {
 /// redaction can take a secret word out of a name (a URL's login in an env
 /// var's key) that the name's value is hidden for.
 pub fn redact_event_shown(event: &BuildEvent, given: Option<&BuildEvent>) -> Option<BuildEvent> {
-    let shown = redact_event_shown_one(event);
+    let shown = redact_event_shown_as_is(event);
     let Some(given) = given else {
         return shown;
     };
-    let Some(given_shown) = redact_event_shown_one(given) else {
+    let Some(given_shown) = redact_event_shown_as_is(given) else {
         return shown;
     };
     let given_texts = redactable_texts(given);
@@ -564,7 +564,7 @@ fn redactable_texts_mut(event: &mut BuildEvent) -> Vec<(TextId, &mut String)> {
 }
 
 /// [`redact_event_shown`] reading `event`'s texts as they are.
-fn redact_event_shown_one(event: &BuildEvent) -> Option<BuildEvent> {
+fn redact_event_shown_as_is(event: &BuildEvent) -> Option<BuildEvent> {
     let shown = |v: &[String]| redact_shown_args(v.iter().map(String::as_str), &[]);
     match event.payload.as_ref()? {
         Payload::Action(action) => {
@@ -646,21 +646,21 @@ fn redact_event_shown_one(event: &BuildEvent) -> Option<BuildEvent> {
         Payload::BuildMetadata(bm) => {
             let mut changed = false;
             for (key, value) in bm.metadata.iter_mut() {
-                changed |= hide_entry(key, value);
+                changed |= redact_entry_in_place(key, value);
             }
             changed
         }
         Payload::WorkspaceStatus(ws) => {
             let mut changed = false;
             for item in &mut ws.item {
-                changed |= hide_entry(&item.key, &mut item.value);
+                changed |= redact_entry_in_place(&item.key, &mut item.value);
             }
             changed
         }
         Payload::Configuration(config) => {
             let mut changed = false;
             for (key, value) in config.make_variable.iter_mut() {
-                changed |= hide_entry(key, value);
+                changed |= redact_entry_in_place(key, value);
             }
             changed
         }
@@ -671,7 +671,7 @@ fn redact_event_shown_one(event: &BuildEvent) -> Option<BuildEvent> {
 
 /// Hide `value`, a workspace status, build metadata or make variable
 /// entry's, as [`redact_entry`] shows it. True if it changed.
-fn hide_entry(key: &str, value: &mut String) -> bool {
+fn redact_entry_in_place(key: &str, value: &mut String) -> bool {
     let shown = redact_entry(key, value);
     set_if_changed(value, shown)
 }
@@ -1157,7 +1157,7 @@ fn hide_secret_setting<'a>(arg: &'a str, allow_env: &[&str]) -> Cow<'a, str> {
         return Cow::Owned(format!("{}{REDACTED}", &arg[..cut]));
     }
     match arg.split_once('=') {
-        Some((name, value)) if is_env_flag(name) => match redact_env_value(value, allow_env) {
+        Some((name, value)) if ends_in_env(name) => match redact_env_value(value, allow_env) {
             Cow::Owned(v) => Cow::Owned(format!("{name}={v}")),
             Cow::Borrowed(_) => Cow::Borrowed(arg),
         },
@@ -1180,18 +1180,21 @@ enum Cut {
 /// Where in `arg`, a `name=value` flag or setting, what a secret-named
 /// setting holds starts, and how ([`Cut`]): everything from there on is
 /// hidden. Its whole value when `name` reads as a secret's
-/// ([`secret_name`]); for a flag
-/// whose name ends in `_env`, the value of a variable whose name reads as
-/// one (`--action_env=API_TOKEN=x`), whatever the allowlist lets through;
-/// else, when its value is a setting (`API_TOKEN=x`, `--password=x`,
-/// `-DKEY=x`) whose name reads as one, that setting's value, or else, when
-/// the value's first word does (`--token x`), all after it; and, when its
-/// value is a flag (`--bazel-flag=--define=API_TOKEN=x`, an rc entry's
-/// too), where that flag is cut as itself, if sooner (as free text where
-/// either cut there is). None for a header flag (its value is the stream's
-/// to hide), a setting named as one of [`NOT_SECRET_KEYS`] or carrying one
-/// (`--build_metadata=COMMIT_AUTHOR=…`), and anything else that hides
-/// nothing. A URL is never read as a name.
+/// ([`secret_name`]); for a flag whose name ends in `_env`, the value of a
+/// variable whose name reads as one (`--action_env=API_TOKEN=x`), whatever
+/// the allowlist lets through; else, when its value is a setting
+/// (`API_TOKEN=x`, `--password=x`, `-DKEY=x`) whose name reads as one,
+/// that setting's value, or else, when the value's first word does
+/// (`--token x`), all after it; and, when its value is a flag
+/// (`--bazel-flag=--define=API_TOKEN=x`, an rc entry's too), where that
+/// flag is cut as itself, if sooner (as free text where either cut there
+/// is). A [`REDACTED`] the stream's rules left in a variable's name or at
+/// the end of a first word counts as a secret word, as the text it stands
+/// for may have held one (a surface that reads only the stream's text,
+/// such as the terminal UI, has nothing else to read). None for a header
+/// flag (its value is the stream's to hide), a setting named as one of
+/// [`NOT_SECRET_KEYS`] or carrying one (`--build_metadata=COMMIT_AUTHOR=…`),
+/// and anything else that hides nothing. A URL is never read as a name.
 fn secret_setting_cut(arg: &str) -> Option<(usize, Cut)> {
     let (name, value) = arg.split_once('=')?;
     let bare = name.strip_prefix("--").unwrap_or(name);
@@ -1199,9 +1202,10 @@ fn secret_setting_cut(arg: &str) -> Option<(usize, Cut)> {
         return None;
     }
     let at = name.len() + 1;
-    if is_env_flag(name) {
+    if ends_in_env(name) {
         let (key, _) = value.split_once('=')?;
-        return secret_name(key).then_some((at + key.len() + 1, Cut::Value));
+        return (secret_name(key) || key.contains(REDACTED))
+            .then_some((at + key.len() + 1, Cut::Value));
     }
     if secret_name(name) {
         return Some((at, Cut::Value));
@@ -1213,7 +1217,9 @@ fn secret_setting_cut(arg: &str) -> Option<(usize, Cut)> {
         }
         _ => value
             .split_once(' ')
-            .filter(|(head, _)| !head.contains("://") && secret_name(head))
+            .filter(|(head, _)| {
+                (!head.contains("://") && secret_name(head)) || head.ends_with(REDACTED)
+            })
             .map(|(head, _)| (at + head.len() + 1, Cut::AfterFirstWord)),
     };
     let flag = innermost_option(value);
@@ -1228,7 +1234,7 @@ fn secret_setting_cut(arg: &str) -> Option<(usize, Cut)> {
 /// Whether `name`, a flag's with its `--`, ends in `_env`, whatever its
 /// case: an env-passthrough flag's (`--action_env`, `--repo_env`) or one
 /// like it.
-fn is_env_flag(name: &str) -> bool {
+fn ends_in_env(name: &str) -> bool {
     name.starts_with("--")
         && name.len() >= 4
         && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b"_env")
@@ -4328,7 +4334,8 @@ mod tests {
     /// stream's rules changed it: a stream redaction that takes a secret
     /// word out of a name (a URL's login in an env var's key, allowlisted)
     /// leaves the name's value hidden, in parsed options and in a
-    /// structured option.
+    /// structured option; and so does the stream's text alone, which reads
+    /// the marker the stream left in the name as a secret word.
     #[test]
     fn the_history_copy_reads_what_bazel_wrote_too() {
         use axl_proto::build_event_stream::OptionsParsed;
@@ -4347,8 +4354,8 @@ mod tests {
             payload_texts(&e.unwrap_or_else(|| streamed.clone())).concat()
         };
         assert!(
-            leaks(redact_event_shown(&streamed, None)).contains("Zq1x"),
-            "the stream's text alone shows it"
+            !leaks(redact_event_shown(&streamed, None)).contains("Zq1x"),
+            "the stream's text alone hides it too, its marker read as a secret word"
         );
         let shown = redact_event_shown(&streamed, Some(&given));
         assert!(shown.is_some() && !leaks(shown).contains("Zq1x"));
@@ -4545,5 +4552,70 @@ mod tests {
         });
         assert!(!streamed[0].contains("xyzTok3n9"), "{streamed:?}");
         assert!(streamed[0].starts_with("--test_arg FOO="), "{streamed:?}");
+    }
+
+    /// A surface that reads only the stream's text (the terminal UI's
+    /// Details, check runs) reads a stream marker as a secret word, so it
+    /// hides what the substring rule hid of the text as Bazel wrote it: a
+    /// variable's value whose name held a URL's login, and the rest of an
+    /// rc entry after a first word the stream redacted.
+    #[test]
+    fn the_streams_text_alone_hides_what_the_substring_rule_did() {
+        for args in [
+            &[
+                "--build_metadata=ALLOW_ENV=*",
+                "--action_env=file://X_COMMIT_AUTHOR:pw@[::1]:8/p#USER=Kv2#KEYSTORE=Kv3#",
+            ][..],
+            &[
+                r#"--default_override=0:build=s3://cc:x@h:443/p#jobs=a&sig=Kv1X=Kv2"--client_secret Kv9=-Authorization@"#,
+            ],
+        ] {
+            let hidden_before = reference::redact_shown_args(args.iter().copied()).concat();
+            let streamed = redact_command_args(
+                args,
+                &effective_allow_env(&collect_allow_env(args.iter().copied())),
+            );
+            let live = redact_shown_args(streamed.iter().map(String::as_str), &[]).concat();
+            let hidden: Vec<&str> = ["Kv1", "Kv2", "Kv3", "Kv9"]
+                .into_iter()
+                .filter(|m| args.concat().contains(m) && !hidden_before.contains(m))
+                .collect();
+            assert!(!hidden.is_empty(), "{args:?}: {hidden_before}");
+            for marker in hidden {
+                assert!(!live.contains(marker), "{marker} of {args:?}: {live}");
+            }
+        }
+    }
+
+    /// Accepted: a JSON `EXPLICIT_COMMAND_LINE` read from the stream's text
+    /// alone shows an argument the substring rule hid, where that rule only
+    /// hid it by accident. Bazel's text has a header flag's spaced value
+    /// (`--bes-header=X=a b`) after the first argument, and the substring
+    /// rule read everything up to that space as one secret-named first word
+    /// and hid the rest of the list; the stream hides that header's value
+    /// first, leaving no space, and the target after it is no secret.
+    #[test]
+    fn a_json_explicit_command_line_read_from_the_stream_shows_what_is_no_secret() {
+        let value = r#"["--copt=x","--bes-header=X=a b","//:visible"]"#;
+        let entry = format!("{EXPLICIT_COMMAND_LINE_KEY}={value}");
+        assert!(
+            !reference::redact_shown_args([entry.as_str()])
+                .concat()
+                .contains("//:visible")
+        );
+        let mut event = ProtoBuildEvent {
+            payload: Some(Payload::BuildMetadata(ProtoBuildMetadata {
+                metadata: [(EXPLICIT_COMMAND_LINE_KEY.to_string(), value.to_string())].into(),
+            })),
+            ..Default::default()
+        };
+        assert!(redact_event(&mut event));
+        let Some(Payload::BuildMetadata(bm)) = &event.payload else {
+            panic!("build metadata");
+        };
+        let streamed = &bm.metadata[EXPLICIT_COMMAND_LINE_KEY];
+        let live = redact_entry(EXPLICIT_COMMAND_LINE_KEY, streamed);
+        assert!(!live.contains("a b"), "{live}");
+        assert!(live.contains("//:visible"), "{live}");
     }
 }
