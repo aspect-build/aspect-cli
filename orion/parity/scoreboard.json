@@ -733,6 +733,7 @@
     "orion-regressions/load_for_disabled_language": "pass",
     "orion-regressions/orion_deferred_import_ambiguous": "pass",
     "orion-regressions/orion_deferred_import_nearest": "pass",
+    "orion-regressions/orion_duplicate_rule_names": "pass",
     "orion-regressions/orion_named_provider_other_language": "pass",
     "orion-regressions/orion_port_marker_sets": "pass",
     "orion-regressions/orion_port_suite_configs": "pass",

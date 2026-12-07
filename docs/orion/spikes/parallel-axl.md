@@ -58,7 +58,7 @@ The spike tests (`src/tests/parallel.rs`) are in the normal suite
   error with the message and the extension file in its traceback.
 - `frozen_module_state_and_invalid_emissions_are_refused`: a callback that
   appends to a module-level list or sets a module-level dict key fails
-  ("immutable"). The same goes for an undeclared kind, a rule emitted twice,
+  ("immutable"). The same goes for an undeclared kind,
   a `struct` as an attribute value, a non-string dict key, a non-`None`
   return, and a source group that does not exist.
 - `language_specs_are_shared_between_threads` asserts at compile time that

@@ -2094,7 +2094,7 @@ the reference's messages by cause (see Gates).
 | `core/unmergeable-expression`, `core/duplicate-label` | diagnostics only, never failures: an attribute value the merge leaves as it is, a second rule of a label the index holds |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
-| `<lang>/duplicate-rule` | `generate` emitted two rules of one name; for proto, two proto packages of a directory (in file mode, two files) would generate one rule name (see [Known differences](#known-differences)) |
+| `proto/duplicate-rule` | two proto packages of a directory (in file mode, two files) would generate one rule name (see [Known differences](#known-differences)) |
 | `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |

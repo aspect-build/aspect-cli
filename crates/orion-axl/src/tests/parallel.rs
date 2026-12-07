@@ -335,9 +335,6 @@ def _generate(ctx):
         _TABLE["b"] = 2
     elif ctx.rel == "kind":
         ctx.targets.add("other_kind", "a")
-    elif ctx.rel == "twice":
-        ctx.targets.add("k", "a")
-        ctx.targets.add("k", "a")
     elif ctx.rel == "struct":
         ctx.targets.add("k", "a", attrs = {"x": struct(a = 1)})
     elif ctx.rel == "key":
@@ -363,7 +360,6 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
             "kind",
             "kind `other_kind` is declared by no language of the run",
         ),
-        ("twice", "rule `a` is emitted twice"),
         ("struct", "a `struct` cannot be an attribute value"),
         ("key", "dict keys must be strings"),
         ("return", "generate returned `int`"),
@@ -379,12 +375,7 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
         )
         .unwrap_err();
         assert!(err.message.contains(want), "{rel}: {err}");
-        let codes: &[&str] = if rel == "twice" {
-            &["duplicate-rule"]
-        } else {
-            &[]
-        };
-        assert_eq!(err.codes, codes, "{rel}");
+        assert!(err.codes.is_empty(), "{rel}: {:?}", err.codes);
     }
 }
 

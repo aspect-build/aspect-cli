@@ -1147,7 +1147,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// Emit a rule of one of the language's kinds, of a kind another
     /// language of the run declares, merged as that language's kind, or of a
     /// generic kind (`alias`, `filegroup`). `name` may be empty for a rule without one,
-    /// such as `package`. Attribute values are bools, ints, strings, lists,
+    /// such as `package`. A name may be emitted more than once, as a Gazelle
+    /// language may generate two rules of one name: each matches an existing
+    /// rule on its own (by name, kind or `match_attrs`), and those that match
+    /// none are all appended. Attribute values are bools, ints, strings, lists,
     /// string-keyed dicts, `orion.Import` placeholders, `orion.Expr`
     /// expressions and `orion.Select` and `orion.Glob` values; an attribute
     /// set to None is left out. `insert_at` places
@@ -1203,20 +1206,6 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         let this = Targets::of(this);
         this.check_kind(kind)?;
         let map_kind_key = this.map_kind_key(map_kind_key)?;
-        if !name.is_empty()
-            && this
-                .emitted
-                .lock()
-                .unwrap()
-                .targets
-                .iter()
-                .any(|t| t.name == name)
-        {
-            return Err(anyhow::Error::new(crate::report::CodedFailure {
-                message: format!("rule `{name}` is emitted twice"),
-                codes: vec!["duplicate-rule".to_owned()],
-            }));
-        }
         let convert = |what: &str, entries: Vec<(String, Value<'v>)>| {
             entries
                 .into_iter()
