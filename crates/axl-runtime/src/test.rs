@@ -24,8 +24,8 @@
 //! `axl_check!(c)` (= `eval(c).check()`).
 //!
 //! For tests that spawn and signal children: [`default_sigint`] before the
-//! spawn, [`wait_for_file`] for a child to say it is ready, and [`Stopped`]
-//! for one stopped as job control would stop it.
+//! spawn, [`wait_for_file`] for a child to say it is ready, and
+//! [`StoppedChild`] for one stopped as job control would stop it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -92,20 +92,24 @@ pub(crate) fn default_sigint() {
 #[cfg(not(unix))]
 pub(crate) fn default_sigint() {}
 
-/// A child of this process that a test stopped with SIGSTOP, as job control
-/// would. It is SIGKILLed on drop unless the test reaped it
-/// ([`Stopped::reaped`]), so a failing test leaves no stopped process
-/// behind.
+/// A child of this process that a test stops with SIGSTOP, as job control
+/// would, taken right after its spawn. It is SIGKILLed on drop unless the
+/// test reaped it ([`StoppedChild::mark_reaped`]), so a failing test
+/// leaves nothing behind, stopped or not.
 #[cfg(unix)]
-pub(crate) struct Stopped(Option<u32>);
+pub(crate) struct StoppedChild(Option<u32>);
 
 #[cfg(unix)]
-impl Stopped {
-    /// SIGSTOP `pid` and wait until it has stopped, taking the stop's
+impl StoppedChild {
+    /// Take `pid`, a child of this process not yet reaped.
+    pub(crate) fn new(pid: u32) -> StoppedChild {
+        StoppedChild(Some(pid))
+    }
+
+    /// SIGSTOP the child and wait until it has stopped, taking the stop's
     /// report.
-    pub(crate) fn stop(pid: u32) -> Stopped {
-        let stopped = Stopped(Some(pid));
-        let pid = pid as libc::pid_t;
+    pub(crate) fn stop(&self) {
+        let pid = self.0.expect("a child not yet reaped") as libc::pid_t;
         // SAFETY: a signal to, and a wait on, this process's own child.
         unsafe {
             assert_eq!(libc::kill(pid, libc::SIGSTOP), 0, "SIGSTOP the child");
@@ -113,17 +117,16 @@ impl Stopped {
             assert_eq!(libc::waitpid(pid, &mut status, libc::WUNTRACED), pid);
             assert!(libc::WIFSTOPPED(status), "the child stopped: {status:#x}");
         }
-        stopped
     }
 
     /// The test reaped the child: its pid may be another process's now.
-    pub(crate) fn reaped(mut self) {
+    pub(crate) fn mark_reaped(mut self) {
         self.0 = None;
     }
 }
 
 #[cfg(unix)]
-impl Drop for Stopped {
+impl Drop for StoppedChild {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
             // SAFETY: a signal to this process's own child, not yet reaped.

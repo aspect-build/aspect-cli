@@ -2019,7 +2019,9 @@ fn install_signal_watcher() {
 /// whose end is its own. A Ctrl+C or a SIGTERM reached the program as its
 /// group's (the TUI signals its run's group, as a terminal does), and is
 /// passed on where it did not ([`missed_by_program`]); a `hangup` is
-/// passed on to it as SIGTERM. The program gets
+/// passed on to it as SIGTERM. Either way the program is then continued
+/// (SIGCONT, by the pass or `bridge::resume_handed_over`), so one that job
+/// control stopped acts on the stop rather than holding it. The program gets
 /// [`bridged_grace`] to end; past it, or on a second signal, it is killed
 /// with what is left in the run's group, its own children among them, and
 /// the run ends with the signal's code, whatever the kill did to the
@@ -2039,11 +2041,10 @@ async fn stop_with_handed_over(
         SignalKind::Terminate if hangup || missed_by_program(bridge::handed_over_pid(), origin) => {
             bridge::pass_stop_once(libc::SIGTERM);
         }
-        SignalKind::Terminate => {}
         SignalKind::Interrupt if missed_by_program(bridge::handed_over_pid(), origin) => {
             bridge::pass_stop_once(libc::SIGINT);
         }
-        SignalKind::Interrupt => {}
+        SignalKind::Terminate | SignalKind::Interrupt => bridge::resume_handed_over(),
     }
     let kind = tokio::select! {
         kind = another_signal(first) => kind,
@@ -2744,15 +2745,20 @@ fn block_sigint(block: bool) {
 /// The program a run handed itself over to (`exec()` in a bridged run, a
 /// child of this process; `bridge::handed_over_pid`), its TUI gone, waited for
 /// while it is being started ([`HANDING_OVER_WAIT`], as the signal watch
-/// waits): a SIGINT, as its group's Ctrl+C would be, passed once
-/// ([`axl_runtime::engine::bridge::pass_stop_once`]), unless `group_reached` (this
-/// process's group was just sent one, or a stop already asked reached it)
-/// and the program is in that group, as it is unless its command chose
-/// another (a second would be a repeat, which a program may take as the
-/// cue to quit at once); and where it outlasts three seconds, it and what
-/// is left in the run's group killed, the run ending with 130
-/// (`bridge::end_handed_over`), so nothing runs on unwatched. Nothing
-/// without one.
+/// waits), stopped as its group's Ctrl+C would stop it:
+///
+/// - a SIGINT passed once ([`axl_runtime::engine::bridge::pass_stop_once`]),
+///   unless `group_reached` (this process's group was just sent one, or a
+///   stop already asked reached it) and the program is in that group, as it
+///   is unless its command chose another. A second would be a repeat, which
+///   a program may take as the cue to quit at once.
+/// - SIGCONT either way (by the pass, or `bridge::resume_handed_over`), so a
+///   program that job control stopped acts on the SIGINT.
+/// - Where it outlasts three seconds, it and what is left in the run's group
+///   killed, the run ending with 130 (`bridge::end_handed_over`), so nothing
+///   runs on unwatched.
+///
+/// Nothing without one.
 #[cfg(unix)]
 fn stop_handed_over(group_reached: bool) {
     use axl_runtime::engine::bridge;
@@ -2766,7 +2772,9 @@ fn stop_handed_over(group_reached: bool) {
     }
     // SAFETY: getpgid and getpgrp only read process group ids.
     let reached = group_reached && unsafe { libc::getpgid(program) == libc::getpgrp() };
-    if !reached {
+    if reached {
+        bridge::resume_handed_over();
+    } else {
         bridge::pass_stop_once(libc::SIGINT);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

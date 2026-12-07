@@ -14,8 +14,9 @@
 //!   process acts on it;
 //! - a bazel client: bazel's own Ctrl+C sequence (see [`BAZEL_SIGINT_TICK`]),
 //!   each signal to the client and every process below it, so the real
-//!   client behind bazelisk or a wrapper script gets it too. Draining its
-//!   build events afterwards is AXL's job.
+//!   client behind bazelisk or a wrapper script gets it too, each SIGINT
+//!   followed by SIGCONT as well. Draining its build events afterwards is
+//!   AXL's job.
 //!
 //! The waits here are the safe points for the default ending: each runs under
 //! [`Signals::block`], so a wait on a child ends the task once the root is
@@ -23,7 +24,7 @@
 //!
 //! A child that shares our process group already has a signal the terminal
 //! delivered (`Origin::Terminal`); the sequences skip the signal it already
-//! has rather than send it twice.
+//! has rather than send it twice, though not the SIGCONT after it.
 //!
 //! A bridged child (`Command.bridge()`), which leads its own process group,
 //! is left unreaped once a wait sees it end ([`poll`]), so the group's id,
@@ -219,12 +220,13 @@ impl Stop {
 
     /// The backstop's graceful rung for a child the cancel never reached (one
     /// spawned after the root was cancelled, which binds to a token of its
-    /// own): a single SIGINT, sent from the caller because the process is
-    /// about to exit and no runtime task would get to send it. A child whose
-    /// stop sequence has begun already has its SIGINTs.
+    /// own): a single SIGINT, then SIGCONT ([`Stop::signal_and_resume`]),
+    /// sent from the caller because the process is about to exit and no
+    /// runtime task would get to send it. A child whose stop sequence has
+    /// begun already has its SIGINTs.
     pub(crate) fn interrupt_unless_stopping(&self) {
         if !self.token.is_cancelled() {
-            self.signal_unless_gone(os::interrupt);
+            self.signal_and_resume(os::interrupt);
         }
     }
 
@@ -362,28 +364,36 @@ impl Stop {
         self.finished.store(true, Ordering::SeqCst);
     }
 
-    /// Interrupt, terminate, kill, with [`CHILD_GRACE`] between each, each
-    /// rung unless the child is gone ([`Stop::signal_unless_gone`]). A child
-    /// the terminal already interrupted starts at the grace. Each graceful
-    /// signal, the terminal's included, is followed by SIGCONT, whatever the
-    /// target: a stopped process (SIGSTOP, Ctrl+Z, a read of the terminal
-    /// from the background) holds a signal it handles or ignores until it is
-    /// continued, and on Linux any signal but SIGKILL, so it would otherwise
-    /// act on no rung but the kill. The signal goes first, so it is pending
-    /// as the process resumes and is delivered before the process runs
-    /// again, rather than after it might have stopped anew. A process that
-    /// is not stopped ignores SIGCONT unless it handles it. After the kill,
-    /// up to [`POST_KILL_GRACE`] for the killed processes to exit.
-    async fn stop_process(&self) {
-        if !self.already_signalled() {
-            self.signal_unless_gone(os::interrupt);
-        }
+    /// `send` unless the child is gone, then SIGCONT, whatever the target
+    /// ([`Stop::signal_unless_gone`] each). A stopped process (SIGSTOP,
+    /// Ctrl+Z, a read of the terminal from the background) holds a signal it
+    /// handles or ignores until it is continued, and on Linux any signal but
+    /// SIGKILL, so without the SIGCONT it would act on no rung but a kill.
+    /// The signal goes first, so it is pending as the process resumes and is
+    /// delivered before the process runs again, rather than after it might
+    /// have stopped anew. A process that is not stopped ignores SIGCONT
+    /// unless it handles it.
+    fn signal_and_resume(&self, send: fn(Target) -> bool) {
+        self.signal_unless_gone(send);
         self.signal_unless_gone(os::resume);
+    }
+
+    /// Interrupt, terminate, kill, with [`CHILD_GRACE`] between each, each
+    /// rung unless the child is gone ([`Stop::signal_unless_gone`]), and each
+    /// graceful one followed by SIGCONT ([`Stop::signal_and_resume`]). A
+    /// child the terminal already interrupted gets only the SIGCONT for that
+    /// rung. After the kill, up to [`POST_KILL_GRACE`] for the killed
+    /// processes to exit.
+    async fn stop_process(&self) {
+        if self.already_signalled() {
+            self.signal_unless_gone(os::resume);
+        } else {
+            self.signal_and_resume(os::interrupt);
+        }
         if self.linger(CHILD_GRACE).await {
             return;
         }
-        self.signal_unless_gone(os::terminate);
-        self.signal_unless_gone(os::resume);
+        self.signal_and_resume(os::terminate);
         if self.linger(CHILD_GRACE).await {
             return;
         }
@@ -392,10 +402,17 @@ impl Stop {
     }
 
     /// Bazel's Ctrl+C sequence (see [`BAZEL_SIGINT_TICK`]), each rung unless
-    /// the client is gone ([`Stop::signal_unless_gone`]). A terminal's
-    /// SIGINT counts as the first rung.
+    /// the client is gone ([`Stop::signal_unless_gone`]), and each SIGINT
+    /// followed by SIGCONT ([`Stop::signal_and_resume`]): a stopped client
+    /// would hold its SIGINTs, and on CI, where no kill follows, stay
+    /// stopped with its output base locked against the next command. A
+    /// terminal's SIGINT counts as the first rung, and gets only the SIGCONT.
     async fn stop_bazel(&self) {
-        let mut sent = if self.already_signalled() { 1 } else { 0 };
+        let mut sent = 0;
+        if self.already_signalled() {
+            self.signal_unless_gone(os::resume);
+            sent = 1;
+        }
         while sent < 2 {
             if sent > 0 {
                 tokio::time::sleep(BAZEL_SIGINT_TICK).await;
@@ -403,7 +420,7 @@ impl Stop {
             if self.gone() {
                 return;
             }
-            self.signal_unless_gone(os::interrupt);
+            self.signal_and_resume(os::interrupt);
             sent += 1;
         }
         if self.signals.on_ci() {
@@ -413,7 +430,7 @@ impl Stop {
         if self.gone() {
             return;
         }
-        self.signal_unless_gone(os::interrupt);
+        self.signal_and_resume(os::interrupt);
         if self.linger(BAZEL_SIGINT_GRACE).await {
             return;
         }
@@ -1994,6 +2011,57 @@ pub(crate) mod tests {
         assert_ladder(true, true);
     }
 
+    /// How a [`sigint_client`] that exits on its `exit_at`th SIGINT, bound
+    /// as a bazel client to a token and stopped (SIGSTOP) once it counts,
+    /// ends within ten seconds of `then` asking the runtime to stop it (a
+    /// cancel of that token, the backstop). None if it is still running.
+    fn how_a_stopped_bazel_client_ends(
+        on_ci: bool,
+        exit_at: u32,
+        then: impl FnOnce(&Arc<Signals>, &CancellationToken),
+    ) -> Option<ExitStatus> {
+        with_runtime_on(on_ci, |signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let count = dir.path().join("count");
+            let ready = dir.path().join("ready");
+            let token = CancellationToken::new();
+            let mut cmd = sigint_client(false, &count, &ready, exit_at);
+            let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Bazel).unwrap();
+            let stopped = crate::test::StoppedChild::new(child.id());
+            crate::test::wait_for_file(&ready);
+            stopped.stop();
+            let cell = RefCell::new(Some(child));
+            then(&signals, &token);
+            let status = wait(&cell, &bound, Some(Duration::from_secs(10))).unwrap();
+            if status.is_none() {
+                drop(stopped);
+                let _ = wait(&cell, &bound, Some(Duration::from_secs(5)));
+            } else {
+                stopped.mark_reaped();
+            }
+            status
+        })
+    }
+
+    /// On CI the ladder ends after two SIGINTs, with no kill: each is
+    /// followed by SIGCONT, so a stopped client acts on both rather than
+    /// staying stopped with them held.
+    #[test]
+    fn on_ci_a_stopped_bazel_client_acts_on_its_two_sigints() {
+        let status = how_a_stopped_bazel_client_ends(true, 2, |_, token| token.cancel());
+        assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
+    }
+
+    /// The backstop's one SIGINT to a bazel client the cancel never reached
+    /// is followed by SIGCONT, so a stopped client acts on it.
+    #[test]
+    fn the_backstops_sigint_reaches_a_stopped_bazel_client() {
+        let status = how_a_stopped_bazel_client_ends(false, 1, |signals, _| {
+            assert_eq!(signals.kill_all(true), 0, "the client is spared");
+        });
+        assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
+    }
+
     /// A binding stays known to the backstop for as long as its child is
     /// alive, through the whole sequence, and only drops out once the child
     /// is gone.
@@ -2055,11 +2123,19 @@ pub(crate) mod tests {
         });
     }
 
+    /// Where the SIGINT that cancels a stopped child comes from.
+    enum InterruptFrom {
+        /// The terminal, which delivered it to the child before the run was
+        /// cancelled (held, as the child is stopped): the sequence sends
+        /// none of its own.
+        Terminal,
+        /// The stop sequence.
+        Sequence,
+    }
+
     /// How a child sharing our process group, stopped (SIGSTOP), that exits
-    /// 7 on SIGINT, ends once the run is cancelled. With `terminal`, the
-    /// terminal's SIGINT already reached it (held, as it is stopped), so the
-    /// sequence sends none of its own.
-    fn cancel_a_stopped_trapping_child(terminal: bool) -> ExitStatus {
+    /// 7 on SIGINT, ends once the run is cancelled.
+    fn how_a_stopped_sigint_trapper_ends(from: InterruptFrom) -> ExitStatus {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let ready = dir.path().join("ready");
@@ -2072,14 +2148,17 @@ pub(crate) mod tests {
                 .stderr(Stdio::null());
             let (child, bound) =
                 spawn(&mut cmd, &signals, signals.root(), None, Kind::Process).unwrap();
+            let stopped = crate::test::StoppedChild::new(child.id());
             crate::test::wait_for_file(&ready);
-            let stopped = crate::test::Stopped::stop(child.id());
-            if terminal {
-                os::interrupt(Target::Pid(child.id()));
-                signals.record(SignalKind::Interrupt, Origin::Terminal);
-            } else {
-                signals.record(SignalKind::Interrupt, Origin::Process);
-            }
+            stopped.stop();
+            let origin = match from {
+                InterruptFrom::Terminal => {
+                    os::interrupt(Target::Pid(child.id()));
+                    Origin::Terminal
+                }
+                InterruptFrom::Sequence => Origin::Process,
+            };
+            signals.record(SignalKind::Interrupt, origin);
             let cell = RefCell::new(Some(child));
             let status = wait(
                 &cell,
@@ -2088,7 +2167,7 @@ pub(crate) mod tests {
             )
             .unwrap()
             .expect("the child ends within the sequence");
-            stopped.reaped();
+            stopped.mark_reaped();
             status
         })
     }
@@ -2098,7 +2177,7 @@ pub(crate) mod tests {
     /// rather than by the kill at the end of the sequence.
     #[test]
     fn a_stopped_child_acts_on_the_interrupt() {
-        let status = cancel_a_stopped_trapping_child(false);
+        let status = how_a_stopped_sigint_trapper_ends(InterruptFrom::Sequence);
         assert_eq!(status.code(), Some(7), "{status:?}");
     }
 
@@ -2106,7 +2185,7 @@ pub(crate) mod tests {
     /// sequence continues it, though the sequence sends no SIGINT of its own.
     #[test]
     fn a_stopped_child_acts_on_the_terminals_interrupt() {
-        let status = cancel_a_stopped_trapping_child(true);
+        let status = how_a_stopped_sigint_trapper_ends(InterruptFrom::Terminal);
         assert_eq!(status.code(), Some(7), "{status:?}");
     }
 
@@ -2119,7 +2198,8 @@ pub(crate) mod tests {
             let token = CancellationToken::new();
             let (child, bound) =
                 spawn(&mut sleeper(false), &signals, &token, None, Kind::Process).unwrap();
-            let stopped = crate::test::Stopped::stop(child.id());
+            let stopped = crate::test::StoppedChild::new(child.id());
+            stopped.stop();
             let cell = RefCell::new(Some(child));
             token.cancel();
             let status = wait(
@@ -2129,7 +2209,7 @@ pub(crate) mod tests {
             )
             .unwrap()
             .expect("the child ends within the sequence");
-            stopped.reaped();
+            stopped.mark_reaped();
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(
                 status.signal(),

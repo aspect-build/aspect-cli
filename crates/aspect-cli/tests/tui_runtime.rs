@@ -2095,6 +2095,57 @@ hands = task(implementation = _impl, summary = "x")
     );
 }
 
+/// A program a bridged run handed over to that job control stopped (as a
+/// read of the terminal the TUI holds stops it) and that then got the
+/// TUI's SIGINT as its group's is continued, so it acts on the SIGINT and
+/// the run ends with its code, rather than being killed once the stop's
+/// grace runs out.
+#[test]
+fn a_stopped_handed_over_program_acts_on_its_groups_sigint() {
+    const PROGRAM: &str = "trap 'exit 5' INT; echo $$ > pid.txt; while :; do sleep 0.05; done";
+    let dir = with_task(&format!(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "{PROGRAM}"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#
+    ));
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let group = child.id() as i32;
+    let program: i32 = wait_lines(&mut child, &dir.path().join("pid.txt"), 1)
+        .trim()
+        .parse()
+        .expect("the program's pid");
+    let _cleanup = common::KillIfRunning {
+        pid: program,
+        command: format!("sh -c {PROGRAM}").leak(),
+    };
+    // SAFETY: a signal to the program this test's run started.
+    assert_eq!(unsafe { libc::kill(program, libc::SIGSTOP) }, 0);
+    common::wait_stopped(program);
+    let started = Instant::now();
+    // SAFETY: a signal to the group this test started, as the TUI's Ctrl+C.
+    unsafe { libc::kill(-group, libc::SIGINT) };
+    let output = wait_output(child, 20);
+    let took = started.elapsed();
+    let _ = got.join();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(
+        took < BRIDGED_GRACE,
+        "took {took:?}: the grace ran out, the SIGINT never acted on"
+    );
+}
+
 /// How long the first stop waits for a program a run handed over to before
 /// it is killed, off CI (`bridged_grace` in the CLI: the body's 5s grace,
 /// the 4s exit window and 2s more).

@@ -1588,6 +1588,25 @@ pub fn pass_stop_once(signal: i32) -> bool {
     }
 }
 
+/// SIGCONT to the program a bridged run handed itself over to, while it
+/// runs, under the state's lock ([`HAND_OVER`]), as [`pass_stop_once`]
+/// follows a stop it passes on: for a stop the program got as its group's
+/// (the TUI signals the run's group, as a terminal does), which is not
+/// passed on. A program that job control stopped (a read of the terminal
+/// the TUI holds) then acts on that stop rather than holding it until its
+/// kill. Nothing to a program that is not stopped, unless it handles
+/// SIGCONT.
+#[cfg(unix)]
+pub fn resume_handed_over() {
+    let state = hand_over();
+    if let Stage::Running(pid) = state.stage {
+        // SAFETY: a signal to this process's own child, which cannot be
+        // reaped while the lock is held (its exit is claimed under it
+        // first).
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+    }
+}
+
 /// When a stop was passed on to the program a bridged run handed itself
 /// over to, if one was ([`pass_stop_once`]): what the program's grace to
 /// end on it is counted from.
@@ -2382,11 +2401,15 @@ mod tests {
         assert!(!fd_open(-1));
     }
 
-    /// A program that job control stopped holds a SIGINT it traps until it
-    /// is continued: the stop passed on to it is followed by SIGCONT, so it
-    /// exits on its trap rather than by its kill once the grace runs out.
-    #[test]
-    fn a_stopped_handed_over_program_acts_on_the_stop_passed_to_it() {
+    /// How a program that exits 7 on SIGINT ends once handed over to,
+    /// stopped (SIGSTOP), and then asked to stop as `stop` asks: within five
+    /// seconds, or None. The one hand-over state ([`HAND_OVER`]) is the
+    /// test's for its length, as tests run in parallel, and put back idle.
+    fn how_a_stopped_handed_over_program_ends(
+        stop: impl FnOnce(i32),
+    ) -> Option<std::process::ExitStatus> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         crate::test::default_sigint();
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
@@ -2397,28 +2420,58 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        let stopped = crate::test::StoppedChild::new(child.id());
         crate::test::wait_for_file(&ready);
-        let stopped = crate::test::Stopped::stop(child.id());
-        let started = handed_over_to(child.id() as i32);
-        let passed = pass_stop_once(libc::SIGINT);
-        *hand_over() = HandOver {
-            stage: Stage::Idle,
-            end_asked: false,
-            stop_passed_at: None,
-        };
-        assert!(started && passed, "the stop was passed on");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
+        stopped.stop();
+        struct Idle;
+        impl Drop for Idle {
+            fn drop(&mut self) {
+                *hand_over() = HandOver {
+                    stage: Stage::Idle,
+                    end_asked: false,
+                    stop_passed_at: None,
+                };
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the program never acted on the stop"
-            );
+        }
+        let idle = Idle;
+        let pid = child.id() as i32;
+        assert!(handed_over_to(pid), "handed over");
+        stop(pid);
+        drop(idle);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = child.try_wait().unwrap() {
+                stopped.mark_reaped();
+                return Some(status);
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        stopped.reaped();
-        assert_eq!(status.code(), Some(7), "{status:?}");
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        stopped.mark_reaped();
+        None
+    }
+
+    /// A program that job control stopped holds a SIGINT it traps until it
+    /// is continued: the stop passed on to it is followed by SIGCONT, so it
+    /// exits on its trap rather than by its kill once the grace runs out.
+    #[test]
+    fn a_stopped_handed_over_program_acts_on_the_stop_passed_to_it() {
+        let status = how_a_stopped_handed_over_program_ends(|_| {
+            assert!(pass_stop_once(libc::SIGINT), "the stop was passed on");
+        });
+        assert_eq!(status.and_then(|s| s.code()), Some(7), "{status:?}");
+    }
+
+    /// A stopped program that got the stop as its group's, which is not
+    /// passed on, acts on it once continued ([`resume_handed_over`]).
+    #[test]
+    fn a_stopped_handed_over_program_acts_on_its_groups_stop() {
+        let status = how_a_stopped_handed_over_program_ends(|pid| {
+            // SAFETY: a signal to this test's own child, as its group's.
+            unsafe { libc::kill(pid, libc::SIGINT) };
+            resume_handed_over();
+        });
+        assert_eq!(status.and_then(|s| s.code()), Some(7), "{status:?}");
     }
 }
