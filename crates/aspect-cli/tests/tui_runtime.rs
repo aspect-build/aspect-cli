@@ -1520,6 +1520,67 @@ hands = task(implementation = _impl, summary = "x")
     }
 }
 
+/// A program a bridged run handed over to, ended by the run's SIGINT while
+/// this process's handling of it is held up
+/// (`ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS`, as a loaded machine holds up the
+/// thread it is delivered to): one that traps it and exits with a code of
+/// its own, and one it kills. The run's record and its `exit` read stopped
+/// either way: the program's end is judged once the stop was noted.
+#[test]
+fn a_handed_over_program_a_stop_ended_reads_stopped_however_late_its_note() {
+    for (program, code) in [
+        (
+            "trap 'exit 7' INT; echo up > up.txt; while :; do sleep 0.1; done",
+            7,
+        ),
+        ("echo up > up.txt; while :; do sleep 0.1; done", 130),
+    ] {
+        let dir = with_task(&format!(
+            r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "{program}"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#
+        ));
+        let (read, write) = std::io::pipe().expect("pipe");
+        let mut cmd = cli(dir.path());
+        cmd.arg("hands")
+            .env("ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS", "500")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        bridged(&mut cmd, &write, false);
+        let mut child = cmd.spawn().expect("spawn");
+        drop(cmd);
+        drop(write);
+        let got = messages(read);
+        wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+        // SAFETY: a signal to the group this test started, as the TUI's
+        // Ctrl+C.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+        let output = wait_output_any(child, 60);
+        let got = got.join().expect("bridge reader");
+        let ended = output
+            .status
+            .code()
+            .or(output.status.signal().map(|s| 128 + s));
+        assert_eq!(ended, Some(code), "{program}: {output:?}");
+        let exit = exit_of(&got);
+        assert_eq!(
+            (&exit["code"], &exit["cancelled"]),
+            (&serde_json::json!(code), &serde_json::json!(true)),
+            "{program}: {exit}"
+        );
+        let records = records(dir.path());
+        let (_, record) = records.first().expect("a record");
+        assert_eq!(
+            (&record["exit_code"], &record["cancelled"]),
+            (&serde_json::json!(code), &serde_json::json!(true)),
+            "{program}: {record}"
+        );
+    }
+}
+
 /// A program a bridged run handed over to floods its output while the
 /// TUI has stopped reading the bridge (not gone: its pipe full): ended by
 /// the run's SIGINT, the run still ends by the same signal soon after, not
@@ -1743,13 +1804,15 @@ hands = task(implementation = _impl, summary = "x")
 }
 
 /// A program a bridged run handed over to that ignores the stop, with an
-/// unended line written: killed once a second stop comes, its unended line
-/// still reaches `output.log`.
+/// unended line written in the same write as a whole one (so once the run
+/// kept the whole line, `ui.jsonl` has it, it holds the unended one):
+/// killed once a second stop comes, its unended line still reaches
+/// `output.log`.
 #[test]
 fn a_killed_handed_over_programs_unended_line_is_kept() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "trap '' INT; echo whole; printf 'partial-progress'; echo up > up.txt; sleep 100"]).exec()
+    ctx.std.process.command("sh").args(["-c", "trap '' INT; printf 'whole\\npartial-progress'; sleep 100"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
@@ -1766,8 +1829,16 @@ hands = task(implementation = _impl, summary = "x")
     drop(write);
     let got = messages(read);
     let group = child.id() as i32;
-    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-    std::thread::sleep(Duration::from_millis(200));
+    let kept_whole = || {
+        records(dir.path()).first().is_some_and(|(entry, _)| {
+            std::fs::read_to_string(entry.join("ui.jsonl"))
+                .is_ok_and(|ui| ui.contains(r#"["whole""#))
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(30);
+    while !kept_whole() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // SAFETY: signals to the group this test started, as the TUI's Ctrl+C.
     unsafe { libc::kill(-group, libc::SIGINT) };
     std::thread::sleep(Duration::from_millis(300));
@@ -1953,9 +2024,10 @@ hands = task(implementation = _impl, summary = "x")
 /// A run whose handed-over program ended (once the TUI saw `replaced`, its
 /// `go.txt`, so the run was waiting on it) while a grandchild ignoring
 /// SIGINT still writes to its pipe, the CLI's signal watch slow or not
-/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`): a stop then, and a second one,
-/// end the run's wait at once, the run ending with the program's code and
-/// not cancelled, as its record says and its `exit` tells the TUI.
+/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`): a stop once the run judged
+/// that end (its record has the program's code), and a second one, end
+/// the run's wait at once, the run ending with the program's code and not
+/// cancelled, as its record says and its `exit` tells the TUI.
 #[test]
 fn a_stop_after_a_handed_over_program_ended_keeps_its_code() {
     let dir = with_task(
@@ -1966,7 +2038,7 @@ fn a_stop_after_a_handed_over_program_ended_keeps_its_code() {
 hands = task(implementation = _impl, summary = "x")
 "#,
     );
-    for delay in [None, Some("300")] {
+    for (run, delay) in [None, Some("300")].into_iter().enumerate() {
         for file in ["done.txt", "go.txt"] {
             let _ = std::fs::remove_file(dir.path().join(file));
         }
@@ -1992,7 +2064,19 @@ hands = task(implementation = _impl, summary = "x")
         }
         std::fs::write(dir.path().join("go.txt"), "go").expect("go.txt");
         wait_lines(&mut child, &dir.path().join("done.txt"), 1);
-        std::thread::sleep(Duration::from_millis(150));
+        // The run judged the program's end, and wrote it to this run's
+        // record, before the stop comes.
+        let judged = || {
+            records(dir.path())
+                .iter()
+                .filter(|(_, r)| r["exit_code"] == 5)
+                .count()
+                > run
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        while !judged() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // SAFETY: signals to the group this test started, as the TUI's
         // Ctrl+C.
         unsafe { libc::kill(-group, libc::SIGINT) };

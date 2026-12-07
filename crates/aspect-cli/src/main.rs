@@ -222,7 +222,18 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     // different thread where the span stack is empty. Capture the span and
     // re-enter it on the worker so the phase spans nest under `root`.
     let parent_span = tracing::Span::current();
-    let out = spawn_blocking(move || -> Result<ExitCode, anyhow::Error> {
+    // How a thread waits for the main thread to run once more, answered by
+    // the loop that awaits the task below: in a bridged child, whose main
+    // thread alone takes SIGINT, one delivered before has then been noted.
+    let (turns, mut turn_asks) =
+        tokio::sync::mpsc::unbounded_channel::<std::sync::mpsc::Sender<()>>();
+    axl_runtime::engine::cancellation::set_main_thread_turn(move |bound| {
+        let (done, wait) = std::sync::mpsc::channel();
+        if turns.send(done).is_ok() {
+            let _ = wait.recv_timeout(bound);
+        }
+    });
+    let mut out = spawn_blocking(move || -> Result<ExitCode, anyhow::Error> {
         let _enter = parent_span.enter();
         let root_span = &parent_span;
         let cli_version = cargo_pkg_short_version();
@@ -688,7 +699,17 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         })
     });
 
-    let result = match out.await {
+    // Until the task ends, the main thread runs again for any thread that
+    // asks it to (`cancellation::wait_for_main_thread_turn`).
+    let joined = loop {
+        tokio::select! {
+            joined = &mut out => break joined,
+            Some(done) = turn_asks.recv() => {
+                let _ = done.send(());
+            }
+        }
+    };
+    let result = match joined {
         Ok(result) => result,
         Err(err) => {
             axl_runtime::engine::release_terminal();
@@ -1545,6 +1566,18 @@ fn signal_watcher_test_delay() -> Option<Duration> {
         .map(|ms| Duration::from_millis(ms.min(1000)))
 }
 
+/// A pause at the start of the handler of a stop (SIGINT or SIGTERM), from
+/// `ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS` (at most 1 s): for tests, to hold
+/// up the handling of a stop as a loaded machine holds up the thread it is
+/// delivered to, before anything notes it.
+#[cfg(unix)]
+fn signal_handler_test_delay() -> Option<Duration> {
+    std::env::var("ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.min(1000)))
+}
+
 /// Where the CLI is in its run, for a stop: one that comes before the task
 /// begins ends the run at once and is recorded with the stage it came in
 /// (`stopped_in` in the task's record).
@@ -2137,6 +2170,24 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
         // A hangup (the terminal closed) ends the run as SIGTERM does, so its
         // children are stopped rather than left running; not under `nohup`.
         let hangup_wanted = !ignored(libc::SIGHUP);
+        // For tests: a stop's handler held up before any of it runs, as a
+        // loaded machine holds up the thread a stop is delivered to; first,
+        // as the registry runs a signal's actions in the order registered.
+        if let Some(delay) = signal_handler_test_delay() {
+            let pause = libc::timespec {
+                tv_sec: delay.as_secs() as libc::time_t,
+                tv_nsec: delay.subsec_nanos() as libc::c_long,
+            };
+            for signo in [libc::SIGINT, libc::SIGTERM] {
+                // SAFETY: the action only calls nanosleep, which is
+                // async-signal-safe.
+                let _ = unsafe {
+                    signal_hook_registry::register_sigaction(signo, move |_: &libc::siginfo_t| {
+                        libc::nanosleep(&pause, std::ptr::null_mut());
+                    })
+                };
+            }
+        }
         // The streams first, then the hooks that note a stop: a signal
         // between the two then reaches the watcher, which cancels the root,
         // rather than being noted alone, which a build would wait out

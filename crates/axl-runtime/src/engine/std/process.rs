@@ -1125,10 +1125,14 @@ impl Command {
         let code = status
             .signal()
             .map_or_else(|| status.code().unwrap_or(1), |signal| 128 + signal);
-        // A stop the program saw as its group's may not have run its handler
-        // here yet (`blocked_stop_pending`: SIGINT, blocked until watched),
-        // or, as a SIGTERM or a hangup to the whole run, run it after the
-        // program's end was read: waited for a moment first.
+        // A stop that reached the program as its group's may not have been
+        // handled here yet. A SIGINT, which only the main thread takes, has
+        // been once that thread runs again, however long a loaded machine
+        // keeps it waiting; a SIGTERM or a hangup to the whole run is
+        // waited for a moment.
+        if !crate::engine::cancellation::stop_noted() {
+            crate::engine::cancellation::wait_for_main_thread_turn();
+        }
         if !stopped_before && ended_by_a_stop(&status) {
             crate::engine::cancellation::wait_for_stop_note();
         }

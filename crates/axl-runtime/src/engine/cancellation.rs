@@ -116,6 +116,38 @@ pub fn blocked_stop_pending() -> bool {
     false
 }
 
+/// How a thread waits for the main thread to run code of its own once more
+/// ([`wait_for_main_thread_turn`]), `bound` at most; set by the binary,
+/// whose main thread runs it ([`set_main_thread_turn`]).
+static MAIN_THREAD_TURN: OnceLock<Box<dyn Fn(Duration) + Send + Sync>> = OnceLock::new();
+
+/// Set how a thread waits for the main thread's turn
+/// ([`wait_for_main_thread_turn`]): `wait` returns once the main thread ran
+/// code of its own after it was called, or after `bound`. Only the first
+/// call sets it.
+pub fn set_main_thread_turn(wait: impl Fn(Duration) + Send + Sync + 'static) {
+    let _ = MAIN_THREAD_TURN.set(Box::new(wait));
+}
+
+/// How long [`wait_for_main_thread_turn`] waits at most.
+const MAIN_THREAD_TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// Wait for the main thread to run code of its own once more,
+/// [`MAIN_THREAD_TURN_WAIT`] at most; nothing where the binary set no way
+/// to ([`set_main_thread_turn`]). A thread runs the handler of a signal
+/// pending for it before its own code, so a stop delivered to the main
+/// thread before this call has been noted once it returns
+/// ([`stop_noted`]), however long a loaded machine kept that thread from
+/// running. In a bridged child the main thread is the only one that takes
+/// SIGINT (`main.rs`'s `take_sigint_once_watched`): a caller whose child,
+/// in this process's group, ended as the run's SIGINT reached both learns
+/// whether one did.
+pub fn wait_for_main_thread_turn() {
+    if let Some(wait) = MAIN_THREAD_TURN.get() {
+        wait(MAIN_THREAD_TURN_WAIT);
+    }
+}
+
 /// How long [`wait_for_stop_note`] waits for the signal handler.
 const STOP_NOTE_WAIT: Duration = Duration::from_millis(100);
 
