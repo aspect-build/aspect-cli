@@ -2372,4 +2372,44 @@ mod tests {
         assert!(!fd_open(1 << 20));
         assert!(!fd_open(-1));
     }
+
+    /// A program that job control stopped holds a SIGINT it traps until it
+    /// is continued: the stop passed on to it is followed by SIGCONT, so it
+    /// exits on its trap rather than by its kill once the grace runs out.
+    #[test]
+    fn a_stopped_handed_over_program_acts_on_the_stop_passed_to_it() {
+        crate::test::default_sigint();
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("trap 'exit 7' INT; : > \"$READY\"; while :; do sleep 0.05; done")
+            .env("READY", &ready)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        crate::test::wait_for_file(&ready);
+        let stopped = crate::test::Stopped::stop(child.id());
+        let started = handed_over_to(child.id() as i32);
+        let passed = pass_stop_once(libc::SIGINT);
+        *hand_over() = HandOver {
+            stage: Stage::Idle,
+            end_asked: false,
+            stop_passed_at: None,
+        };
+        assert!(started && passed, "the stop was passed on");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the program never acted on the stop"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        stopped.reaped();
+        assert_eq!(status.code(), Some(7), "{status:?}");
+    }
 }

@@ -2056,6 +2056,89 @@ pub(crate) mod tests {
         });
     }
 
+    /// A child sharing our process group, stopped (SIGSTOP), that traps
+    /// SIGINT and exits 7 on it, once cancelled; with `terminal`, the
+    /// terminal's SIGINT already sent it (and held, as it is stopped), so
+    /// the sequence skips its own. How it ended.
+    fn stop_a_stopped_trapping_child(terminal: bool) -> ExitStatus {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c")
+                .arg("trap 'exit 7' INT; : > \"$READY\"; while :; do sleep 0.05; done")
+                .env("READY", &ready)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let (child, bound) =
+                spawn(&mut cmd, &signals, signals.root(), None, Kind::Process).unwrap();
+            crate::test::wait_for_file(&ready);
+            let stopped = crate::test::Stopped::stop(child.id());
+            if terminal {
+                os::interrupt(Target::Pid(child.id()));
+                signals.record(SignalKind::Interrupt, Origin::Terminal);
+            } else {
+                signals.record(SignalKind::Interrupt, Origin::Process);
+            }
+            let cell = RefCell::new(Some(child));
+            let status = wait(
+                &cell,
+                &bound,
+                Some(CHILD_GRACE * 2 + Duration::from_secs(5)),
+            )
+            .unwrap()
+            .expect("the child ends within the sequence");
+            stopped.reaped();
+            status
+        })
+    }
+
+    /// A stopped child holds a SIGINT it traps until it is continued: the
+    /// sequence continues it after the SIGINT, so it exits on its trap
+    /// rather than by the kill at the end of the sequence.
+    #[test]
+    fn a_stopped_child_acts_on_the_interrupt() {
+        let status = stop_a_stopped_trapping_child(false);
+        assert_eq!(status.code(), Some(7), "{status:?}");
+    }
+
+    /// The terminal's SIGINT, held by a stopped child, is acted on once the
+    /// sequence continues it, though the sequence sends no SIGINT of its own.
+    #[test]
+    fn a_stopped_child_acts_on_the_terminals_interrupt() {
+        let status = stop_a_stopped_trapping_child(true);
+        assert_eq!(status.code(), Some(7), "{status:?}");
+    }
+
+    /// A stopped child at SIGINT's default dies of the sequence's SIGINT,
+    /// not of its SIGKILL: Linux holds even a fatal signal for a stopped
+    /// process until it is continued.
+    #[test]
+    fn a_stopped_child_dies_of_the_interrupt() {
+        with_runtime(|signals| {
+            let token = CancellationToken::new();
+            let (child, bound) =
+                spawn(&mut sleeper(false), &signals, &token, None, Kind::Process).unwrap();
+            let stopped = crate::test::Stopped::stop(child.id());
+            let cell = RefCell::new(Some(child));
+            token.cancel();
+            let status = wait(
+                &cell,
+                &bound,
+                Some(CHILD_GRACE * 2 + Duration::from_secs(5)),
+            )
+            .unwrap()
+            .expect("the child ends within the sequence");
+            stopped.reaped();
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(
+                status.signal(),
+                Some(nix::sys::signal::Signal::SIGINT as i32)
+            );
+        });
+    }
+
     #[test]
     fn a_wait_ends_with_the_exit_once_the_body_is_forced() {
         with_runtime(|signals| {

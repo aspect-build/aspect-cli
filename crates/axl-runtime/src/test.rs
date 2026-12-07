@@ -88,6 +88,62 @@ pub(crate) fn default_sigint() {
 #[cfg(not(unix))]
 pub(crate) fn default_sigint() {}
 
+/// A child of this process that a test stopped with SIGSTOP, as job control
+/// would. It is SIGKILLed on drop unless the test reaped it
+/// ([`Stopped::reaped`]), so a failing test leaves no stopped process
+/// behind.
+#[cfg(unix)]
+pub(crate) struct Stopped(Option<u32>);
+
+#[cfg(unix)]
+impl Stopped {
+    /// SIGSTOP `pid` and wait until it has stopped. The wait takes the stop
+    /// report, so a peek for the child's exit (`waitid` with `WNOWAIT`,
+    /// which on macOS also reports a stopped child) does not take the stop
+    /// for an exit.
+    pub(crate) fn stop(pid: u32) -> Stopped {
+        let stopped = Stopped(Some(pid));
+        let pid = pid as libc::pid_t;
+        // SAFETY: a signal to, and a wait on, this process's own child.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGSTOP), 0, "SIGSTOP the child");
+            let mut status = 0;
+            assert_eq!(libc::waitpid(pid, &mut status, libc::WUNTRACED), pid);
+            assert!(libc::WIFSTOPPED(status), "the child stopped: {status:#x}");
+        }
+        stopped
+    }
+
+    /// The test reaped the child: its pid may be another process's now.
+    pub(crate) fn reaped(mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: a signal to this process's own child, not yet reaped.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Wait up to ten seconds for `path` to exist, which a child writes once
+/// it is ready (its traps set).
+pub(crate) fn wait_for_file(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} was never written",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub fn eval(code: &str) -> EvalBuilder {
     crate::trace::telemetry_tests::install_interest_floor();
     default_sigint();
