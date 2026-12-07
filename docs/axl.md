@@ -687,6 +687,9 @@ workspace_data = task(
 )
 ```
 
+`task.alias(...)` cannot set `console_preset`: an alias inherits its base
+task's, pinned or not, as it inherits `display` and `keep_history`.
+
 stdout, `--output=json` and the task history's record are never templated,
 whatever the preset; a run's `output.log` keeps the lines the preset printed,
 as it keeps everything the run printed. A post-task hook that prints a line

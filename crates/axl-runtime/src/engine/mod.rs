@@ -94,6 +94,7 @@ fn register_types(globals: &mut GlobalsBuilder) {
     const Http: StarlarkValueAsType<http::Http> = StarlarkValueAsType::new();
     const HttpResponse: StarlarkValueAsType<http::HttpResponse> = StarlarkValueAsType::new();
     const Task: StarlarkValueAsType<task::Task> = StarlarkValueAsType::new();
+    const PinnedPreset: StarlarkValueAsType<task::PinnedPreset> = StarlarkValueAsType::new();
     const TaskGroup: StarlarkValueAsType<task_group::TaskGroup> = StarlarkValueAsType::new();
     const Arg: StarlarkValueAsType<arg::Arg> = StarlarkValueAsType::new();
     const Arguments: StarlarkValueAsType<arguments::Arguments> = StarlarkValueAsType::new();

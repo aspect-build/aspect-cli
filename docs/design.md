@@ -122,7 +122,8 @@ A command group is a command but not a task: it exists because tasks name it in 
 |---|---|
 | `keep_history` | Whether a run keeps an entry in the task history (`aspect history`): its record, its output and its builds' files. Default `True`. With `False` the run writes nothing there and its builds' logs go to the temp dir; the `aspect history` tasks set it, as they only read the history. |
 | `console_preset` | The `Console` preset the task's runs default to: one name, or a dict per audience (`human`, `agent`). `"answer"` suits a small task whose output is its answer: no header, phase or progress lines; the closing verdict and end-of-run tips only when the run doesn't pass. A `--console:template-preset` typed on the command line, the user's `task_presets` entry and a `template_preset` set in a `config.axl` beat it. See [`docs/axl.md`](axl.md) §20. |
-| `pinned(...)` | Wraps a `console_preset` (a name or a dict naming both audiences) to pin it: only a `--console:template-preset` typed on the task's command line changes its `console_preset`: no `config.axl` layout or `verbose` applies, and no near-miss warning prints. For a task another program runs and copies the stderr of into its own output, such as `aspect setup workspace-data`. Default `False`. |
+
+`pinned(...)` is a function, not a field: `console_preset = pinned("silent")`, or `pinned({...})` of a dict that names both audiences, pins the preset, so only a `--console:template-preset` typed on the task's command line changes it; no `config.axl` layout or `verbose` applies, and no near-miss warning prints. For a task another program runs and copies the stderr of into its own output, such as `aspect setup workspace-data`. `task.alias(...)` cannot set `console_preset`; an alias inherits its base task's, pinned or not.
 
 #### CLI arguments
 

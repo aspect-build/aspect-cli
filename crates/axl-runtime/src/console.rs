@@ -13,7 +13,7 @@
 //! every task, and `task_presets` and `task_templates` do the same for one
 //! task, keyed by task kind (`lint`) or command path (`worktree add`), the
 //! command path winning. A task may also declare its own preset
-//! (`task(console_preset = ...)`, a [`TaskPreset`]), per audience. The preset
+//! (`task(console_preset = ...)`, a [`DeclaredPreset`]), per audience. The preset
 //! a task renders with is the first of these that applies:
 //!
 //! 1. `template_preset` typed on the command line, for every task;
@@ -90,9 +90,10 @@ use crate::suggest;
 ///
 /// Every slot's context also carries `buildkite` (bool: whether Buildkite
 /// sections open, [`Console::buildkite_groups`], so false under
-/// `buildkite_groups = False`), `github` (bool: whether this line titles a
-/// GitHub Actions group, true only for the `phase` or `section` line that
-/// opens one) and `task` (`kind`, `group`, `name`, `path`).
+/// `buildkite_groups = False`), `group_title` (bool: whether this line titles
+/// a log group: every `header`, `phase`, `outcome` and `section` line where
+/// Buildkite sections open, and the `phase` or `section` line that opens a
+/// GitHub Actions group) and `task` (`kind`, `group`, `name`, `path`).
 ///
 /// On CI a slot prints exactly what its template renders: a non-blank
 /// `header`, `phase`, `outcome` or `section` line also opens the log group,
@@ -115,7 +116,7 @@ pub enum Slot {
     Header,
     /// A phase entry, or the title of a phase's log group where groups open:
     /// a Buildkite section ([`Console::buildkite_groups`]) or a GitHub
-    /// Actions group (`github`). As a title, the phase's first update
+    /// Actions group (`group_title`). As a title, the phase's first update
     /// (`text`) prints after it as a `progress` line in the group.
     /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
     /// `text`, `continued` (an update to the phase already shown, rather
@@ -149,7 +150,7 @@ pub enum Slot {
     /// The title of a log group a task or feature opens itself
     /// (`ctx.console.open_group("section", ...)`), such as the Workflows
     /// runner metadata's; rendered only where log groups open, Buildkite's
-    /// or GitHub Actions' (`github`). Context: `icon` (a Buildkite emoji
+    /// or GitHub Actions' (`group_title`). Context: `icon` (a Buildkite emoji
     /// shortcode, or empty), `title`.
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
@@ -421,7 +422,7 @@ const FULL: Preset = Preset {
     phase: concat!(
         "{% if buildkite %}",
         styled!("phase_title_style", "{{ title }}"),
-        "{% elif github %}{{ title }}",
+        "{% elif group_title %}{{ title }}",
         "{% else %}",
         "{% if not continued %}\n",
         styled!("phase_style", heading_glyph!()),
@@ -473,7 +474,7 @@ const EMOJI: Preset = Preset {
     phase: concat!(
         "{% if buildkite %}",
         emoji_section_phase!(),
-        "{% elif github %}{{ title }}",
+        "{% elif group_title %}{{ title }}",
         "{% else %}\n→ {{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}",
         "{{ title }}{{ highlight_reset }}{% if text %} · {{ text }}{% endif %}",
         "{% endif %}",
@@ -504,7 +505,7 @@ const COMPACT: Preset = Preset {
     phase: concat!(
         "{% if buildkite %}",
         emoji_section_phase!(),
-        "{% elif github %}{{ title }}{% endif %}"
+        "{% elif group_title %}{{ title }}{% endif %}"
     ),
     progress: "",
     verdict: concat!("→ {{ glyph }} ", verdict_text!()),
@@ -512,7 +513,7 @@ const COMPACT: Preset = Preset {
     section: concat!(
         "{% if buildkite %}",
         emoji_section_title!(),
-        "{% elif github %}{{ title }}{% endif %}"
+        "{% elif group_title %}{{ title }}{% endif %}"
     ),
     tip: FULL.tip,
 };
@@ -528,7 +529,7 @@ const AGENT: Preset = Preset {
     header: concat!("{% if buildkite %}", header_text!(), "{% endif %}"),
     phase: concat!(
         "{% if buildkite %}{{ highlight_style }}{{ title }}{{ highlight_reset }}",
-        "{% elif github %}{{ title }}{% endif %}",
+        "{% elif group_title %}{{ title }}{% endif %}",
     ),
     progress: "",
     verdict: concat!("→ ", verdict_text!()),
@@ -1163,9 +1164,12 @@ impl Console {
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
     /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
     ///   open group ends; a folded one opens `::group::<title>`, the slot
-    ///   rendered with `github` true and its ANSI escapes dropped (GitHub
-    ///   prints them as they are in a title); a shown one opens none, GitHub
-    ///   showing what is not in a group.
+    ///   rendered with `group_title` true and its ANSI escapes dropped (GitHub
+    ///   prints them as they are in a title); a shown one, or one whose title
+    ///   renders blank, opens none, GitHub showing what is not in a group.
+    ///
+    /// A phase whose title renders blank on Buildkite opens no section, so
+    /// its lines land in the section still open, the previous phase's.
     ///
     /// Nothing opens elsewhere, or once the task's own code has ended
     /// ([`Console::open_outcome_group`]).
@@ -1196,13 +1200,15 @@ impl Console {
         }
         let rendered = self.render(
             slot,
-            minijinja::value::merge_maps([context, minijinja::context! { github => true }]),
+            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }]),
         );
         // GitHub prints a group title's escapes as they are.
         let title =
             String::from_utf8_lossy(&bazel::console::ansi::strip(rendered.trim().as_bytes()))
                 .into_owned();
         if title.is_empty() {
+            // Its lines would land in the open group otherwise.
+            end_github_group(&mut groups);
             return false;
         }
         if groups.open.as_deref() == Some(key.as_str()) {
@@ -1232,9 +1238,8 @@ impl Console {
     /// `expand_last`), that group is shown first.
     ///
     /// - On Buildkite: `^^^ +++` re-opens the section the task ended in when
-    ///   `expand_last` and the task opened one (a layout that leaves every
-    ///   section blank opens none, so another command's is not re-opened),
-    ///   as it applies to the current section; then a `+++`
+    ///   `expand_last`, as it applies to the current section (whatever section
+    ///   is open holds the task's output, one it opened or not); then a `+++`
     ///   section titled by the `outcome` slot, `✓ Passed`, unless it renders
     ///   blank.
     /// - On GitHub Actions: the last group ends, so what follows is in view,
@@ -1247,7 +1252,7 @@ impl Console {
         }
         groups.ended = true;
         if self.buildkite_groups() {
-            if expand_last && groups.open.is_some() {
+            if expand_last {
                 crate::errln!("^^^ +++");
             }
             let title = self.render(Slot::Outcome, context);
@@ -1290,9 +1295,11 @@ impl Console {
     /// once when `warn`, silently falling back to the preset's when not.
     fn render_warning(&self, slot: Slot, context: JinjaValue, warn: bool) -> String {
         // `merge_maps` takes a key from the last map that has it, so a
-        // context's own `github` beats the default.
+        // context's own `group_title` beats the default.
         let context = minijinja::value::merge_maps([
-            minijinja::context! { github => false },
+            minijinja::context! {
+                group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
+            },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
                 task => JinjaValue::from_serialize(&self.task),
@@ -1372,7 +1379,6 @@ impl Console {
         }
         if self.buildkite_groups() && slot.opens_buildkite_section() {
             crate::errln!("--- {text}");
-            self.groups.lock().expect("log groups").open = Some(slot.name().to_owned());
         } else {
             crate::errln!("{}", crate::out::linked(&text));
             Self::said(slot, &text);
@@ -2101,14 +2107,14 @@ mod tests {
 
     /// `compact` and `agent` title their log groups on CI and print none of
     /// those lines elsewhere: the header, phases and sections on Buildkite,
-    /// a phase or section that titles a GitHub Actions group (`github`).
+    /// a phase or section that titles a GitHub Actions group (`group_title`).
     /// `answer` and `silent` leave every one blank.
     #[test]
     fn compact_and_agent_title_their_groups_on_ci_only() {
         let phase = |github: bool| {
-            minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "x", github => github }
+            minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "x", group_title => github }
         };
-        let section = |github: bool| minijinja::context! { icon => ":rocket:", title => "Meta", github => github };
+        let section = |github: bool| minijinja::context! { icon => ":rocket:", title => "Meta", group_title => github };
         for (preset, bk_header, bk_phase, bk_section) in [
             (
                 "compact",

@@ -1028,10 +1028,9 @@ fn silent_prints_nothing_of_aspects_own() {
     );
 }
 
-/// On Buildkite a line opens a section only where the preset renders it:
-/// On Buildkite `agent` and `compact` title their header and phases there,
-/// so a failure re-opens the last and heads the outcome's; `silent`, every
-/// line blank, opens none.
+/// On Buildkite `agent` and `compact` title their header and phases, so a
+/// failure re-opens the last and heads the outcome's; `silent`, every line
+/// blank, opens none but still re-opens whatever section is open.
 #[test]
 fn buildkite_sections_open_only_where_a_preset_renders_them() {
     for (preset, want) in [
@@ -1045,7 +1044,7 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
                 "+++ :x: ",
             ][..],
         ),
-        ("silent", &[][..]),
+        ("silent", &["^^^ +++"][..]),
         (
             "agent",
             &[
@@ -1921,6 +1920,11 @@ fn a_task_preset_takes_its_place_in_the_precedence() {
         "a config's over the task's own"
     );
     assert_eq!(
+        preset(task_preset, &["reply"], &[]),
+        "preset=emoji\n",
+        "task_presets over the task's own"
+    );
+    assert_eq!(
         preset(&both, &["reply"], &[]),
         "preset=emoji\n",
         "task_presets over a config's"
@@ -2094,8 +2098,8 @@ fn each_preset_opens_the_groups_its_templates_title() {
                 "+++ Failed",
             ],
         ),
-        ("answer", &[], &["+++ ✗ Failed"]),
-        ("silent", &[], &[]),
+        ("answer", &[], &["^^^ +++", "+++ ✗ Failed"]),
+        ("silent", &[], &["^^^ +++"]),
     ];
     for (preset, pass, fail) in buildkite {
         for (code, want) in [("0", pass), ("3", fail)] {
@@ -2151,12 +2155,18 @@ fn a_phase_title_is_its_rendered_template() {
     let err = without_colour(&stderr(&run(own, &["check"], true)));
     assert!(err.contains("--- PHASE Work\n▹ phase progress\n"), "{err}");
 
+    // The documented template for the first update in the title: it shows
+    // there and again as the section's first line, and a terminal's phase
+    // line takes the same form.
     let old = r#"ctx.features[Console].args.templates = {"phase": "{{ title }}{% if text %} · {{ text }}{% endif %}"}"#;
     let err = without_colour(&stderr(&run(old, &["check"], true)));
     assert!(
-        err.lines().any(|l| l == "--- Work · phase progress"),
+        err.contains("--- Work · phase progress\n▹ phase progress\n▹ heartbeat progress\n"),
         "{err}"
     );
+    let err = without_colour(&stderr(&run(old, &["check"], false)));
+    assert!(err.contains("\nWork · phase progress\n"), "{err}");
+    assert!(!err.contains("▸ Work"), "{err}");
 
     let blank = r#"ctx.features[Console].args.templates = {"header": "", "phase": "{# blank #}"}"#;
     let output = run(blank, &["check"], true);
@@ -2171,4 +2181,33 @@ fn a_phase_title_is_its_rendered_template() {
         err.contains("::group::PHASE Work\n▹ phase progress\n"),
         "{err}"
     );
+}
+
+/// An `answer` run that fails on Buildkite opens no section of its own, so
+/// its output lands in whatever section is open, a previous step's: the
+/// failure re-opens that one (`^^^ +++`) before the outcome's, so the run's
+/// lines show expanded.
+#[test]
+fn an_answer_failure_reopens_the_section_its_output_landed_in() {
+    let output = run("", &["reply", "--code", "3"], true);
+    assert_eq!(output.status.code(), Some(3));
+    let err = without_colour(&stderr(&output));
+    let answer = err.find("the answer\n").expect("its output");
+    let reopen = err.find("^^^ +++\n").expect("a re-open");
+    let outcome = err.find("+++ ✗ Failed").expect("the outcome");
+    assert!(answer < reopen && reopen < outcome, "{err}");
+    assert!(!err.contains("--- "), "{err}");
+}
+
+/// Under `emoji` on Buildkite a phase's first update, right under the
+/// section its title opens, does not name the phase again.
+#[test]
+fn emoji_names_the_phase_once_under_its_section() {
+    let output = run("", &["check", "--console:template-preset=emoji"], true);
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("--- :aspect: Work\n→ phase progress\n"),
+        "{err}"
+    );
+    assert!(!err.contains("→ Work · phase progress"), "{err}");
 }

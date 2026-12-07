@@ -65,16 +65,26 @@ On CI a line prints exactly what its template renders. A non-blank
 `header`, `phase`, `outcome` or `section` line also opens the log group,
 with that text as its title; a blank one prints nothing and opens nothing.
 A phase's updates, its first included, print in its group as `progress`
-lines. A template tells a title from a terminal line by `buildkite`
-(Buildkite sections open) and `github` (this line titles a GitHub Actions
-group), as the built-in presets do: `compact` and `agent` title their
-groups on CI though they print no header or phases elsewhere, and `answer`
-and `silent` open none. To keep a phase's first update in its title, as the
-lines Aspect printed before did, override the slot:
+lines. A phase whose title renders blank opens no group: on Buildkite its
+lines land in the section still open, the previous phase's; on GitHub
+Actions the open group ends first. A template tells a title from a terminal
+line by `buildkite` (Buildkite sections open) and `group_title` (this line
+titles a log group, on Buildkite or GitHub Actions), as the built-in
+presets do: `compact` and `agent` title their groups on CI though they
+print no header or phases elsewhere, and `answer` and `silent` open none.
+
+A template can put a phase's first update in its title too, as the lines
+Aspect printed before did:
 
     ctx.features[Console].args.templates = {
         "phase": "{{ title }}{% if text %} · {{ text }}{% endif %}",
     }
+
+This does not bring back the old log. The update shows in the title and
+again as the group's first line (`--- Setup · Running setup`, then
+`▹ Running setup`), and as a template applies wherever its slot renders, a
+terminal's phase lines take the same form (`Setup · Running setup`, with no
+heading glyph or blank line before it).
 
 On Buildkite each phase opens a log group, expanded (`+++`) where it shows
 expanded, else collapsed (`---`). A failed task (a hard error or a non-zero
@@ -103,7 +113,7 @@ opens (`expand_last_phase_group_on_failure`, on by default here):
 anywhere else.
 
 On GitHub Actions, with `github_groups`, a phase that shows collapsed opens a
-log group titled by its `phase` line rendered with `github` true, its ANSI
+log group titled by its `phase` line rendered with `group_title` true, its ANSI
 escapes dropped, and a task's own section one titled by its `section` line.
 GitHub shows every group collapsed and has no way to open one, so a phase that shows expanded
 opens none and prints in view. A Bazel task opens its Setup group before it
@@ -518,8 +528,8 @@ Console = feature(
                           "task's code has ended, empty while it runs), a tip's first line, " +
                           "its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
-                          "under `buildkite_groups = False`), `github` (whether the line titles a GitHub " +
-                          "Actions group: a folded phase's or a section's) and `task` (`kind`, `group`, " +
+                          "under `buildkite_groups = False`), `group_title` (whether the line titles a log " +
+                          "group, on Buildkite or GitHub Actions) and `task` (`kind`, `group`, " +
                           "`name`, `path`); all but \"section\", and a \"progress\" update that " +
                           "names no phase, get `highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +

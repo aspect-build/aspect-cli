@@ -925,7 +925,8 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
     # update is a `progress` line, the first included.
     cli_text = progress_styles.stream
     if cli_text:
-        phase_context = _phase_line_context(ctx, phase) if phase != None else {}
+        # Right under its group's title, the line need not name the phase.
+        phase_context = _phase_line_context(ctx, phase) if phase != None and not section_emitted else {}
         slot = "phase" if phase != None and not section_emitted and not ctx.console.buildkite_groups else "progress"
         if slot == "phase":
             phase_context["continued"] = not phase_change
