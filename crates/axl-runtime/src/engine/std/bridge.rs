@@ -1592,10 +1592,10 @@ pub fn pass_stop_once(signal: i32) -> bool {
 /// runs, under the state's lock ([`HAND_OVER`]), as [`pass_stop_once`]
 /// follows a stop it passes on: for a stop the program got as its group's
 /// (the TUI signals the run's group, as a terminal does), which is not
-/// passed on. A program that job control stopped (a read of the terminal
-/// the TUI holds) then acts on that stop rather than holding it until its
-/// kill. Nothing to a program that is not stopped, unless it handles
-/// SIGCONT.
+/// passed on, or for one passed on earlier. A program stopped by a SIGSTOP
+/// or SIGTSTP sent to it then acts on that stop rather than holding it
+/// until its kill. Nothing to a program that is not stopped, unless it
+/// handles SIGCONT.
 #[cfg(unix)]
 pub fn resume_handed_over() {
     let state = hand_over();
@@ -2404,12 +2404,12 @@ mod tests {
     /// How a program that exits 7 on SIGINT ends once handed over to,
     /// stopped (SIGSTOP), and then asked to stop as `stop` asks: within five
     /// seconds, or None. The one hand-over state ([`HAND_OVER`]) is the
-    /// test's for its length, as tests run in parallel, and put back idle.
+    /// test's for its length ([`crate::test::hand_over_lock`]), and put back
+    /// idle.
     fn how_a_stopped_handed_over_program_ends(
         stop: impl FnOnce(i32),
     ) -> Option<std::process::ExitStatus> {
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let _one = crate::test::hand_over_lock();
         crate::test::default_sigint();
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
@@ -2420,11 +2420,11 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let stopped = crate::test::StoppedChild::new(child.id());
+        let guard = crate::test::KillOnDrop::new(child.id());
         crate::test::wait_for_file(&ready);
-        stopped.stop();
-        struct Idle;
-        impl Drop for Idle {
+        guard.stop();
+        struct ResetHandOver;
+        impl Drop for ResetHandOver {
             fn drop(&mut self) {
                 *hand_over() = HandOver {
                     stage: Stage::Idle,
@@ -2433,22 +2433,22 @@ mod tests {
                 };
             }
         }
-        let idle = Idle;
+        let reset = ResetHandOver;
         let pid = child.id() as i32;
         assert!(handed_over_to(pid), "handed over");
         stop(pid);
-        drop(idle);
+        drop(reset);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             if let Some(status) = child.try_wait().unwrap() {
-                stopped.mark_reaped();
+                guard.mark_reaped();
                 return Some(status);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let _ = child.kill();
         let _ = child.wait();
-        stopped.mark_reaped();
+        guard.mark_reaped();
         None
     }
 

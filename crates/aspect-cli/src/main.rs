@@ -2039,10 +2039,14 @@ async fn stop_with_handed_over(
     use axl_runtime::engine::bridge;
     match first {
         SignalKind::Terminate if hangup || missed_by_program(bridge::handed_over_pid(), origin) => {
-            bridge::pass_stop_once(libc::SIGTERM);
+            if !bridge::pass_stop_once(libc::SIGTERM) {
+                bridge::resume_handed_over();
+            }
         }
         SignalKind::Interrupt if missed_by_program(bridge::handed_over_pid(), origin) => {
-            bridge::pass_stop_once(libc::SIGINT);
+            if !bridge::pass_stop_once(libc::SIGINT) {
+                bridge::resume_handed_over();
+            }
         }
         SignalKind::Terminate | SignalKind::Interrupt => bridge::resume_handed_over(),
     }
@@ -2774,8 +2778,8 @@ fn stop_handed_over(group_reached: bool) {
     let reached = group_reached && unsafe { libc::getpgid(program) == libc::getpgrp() };
     if reached {
         bridge::resume_handed_over();
-    } else {
-        bridge::pass_stop_once(libc::SIGINT);
+    } else if !bridge::pass_stop_once(libc::SIGINT) {
+        bridge::resume_handed_over();
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {

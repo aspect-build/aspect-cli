@@ -2095,11 +2095,10 @@ hands = task(implementation = _impl, summary = "x")
     );
 }
 
-/// A program a bridged run handed over to that job control stopped (as a
-/// read of the terminal the TUI holds stops it) and that then got the
-/// TUI's SIGINT as its group's is continued, so it acts on the SIGINT and
-/// the run ends with its code, rather than being killed once the stop's
-/// grace runs out.
+/// A program a bridged run handed over to, stopped by a SIGSTOP sent to it,
+/// that then got the TUI's SIGINT as its group's is continued, so it acts
+/// on the SIGINT and the run ends with its code, rather than being killed
+/// once the stop's grace runs out.
 #[test]
 fn a_stopped_handed_over_program_acts_on_its_groups_sigint() {
     const PROGRAM: &str = "trap 'exit 5' INT; echo $$ > pid.txt; while :; do sleep 0.05; done";

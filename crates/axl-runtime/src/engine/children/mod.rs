@@ -2027,17 +2027,17 @@ pub(crate) mod tests {
             let token = CancellationToken::new();
             let mut cmd = sigint_client(false, &count, &ready, exit_at);
             let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Bazel).unwrap();
-            let stopped = crate::test::StoppedChild::new(child.id());
+            let guard = crate::test::KillOnDrop::new(child.id());
             crate::test::wait_for_file(&ready);
-            stopped.stop();
+            guard.stop();
             let cell = RefCell::new(Some(child));
             then(&signals, &token);
             let status = wait(&cell, &bound, Some(Duration::from_secs(10))).unwrap();
             if status.is_none() {
-                drop(stopped);
+                drop(guard);
                 let _ = wait(&cell, &bound, Some(Duration::from_secs(5)));
             } else {
-                stopped.mark_reaped();
+                guard.mark_reaped();
             }
             status
         })
@@ -2123,19 +2123,12 @@ pub(crate) mod tests {
         });
     }
 
-    /// Where the SIGINT that cancels a stopped child comes from.
-    enum InterruptFrom {
-        /// The terminal, which delivered it to the child before the run was
-        /// cancelled (held, as the child is stopped): the sequence sends
-        /// none of its own.
-        Terminal,
-        /// The stop sequence.
-        Sequence,
-    }
-
     /// How a child sharing our process group, stopped (SIGSTOP), that exits
-    /// 7 on SIGINT, ends once the run is cancelled.
-    fn how_a_stopped_sigint_trapper_ends(from: InterruptFrom) -> ExitStatus {
+    /// 7 on SIGINT, ends once the run is cancelled by a SIGINT from
+    /// `origin`. From the terminal, it reached the child before the cancel
+    /// (held, as the child is stopped), and the sequence sends none of its
+    /// own.
+    fn how_a_stopped_sigint_trapper_ends(origin: Origin) -> ExitStatus {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let ready = dir.path().join("ready");
@@ -2148,16 +2141,12 @@ pub(crate) mod tests {
                 .stderr(Stdio::null());
             let (child, bound) =
                 spawn(&mut cmd, &signals, signals.root(), None, Kind::Process).unwrap();
-            let stopped = crate::test::StoppedChild::new(child.id());
+            let guard = crate::test::KillOnDrop::new(child.id());
             crate::test::wait_for_file(&ready);
-            stopped.stop();
-            let origin = match from {
-                InterruptFrom::Terminal => {
-                    os::interrupt(Target::Pid(child.id()));
-                    Origin::Terminal
-                }
-                InterruptFrom::Sequence => Origin::Process,
-            };
+            guard.stop();
+            if origin == Origin::Terminal {
+                os::interrupt(Target::Pid(child.id()));
+            }
             signals.record(SignalKind::Interrupt, origin);
             let cell = RefCell::new(Some(child));
             let status = wait(
@@ -2167,7 +2156,7 @@ pub(crate) mod tests {
             )
             .unwrap()
             .expect("the child ends within the sequence");
-            stopped.mark_reaped();
+            guard.mark_reaped();
             status
         })
     }
@@ -2177,7 +2166,7 @@ pub(crate) mod tests {
     /// rather than by the kill at the end of the sequence.
     #[test]
     fn a_stopped_child_acts_on_the_interrupt() {
-        let status = how_a_stopped_sigint_trapper_ends(InterruptFrom::Sequence);
+        let status = how_a_stopped_sigint_trapper_ends(Origin::Process);
         assert_eq!(status.code(), Some(7), "{status:?}");
     }
 
@@ -2185,7 +2174,7 @@ pub(crate) mod tests {
     /// sequence continues it, though the sequence sends no SIGINT of its own.
     #[test]
     fn a_stopped_child_acts_on_the_terminals_interrupt() {
-        let status = how_a_stopped_sigint_trapper_ends(InterruptFrom::Terminal);
+        let status = how_a_stopped_sigint_trapper_ends(Origin::Terminal);
         assert_eq!(status.code(), Some(7), "{status:?}");
     }
 
@@ -2198,8 +2187,8 @@ pub(crate) mod tests {
             let token = CancellationToken::new();
             let (child, bound) =
                 spawn(&mut sleeper(false), &signals, &token, None, Kind::Process).unwrap();
-            let stopped = crate::test::StoppedChild::new(child.id());
-            stopped.stop();
+            let guard = crate::test::KillOnDrop::new(child.id());
+            guard.stop();
             let cell = RefCell::new(Some(child));
             token.cancel();
             let status = wait(
@@ -2209,7 +2198,7 @@ pub(crate) mod tests {
             )
             .unwrap()
             .expect("the child ends within the sequence");
-            stopped.mark_reaped();
+            guard.mark_reaped();
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(
                 status.signal(),

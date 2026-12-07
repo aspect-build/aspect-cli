@@ -25,7 +25,8 @@
 //!
 //! For tests that spawn and signal children: [`default_sigint`] before the
 //! spawn, [`wait_for_file`] for a child to say it is ready, and
-//! [`StoppedChild`] for one stopped as job control would stop it.
+//! [`KillOnDrop`] for one stopped as job control would stop it. Tests that
+//! hand a run over to a program take [`hand_over_lock`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -92,18 +93,18 @@ pub(crate) fn default_sigint() {
 #[cfg(not(unix))]
 pub(crate) fn default_sigint() {}
 
-/// A child of this process that a test stops with SIGSTOP, as job control
-/// would, taken right after its spawn. It is SIGKILLed on drop unless the
-/// test reaped it ([`StoppedChild::mark_reaped`]), so a failing test
-/// leaves nothing behind, stopped or not.
+/// A child of this process, taken right after its spawn, which a test may
+/// stop with SIGSTOP as job control would ([`KillOnDrop::stop`]). It is
+/// SIGKILLed on drop unless the test reaped it ([`KillOnDrop::mark_reaped`]),
+/// so a failing test leaves nothing behind, stopped or not.
 #[cfg(unix)]
-pub(crate) struct StoppedChild(Option<u32>);
+pub(crate) struct KillOnDrop(Option<u32>);
 
 #[cfg(unix)]
-impl StoppedChild {
+impl KillOnDrop {
     /// Take `pid`, a child of this process not yet reaped.
-    pub(crate) fn new(pid: u32) -> StoppedChild {
-        StoppedChild(Some(pid))
+    pub(crate) fn new(pid: u32) -> KillOnDrop {
+        KillOnDrop(Some(pid))
     }
 
     /// SIGSTOP the child and wait until it has stopped, taking the stop's
@@ -126,13 +127,21 @@ impl StoppedChild {
 }
 
 #[cfg(unix)]
-impl Drop for StoppedChild {
+impl Drop for KillOnDrop {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
             // SAFETY: a signal to this process's own child, not yet reaped.
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
         }
     }
+}
+
+/// Held by a test for as long as it changes the one hand-over state
+/// (`engine::std::bridge`'s `HAND_OVER`), which every test in this binary
+/// shares, as tests run in parallel.
+pub(crate) fn hand_over_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Wait up to ten seconds for `path` to exist, which a child writes once
