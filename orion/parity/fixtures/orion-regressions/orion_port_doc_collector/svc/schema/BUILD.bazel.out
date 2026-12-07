@@ -1,0 +1,16 @@
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+
+filegroup(
+    name = "all_query_docs",
+    srcs = [
+        ":query_docs",
+        "//svc/alpha:query_docs",
+        "//svc/beta/gen-api:query_docs",
+    ],
+)
+
+copy_to_bin(
+    name = "query_docs",
+    srcs = ["gen/s.gql"],
+    visibility = ["//svc/schema:__pkg__"],
+)

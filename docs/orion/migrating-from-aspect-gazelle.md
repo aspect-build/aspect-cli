@@ -22,8 +22,11 @@ It has two parts:
 Every mapping below was exercised by rewriting the extensions of aspect-gazelle's own
 orion and runner test suites, which now run as Orion's parity cases in the Aspect
 CLI repository (`orion/parity/fixtures/aspect-gazelle-orion/` and
-`orion/parity/fixtures/aspect-gazelle-runner/`). Each row names a case that uses it.
-A row marked **untested** was not exercised by those cases.
+`orion/parity/fixtures/aspect-gazelle-runner/`), or by the `orion_port_*` cases of
+`orion/parity/fixtures/orion-regressions/`, each an extension written against
+aspect-gazelle's API (under `aspect_gazelle/`, which the reference runs) beside its
+port. Each row names a case that uses it. A row marked **untested** was not
+exercised by those cases.
 
 An agent skill that carries out this migration step by step is published alongside
 this guide ("Agent skill: migrating to `aspect configure`").
@@ -56,20 +59,24 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | aspect-gazelle | Orion AXL API | Notes | Case |
 | --- | --- | --- | --- |
 | `aspect.orion_extension(id = "my-ext", ...)` | `my_ext = orion.language(name = "my_ext", api = 0, ...)`, exported | A language name matches `[a-z][a-z0-9_]*`, so `-` becomes `_`. | every case |
-| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_orion_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file; a file only loaded by others is not declared. | every case |
+| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_orion_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. | every case, orion_port_glob_groups |
 | `aspect.gazelle_rule_kind(k, {"From": ..., "NonEmptyAttrs": ..., "MergeableAttrs": ..., "ResolveAttrs": ...})` | `orion.kind(name = k, loaded_from = ..., non_empty = ..., mergeable = ..., resolve = ...)` in `kinds = [...]` | | query-regex |
+| A kind with no `NonEmptyAttrs` | `orion.kind(..., non_empty = [])` | aspect-gazelle deletes a rule of such a kind whenever a removal matches it, whatever attributes it keeps. Leaving `non_empty` out keeps the rule, as for a Gazelle kind with none. | orion_port_marker_sets, orion_port_suite_configs |
 | Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `orion.kind` | `filegroup` and `alias` need no declaration. | rule-removal, source-collecting |
+| `aspect.gazelle_rule_kind("filegroup", {...})`, redeclaring a generic kind | `orion.kind(name = "filegroup", ...)` | Its attribute sets replace the generic kind's for the rules the run merges. | orion_port_doc_collector |
 | Emitting a kind another language owns, such as `js_library` | `ctx.targets.add("js_library", ...)` without declaring it | It merges and loads as the owning language declares it. | jest-targets, js_binary-main |
 | `prepare(ctx)` returning `aspect.PrepareResult(sources, queries)` | `sources = {...}` and `extract = {...}` on `orion.language` | Per-directory choices move to `configure` and `generate`. | has-file |
 | `aspect.SourceExtensions(".x", ...)` | `orion.match.extensions(".x", ...)` | | query-regex |
-| `aspect.SourceFiles("a", ...)` | `orion.match.files("a", ...)` | Base names only. | jest-targets |
+| `aspect.SourceFiles("a", ...)` | `orion.match.files("a", ...)` | Base names only. aspect-gazelle matched the path from the package; Orion matches the base name in a subdirectory the package holds too (`generation_mode update_only`), so compare `src.path` where only the package's own file counts. | jest-targets, orion_port_suite_configs |
 | `aspect.SourceGlobs(patterns, exclude = [...])` | `orion.match.globs(*patterns, exclude = [...])` | Patterns are checked when the extension loads. | source-collecting-excludes, bad-sourceglob |
 | An unnamed list of sources; iterating `ctx.sources` | A named group, read as `ctx.sources.<group>` | To walk several groups, concatenate them. | query-js |
+| Sources chosen per directory: `prepare` returning globs built from `ctx.rel`, or groups named by a directive | A static group that claims every candidate (`orion.match.globs("**")`, or the extensions), filtered in `generate` with `orion.glob.matches(glob, src.path)`; groups a directive names go into `ctx.data` in `configure` | | orion_port_glob_groups, orion_port_doc_collector |
+| `dir(ctx.sources)` and `getattr(ctx.sources, g)` over named groups; `len(ctx.sources)` or `if ctx.sources` | The groups' names, kept by `configure`, and the files each one matched; `len(ctx.sources)` counted the sources of every group together, so it is 0 only when no group matched a file | | orion_port_glob_groups |
 | `aspect.RegexQuery(expression, filter, content_filter)` | `orion.extract.regex(pattern, filter = ..., prefilter = ...)` | `m.captures["n"]` becomes `m.named["n"]`. | query-regex |
 | `aspect.AstQuery(query, grammar, filter)` | `orion.extract.ast(grammar, query, filter = ...)` | The grammar is required; declare one extraction per grammar with a `filter` where the old one was guessed from the file name. `m.captures["n"]` (a string) becomes `m.captures["n"][0].text`. | query-java, query-ast-no-grammar |
 | `aspect.RawQuery()` | `orion.extract.raw()` | | query-raw |
 | `aspect.JsonQuery("<jq>")` | `orion.extract.jsonc()`, then compute the query over `.value` in AXL | There is no jq kind. `jsonc` accepts comments and trailing commas. | query-json, crossresolve-pnpm-names |
-| `aspect.YamlQuery("<yq>")` | `orion.extract.yaml_document()`, then compute the query over `.value` | Scalars come back as strings, `"true"` included. | query-yaml |
+| `aspect.YamlQuery("<yq>")` | `orion.extract.yaml_document()`, then compute the query over `.value` | Scalars come back as strings, `"true"` included. yq's `keys` is the dict's keys, `select(test("<re>"))` a filter written in AXL. | query-yaml, orion_port_glob_groups |
 | `aspect.TomlQuery("<yq>")` | No equivalent | Parse it another way or wait for a TOML document extractor. | query-toml (fails) |
 | `content_filter = "import"` (plain text) | `prefilter = "import"` | | content-filter |
 | `content_filter` with a regex | An extra `orion.extract.regex(...)` whose result gates the others in `generate` | `prefilter` is plain text. | content-filter |
@@ -77,9 +84,10 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | `declare(ctx)` | `generate(ctx)` | | every case |
 | `analyze(ctx)`, once per source | A loop over the sources in `generate` | | data-analyze-read |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` | The kind comes first. | every case |
-| `ctx.targets.remove(n)` | `ctx.targets.empty(kind, n)` | Take the kind from the matching rule in `ctx.build_file.rules`. | rule-removal, jest-targets |
+| `ctx.targets.remove(n)`, `ctx.targets.remove(n, kind)` | `ctx.targets.empty(kind, n)` when `ctx.build_file.rules` holds a rule named `n` | Without `kind`, take it from that rule. aspect-gazelle's removal did nothing where the BUILD file had no such rule, while an empty rule also deletes a rule of its name that the run adds when nothing keeps it (the merge after resolution applies it again), so check the file before a removal that the same callback follows with an add of that name. | rule-removal, jest-targets, orion_port_glob_groups |
+| `ctx.targets.add(..., attrs = {"a": []})`, an empty list | `attrs = {"a": value or None}` | aspect-gazelle left an attribute whose list is empty out of the rule; Orion writes `a = []`. | orion_port_glob_groups |
 | `aspect.Symbol(id = i, provider = p)` | `orion.Symbol(p, i)` | | query-regex |
-| `aspect.Import(id = i, provider = p, optional, multiple, ancestor, src)` | `orion.Import(p, i, optional = ..., multiple = ..., ancestor = ..., src = ...)` | `multiple` and `ancestor` together are refused when the import is built. | imports-multiple, ancestor-import |
+| `aspect.Import(id = i, provider = p, optional, multiple, ancestor, src)` | `orion.Import(p, i, optional = ..., multiple = ..., ancestor = ..., src = ...)` | `multiple` and `ancestor` together are refused when the import is built. | imports-multiple, ancestor-import, orion_port_doc_collector |
 | Failing on an unresolved or ambiguous import (the old default) | `resolve` calling `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)` | `main_repo` writes labels of the repository relative, as aspect-gazelle did. | imports-missing, imports-multiple-singleton, imports-resolve-override |
 | `ctx.add_symbol(id, type, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [orion.Symbol(type, id)])` | Indexes the label `:n` of the directory. A single import no rule provides ranks these providers with deferred ones, nearest package first. | imports-symbol-db, imports-multiple-union, imports-symbol-nearest |
 | `ctx.add_symbol(id, type, aspect.Label(pkg = p, name = n))` with `p` another package | `ctx.targets.provide("//p:n", [orion.Symbol(type, id)])` | Any absolute label; `@repo//p:n` for another repository. | imports-symbol-import |
@@ -87,9 +95,10 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | `ctx.add_symbol(..., label = aspect.Import(...))` collecting a subtree at an anchor directory | `ctx.contribute(anchor, key, value)` below and `ctx.contributions(key)` at the anchor | | crossresolve-js-symbol-import |
 | `aspect.Label(repo, pkg, name)` as an attribute value | A label string, for example `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@orion//labels.axl` | | attr-types |
 | `properties = {"p": aspect.Property(type, default)}`, `ctx.properties.p` | `directives = {"p": orion.directive.string/bool/list/enum(gazelle_prefix = True)}`, `ctx.config.p` | `gazelle_prefix = True` keeps `# gazelle:p` lines working. There is no number type: declare a string and convert it. `orion.directive.bool` accepts only Go's boolean spellings. | property-types, is-local |
+| `aspect.Property(type = "[]string")`, one value per directive line, a directory's own lines replacing those it inherits | `orion.directive.string(gazelle_prefix = True)`, and in `configure` `[d.value for d in ctx.directives if d.key == "p"]` kept in `ctx.data` when not empty | `orion.directive.list` splits each line on whitespace, and with `repeated = True` adds a directory's lines to its parent's. | orion_port_glob_groups |
 | `ctx.properties.is_local(p)` | In `configure`, whether `ctx.directives` holds `p`; keep the answer in `ctx.data` | `ctx.directives` exists only in `configure`. | is-local, imports-multiple |
 | `ctx.data[k] = v` in `prepare` | `ctx.data[k] = v` in `configure` | Every other callback gets `ctx.data` frozen. In `configure`, values inherited from the parent directory are frozen too: assign a changed copy (`ctx.data[k] = ctx.data[k] + [x]`) instead of changing one in place. | data-inherit, data-readonly |
-| `ctx.has_file(name)` | `ctx.has_file(paths.join(ctx.rel, name))` | The path is relative to the repository root. | has-file, orion-gentypes |
+| `ctx.has_file(name)` | `ctx.has_file(paths.join(ctx.rel, name))` | The path is relative to the repository root. A BUILD file counts, as it did. | has-file, orion-gentypes, orion_port_marker_sets |
 | `path.join`, `path.base`, ... | `paths.join`, `paths.base`, ... from `@orion//paths.axl` | | query-js |
 | `load("tools/x.star", ...)`, `load("./x.star", ...)` | `load("tools/x.axl", ...)` (from the module root) or `load("./x.axl", ...)` | Loads reach `@orion//` and the extension's own module only. | starlark_load |
 | `load("@my_module//plugins:x.star", ...)` through runfiles | No equivalent | **Untested.** Make the shared file part of the module that loads it. | none |
@@ -504,7 +513,10 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    into the root BUILD file, then prints the `aspect configure` command to use,
    such as `aspect configure --fix` for a rule whose `command` is `fix`. It
    writes nothing and exits 1 when a language the rule runs is not declared, is
-   declared out of order, or when an argument has no equivalent.
+   declared out of order, or when an argument has no equivalent. A language the root
+   `MODULE.aspect` declares from a file an `aspect_gazelle` rule's `extensions` lists
+   (or its `env`'s `ORION_EXTENSIONS`), rewritten in place, counts as one the rule
+   runs.
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step

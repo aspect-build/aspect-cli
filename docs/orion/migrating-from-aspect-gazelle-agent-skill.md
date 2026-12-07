@@ -65,10 +65,13 @@ Check each one. If any fails, stop and report which.
    2. Add `load("@orion//orion.axl", "orion")` at the top, plus
       `load("@orion//resolve.axl", "resolution")` and `load("@orion//paths.axl",
       "paths")` when used.
-   3. Move every `aspect.gazelle_rule_kind` into `kinds = [...]`.
+   3. Move every `aspect.gazelle_rule_kind` into `kinds = [...]`. Give a kind
+      declared without `NonEmptyAttrs` `non_empty = []`.
    4. Turn the `prepare` result into static `sources` and `extract`. Move its
       `ctx.data` writes and `ctx.properties.is_local` checks into a `configure`
-      callback. Move every other per-directory choice into `generate`.
+      callback. Move every other per-directory choice into `generate`: where
+      `prepare` built globs from `ctx.rel` or a directive, declare one group that
+      claims every candidate and keep the files `orion.glob.matches` accepts.
    5. Rename `declare` to a `generate` callback; fold `analyze` into it.
    6. If the extension emits any `aspect.Import`, add a `resolve` callback whose body
       is exactly
@@ -76,8 +79,9 @@ Check each one. If any fails, stop and report which.
    7. Give the file a one-line module docstring that says what it generates.
 
 3. **Declare the extensions.** In the root `MODULE.aspect`, add one line per rewritten
-   file: `use_orion_language("<path from the repository root>", "<exported name>")`.
-   Do not declare a file that is only loaded by others.
+   file: `use_orion_language("<path from the repository root>", "<exported name>", ...)`,
+   naming every language the file exports. Do not declare a file that is only loaded
+   by others.
 
 4. **Declare the other languages.** For each built-in language the old generator ran
    (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
@@ -119,9 +123,14 @@ Check each one. If any fails, stop and report which.
 | `aspect.orion_extension(id = "a-b", prepare, analyze, declare, properties)` | `a_b = orion.language(name = "a_b", api = 0, configure, generate, resolve, directives, ...)` |
 | `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = ...)` | `use_orion_language("<file>", "<name>")` in `MODULE.aspect` |
 | `aspect.gazelle_rule_kind(k, {From, NonEmptyAttrs, MergeableAttrs, ResolveAttrs})` | `orion.kind(name = k, loaded_from, non_empty, mergeable, resolve)` |
+| a kind without `NonEmptyAttrs` | `orion.kind(..., non_empty = [])` |
+| `aspect.gazelle_rule_kind("filegroup", ...)` | `orion.kind(name = "filegroup", ...)` |
 | an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `orion.kind` |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
 | `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `orion.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
+| `SourceFiles("a")` matching only the package's own `a` | `orion.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
+| sources chosen per directory in `prepare` (globs from `ctx.rel` or a directive) | one group claiming every candidate, filtered in `generate` with `orion.glob.matches(glob, src.path)` |
+| `dir(ctx.sources)`, `getattr(ctx.sources, g)`, `len(ctx.sources)` over named groups | the group names `configure` kept in `ctx.data`, the files each matched; `len` counted every group's sources together |
 | unnamed sources, `for f in ctx.sources` | a named group, `for f in ctx.sources.<group>` |
 | `aspect.RegexQuery(expression, filter, content_filter)` | `orion.extract.regex(pattern, filter =, prefilter =)`; `.captures[n]` becomes `.named[n]` |
 | `aspect.AstQuery(query, grammar, filter)` | `orion.extract.ast(grammar, query, filter =)`; `.captures[n]` becomes `.captures[n][0].text` |
@@ -130,7 +139,8 @@ Check each one. If any fails, stop and report which.
 | plain-text `content_filter` | `prefilter` |
 | `file.query_results[q]` | `src.extracted.<q> or []` |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
-| `ctx.targets.remove(n)` | `ctx.targets.empty(<kind of rule n in ctx.build_file.rules>, n)` |
+| `ctx.targets.remove(n)` / `remove(n, kind)` | `ctx.targets.empty(kind or <kind of rule n>, n)`, only when `ctx.build_file.rules` has a rule named `n` |
+| an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
 | `aspect.Symbol(id = i, provider = p)` | `orion.Symbol(p, i)` |
 | `aspect.Import(id = i, provider = p, ...)` | `orion.Import(p, i, ...)` |
 | `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [orion.Symbol(p, i)])` |
@@ -138,6 +148,7 @@ Check each one. If any fails, stop and report which.
 | `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(orion.Import(...), [orion.Symbol(p, i)])` |
 | `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@orion//labels.axl` |
 | `aspect.Property(type, default)`, `ctx.properties.p` | `directives = {"p": orion.directive.string(gazelle_prefix = True)}` (or `bool`, `list`, `enum`), `ctx.config.p` |
+| `aspect.Property(type = "[]string")` | `orion.directive.string(gazelle_prefix = True)`; in `configure`, `[d.value for d in ctx.directives if d.key == "p"]` into `ctx.data` when not empty |
 | `ctx.properties.is_local(p)` | in `configure`: `[d for d in ctx.directives if d.key == "p"]`, kept in `ctx.data` |
 | `ctx.data[k] = v` in `prepare` | `ctx.data[k] = v` in `configure` only |
 | `ctx.has_file(name)` | `ctx.has_file(paths.join(ctx.rel, name))` |

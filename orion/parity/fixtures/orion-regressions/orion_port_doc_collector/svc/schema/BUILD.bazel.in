@@ -1,0 +1,5 @@
+filegroup(
+    name = "all_query_docs",
+    srcs = ["//svc/gamma:query_docs"],
+    visibility = ["//visibility:public"],
+)
