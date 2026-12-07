@@ -27,7 +27,8 @@ def _visible(row):
             out.append(c)
     return "".join(out)
 
-# SGR codes that turn an attribute on, and the one that turns it off.
+# The SGR codes that turn an attribute on (`_SGR_ON`) and off
+# (`_SGR_OFF`), by the attribute's name.
 _SGR_ON = {1: "intensity", 2: "intensity", 3: "italic", 4: "underline", 5: "blink", 6: "blink", 7: "inverse", 8: "hidden", 9: "strike", 53: "overline"}
 _SGR_OFF = {22: "intensity", 23: "italic", 24: "underline", 25: "blink", 27: "inverse", 28: "hidden", 29: "strike", 55: "overline", 39: "fg", 49: "bg", 59: "underline colour"}
 
@@ -35,7 +36,8 @@ _SGR_OFF = {22: "intensity", 23: "italic", 24: "underline", 25: "blink", 27: "in
 _SGR_COLOUR = {38: "fg", 48: "bg", 58: "underline colour"}
 
 def _sgr(on: dict, params: str, row: str) -> None:
-    """`on` as an SGR sequence with `params` leaves it."""
+    """`on`, the attributes on by name, set as an SGR sequence's `params`
+    leave them; fails on a code it does not know."""
     codes = params.split(";")
     skip = 0
     for i, code in enumerate(codes):
