@@ -129,9 +129,9 @@ type MainThreadSignalHandlersWait = (Box<dyn Fn(Duration) + Send + Sync>, std::t
 static MAIN_THREAD_SIGNAL_HANDLERS_WAIT: OnceLock<MainThreadSignalHandlersWait> = OnceLock::new();
 
 /// Set, from the main thread, how another thread waits for it to run code
-/// of its own once more ([`wait_for_main_thread_signal_handlers`]): `wait` returns
-/// once the main thread ran some after `wait` was called, or after `bound`.
-/// Only the first call sets it.
+/// of its own once more ([`wait_for_main_thread_signal_handlers`]): `wait`
+/// returns once the main thread ran some after `wait` was called, or after
+/// `bound`. Only the first call sets it.
 pub fn set_main_thread_signal_handlers_wait(wait: impl Fn(Duration) + Send + Sync + 'static) {
     let _ = MAIN_THREAD_SIGNAL_HANDLERS_WAIT.set((Box::new(wait), std::thread::current().id()));
 }
@@ -140,9 +140,9 @@ pub fn set_main_thread_signal_handlers_wait(wait: impl Fn(Duration) + Send + Syn
 const MAIN_THREAD_SIGNAL_HANDLERS_WAIT_BOUND: Duration = Duration::from_secs(2);
 
 /// Wait for the main thread to run code of its own once more,
-/// [`MAIN_THREAD_SIGNAL_HANDLERS_WAIT_BOUND`] at most; nothing where the binary set
-/// no way to ([`set_main_thread_signal_handlers_wait`]). Never called from the main
-/// thread, which would wait on itself.
+/// [`MAIN_THREAD_SIGNAL_HANDLERS_WAIT_BOUND`] at most; nothing where the
+/// binary set no way to ([`set_main_thread_signal_handlers_wait`]). Never
+/// called from the main thread, which would wait on itself.
 ///
 /// A thread runs the handler of a signal pending for it before its own
 /// code, so a stop the main thread was sent before this call has been
@@ -199,21 +199,21 @@ pub fn with_sigint_blocked_for_new_threads<T>(start: impl FnOnce() -> T) -> T {
 /// command `run_with_terminal()` ran ended as a stop to the run would end
 /// it. An end a stop would explain, with no stop behind it, waits all of
 /// it.
-pub const STOP_NOTE_WAIT: Duration = Duration::from_millis(100);
+pub(crate) const LENT_STOP_NOTE_WAIT: Duration = Duration::from_millis(100);
 
 /// How long [`wait_for_stop_note`] waits for the signal handler where a
 /// program a bridged run handed over to ended as a stop to the run would
 /// end it. An end a stop would explain, with no stop behind it, waits all
 /// of it.
-pub const HANDED_OVER_STOP_NOTE_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const HANDED_OVER_STOP_NOTE_WAIT: Duration = Duration::from_secs(1);
 
 /// Wait up to `bound` for the signal handler to note a stop
 /// ([`stop_noted`]): for a caller whose child just ended as a stop sent to
 /// the whole run ends one, which may have reached this process too and
 /// whose handler a loaded machine has yet to run. That is a SIGTERM, a
-/// hangup, or the exit code a shell gives one ([`STOP_NOTE_WAIT`]); and for
-/// a program a bridged run handed over to, a SIGINT or 130 too, as it has
-/// no terminal of its own for a Ctrl+C to come from (`process.rs`'s
+/// hangup, or the exit code a shell gives one ([`LENT_STOP_NOTE_WAIT`]);
+/// and for a program a bridged run handed over to, a SIGINT or 130 too, as
+/// it has no terminal of its own for a Ctrl+C to come from (`process.rs`'s
 /// `handed_over_ended_by_a_stop`, [`HANDED_OVER_STOP_NOTE_WAIT`]). Returns
 /// at once where one is noted.
 pub fn wait_for_stop_note(bound: Duration) {

@@ -1642,14 +1642,19 @@ hands = task(implementation = _impl, summary = "x")
 /// workers and blocking-pool threads alike, which tokio names
 /// `tokio-runtime-worker` (cut to 15 characters), as the threads that
 /// start programs. The program gets SIGINT neither blocked nor ignored
-/// (`/proc/<program pid>/status`). Threads just made
-/// may not have set their mask yet, so the threads are read again until
-/// it holds, 60 s at most.
+/// (`/proc/<program pid>/status`), and so does one the task spawned
+/// before, after a spawn whose output the CLI passes on (its forwarders
+/// started with SIGINT blocked, the task's thread's mask put back as it
+/// was); the handed-over program alone would not show it, as its signals
+/// are reset as an exec's are. Some threads start only after the program
+/// does, so the threads are read again until it holds, 60 s at most.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_handed_over_runs_sigint_is_left_to_its_main_thread() {
     let dir = with_task(
         r#"def _impl(ctx):
+    ctx.std.process.command("true").spawn().wait()
+    ctx.std.process.command("sh").args(["-c", "grep -E '^Sig(Blk|Ign):' /proc/$$/status > spawned.txt"]).spawn().wait()
     ctx.std.process.command("sh").args(["-c", "echo $$ > up.txt; sleep 90"]).exec()
     return 1
 
@@ -1683,6 +1688,13 @@ hands = task(implementation = _impl, summary = "x")
             .unwrap_or_default()
     };
     // What is wrong with the run's and the program's masks, if anything.
+    // A program the task spawned after one whose output was passed on.
+    let spawned = std::fs::read_to_string(dir.path().join("spawned.txt")).expect("spawned.txt");
+    assert_eq!(
+        (mask(&spawned, "SigBlk:") | mask(&spawned, "SigIgn:")) & sigint,
+        0,
+        "a program the task spawned blocks or ignores SIGINT: {spawned}"
+    );
     let problem = || -> Option<String> {
         let Ok(status) = std::fs::read_to_string(format!("/proc/{program}/status")) else {
             return Some(format!("no status for the program, {program}"));

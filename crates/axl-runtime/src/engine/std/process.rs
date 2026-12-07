@@ -1402,7 +1402,7 @@ impl Command {
         // on.
         if !stopped_before && ended_by_a_stop(&status) {
             crate::engine::cancellation::wait_for_stop_note(
-                crate::engine::cancellation::STOP_NOTE_WAIT,
+                crate::engine::cancellation::LENT_STOP_NOTE_WAIT,
             );
         }
         crate::engine::cancellation::settle_noted_stop(signals);
