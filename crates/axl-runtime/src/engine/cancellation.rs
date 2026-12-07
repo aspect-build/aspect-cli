@@ -962,12 +962,10 @@ mod tests {
         }
 
         crate::test::default_sigint();
-        let dir = tempfile::tempdir().unwrap();
-        let count = dir.path().join("count");
-        let ready = dir.path().join("ready");
-        let mut child = sigint_client(false, &count, &ready, 1).spawn().unwrap();
+        let (mut cmd, report) = sigint_client(false, 1);
+        let mut child = cmd.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() {
+        while !report.ready() {
             if Instant::now() >= deadline {
                 give_up(&mut child, "the client never installed its SIGINT handler");
             }

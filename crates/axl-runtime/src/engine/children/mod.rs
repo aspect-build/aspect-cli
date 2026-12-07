@@ -1064,7 +1064,7 @@ fn join_drained(
 pub(crate) mod tests {
     use super::*;
     use crate::engine::cancellation::{Kind as SignalKind, Origin};
-    use std::path::Path;
+    use std::cell::Cell;
     use std::process::Stdio;
 
     /// A group leader stays tracked until its binding forgets it, or until
@@ -1699,25 +1699,35 @@ pub(crate) mod tests {
         });
     }
 
-    const CLIENT_COUNT: &str = "AXL_TEST_SIGINT_CLIENT_COUNT";
-    const CLIENT_READY: &str = "AXL_TEST_SIGINT_CLIENT_READY";
     const CLIENT_EXIT_AT: &str = "AXL_TEST_SIGINT_CLIENT_EXIT_AT";
+
+    /// What [`sigint_client_main`] writes to its report pipe: one byte once
+    /// its SIGINT handler is in place, then one per SIGINT it receives.
+    const CLIENT_READY: u8 = b'r';
+    const CLIENT_SIGINT: u8 = b'i';
 
     /// A stand-in for a bazel client: this test binary running
     /// [`sigint_client_main`], directly or, with `wrapped`, behind a shell that
     /// runs it as its own child (`; true`, so the shell waits on it rather
-    /// than exec it). It counts the SIGINTs it receives into `count`,
-    /// creates `ready` once it counts, and exits 0 on the `exit_at`th.
+    /// than exec it). It reports to the returned [`SigintReport`] over a pipe,
+    /// its stdin, once its SIGINT handler is in place and on each SIGINT, and
+    /// exits 0 on the `exit_at`th.
     ///
-    /// A signal handler counts every SIGINT. A shell `trap` does not: it
-    /// folds the SIGINTs that arrive while the shell is busy into one, and
-    /// one that lands just before a `wait` waits with it.
-    pub(crate) fn sigint_client(
-        wrapped: bool,
-        count: &Path,
-        ready: &Path,
-        exit_at: u32,
-    ) -> Command {
+    /// A signal handler counts every SIGINT delivered while one isn't already
+    /// pending: two merge if the client isn't scheduled for more than one of
+    /// the ladder's ticks. A shell `trap` folds more: the SIGINTs that arrive
+    /// while the shell is busy become one, and one that lands just before a
+    /// `wait` waits with it. The handler itself reports and exits, as bazel's
+    /// client does, with no file system call between a SIGINT and either: on
+    /// a loaded machine one (a rename in the temp dir) can block for seconds,
+    /// past the ladder's grace before its SIGKILL.
+    pub(crate) fn sigint_client(wrapped: bool, exit_at: u32) -> (Command, SigintReport) {
+        let (reader, writer) = std::io::pipe().expect("the report pipe");
+        nix::fcntl::fcntl(
+            &reader,
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+        )
+        .expect("a non-blocking report pipe");
         let exe = std::env::current_exe().expect("the test binary");
         let args = [
             "--ignored",
@@ -1735,60 +1745,101 @@ pub(crate) mod tests {
             cmd.args(args);
             cmd
         };
-        cmd.env(CLIENT_COUNT, count)
-            .env(CLIENT_READY, ready)
-            .env(CLIENT_EXIT_AT, exit_at.to_string())
-            .stdin(Stdio::null())
+        cmd.env(CLIENT_EXIT_AT, exit_at.to_string())
+            .stdin(writer)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        cmd
+        let report = SigintReport {
+            pipe: reader,
+            ready: Cell::new(false),
+            received: Cell::new(0),
+        };
+        (cmd, report)
+    }
+
+    /// The test's end of a [`sigint_client`]'s report pipe.
+    pub(crate) struct SigintReport {
+        pipe: std::io::PipeReader,
+        ready: Cell<bool>,
+        received: Cell<u32>,
+    }
+
+    impl SigintReport {
+        /// Whether the client's SIGINT handler is in place.
+        pub(crate) fn ready(&self) -> bool {
+            self.read();
+            self.ready.get()
+        }
+
+        /// How many SIGINTs the client's handler has run for.
+        pub(crate) fn received(&self) -> u32 {
+            self.read();
+            self.received.get()
+        }
+
+        /// Take what the client has written so far, without waiting.
+        fn read(&self) {
+            let mut buf = [0u8; 64];
+            loop {
+                match (&self.pipe).read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        for &byte in &buf[..n] {
+                            match byte {
+                                CLIENT_READY => self.ready.set(true),
+                                CLIENT_SIGINT => self.received.set(self.received.get() + 1),
+                                other => panic!("the client reported {other:#x}"),
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => panic!("reading the client's report: {e}"),
+                }
+            }
+        }
     }
 
     /// The body of [`sigint_client`]; nothing without its environment.
     #[test]
     #[ignore = "the stand-in bazel client the SIGINT tests spawn"]
     fn sigint_client_main() {
+        use nix::errno::Errno;
         use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
         use std::sync::atomic::AtomicU32;
 
         static RECEIVED: AtomicU32 = AtomicU32::new(0);
-        extern "C" fn on_sigint(_: nix::libc::c_int) {
-            RECEIVED.fetch_add(1, Ordering::SeqCst);
+        static EXIT_AT: AtomicU32 = AtomicU32::new(0);
+        extern "C" fn on_sigint(_: libc::c_int) {
+            let errno = Errno::last_raw();
+            // SAFETY: write(2) and _exit(2) are async-signal-safe; stdin is
+            // the report pipe's write end.
+            unsafe {
+                libc::write(0, [CLIENT_SIGINT].as_ptr().cast(), 1);
+                if RECEIVED.fetch_add(1, Ordering::SeqCst) + 1 >= EXIT_AT.load(Ordering::SeqCst) {
+                    libc::_exit(0);
+                }
+            }
+            Errno::set_raw(errno);
         }
 
-        let (Some(count), Some(ready), Some(exit_at)) = (
-            std::env::var_os(CLIENT_COUNT),
-            std::env::var_os(CLIENT_READY),
-            std::env::var(CLIENT_EXIT_AT)
-                .ok()
-                .and_then(|n| n.parse::<u32>().ok()),
-        ) else {
+        let Some(exit_at) = std::env::var(CLIENT_EXIT_AT)
+            .ok()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             return;
         };
-        let count = std::path::PathBuf::from(count);
+        EXIT_AT.store(exit_at, Ordering::SeqCst);
         let action = SigAction::new(
             SigHandler::Handler(on_sigint),
             SaFlags::SA_RESTART,
             SigSet::empty(),
         );
-        // SAFETY: the handler only bumps an atomic.
+        // SAFETY: the handler only writes to a pipe, bumps an atomic and
+        // exits, all async-signal-safe.
         unsafe { sigaction(Signal::SIGINT, &action) }.expect("install the SIGINT handler");
-        std::fs::write(&ready, b"").expect("ready file");
-        let mut seen = 0;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while Instant::now() < deadline {
-            let received = RECEIVED.load(Ordering::SeqCst);
-            if received != seen {
-                seen = received;
-                let tmp = count.with_extension("tmp");
-                std::fs::write(&tmp, received.to_string()).expect("count file");
-                std::fs::rename(&tmp, &count).expect("count file");
-                if received >= exit_at {
-                    std::process::exit(0);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        nix::unistd::write(std::io::stdin(), &[CLIENT_READY]).expect("report ready");
+        std::thread::sleep(Duration::from_secs(60));
         std::process::exit(1);
     }
 
@@ -1799,20 +1850,11 @@ pub(crate) mod tests {
     /// and a tree still running at the end is killed.
     fn assert_ladder(on_ci: bool, wrapped: bool) -> Option<ExitStatus> {
         with_runtime_on(on_ci, |signals| {
-            let dir = tempfile::tempdir().unwrap();
-            let count = dir.path().join("count");
-            let ready = dir.path().join("ready");
             let token = CancellationToken::new();
-            let mut cmd = sigint_client(wrapped, &count, &ready, 3);
+            let (mut cmd, report) = sigint_client(wrapped, 3);
             let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Bazel).unwrap();
             let tree = bound.target();
             let cell = RefCell::new(Some(child));
-            let sent = || -> u32 {
-                std::fs::read_to_string(&count)
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(0)
-            };
             let cleanup = || {
                 if !bound.ended() {
                     os::kill(tree);
@@ -1820,7 +1862,7 @@ pub(crate) mod tests {
                 }
             };
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !ready.exists() {
+            while !report.ready() {
                 if Instant::now() >= deadline {
                     cleanup();
                     panic!("the client never installed its SIGINT handler");
@@ -1830,24 +1872,24 @@ pub(crate) mod tests {
             token.cancel();
             if !on_ci {
                 let status = wait(&cell, &bound, Some(Duration::from_secs(10))).unwrap();
-                if status.is_none() || sent() != 3 {
-                    let got = sent();
+                if status.is_none() || report.received() != 3 {
+                    let got = report.received();
                     cleanup();
                     panic!("the client got {got} of the 3 SIGINTs, exit {status:?}");
                 }
                 return status;
             }
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !(bound.stop.finished.load(Ordering::SeqCst) && sent() >= 2) {
+            while !(bound.stop.finished.load(Ordering::SeqCst) && report.received() >= 2) {
                 if Instant::now() >= deadline {
-                    let got = sent();
+                    let got = report.received();
                     cleanup();
                     panic!("the client got {got} of the 2 SIGINTs");
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             let status = wait(&cell, &bound, Some(Duration::from_millis(300))).unwrap();
-            let got = sent();
+            let got = report.received();
             cleanup();
             assert_eq!(got, 2, "SIGINTs the client got on CI");
             assert!(status.is_none(), "the client is left to finish on CI");
