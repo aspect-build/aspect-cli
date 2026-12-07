@@ -1075,7 +1075,7 @@ impl Command {
         }
         let forwarders = plan.start(&mut child, Sink::Bridge);
         let _ = std::thread::Builder::new()
-            .name("handed-over-output".into())
+            .name("cli-lines".into())
             .spawn(|| {
                 leave_sigint_to_the_main_thread();
                 while bridge::send_cli_lines_now() {
@@ -1136,13 +1136,9 @@ impl Command {
         // ended, as one sent to a group can on macOS, or one another thread
         // took.
         if !crate::engine::cancellation::stop_noted() {
-            crate::engine::cancellation::wait_for_main_thread_signals();
+            crate::engine::cancellation::wait_for_main_thread_signal_handlers();
         }
-        if !stopped_before
-            && (ended_by_a_stop(&status)
-                || status.signal() == Some(libc::SIGINT)
-                || status.code() == Some(130))
-        {
+        if !stopped_before && handed_over_end_by_a_stop(&status) {
             crate::engine::cancellation::wait_for_stop_note();
         }
         let stopped = crate::engine::cancellation::stop_noted()
@@ -1174,8 +1170,8 @@ impl Command {
         copy_held_lines();
         if let Some(signal) = status.signal() {
             // SAFETY: this process ends here by the program's own signal,
-            // unblocked on this thread first, which keeps a bridged child's
-            // SIGINT blocked (only the main thread takes it).
+            // unblocked on this thread first, in case it blocks it (as a
+            // blocking-pool thread a runtime worker started does).
             unsafe {
                 libc::signal(signal, libc::SIG_DFL);
                 let mut only: libc::sigset_t = std::mem::zeroed();
@@ -1430,6 +1426,17 @@ fn ended_by_a_stop(status: &process::ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
     matches!(status.signal(), Some(libc::SIGTERM | libc::SIGHUP))
         || matches!(status.code(), Some(143 | 129))
+}
+
+/// Whether a program a bridged run handed over to ended as a stop to the
+/// run ends one: as [`ended_by_a_stop`] says, or by SIGINT, or with the
+/// exit code a shell gives it (130). SIGINT counts here: the program has
+/// no terminal of its own for a Ctrl+C typed at it to come from, so one
+/// came to the run's group, as the TUI's Ctrl+C does.
+#[cfg(unix)]
+fn handed_over_end_by_a_stop(status: &process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    ended_by_a_stop(status) || status.signal() == Some(libc::SIGINT) || status.code() == Some(130)
 }
 
 /// The modes of the terminal `fd`, None when they cannot be read.
@@ -1876,7 +1883,7 @@ fn forward(
 /// program inherits the mask of the thread that starts it), where this is
 /// a bridged child: its main thread takes SIGINT (`main.rs`'s
 /// `take_sigint_once_watched`), which a handed-over program's end waits
-/// for ([`crate::engine::cancellation::wait_for_main_thread_signals`]).
+/// for ([`crate::engine::cancellation::wait_for_main_thread_signal_handlers`]).
 fn leave_sigint_to_the_main_thread() {
     #[cfg(unix)]
     if bridge::accepted().is_none() {

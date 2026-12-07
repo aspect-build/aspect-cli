@@ -1596,15 +1596,19 @@ hands = task(implementation = _impl, summary = "x")
 /// thread, which the program's end waits for (Linux's
 /// `/proc/<pid>/task/*/status`, `SigBlk`): the main thread takes it, and
 /// every other thread blocks it (the program's forwarders and the thread
-/// that sends its lines among them), but for the runtime's own
-/// (`tokio-runtime-worker`, cut to 15 characters), whose threads start
-/// programs that must get it.
+/// that sends the CLI's lines among them), but for the runtime's own,
+/// workers and blocking-pool threads alike, which tokio names
+/// `tokio-runtime-worker` (cut to 15 characters), as the threads that
+/// start programs. The program gets SIGINT as main gives it: neither
+/// blocked nor ignored (`/proc/<program pid>/status`). Threads just made
+/// may not have set their mask yet, so the threads are read again until
+/// it holds, 60 s at most.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_handed_over_runs_sigint_is_left_to_its_main_thread() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "echo up > up.txt; sleep 30"]).exec()
+    ctx.std.process.command("sh").args(["-c", "echo $$ > up.txt; sleep 30"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
@@ -1622,54 +1626,78 @@ hands = task(implementation = _impl, summary = "x")
     let got = messages(read);
     let pid = child.id();
     wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-    let mut threads = vec![];
-    for task in std::fs::read_dir(format!("/proc/{pid}/task")).expect("tasks") {
-        let task = task.expect("task").path();
-        let Ok(status) = std::fs::read_to_string(task.join("status")) else {
-            continue;
+    let program: u32 = std::fs::read_to_string(dir.path().join("up.txt"))
+        .expect("up.txt")
+        .trim()
+        .parse()
+        .expect("the program's pid");
+    let sigint = 1u64 << (libc::SIGINT - 1);
+    // A mask field (`SigBlk:`, `SigIgn:`) of a `/proc` status file.
+    let mask = |status: &str, name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            .unwrap_or_default()
+    };
+    // What is wrong with the run's and the program's masks, if anything.
+    let problem = || -> Option<String> {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{program}/status")) else {
+            return Some(format!("no status for the program, {program}"));
         };
-        let field = |name: &str| {
-            status
+        if (mask(&status, "SigBlk:") | mask(&status, "SigIgn:")) & sigint != 0 {
+            return Some(format!("the program blocks or ignores SIGINT: {status}"));
+        }
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            return Some(format!("no threads for the run, {pid}"));
+        };
+        let mut threads = vec![];
+        for task in tasks.flatten() {
+            let task = task.path();
+            let Ok(status) = std::fs::read_to_string(task.join("status")) else {
+                continue;
+            };
+            let Some(tid) = task
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let name = status
                 .lines()
-                .find_map(|l| l.strip_prefix(name))
+                .find_map(|l| l.strip_prefix("Name:"))
                 .map(|v| v.trim().to_owned())
-                .unwrap_or_default()
-        };
-        let blocked = u64::from_str_radix(&field("SigBlk:"), 16).expect("SigBlk");
-        let tid: u32 = task
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.parse().ok())
-            .expect("tid");
-        threads.push((
-            tid,
-            field("Name:"),
-            blocked & (1 << (libc::SIGINT - 1)) != 0,
-        ));
-    }
+                .unwrap_or_default();
+            threads.push((tid, name, mask(&status, "SigBlk:") & sigint != 0));
+        }
+        for name in ["program-bridge", "cli-lines"] {
+            if !threads.iter().any(|(_, n, _)| n == name) {
+                return Some(format!("no {name}: {threads:?}"));
+            }
+        }
+        threads.iter().find_map(|(tid, name, sigint_blocked)| {
+            if *tid == pid {
+                sigint_blocked.then(|| format!("the main thread blocks SIGINT: {threads:?}"))
+            } else {
+                (name != "tokio-runtime-w" && !sigint_blocked)
+                    .then(|| format!("thread {tid} ({name}) takes SIGINT: {threads:?}"))
+            }
+        })
+    };
+    let mut last = None;
+    wait_until(&mut child, "SIGINT left to the main thread", || {
+        let now = problem();
+        if now.is_some() && now != last {
+            eprintln!("{}", now.as_deref().unwrap_or_default());
+        }
+        last = now;
+        last.is_none()
+    });
     // SAFETY: a signal to the group this test started.
     unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
     let _ = wait_output_any(child, 30);
     let _ = got.join();
-    for name in ["program-bridge", "handed-over-out"] {
-        assert!(
-            threads.iter().any(|(_, n, _)| n == name),
-            "no {name}: {threads:?}"
-        );
-    }
-    for (tid, name, sigint_blocked) in &threads {
-        if *tid == pid {
-            assert!(
-                !sigint_blocked,
-                "the main thread blocks SIGINT: {threads:?}"
-            );
-        } else if name != "tokio-runtime-w" {
-            assert!(
-                sigint_blocked,
-                "thread {tid} ({name}) takes SIGINT: {threads:?}"
-            );
-        }
-    }
 }
 
 /// A program a bridged run handed over to floods its output while the

@@ -37,7 +37,7 @@
 //! (`TaskInfo::cancelled_reading`), `run_with_terminal()` before its
 //! program starts and after it ends, a bridged run's `exec()`, whose
 //! program's end is judged once the main thread has handled any stop sent
-//! with it ([`wait_for_main_thread_signals`]), a failed server or flag probe read as
+//! with it ([`wait_for_main_thread_signal_handlers`]), a failed server or flag probe read as
 //! the stop, no client spawned after a stop, the Bazel version probe, the
 //! bridge's last message (`bridge::finish`), and the CLI's start-up after
 //! each of its steps before the task begins (a stop ends it there).
@@ -119,7 +119,7 @@ pub fn blocked_stop_pending() -> bool {
 }
 
 /// How a thread waits for the main thread to run code of its own once more
-/// ([`wait_for_main_thread_signals`]), `bound` at most, and the main
+/// ([`wait_for_main_thread_signal_handlers`]), `bound` at most, and the main
 /// thread's id; set by the binary, whose main thread answers it
 /// ([`set_main_thread_signal_wait`]).
 type MainThreadSignalWait = (Box<dyn Fn(Duration) + Send + Sync>, std::thread::ThreadId);
@@ -128,14 +128,14 @@ type MainThreadSignalWait = (Box<dyn Fn(Duration) + Send + Sync>, std::thread::T
 static MAIN_THREAD_SIGNAL_WAIT: OnceLock<MainThreadSignalWait> = OnceLock::new();
 
 /// Set, from the main thread, how another thread waits for it to run code
-/// of its own once more ([`wait_for_main_thread_signals`]): `wait` returns
+/// of its own once more ([`wait_for_main_thread_signal_handlers`]): `wait` returns
 /// once the main thread ran some after `wait` was called, or after `bound`.
 /// Only the first call sets it.
 pub fn set_main_thread_signal_wait(wait: impl Fn(Duration) + Send + Sync + 'static) {
     let _ = MAIN_THREAD_SIGNAL_WAIT.set((Box::new(wait), std::thread::current().id()));
 }
 
-/// How long [`wait_for_main_thread_signals`] waits at most.
+/// How long [`wait_for_main_thread_signal_handlers`] waits at most.
 const MAIN_THREAD_SIGNAL_WAIT_BOUND: Duration = Duration::from_secs(2);
 
 /// Wait for the main thread to run code of its own once more,
@@ -156,7 +156,7 @@ const MAIN_THREAD_SIGNAL_WAIT_BOUND: Duration = Duration::from_secs(2);
 /// whole group may reach this process a moment after the child it ended:
 /// a caller that has reason to think one came waits for the handler too
 /// ([`wait_for_stop_note`]).
-pub fn wait_for_main_thread_signals() {
+pub fn wait_for_main_thread_signal_handlers() {
     if let Some((wait, main)) = MAIN_THREAD_SIGNAL_WAIT.get() {
         debug_assert_ne!(
             std::thread::current().id(),
@@ -167,14 +167,18 @@ pub fn wait_for_main_thread_signals() {
     }
 }
 
-/// How long [`wait_for_stop_note`] waits for the signal handler.
-const STOP_NOTE_WAIT: Duration = Duration::from_millis(100);
+/// How long [`wait_for_stop_note`] waits for the signal handler: only an
+/// end a stop explains that no stop came with waits it whole.
+const STOP_NOTE_WAIT: Duration = Duration::from_secs(1);
 
 /// Wait up to [`STOP_NOTE_WAIT`] for the signal handler to note a stop
-/// ([`stop_noted`]): for a caller whose child just ended by a signal sent
-/// to the whole run (SIGTERM, a hangup, or the exit code a shell gives
-/// one), which may have reached this process too and whose handler a
-/// loaded machine has yet to run. Returns at once where one is noted.
+/// ([`stop_noted`]): for a caller whose child just ended as a stop sent to
+/// the whole run ends one, which may have reached this process too and
+/// whose handler a loaded machine has yet to run. That is a SIGTERM, a
+/// hangup, or the exit code a shell gives one; and for a program a bridged
+/// run handed over to, a SIGINT or 130 too, as it has no terminal of its
+/// own for a Ctrl+C to come from (`process.rs`'s
+/// `handed_over_end_by_a_stop`). Returns at once where one is noted.
 pub fn wait_for_stop_note() {
     let until = std::time::Instant::now() + STOP_NOTE_WAIT;
     while !stop_noted() && std::time::Instant::now() < until {

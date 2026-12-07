@@ -141,10 +141,10 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     axl_runtime::engine::bridge::listen_for_resizes();
 
     if !do_not_track() {
-        sigint_blocked_while(spawn_telemetry);
+        start_leaving_sigint_to_the_main_thread(spawn_telemetry);
     }
 
-    let mut _tracing = sigint_blocked_while(|| time("tracing", trace::init));
+    let mut _tracing = start_leaving_sigint_to_the_main_thread(|| time("tracing", trace::init));
     // Debug lines from config.axl and other start-up AXL print before the
     // console resolves the level; an invalid value fails there.
     if let Ok(Some(level)) = axl_runtime::diag::Verbose::from_env(|name| std::env::var_os(name)) {
@@ -234,6 +234,12 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         }
     });
     let mut out = spawn_blocking(move || -> Result<ExitCode, anyhow::Error> {
+        // The task's thread passes SIGINT on to the programs it starts,
+        // whichever thread made it (`take_sigint_once_watched`).
+        #[cfg(unix)]
+        if bridged() {
+            block_sigint(false);
+        }
         let _enter = parent_span.enter();
         let root_span = &parent_span;
         let cli_version = cargo_pkg_short_version();
@@ -700,7 +706,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     });
 
     // Until the task ends, the main thread runs again for any thread that
-    // asks it to (`cancellation::wait_for_main_thread_signals`).
+    // asks it to (`cancellation::wait_for_main_thread_signal_handlers`).
     let joined = loop {
         tokio::select! {
             joined = &mut out => break joined,
@@ -2660,15 +2666,16 @@ const WATCHER_READY_WAIT: Duration = Duration::from_secs(5);
 ///
 /// A thread inherits the mask of the thread that starts it, and a program
 /// that of the thread that starts it. Threads made before this keep SIGINT
-/// blocked (the runtime's workers among them), and so do those that start
-/// no program made after: those the main thread starts
-/// ([`sigint_blocked_while`]), and a handed-over program's forwarders
-/// (`process.rs`). The blocking pool's threads the main thread starts after
-/// this (the task's among them) keep it unblocked, as the programs they
-/// start (the Bazel client, the task's own) must get it. Linux and macOS
-/// give a signal sent to the process to the main thread first, which a
-/// handed-over program's end waits for
-/// (`cancellation::wait_for_main_thread_signals`).
+/// blocked (the runtime's workers among them, and the blocking-pool
+/// threads they start), and so do those that start no program made after:
+/// those the main thread starts ([`start_leaving_sigint_to_the_main_thread`]),
+/// and a handed-over program's forwarders and `cli-lines` (`process.rs`).
+/// The task's thread unblocks it as it starts, whichever thread made it, as
+/// the programs it starts (the Bazel client, the task's own) must get it;
+/// so do the blocking-pool threads the main thread starts after this.
+/// Linux and macOS give a signal sent to the process to the main thread
+/// first, which a handed-over program's end waits for
+/// (`cancellation::wait_for_main_thread_signal_handlers`).
 #[cfg(unix)]
 async fn take_sigint_once_watched() {
     if !bridged() {
@@ -2688,7 +2695,7 @@ async fn take_sigint_once_watched() {
 /// SIGINT pending meanwhile then delivered here): those threads inherit
 /// SIGINT blocked, leaving it to the main thread
 /// ([`take_sigint_once_watched`]). Just `start()` for any other process.
-fn sigint_blocked_while<T>(start: impl FnOnce() -> T) -> T {
+fn start_leaving_sigint_to_the_main_thread<T>(start: impl FnOnce() -> T) -> T {
     #[cfg(unix)]
     if bridged() {
         block_sigint(true);
