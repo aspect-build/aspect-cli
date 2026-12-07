@@ -390,7 +390,9 @@ impl Forward {
     }
 
     /// The forwarders that pass on what `child` writes to where `to` says,
-    /// the pipes they read taken from it.
+    /// the pipes they read taken from it, started with SIGINT blocked, as
+    /// threads that start no program
+    /// ([`crate::engine::cancellation::with_sigint_blocked_for_new_threads`]).
     fn start(self, child: &mut process::Child, to: Sink) -> Vec<Forwarder> {
         fn one(
             pipe: impl std::io::Read
@@ -401,10 +403,10 @@ impl Forward {
             stderr: bool,
             to: Sink,
         ) -> Forwarder {
-            match to {
+            crate::engine::cancellation::with_sigint_blocked_for_new_threads(|| match to {
                 Sink::CliStreams => forward(pipe, stderr),
                 Sink::Bridge => forward_to_bridge(pipe, stderr),
-            }
+            })
         }
         match self {
             Forward::Merged(read) => vec![one(read, true, to)],
@@ -1074,13 +1076,15 @@ impl Command {
             bridge::pass_stop_once(bridge::stop_signal());
         }
         let forwarders = plan.start(&mut child, Sink::Bridge);
-        let _ = std::thread::Builder::new()
-            .name("handed-over-output".into())
-            .spawn(|| {
-                while bridge::send_cli_lines_now() {
-                    std::thread::sleep(crate::engine::task_hooks::IDLE_EVERY);
-                }
-            });
+        let _ = crate::engine::cancellation::with_sigint_blocked_for_new_threads(|| {
+            std::thread::Builder::new()
+                .name("cli-lines".into())
+                .spawn(|| {
+                    while bridge::send_cli_lines_now() {
+                        std::thread::sleep(crate::engine::task_hooks::IDLE_EVERY);
+                    }
+                })
+        });
 
         // Its end seen but not reaped (`WNOWAIT`), so its pid stays its own
         // while the run decides who ends it: the program, or a stop that
@@ -1125,12 +1129,22 @@ impl Command {
         let code = status
             .signal()
             .map_or_else(|| status.code().unwrap_or(1), |signal| 128 + signal);
-        // A stop the program saw as its group's may not have run its handler
-        // here yet (`blocked_stop_pending`: SIGINT, blocked until watched),
-        // or, as a SIGTERM or a hangup to the whole run, run it after the
-        // program's end was read: waited for a moment first.
-        if !stopped_before && ended_by_a_stop(&status) {
-            crate::engine::cancellation::wait_for_stop_note();
+        // A stop that reached the program as its group's may not have been
+        // handled here yet. One the main thread took, which Linux and macOS
+        // give it first, has been once that thread runs again, however long
+        // a loaded machine keeps it waiting. An end a stop explains (killed
+        // by one, or a shell's code for one; a program handed over to has
+        // no terminal of its own to be sent a SIGINT by) waits a moment
+        // more for a stop that reached this process after the program it
+        // ended, as one sent to a group can on macOS, or one another thread
+        // took.
+        if !crate::engine::cancellation::stop_noted() {
+            crate::engine::cancellation::wait_for_main_thread_signal_handlers();
+        }
+        if !stopped_before && handed_over_ended_by_a_stop(&status) {
+            crate::engine::cancellation::wait_for_stop_note(
+                crate::engine::cancellation::HANDED_OVER_STOP_NOTE_WAIT,
+            );
         }
         let stopped = crate::engine::cancellation::stop_noted()
             || crate::engine::cancellation::blocked_stop_pending()
@@ -1160,9 +1174,15 @@ impl Command {
         // output files' too; nothing the feed missed goes uncopied.
         copy_held_lines();
         if let Some(signal) = status.signal() {
-            // SAFETY: this process ends here by the program's own signal.
+            // SAFETY: this process ends here by the program's own signal,
+            // unblocked on this thread first, so the raise ends it whatever
+            // this thread's mask.
             unsafe {
                 libc::signal(signal, libc::SIG_DFL);
+                let mut only: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut only);
+                libc::sigaddset(&mut only, signal);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &only, std::ptr::null_mut());
                 libc::raise(signal);
             }
             std::process::exit(128 + signal);
@@ -1381,7 +1401,9 @@ impl Command {
         // cancelled itself stopped the command alone, and the task goes
         // on.
         if !stopped_before && ended_by_a_stop(&status) {
-            crate::engine::cancellation::wait_for_stop_note();
+            crate::engine::cancellation::wait_for_stop_note(
+                crate::engine::cancellation::LENT_STOP_NOTE_WAIT,
+            );
         }
         crate::engine::cancellation::settle_noted_stop(signals);
         if !stopped_before && signals.kind().is_some() {
@@ -1411,6 +1433,17 @@ fn ended_by_a_stop(status: &process::ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
     matches!(status.signal(), Some(libc::SIGTERM | libc::SIGHUP))
         || matches!(status.code(), Some(143 | 129))
+}
+
+/// Whether a program a bridged run handed over to ended as a stop to the
+/// run ends one: as [`ended_by_a_stop`] says, or by SIGINT, or with the
+/// exit code a shell gives it (130). SIGINT counts here: the program has
+/// no terminal of its own for a Ctrl+C typed at it to come from, so one
+/// came to the run's group, as the TUI's Ctrl+C does.
+#[cfg(unix)]
+fn handed_over_ended_by_a_stop(status: &process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    ended_by_a_stop(status) || status.signal() == Some(libc::SIGINT) || status.code() == Some(130)
 }
 
 /// The modes of the terminal `fd`, None when they cannot be read.
@@ -1758,94 +1791,97 @@ fn forward(
     use std::sync::atomic::Ordering::SeqCst;
     let activity = Arc::new(Activity::default());
     let mine = activity.clone();
-    let handle = std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        // Not yet copied; its first `shown` bytes written out already.
-        let mut line = Vec::new();
-        let mut shown = 0;
-        // Whether a show of the line being gathered went into a screen's
-        // capture, which copies it: then this forwarder does not.
-        let mut captured = false;
-        let show = |bytes: &[u8]| crate::engine::std::term::write_std_unit(stderr, bytes);
-        let fd = if stderr { 2 } else { 1 };
-        loop {
-            match pipe.read(&mut buf) {
-                Ok(0) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-                Ok(n) => {
-                    mine.busy.store(true, SeqCst);
-                    mine.read_ms.store(Activity::now(), SeqCst);
-                    line.extend_from_slice(&buf[..n]);
-                    let whole = line
-                        .iter()
-                        .rposition(|&b| b == b'\n')
-                        .map(|end| end + 1)
-                        .or((line.len() > MAX_FORWARD_LINE).then_some(line.len()));
-                    let mut copied = false;
-                    let fed = crate::engine::std::term::forwarding(stderr, || {
-                        let fed = crate::engine::std::term::feed_screen(
-                            stderr,
-                            &line[..whole.unwrap_or(0)],
-                            shown,
-                        );
-                        if fed
-                            && let Some(end) = whole
-                            && !captured
-                        {
-                            crate::out::copy_std(fd, &line[..end]);
-                            copied = true;
+    let handle = std::thread::Builder::new()
+        .name("program-output".into())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            // Not yet copied; its first `shown` bytes written out already.
+            let mut line = Vec::new();
+            let mut shown = 0;
+            // Whether a show of the line being gathered went into a screen's
+            // capture, which copies it: then this forwarder does not.
+            let mut captured = false;
+            let show = |bytes: &[u8]| crate::engine::std::term::write_std_unit(stderr, bytes);
+            let fd = if stderr { 2 } else { 1 };
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                    Ok(n) => {
+                        mine.busy.store(true, SeqCst);
+                        mine.read_ms.store(Activity::now(), SeqCst);
+                        line.extend_from_slice(&buf[..n]);
+                        let whole = line
+                            .iter()
+                            .rposition(|&b| b == b'\n')
+                            .map(|end| end + 1)
+                            .or((line.len() > MAX_FORWARD_LINE).then_some(line.len()));
+                        let mut copied = false;
+                        let fed = crate::engine::std::term::forwarding(stderr, || {
+                            let fed = crate::engine::std::term::feed_screen(
+                                stderr,
+                                &line[..whole.unwrap_or(0)],
+                                shown,
+                            );
+                            if fed
+                                && let Some(end) = whole
+                                && !captured
+                            {
+                                crate::out::copy_std(fd, &line[..end]);
+                                copied = true;
+                            }
+                            fed
+                        });
+                        let upto = if crate::engine::std::term::pipe_readable(
+                            pipe.as_raw_fd(),
+                            Duration::ZERO,
+                        ) {
+                            whole.unwrap_or(0).max(shown)
+                        } else {
+                            line.len()
+                        };
+                        let written = if fed || upto == shown {
+                            Ok(())
+                        } else {
+                            let r = show(&line[shown..upto]);
+                            shown = upto;
+                            r.map(|into_capture| captured |= into_capture)
+                        };
+                        if let Some(end) = whole {
+                            if !captured && !copied {
+                                crate::out::copy_std(fd, &line[..end]);
+                            }
+                            captured = false;
+                            line.drain(..end);
+                            shown = shown.saturating_sub(end);
                         }
-                        fed
-                    });
-                    let upto = if crate::engine::std::term::pipe_readable(
-                        pipe.as_raw_fd(),
-                        Duration::ZERO,
-                    ) {
-                        whole.unwrap_or(0).max(shown)
-                    } else {
-                        line.len()
-                    };
-                    let written = if fed || upto == shown {
-                        Ok(())
-                    } else {
-                        let r = show(&line[shown..upto]);
-                        shown = upto;
-                        r.map(|into_capture| captured |= into_capture)
-                    };
-                    if let Some(end) = whole {
-                        if !captured && !copied {
-                            crate::out::copy_std(fd, &line[..end]);
+                        mine.busy.store(false, SeqCst);
+                        if written.is_err() {
+                            break;
                         }
-                        captured = false;
-                        line.drain(..end);
-                        shown = shown.saturating_sub(end);
-                    }
-                    mine.busy.store(false, SeqCst);
-                    if written.is_err() {
-                        break;
                     }
                 }
             }
-        }
-        if !line.is_empty() {
-            let mut ended = line.clone();
-            ended.push(b'\n');
-            let fed = crate::engine::std::term::forwarding(stderr, || {
-                let fed = crate::engine::std::term::feed_screen(stderr, &ended, shown);
-                if fed && !captured {
+            if !line.is_empty() {
+                let mut ended = line.clone();
+                ended.push(b'\n');
+                let fed = crate::engine::std::term::forwarding(stderr, || {
+                    let fed = crate::engine::std::term::feed_screen(stderr, &ended, shown);
+                    if fed && !captured {
+                        crate::out::copy_std(fd, &ended);
+                    }
+                    fed
+                });
+                if !fed && let Ok(into_capture) = show(&line[shown..]) {
+                    captured |= into_capture;
+                }
+                if !fed && !captured {
                     crate::out::copy_std(fd, &ended);
                 }
-                fed
-            });
-            if !fed && let Ok(into_capture) = show(&line[shown..]) {
-                captured |= into_capture;
             }
-            if !fed && !captured {
-                crate::out::copy_std(fd, &ended);
-            }
-        }
-    });
+        })
+        .expect("a thread to pass on a program's output");
     Forwarder { handle, activity }
 }
 
@@ -1982,52 +2018,55 @@ fn forward_to_bridge(pipe: impl Into<std::os::fd::OwnedFd>, stderr: bool) -> For
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .push(line.clone());
-    let handle = std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        let fd = pipe.as_raw_fd();
-        let pass_delay = test_forward_pass_delay();
-        loop {
-            // Wait for the pipe to have something, or to end, before the
-            // read under `read`'s lock, which then never blocks on it.
-            let mut ready = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: a poll of the pipe this thread owns.
-            if unsafe { libc::poll(&mut ready, 1, -1) } < 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
-            }
-            let n = {
-                let mut read = mine.read.lock().unwrap_or_else(|p| p.into_inner());
-                match std::io::Read::read(&mut &*pipe, &mut buf) {
-                    Ok(0) => break,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                    Ok(n) => {
-                        *read += n as u64;
-                        n
+    let handle = std::thread::Builder::new()
+        .name("program-bridge".into())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            let fd = pipe.as_raw_fd();
+            let pass_delay = test_forward_pass_delay();
+            loop {
+                // Wait for the pipe to have something, or to end, before the
+                // read under `read`'s lock, which then never blocks on it.
+                let mut ready = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: a poll of the pipe this thread owns.
+                if unsafe { libc::poll(&mut ready, 1, -1) } < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
                     }
+                    break;
                 }
-            };
-            mine.busy.store(true, SeqCst);
-            mine.read_ms.store(Activity::now(), SeqCst);
-            if let Some(delay) = pass_delay {
-                std::thread::sleep(delay);
+                let n = {
+                    let mut read = mine.read.lock().unwrap_or_else(|p| p.into_inner());
+                    match std::io::Read::read(&mut &*pipe, &mut buf) {
+                        Ok(0) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                        Ok(n) => {
+                            *read += n as u64;
+                            n
+                        }
+                    }
+                };
+                mine.busy.store(true, SeqCst);
+                mine.read_ms.store(Activity::now(), SeqCst);
+                if let Some(delay) = pass_delay {
+                    std::thread::sleep(delay);
+                }
+                let fed = bridge::route(line.fd, &buf[..n]);
+                line.copy_whole_lines(&buf[..n]);
+                if fed {
+                    bridge::send_cli_lines_now();
+                }
+                mine.passed_on.fetch_add(n as u64, SeqCst);
+                mine.busy.store(false, SeqCst);
             }
-            let fed = bridge::route(line.fd, &buf[..n]);
-            line.copy_whole_lines(&buf[..n]);
-            if fed {
-                bridge::send_cli_lines_now();
-            }
-            mine.passed_on.fetch_add(n as u64, SeqCst);
-            mine.busy.store(false, SeqCst);
-        }
-        line.copy_and_close();
-    });
+            line.copy_and_close();
+        })
+        .expect("a thread to pass on a program's output");
     Forwarder { handle, activity }
 }
 

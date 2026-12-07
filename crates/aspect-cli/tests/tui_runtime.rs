@@ -1520,6 +1520,243 @@ hands = task(implementation = _impl, summary = "x")
     }
 }
 
+/// A program a bridged run handed over to, ended by a stop to the run's
+/// group while this process's handler of it is held up
+/// (`ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS`, as a loaded machine holds up the
+/// thread it is delivered to): a SIGINT the program traps, exiting with a
+/// code of its own, a SIGINT that kills it, and a SIGTERM that kills it.
+/// The run's record and its `exit` read stopped each time: the program's
+/// end is judged once the stop was noted.
+#[test]
+fn a_handed_over_program_ended_by_a_stop_reads_stopped_however_late_the_handler_runs() {
+    for (program, signal, code) in [
+        (
+            "trap 'exit 7' INT; echo up > up.txt; while :; do sleep 0.1; done",
+            libc::SIGINT,
+            7,
+        ),
+        (
+            "echo up > up.txt; while :; do sleep 0.1; done",
+            libc::SIGINT,
+            130,
+        ),
+        (
+            "echo up > up.txt; while :; do sleep 0.1; done",
+            libc::SIGTERM,
+            143,
+        ),
+    ] {
+        let dir = with_task(&format!(
+            r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "{program}"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#
+        ));
+        let (read, write) = std::io::pipe().expect("pipe");
+        let mut cmd = cli(dir.path());
+        cmd.arg("hands")
+            .env("ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS", "500")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        bridged(&mut cmd, &write, false);
+        let mut child = cmd.spawn().expect("spawn");
+        drop(cmd);
+        drop(write);
+        let got = messages(read);
+        wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+        // SAFETY: a signal to the group this test started, as the TUI's
+        // Ctrl+C or a stop to the whole run.
+        unsafe { libc::kill(-(child.id() as i32), signal) };
+        let output = wait_output_any(child, 60);
+        let got = got.join().expect("bridge reader");
+        let ended = output
+            .status
+            .code()
+            .or(output.status.signal().map(|s| 128 + s));
+        assert_eq!(ended, Some(code), "{program}: {output:?}");
+        let exit = exit_of(&got);
+        assert_eq!(
+            (&exit["code"], &exit["cancelled"]),
+            (&serde_json::json!(code), &serde_json::json!(true)),
+            "{program}: {exit}"
+        );
+        let records = records(dir.path());
+        let (_, record) = records.first().expect("a record");
+        assert_eq!(
+            (&record["exit_code"], &record["cancelled"]),
+            (&serde_json::json!(code), &serde_json::json!(true)),
+            "{program}: {record}"
+        );
+    }
+}
+
+/// A program a bridged run handed over to that exits 130 of its own, no
+/// stop sent to the run: the run waits for a stop's note a while (an end
+/// a stop would explain), then reads not cancelled, in its record and its
+/// `exit`, with the program's code.
+#[test]
+fn a_handed_over_program_exiting_130_unstopped_reads_not_cancelled() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "exit 130"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let output = wait_output(child, 60);
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    let exit = exit_of(&got);
+    assert_eq!(
+        (&exit["code"], &exit["cancelled"]),
+        (&serde_json::json!(130), &serde_json::json!(false)),
+        "{exit}"
+    );
+    let records = records(dir.path());
+    let (_, record) = records.first().expect("a record");
+    assert_eq!(
+        (&record["exit_code"], &record["cancelled"]),
+        (&serde_json::json!(130), &serde_json::json!(false)),
+        "{record}"
+    );
+}
+
+/// A bridged run handed over to a program leaves SIGINT to its main
+/// thread, which the program's end waits for (Linux's
+/// `/proc/<pid>/task/*/status`, `SigBlk`): the main thread takes it, and
+/// every other thread blocks it (the program's forwarders and the thread
+/// that sends the CLI's lines among them), but for the runtime's own,
+/// workers and blocking-pool threads alike, which tokio names
+/// `tokio-runtime-worker` (cut to 15 characters), as the threads that
+/// start programs. The program gets SIGINT neither blocked nor ignored
+/// (`/proc/<program pid>/status`), and so does one the task spawned
+/// before, after a spawn whose output the CLI passes on (its forwarders
+/// started with SIGINT blocked, the task's thread's mask put back as it
+/// was); the handed-over program alone would not show it, as its signals
+/// are reset as an exec's are. Some threads start only after the program
+/// does, so the threads are read again until it holds, 60 s at most.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_handed_over_runs_sigint_is_left_to_its_main_thread() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("true").spawn().wait()
+    ctx.std.process.command("sh").args(["-c", "grep -E '^Sig(Blk|Ign):' /proc/$$/status > spawned.txt"]).spawn().wait()
+    ctx.std.process.command("sh").args(["-c", "echo $$ > up.txt; sleep 90"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let pid = child.id();
+    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+    let program: u32 = std::fs::read_to_string(dir.path().join("up.txt"))
+        .expect("up.txt")
+        .trim()
+        .parse()
+        .expect("the program's pid");
+    let sigint = 1u64 << (libc::SIGINT - 1);
+    // A mask field (`SigBlk:`, `SigIgn:`) of a `/proc` status file.
+    let mask = |status: &str, name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            .unwrap_or_default()
+    };
+    // What is wrong with the run's and the program's masks, if anything.
+    // A program the task spawned after one whose output was passed on.
+    let spawned = std::fs::read_to_string(dir.path().join("spawned.txt")).expect("spawned.txt");
+    assert_eq!(
+        (mask(&spawned, "SigBlk:") | mask(&spawned, "SigIgn:")) & sigint,
+        0,
+        "a program the task spawned blocks or ignores SIGINT: {spawned}"
+    );
+    let problem = || -> Option<String> {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{program}/status")) else {
+            return Some(format!("no status for the program, {program}"));
+        };
+        if (mask(&status, "SigBlk:") | mask(&status, "SigIgn:")) & sigint != 0 {
+            return Some(format!("the program blocks or ignores SIGINT: {status}"));
+        }
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            return Some(format!("no threads for the run, {pid}"));
+        };
+        let mut threads = vec![];
+        for task in tasks.flatten() {
+            let task = task.path();
+            let Ok(status) = std::fs::read_to_string(task.join("status")) else {
+                continue;
+            };
+            let Some(tid) = task
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let name = status
+                .lines()
+                .find_map(|l| l.strip_prefix("Name:"))
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_default();
+            threads.push((tid, name, mask(&status, "SigBlk:") & sigint != 0));
+        }
+        if !threads.iter().any(|(tid, _, _)| *tid == pid) {
+            return Some(format!("no main thread: {threads:?}"));
+        }
+        for name in ["program-bridge", "cli-lines"] {
+            if !threads.iter().any(|(_, n, _)| n == name) {
+                return Some(format!("no {name}: {threads:?}"));
+            }
+        }
+        threads.iter().find_map(|(tid, name, sigint_blocked)| {
+            if *tid == pid {
+                sigint_blocked.then(|| format!("the main thread blocks SIGINT: {threads:?}"))
+            } else {
+                (name != "tokio-runtime-w" && !sigint_blocked)
+                    .then(|| format!("thread {tid} ({name}) takes SIGINT: {threads:?}"))
+            }
+        })
+    };
+    let mut last = None;
+    wait_until(&mut child, "SIGINT left to the main thread", || {
+        let now = problem();
+        if now.is_some() && now != last {
+            eprintln!("{}", now.as_deref().unwrap_or_default());
+        }
+        last = now;
+        last.is_none()
+    });
+    // SAFETY: a signal to the group this test started.
+    unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+    let _ = wait_output_any(child, 30);
+    let _ = got.join();
+}
+
 /// A program a bridged run handed over to floods its output while the
 /// TUI has stopped reading the bridge (not gone: its pipe full): ended by
 /// the run's SIGINT, the run still ends by the same signal soon after, not
@@ -1743,13 +1980,15 @@ hands = task(implementation = _impl, summary = "x")
 }
 
 /// A program a bridged run handed over to that ignores the stop, with an
-/// unended line written: killed once a second stop comes, its unended line
-/// still reaches `output.log`.
+/// unended line written in the same write as a whole one (so once the run
+/// kept the whole line, `ui.jsonl` has it, it holds the unended one):
+/// killed once a second stop comes, its unended line still reaches
+/// `output.log`.
 #[test]
 fn a_killed_handed_over_programs_unended_line_is_kept() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "trap '' INT; echo whole; printf 'partial-progress'; echo up > up.txt; sleep 100"]).exec()
+    ctx.std.process.command("sh").args(["-c", "trap '' INT; printf 'whole\\npartial-progress'; sleep 100"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
@@ -1766,8 +2005,13 @@ hands = task(implementation = _impl, summary = "x")
     drop(write);
     let got = messages(read);
     let group = child.id() as i32;
-    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
-    std::thread::sleep(Duration::from_millis(200));
+    let kept_whole = || {
+        records(dir.path()).first().is_some_and(|(entry, _)| {
+            std::fs::read_to_string(entry.join("ui.jsonl"))
+                .is_ok_and(|ui| ui.contains(r#"["whole""#))
+        })
+    };
+    wait_until(&mut child, "the whole line in ui.jsonl", kept_whole);
     // SAFETY: signals to the group this test started, as the TUI's Ctrl+C.
     unsafe { libc::kill(-group, libc::SIGINT) };
     std::thread::sleep(Duration::from_millis(300));
@@ -1953,9 +2197,10 @@ hands = task(implementation = _impl, summary = "x")
 /// A run whose handed-over program ended (once the TUI saw `replaced`, its
 /// `go.txt`, so the run was waiting on it) while a grandchild ignoring
 /// SIGINT still writes to its pipe, the CLI's signal watch slow or not
-/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`): a stop then, and a second one,
-/// end the run's wait at once, the run ending with the program's code and
-/// not cancelled, as its record says and its `exit` tells the TUI.
+/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`): a stop once the run judged
+/// that end (its record has the program's code), and a second one, end
+/// the run's wait at once, the run ending with the program's code and not
+/// cancelled, as its record says and its `exit` tells the TUI.
 #[test]
 fn a_stop_after_a_handed_over_program_ended_keeps_its_code() {
     let dir = with_task(
@@ -1966,7 +2211,7 @@ fn a_stop_after_a_handed_over_program_ended_keeps_its_code() {
 hands = task(implementation = _impl, summary = "x")
 "#,
     );
-    for delay in [None, Some("300")] {
+    for (run, delay) in [None, Some("300")].into_iter().enumerate() {
         for file in ["done.txt", "go.txt"] {
             let _ = std::fs::remove_file(dir.path().join(file));
         }
@@ -1992,7 +2237,16 @@ hands = task(implementation = _impl, summary = "x")
         }
         std::fs::write(dir.path().join("go.txt"), "go").expect("go.txt");
         wait_lines(&mut child, &dir.path().join("done.txt"), 1);
-        std::thread::sleep(Duration::from_millis(150));
+        // The run judged the program's end, and wrote it to this run's
+        // record, before the stop comes.
+        let judged = || {
+            records(dir.path())
+                .iter()
+                .filter(|(_, r)| r["exit_code"] == 5)
+                .count()
+                > run
+        };
+        wait_until(&mut child, "the program's code in the record", judged);
         // SAFETY: signals to the group this test started, as the TUI's
         // Ctrl+C.
         unsafe { libc::kill(-group, libc::SIGINT) };
