@@ -1246,6 +1246,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("fit cuts by cells", fit("ab✅✅✅", 6), "ab✅… ")
     _eq("a wide character never straddles the edge", fit("a✅b", 2), "a…")
     _eq("an emoji selector widens the character before it", text_width("⚠️ x"), 4)
+    _eq("Unicode 16 and 17 emoji are two cells, never cut in half", (text_width("🫩🫪"), fit("🫩🫪", 3)), (4, "🫩…"))
     _eq("a long line is cut by cells", fit("✅" * 5000, 7), "✅✅✅…")
     _eq("zero-width marks past the measured head", fit("a" + "\u0301" * 50 + "b", 3), "a" + "\u0301" * 50 + "b ")
     _eq("everything fits: no scrollbar", scrollbar(10, 10, 0), None)
