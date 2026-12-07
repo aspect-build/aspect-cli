@@ -1134,7 +1134,7 @@ def _run_layers(ctx):
         _eq("the ended header fits %d" % cols, text_width(head(ended, cols)) <= cols, True)
 
     # Another run shown while one goes: nothing of the run going.
-    aside = dict(ended, child = _going_child(argv = ["aspect", "test", "//t:all"]), aside = _screen(ctx, ["y"], progress = ["[4 / 14] 1 action running"]), frames = 0)
+    aside = dict(ended, child = _going_child(argv = ["aspect", "test", "//t:all"]), aside = _screen(ctx, ["y"], progress = ["[4 / 14] 1 action running"]))
     _eq("nothing of the run going", (head(aside, 120).startswith(" ✔ aspect build //app:bin"), "running" in head(aside, 120)), (True, False))
 
 def _pane_and_stop(ctx):
@@ -1149,7 +1149,7 @@ def _pane_and_stop(ctx):
     `_loop`'s), as End does not. A second Ctrl+C just after a stop, on a
     run's view, is the stop's own: it neither goes back nor leaves."""
     lines = tui_pane.testonly_pane_lines
-    state = _screen(ctx, ["line %d" % i for i in range(60)], building = False, now_ms = 63000, task_start_ms = 0, frames = 0)
+    state = _screen(ctx, ["line %d" % i for i in range(60)], building = False, now_ms = 63000, task_start_ms = 0)
     state["child"] = {"done": False, "task_id": "", "has_record": False}
     state["main_pane"] = tui_pane.new_pane()
     state["main_pane"]["blocks"] = [{"kind": "run", "input": "~/ws ⬢ aspect lines", "live": True, "lines": [], "outcome": "", "record": None, "run": None}]
@@ -1263,7 +1263,6 @@ def _impl(ctx: TaskContext) -> int:
         "phase": "",
         "start_ms": 0,
         "now_ms": 3000,
-        "frames": 1,
         "progress": ["[1 / 2] 1 action running", "    Compiling a.cc; 1s"],
         "log": ["INFO: one", "ERROR: two"],
         "scroll": 0,
@@ -1287,6 +1286,13 @@ def _impl(ctx: TaskContext) -> int:
     for want in ["aspect build", "Compiling a.cc", "Running (1)", "ERROR: two", "Esc back"]:
         if want not in _visible(screen):
             fail("render: %r missing" % want)
+
+    # The header's spinner turns by the run's clock: the next glyph 100 ms on.
+    spin = lambda st: _frame_text(render(st, 100, 30)).split("\n")[0].strip(" ")[:1]
+    _eq("the spinner at the run's time", spin(state), "⠋")
+    state["now_ms"] = 3100
+    _eq("the spinner a step on, 100 ms later", spin(state), "⠙")
+    state["now_ms"] = 3000
     state["filter"] = "errors"
     if "INFO: one" in render(state, 100, 30) or "errors only" not in render(state, 100, 30):
         fail("render: errors only still shows INFO, or its title is missing")
@@ -1399,7 +1405,7 @@ def _impl(ctx: TaskContext) -> int:
     # how, its time as the history writes one, and its ID where it keeps a
     # record (one that keeps none has an ID nothing finds).
     run_line = tui_pane.run_line
-    linked = _screen(ctx, ["x"], ended = True, building = False, now_ms = 41234, task_start_ms = 0, frames = 0)
+    linked = _screen(ctx, ["x"], ended = True, building = False, now_ms = 41234, task_start_ms = 0)
     linked.update(child = {"task_id": "4abdb61f-983f-4616-904f-edc5225f8af4", "done": True, "record": {"argv": ["aspect", "x"]}})
     _eq("ended", _visible(run_line(linked, linked, False, ("✗ exit 1", "error"))), "└ ✗ exit 1 · 41.2s · 4abdb61f")
     linked["child"]["record"] = None
@@ -1789,7 +1795,7 @@ def _impl(ctx: TaskContext) -> int:
     many["selected"] = 9
     shown_last = plain_rows(many, 4)
     _eq("the last chosen: what is above, nothing below", (shown_last[0], shown_last[-1].startswith("✗ //m:9")), ("… 7 earlier", True))
-    tiny = dict(many, logged_index = None, selected = 0, task = "t", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = [], ended = False)
+    tiny = dict(many, logged_index = None, selected = 0, task = "t", phase = "", start_ms = 0, now_ms = 0, progress = [], pages = [], ended = False)
 
     # Its text as drawn: on the chosen tint, colours sit between its words.
     short = _visible(render(dict(tiny, tab = "failures", focus = "failures"), 80, 12))
@@ -1817,7 +1823,7 @@ def _impl(ctx: TaskContext) -> int:
     many["selected"] = 5
     middle = plain_rows(many, 4)
     _eq("in the middle: both", (middle[0], middle[-1], len(middle)), ("… 4 earlier", "… 4 more", 4))
-    browse.update(task = "test", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = [])
+    browse.update(task = "test", phase = "", start_ms = 0, now_ms = 0, progress = [], pages = [])
     _open_view = on_key(browse, "enter", 10)
     drawn = render(browse, 100, 30)
     for want in ["▹ //t:t ", "Esc close", "FAIL: boom"]:
@@ -2548,7 +2554,7 @@ def _impl(ctx: TaskContext) -> int:
 
     # Small terminals: counts whole, the title kept, an action's age kept,
     # the keys row always there.
-    small = _screen(ctx, ["INFO: x"], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, progress = ["[3 / 9] 2 actions running", "    Executing genrule //examples/full_screen:broken; 2s darwin-sandbox"])
+    small = _screen(ctx, ["INFO: x"], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, progress = ["[3 / 9] 2 actions running", "    Executing genrule //examples/full_screen:broken; 2s darwin-sandbox"])
     small["counts"] = dict(new_counts(), configured = 3, built = 2, failed = 1)
     small["fails"] = [{"kind": "action", "label": "//examples/full_screen:broken", "detail": "Genrule", "files": [], "output": "o", "success": False}]
     at80 = _visible(render(small, 80, 24))
@@ -2579,17 +2585,17 @@ def _impl(ctx: TaskContext) -> int:
         _eq("%r at %d joins to itself" % (text, width), "".join([p for p, _ in pieces]), text)
         _eq("%r at %d: each row's start where it is" % (text, width), [text[at:at + len(p)] for p, at in pieces], [p for p, _ in pieces])
     long = "src/a.cc:1:2: error: " + "x" * 100 + " THE_END"
-    wide = _screen(ctx, ["INFO: before", long], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True)
+    wide = _screen(ctx, ["INFO: before", long], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True)
     drawn = _visible(render(wide, 40, 12))
     _eq("its end shows", "THE_END" in drawn, True)
     on_key(wide, "w", 10)
     _eq("w cuts it", ("THE_END" in _visible(render(wide, 40, 12)), wide["wrap"]), (False, False))
     on_key(wide, "w", 10)
-    many_long = _screen(ctx, ["line %d " % i + "y" * 60 for i in range(20)], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True)
+    many_long = _screen(ctx, ["line %d " % i + "y" * 60 for i in range(20)], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True)
     on_key(many_long, "g", 10)
     top = _visible(render(many_long, 40, 12)).split("\n")
     _eq("at the top, the oldest line from its first row", len([r for r in top if "line 0 " in r]), 1)
-    linked_long = _screen(ctx, ["see https://x.test/" + "a" * 60], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True, line_links = {"see https://x.test/" + "a" * 60: [[4, 79, "https://x.test/" + "a" * 60]]})
+    linked_long = _screen(ctx, ["see https://x.test/" + "a" * 60], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True, line_links = {"see https://x.test/" + "a" * 60: [[4, 79, "https://x.test/" + "a" * 60]]})
     linked_rows = render(linked_long, 40, 12)
     _eq("a link carried onto each of its rows", linked_rows.count("\x1b]8;;https://x.test/"), 3)
     linked_long.update(ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], ran))
@@ -2603,7 +2609,7 @@ def _impl(ctx: TaskContext) -> int:
     # A 2-cell character with one cell left on its row starts the next:
     # the blank it leaves is padding, not the line's, and a copy skips it.
     cjk = "a" * 35 + "中文" + "b" * 10
-    cjk_long = _screen(ctx, [cjk], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True, ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], ran))
+    cjk_long = _screen(ctx, [cjk], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True, ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], ran))
     cjk_rows = _visible(render(cjk_long, 40, 12)).split("\n")
     first = cjk_long["pane"][0]
     _eq("the 2-cell character on the next row, a blank left", (cjk_rows[first].rstrip("\r"), cjk_rows[first + 1].startswith("│ 中文b")), ("│ " + "a" * 35 + "  │", True))
@@ -2624,12 +2630,12 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a timeout says how long", "test · timed out after 4.0s" in rows[1], True)
 
     # A run's slowest actions once it has ended; the critical path in Metrics.
-    timed = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False)
+    timed = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False)
     note_progress(timed, ["[1 / 3] 2 actions running", "    Compiling a.cc; 3s local", "    Linking b; 1s local"])
     note_progress(timed, ["[2 / 3] 1 action running", "    Compiling a.cc; 9s local"])
     add_lines(timed, ["INFO: Elapsed time: 12.0s, Critical Path: 9.2s"])
     _eq("the slowest, not the critical path", slowest_rows(timed), ["Compiling a.cc; 9s", "Linking b; 1s"])
-    done = dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = [])
+    done = dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, progress = [], pages = [])
     _eq("the critical path in Metrics alone, not Results", ("Critical path" in _visible(render(done, 120, 30)), "critical path 9.2s" in " ".join([" ".join(_visible(l).split()) for l in metrics_lines(done)])), (False, True))
     timed.update(ended = True, progress = [])
     _eq("shown once the build is done", "Slowest" in _visible(render(timed, 100, 30)), True)
@@ -2638,7 +2644,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("its overflow counted from what it lists", [r for r in _visible(render(timed, 60, 14)).split("\n") if "more" in r and "-" in r], [])
 
     # A successful action's output folds under its INFO: From; Ctrl+O shows it.
-    fold = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True)
+    fold = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True)
     add_lines(fold, ["INFO: From Compiling a.cc:", "a.cc:1: warning: x", "a.cc:2: note: y", "INFO: Build completed", "ERROR: b failed", "b.cc:1: error: z"])
     drawn = _visible(render(fold, 80, 14))
     _eq("folded to a count", ("+2 lines (^O shows them)" in drawn, "warning: x" in drawn, "b.cc:1: error: z" in drawn), (True, False, True))
@@ -2661,7 +2667,7 @@ def _impl(ctx: TaskContext) -> int:
         rows = _visible(render(st, 80, 20)).split("\n")
         return [i for i, r in enumerate(rows) if text in r]
 
-    blocks = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True, mouse = True)
+    blocks = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True, mouse = True)
     add_lines(blocks, ["INFO: From Compiling a.cc:", "a.cc:1: warning: x", "a.cc:2: note: y", "INFO: From Compiling b.cc:", "b.cc:1: warning: w", "INFO: Build completed"])
     _eq("a click says so", _row_of_text(blocks, "+2 lines (click or ^O shows them)") != [], True)
     before = _row_of_text(blocks, "INFO: From Compiling a.cc:")
@@ -2730,7 +2736,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a tool's warning under INFO: From is no warning of Bazel's", "a.cc:1: warning: x" in _visible(render(fold, 80, 14)), False)
 
     # A jump to a match lands on it with long lines wrapped.
-    wrapped = _screen(ctx, ["short %d" % i for i in range(40)] + ["needle here"] + ["x" * 300] * 59, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True)
+    wrapped = _screen(ctx, ["short %d" % i for i in range(40)] + ["needle here"] + ["x" * 300] * 59, task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True)
     page = output_height(wrapped, 80, 30)
     on_key(wrapped, "/", page)
     for c in "needle".elems():
@@ -2749,7 +2755,7 @@ def _impl(ctx: TaskContext) -> int:
     # The match stays drawn on the frames after its jump, and a resize
     # centres it again.
     def _held(log, query, steps, label):
-        st = _screen(ctx, log, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False)
+        st = _screen(ctx, log, task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False)
         page = output_height(st, 80, 30)
         render(st, 80, 30)
         on_key(st, "/", page)
@@ -2786,7 +2792,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("and after", current[:20] in _visible(render(stepped, 60, 20)), True)
 
     # A search from a folded view starts where the view was, in lines.
-    origin = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True)
+    origin = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, pages = [], ended = False, zoom = True)
     lines = ["A match"]
     for b in range(50):
         lines += ["INFO: From Step %d:" % b] + [("C match" if b == 30 and i == 4 else "out %d %d" % (b, i)) for i in range(8)]

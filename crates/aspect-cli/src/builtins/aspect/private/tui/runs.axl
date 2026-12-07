@@ -227,7 +227,6 @@ def new_ui(**fields) -> dict:
     test pins it."""
     ui = dict(
         screen = None,
-        frames = 0,
         filter = "all",
         search = _new_search(),
         re = None,

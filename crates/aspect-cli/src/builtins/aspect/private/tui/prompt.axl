@@ -89,9 +89,6 @@ _ONE_AT_A_TIME_NOTE = "one command at a time"
 # `short`).
 _REFUSAL_SHORT = {EXPANDS_ONLY: ["only $NAME expands", "$NAME only"], ONE_COMMAND: ["use your shell"]}
 
-# The spinner of a run going, as the run view's header has it.
-_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-
 # The keys at the prompt, as `?` lists them, named as a PC keyboard names
 # them (`keys_screen` names them as this machine's does, `help_list`).
 PROMPT_HELP = [
@@ -652,8 +649,8 @@ def _running_row(state: dict, cols: int) -> str:
     spinner and how far it is (`▶`'s words in its block: its actions done,
     else its phase) and how long its task has gone, from the task's start
     (no time while it is starting, `task_elapsed_ms`)."""
-    spin = _SPINNER[state.get("frames", 0) % len(_SPINNER)]
     run = tui_child.child_run(state)
+    spin = tui_actions.spinner_glyph(run["now_ms"])
     task = printable(run.get("task") or "", keep = "")
     status = tui_actions.phase_status(run, False)
     what = status[0] if status else (run.get("phase") or "running")

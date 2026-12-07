@@ -633,6 +633,8 @@ def _test_running(ctx):
     running = _rows(state, 80)[1]
     _eq("its command after ⬢ aspect, no cursor: the words before the first flag, no secret", running.startswith("⬢ aspect build //pkg:slow …"), True)
     _eq("its spinner and how far it is at the box's right end", (running.endswith("running · 0s") or running.endswith("· 0s"), _SPIN in running), (True, True))
+    state["now_ms"] += 100
+    _eq("its spinner a step on, 100 ms later by the run's clock", "⠙" in _rows(state, 80)[1], True)
     for key in ["x", "esc", "ctrl-d", "up"]:
         _eq("%s: said only" % key, (prompt_key(state, key), prompt["note"]), (None, "run in progress · ^C to stop"))
         _eq("%s: as a warning" % key, tui_prompt.foot_note(state)[1], "warning")

@@ -27,6 +27,7 @@ once and waited for first).
 """
 
 load("@std//time.axl", "monotonic", "now_ms", "sleep")
+load("./actions.axl", "tui_actions")
 load("./child.axl", "tui_child")
 load("./keys.axl", "tui_keys")
 load("./pane.axl", "tui_pane")
@@ -58,6 +59,9 @@ render = tui_render.render
 _MIN_COLS = 40
 
 _MIN_ROWS = 12
+
+# The spinner's step (`actions.axl`).
+_SPIN_MS = tui_actions.SPIN_MS
 
 # How long into a run the TUI polls its keys quickly, until its first line
 # of Bazel's.
@@ -483,14 +487,14 @@ def _loop(ctx, state: dict) -> int:
                 state["screen"].write(frame)
                 state["drawn"] = frame
             state["drawn_ms"] = now
-            state["frames"] = state.get("frames", 0) + 1
         page = page_of(state, cols, rows)
 
         # The keys typed since the last frame, the first waited for: a
         # moment until a run's first line of Bazel's, so it shows at once,
-        # for its first few seconds at most.
+        # for its first few seconds at most; else until the spinner's next
+        # step, so a run going shows each glyph.
         starting = tui_child.child_running(state) and not child.get("bazel_seen") and now_ms() - child["started_ms"] < _FAST_WAIT_MS
-        wait = 20 if starting else 100
+        wait = 20 if starting else _SPIN_MS - now % _SPIN_MS
         for i in range(_KEYS_PER_FRAME):
             key = state["screen"].key(timeout_ms = wait if i == 0 else 0)
             if key == None:

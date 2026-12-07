@@ -1,6 +1,7 @@
 """The TUI's Actions and Tests rows: Bazel's progress, what ran and
-what a cache gave (`action_split`), the running and slowest actions, and
-the Metrics tab's actions."""
+what a cache gave (`action_split`), the running and slowest actions,
+the Metrics tab's actions, and the spinner of a run going
+(`spinner_glyph`)."""
 
 load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
@@ -24,10 +25,21 @@ _progress_counts = failure_records.progress_counts
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
+# How long the spinner shows each glyph. The glyph follows the clock, so a
+# slow frame skips glyphs rather than slowing the spin; the TUI's loop wakes
+# on each step (`app.axl`).
+_SPIN_MS = 100
+
 # How old, in seconds, a running action is coloured slow, and stuck.
 _SLOW_S = 60
 
 _STUCK_S = 300
+
+def spinner_glyph(now_ms: int) -> str:
+    """The spinner's glyph at `now_ms`, a run's time by the TUI's clock: a
+    step every `_SPIN_MS`, so it turns at one rate however often frames
+    are drawn."""
+    return _SPINNER[now_ms // _SPIN_MS % len(_SPINNER)]
 
 def status_row(progress: list) -> int:
     """Where Bazel's `[done / total]` status line is in its progress area:
@@ -1413,7 +1425,8 @@ tui_actions = namespace(
     testonly_shares = shares,
     slowest_rows = slowest_rows,
     slowest_title = slowest_title,
-    SPINNER = _SPINNER,
+    SPIN_MS = _SPIN_MS,
+    spinner_glyph = spinner_glyph,
     testonly_status_row = status_row,
     count_rows = count_rows,
     test_progress = test_progress,
