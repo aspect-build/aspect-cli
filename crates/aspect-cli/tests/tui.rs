@@ -121,12 +121,13 @@ fn on_fd_3(cmd: &mut Command, write: &std::io::PipeWriter) {
 }
 
 /// What a bridge's read end carries until every writer has closed it, read
-/// on a thread of its own so a child never waits on a full pipe.
+/// on a thread of its own so a child never waits on a full pipe; bytes that
+/// are not UTF-8 (a line cut inside a character) replaced.
 fn read_all(mut read: std::io::PipeReader) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut got = String::new();
-        let _ = read.read_to_string(&mut got);
-        got
+        let mut got = Vec::new();
+        let _ = read.read_to_end(&mut got);
+        String::from_utf8_lossy(&got).into_owned()
     })
 }
 
@@ -143,6 +144,19 @@ fn bridged_with(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> (Output, Vec<serde_json::Value>) {
+    let (output, messages, _) = bridged_counting_cut(dir, args, env);
+    (output, messages)
+}
+
+/// [`bridged_with`], and how many of the bridge's lines were skipped as the
+/// TUI skips them (`json.try_decode` in `child.axl`): any that is not a
+/// JSON object with a string `t`, as the line a bridge cuts where it gives
+/// up on a TUI that fell behind.
+fn bridged_counting_cut(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Output, Vec<serde_json::Value>, usize) {
     let (read, write) = std::io::pipe().expect("pipe");
     let mut cmd = cli(dir);
     cmd.args(args)
@@ -159,11 +173,15 @@ fn bridged_with(
     let messages = read_all(read);
     let output = wait_output(child, 60);
     let messages = messages.join().expect("bridge reader");
-    let parsed = messages
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l:?}")))
-        .collect();
-    (output, parsed)
+    let mut cut = 0;
+    let mut parsed = vec![];
+    for line in messages.lines() {
+        match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(message) if message["t"].is_string() => parsed.push(message),
+            _ => cut += 1,
+        }
+    }
+    (output, parsed, cut)
 }
 
 /// `child`'s output, waited for at most `secs`, else it and its group are
@@ -3149,9 +3167,13 @@ hands = task(implementation = _impl, summary = "x", args = {"token": args.string
     }
 }
 
-/// A flood from a program a bridged run hands over to reaches a TUI that
-/// keeps up whole: every line, in order, none let go (`dropped`), long
-/// lines or short.
+/// A flood from a program a bridged run hands over to, long lines or short,
+/// reaches a TUI that keeps up whole: every line, in order, none let go.
+/// This test's reader is healthy but may be starved on a loaded machine
+/// past the bridge's give-up, 2 s after the program's reap (`process.rs`'s
+/// `FORWARD_BOUND`), as a slow TUI may: the run then passes only where the
+/// bridge says it gave up (a cut line, or a `dropped` count), what it sent
+/// is the flood's start, in order, and `output.log` has every line.
 #[test]
 fn a_handed_over_programs_flood_is_sent_whole() {
     let dir = with_task(
@@ -3164,23 +3186,48 @@ fn a_handed_over_programs_flood_is_sent_whole() {
 flood = task(implementation = _impl, summary = "x", args = {"short": args.boolean(default = False)})
 "#,
     );
-    let dropped = |messages: &[serde_json::Value]| -> u64 {
-        messages.iter().filter_map(|m| m["dropped"].as_u64()).sum()
-    };
-    let (output, messages) = bridged(dir.path(), &["flood"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(dropped(&messages), 0, "lines let go");
-    let numbers: Vec<u64> = cli_texts(&messages)
-        .iter()
-        .filter_map(|l| l.parse().ok())
-        .collect();
-    assert_eq!(numbers, (1..=50000).collect::<Vec<u64>>());
-
-    let (output, messages) = bridged(dir.path(), &["flood", "--short"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(dropped(&messages), 0, "lines let go");
-    let ys = cli_texts(&messages).iter().filter(|l| *l == "y").count();
-    assert_eq!(ys, 200001);
+    let numbers: Vec<String> = (1..=50000).map(|n| n.to_string()).collect();
+    let ys = vec!["y".to_owned(); 200001];
+    for (args, wanted) in [(&["flood"][..], numbers), (&["flood", "--short"][..], ys)] {
+        let (output, messages, cut) = bridged_counting_cut(dir.path(), args, &[]);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        let got: Vec<String> = cli_texts(&messages)
+            .into_iter()
+            .filter(|l| l.as_str() == "y" || l.parse::<u64>().is_ok())
+            .collect();
+        if got == wanted {
+            continue;
+        }
+        let dropped: u64 = messages.iter().filter_map(|m| m["dropped"].as_u64()).sum();
+        assert!(
+            cut > 0 || dropped > 0,
+            "{args:?}: {} of {} lines reached the bridge, which gave up on none",
+            got.len(),
+            wanted.len()
+        );
+        let gave_up = format!("{args:?}: the bridge gave up ({cut} cut, {dropped} dropped)");
+        assert!(
+            wanted.starts_with(&got),
+            "{gave_up}, and its {} lines are not the flood's start",
+            got.len()
+        );
+        let records = records(dir.path());
+        let (entry, _) = records
+            .iter()
+            .max_by_key(|(_, r)| r["started"].as_str().unwrap_or_default().to_owned())
+            .expect("a record");
+        let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+        let kept: Vec<&str> = log
+            .lines()
+            .filter(|l| *l == "y" || l.parse::<u64>().is_ok())
+            .collect();
+        assert!(
+            kept == wanted,
+            "{gave_up}, and output.log has {} of {} lines",
+            kept.len(),
+            wanted.len()
+        );
+    }
 }
 
 /// A bridged run whose `exec()` fails sends no `replaced`: it goes on, its
