@@ -140,7 +140,7 @@ headed_row = tui_render.testonly_headed_row
 details_lines = tui_render.testonly_details_lines
 links_row = tui_render.testonly_links_row
 metrics_lines = tui_render.testonly_metrics_lines
-render = tui_testing.render_text
+render = tui_testing.render_checked
 results_capacity = tui_render.testonly_results_capacity
 scrollbar = tui_render.testonly_scrollbar
 scrolled_rows = tui_render.testonly_scrolled_rows
@@ -245,11 +245,13 @@ def _narrow_failure_rows(ctx):
     _eq("too narrow for the label", headed_row("✗", "//pkg/sub:a_long_target_name", details, 16), ("✗ //pkg/su…_name", "//pkg/su…_name"))
 
 def _rows_end_reset(ctx):
-    """A frame's rows leave nothing set for the row below (every `render`
-    the suites call is checked so, by `tui_testing.render_text`), as `left_set`
-    reads a row: an SGR colour or attribute still on, or an OSC 8 link
-    still open, whatever closes it (a reset, its own off code, a link's
-    empty URL, ST or BEL)."""
+    """A frame's rows leave nothing open for the row below and hold
+    nothing only the runtime writes (every `render` the suites call is
+    checked so, by `tui_testing.render_checked`), as `_scan` reads a row:
+    an SGR colour or attribute still on, or an OSC 8 link still open,
+    whatever closes it (a reset, its own off code, a link's empty URL, ST
+    or BEL); a cursor move, a clear, another OSC or a control character.
+    A sequence it cannot read fails, naming it."""
     for row, want in [
         ("plain", []),
         ("\x1b[31mred\x1b[0m", []),
@@ -263,9 +265,24 @@ def _rows_end_reset(ctx):
         ("\x1b]8;;https://x.test\x1b\\x", ["link"]),
         ("\x1b]8;;https://x.test\x1b\\x\x1b]8;;\x1b\\", []),
         ("\x1b]8;id=1;https://x.test\x07x\x1b]8;;\x07", []),
-        ("\x1b]22;pointer\x1b\\x\x1b[7m", ["inverse"]),
     ]:
-        _eq("left set by %r" % row, tui_testing.left_set(row), want)
+        _eq("left open by %r" % row, tui_testing.left_open(row), want)
+    for row, want in [
+        ("\x1b[31mred\x1b[0m \x1b]8;;u\x07link\x1b]8;;\x07", []),
+        ("a\rb\nc\td", ["\t", "\n", "\r"]),
+        ("a\x1b[2;1Hb\x1b[K\x1b[J", ["\x1b[2;1H", "\x1b[K", "\x1b[J"]),
+        ("\x1b]22;pointer\x1b\\x\x1b7", ["\x1b]22;pointer", "\x1b7"]),
+    ]:
+        _eq("stray in %r" % row, tui_testing.strays(row), want)
+    for row, want in [
+        ("\x1b]8;x", "an OSC sequence with no end"),
+        ("\x1b]8;x\x07", "an OSC 8 sequence without its parameters and URL"),
+        ("\x1b[>4;2m", "an SGR sequence not known"),
+        ("\x1b[31", "a CSI sequence with no end"),
+        ("\x1b[60m", "SGR 60 not known"),
+    ]:
+        err, _ = catch(tui_testing.left_open, row)
+        _eq("%r fails saying %r" % (row, want), err != None and want in err.message, True)
 
 def _draws(ctx):
     """The TUI's frame reaches the screen as its rows (`screen.draw`): every

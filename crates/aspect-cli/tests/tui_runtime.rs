@@ -3818,11 +3818,16 @@ t = task(implementation = _impl, summary = "x")
     assert!(mouse < frame, "{after:?}");
 }
 
-/// A frame of rows, drawn on a terminal of `cols` by `rows`: the header,
-/// a log from line `top` (a wide character on every fourth line), a row
-/// with a link (OSC 8) unless `link` is false, and the keys row; its
-/// header alone when `short`.
+/// A task drawing frames of rows (`screen.draw()`), each kept in
+/// `drawn.json` as `[cols, rows, frame, fresh]`, `fresh` for the first
+/// frame on a screen taken anew. `_frame` is the header, a log from line
+/// `top` (a wide character on every fourth line), a row with a link (OSC
+/// 8) unless `link` is false, and the keys row; its header alone when
+/// `short`. `_FIXED` is a frame the same at any size, drawn on both sides
+/// of a resize the test makes once it sees `RESIZE-ME`.
 const DRAWN_FRAMES_AXL: &str = r#"load("@std//time.axl", "sleep")
+
+_FIXED = ["RESIZE-ME", "\x1b[1mfixed\x1b[0m", "the same", "at any size"]
 
 def _frame(cols, height, top, spin, link = True, short = False):
     rows = ["\x1b[44m\x1b[97m header %dx%d \x1b[0m %s" % (cols, height, ["-", "\\", "|", "/"][spin % 4])]
@@ -3832,17 +3837,20 @@ def _frame(cols, height, top, spin, link = True, short = False):
     rows.append("\x1b[7m keys \x1b[0m")
     return rows[:1] if short else rows
 
-def _draw(drawn, screen, top, spin, **kw):
+def _show(drawn, screen, rows, fresh = False):
     cols, height = screen.size()
-    rows = _frame(cols, height, top, spin, **kw)
     screen.draw(rows)
-    drawn.append([cols, height, rows])
+    drawn.append([cols, height, rows, fresh])
+
+def _draw(drawn, screen, top, spin, fresh = False, **kw):
+    cols, height = screen.size()
+    _show(drawn, screen, _frame(cols, height, top, spin, **kw), fresh)
 
 def _impl(ctx):
     drawn = []
     screen = ctx.std.term.take(alternate = True, interrupts = False)
     for top in range(4):
-        _draw(drawn, screen, top, top)
+        _draw(drawn, screen, top, top, fresh = top == 0)
     _draw(drawn, screen, 3, 4)
     _draw(drawn, screen, 3, 4, link = False)
     _draw(drawn, screen, 3, 4, short = True)
@@ -3852,18 +3860,18 @@ def _impl(ctx):
     screen.mouse(False)
     _draw(drawn, screen, 3, 6)
     size = screen.size()
-    screen.draw(["RESIZE-ME"])
-    drawn.append([size[0], size[1], ["RESIZE-ME"]])
+    _show(drawn, screen, _FIXED)
     for _ in range(3000):
         if screen.size() != size:
             break
         sleep(10)
+    _show(drawn, screen, _FIXED)
     _draw(drawn, screen, 4, 7)
     _draw(drawn, screen, 5, 7)
     screen.release()
     ctx.std.process.command("sh").args(["-c", "echo LENT-RAN"]).run_with_terminal()
     screen = ctx.std.term.take(alternate = True, interrupts = False)
-    _draw(drawn, screen, 5, 8)
+    _draw(drawn, screen, 5, 8, fresh = True)
     _draw(drawn, screen, 6, 8)
     ctx.std.fs.write("drawn.json", json.encode(drawn))
     screen.release()
@@ -3885,9 +3893,11 @@ fn shown_lines(parser: &vt100::Parser) -> Vec<Vec<u8>> {
 /// row changing, a frame of fewer rows and one of more again, the mouse
 /// taken and given back, a resize, and the screen released for a program
 /// lent the terminal and taken again. Every row is written on the first
-/// frame and the first after `mouse()`, a resize or a take, and only the
-/// row that changed when one did: a link on a row left alone is not sent
-/// again.
+/// frame, the first after a take, and the first after a resize though its
+/// rows are the ones drawn before it; only the row that changed when one
+/// did, so a link on a row left alone is not sent again; and nothing at
+/// all for a frame unchanged on a screen the same size, the mouse taken
+/// in between or not.
 #[test]
 fn drawn_rows_show_what_the_whole_frame_shows() {
     let dir = with_task(DRAWN_FRAMES_AXL);
@@ -3922,16 +3932,27 @@ fn drawn_rows_show_what_the_whole_frame_shows() {
     let text = cli.text();
     assert_eq!(status.code(), Some(0), "{text:?}");
     assert!(text.contains("LENT-RAN"), "{text:?}");
-    let drawn: Vec<(u16, u16, Vec<String>)> = serde_json::from_str(
+    let drawn: Vec<(u16, u16, Vec<String>, bool)> = serde_json::from_str(
         &std::fs::read_to_string(dir.path().join("drawn.json")).expect("drawn.json"),
     )
     .expect("drawn frames");
     let seen = cli.seen.lock().unwrap().clone();
 
+    // The frames that write anything: all but one the same as the frame
+    // before it, at the same size, on the same screen.
+    let unchanged = |i: usize| {
+        let (cols, height, rows, fresh) = &drawn[i];
+        i > 0 && !fresh && {
+            let (c, h, r, _) = &drawn[i - 1];
+            (c, h, r) == (cols, height, rows)
+        }
+    };
+    let writing: Vec<usize> = (0..drawn.len()).filter(|&i| !unchanged(i)).collect();
+
     // Each synchronized update is a frame; the release's own `?2026l`
     // closes none.
     let mut terminal = vt100::Parser::new(24, 80, 0);
-    let mut frames: Vec<&[u8]> = vec![];
+    let mut frames: Vec<(usize, &[u8])> = vec![];
     let (mut at, mut begun, mut resized) = (0, None, false);
     while let Some(next) = find(&seen[at..], b"\x1b[?2026").map(|p| at + p) {
         let end = next + b"\x1b[?2026h".len();
@@ -3939,11 +3960,11 @@ fn drawn_rows_show_what_the_whole_frame_shows() {
         match (seen[end - 1], begun) {
             (b'h', None) => begun = Some(end),
             (b'l', Some(from)) => {
-                let i = frames.len();
-                frames.push(&seen[from..next]);
-                let (cols, height, rows) = drawn
-                    .get(i)
-                    .unwrap_or_else(|| panic!("frame {i} was never drawn"));
+                let i = *writing
+                    .get(frames.len())
+                    .unwrap_or_else(|| panic!("update {} for no frame", frames.len()));
+                frames.push((i, &seen[from..next]));
+                let (cols, height, rows, _) = &drawn[i];
                 let mut whole = vt100::Parser::new(*height, *cols, 0);
                 let mut bytes = b"\x1b[H".to_vec();
                 let joined: Vec<String> = rows.iter().map(|r| format!("\x1b[K{r}")).collect();
@@ -3969,28 +3990,37 @@ fn drawn_rows_show_what_the_whole_frame_shows() {
         at = end;
     }
     assert!(resized, "no frame ended where the resize came");
-    assert_eq!(frames.len(), drawn.len(), "{text:?}");
-    let written = |i: usize| frames[i].windows(3).filter(|w| w == b"\x1b[K").count();
+    assert_eq!(
+        frames.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        writing,
+        "the frames that wrote: {text:?}"
+    );
+    assert_eq!(writing.len(), drawn.len() - 1, "one frame unchanged");
+    assert!(unchanged(8), "the frame after mouse(True) is unchanged");
+    let written = |i: usize| {
+        let (_, bytes) = frames.iter().find(|(f, _)| *f == i).expect("written");
+        bytes.windows(3).filter(|w| w == b"\x1b[K").count()
+    };
     let all = |i: usize| drawn[i].2.len();
     for (i, why) in [
         (0, "the first"),
-        (8, "after mouse(True)"),
-        (9, "after mouse(False)"),
-        (11, "after a resize"),
-        (13, "after a take"),
+        (11, "after a resize, unchanged"),
+        (14, "after a take"),
     ] {
         assert_eq!(written(i), all(i), "every row of frame {i}, {why}");
     }
     assert_eq!(written(4), 1, "the spinner's row alone");
     let link = b"\x1b]8;;https://x.test/doc";
+    let (_, spun) = frames.iter().find(|(f, _)| *f == 4).expect("frame 4");
     assert!(
-        find(frames[4], link).is_none(),
+        find(spun, link).is_none(),
         "a link not changed is sent again"
     );
     assert_eq!(written(5), 1, "the link's row alone");
     assert_eq!(written(6), 0, "a frame of the header alone, unchanged");
-    assert_eq!(written(12), 27, "a log scrolled: each of its lines");
-    assert_eq!(written(14), 27, "a log scrolled after a take");
+    assert_eq!(written(9), 1, "the spinner alone, after the mouse");
+    assert_eq!(written(13), 27, "a log scrolled: each of its lines");
+    assert_eq!(written(15), 27, "a log scrolled after a take");
 }
 
 /// Where `what` first is in `bytes`.

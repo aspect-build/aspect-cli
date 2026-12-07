@@ -1,8 +1,8 @@
 """Helpers the TUI's test suites share: an empty environment, a
 whole state over a console (`_screen`), a frame as one text
-(`_render_text`), a drawn row without its escapes, what a row leaves set
-for the row below it (`_left_set`), and the build metrics a few tests
-read."""
+(`_render_checked`), a drawn row without its escapes, what a row leaves
+open for the row below it and holds that a row may not (`_scan`), and the
+build metrics a few tests read."""
 
 load("@std//theme.axl", "theme")
 load("./render.axl", "tui_render")
@@ -66,47 +66,89 @@ def _sgr(on: dict, params: str, row: str) -> None:
         else:
             fail("SGR %d not known, in %r" % (n, row))
 
-def _left_set(row: str) -> list:
-    """What `row` leaves set at its end for the row written after it: the
-    SGR attributes still on (`fg`, `bg`, `intensity`, ...) and `link` for an
-    OSC 8 link left open, sorted. A frame's rows leave none: only the rows
-    that changed are written, so a row cannot count on the one above."""
+# The control characters a row may not hold (all of C0 but ESC): each
+# moves the cursor (`\r`, `\n`, `\t`, `\b`) or does something else no
+# row's text should.
+_CONTROLS = [chr(c) for c in range(32) if c != 27]
+
+def _scan(row: str) -> tuple:
+    """`(open, stray)`: what `row` leaves open at its end for the row
+    written after it (the SGR attributes still on, `fg`, `bg`,
+    `intensity`, ..., and `link` for an OSC 8 link, sorted), and what in it
+    a row may not hold (a control character, an escape sequence other than
+    SGR and OSC 8: a cursor move, a clear, another OSC), as written. Fails
+    on a sequence it cannot read, naming it."""
     on = {}
     link = False
-    at = row.find("\x1b")
-    for _ in range(len(row)):
-        if at < 0:
+    stray = []
+    at = 0
+    for _ in range(len(row) + 1):
+        esc = row.find("\x1b", at)
+        text = row[at:] if esc < 0 else row[at:esc]
+        stray += [c for c in _CONTROLS if c in text]
+        if esc < 0:
             break
-        kind = row[at + 1:at + 2]
-        end = at + 2
+        kind = row[esc + 1:esc + 2]
         if kind == "[":
-            for end in range(at + 2, len(row) + 1):
-                if end < len(row) and "@" <= row[end] and row[end] <= "~":
+            end = -1
+            for j in range(esc + 2, len(row)):
+                if "@" <= row[j] and row[j] <= "~":
+                    end = j
                     break
-            if row[end:end + 1] == "m":
-                _sgr(on, row[at + 2:end], row)
-            end += 1
+            if end < 0:
+                fail("a CSI sequence with no end, %r, in %r" % (row[esc:], row))
+            params = row[esc + 2:end]
+            if row[end] != "m":
+                stray.append(row[esc:end + 1])
+            elif params.lstrip("0123456789;:") != "":
+                fail("an SGR sequence not known, %r, in %r" % (row[esc:end + 1], row))
+            else:
+                _sgr(on, params, row)
+            at = end + 1
         elif kind == "]":
-            st, bel = row.find("\x1b\\", at), row.find("\x07", at)
-            stop = min([p for p in (st, bel) if p >= 0] or [len(row)])
-            body = row[at + 2:stop]
-            if body.startswith("8;"):
-                link = body.split(";", 2)[2] != ""
-            end = stop + (2 if stop == st else 1)
-        at = row.find("\x1b", end)
-    return sorted(list(on.keys()) + (["link"] if link else []))
+            st, bel = row.find("\x1b\\", esc), row.find("\x07", esc)
+            stops = [p for p in (st, bel) if p >= 0]
+            if not stops:
+                fail("an OSC sequence with no end, %r, in %r" % (row[esc:], row))
+            stop = min(stops)
+            fields = row[esc + 2:stop].split(";", 2)
+            if fields[0] != "8":
+                stray.append(row[esc:stop])
+            elif len(fields) < 3:
+                fail("an OSC 8 sequence without its parameters and URL, %r, in %r" % (row[esc:stop], row))
+            else:
+                link = fields[2] != ""
+            at = stop + (2 if stop == st else 1)
+        else:
+            stray.append(row[esc:esc + 2])
+            at = esc + 2
+    return sorted(list(on.keys()) + (["link"] if link else [])), stray
 
-def _render_text(state: dict, cols: int, rows: int) -> str:
+def _left_open(row: str) -> list:
+    """What `row` leaves open for the row written after it (`_scan`): a
+    frame's rows leave none, since only the rows that changed are
+    written, so a row cannot count on the one above."""
+    return _scan(row)[0]
+
+def _strays(row: str) -> list:
+    """What in `row` a row may not hold (`_scan`): a frame's rows hold
+    none, since each is one line of the screen, placed by the runtime."""
+    return _scan(row)[1]
+
+def _render_checked(state: dict, cols: int, rows: int) -> str:
     """`render`'s frame for `state` as one text, as a terminal would be
     sent it whole: its prefix, home, each row cleared before it and a
     newline between rows, and the lines below cleared where it has fewer
-    rows than the screen. Fails where a row leaves a colour or a link set
-    for the row below it (`_left_set`)."""
+    rows than the screen. Fails where a row leaves a colour or a link open
+    for the row below it, or holds a cursor move, a clear or a control
+    character (`_scan`)."""
     frame = tui_render.render(state, cols, rows)
     for i, row in enumerate(frame.rows):
-        left = _left_set(row)
+        left, stray = _scan(row)
         if left:
-            fail("row %d leaves %s set for the row below: %r" % (i, ", ".join(left), row))
+            fail("row %d leaves %s open for the row below: %r" % (i, ", ".join(left), row))
+        if stray:
+            fail("row %d holds %r, which only the runtime writes: %r" % (i, stray, row))
     text = frame.prefix + "\x1b[H" + "\r\n".join(["\x1b[K" + row for row in frame.rows])
     if len(frame.rows) < rows:
         text += "\r\n\x1b[J"
@@ -135,8 +177,9 @@ _SUCCESS = struct(exit_code = struct(name = "SUCCESS", code = 0))
 
 tui_testing = namespace(
     eq = _eq,
-    left_set = _left_set,
-    render_text = _render_text,
+    left_open = _left_open,
+    render_checked = _render_checked,
+    strays = _strays,
     NO_ENV = _NO_ENV,
     REUSED = _REUSED,
     role = _role,

@@ -74,7 +74,7 @@ say_note = tui_log.say_note
 view_file = tui_pointer.view_file
 build_row = tui_render.testonly_build_row
 page_of = tui_render.page_of
-render = tui_testing.render_text
+render = tui_testing.render_checked
 end_build = tui_runs.end_build
 new_build = tui_runs.new_build
 new_run = tui_runs.new_run
@@ -2202,7 +2202,7 @@ def _test_pane_window(ctx):
     marked = _pane_state(ctx, [{"kind": "run", "input": "/ws ⬢ aspect build //a", "live": False, "lines": ["done"], "outcome": "", "record": None, "run": {}}])
     marked["main_pane"]["session"] = marked["main_pane"]["blocks"]
     marked["process"] = None
-    screen = tui_testing.render_text(marked, 60, 20)
+    screen = tui_testing.render_checked(marked, 60, 20)
     row = sorted(marked["main_pane"]["inputs_at"].keys())[0]
     drawn = screen.split("\r\n")[row]
     accent = _role("accent")

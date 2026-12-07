@@ -140,10 +140,13 @@ _screen_has_keys = tui_runs.screen_has_keys
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
 
-# A frame: its rows, a line of the screen each from the top, every one
-# ending with its colours and links closed, since only the rows that
-# changed are written; and what is written before them (`prefix`: OSC
-# sequences, the pointer's shape or a copy).
+# A frame as `screen.draw()` takes it: its rows, a line of the screen each
+# from the top, every one ending with its colours and links closed, since
+# only the rows that changed are written; and what is written before them
+# (`prefix`: OSC sequences, the pointer's shape or a copy). Its rows are
+# drawn with the pointer's highlight and the selection over them;
+# `state["frame"]` keeps the same rows without either, for what a click
+# opens and a copy takes.
 Frame = record(
     rows = field(list[str]),
     prefix = field(str, default = ""),
