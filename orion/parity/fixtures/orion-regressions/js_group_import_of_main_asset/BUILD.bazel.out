@@ -1,0 +1,20 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:generation_mode update_only
+# gazelle:js_files stories **/*.stories.tsx
+# gazelle:js_asset_files **/*.scss
+
+ts_project(
+    name = "root",
+    srcs = ["lib.ts"],
+    assets = [
+        "stories/Card.stories.module.scss",
+        "theme.scss",
+    ],
+)
+
+ts_project(
+    name = "stories",
+    srcs = ["stories/Card.stories.tsx"],
+    deps = [":root"],
+)
