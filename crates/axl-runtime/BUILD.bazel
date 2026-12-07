@@ -109,5 +109,6 @@ rust_test(
     deps = [
         "@crates//rcgen",
         "@crates//tempfile",
+        "@crates//vt100",
     ],
 )

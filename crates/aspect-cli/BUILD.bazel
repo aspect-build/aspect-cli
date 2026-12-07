@@ -458,6 +458,7 @@ rust_test(
     deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
+        "@crates//vt100",
     ],
 )
 

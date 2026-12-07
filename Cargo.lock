@@ -428,6 +428,7 @@ dependencies = [
  "unicode-width 0.2.3",
  "url",
  "uuid",
+ "vt100",
  "wasmi",
  "wasmi_wasi",
  "windows-sys 0.59.0",

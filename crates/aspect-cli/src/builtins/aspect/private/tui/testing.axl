@@ -1,8 +1,11 @@
 """Helpers the TUI's test suites share: an empty environment, a
-whole state over a console (`_screen`), a drawn row without its escapes,
-and the build metrics a few tests read."""
+whole state over a console (`_screen`), a frame as one text
+(`_render_checked`), a drawn row without its escapes, what a row leaves
+open for the row below it and holds that a row may not (`_scan`), and the
+build metrics a few tests read."""
 
 load("@std//theme.axl", "theme")
+load("./render.axl", "tui_render")
 load("./runs.axl", "tui_runs")
 
 _new_state = tui_runs.new_state
@@ -23,6 +26,179 @@ def _visible(row):
         else:
             out.append(c)
     return "".join(out)
+
+# The SGR codes (ECMA-48's, and the extensions terminals share) that turn
+# an attribute on (`_SGR_ON`), and those that turn attributes off
+# (`_SGR_OFF`), by attribute name; a tool's colour the child's cleaner
+# keeps may use any of them.
+_SGR_ON = {
+    1: "intensity",
+    2: "intensity",
+    3: "italic",
+    4: "underline",
+    5: "blink",
+    6: "blink",
+    7: "inverse",
+    8: "hidden",
+    9: "strike",
+    20: "fraktur",
+    21: "underline",
+    26: "proportional",
+    51: "framed",
+    52: "encircled",
+    53: "overline",
+    60: "ideogram",
+    61: "ideogram",
+    62: "ideogram",
+    63: "ideogram",
+    64: "ideogram",
+    73: "superscript",
+    74: "subscript",
+}
+_SGR_OFF = {
+    10: ["font"],
+    22: ["intensity"],
+    23: ["italic", "fraktur"],
+    24: ["underline"],
+    25: ["blink"],
+    27: ["inverse"],
+    28: ["hidden"],
+    29: ["strike"],
+    39: ["fg"],
+    49: ["bg"],
+    50: ["proportional"],
+    54: ["framed", "encircled"],
+    55: ["overline"],
+    59: ["underline colour"],
+    65: ["ideogram"],
+    75: ["superscript", "subscript"],
+}
+
+# The colour codes that take arguments: `5;n` or `2;r;g;b` after them.
+_SGR_COLOUR = {38: "fg", 48: "bg", 58: "underline colour"}
+
+def _sgr(on: dict, params: str, row: str) -> None:
+    """`on`, the attributes on by name, set as an SGR sequence's `params`
+    leave them; fails on a code it does not know."""
+    codes = params.split(";")
+    skip = 0
+    for i, code in enumerate(codes):
+        if skip:
+            skip -= 1
+            continue
+        parts = code.split(":")
+        n = int(parts[0]) if parts[0] else 0
+        if n == 0:
+            on.clear()
+        elif n == 4 and parts[1:] == ["0"]:
+            on.pop("underline", None)
+        elif n in _SGR_ON:
+            on[_SGR_ON[n]] = True
+        elif n in _SGR_OFF:
+            for name in _SGR_OFF[n]:
+                on.pop(name, None)
+        elif 11 <= n and n <= 19:
+            on["font"] = True
+        elif (30 <= n and n <= 37) or (90 <= n and n <= 97):
+            on["fg"] = True
+        elif (40 <= n and n <= 47) or (100 <= n and n <= 107):
+            on["bg"] = True
+        elif n in _SGR_COLOUR:
+            on[_SGR_COLOUR[n]] = True
+            if len(parts) == 1:
+                kind = codes[i + 1] if i + 1 < len(codes) else ""
+                skip = 2 if kind == "5" else 4 if kind == "2" else 0
+        else:
+            fail("SGR %d not known, in %r" % (n, row))
+
+# The control characters a row may not hold: all of C0 but ESC, DEL and
+# C1. That is the child's cleaner's set plus `\t` and `\n`, which the
+# cleaner keeps in a line but a row may not: each moves the cursor, as
+# `\r` and `\b` do, and the rest do something else no row's text should.
+_CONTROLS = [chr(c) for c in range(32) if c != 27] + [chr(c) for c in range(0x7f, 0xa0)]
+
+def _scan(row: str) -> tuple:
+    """`(open, stray)`: what `row` leaves open at its end for the row
+    written after it (the SGR attributes still on, `fg`, `bg`,
+    `intensity`, ..., and `link` for an OSC 8 link, sorted), and what in it
+    a row may not hold (a control character, an escape sequence other than
+    SGR and OSC 8: a cursor move, a clear, another OSC or escape), as
+    written. Fails on a sequence it cannot read, naming it."""
+    on = {}
+    link = False
+    stray = []
+    at = 0
+    for _ in range(len(row) + 1):
+        esc = row.find("\x1b", at)
+        text = row[at:] if esc < 0 else row[at:esc]
+        stray += [c for c in _CONTROLS if c in text]
+        if esc < 0:
+            break
+        kind = row[esc + 1:esc + 2]
+        if kind == "[":
+            end = -1
+            for j in range(esc + 2, len(row)):
+                if "@" <= row[j] and row[j] <= "~":
+                    end = j
+                    break
+            if end < 0:
+                fail("a CSI sequence with no end, %r, in %r" % (row[esc:], row))
+            params = row[esc + 2:end]
+            if row[end] != "m":
+                stray.append(row[esc:end + 1])
+            elif params.lstrip("0123456789;:") != "":
+                fail("an SGR sequence not known, %r, in %r" % (row[esc:end + 1], row))
+            else:
+                _sgr(on, params, row)
+            at = end + 1
+        elif kind == "]":
+            st, bel = row.find("\x1b\\", esc), row.find("\x07", esc)
+            stops = [p for p in (st, bel) if p >= 0]
+            if not stops:
+                fail("an OSC sequence with no end, %r, in %r" % (row[esc:], row))
+            stop = min(stops)
+            fields = row[esc + 2:stop].split(";", 2)
+            if fields[0] != "8":
+                stray.append(row[esc:stop])
+            elif len(fields) < 3:
+                fail("an OSC 8 sequence without its parameters and URL, %r, in %r" % (row[esc:stop], row))
+            else:
+                link = fields[2] != ""
+            at = stop + (2 if stop == st else 1)
+        else:
+            stray.append(row[esc:esc + 2])
+            at = esc + 2
+    return sorted(list(on.keys()) + (["link"] if link else [])), stray
+
+def _left_open(row: str) -> list:
+    """What `row` leaves open for the row written after it (`_scan`): a
+    frame's rows leave none, since only the rows that changed are
+    written, so a row cannot count on the one above."""
+    return _scan(row)[0]
+
+def _strays(row: str) -> list:
+    """What in `row` a row may not hold (`_scan`): a frame's rows hold
+    none, since each is one line of the screen, placed by the runtime."""
+    return _scan(row)[1]
+
+def _render_checked(state: dict, cols: int, rows: int) -> str:
+    """`render`'s frame for `state` as one text, as a terminal would be
+    sent it whole: its prefix, home, each row cleared before it and a
+    newline between rows, and the lines below cleared where it has fewer
+    rows than the screen. Fails where a row leaves a colour or a link open
+    for the row below it, or holds a cursor move, a clear, another OSC or
+    escape, or a control character (`_scan`)."""
+    frame = tui_render.render(state, cols, rows)
+    for i, row in enumerate(frame.rows):
+        left, stray = _scan(row)
+        if left:
+            fail("row %d leaves %s open for the row below: %r" % (i, ", ".join(left), row))
+        if stray:
+            fail("row %d holds %r, which a row may not hold: %r" % (i, stray, row))
+    text = frame.prefix + "\x1b[H" + "\r\n".join(["\x1b[K" + row for row in frame.rows])
+    if len(frame.rows) < rows:
+        text += "\r\n\x1b[J"
+    return text
 
 def _eq(label, got, want):
     if got != want:
@@ -47,6 +223,9 @@ _SUCCESS = struct(exit_code = struct(name = "SUCCESS", code = 0))
 
 tui_testing = namespace(
     eq = _eq,
+    left_open = _left_open,
+    render_checked = _render_checked,
+    strays = _strays,
     NO_ENV = _NO_ENV,
     REUSED = _REUSED,
     role = _role,

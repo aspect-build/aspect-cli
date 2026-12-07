@@ -140,7 +140,7 @@ headed_row = tui_render.testonly_headed_row
 details_lines = tui_render.testonly_details_lines
 links_row = tui_render.testonly_links_row
 metrics_lines = tui_render.testonly_metrics_lines
-render = tui_render.render
+render = tui_testing.render_checked
 results_capacity = tui_render.testonly_results_capacity
 scrollbar = tui_render.testonly_scrollbar
 scrolled_rows = tui_render.testonly_scrolled_rows
@@ -243,6 +243,77 @@ def _narrow_failure_rows(ctx):
         if text_width(text) > width or ("…" in text and label == "//t:flaky"):
             fail("headed_row at %d: %r" % (width, text))
     _eq("too narrow for the label", headed_row("✗", "//pkg/sub:a_long_target_name", details, 16), ("✗ //pkg/su…_name", "//pkg/su…_name"))
+
+def _row_scan(ctx):
+    """A frame's rows leave nothing open for the row below and hold
+    nothing only the runtime writes (every `render` the suites call is
+    checked so, by `tui_testing.render_checked`), as `_scan` reads a row:
+    an SGR colour or attribute still on, or an OSC 8 link still open,
+    whatever closes it (a reset, its own off code, a link's empty URL, ST
+    or BEL); a cursor move, a clear, another OSC or a control character.
+    A sequence it cannot read fails, naming it."""
+    for row, want in [
+        ("plain", []),
+        ("\x1b[31mred\x1b[0m", []),
+        ("\x1b[31mred\x1b[m", []),
+        ("\x1b[31mred", ["fg"]),
+        ("\x1b[1;38;5;208mx\x1b[22m", ["fg"]),
+        ("\x1b[38;2;1;2;3;44mx\x1b[39;49m", []),
+        ("\x1b[48:5:3mx", ["bg"]),
+        ("\x1b[4:3mx\x1b[4:0m", []),
+        ("\x1b[2;7mx\x1b[27m", ["intensity"]),
+        ("\x1b[21mx\x1b[24m", []),
+        ("\x1b[21;51;73mx", ["framed", "superscript", "underline"]),
+        ("\x1b[3;51mx\x1b[23;54m", []),
+        ("\x1b[60;62mx", ["ideogram"]),
+        ("\x1b[61mx\x1b[65m", []),
+        ("\x1b[12;20;26mx\x1b[10;23;50m", []),
+        ("\x1b[52;74mx\x1b[54;75m", []),
+        ("\x1b]8;;https://x.test\x1b\\x", ["link"]),
+        ("\x1b]8;;https://x.test\x1b\\x\x1b]8;;\x1b\\", []),
+        ("\x1b]8;id=1;https://x.test\x07x\x1b]8;;\x07", []),
+    ]:
+        _eq("left open by %r" % row, tui_testing.left_open(row), want)
+    for row, want in [
+        ("\x1b[31mred\x1b[0m \x1b]8;;u\x07link\x1b]8;;\x07", []),
+        ("a\rb\nc\td", ["\t", "\n", "\r"]),
+        ("a\x7fb\x9bc", ["\x7f", "\x9b"]),
+        ("a\x1b[2;1Hb\x1b[K\x1b[J", ["\x1b[2;1H", "\x1b[K", "\x1b[J"]),
+        ("\x1b]22;pointer\x1b\\x\x1b7", ["\x1b]22;pointer", "\x1b7"]),
+    ]:
+        _eq("stray in %r" % row, tui_testing.strays(row), want)
+    for row, want in [
+        ("\x1b]8;x", "an OSC sequence with no end"),
+        ("\x1b]8;x\x07", "an OSC 8 sequence without its parameters and URL"),
+        ("\x1b[>4;2m", "an SGR sequence not known"),
+        ("\x1b[31", "a CSI sequence with no end"),
+        ("\x1b[66m", "SGR 66 not known"),
+    ]:
+        err, _ = catch(tui_testing.left_open, row)
+        _eq("%r fails saying %r" % (row, want), err != None and want in err.message, True)
+
+def _draws(ctx):
+    """The TUI's frame reaches the screen as its rows (`screen.draw`): every
+    row where a redraw was asked for (`drawn` None), else only those that
+    changed, the runtime's to find; none at all where the rows are the
+    ones drawn last and nothing goes before them, but for a prefix (the
+    pointer's shape, a copy) waiting to be written."""
+    draws = []
+    st = {"screen": struct(draw = lambda rows, prefix = "", full = False: draws.append((rows, prefix, full))), "drawn": None}
+    frame = tui_render.Frame(rows = ["a", "b"])
+    tui_app.testonly_draw(st, frame)
+    tui_app.testonly_draw(st, frame)
+    tui_app.testonly_draw(st, tui_render.Frame(rows = ["a", "c"]))
+    tui_app.testonly_draw(st, tui_render.Frame(rows = ["a", "c"], prefix = "\x1b]22;pointer\x1b\\"))
+    st["drawn"] = None
+    tui_app.testonly_draw(st, tui_render.Frame(rows = ["a", "c"]))
+    _eq("drawn", draws, [
+        (["a", "b"], "", True),
+        (["a", "c"], "", False),
+        (["a", "c"], "\x1b]22;pointer\x1b\\", False),
+        (["a", "c"], "", True),
+    ])
+    _eq("the rows drawn kept", st["drawn"], ["a", "c"])
 
 def _frame_order(ctx):
     """The CLI's own lines and Bazel's that one bridge message carries go to
@@ -3899,6 +3970,8 @@ def _impl(ctx: TaskContext) -> int:
     _interrupted_mark(ctx)
     _narrow_failure_rows(ctx)
     _frame_order(ctx)
+    _row_scan(ctx)
+    _draws(ctx)
     _output_kept(ctx)
     _pane_and_stop(ctx)
     _details(ctx)
