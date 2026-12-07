@@ -109,7 +109,7 @@ pub trait TaskLike<'v> {
     /// themselves ([`TaskDisplay`]).
     fn display(&self) -> TaskDisplay;
     /// The console preset it declares, per audience, and whether it is
-    /// pinned (the `console_preset=` and `pin_console_preset=` kwargs).
+    /// pinned (the `console_preset=` kwarg, `pinned(...)` for a pin).
     fn console_preset(&self) -> &DeclaredPreset;
     /// Whether it is one of the CLI's internal tasks, as registered
     /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
@@ -607,69 +607,77 @@ fn resolve_task_metadata(
     Ok((friendly_kind, category))
 }
 
-/// The [`DeclaredPreset`] `task(console_preset = ..., pin_console_preset = ...)`
-/// declares: a preset name for both audiences, or a dict naming one per
-/// audience (`human`, `agent`), each a built-in preset. Fails on another
-/// shape, an unknown audience or preset (naming the near miss), and on a pin
-/// that leaves an audience to its default.
-fn task_preset(value: Option<Value<'_>>, pinned: bool) -> anyhow::Result<DeclaredPreset> {
-    let mut preset = DeclaredPreset {
-        pinned,
-        ..DeclaredPreset::default()
-    };
+/// What `pinned(preset)` returns: a [`DeclaredPreset`] that is pinned, for
+/// `task(console_preset = pinned(...))`.
+#[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative, Display)]
+#[display("<pinned console preset>")]
+pub struct PinnedPreset(DeclaredPreset);
+
+starlark_simple_value!(PinnedPreset);
+
+#[starlark_value(type = "PinnedPreset")]
+impl<'v> StarlarkValue<'v> for PinnedPreset {}
+
+/// The [`DeclaredPreset`] `task(console_preset = ...)` declares: a preset
+/// name for both audiences, a dict naming one per audience (`human`,
+/// `agent`), each a built-in preset, or `pinned(...)` of either. Fails on
+/// another shape and on an unknown audience or preset, naming the near miss.
+fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
     match value {
-        None => {}
-        Some(v) if v.is_none() => {}
-        Some(v) => {
-            if let Some(name) = v.unpack_str() {
-                check_preset_name(name, "task console_preset").map_err(|e| anyhow::anyhow!(e))?;
-                preset.human = Some(name.to_owned());
-                preset.agent = Some(name.to_owned());
-            } else if let Some(dict) = starlark::values::dict::DictRef::from_value(v) {
-                for (audience, name) in dict.iter() {
-                    let audience = audience.unpack_str().ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "task console_preset: an audience must be a string, got {}",
-                            audience.get_type()
-                        )
-                    })?;
-                    let name = name.unpack_str().ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "task console_preset[{audience:?}] must be a preset name, got {}",
-                            name.get_type()
-                        )
-                    })?;
-                    let slot = match audience {
-                        "human" => &mut preset.human,
-                        "agent" => &mut preset.agent,
-                        _ => anyhow::bail!(
-                            "task console_preset: {audience:?} is not an audience{}",
-                            crate::suggest::did_you_mean_then(
-                                audience,
-                                AUDIENCES,
-                                "; ",
-                                &format!("expected {}", AUDIENCES.join(" or ")),
-                            )
-                        ),
-                    };
-                    check_preset_name(name, &format!("task console_preset[{audience:?}]"))
-                        .map_err(|e| anyhow::anyhow!(e))?;
-                    *slot = Some(name.to_owned());
-                }
-            } else {
-                anyhow::bail!(
-                    "task console_preset must be a preset name or a dict of audience to preset name, got {}",
-                    v.get_type()
-                );
-            }
-        }
+        None => Ok(DeclaredPreset::default()),
+        Some(v) if v.is_none() => Ok(DeclaredPreset::default()),
+        Some(v) => match v.downcast_ref::<PinnedPreset>() {
+            Some(pinned) => Ok(pinned.0.clone()),
+            None => preset_names(v),
+        },
     }
-    if pinned && (preset.human.is_none() || preset.agent.is_none()) {
+}
+
+/// The presets `value`, a preset name or a dict of audience to preset name,
+/// declares, as [`task_preset`] reads them.
+fn preset_names(value: Value<'_>) -> anyhow::Result<DeclaredPreset> {
+    let mut preset = DeclaredPreset::default();
+    if let Some(name) = value.unpack_str() {
+        check_preset_name(name, "task console_preset").map_err(|e| anyhow::anyhow!(e))?;
+        preset.human = Some(name.to_owned());
+        preset.agent = Some(name.to_owned());
+        return Ok(preset);
+    }
+    let Some(dict) = starlark::values::dict::DictRef::from_value(value) else {
         anyhow::bail!(
-            "task pin_console_preset = True needs a console_preset for every audience ({}): \
-             a pinned preset is the one the task renders with whoever runs it",
-            AUDIENCES.join(", ")
+            "task console_preset must be a preset name, a dict of audience to preset name or pinned(...) of either, got {}",
+            value.get_type()
         );
+    };
+    for (audience, name) in dict.iter() {
+        let audience = audience.unpack_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "task console_preset: an audience must be a string, got {}",
+                audience.get_type()
+            )
+        })?;
+        let name = name.unpack_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "task console_preset[{audience:?}] must be a preset name, got {}",
+                name.get_type()
+            )
+        })?;
+        let slot = match audience {
+            "human" => &mut preset.human,
+            "agent" => &mut preset.agent,
+            _ => anyhow::bail!(
+                "task console_preset: {audience:?} is not an audience{}",
+                crate::suggest::did_you_mean_then(
+                    audience,
+                    AUDIENCES,
+                    "; ",
+                    &format!("expected {}", AUDIENCES.join(" or ")),
+                )
+            ),
+        };
+        check_preset_name(name, &format!("task console_preset[{audience:?}]"))
+            .map_err(|e| anyhow::anyhow!(e))?;
+        *slot = Some(name.to_owned());
     }
     Ok(preset)
 }
@@ -829,6 +837,30 @@ pub(crate) const TRAITS_REMOVED: &str = "task(traits = ...) was removed: ctx.tra
 
 #[starlark_module]
 pub fn register_globals(globals: &mut GlobalsBuilder) {
+    /// Pin a task's console preset: `task(console_preset = pinned("silent"))`
+    /// or `pinned({"human": "answer", "agent": "silent"})`. `preset` takes
+    /// what `console_preset` takes, a preset name or a dict of audience to
+    /// preset name, and a pinned dict names both audiences. A pinned preset
+    /// holds against the `Console` feature's `template_preset`, `templates`,
+    /// `task_presets`, `task_templates` and `verbose` set in a `config.axl`,
+    /// and with the feature disabled; only `--console:template-preset` typed on
+    /// the task's own command line changes it. Pin a preset when another
+    /// program, not a person, runs the task and copies its stderr into its own
+    /// output, as Bazel does for `aspect setup workspace-data`.
+    fn pinned<'v>(#[starlark(require = pos)] preset: Value<'v>) -> anyhow::Result<PinnedPreset> {
+        let mut declared = preset_names(preset)?;
+        for (audience, name) in AUDIENCES.iter().zip([&declared.human, &declared.agent]) {
+            if name.is_none() {
+                anyhow::bail!(
+                    "task console_preset: pinned({}) leaves out {audience:?}; a pinned preset names both",
+                    preset.to_repr()
+                );
+            }
+        }
+        declared.pinned = true;
+        Ok(PinnedPreset(declared))
+    }
+
     /// Declares a task — a named CLI command with an implementation function.
     ///
     /// ## Naming
@@ -888,16 +920,15 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   `config.axl` beat it, and the `templates` arg does not apply over it. `"answer"`
     ///   suits a small task whose output is its answer (`aspect auth status`): its own lines
     ///   alone when it passes, its verdict when it does not. An unknown name fails at load,
-    ///   naming the near miss.
-    /// - `pin_console_preset`: only a `template_preset` typed on the task's own command line
-    ///   changes its `console_preset`, which must name one for every audience. The
-    ///   `Console` feature's `template_preset`, `templates`, `task_presets`,
-    ///   `task_templates` and `verbose` set in a `config.axl` do not apply, its warnings
-    ///   about a config's near-miss task key are not printed, and the preset holds with
-    ///   the feature disabled; a typed `--console:verbose` and `ASPECT_VERBOSE` still set
-    ///   the level. Pin a preset when another program, not a person,
-    ///   runs the task and copies its stderr into its own output, as Bazel does for
-    ///   `aspect setup workspace-data`. Default `False`.
+    ///   naming the near miss. `pinned(...)` of either form pins it: only a
+    ///   `template_preset` typed on the task's own command line changes it; the `Console`
+    ///   feature's `template_preset`, `templates`, `task_presets`, `task_templates` and
+    ///   `verbose` set in a `config.axl` do not apply, its warnings about a config's
+    ///   near-miss task key are not printed, and it holds with the feature disabled (a
+    ///   typed `--console:verbose` and `ASPECT_VERBOSE` still set the level). A pinned dict
+    ///   names both audiences. Pin a preset when another program, not a person, runs the
+    ///   task and copies its stderr into its own output, as Bazel does for `aspect setup
+    ///   workspace-data` (`console_preset = pinned("silent")`).
     ///
     /// ## Traits
     ///
@@ -949,13 +980,12 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = true)] keep_history: bool,
         #[starlark(require = named, default = "pane")] display: &str,
         #[starlark(require = named)] console_preset: Option<Value<'v>>,
-        #[starlark(require = named, default = false)] pin_console_preset: bool,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let (friendly_kind, category) =
             resolve_task_metadata("task", &kind, &group.items, &category, friendly_kind)?;
         let display = TaskDisplay::parse(display)?;
-        let console_preset = task_preset(console_preset, pin_console_preset)?;
+        let console_preset = task_preset(console_preset)?;
 
         // Parse and validate args.
         let mut args_ = SmallMap::new();
@@ -1187,8 +1217,9 @@ plain = task(implementation = _impl)
 answer = task(implementation = _impl, console_preset = "answer")
 split = task(implementation = _impl, console_preset = {"human": "answer", "agent": "silent"})
 human_only = task(implementation = _impl, console_preset = {"human": "compact"})
-pinned = task(implementation = _impl, console_preset = "silent", pin_console_preset = True)
-pinned_alias = pinned.alias()
+pinned_one = task(implementation = _impl, console_preset = pinned("silent"))
+pinned_split = task(implementation = _impl, console_preset = pinned({"human": "answer", "agent": "silent"}))
+pinned_alias = pinned_one.alias()
 split_alias = split.alias()
 "#,
             )
@@ -1208,8 +1239,15 @@ split_alias = split.alias()
         assert_eq!(preset("answer"), p(Some("answer"), Some("answer"), false));
         assert_eq!(preset("split"), p(Some("answer"), Some("silent"), false));
         assert_eq!(preset("human_only"), p(Some("compact"), None, false));
-        assert_eq!(preset("pinned"), p(Some("silent"), Some("silent"), true));
-        assert_eq!(preset("pinned_alias"), preset("pinned"));
+        assert_eq!(
+            preset("pinned_one"),
+            p(Some("silent"), Some("silent"), true)
+        );
+        assert_eq!(
+            preset("pinned_split"),
+            p(Some("answer"), Some("silent"), true)
+        );
+        assert_eq!(preset("pinned_alias"), preset("pinned_one"));
         assert_eq!(preset("split_alias"), preset("split"));
     }
 
@@ -1228,15 +1266,24 @@ split_alias = split.alias()
                 r#"console_preset = {"agent": "sielnt"}"#,
                 r#"task console_preset["agent"]: unknown template preset "sielnt"; did you mean "silent"?"#,
             ),
-            ("console_preset = 3", "must be a preset name or a dict"),
+            ("console_preset = 3", "must be a preset name, a dict"),
             (
-                "pin_console_preset = True",
-                "needs a console_preset for every audience",
+                r#"console_preset = pinned({"human": "answer"})"#,
+                r#"task console_preset: pinned({"human": "answer"}) leaves out "agent"; a pinned preset names both"#,
             ),
             (
-                r#"console_preset = {"human": "silent"}, pin_console_preset = True"#,
-                "needs a console_preset for every audience",
+                r#"console_preset = pinned({"agent": "silent"})"#,
+                r#"pinned({"agent": "silent"}) leaves out "human""#,
             ),
+            (
+                r#"console_preset = pinned("sielnt")"#,
+                r#"task console_preset: unknown template preset "sielnt"; did you mean "silent"?"#,
+            ),
+            (
+                r#"console_preset = pinned({"human": "anser", "agent": "silent"})"#,
+                r#"task console_preset["human"]: unknown template preset "anser"; did you mean "answer"?"#,
+            ),
+            ("pin_console_preset = True", "pin_console_preset"),
         ] {
             assert_eval_err_contains(
                 &format!("t = task(implementation = _impl, {declaration})"),

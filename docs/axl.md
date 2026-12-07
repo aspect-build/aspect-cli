@@ -664,14 +664,15 @@ preset is the task's `task_presets` entry or its own; `task_templates`
 always do. So a config that sets `template_preset` lays out every task alike,
 and `task_presets` or `task_templates` adjust one.
 
-**Pinning.** `pin_console_preset = True` makes the declared preset hold
-against the `Console` feature's layout settings in a `config.axl`
+**Pinning.** `console_preset = pinned(...)`, of a preset name or a dict
+per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`
 (`template_preset`, `templates`, `task_presets`, `task_templates`) and with
 the feature disabled; a config's `verbose` does not apply either, and no
 warning about a config's near-miss task key prints. Only
 `--console:template-preset` typed on the task's own command line changes
 the preset, and only a typed `--console:verbose` or `ASPECT_VERBOSE` /
-`ASPECT_DEBUG` its detail lines. A pinned task declares a preset for every audience. Pin a
+`ASPECT_DEBUG` its detail lines. A pinned dict names both audiences:
+`pinned({"human": "answer"})` fails at load, as it leaves out `agent`. Pin a
 preset when another program, not a person, runs the task and copies its
 stderr into its own output: whoever wrote that config was not laying out
 that program's log. `aspect setup workspace-data` is `silent`, pinned, as
@@ -681,8 +682,7 @@ every build's log. Nothing else is a reason to pin.
 ```python
 workspace_data = task(
     summary = "Print this build's metadata as Bazel workspace status",
-    console_preset = "silent",
-    pin_console_preset = True,
+    console_preset = pinned("silent"),
     implementation = _workspace_data_impl,
 )
 ```

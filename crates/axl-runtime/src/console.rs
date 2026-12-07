@@ -29,7 +29,7 @@
 //! preset (+ templates)  <  task_templates[<task kind>]  <  task_templates[<command path>]
 //! ```
 //!
-//! A task that pins its preset (`pin_console_preset = True`) skips 2 and 3
+//! A task that pins its preset (`console_preset = pinned(...)`) skips 2 and 3
 //! and takes neither `templates` nor `task_templates`, nor a `config.axl`'s
 //! `verbose`, prints no warning about a config's near-miss task key, and
 //! keeps its preset with the `Console` feature disabled: only a preset typed
@@ -90,7 +90,15 @@ use crate::suggest;
 ///
 /// Every slot's context also carries `buildkite` (bool: whether Buildkite
 /// sections open, [`Console::buildkite_groups`], so false under
-/// `buildkite_groups = False`) and `task` (`kind`, `group`, `name`, `path`). Where a slot has `highlight_style`, it
+/// `buildkite_groups = False`), `github` (bool: whether this line titles a
+/// GitHub Actions group, true only for the `phase` or `section` line that
+/// opens one) and `task` (`kind`, `group`, `name`, `path`).
+///
+/// On CI a slot prints exactly what its template renders: a non-blank
+/// `header`, `phase`, `outcome` or `section` line also opens the log group,
+/// with that text as its title (on Buildkite; a folded `phase` and a
+/// `section` on GitHub Actions); a blank one prints nothing and opens
+/// nothing. Where a slot has `highlight_style`, it
 /// is the ANSI escape that opens the line's highlight and `highlight_reset`
 /// the one that closes it; both are empty when color is off. Every slot also
 /// gets a `<role>_style` key for each of [`LAYOUT_ROLES`], a `.` in the role
@@ -105,8 +113,10 @@ pub enum Slot {
     Banner,
     /// Opening line. Context: `label`, `highlight_style`, `highlight_reset`.
     Header,
-    /// A phase entry, or a phase's section where Buildkite sections open
-    /// ([`Console::buildkite_groups`]).
+    /// A phase entry, or the title of a phase's log group where groups open:
+    /// a Buildkite section ([`Console::buildkite_groups`]) or a GitHub
+    /// Actions group (`github`). As a title, the phase's first update
+    /// (`text`) prints after it as a `progress` line in the group.
     /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
     /// `text`, `continued` (an update to the phase already shown, rather
     /// than its start).
@@ -138,9 +148,9 @@ pub enum Slot {
     Outcome,
     /// The title of a log group a task or feature opens itself
     /// (`ctx.console.open_group("section", ...)`), such as the Workflows
-    /// runner metadata's; rendered only where Buildkite sections open, as a
-    /// GitHub Actions group takes `title` as it is. Context: `icon` (a
-    /// Buildkite emoji shortcode, or empty), `title`.
+    /// runner metadata's; rendered only where log groups open, Buildkite's
+    /// or GitHub Actions' (`github`). Context: `icon` (a Buildkite emoji
+    /// shortcode, or empty), `title`.
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
     /// render prints neither. Context: `id`, `severity` (`warning`,
@@ -392,9 +402,10 @@ macro_rules! update_line {
 /// Off Buildkite a phase starts with its heading, `▸ Title`, set off by a
 /// blank line; its text and every later update are `▹ …` lines. They are not
 /// indented: indented lines after a progress row are taken for Bazel's
-/// progress area. On Buildkite the heading and its first update share the
-/// section title, `Title · text`, with no glyph; only the task's line
-/// carries `:aspect:`.
+/// progress area. On Buildkite a phase's section title is its title alone,
+/// with no glyph (only the task's line carries `:aspect:`), and its updates
+/// are `▹ …` lines in the section; a GitHub Actions group is titled the
+/// same, plain.
 const FULL: Preset = Preset {
     name: "full",
     verbose: true,
@@ -410,7 +421,7 @@ const FULL: Preset = Preset {
     phase: concat!(
         "{% if buildkite %}",
         styled!("phase_title_style", "{{ title }}"),
-        "{% if text %} · {{ text }}{% endif %}",
+        "{% elif github %}{{ title }}",
         "{% else %}",
         "{% if not continued %}\n",
         styled!("phase_style", heading_glyph!()),
@@ -429,13 +440,30 @@ const FULL: Preset = Preset {
     tip: tip_line!(""),
 };
 
+/// A phase's Buildkite section title as `emoji` and `compact` give it: its
+/// emoji, or `:aspect:`, then its title in the highlight.
+macro_rules! emoji_section_phase {
+    () => {
+        "{{ emoji or ':aspect:' }} {{ highlight_style }}{{ title }}{{ highlight_reset }}"
+    };
+}
+
+/// A task's own Buildkite section title as `emoji` and `compact` give it: its
+/// icon's shortcode, then its title.
+macro_rules! emoji_section_title {
+    () => {
+        "{% if icon %}{{ icon }} {% endif %}{{ title }}"
+    };
+}
+
 /// The lines Aspect printed before `full` dropped its emojis. On Buildkite,
 /// as under every preset, a phase that runs Bazel and the outcome open
 /// expanded (`+++`); the markers are the runtime's, not the templates'.
 ///
-/// Off Buildkite a phase line is set off by a blank line and its emoji sits
-/// inside the highlight; on Buildkite the line is a section title, so the
-/// emoji leads it and a phase without one shows `:aspect:`.
+/// Off CI a phase line is set off by a blank line and its emoji sits inside
+/// the highlight; on Buildkite the line is a section title, so the emoji
+/// leads it and a phase without one shows `:aspect:`; a GitHub Actions group
+/// takes the bare title.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
@@ -443,10 +471,12 @@ const EMOJI: Preset = Preset {
     banner: "{{ line }}\n\n",
     header: concat!("{{ ':aspect:' if buildkite else '→ 🎬' }} ", header_text!()),
     phase: concat!(
-        "{% if not buildkite %}\n→ {{ highlight_style }}{% endif %}",
-        "{% if emoji or buildkite %}{{ emoji or ':aspect:' }} {% endif %}",
-        "{% if buildkite %}{{ highlight_style }}{% endif %}",
+        "{% if buildkite %}",
+        emoji_section_phase!(),
+        "{% elif github %}{{ title }}",
+        "{% else %}\n→ {{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}",
         "{{ title }}{{ highlight_reset }}{% if text %} · {{ text }}{% endif %}",
+        "{% endif %}",
     ),
     progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
     verdict: concat!("\n→ {{ glyph }} ", verdict_text!(), "{{ breakdown }}"),
@@ -454,27 +484,43 @@ const EMOJI: Preset = Preset {
         verdict_icon!(),
         "{{ highlight_style }}{{ verb }}{{ highlight_reset }}"
     ),
-    section: "{% if icon %}{{ icon }} {% endif %}{{ title }}",
+    section: concat!(
+        "{% if buildkite %}",
+        emoji_section_title!(),
+        "{% else %}{{ title }}{% endif %}"
+    ),
     tip: tip_line!("{{ emoji }} "),
 };
 
+/// The verdict alone on a terminal, on one line. On CI it titles its log
+/// groups as `emoji` does, so its sections and the failing phase's expansion
+/// stay: the header, phases and a task's own sections on Buildkite, the
+/// phases and sections on GitHub Actions; none of those print elsewhere.
 const COMPACT: Preset = Preset {
     name: "compact",
     verbose: false,
     banner: "",
-    header: "",
-    phase: "",
+    header: concat!("{% if buildkite %}:aspect: ", header_text!(), "{% endif %}"),
+    phase: concat!(
+        "{% if buildkite %}",
+        emoji_section_phase!(),
+        "{% elif github %}{{ title }}{% endif %}"
+    ),
     progress: "",
     verdict: concat!("→ {{ glyph }} ", verdict_text!()),
     outcome: EMOJI.outcome,
-    section: "",
+    section: concat!(
+        "{% if buildkite %}",
+        emoji_section_title!(),
+        "{% elif github %}{{ title }}{% endif %}"
+    ),
     tip: FULL.tip,
 };
 
 /// `compact` without emojis or Buildkite emoji shortcodes, for a coding agent
 /// reading the output. Its own preset so it can change without changing
-/// `compact`. On Buildkite its sections carry their bare titles, with no
-/// glyph or `:aspect:`.
+/// `compact`. On CI its log groups carry their bare titles, with no glyph or
+/// `:aspect:`, as `compact`'s do.
 const AGENT: Preset = Preset {
     name: "agent",
     verbose: false,
@@ -482,7 +528,7 @@ const AGENT: Preset = Preset {
     header: concat!("{% if buildkite %}", header_text!(), "{% endif %}"),
     phase: concat!(
         "{% if buildkite %}{{ highlight_style }}{{ title }}{{ highlight_reset }}",
-        "{% if text %} · {{ text }}{% endif %}{% endif %}",
+        "{% elif github %}{{ title }}{% endif %}",
     ),
     progress: "",
     verdict: concat!("→ ", verdict_text!()),
@@ -724,8 +770,8 @@ pub struct TaskIdentity {
     pub path: String,
 }
 
-/// The console preset a task declares, `task(console_preset = ...,
-/// pin_console_preset = ...)`: one for people and one for coding agents,
+/// The console preset a task declares, `task(console_preset = ...)` or
+/// `pinned(...)` of it: one for people and one for coding agents,
 /// either left to the default ([`DEFAULT_PRESET`], [`AGENT_PRESET`]), and
 /// whether it is pinned, so that only a preset typed on the task's command
 /// line changes it (see the module docs).
@@ -1103,21 +1149,23 @@ impl Console {
     }
 
     /// Open a log group, folded or shown, titled by `slot` (`phase` or
-    /// `section`) rendered with `context`, and return whether a title printed
-    /// for it, so the caller does not print the same text again. One group is
-    /// open at a time, as GitHub's do not nest; it runs to the next. A group
-    /// of the same `id` (a phase's name) and the same `title` and `text` still
-    /// open is kept, so a phase continues the one opened for it ahead of time
-    /// (`ph.open_setup_group()`); another phase, or a layout that renders
-    /// every phase alike, still opens its own.
+    /// `section`) rendered with `context`, and return whether it opened (or
+    /// continues), so the caller prints what follows as lines in it. The title
+    /// is exactly what the template renders; one that renders blank opens
+    /// nothing. One group is open at a time, as GitHub's do not nest; it runs
+    /// to the next. A group of the same `id` (a phase's name) and the same
+    /// plain `title` and `text` still open is kept, whatever the layout
+    /// renders around them ([`group_key`]), so a phase continues the one
+    /// opened for it ahead of time (`ph.open_setup_group()`); another phase,
+    /// or a layout that renders every phase alike, still opens its own.
     ///
     /// - Where Buildkite sections open ([`Console::buildkite_groups`]): a
-    ///   `---` (folded) or `+++` (shown) section titled by the rendered slot,
-    ///   none where it renders blank.
+    ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
     /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
-    ///   open group ends; a folded one opens `::group::<title> · <text>`
-    ///   from the context's `title` and `text`, unless the slot renders blank,
-    ///   a shown one prints nothing, GitHub showing what is not in a group.
+    ///   open group ends; a folded one opens `::group::<title>`, the slot
+    ///   rendered with `github` true and its ANSI escapes dropped (GitHub
+    ///   prints them as they are in a title); a shown one opens none, GitHub
+    ///   showing what is not in a group.
     ///
     /// Nothing opens elsewhere, or once the task's own code has ended
     /// ([`Console::open_outcome_group`]).
@@ -1126,14 +1174,13 @@ impl Console {
         if groups.ended {
             return false;
         }
-        let title = github_group_title(&context);
-        let key = format!("{id}\n{title}");
+        let key = group_key(id, &context);
         if self.buildkite_groups() {
+            let title = self.render(slot, context);
+            if title.is_empty() {
+                return false;
+            }
             if groups.open.as_deref() != Some(key.as_str()) {
-                let title = self.render(slot, context);
-                if title.is_empty() {
-                    return false;
-                }
                 let marker = if folded { "---" } else { "+++" };
                 crate::errln!("{marker} {title}");
                 groups.open = Some(key);
@@ -1147,7 +1194,15 @@ impl Console {
             end_github_group(&mut groups);
             return false;
         }
-        if self.render(slot, context).is_empty() {
+        let rendered = self.render(
+            slot,
+            minijinja::value::merge_maps([context, minijinja::context! { github => true }]),
+        );
+        // GitHub prints a group title's escapes as they are.
+        let title =
+            String::from_utf8_lossy(&bazel::console::ansi::strip(rendered.trim().as_bytes()))
+                .into_owned();
+        if title.is_empty() {
             return false;
         }
         if groups.open.as_deref() == Some(key.as_str()) {
@@ -1234,7 +1289,10 @@ impl Console {
     /// [`Console::render`], a template that fails to render warning about it
     /// once when `warn`, silently falling back to the preset's when not.
     fn render_warning(&self, slot: Slot, context: JinjaValue, warn: bool) -> String {
+        // `merge_maps` takes a key from the last map that has it, so a
+        // context's own `github` beats the default.
         let context = minijinja::value::merge_maps([
+            minijinja::context! { github => false },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
                 task => JinjaValue::from_serialize(&self.task),
@@ -1337,10 +1395,9 @@ fn end_github_group(groups: &mut Groups) {
     }
 }
 
-/// A GitHub Actions group's title from a `phase` or `section` context:
-/// `<title> · <text>`, or the title alone without text, the text without its
-/// ANSI escapes, which GitHub prints as they are in a group title.
-fn github_group_title(context: &JinjaValue) -> String {
+/// What tells one log group from another, whatever the layout renders around
+/// it: `id` (a phase's name) and the context's plain `title` and `text`.
+fn group_key(id: &str, context: &JinjaValue) -> String {
     let field = |key: &str| {
         context
             .get_attr(key)
@@ -1348,14 +1405,7 @@ fn github_group_title(context: &JinjaValue) -> String {
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default()
     };
-    let title = field("title");
-    let text = field("text");
-    let text = String::from_utf8_lossy(&bazel::console::ansi::strip(text.as_bytes())).into_owned();
-    if text.is_empty() {
-        title
-    } else {
-        format!("{title} · {text}")
-    }
+    format!("{id}\n{}\n{}", field("title"), field("text"))
 }
 
 /// Write the GitHub Actions workflow command `command` to stderr on a line of
@@ -1655,7 +1705,8 @@ mod tests {
                 Slot::Phase,
                 minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" }
             ),
-            "🔨 <s>Build<r> · Building"
+            "🔨 <s>Build<r>",
+            "the title alone; the update is a line in the section"
         );
         assert_eq!(
             c.render(Slot::Outcome, verdict(false)),
@@ -1762,8 +1813,8 @@ mod tests {
     }
 
     /// `full` on Buildkite: the task's section alone carries `:aspect:`, a
-    /// phase's heading and first update share its section's line with no
-    /// glyph, and later updates are `▹` lines inside it.
+    /// phase's section is titled by its heading alone with no glyph, and its
+    /// updates are `▹` lines inside it.
     #[test]
     fn full_on_buildkite_titles_its_sections() {
         let c = console("full", &Overrides::default(), true);
@@ -1773,7 +1824,7 @@ mod tests {
         );
         assert_eq!(
             c.render(Slot::Phase, phase("Running setup", false)),
-            "Build · Running setup"
+            "Build"
         );
         assert_eq!(c.render(Slot::Phase, phase("", false)), "Build");
         assert_eq!(
@@ -2000,7 +2051,7 @@ mod tests {
         );
         assert_eq!(
             bk.render(Slot::Phase, phase("Running setup", false)),
-            "<s>Build<r> · Running setup"
+            "<s>Build<r>"
         );
         assert_eq!(
             bk.render(
@@ -2048,6 +2099,59 @@ mod tests {
         );
     }
 
+    /// `compact` and `agent` title their log groups on CI and print none of
+    /// those lines elsewhere: the header, phases and sections on Buildkite,
+    /// a phase or section that titles a GitHub Actions group (`github`).
+    /// `answer` and `silent` leave every one blank.
+    #[test]
+    fn compact_and_agent_title_their_groups_on_ci_only() {
+        let phase = |github: bool| {
+            minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "x", github => github }
+        };
+        let section = |github: bool| minijinja::context! { icon => ":rocket:", title => "Meta", github => github };
+        for (preset, bk_header, bk_phase, bk_section) in [
+            (
+                "compact",
+                ":aspect: <c>Running<r> test task",
+                ":aspect: Build",
+                ":rocket: Meta",
+            ),
+            ("agent", "<c>Running<r> test task", "Build", "Meta"),
+        ] {
+            let bk = console(preset, &Overrides::default(), true);
+            let plain = console(preset, &Overrides::default(), false);
+            assert_eq!(bk.render(Slot::Header, header()), bk_header, "{preset}");
+            assert_eq!(bk.render(Slot::Phase, phase(false)), bk_phase, "{preset}");
+            assert_eq!(
+                bk.render(Slot::Section, section(false)),
+                bk_section,
+                "{preset}"
+            );
+            assert_eq!(
+                plain.render(Slot::Phase, phase(true)),
+                "Build",
+                "{preset} github"
+            );
+            assert_eq!(
+                plain.render(Slot::Section, section(true)),
+                "Meta",
+                "{preset} github"
+            );
+            assert_eq!(plain.render(Slot::Header, header()), "", "{preset}");
+            assert_eq!(plain.render(Slot::Phase, phase(false)), "", "{preset}");
+        }
+        for preset in ["answer", "silent"] {
+            for buildkite in [false, true] {
+                let c = console(preset, &Overrides::default(), buildkite);
+                for github in [false, true] {
+                    assert_eq!(c.render(Slot::Phase, phase(github)), "", "{preset}");
+                    assert_eq!(c.render(Slot::Section, section(github)), "", "{preset}");
+                }
+                assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
+            }
+        }
+    }
+
     /// A slot that renders blank on Buildkite stays blank, under every
     /// preset and override: no title from another layout, so the runtime and
     /// AXL open no section for it.
@@ -2058,7 +2162,7 @@ mod tests {
         for (preset, overrides) in [
             ("silent", Overrides::default()),
             ("answer", Overrides::default()),
-            ("compact", Overrides::default()),
+            ("compact", blank_header.clone()),
             ("emoji", blank_header.clone()),
             ("full", blank_header),
         ] {

@@ -792,11 +792,13 @@ def _phase_folded(ctx, phase: Phase) -> bool:
 
 def _open_phase_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressStyles) -> bool:
     """Open `phase`'s log group (`ctx.console.open_group`), folded unless it
-    shows expanded, titled by the console's `phase` slot with its first
-    update (`progress_styles.stream`, falling back to `.body`). One group per
+    shows expanded, titled by the console's `phase` slot rendered with its
+    first update as `text` (`progress_styles.stream`, falling back to
+    `.body`), which a built-in layout leaves out of the title. One group per
     phase: a `---`/`+++` section on Buildkite, a group on GitHub Actions for
-    a folded phase. Returns whether a title printed, which then carries that
-    update."""
+    a folded phase; none where the slot renders blank. Returns whether a
+    group opened (or continues), so the update prints in it as a `progress`
+    line."""
     return ctx.console.open_group(
         "phase",
         folded = _phase_folded(ctx, phase),
@@ -894,8 +896,9 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
     # Resolve once — every downstream consumer reads this same record.
     progress_styles = _resolve_progress_styles(progress)
 
-    # True after a Buildkite section header or GitHub Actions group is
-    # printed, so the line below doesn't repeat its text.
+    # True once this phase's Buildkite section or GitHub Actions group is
+    # open, its title the `phase` slot's: the update prints in it as a
+    # `progress` line.
     section_emitted = False
 
     phase_change = False
@@ -916,14 +919,14 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
             section_emitted = _open_phase_group(ctx, phase, progress_styles)
             phase_change = True
 
-    # Without Buildkite sections a phase-tagged update is a `phase` line,
-    # `continued` when its phase is already shown; a Buildkite section header
-    # or GitHub Actions group title already carries the first one, so only
-    # same-phase updates stream.
+    # Without a log group a phase-tagged update is a `phase` line,
+    # `continued` when its phase is already shown; in a phase's Buildkite
+    # section or GitHub Actions group, whose title is the `phase` slot, every
+    # update is a `progress` line, the first included.
     cli_text = progress_styles.stream
-    if cli_text and not section_emitted:
+    if cli_text:
         phase_context = _phase_line_context(ctx, phase) if phase != None else {}
-        slot = "phase" if phase != None and not ctx.console.buildkite_groups else "progress"
+        slot = "phase" if phase != None and not section_emitted and not ctx.console.buildkite_groups else "progress"
         if slot == "phase":
             phase_context["continued"] = not phase_change
         line = ctx.console.render(slot, text = cli_text, **phase_context)

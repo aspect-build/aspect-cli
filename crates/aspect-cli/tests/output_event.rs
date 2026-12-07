@@ -913,7 +913,7 @@ def config(ctx: ConfigContext):
             .position(|l| l.starts_with(line))
             .unwrap_or_else(|| panic!("{line:?} in:\n{stderr}"))
     };
-    let setup = at("::group::Setup · ");
+    let setup = at("::group::Setup");
     let end = lines.iter().rposition(|l| *l == "::endgroup::").unwrap();
     assert!(setup < end, "{stderr}");
     assert!(at("▸ Build") > end, "{stderr}");

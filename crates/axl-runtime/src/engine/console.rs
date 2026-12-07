@@ -493,12 +493,13 @@ fn console_methods(registry: &mut MethodsBuilder) {
             .collect())
     }
 
-    /// Open a log group, folded unless `folded = False`, titled by the
-    /// `phase` or `section` slot rendered with the kwargs, and return whether
-    /// a title printed for it (print the text it carries only when not). On
-    /// Buildkite a `---` or `+++` section; on GitHub Actions, where
-    /// `github_groups` is on, a folded group opens `::group::<title> ·
-    /// <text>` and a shown one ends the open group, printing nothing. One
+    /// Open a log group, folded unless `folded = False`, titled by exactly
+    /// what the `phase` or `section` slot renders with the kwargs, and return
+    /// whether it opened (or continues), so what follows prints in it; a slot
+    /// that renders blank opens nothing. On Buildkite a `---` or `+++`
+    /// section; on GitHub Actions, where `github_groups` is on, a folded group
+    /// opens `::group::<title>` (rendered with `github` true, its escapes
+    /// dropped) and a shown one ends the open group, printing nothing. One
     /// group is open at a time, each running to the next; a group of the same
     /// `id` (a phase's name), `title` and `text` still open is kept. Nothing
     /// opens elsewhere, or once the task's own code has ended: what prints

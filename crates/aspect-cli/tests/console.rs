@@ -195,8 +195,7 @@ split_reply = task(
 pinned_reply = task(
     implementation = _reply,
     summary = "Print an answer, pinned silent.",
-    console_preset = "silent",
-    pin_console_preset = True,
+    console_preset = pinned("silent"),
     args = _REPLY_ARGS,
 )
 
@@ -407,11 +406,13 @@ fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
     assert!(err[setup..].contains(": before setup"), "{err}");
     let lead = [
         "▸ Running",
-        "::group::Setup · Running setup",
+        "::group::Setup",
+        "▹ Running setup",
         "::endgroup::",
         "▸ Bazel",
         "▹ bazel progress",
-        "::group::Work · 50%25 of work",
+        "::group::Work",
+        "▹ 50% of work",
         "▹ heartbeat progress",
     ];
     let finished = [
@@ -461,17 +462,11 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
     ];
     let output = run("", &[&["groups"][..], &flags].concat(), true);
     let err = without_colour(&stderr(&output));
-    assert!(
-        err.lines().any(|l| l == "--- Bazel · bazel progress"),
-        "{err}"
-    );
-    assert!(err.lines().any(|l| l == "+++ Work · 50% of work"), "{err}");
+    assert!(err.lines().any(|l| l == "--- Bazel"), "{err}");
+    assert!(err.lines().any(|l| l == "+++ Work"), "{err}");
     let args = [&["groups", "--console:github-groups"][..], &flags].concat();
     let (_, lines) = github_groups(&args, &[("GITHUB_ACTIONS", "true")]);
-    assert!(
-        lines.iter().any(|l| l == "::group::Bazel · bazel progress"),
-        "{lines:?}"
-    );
+    assert!(lines.iter().any(|l| l == "::group::Bazel"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "▸ Work"), "{lines:?}");
     assert!(
         !lines.iter().any(|l| l.starts_with("::group::Work")),
@@ -487,10 +482,7 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
         true,
     );
     let err = without_colour(&stderr(&both));
-    assert!(
-        err.lines().any(|l| l == "--- Bazel · bazel progress"),
-        "{err}"
-    );
+    assert!(err.lines().any(|l| l == "--- Bazel"), "{err}");
 }
 
 /// A failed task (a hard error or a non-zero exit) shows its last phase's
@@ -628,7 +620,7 @@ fn a_task_without_phases_opens_no_github_groups() {
 }
 
 /// A setup phase titled otherwise than the early Setup group reopens it with
-/// its own title, so a task's `display_name` and first update show.
+/// its own title, so a task's `display_name` shows, its first update in it.
 #[test]
 fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
     let output = run_with_env(
@@ -640,15 +632,11 @@ fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let err = without_colour(&stderr(&output));
     assert!(
-        err.contains("::endgroup::\n::group::Prepare · Running setup\n"),
+        err.contains("::endgroup::\n::group::Prepare\n▹ Running setup\n"),
         "{err}"
     );
-    let early = err
-        .find("::group::Setup · Running setup\n")
-        .expect("the early group");
-    let own = err
-        .find("::group::Prepare · Running setup\n")
-        .expect("its own group");
+    let early = err.find("::group::Setup\n").expect("the early group");
+    let own = err.find("::group::Prepare\n").expect("its own group");
     assert!(early < own, "{err}");
 }
 
@@ -680,9 +668,10 @@ fn group_commands_stay_out_of_the_tasks_history() {
     assert_eq!(read, 2, "the run's output.log and output.ansi");
     assert!(recorded.contains("heartbeat progress"), "{recorded}");
     assert!(
-        recorded.contains("Work · 50% of work\n"),
+        recorded.contains("\nWork\n"),
         "a group's title stands in for its heading: {recorded}"
     );
+    assert!(recorded.contains("50% of work\n"), "{recorded}");
     assert!(!recorded.contains("::group::"), "{recorded}");
     assert!(!recorded.contains("::endgroup::"), "{recorded}");
 }
@@ -726,18 +715,19 @@ fn the_setup_phase_reopens_an_early_group_something_ended() {
     let github = &[("GITHUB_ACTIONS", "true")][..];
     let (_, kept) = github_groups(&["groups", "--console:github-groups"], github);
     assert_eq!(
-        kept[1..3],
-        ["::group::Setup · Running setup", "::endgroup::"],
+        kept[1..4],
+        ["::group::Setup", "▹ Running setup", "::endgroup::"],
         "{kept:?}"
     );
     let args = ["groups", "--end-early", "--console:github-groups"];
     let (_, reopened) = github_groups(&args, github);
     assert_eq!(
-        reopened[1..4],
+        reopened[1..5],
         [
-            "::group::Setup · Running setup",
+            "::group::Setup",
             "::endgroup::",
-            "::group::Setup · Running setup"
+            "::group::Setup",
+            "▹ Running setup"
         ],
         "{reopened:?}"
     );
@@ -831,8 +821,8 @@ fn log_groups_turn_off_on_either_host() {
     }
 }
 
-/// On Buildkite `full` opens a section per phase, titled by its heading and
-/// first update with no glyph; later updates are `▹` lines inside it. The
+/// On Buildkite `full` opens a section per phase, titled by its heading with
+/// no glyph; its updates, the first included, are `▹` lines inside it. The
 /// outcome opens the last section expanded, the verdict line under it.
 #[test]
 fn full_on_buildkite_opens_a_section_per_phase() {
@@ -848,8 +838,9 @@ fn full_on_buildkite_opens_a_section_per_phase() {
         sections[0].starts_with("--- :aspect: Running check"),
         "{err}"
     );
-    assert_eq!(sections[1], "--- Work · phase progress", "{err}");
-    assert_eq!(sections[2], "--- Finish · final progress", "{err}");
+    assert_eq!(sections[1], "--- Work", "{err}");
+    assert_eq!(sections[2], "--- Finish", "{err}");
+    assert!(err.contains("--- Work\n▹ phase progress\n"), "{err}");
     assert_eq!(sections[3], "+++ ✓ Passed", "{err}");
     let outcome = &err[err.find("+++ ✓ Passed").unwrap()..];
     assert!(
@@ -1038,13 +1029,22 @@ fn silent_prints_nothing_of_aspects_own() {
 }
 
 /// On Buildkite a line opens a section only where the preset renders it:
-/// `agent` titles its header and phases, so a failure re-opens the last and
-/// heads the outcome's; `compact` leaves the header and phases blank, so it
-/// opens only the outcome's and re-opens nothing; `silent` opens none.
+/// On Buildkite `agent` and `compact` title their header and phases there,
+/// so a failure re-opens the last and heads the outcome's; `silent`, every
+/// line blank, opens none.
 #[test]
 fn buildkite_sections_open_only_where_a_preset_renders_them() {
     for (preset, want) in [
-        ("compact", &["+++ :x: "][..]),
+        (
+            "compact",
+            &[
+                "--- :aspect: ",
+                "--- :aspect: ",
+                "--- :aspect: ",
+                "^^^ +++",
+                "+++ :x: ",
+            ][..],
+        ),
         ("silent", &[][..]),
         (
             "agent",
@@ -1070,8 +1070,10 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
             assert!(line.starts_with(start), "{preset}: {line:?} in {err}");
         }
         assert!(!err.contains("heartbeat progress"), "{preset}: {err}");
-        if preset == "agent" {
+        if preset != "silent" {
             assert!(sections[0].contains("Running"), "{err}");
+        }
+        if preset == "agent" {
             assert!(!err.contains(":aspect:"), "{err}");
         }
     }
@@ -1366,16 +1368,13 @@ fn buildkite_groups_follow_phases_not_rendered_titles() {
         "{err}"
     );
 
-    // Two phases titled alike, the same first update and all, are two groups.
+    // Two phases titled alike are two groups.
     let err = without_colour(&stderr(&run("", &["twins"], true)));
-    let twins = err.lines().filter(|l| *l == "--- Same · working").count();
+    let twins = err.lines().filter(|l| *l == "--- Same").count();
     assert_eq!(twins, 2, "{err}");
     let github = &[("GITHUB_ACTIONS", "true")][..];
     let (_, lines) = github_groups(&["twins", "--console:github-groups"], github);
-    let twins = lines
-        .iter()
-        .filter(|l| *l == "::group::Same · working")
-        .count();
+    let twins = lines.iter().filter(|l| *l == "::group::Same").count();
     assert_eq!(twins, 2, "{lines:?}");
 }
 
@@ -2026,4 +2025,150 @@ fn a_failure_reopens_the_header_section_before_the_outcome() {
     );
     assert_eq!(sections[1], "^^^ +++", "{err}");
     assert!(sections[2].starts_with("+++ ✗ Failed"), "{err}");
+}
+
+/// The log lines a run of `check` opens its groups with, colour dropped and
+/// the task's label cut after `Running`.
+fn group_lines(err: &str) -> Vec<String> {
+    without_colour(err)
+        .lines()
+        .filter(|l| {
+            ["--- ", "+++ ", "^^^", "::group::", "::endgroup::"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .map(|l| match l.find("Running") {
+            Some(at) => l[..at + "Running".len()].to_owned(),
+            None => l.to_owned(),
+        })
+        .collect()
+}
+
+/// On CI each preset opens exactly the groups its templates title: `full`,
+/// `compact` and `agent` the header and phases on Buildkite and the folded
+/// phases on GitHub Actions, the outcome on Buildkite, a failure re-opening
+/// the last section first; `answer` only a failure's outcome; `silent` none.
+#[test]
+fn each_preset_opens_the_groups_its_templates_title() {
+    let buildkite: [(&str, &[&str], &[&str]); 5] = [
+        (
+            "full",
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "+++ ✓ Passed",
+            ],
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "^^^ +++",
+                "+++ ✗ Failed",
+            ],
+        ),
+        (
+            "compact",
+            &[
+                "--- :aspect: Running",
+                "--- :aspect: Work",
+                "--- :aspect: Finish",
+                "+++ :white_check_mark: Passed",
+            ],
+            &[
+                "--- :aspect: Running",
+                "--- :aspect: Work",
+                "--- :aspect: Finish",
+                "^^^ +++",
+                "+++ :x: Failed",
+            ],
+        ),
+        (
+            "agent",
+            &["--- Running", "--- Work", "--- Finish", "+++ Passed"],
+            &[
+                "--- Running",
+                "--- Work",
+                "--- Finish",
+                "^^^ +++",
+                "+++ Failed",
+            ],
+        ),
+        ("answer", &[], &["+++ ✗ Failed"]),
+        ("silent", &[], &[]),
+    ];
+    for (preset, pass, fail) in buildkite {
+        for (code, want) in [("0", pass), ("3", fail)] {
+            let flag = format!("--console:template-preset={preset}");
+            let output = run("", &["check", &flag, "--code", code], true);
+            assert_task_behaviour(&output, preset, code.parse().unwrap());
+            assert_eq!(
+                group_lines(&stderr(&output)),
+                want,
+                "buildkite {preset} {code}"
+            );
+        }
+    }
+    let github = [("GITHUB_ACTIONS", "true")];
+    let grouped: &[&str] = &[
+        "::group::Work",
+        "::endgroup::",
+        "::group::Finish",
+        "::endgroup::",
+    ];
+    for (preset, want) in [
+        ("full", grouped),
+        ("compact", grouped),
+        ("agent", grouped),
+        ("answer", &[][..]),
+        ("silent", &[][..]),
+    ] {
+        for code in ["0", "3"] {
+            let flag = format!("--console:template-preset={preset}");
+            let output = run_with_env(
+                "",
+                &["check", &flag, "--code", code, "--console:github-groups"],
+                false,
+                &github,
+            );
+            assert_task_behaviour(&output, preset, code.parse().unwrap());
+            assert_eq!(
+                group_lines(&stderr(&output)),
+                want,
+                "github {preset} {code}"
+            );
+        }
+    }
+}
+
+/// A phase's group title is exactly what its `phase` template renders, its
+/// first update a `progress` line under it: a user's own template titles
+/// it, the recipe for the old `Title · update` titles brings those back, and
+/// a blank template opens nothing, no title from another layout filling it.
+#[test]
+fn a_phase_title_is_its_rendered_template() {
+    let own = r#"ctx.features[Console].args.templates = {"phase": "PHASE {{ title }}"}"#;
+    let err = without_colour(&stderr(&run(own, &["check"], true)));
+    assert!(err.contains("--- PHASE Work\n▹ phase progress\n"), "{err}");
+
+    let old = r#"ctx.features[Console].args.templates = {"phase": "{{ title }}{% if text %} · {{ text }}{% endif %}"}"#;
+    let err = without_colour(&stderr(&run(old, &["check"], true)));
+    assert!(
+        err.lines().any(|l| l == "--- Work · phase progress"),
+        "{err}"
+    );
+
+    let blank = r#"ctx.features[Console].args.templates = {"header": "", "phase": "{# blank #}"}"#;
+    let output = run(blank, &["check"], true);
+    assert_task_behaviour(&output, "full", 0);
+    let lines = group_lines(&stderr(&output));
+    assert_eq!(lines, ["+++ ✓ Passed"], "{}", stderr(&output));
+
+    let github = [("GITHUB_ACTIONS", "true")];
+    let output = run_with_env(own, &["check", "--console:github-groups"], false, &github);
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("::group::PHASE Work\n▹ phase progress\n"),
+        "{err}"
+    );
 }

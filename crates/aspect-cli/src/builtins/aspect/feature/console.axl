@@ -61,22 +61,38 @@ post-task hooks' lines such as tips, a hard error, the verdict) follows every
 phase's group, in view: on Buildkite in an expanded group headed by the
 outcome (the `outcome` template), on GitHub Actions outside any group.
 
-On Buildkite each phase opens a log group, its heading and first update on
-the group's line: expanded (`+++`) where it shows expanded, else collapsed
-(`---`). A line the layout leaves blank opens no group, here or on GitHub
-Actions, so under `compact`, `answer` and `silent` the header and phases
-open none, and under `answer` and `silent` a passing run's outcome opens
-none either. A failed task (a hard error or a non-zero exit) re-expands the group
-it ended in, its last phase's or one it opened itself after it (a Workflows
-runner health check's), before the outcome's opens
-(`expand_last_phase_group_on_failure`, on by default here):
+On CI a line prints exactly what its template renders. A non-blank
+`header`, `phase`, `outcome` or `section` line also opens the log group,
+with that text as its title; a blank one prints nothing and opens nothing.
+A phase's updates, its first included, print in its group as `progress`
+lines. A template tells a title from a terminal line by `buildkite`
+(Buildkite sections open) and `github` (this line titles a GitHub Actions
+group), as the built-in presets do: `compact` and `agent` title their
+groups on CI though they print no header or phases elsewhere, and `answer`
+and `silent` open none. To keep a phase's first update in its title, as the
+lines Aspect printed before did, override the slot:
+
+    ctx.features[Console].args.templates = {
+        "phase": "{{ title }}{% if text %} · {{ text }}{% endif %}",
+    }
+
+On Buildkite each phase opens a log group, expanded (`+++`) where it shows
+expanded, else collapsed (`---`). A failed task (a hard error or a non-zero
+exit) re-expands the group it ended in, its last phase's or one it opened
+itself after it (a Workflows runner health check's), before the outcome's
+opens (`expand_last_phase_group_on_failure`, on by default here):
 
     --- :aspect: Running format task
-    --- Setup · Running setup
-    +++ Build · Building formatter (//tools/format)
-    --- Detect · Detecting changed files
-    --- Format · Formatting 3 files in scope
-    +++ Diff · Computing format diff
+    --- Setup
+    ▹ Running setup
+    +++ Build
+    ▹ Building formatter (//tools/format)
+    --- Detect
+    ▹ Detecting changed files
+    --- Format
+    ▹ Formatting 3 files in scope
+    +++ Diff
+    ▹ Computing format diff
     3 files were modified:
     ^^^ +++
     +++ ✗ Failed
@@ -87,10 +103,9 @@ runner health check's), before the outcome's opens
 anywhere else.
 
 On GitHub Actions, with `github_groups`, a phase that shows collapsed opens a
-log group, titled `<Title> · <first update>` as its Buildkite group is (the
-`phase` template does not change it), under every preset that renders the
-phase line (none under `compact`, `answer` and `silent`). GitHub shows every
-group collapsed and has no way to open one, so a phase that shows expanded
+log group titled by its `phase` line rendered with `github` true, its ANSI
+escapes dropped, and a task's own section one titled by its `section` line.
+GitHub shows every group collapsed and has no way to open one, so a phase that shows expanded
 opens none and prints in view. A Bazel task opens its Setup group before it
 resolves the bazelrc, so that folds into it. The last phase's group ends as
 the task's own code returns, so what prints after it is in view and nothing
@@ -111,14 +126,17 @@ around an `aspect` command ends at Aspect's first, as GitHub's groups do not
 nest.
 
     ▸ Running format task
-    ::group::Setup · Running setup
+    ::group::Setup
+    ▹ Running setup
     ::endgroup::
 
     ▸ Build
     ▹ Building formatter (//tools/format)
-    ::group::Detect · Detecting changed files
+    ::group::Detect
+    ▹ Detecting changed files
     ::endgroup::
-    ::group::Format · Formatting 3 files in scope
+    ::group::Format
+    ▹ Formatting 3 files in scope
     ::endgroup::
 
     ▸ Diff
@@ -155,7 +173,7 @@ The preset a task renders with is the first of these that applies:
 
 `templates` apply on top unless the preset came from 2 or 4; `task_templates`
 always do, a command path's over its kind's. A task that pins its preset
-(`pin_console_preset = True`) skips 2 and 3, takes neither `templates`,
+(`console_preset = pinned("silent")`) skips 2 and 3, takes neither `templates`,
 `task_templates` nor a `config.axl`'s `verbose`, prints no warning about a
 config's near-miss task key, and keeps its preset with this feature
 disabled: only a `--console:template-preset` typed on its own command line
@@ -470,14 +488,14 @@ Console = feature(
                           "end-of-run tips only when the run doesn't pass: for a small task whose " +
                           "output is its answer), or 'silent' (nothing; the exit " +
                           "code, the task's own output and Bazel's console carry the result). 'compact', " +
-                          "'agent', 'answer' and 'silent' also hide detail lines; see `verbose`. On Buildkite, unless " +
-                          "`buildkite_groups` is False, the " +
-                          "header, phase and outcome lines, and groups a task opens itself, " +
-                          "start log groups where they render, and one that renders blank opens " +
-                          "none; a phase that " +
-                          "shows expanded and the outcome open expanded (+++). On GitHub Actions with " +
-                          "`github_groups`, the phases' log groups open where the phase line " +
-                          "renders. " + TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
+                          "'agent', 'answer' and 'silent' also hide detail lines; see `verbose`. On CI " +
+                          "a non-blank header, phase, outcome or section line also opens the log group " +
+                          "it titles (on Buildkite unless `buildkite_groups` is False; a folded phase " +
+                          "and a section on GitHub Actions with `github_groups`), and a blank one " +
+                          "prints nothing and opens nothing: 'compact' and 'agent' title their groups " +
+                          "on CI, 'answer' and 'silent' open none. A phase that " +
+                          "shows expanded and the outcome open expanded (+++) on Buildkite. " +
+                          TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
                           "preset a task declares (`task(console_preset = ...)`), unless the task pins it.",
         ),
         "templates": args.custom(
@@ -493,15 +511,15 @@ Console = feature(
                           "`plain_breakdown`, `timings`, `phases`; `timing` and the breakdowns follow " +
                           "--task:timing-summary), \"outcome\" (the verdict's but its timing and " +
                           "breakdowns), on Buildkite the heading of the group after the phases', " +
-                          "\"section\" (`icon`, `title`), the Buildkite title of " +
-                          "a group a task opens itself, such as the Workflows runner metadata " +
-                          "(GitHub Actions titles it `title`), and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
+                          "\"section\" (`icon`, `title`), the title of a group a task opens itself on " +
+                          "CI, such as the Workflows runner metadata, and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
                           "`id_style`, `show`: how its id shows, `each`, `first` or `end`, empty for the " +
                           "line on silencing a tip, `verdict`: the run's for a line printed once the " +
                           "task's code has ended, empty while it runs), a tip's first line, " +
                           "its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
-                          "under `buildkite_groups = False`) and `task` (`kind`, `group`, " +
+                          "under `buildkite_groups = False`), `github` (whether the line titles a GitHub " +
+                          "Actions group: a folded phase's or a section's) and `task` (`kind`, `group`, " +
                           "`name`, `path`); all but \"section\", and a \"progress\" update that " +
                           "names no phase, get `highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +

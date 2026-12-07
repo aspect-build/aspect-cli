@@ -2708,7 +2708,7 @@ fn select_feature(full: &serde_json::Value, name: &str) -> Option<serde_json::Va
 /// that has the terminal to itself, for which `--tui` is ignored. Its
 /// `console_preset` is the `Console` preset it declares for each audience
 /// (`human`, `agent`; `null` for the default) and whether it is `pinned`
-/// (`task(console_preset = ..., pin_console_preset = ...)`). Each task
+/// (`task(console_preset = ...)`, `pinned(...)` for a pin). Each task
 /// and feature also lists, as `config_args`, the args only
 /// `.aspect/config.axl` can set (see [`describe_config_arg`]); they are
 /// kept out of `args` / `flags` so every entry there stays something a
