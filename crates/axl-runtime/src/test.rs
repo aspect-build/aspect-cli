@@ -22,6 +22,10 @@
 //! Macros at the crate root cover the two most common one-liners:
 //! `axl_eval!(c)` (= `eval(c).with_loader().repr()`) and
 //! `axl_check!(c)` (= `eval(c).check()`).
+//!
+//! For tests that spawn and signal children: [`default_sigint`] before the
+//! spawn, [`wait_for_file`] for a child to say it is ready, and [`Stopped`]
+//! for one stopped as job control would stop it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -97,10 +101,8 @@ pub(crate) struct Stopped(Option<u32>);
 
 #[cfg(unix)]
 impl Stopped {
-    /// SIGSTOP `pid` and wait until it has stopped. The wait takes the stop
-    /// report, so a peek for the child's exit (`waitid` with `WNOWAIT`,
-    /// which on macOS also reports a stopped child) does not take the stop
-    /// for an exit.
+    /// SIGSTOP `pid` and wait until it has stopped, taking the stop's
+    /// report.
     pub(crate) fn stop(pid: u32) -> Stopped {
         let stopped = Stopped(Some(pid));
         let pid = pid as libc::pid_t;

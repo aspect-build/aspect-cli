@@ -364,27 +364,26 @@ impl Stop {
 
     /// Interrupt, terminate, kill, with [`CHILD_GRACE`] between each, each
     /// rung unless the child is gone ([`Stop::signal_unless_gone`]). A child
-    /// the terminal already interrupted starts at the grace. For a group,
-    /// each graceful signal is followed by SIGCONT, so a stopped member (one
-    /// that read the terminal from outside the foreground group) acts on it
-    /// rather than waiting out both graces for the kill. A child in the CLI's
-    /// own group is not stopped that way, so it gets no SIGCONT. After the
-    /// kill, up to [`POST_KILL_GRACE`] for the killed processes to exit.
+    /// the terminal already interrupted starts at the grace. Each graceful
+    /// signal, the terminal's included, is followed by SIGCONT, whatever the
+    /// target: a stopped process (SIGSTOP, Ctrl+Z, a read of the terminal
+    /// from the background) holds a signal it handles or ignores until it is
+    /// continued, and on Linux any signal but SIGKILL, so it would otherwise
+    /// act on no rung but the kill. The signal goes first, so it is pending
+    /// as the process resumes and is delivered before the process runs
+    /// again, rather than after it might have stopped anew. A process that
+    /// is not stopped ignores SIGCONT unless it handles it. After the kill,
+    /// up to [`POST_KILL_GRACE`] for the killed processes to exit.
     async fn stop_process(&self) {
-        let resume = || {
-            if let Target::Group(_) = self.target() {
-                self.signal_unless_gone(os::resume);
-            }
-        };
         if !self.already_signalled() {
             self.signal_unless_gone(os::interrupt);
         }
-        resume();
+        self.signal_unless_gone(os::resume);
         if self.linger(CHILD_GRACE).await {
             return;
         }
         self.signal_unless_gone(os::terminate);
-        resume();
+        self.signal_unless_gone(os::resume);
         if self.linger(CHILD_GRACE).await {
             return;
         }
@@ -2056,11 +2055,11 @@ pub(crate) mod tests {
         });
     }
 
-    /// A child sharing our process group, stopped (SIGSTOP), that traps
-    /// SIGINT and exits 7 on it, once cancelled; with `terminal`, the
-    /// terminal's SIGINT already sent it (and held, as it is stopped), so
-    /// the sequence skips its own. How it ended.
-    fn stop_a_stopped_trapping_child(terminal: bool) -> ExitStatus {
+    /// How a child sharing our process group, stopped (SIGSTOP), that exits
+    /// 7 on SIGINT, ends once the run is cancelled. With `terminal`, the
+    /// terminal's SIGINT already reached it (held, as it is stopped), so the
+    /// sequence sends none of its own.
+    fn cancel_a_stopped_trapping_child(terminal: bool) -> ExitStatus {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let ready = dir.path().join("ready");
@@ -2099,7 +2098,7 @@ pub(crate) mod tests {
     /// rather than by the kill at the end of the sequence.
     #[test]
     fn a_stopped_child_acts_on_the_interrupt() {
-        let status = stop_a_stopped_trapping_child(false);
+        let status = cancel_a_stopped_trapping_child(false);
         assert_eq!(status.code(), Some(7), "{status:?}");
     }
 
@@ -2107,7 +2106,7 @@ pub(crate) mod tests {
     /// sequence continues it, though the sequence sends no SIGINT of its own.
     #[test]
     fn a_stopped_child_acts_on_the_terminals_interrupt() {
-        let status = stop_a_stopped_trapping_child(true);
+        let status = cancel_a_stopped_trapping_child(true);
         assert_eq!(status.code(), Some(7), "{status:?}");
     }
 

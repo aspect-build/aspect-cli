@@ -1561,8 +1561,11 @@ pub fn handed_over_running() -> bool {
 /// that stops a run once its TUI is gone, and a forced exit before its
 /// kill all may. One passed by the run just after the spawn (a stop that
 /// came before it) lands on the program's first instructions, before any
-/// handler of its own is set. Whether this call passed it: only to a
-/// program still running, under the state's lock ([`HAND_OVER`]).
+/// handler of its own is set. The signal is followed by SIGCONT, as each of
+/// a stop sequence's graceful signals is (`children::Stop::stop_process`),
+/// so a program that job control stopped acts on it rather than holding it
+/// until its kill. Whether this call passed it: only to a program still
+/// running, under the state's lock ([`HAND_OVER`]).
 #[cfg(unix)]
 pub fn pass_stop_once(signal: i32) -> bool {
     let mut state = hand_over();
@@ -1571,10 +1574,16 @@ pub fn pass_stop_once(signal: i32) -> bool {
     }
     state.stop_passed_at = Some(std::time::Instant::now());
     match state.stage {
-        // SAFETY: a signal to this process's own child, which cannot be
+        // SAFETY: signals to this process's own child, which cannot be
         // reaped while the lock is held (its exit is claimed under it
         // first).
-        Stage::Running(pid) => unsafe { libc::kill(pid, signal) == 0 },
+        Stage::Running(pid) => unsafe {
+            let passed = libc::kill(pid, signal) == 0;
+            if passed {
+                libc::kill(pid, libc::SIGCONT);
+            }
+            passed
+        },
         _ => false,
     }
 }
