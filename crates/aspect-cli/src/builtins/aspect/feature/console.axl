@@ -62,9 +62,10 @@ outcome (the `outcome` template), on GitHub Actions outside any group.
 
 On Buildkite each phase opens a log group, its heading and first update on
 the group's line: expanded (`+++`) where it shows expanded, else collapsed
-(`---`). A line the layout leaves blank opens no group, so under `compact`,
-`answer` and `silent` the header and phases open none, and under `answer`
-and `silent` a passing run's outcome opens none either. A failed task (a hard error or a non-zero exit) re-expands the group
+(`---`). A line the layout leaves blank opens no group, here or on GitHub
+Actions, so under `compact`, `answer` and `silent` the header and phases
+open none, and under `answer` and `silent` a passing run's outcome opens
+none either. A failed task (a hard error or a non-zero exit) re-expands the group
 it ended in, its last phase's or one it opened itself after it (a Workflows
 runner health check's), before the outcome's opens
 (`expand_last_phase_group_on_failure`, on by default here):
@@ -86,7 +87,8 @@ anywhere else.
 
 On GitHub Actions, with `github_groups`, a phase that shows collapsed opens a
 log group, titled `<Title> · <first update>` as its Buildkite group is (the
-`phase` template does not change it), under every preset. GitHub shows every
+`phase` template does not change it), under every preset that renders the
+phase line (none under `compact`, `answer` and `silent`). GitHub shows every
 group collapsed and has no way to open one, so a phase that shows expanded
 opens none and prints in view. A Bazel task opens its Setup group before it
 resolves the bazelrc, so that folds into it. The last phase's group ends as
@@ -469,8 +471,8 @@ Console = feature(
                           "start log groups where they render, and one that renders blank opens " +
                           "none; a phase that " +
                           "shows expanded and the outcome open expanded (+++). On GitHub Actions with " +
-                          "`github_groups`, the phases' log groups print under every " +
-                          "preset. " + TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
+                          "`github_groups`, the phases' log groups open where the phase line " +
+                          "renders. " + TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
                           "preset a task declares (`task(console_preset = ...)`), unless the task pins it.",
         ),
         "templates": args.custom(

@@ -553,9 +553,10 @@ fn console_methods(registry: &mut MethodsBuilder) {
 
     /// Render one slot (`banner`, `header`, `phase`, `progress`, `verdict`,
     /// `outcome`, `section` or `tip`) with the kwargs as its context. Returns
-    /// `""` when the layout leaves the slot blank; print nothing then. Where
-    /// Buildkite sections open (`buildkite_groups`) the section slots
-    /// (`header`, `phase`, `outcome`, `section`) never render blank.
+    /// `""` when the layout leaves the slot blank; print nothing then, and
+    /// open no log group for it. Where Buildkite sections open
+    /// (`buildkite_groups`) a section slot's (`header`, `phase`, `outcome`,
+    /// `section`) leading whitespace is dropped, as its text titles one.
     fn render<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] slot: &str,
