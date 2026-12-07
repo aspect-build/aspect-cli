@@ -21,7 +21,7 @@
 //! The task's AXL sees the bridge as `ctx.std.bridge` ([`Bridge`]):
 //! `send()` writes a message, one JSON object a line, to the descriptor,
 //! and to `ui.jsonl` in the run's history entry (the owner's alone). Each
-//! message is stamped with when it was sent ([`Writer::stamp`]: `ms` since
+//! message is stamped with when it was sent ([`MessageLog::stamp`]: `ms` since
 //! the bridge was accepted, and on some, `epoch_ms`, the wall clock then),
 //! and redacted of the run's secrets as its output files are (the
 //! runtime's one set, [`crate::out::secrets`], which the CLI notes as it
@@ -32,8 +32,11 @@
 //! `build.output_feed()` with [`ms_at`]), not when it was sent. As the
 //! task starts, [`send_task_start`] sends `task` and the command's `echo`.
 //! `cli_lines()` drains the feed and `cli_dropped()` counts what it let
-//! go. What is sent before the history entry is known (a `view`
-//! as the task starts) is held and written to `ui.jsonl` first once it is.
+//! go; once the run hands itself over to a program (`exec()`), whose
+//! output the CLI passes on into the feed, the runtime sends the feed's
+//! lines itself ([`send_cli_lines_now`]). What is sent before the history
+//! entry is known (a `view` as the task starts) is held and written to
+//! `ui.jsonl` first once it is.
 //! `ui.jsonl` keeps at most [`MAX_UI_LOG`] bytes: past them a
 //! `{"t": "cut", "max_bytes": N}` line ends it, but for the `exit` after
 //! it, so its head always survives. What is held before the entry is known
@@ -49,9 +52,17 @@
 //! stay under [`MAX_MESSAGE_BYTES`] each) and then `{"t": "exit", "code": N,
 //! "cancelled": B, "closing_line_printed": C}`.
 //!
-//! Writes are whole lines under one process-wide lock, and block while the
-//! pipe is full: a slow parent pauses the child, never kills it. Once the
-//! reader is gone a write's `EPIPE` is ignored, and nothing more is sent.
+//! Writes are lines under one process-wide lock, the bridge's write end
+//! non-blocking, a full pipe waited on in short polls: a slow parent
+//! pauses the child, never kills it, until a bound is set
+//! ([`bound_sends`], [`finish_by`]), past which a write gives up. A line
+//! given up on part-written is ended by its newline, which its reader
+//! drops as no JSON, and from then on the bridge gets nothing but the
+//! `exit`, after a count of the lines it did not get (`dropped`).
+//! Once the reader is gone a write's `EPIPE` is ignored, and nothing more
+//! is sent. `ui.jsonl` has a lock of its own and gets every message, so a
+//! bounded end keeps its messages there though a send blocked on a full
+//! pipe holds the bridge's.
 
 use std::fs::File;
 use std::io::Write;
@@ -61,7 +72,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use allocative::Allocative;
-use bazel::console::feed::{Feed, Source};
+use bazel::console::feed::{CUT_MARK, Feed, Source};
 use derive_more::Display;
 use starlark::StarlarkResultExt;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
@@ -288,18 +299,56 @@ struct Accepted {
     /// When it was accepted: the `ms` of every message and line counts
     /// from it ([`ms_at`]).
     started: std::time::Instant,
-    writer: Mutex<Writer>,
+    /// The bridge's write end, held for a message's whole write. Whoever
+    /// holds both takes it before `log`.
+    pipe: Mutex<BridgePipe>,
+    /// How messages are stamped and kept in `ui.jsonl`, under a lock of its
+    /// own: an end that cannot take `pipe` (a send blocked on a full pipe
+    /// holds it) still keeps its messages there. The runtime's drains of
+    /// the feed, and [`FINISHED`] read and set, are made under it too, so
+    /// what one of its senders drained is kept whole before the `exit` or
+    /// not drained at all. The task's own drain (`cli_lines()`, then
+    /// `send()`) is two calls: an end forced between them leaves the lines
+    /// it drained out of `ui.jsonl`, though in the output files.
+    log: Mutex<MessageLog>,
     /// The CLI's own output, for `cli_lines()` and [`finish`].
     feed: Arc<Feed>,
 }
 
-/// The bridge's write end and the run's `ui.jsonl`.
-struct Writer {
+/// The bridge's write end.
+struct BridgePipe {
     out: File,
-    /// Whether a message was stamped yet: the first carries `epoch_ms`.
-    stamped: bool,
     /// The reader went (`EPIPE`): nothing more is written to `out`.
     gone: bool,
+    /// A line given up on part-written ([`pipe_lines`]): its newline goes
+    /// first, ending it as a line its reader drops (no JSON), so the next
+    /// is whole.
+    mid_line: bool,
+    /// Set once a write gave up: how many CLI lines the bridge did not get
+    /// since. Nothing but the `exit` is written from then on, after one
+    /// `cli` message counting them (`dropped`).
+    missed: Option<u64>,
+}
+
+/// When sends to the bridge give up on a reader that takes no more, once
+/// set ([`bound_sends`]): a bound from a handed-over program's reap on what
+/// it left (`process.rs`'s `hand_over_bridged`), or a bounded end's
+/// deadline ([`finish_by`]). The first set holds; a write under way reads
+/// it anew each poll ([`write_before`]).
+static SENDS_GIVE_UP_AT: OnceLock<std::time::Instant> = OnceLock::new();
+
+/// From now on, sends to the bridge give up at `at` where the reader takes
+/// no more ([`SENDS_GIVE_UP_AT`]), a write under way included. Once; a
+/// later call changes nothing.
+pub fn bound_sends(at: std::time::Instant) {
+    let _ = SENDS_GIVE_UP_AT.set(at);
+}
+
+/// How the bridge's messages are stamped, and the run's `ui.jsonl` that
+/// keeps them.
+struct MessageLog {
+    /// Whether a message was stamped yet: the first carries `epoch_ms`.
+    stamped: bool,
     /// The run's `ui.jsonl`, once its history entry is known.
     ui: Option<UiLog>,
     /// The run's `ui.jsonl` could not be opened: not tried again, and
@@ -356,12 +405,10 @@ impl UiLog {
     }
 }
 
-impl Writer {
-    fn new(out: File) -> Writer {
-        Writer {
-            out,
+impl MessageLog {
+    fn new() -> MessageLog {
+        MessageLog {
             stamped: false,
-            gone: false,
             ui: None,
             ui_failed: false,
             early: vec![],
@@ -378,10 +425,19 @@ impl Writer {
     /// `task` and the `exit`, so a reader tells the time of day of any `ms`
     /// (`epoch_ms - ms` is the wall clock at `ms` 0) though one of them be
     /// lost. One clock for every message, whether the task's AXL or the
-    /// runtime sent it.
-    fn stamp(&mut self, message: &mut serde_json::Value, started: std::time::Instant) {
+    /// runtime sent it. With `at`, the message is timed then rather than
+    /// now (a handed-over run's `exit`, at the program's reap, before what
+    /// it left was passed on: [`finish_by`]), its `epoch_ms` the wall
+    /// clock at that `ms`.
+    fn stamp(
+        &mut self,
+        message: &mut serde_json::Value,
+        started: std::time::Instant,
+        at: Option<std::time::Instant>,
+    ) {
         let now = std::time::SystemTime::now();
-        let ms = ms_since(std::time::Instant::now(), started);
+        let sent = ms_since(std::time::Instant::now(), started);
+        let ms = at.map_or(sent, |at| ms_since(at, started).min(sent));
         let clocked = !std::mem::replace(&mut self.stamped, true)
             || matches!(message["t"].as_str(), Some("task" | "exit"));
         message["ms"] = ms.into();
@@ -389,13 +445,13 @@ impl Writer {
             let epoch = now
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            message["epoch_ms"] = epoch.into();
+            message["epoch_ms"] = epoch.saturating_sub(sent - ms).into();
         }
     }
 
-    /// Keep `message`, redacted already ([`write_line`]), in `ui.jsonl`:
+    /// Keep `message`, redacted already ([`keep_line`]), in `ui.jsonl`:
     /// written there once it is open, held until then, within
-    /// [`MAX_EARLY_UI`] ([`Writer::early`]); nothing once it could not be
+    /// [`MAX_EARLY_UI`] ([`MessageLog::early`]); nothing once it could not be
     /// opened.
     fn keep(&mut self, message: &serde_json::Value) {
         let Some(ui) = self.ui.as_mut() else {
@@ -478,14 +534,28 @@ pub fn accept(offer: Offer) {
         libc::fcntl(offer.fd, libc::F_SETFD, libc::FD_CLOEXEC);
     }
     // SAFETY: the descriptor is open ([`judge`]) and is this process's to
-    // own from now on.
-    let out = unsafe { File::from_raw_fd(offer.fd) };
+    // own from now on, made non-blocking: a write waits on a full pipe in
+    // polls that can give up ([`write_before`]).
+    let out = unsafe {
+        libc::fcntl(
+            offer.fd,
+            libc::F_SETFL,
+            libc::fcntl(offer.fd, libc::F_GETFL) | libc::O_NONBLOCK,
+        );
+        File::from_raw_fd(offer.fd)
+    };
     let started = std::time::Instant::now();
     if ACCEPTED
         .set(Accepted {
             offer,
             started,
-            writer: Mutex::new(Writer::new(out)),
+            pipe: Mutex::new(BridgePipe {
+                out,
+                gone: false,
+                mid_line: false,
+                missed: None,
+            }),
+            log: Mutex::new(MessageLog::new()),
             feed: Arc::new(Feed::default()),
         })
         .is_ok()
@@ -530,7 +600,11 @@ pub fn reader_gone() -> bool {
 
 /// Take `bytes`, the CLI's own write to fd 1 or 2, into the bridge's feed,
 /// when this process is a bridged child that has not finished: whether it
-/// took them. The writer copies them to the output files itself.
+/// took them. The writer copies them to the output files itself. The check
+/// is made under no lock (`ui.jsonl`'s, which the last drain holds, is
+/// not for every write the CLI makes): bytes taken just as
+/// [`finish_by`] drains the feed for the last time reach no message,
+/// never written anywhere else.
 pub(crate) fn route(fd: i32, bytes: &[u8]) -> bool {
     let Some(a) = ACCEPTED.get() else {
         return false;
@@ -551,11 +625,12 @@ pub(crate) fn route(fd: i32, bytes: &[u8]) -> bool {
 
 /// Send `message` as one line, to the bridge and to the run's `ui.jsonl`
 /// (held for it until the run's history entry is known), stamped with when
-/// it was sent ([`Writer::stamp`]): the line written whole, waiting while
-/// the pipe is full. A reader gone is no error: the line still goes to
-/// `ui.jsonl`. Nothing once [`finish`] has sent the end, or in a process
-/// that is no bridged child. A `build` or `view` message notes that the run
-/// has its run view ([`has_view`]).
+/// it was sent ([`MessageLog::stamp`]): written as [`pipe_lines`] writes,
+/// waiting while the pipe is full, until a bound where one is set. A
+/// reader gone is no error: the line still goes to `ui.jsonl`. Nothing
+/// once [`finish`] has sent the end, or in a process that is no bridged
+/// child. A `build` or `view` message notes that the run has its run view
+/// ([`has_view`]).
 pub fn send(message: serde_json::Value) -> std::io::Result<()> {
     let Some(a) = ACCEPTED.get() else {
         return Ok(());
@@ -566,8 +641,15 @@ pub fn send(message: serde_json::Value) -> std::io::Result<()> {
     if matches!(message["t"].as_str(), Some("build" | "view")) {
         HAS_VIEW.store(true, Ordering::SeqCst);
     }
-    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
-    write_line(&mut writer, message, a.started)
+    let mut pipe = a.pipe.lock().unwrap_or_else(|p| p.into_inner());
+    let line = {
+        let mut log = a.log.lock().unwrap_or_else(|p| p.into_inner());
+        if FINISHED.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        keep_line(a, &mut log, message, None)?
+    };
+    pipe_lines(a, &mut pipe, &[line], GiveUp::WhenBounded)
 }
 
 /// Set once this bridged child sent a `build` or `view` message: the
@@ -621,45 +703,180 @@ pub fn display() -> Option<&'static str> {
     Some(TASK_DISPLAY.get().copied().unwrap_or("pane"))
 }
 
-/// [`send`]'s write, under the writer's lock: stamped ([`Writer::stamp`],
-/// `ms` since `started`, the bridge's [`Accepted::started`]),
-/// redacted of the run's secrets ([`crate::out::secrets`]: its typed
-/// variables' values from the start, its secret flags' once its flags are
-/// read), to `ui.jsonl` ([`Writer::keep`]) and to the bridge, so the TUI
-/// shows live what a run reopened shows.
-fn write_line(
-    writer: &mut Writer,
+/// A message kept in `ui.jsonl`, for the bridge: its line, how many CLI
+/// lines it carries, and whether it is the `exit`.
+struct Outgoing {
+    line: Vec<u8>,
+    cli_lines: u64,
+    exit: bool,
+}
+
+/// `message` stamped ([`MessageLog::stamp`], `ms` since the bridge's
+/// [`Accepted::started`], or at `at`), redacted of the run's secrets
+/// ([`crate::out::secrets`]: its typed variables' values from the start,
+/// its secret flags' once its flags are read) and kept in `ui.jsonl`
+/// ([`MessageLog::keep`]), `log` held by the caller: what to write to the
+/// bridge ([`pipe_lines`]), so the TUI shows live what a run reopened
+/// shows.
+fn keep_line(
+    a: &Accepted,
+    log: &mut MessageLog,
     mut message: serde_json::Value,
-    started: std::time::Instant,
-) -> std::io::Result<()> {
-    open_ui(writer);
-    writer.stamp(&mut message, started);
+    at: Option<std::time::Instant>,
+) -> std::io::Result<Outgoing> {
+    log.open_ui();
+    log.stamp(&mut message, a.started, at);
     let shown = redacted(&message, &crate::out::secrets());
     let message = shown.as_ref().unwrap_or(&message);
     let line = json_line(message)?;
-    writer.keep(message);
-    if writer.gone {
-        return Ok(());
-    }
-    match writer.out.write_all(&line) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
-            writer.gone = true;
-            Ok(())
+    log.keep(message);
+    Ok(Outgoing {
+        line,
+        cli_lines: match message["t"].as_str() {
+            Some("cli") => message["lines"].as_array().map_or(0, |l| l.len() as u64),
+            _ => 0,
+        },
+        exit: message["t"] == "exit",
+    })
+}
+
+/// When a write to the bridge gives up on a full pipe ([`write_before`]).
+#[derive(Clone, Copy)]
+enum GiveUp {
+    /// At [`SENDS_GIVE_UP_AT`], read anew each poll; never while unset.
+    WhenBounded,
+    /// At this, a bounded end's own deadline ([`finish_by`]).
+    At(std::time::Instant),
+}
+
+impl GiveUp {
+    fn at(self) -> Option<std::time::Instant> {
+        match self {
+            GiveUp::WhenBounded => SENDS_GIVE_UP_AT.get().copied(),
+            GiveUp::At(at) => Some(at),
         }
-        Err(e) => Err(e),
     }
 }
 
-/// Open the run's `ui.jsonl` once its history entry is known
-/// ([`crate::out::kept_output`], [`Writer::open_ui_at`]), unless it could
-/// not be opened before.
-fn open_ui(writer: &mut Writer) {
-    if writer.ui.is_none()
-        && !writer.ui_failed
-        && let Some((ansi, _)) = crate::out::kept_output()
-    {
-        writer.open_ui_at(&ansi.with_file_name(UI_LOG));
+/// Write `lines`, kept already ([`keep_line`]), to the bridge, `pipe` held
+/// by the caller, each whole, waiting while the pipe is full until
+/// `give_up`. Past it, the bridge falls behind ([`BridgePipe::missed`]): a
+/// line part-written is ended by its newline before the next
+/// ([`BridgePipe::mid_line`]), and of the rest only the `exit` is written,
+/// after one `cli` message counting the lines left out (`dropped`), which
+/// the TUI says reached the history alone; `ui.jsonl` has them all. Once
+/// the reader went, nothing.
+fn pipe_lines(
+    a: &Accepted,
+    pipe: &mut BridgePipe,
+    lines: &[Outgoing],
+    give_up: GiveUp,
+) -> std::io::Result<()> {
+    for out in lines {
+        if pipe.gone {
+            return Ok(());
+        }
+        if let Some(missed) = pipe.missed.as_mut()
+            && !out.exit
+        {
+            *missed += out.cli_lines;
+            continue;
+        }
+        if pipe.mid_line {
+            match write_before(&mut pipe.out, b"\n", give_up) {
+                (_, Ok(())) => pipe.mid_line = false,
+                (_, Err(e)) => return gone_on(pipe, e),
+            }
+        }
+        if let Some(missed) = pipe.missed.filter(|&n| n > 0) {
+            let ms = ms_since(std::time::Instant::now(), a.started);
+            let count = serde_json::json!({"t": "cli", "lines": [], "times": [], "dropped": missed, "ms": ms});
+            if let Ok(count) = json_line(&count) {
+                match write_before(&mut pipe.out, &count, give_up) {
+                    (_, Ok(())) => pipe.missed = Some(0),
+                    (written, Err(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                        pipe.mid_line = written > 0;
+                        return Ok(());
+                    }
+                    (_, Err(e)) => return gone_on(pipe, e),
+                }
+            }
+        }
+        match write_before(&mut pipe.out, &out.line, give_up) {
+            (_, Ok(())) => {}
+            (written, Err(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                pipe.mid_line = written > 0;
+                *pipe.missed.get_or_insert(0) += out.cli_lines;
+            }
+            (_, Err(e)) => return gone_on(pipe, e),
+        }
+    }
+    Ok(())
+}
+
+/// After `e`, a write to the bridge's pipe that failed: a reader gone
+/// (`EPIPE`) marks it so, a write that ran out of time is no error, and
+/// any other error is the caller's.
+fn gone_on(pipe: &mut BridgePipe, e: std::io::Error) -> std::io::Result<()> {
+    match e.kind() {
+        std::io::ErrorKind::BrokenPipe => {
+            pipe.gone = true;
+            Ok(())
+        }
+        std::io::ErrorKind::TimedOut => Ok(()),
+        _ => Err(e),
+    }
+}
+
+/// How long one poll of a full bridge waits before a write looks again
+/// whether to give up ([`write_before`]).
+const FULL_PIPE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Write `bytes` to `out`, the bridge's non-blocking write end, whole, a
+/// full pipe polled in [`FULL_PIPE_POLL`]s until `give_up` (read anew each
+/// poll, so a bound set while this waits holds it too): past it,
+/// `TimedOut`. How many of them went, and how it ended.
+fn write_before(out: &mut File, bytes: &[u8], give_up: GiveUp) -> (usize, std::io::Result<()>) {
+    use std::os::fd::AsRawFd;
+    let mut written = 0;
+    while written < bytes.len() {
+        match out.write(&bytes[written..]) {
+            Ok(n) => written += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut wait = FULL_PIPE_POLL;
+                if let Some(at) = give_up.at() {
+                    let left = at.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return (written, Err(std::io::ErrorKind::TimedOut.into()));
+                    }
+                    wait = wait.min(left);
+                }
+                let mut room = libc::pollfd {
+                    fd: out.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: poll of one descriptor the bridge's pipe owns.
+                unsafe { libc::poll(&mut room, 1, wait.as_millis().max(1) as i32) };
+            }
+            Err(e) => return (written, Err(e)),
+        }
+    }
+    (written, Ok(()))
+}
+
+impl MessageLog {
+    /// Open the run's `ui.jsonl` once its history entry is known
+    /// ([`crate::out::kept_output`], [`MessageLog::open_ui_at`]), unless it
+    /// could not be opened before.
+    fn open_ui(&mut self) {
+        if self.ui.is_none()
+            && !self.ui_failed
+            && let Some((ansi, _)) = crate::out::kept_output()
+        {
+            self.open_ui_at(&ansi.with_file_name(UI_LOG));
+        }
     }
 }
 
@@ -922,7 +1139,7 @@ fn fit_line(entry: &mut serde_json::Value, room: usize, secrets: &[String]) {
         return;
     };
     let text = crate::out::redact_shown(parts[0].as_str().unwrap_or_default(), secrets);
-    let cut: String = text.chars().take((room / 8).max(1)).chain(['…']).collect();
+    let cut: String = text.chars().take((room / 8).max(1)).collect::<String>() + CUT_MARK;
     parts[0] = serde_json::Value::String(cut.clone());
     parts[1] = serde_json::json!([]);
     parts[2] = serde_json::Value::String(cut);
@@ -999,87 +1216,288 @@ fn take_times(entries: &mut [serde_json::Value]) -> serde_json::Value {
 /// when the feed let lines go, when there is any), then `{"t": "exit",
 /// "code": N, "cancelled": B}` ([`exit_message`]), `cancelled` whether the
 /// run was stopped as its root token records it. From then on the CLI's
-/// output goes to fds 1 and 2 again. With `wait` the writer's lock is
-/// waited for, as any send waits; without it (a forced exit) the end is
-/// skipped while a send holds it. Nothing, and no wait on the stop's
-/// watcher, for a process with no bridge.
+/// own output goes to fds 1 and 2 again; a handed-over program's still
+/// coming reaches no feed from then on (`process.rs`'s
+/// `forward_to_bridge`). With `wait` the end takes as long as it takes,
+/// as any send does; without it (a forced exit) [`END_BOUND`] at
+/// most ([`finish_by`]). Nothing, and no wait on the stop's watcher, for a
+/// process with no bridge.
 pub fn finish(wait: bool, code: u8) {
     if ACCEPTED.get().is_none() {
         return;
     }
-    finish_with(wait, code, root_cancelled());
+    finish_by(
+        (!wait).then(|| std::time::Instant::now() + END_BOUND),
+        code,
+        root_cancelled(),
+        None,
+    );
 }
 
-/// [`finish`], `cancelled` as a caller that judged the stop itself says:
-/// a run that handed itself over to a program counts a stop that reached
-/// this process ([`crate::engine::cancellation::stop_noted`]) before its
+/// [`finish`], `cancelled` as a caller that judged the stop itself says
+/// (a run that handed itself over to a program counts a stop that reached
+/// this process, [`crate::engine::cancellation::stop_noted`], before its
 /// watcher recorded it, as its record does; a bad `--tui` argument, before
-/// any handler, a SIGINT held blocked
-/// ([`crate::engine::cancellation::blocked_stop_pending`]).
-pub fn finish_with(wait: bool, code: u8, cancelled: bool) {
+/// any handler, a SIGINT held blocked,
+/// [`crate::engine::cancellation::blocked_stop_pending`]), its `exit`
+/// timed at `reaped_at` where given (a handed-over program's reap, before
+/// what it left was passed on).
+///
+/// With `by`, the whole end is over by then, for a caller about to exit:
+/// sends give up at it ([`bound_sends`], where no earlier bound was set),
+/// so one holding the bridge's pipe lets it go; the pipe is waited for
+/// until then, the end's own writes giving up at `by` ([`pipe_lines`]);
+/// and where it never comes, the end goes to `ui.jsonl` alone, which has a
+/// lock of its own, the TUI reading the run's end from how the process
+/// exited. Either way `ui.jsonl` gets every message of the end, after all
+/// a sender drained ([`MessageLog`]'s lock). A message cut short on the
+/// bridge by the process exiting while a send was writing it is dropped by
+/// its reader as a line that is no JSON (`child.axl`'s `json.try_decode`).
+pub fn finish_by(
+    by: Option<std::time::Instant>,
+    code: u8,
+    cancelled: bool,
+    reaped_at: Option<std::time::Instant>,
+) {
     let Some(a) = ACCEPTED.get() else {
         return;
     };
-    let mut writer = if wait {
-        a.writer.lock().unwrap_or_else(|p| p.into_inner())
-    } else {
-        match a.writer.try_lock() {
-            Ok(w) => w,
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
-        }
+    if let Some(by) = by {
+        bound_sends(by);
+    }
+    let mut pipe = match by {
+        None => Some(a.pipe.lock().unwrap_or_else(|p| p.into_inner())),
+        Some(by) => loop {
+            match a.pipe.try_lock() {
+                Ok(p) => break Some(p),
+                Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < by => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => break None,
+            }
+        },
     };
-    if FINISHED.swap(true, Ordering::SeqCst) {
-        return;
+    let lines = {
+        let mut log = a.log.lock().unwrap_or_else(|p| p.into_inner());
+        if FINISHED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut lines = drain_and_keep_cli_lines(a, &mut log, true);
+        lines.extend(keep_line(
+            a,
+            &mut log,
+            exit_message(code, cancelled),
+            reaped_at,
+        ));
+        lines
+    };
+    if let Some(pipe) = pipe.as_deref_mut() {
+        let give_up = by.map_or(GiveUp::WhenBounded, GiveUp::At);
+        let _ = pipe_lines(a, pipe, &lines, give_up);
     }
-    send_cli_lines(&mut writer, a.started);
-    let _ = write_line(&mut writer, exit_message(code, cancelled), a.started);
 }
 
-/// What is left of the CLI's own output, as [`cli_messages`] of at most
-/// [`MAX_MESSAGE_BYTES`] each, under the writer's lock.
-fn send_cli_lines(writer: &mut Writer, started: std::time::Instant) {
-    open_ui(writer);
+/// How long the bridge's end takes at most where it is bounded: a forced
+/// end ([`finish`] without `wait`), and the end of a run whose handed-over
+/// program ended (`process.rs`'s `hand_over_bridged`, once what the program
+/// left was passed on).
+pub const END_BOUND: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Wait for this process's exit, which another thread has under way (a
+/// stop ending the run, or the program's end being passed on). Never
+/// returns.
+pub fn park_until_exit() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
+
+/// The CLI's lines that ended since the last drain, sent now, as
+/// `feature/bridge.axl`'s hooks send them while the task's AXL runs: for a
+/// run whose AXL runs no more, handed over to a program whose output the
+/// CLI passes on (`process.rs`'s `hand_over_bridged`). False once finished
+/// ([`finish_by`]), and in a process that is no bridged child.
+pub fn send_cli_lines_now() -> bool {
+    let Some(a) = ACCEPTED.get() else {
+        return false;
+    };
+    let mut pipe = a.pipe.lock().unwrap_or_else(|p| p.into_inner());
+    let lines = {
+        let mut log = a.log.lock().unwrap_or_else(|p| p.into_inner());
+        if FINISHED.load(Ordering::SeqCst) {
+            return false;
+        }
+        drain_and_keep_cli_lines(a, &mut log, false)
+    };
+    let _ = pipe_lines(a, &mut pipe, &lines, GiveUp::WhenBounded);
+    true
+}
+
+/// The CLI's own lines since the last drain (with `ended`, a line still
+/// being written too: what is left of them), as [`cli_messages`] of at
+/// most [`MAX_MESSAGE_BYTES`] each, kept in `ui.jsonl` ([`keep_line`]),
+/// `log` held by the caller: what to write to the bridge.
+fn drain_and_keep_cli_lines(a: &Accepted, log: &mut MessageLog, ended: bool) -> Vec<Outgoing> {
     let secrets = crate::out::secrets();
-    let lines = cli_lines(true, &secrets);
+    let lines = cli_lines(ended, &secrets);
     let dropped = CLI_DROPPED.swap(0, Ordering::SeqCst);
-    for message in cli_messages(lines, dropped, MAX_MESSAGE_BYTES, &secrets) {
-        let _ = write_line(writer, message, started);
+    cli_messages(lines, dropped, MAX_MESSAGE_BYTES, &secrets)
+        .into_iter()
+        .filter_map(|message| keep_line(a, log, message, None).ok())
+        .collect()
+}
+
+/// Where a bridged run is in handing itself over to a program
+/// (`Command.exec()`, run as this process's child: `process.rs`'s
+/// `hand_over_bridged`), one value every thread asks ([`HAND_OVER`]):
+///
+/// - `Idle` to `Starting`: the run is about to start it
+///   ([`begin_hand_over`]), a stop then the program's to get, which the
+///   signal watch waits out ([`handing_over`]); back to `Idle` where it
+///   could not start ([`hand_over_failed`]).
+/// - `Starting` to `Running`: it runs ([`handed_over_to`]).
+/// - `Running` to `Exited`: the thread waiting on it saw it exit, before
+///   reaping it ([`claim_program_exit`]), so the run ends with its code.
+/// - `Running` to `Killing`: a stop it outlasted ends the run with the
+///   stop's code instead, killing it ([`end_handed_over`]). The first of
+///   these two claims wins, never a race between them.
+/// - `Exited` to `Reaped`: the waiting thread reaped it, its pid free for
+///   another process ([`note_program_reaped`]), and passes on what it left.
+/// - `Idle` or `Starting` to `Closed`: a stop's backstop ends the run, no
+///   program running ([`close_hand_over`]); no program starts from then
+///   on, and one whose spawn was under way is killed as it starts
+///   ([`handed_over_to`]), or with this process's group once it exited.
+///
+/// A stop that asks for the run's end once the program exited (`Exited`,
+/// `Reaped`, or `Running` with its exit not yet seen) is noted
+/// ([`handed_over_end_asked`]), which hurries that end, the run's code
+/// still the program's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Idle,
+    Starting,
+    Running(i32),
+    Killing(i32),
+    Exited(i32),
+    Reaped,
+    Closed,
+}
+
+/// The hand-over ([`Stage`]), whether a stop asked for its end once the
+/// program exited, and the stop passed on to it ([`pass_stop_once`]).
+struct HandOver {
+    stage: Stage,
+    end_asked: bool,
+    stop_passed_at: Option<std::time::Instant>,
+}
+
+/// The one hand-over state. Every change, and a signal passed on to the
+/// program with the check before it ([`pass_stop_once`]), is made under
+/// its lock, so a signal goes only to a program not yet reaped, whose pid
+/// is its own. [`end_handed_over`]'s SIGKILL comes after the lock: the
+/// stage is `Killing` by then, whose program the waiting thread never
+/// claims, so never reaps ([`claim_program_exit`]). Nothing that can block
+/// runs under it.
+static HAND_OVER: Mutex<HandOver> = Mutex::new(HandOver {
+    stage: Stage::Idle,
+    end_asked: false,
+    stop_passed_at: None,
+});
+
+fn hand_over() -> std::sync::MutexGuard<'static, HandOver> {
+    HAND_OVER.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A bridged run is about to start the program it hands itself over to
+/// ([`Stage`]: `Starting`): whether it may, false once a stop's backstop
+/// closed the hand-over (`Closed`).
+pub fn begin_hand_over() -> bool {
+    let mut state = hand_over();
+    if state.stage == Stage::Closed {
+        return false;
+    }
+    state.stage = Stage::Starting;
+    true
+}
+
+/// The program a bridged run was handing itself over to could not start:
+/// the run goes on as if it never tried ([`Stage`]: `Idle`), unless the
+/// hand-over was closed meanwhile.
+pub fn hand_over_failed() {
+    let mut state = hand_over();
+    if state.stage == Stage::Starting {
+        state.stage = Stage::Idle;
     }
 }
 
-/// The program a bridged run handed itself over to (`Command.exec()`, run
-/// as this process's child: `process.rs`'s `hand_over_bridged`), for the
-/// watch that stops a run once its TUI is gone to stop it too; 0 for
-/// none.
-static HANDED_OVER_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
-/// Set while a bridged run is starting the program it hands itself over to,
-/// before it is noted as running ([`set_handed_over`]): a stop then is the
-/// program's to get, which the signal watch waits out ([`handing_over`]).
-static HANDING_OVER: AtomicBool = AtomicBool::new(false);
-
-/// Note that a bridged run is starting the program it hands itself over
-/// to (true), or no longer (false, once it is noted or could not start).
-pub fn set_handing_over(on: bool) {
-    HANDING_OVER.store(on, Ordering::SeqCst);
+/// The program a bridged run handed itself over to runs as `pid`
+/// ([`Stage`]: `Running`): whether it may, false where a stop's backstop
+/// closed the hand-over while it started, for the caller to kill it.
+pub fn handed_over_to(pid: i32) -> bool {
+    let mut state = hand_over();
+    if state.stage == Stage::Closed {
+        return false;
+    }
+    state.stage = Stage::Running(pid);
+    true
 }
 
-/// Whether a bridged run is starting the program it hands itself over to
-/// ([`set_handing_over`]).
+/// The program a bridged run handed itself over to has been reaped
+/// ([`Stage`]: `Reaped`).
+pub fn note_program_reaped() {
+    hand_over().stage = Stage::Reaped;
+}
+
+/// For a stop's backstop: close the hand-over where no program runs
+/// ([`Stage`]: `Idle` or `Starting` to `Closed`), so none starts from
+/// then on. Where it was starting, the program may be spawned in the
+/// moment before this process exits, too late to be killed by the run
+/// that started it: everything left in this process's group is killed
+/// once it has exited ([`kill_group_after_exit`]). Whether it closed (or
+/// was closed already); false where a program was handed over to, whose
+/// end is [`end_handed_over`]'s.
+#[cfg(unix)]
+pub fn close_hand_over() -> bool {
+    let was = {
+        let mut state = hand_over();
+        let was = state.stage;
+        match was {
+            Stage::Idle | Stage::Starting | Stage::Closed => state.stage = Stage::Closed,
+            _ => return false,
+        }
+        was
+    };
+    // SAFETY: getpgrp and getpid only read this process's ids.
+    if was == Stage::Starting && unsafe { libc::getpgrp() == libc::getpid() } {
+        kill_group_after_exit();
+    }
+    true
+}
+
+/// Whether a bridged run is starting the program it hands itself over to.
 pub fn handing_over() -> bool {
-    HANDING_OVER.load(Ordering::SeqCst)
+    hand_over().stage == Stage::Starting
 }
 
-/// Note the program a bridged run handed itself over to ([`HANDED_OVER_PID`]).
-pub fn set_handed_over(pid: i32) {
-    HANDED_OVER_PID.store(pid, Ordering::SeqCst);
+/// Whether this run handed itself over to a program that started: the
+/// run's end is that program's, before and after it was reaped, which a
+/// stop takes its own path to ([`end_handed_over`]).
+pub fn handed_over() -> bool {
+    matches!(
+        hand_over().stage,
+        Stage::Running(_) | Stage::Killing(_) | Stage::Exited(_) | Stage::Reaped
+    )
 }
 
-/// The program a bridged run handed itself over to, 0 for none or once it
-/// was reaped.
+/// The program a bridged run handed itself over to while its pid is its
+/// own (running, being killed, or exited and not yet reaped); 0 for none,
+/// and once it was reaped.
 pub fn handed_over_pid() -> i32 {
-    HANDED_OVER_PID.load(Ordering::SeqCst)
+    match hand_over().stage {
+        Stage::Running(pid) | Stage::Killing(pid) | Stage::Exited(pid) => pid,
+        _ => 0,
+    }
 }
 
 /// Set once the task's console printed its closing line (the `verdict`
@@ -1116,117 +1534,139 @@ pub fn stop_signal() -> i32 {
     }
 }
 
-/// Who ends a bridged run that handed itself over to a program: nobody
-/// yet ([`RUNNING`]), the program by ending ([`ENDED`], claimed by the
-/// thread waiting on it, [`claim_handed_over_end`]), or a stop the program
-/// outlasted ([`ENDING`], [`end_handed_over`]). The first claim wins, so the
-/// process ends with the program's code or with the stop's, never by a
-/// race between them.
-static HANDED_OVER_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(RUNNING);
-const RUNNING: u8 = 0;
-const ENDED: u8 = 1;
-const ENDING: u8 = 2;
-
-/// The program a bridged run handed itself over to has ended, seen but not
-/// yet reaped, so its pid is still its own: whether the run ends with it
-/// (its code, or by its signal), rather than with a stop already ending it
-/// ([`end_handed_over`]).
-pub fn claim_handed_over_end() -> bool {
-    let _held = HANDED_OVER_SIGNALS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    HANDED_OVER_STATE
-        .compare_exchange(RUNNING, ENDED, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
+/// The program a bridged run handed itself over to has exited, seen but
+/// not yet reaped, so its pid is still its own: whether the run ends with
+/// it (its code, or by its signal), rather than with a stop already
+/// killing it ([`end_handed_over`]).
+pub fn claim_program_exit() -> bool {
+    let mut state = hand_over();
+    match state.stage {
+        Stage::Running(pid) => {
+            state.stage = Stage::Exited(pid);
+            true
+        }
+        _ => false,
+    }
 }
-
-/// Held across a signal to the program a bridged run handed itself over
-/// to and the check before it ([`signal_handed_over`]), and across its end
-/// being claimed ([`claim_handed_over_end`]), which comes before it is reaped:
-/// a signal goes only to a program not yet reaped, whose pid is its own.
-/// Nothing that can block runs under it.
-static HANDED_OVER_SIGNALS: Mutex<()> = Mutex::new(());
 
 /// Whether the program a bridged run handed itself over to is still
-/// running: there is one, and it has not ended.
+/// running: there is one, and it has not exited.
 pub fn handed_over_running() -> bool {
-    handed_over_pid() > 0 && HANDED_OVER_STATE.load(Ordering::SeqCst) == RUNNING
+    matches!(hand_over().stage, Stage::Running(_))
 }
-
-/// Send `signal` to the program a bridged run handed itself over to, if it
-/// is still running ([`HANDED_OVER_SIGNALS`]); whether it was sent.
-#[cfg(unix)]
-pub fn signal_handed_over(signal: i32) -> bool {
-    let _held = HANDED_OVER_SIGNALS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if !handed_over_running() {
-        return false;
-    }
-    // SAFETY: a signal to this process's own child, which cannot be reaped
-    // while this is held (its end is claimed under it first).
-    unsafe { libc::kill(handed_over_pid(), signal) == 0 }
-}
-
-/// Set once a stop was passed on to the program a bridged run handed
-/// itself over to ([`pass_stop_once`]).
-static STOP_PASSED: AtomicBool = AtomicBool::new(false);
 
 /// Pass a stop on to the program a bridged run handed itself over to as
-/// `signal` ([`signal_handed_over`]), once however many ask: the run
-/// starting it (a stop that came before the spawn), the signal watch (one
-/// the program missed), the watch that stops a run once its TUI is gone,
-/// and a forced exit before its kill all may. One passed by the run just
-/// after the spawn (a stop that came before it) lands on the program's
-/// first instructions, before any handler of its own is set. Whether this
-/// call passed it.
+/// `signal`, once however many ask: the run starting it (a stop that came
+/// before the spawn), the signal watch (one the program missed), the watch
+/// that stops a run once its TUI is gone, and a forced exit before its
+/// kill all may. One passed by the run just after the spawn (a stop that
+/// came before it) lands on the program's first instructions, before any
+/// handler of its own is set. Whether this call passed it: only to a
+/// program still running, under the state's lock ([`HAND_OVER`]).
+#[cfg(unix)]
 pub fn pass_stop_once(signal: i32) -> bool {
-    if STOP_PASSED.swap(true, Ordering::SeqCst) {
+    let mut state = hand_over();
+    if state.stop_passed_at.is_some() {
         return false;
     }
-    let _ = STOP_PASSED_AT.set(std::time::Instant::now());
-    signal_handed_over(signal)
+    state.stop_passed_at = Some(std::time::Instant::now());
+    match state.stage {
+        // SAFETY: a signal to this process's own child, which cannot be
+        // reaped while the lock is held (its exit is claimed under it
+        // first).
+        Stage::Running(pid) => unsafe { libc::kill(pid, signal) == 0 },
+        _ => false,
+    }
 }
-
-/// When a stop was passed on to the handed-over program ([`pass_stop_once`]).
-static STOP_PASSED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// When a stop was passed on to the program a bridged run handed itself
 /// over to, if one was ([`pass_stop_once`]): what the program's grace to
 /// end on it is counted from.
 pub fn stop_passed_at() -> Option<std::time::Instant> {
-    STOP_PASSED_AT.get().copied()
+    hand_over().stop_passed_at
 }
 
-/// End a bridged run whose program (`Command.exec()`, [`HANDED_OVER_PID`]) a
-/// stop has outlasted, with `code`: its record takes `code` as a stopped
-/// run's ([`crate::engine::history::hand_over_ended`]), the TUI is told the
-/// run ended so (`{"t": "exit"}`, [`finish`]), the program is killed, and
-/// the process exits with `code`. Where this process leads its own group (as a run the
-/// TUI starts does), everything left in that group, the program's own
-/// children among them, is killed as it exits ([`kill_group_after_exit`]).
-/// Only while the program has not ended ([`HANDED_OVER_STATE`]): one that
-/// has ends the run with its own code, and a second stop waits for the
-/// end, as does this one then. Never returns.
+/// Whether `pid`, this process's child, has exited, not yet reaped: its
+/// end seen without waiting or reaping it (`WNOHANG | WNOWAIT`).
+#[cfg(unix)]
+fn exited(pid: i32) -> bool {
+    // SAFETY: waitid fills `info`, zeroed, for this process's own child,
+    // neither waiting nor reaping it.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) == 0
+            && info.si_pid() != 0
+    }
+}
+
+/// Whether a stop (a second, or one whose grace ran out) asked to end the
+/// run after its handed-over program exited ([`Stage`]): the run then ends
+/// without waiting further for what the program left (a grandchild
+/// holding its pipes).
+pub fn handed_over_end_asked() -> bool {
+    hand_over().end_asked
+}
+
+/// End a bridged run whose handed-over program a stop has outlasted, with
+/// `code`, and say so (`exiting with code N`): its record takes `code` as
+/// a stopped run's ([`crate::engine::history::hand_over_ended`]), the TUI
+/// is told the run ended so (`{"t": "exit"}`, [`finish_by`]), the
+/// program's unended line goes to the output files (`process.rs`'s
+/// `copy_held_lines`), and the process exits with `code`, the program
+/// killed first. Where this process leads its own group (as a run the TUI
+/// starts does), everything left in that group, the program's own children
+/// among them, is killed as it exits ([`kill_group_after_exit`]). A run
+/// that handed over to none ends with `code` all the same, nothing killed
+/// but, where this process leads its group, that group as it exits; no
+/// caller reaches that today, as each calls this only once a program was
+/// handed over to.
+///
+/// A program that has exited (its exit seen by the waiting thread or not
+/// yet) is not killed: the run ends with its own code, and this call waits
+/// for that end, which it hurries ([`handed_over_end_asked`]). A call
+/// while another is killing the program waits too. Never returns.
 #[cfg(unix)]
 pub fn end_handed_over(code: u8) -> ! {
-    if HANDED_OVER_STATE
-        .compare_exchange(RUNNING, ENDING, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        loop {
-            std::thread::park();
+    let pid = {
+        let mut state = hand_over();
+        match state.stage {
+            Stage::Running(pid) if !exited(pid) => {
+                state.stage = Stage::Killing(pid);
+                pid
+            }
+            Stage::Running(_) | Stage::Exited(_) | Stage::Reaped => {
+                state.end_asked = true;
+                drop(state);
+                park_until_exit();
+            }
+            Stage::Killing(_) => {
+                drop(state);
+                park_until_exit();
+            }
+            Stage::Idle | Stage::Starting | Stage::Closed => 0,
         }
-    }
-    crate::engine::history::hand_over_ended(code, true);
-    finish_with(false, code, true);
-    crate::engine::temp_console::end();
-    // Not yet reaped, as the program had not ended: its pid is its own.
-    let pid = handed_over_pid();
+    };
+    // `Killing`: the waiting thread never reaps it, so its pid is its own.
+    // Killed first, so what it writes stops before the end is sent.
     if pid > 0 {
         // SAFETY: a signal to this process's own child.
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
+    crate::errln!("aspect-cli: exiting with code {code}");
+    crate::engine::history::hand_over_ended(code, true);
+    finish_by(
+        Some(std::time::Instant::now() + END_BOUND),
+        code,
+        true,
+        None,
+    );
+    crate::engine::std::process::copy_held_lines();
+    crate::engine::temp_console::end();
     // SAFETY: getpgrp and getpid only read this process's ids.
     if unsafe { libc::getpgrp() == libc::getpid() } {
         kill_group_after_exit();
@@ -1238,8 +1678,13 @@ pub fn end_handed_over(code: u8) -> ! {
 /// exited, so its own exit code stands: a forked helper in the group waits
 /// for the end of a pipe only this process holds open, then kills the
 /// group, itself included. The caller leads the group, so nothing outside
-/// what it started is reached. Where the helper cannot be made, the group
-/// is killed at once, this process with it.
+/// what it started is reached; but within it, a Bazel client the run
+/// started in its group is killed too (its server, which leads its own
+/// session, is not). Only a run the TUI starts arms it (a stop ending a
+/// handed-over program, [`end_handed_over`], or closing a hand-over that
+/// was starting, [`close_hand_over`]), and the TUI never runs on CI. Where
+/// the helper cannot be made, the group is killed at once, this process
+/// with it.
 #[cfg(unix)]
 fn kill_group_after_exit() {
     use std::os::fd::IntoRawFd;
@@ -1283,22 +1728,32 @@ fn kill_group_after_exit() {
 
 /// Once the command a run hands itself over to (`Command.exec()`) has
 /// started, as this process's child (`process.rs`'s `hand_over_bridged`):
-/// the CLI's lines not yet sent go to the TUI, as [`finish`] sends them at
-/// the end, and `{"t": "replaced"}` after them, so the TUI knows the run
-/// handed over; an exec that cannot start sends none, the task going on.
-/// The program's own output reaches the TUI on the stdout and stderr it
-/// inherits, never the bridge or `ui.jsonl`; the bridge's `exit` follows
-/// once it ends ([`end_handed_over`]).
+/// the CLI's lines not yet sent go to the TUI, a line left unended ended,
+/// as [`finish`] sends them at the end, and `{"t": "replaced"}` after
+/// them, so the TUI knows the run handed over; an exec that cannot start
+/// sends none, the task going on. The program's output follows as the
+/// CLI's own lines ([`send_cli_lines_now`]), and the bridge's `exit` once it
+/// ends ([`finish_by`], [`end_handed_over`]).
 pub fn before_exec() {
     let Some(a) = ACCEPTED.get() else {
         return;
     };
-    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
-    if FINISHED.load(Ordering::SeqCst) {
-        return;
-    }
-    send_cli_lines(&mut writer, a.started);
-    let _ = write_line(&mut writer, serde_json::json!({"t": "replaced"}), a.started);
+    let mut pipe = a.pipe.lock().unwrap_or_else(|p| p.into_inner());
+    let lines = {
+        let mut log = a.log.lock().unwrap_or_else(|p| p.into_inner());
+        if FINISHED.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut lines = drain_and_keep_cli_lines(a, &mut log, true);
+        lines.extend(keep_line(
+            a,
+            &mut log,
+            serde_json::json!({"t": "replaced"}),
+            None,
+        ));
+        lines
+    };
+    let _ = pipe_lines(a, &mut pipe, &lines, GiveUp::WhenBounded);
 }
 
 /// Whether the run was stopped as its root token records it (a SIGINT,
@@ -1388,7 +1843,8 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
     /// `seq` its place in the order lines arrived, counted with
     /// `output_feed()`'s `seqs`, and `ms` when it ended, in the `ms` of the
     /// bridge's messages. A line past 64 KiB is cut as it is written,
-    /// ending short of any part of the task's secret values the cut split.
+    /// ending short of any part of the task's secret values the cut split,
+    /// and ends with `…`.
     /// What is left at the end goes to the TUI by itself.
     ///
     /// With `max_chars`, a line whose entry alone would take more than that
@@ -1769,9 +2225,9 @@ mod tests {
         );
     }
 
-    /// A writer whose bridge goes nowhere, for what it keeps in `ui.jsonl`.
-    fn writer() -> Writer {
-        Writer::new(File::create("/dev/null").unwrap())
+    /// A message log, for what it keeps in `ui.jsonl`.
+    fn log() -> MessageLog {
+        MessageLog::new()
     }
 
     /// The messages `path`, a `ui.jsonl`, holds.
@@ -1790,16 +2246,16 @@ mod tests {
     fn messages_before_the_entry_reach_ui_jsonl_once_it_opens() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(UI_LOG);
-        let mut writer = writer();
-        writer.keep(&serde_json::json!({"t": "view"}));
-        writer.keep(
+        let mut log = log();
+        log.keep(&serde_json::json!({"t": "view"}));
+        log.keep(
             &serde_json::json!({"t": "cli", "lines": [["hEldS3cretVal", [], "hEldS3cretVal", 1]]}),
         );
         assert!(!path.exists());
         // A secret noted after the message was held: redacted as it is written.
         crate::out::add_secrets(["hEldS3cretVal".to_owned()]);
-        writer.open_ui_at(&path);
-        writer.keep(&serde_json::json!({"t": "task", "id": "x"}));
+        log.open_ui_at(&path);
+        log.keep(&serde_json::json!({"t": "task", "id": "x"}));
         assert_eq!(
             kept(&path),
             vec![
@@ -1816,13 +2272,13 @@ mod tests {
     fn a_ui_jsonl_that_cannot_open_holds_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone").join(UI_LOG);
-        let mut writer = writer();
-        writer.keep(&serde_json::json!({"t": "view"}));
-        writer.open_ui_at(&path);
-        assert!(writer.ui_failed && writer.early.is_empty());
-        writer.keep(&serde_json::json!({"t": "task", "id": "x"}));
-        writer.keep(&serde_json::json!({"t": "exit", "code": 0}));
-        assert!(writer.early.is_empty() && writer.ui.is_none());
+        let mut log = log();
+        log.keep(&serde_json::json!({"t": "view"}));
+        log.open_ui_at(&path);
+        assert!(log.ui_failed && log.early.is_empty());
+        log.keep(&serde_json::json!({"t": "task", "id": "x"}));
+        log.keep(&serde_json::json!({"t": "exit", "code": 0}));
+        assert!(log.early.is_empty() && log.ui.is_none());
     }
 
     /// `ui.jsonl` stops at its cap with one `cut` line, its head kept and
@@ -1831,16 +2287,14 @@ mod tests {
     fn ui_jsonl_stops_at_its_cap() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(UI_LOG);
-        let mut writer = writer();
-        writer.open_ui_at(&path);
-        writer.ui.as_mut().unwrap().cap = 200;
-        writer.keep(&serde_json::json!({"t": "task", "id": "x"}));
+        let mut log = log();
+        log.open_ui_at(&path);
+        log.ui.as_mut().unwrap().cap = 200;
+        log.keep(&serde_json::json!({"t": "task", "id": "x"}));
         for i in 0..20 {
-            writer.keep(
-                &serde_json::json!({"t": "cli", "lines": [[format!("line {i}"), [], "", i]]}),
-            );
+            log.keep(&serde_json::json!({"t": "cli", "lines": [[format!("line {i}"), [], "", i]]}));
         }
-        writer.keep(&serde_json::json!({"t": "exit", "code": 0}));
+        log.keep(&serde_json::json!({"t": "exit", "code": 0}));
         let got = kept(&path);
         let size = std::fs::metadata(&path).unwrap().len();
         let types: Vec<&str> = got.iter().map(|m| m["t"].as_str().unwrap()).collect();
@@ -1858,14 +2312,14 @@ mod tests {
     fn messages_past_the_early_cap_are_cut_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(UI_LOG);
-        let mut writer = writer();
-        writer.keep(&serde_json::json!({"t": "view"}));
+        let mut log = log();
+        log.keep(&serde_json::json!({"t": "view"}));
         let big = "x".repeat(MAX_EARLY_UI);
-        writer.keep(&serde_json::json!({"t": "cli", "lines": [[big, [], "", 1]]}));
-        writer.keep(&serde_json::json!({"t": "task", "id": "late"}));
-        writer.keep(&serde_json::json!({"t": "exit", "code": 0}));
-        writer.open_ui_at(&path);
-        writer.keep(&serde_json::json!({"t": "task", "id": "after"}));
+        log.keep(&serde_json::json!({"t": "cli", "lines": [[big, [], "", 1]]}));
+        log.keep(&serde_json::json!({"t": "task", "id": "late"}));
+        log.keep(&serde_json::json!({"t": "exit", "code": 0}));
+        log.open_ui_at(&path);
+        log.keep(&serde_json::json!({"t": "task", "id": "after"}));
         assert_eq!(
             kept(&path),
             vec![
@@ -1876,7 +2330,7 @@ mod tests {
         );
     }
 
-    /// Every message is stamped with `ms` on the writer's one clock, never
+    /// Every message is stamped with `ms` on the log's one clock, never
     /// going back, a stamp the sender set replaced; the first, the `task`
     /// and the `exit` carry `epoch_ms`, the wall clock as each was sent.
     #[test]
@@ -1885,17 +2339,17 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        let mut writer = writer();
+        let mut log = log();
         let started = std::time::Instant::now();
         let mut first = serde_json::json!({"t": "view", "ms": 999999});
         let mut second = serde_json::json!({"t": "cli", "lines": []});
         let mut task = serde_json::json!({"t": "task", "id": "x"});
         let mut exit = serde_json::json!({"t": "exit", "code": 0});
-        writer.stamp(&mut first, started);
+        log.stamp(&mut first, started, None);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        writer.stamp(&mut second, started);
-        writer.stamp(&mut task, started);
-        writer.stamp(&mut exit, started);
+        log.stamp(&mut second, started, None);
+        log.stamp(&mut task, started, None);
+        log.stamp(&mut exit, started, None);
         let (a, b) = (
             first["ms"].as_u64().unwrap(),
             second["ms"].as_u64().unwrap(),

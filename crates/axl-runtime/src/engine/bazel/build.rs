@@ -2505,7 +2505,8 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
     /// line (`[n / m] …`) first and then one per running action, empty once
     /// the console ends. None for any other build. A line past 64 KiB is
     /// cut, ending short of any part of the task's secret values the cut
-    /// split, so redacting what is kept of it leaves none behind.
+    /// split, so redacting what is kept of it leaves none behind, and ends
+    /// with `…`.
     fn output_feed<'v>(
         this: values::Value<'v>,
         heap: values::Heap<'v>,

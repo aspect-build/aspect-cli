@@ -11,7 +11,8 @@
 //!   nothing when its parent was gone before it started; its last message is `exit`
 //!   with its code and whether it was cancelled.
 //! - A task that keeps history and becomes another command (`exec()`)
-//!   ends its record first.
+//!   ends its record first; bridged, the program's output is the run's
+//!   own lines, kept with it.
 //! - `--tui` off a terminal changes nothing a run prints; on one it
 //!   says why it is ignored for a task that needs the terminal, or where
 //!   the TUI cannot take the terminal; a bad value is a usage error; the
@@ -120,12 +121,13 @@ fn on_fd_3(cmd: &mut Command, write: &std::io::PipeWriter) {
 }
 
 /// What a bridge's read end carries until every writer has closed it, read
-/// on a thread of its own so a child never waits on a full pipe.
+/// on a thread of its own so a child never waits on a full pipe; bytes that
+/// are not UTF-8 (a line cut inside a character) replaced.
 fn read_all(mut read: std::io::PipeReader) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut got = String::new();
-        let _ = read.read_to_string(&mut got);
-        got
+        let mut got = Vec::new();
+        let _ = read.read_to_end(&mut got);
+        String::from_utf8_lossy(&got).into_owned()
     })
 }
 
@@ -142,6 +144,19 @@ fn bridged_with(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> (Output, Vec<serde_json::Value>) {
+    let (output, messages, _) = bridged_counting_cut(dir, args, env);
+    (output, messages)
+}
+
+/// [`bridged_with`], and how many of the bridge's lines were skipped as the
+/// TUI skips them (`json.try_decode` in `child.axl`): any that is not a
+/// JSON object with a string `t`, as the line a bridge cuts where it gives
+/// up on a TUI that fell behind.
+fn bridged_counting_cut(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Output, Vec<serde_json::Value>, usize) {
     let (read, write) = std::io::pipe().expect("pipe");
     let mut cmd = cli(dir);
     cmd.args(args)
@@ -158,11 +173,15 @@ fn bridged_with(
     let messages = read_all(read);
     let output = wait_output(child, 60);
     let messages = messages.join().expect("bridge reader");
-    let parsed = messages
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l:?}")))
-        .collect();
-    (output, parsed)
+    let mut cut = 0;
+    let mut parsed = vec![];
+    for line in messages.lines() {
+        match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(message) if message["t"].is_string() => parsed.push(message),
+            _ => cut += 1,
+        }
+    }
+    (output, parsed, cut)
 }
 
 /// `child`'s output, waited for at most `secs`, else it and its group are
@@ -2715,6 +2734,61 @@ def config(ctx: ConfigContext):
     assert_eq!(code, Some(0), "{written}");
 }
 
+/// A task typed at the prompt that hands its run over to a ticking
+/// program (`exec()`): the ticks show live, and once Ctrl+C stopped it,
+/// the next session's pane (from its `output.ansi`) and the run reopened
+/// from History (from its `ui.jsonl`) still show them.
+#[test]
+fn a_handed_over_programs_ticks_show_live_and_reopened() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("before the ticks")
+    ctx.std.process.command("sh").args(["-c", "for i in 1 2 3; do echo tick $i; sleep 0.3; done; echo ticks done; while :; do sleep 0.1; done"]).exec()
+    return 1
+
+ticker = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let mut s = Session::start(dir.path(), &[], &[]);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("ticker\r");
+    s.wait_for("tick 1", 30);
+    s.wait_for("ticks done", 30);
+    let live = s.screen();
+    let place = |text: &str| {
+        live.find(text)
+            .unwrap_or_else(|| panic!("{text:?}:\n{live}"))
+    };
+    assert!(place("before the ticks") < place("tick 1"), "{live}");
+    s.keys("\x03");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let _ = s.exit(30);
+
+    let mut s = Session::start(dir.path(), &[], &[]);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.wait_for("ticks done", 10);
+    assert!(s.screen().contains("tick 2"), "{}", s.screen());
+    s.keys("\x1b[D");
+    s.wait_for("f shows the 1 run", 10);
+    s.keys("f");
+    s.wait_for("All tasks · 1 ─", 10);
+    s.keys("\r");
+    s.wait_for("─ Output", 10);
+    s.wait_for("ticks done", 10);
+    let reopened = s.screen();
+    for tick in ["before the ticks", "tick 1", "tick 2", "tick 3"] {
+        assert!(reopened.contains(tick), "{tick:?}:\n{reopened}");
+    }
+    s.keys("q");
+    s.wait_for("All tasks · 1 ─", 10);
+    s.keys("q");
+    wait_for_prompt(&s, "", 10);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+}
+
 /// A build typed at the prompt, its terminal resized while it runs: Bazel
 /// (basil, which fails the build with `basil: no SIGWINCH` where none
 /// comes within 10s, and the test with it at once) is told with a SIGWINCH
@@ -2904,48 +2978,256 @@ fwd = task(implementation = _fwd, summary = "x", args = {"rest": args.passthroug
 }
 
 /// A bridged run that hands its process over to another command
-/// (`exec()`) sends the CLI's lines it has left, then `replaced`, before
-/// the program runs; the program's own output goes to the stdout it
-/// inherits, never the bridge; its record reads `replaced` with the
-/// program's exit code, not cancelled, and the process ends with it.
+/// (`exec()`) sends the CLI's lines it has left (an unended one ended),
+/// then `replaced`, then the program's output as the CLI's own lines, in
+/// the order written, never on the stdout or stderr the TUI reads raw: its
+/// colour kept, told to colour (`FORCE_COLOR`) as a child whose stdout
+/// reaches the TUI's screen, its unended last line ended, and the run's
+/// secret redacted from what the TUI gets, `ui.jsonl` and `output.log`,
+/// which keep the program's lines too. Its record reads `replaced` with
+/// the program's exit code, not cancelled, and the process ends with it.
 #[test]
-fn a_bridged_run_that_execs_sends_its_last_lines_first() {
+fn a_bridged_run_that_execs_sends_the_programs_lines_after_its_own() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.io.stdout.write("before exec\n")
-    ctx.std.process.command("sh").args(["-c", "echo replaced-output; exit 5"]).exec()
+    print("cli line one")
+    ctx.std.io.stdout.write("cli line two\n")
+    ctx.std.io.stdout.write("cli unended")
+    script = "echo prog one; echo \"prog $1 two\"; printf '\\033[31mprog red\\033[0m\\n'; echo \"prog colour ${FORCE_COLOR:-unset}\"; echo prog err >&2; printf 'prog unended'; exit 5"
+    ctx.std.process.command("sh").args(["-c", script, "sh", ctx.args.token]).exec()
     return 1
 
-hands = task(implementation = _impl, summary = "x")
+hands = task(implementation = _impl, summary = "x", args = {"token": args.string(secret = True)})
 "#,
     );
-    let (output, messages) = bridged(dir.path(), &["hands"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(5), "{stdout}\n{messages:?}");
-    assert!(stdout.contains("replaced-output"), "{stdout}");
-    let texts = cli_texts(&messages);
-    assert!(texts.iter().any(|l| l == "before exec"), "{texts:?}");
-    let before = messages
+    let token = "zq9Kp3mW7";
+    let (output, messages) = bridged(dir.path(), &["hands", &format!("--token={token}")]);
+    let raw = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(5), "{raw}\n{messages:?}");
+    assert!(
+        !raw.contains("prog"),
+        "the program's output read raw: {raw}"
+    );
+    let exit = messages.last().expect("messages");
+    assert_eq!(
+        (&exit["t"], &exit["code"], &exit["cancelled"]),
+        (
+            &serde_json::json!("exit"),
+            &serde_json::json!(5),
+            &serde_json::json!(false)
+        ),
+        "{messages:?}"
+    );
+
+    // Each CLI line with the index of the message that carried it.
+    let lines: Vec<(usize, String, String)> = messages
         .iter()
-        .position(|m| m["t"] == "cli" && m["lines"].to_string().contains("before exec"))
-        .expect("the line before the exec");
+        .enumerate()
+        .filter(|(_, m)| m["t"] == "cli")
+        .flat_map(|(i, m)| {
+            m["lines"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |l| {
+                    let text = l[0].as_str().unwrap_or_default().to_owned();
+                    (i, text, l[2].as_str().unwrap_or_default().to_owned())
+                })
+        })
+        .collect();
+    let at = |want: &str| -> usize {
+        lines
+            .iter()
+            .position(|(_, l, _)| l == want)
+            .unwrap_or_else(|| panic!("no {want:?}: {lines:?}"))
+    };
     let replaced = messages
         .iter()
         .position(|m| m["t"] == "replaced")
         .unwrap_or_else(|| panic!("no replaced message: {messages:?}"));
-    assert!(before < replaced, "{messages:?}");
+    let ordered = [
+        "cli line one",
+        "cli line two",
+        "cli unended",
+        "prog one",
+        "prog <REDACTED> two",
+        "prog red",
+        "prog colour 1",
+        "prog unended",
+    ];
+    let places: Vec<usize> = ordered.iter().map(|l| at(l)).collect();
+    assert!(places.windows(2).all(|w| w[0] < w[1]), "{lines:?}");
+    for (line, place) in ordered.iter().zip(&places) {
+        let sent = lines[*place].0;
+        if line.starts_with("cli") {
+            assert!(sent < replaced, "{line:?} after replaced: {messages:?}");
+        } else {
+            assert!(sent > replaced, "{line:?} before replaced: {messages:?}");
+        }
+    }
+    assert!(lines[at("prog err")].0 > replaced, "{messages:?}");
     assert!(
-        !messages
-            .iter()
-            .any(|m| m.to_string().contains("replaced-output")),
-        "the program's output on the bridge: {messages:?}"
+        lines[at("prog red")].2.contains("\x1b[31m"),
+        "its colour: {lines:?}"
     );
+    let all = serde_json::to_string(&messages).expect("json");
+    assert!(!all.contains(token), "the secret sent: {all}");
+
     let kept = records(dir.path());
     assert_eq!(kept.len(), 1, "{kept:?}");
-    let record = &kept[0].1;
+    let (entry, record) = &kept[0];
     assert_eq!(record["exit_code"], 5, "{record}");
     assert_eq!(record["handed_over"], true, "{record}");
     assert_eq!(record["cancelled"], false, "{record}");
+    let ui = std::fs::read_to_string(entry.join("ui.jsonl")).expect("ui.jsonl");
+    let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+    for line in [
+        "prog one",
+        "prog <REDACTED> two",
+        "prog red",
+        "prog err",
+        "prog unended",
+    ] {
+        assert!(ui.contains(line), "{line:?} not in ui.jsonl: {ui}");
+        assert!(log.contains(line), "{line:?} not in output.log: {log}");
+    }
+    assert!(!ui.contains(token), "the secret in ui.jsonl: {ui}");
+    assert!(!log.contains(token), "the secret in output.log: {log}");
+}
+
+/// A program a bridged run hands over to that leaves a grandchild writing
+/// the run's secret to its pipe as it exits: the run ends with the
+/// program's code at once, its record and its `exit` timed to the
+/// program's end, not to how long the grandchild was waited for, on the
+/// same clock as its `task`; nothing the grandchild writes reaches the
+/// CLI's own stdout or stderr, which the TUI reads unredacted; and the
+/// secret reaches neither the bridge, `ui.jsonl` nor `output.log`.
+/// Repeated, as the grandchild's last writes race the bridge's end.
+#[test]
+fn a_handed_over_programs_grandchild_leaks_nothing_and_holds_up_no_end() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    script = '(while :; do echo "bg $1"; sleep 0.002; done) & echo main; exit 4'
+    ctx.std.process.command("sh").args(["-c", script, "sh", ctx.args.token]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x", args = {"token": args.string(secret = True)})
+"#,
+    );
+    let token = "zq9Kp3mW7";
+    for round in 0..4 {
+        let (output, messages) = bridged(dir.path(), &["hands", &format!("--token={token}")]);
+        let raw = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(4), "{round}: {raw}");
+        assert!(!raw.contains("bg "), "{round}: read raw: {raw}");
+        let exit = messages.last().expect("messages");
+        assert_eq!(
+            (&exit["t"], &exit["code"]),
+            (&serde_json::json!("exit"), &serde_json::json!(4)),
+            "{round}: {messages:?}"
+        );
+        let task = messages
+            .iter()
+            .find(|m| m["t"] == "task")
+            .expect("a task message");
+        let (start, end) = (task["ms"].as_u64(), exit["ms"].as_u64());
+        assert!(
+            end.zip(start).is_some_and(|(e, s)| e - s < 1500),
+            "{round}: the exit timed to the grandchild's wait: {task} {exit}"
+        );
+        let zero = |m: &serde_json::Value| {
+            m["epoch_ms"].as_i64().expect("epoch_ms") - m["ms"].as_i64().expect("ms")
+        };
+        assert!(
+            (zero(exit) - zero(task)).abs() <= 2,
+            "{round}: one clock: {task} {exit}"
+        );
+        let texts = cli_texts(&messages);
+        assert!(texts.iter().any(|l| l == "main"), "{round}: {texts:?}");
+        let all = serde_json::to_string(&messages).expect("json");
+        assert!(!all.contains(token), "{round}: the secret sent: {all}");
+    }
+    for (entry, record) in records(dir.path()) {
+        assert_eq!(record["exit_code"], 4, "{record}");
+        let took = record["duration_ms"].as_u64().expect("duration_ms");
+        assert!(took < 1500, "timed to the grandchild's wait: {record}");
+        for file in ["ui.jsonl", "output.log"] {
+            let text = std::fs::read_to_string(entry.join(file)).expect(file);
+            assert!(!text.contains(token), "the secret in {file}: {text}");
+        }
+    }
+}
+
+/// A flood from a program a bridged run hands over to, long lines or short,
+/// reaches a TUI that keeps up whole: every line, in order, none let go.
+/// This test's reader is healthy but may be starved on a loaded machine
+/// past the bridge's give-up, 2 s after the program's reap (`process.rs`'s
+/// `FORWARD_BOUND`), as a slow TUI may: the run then passes only where the
+/// bridge says it gave up (a cut line, or a `dropped` count), what it sent
+/// is the flood's start, in order, and `output.log` has every line.
+#[test]
+fn a_handed_over_programs_flood_is_sent_whole() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    if ctx.args.short:
+        ctx.std.process.command("sh").args(["-c", "yes y | head -n 200001"]).exec()
+    ctx.std.process.command("seq").args(["1", "50000"]).exec()
+    return 1
+
+flood = task(implementation = _impl, summary = "x", args = {"short": args.boolean(default = False)})
+"#,
+    );
+    let numbers: Vec<String> = (1..=50000).map(|n| n.to_string()).collect();
+    let ys = vec!["y".to_owned(); 200001];
+    for (args, wanted) in [(&["flood"][..], numbers), (&["flood", "--short"][..], ys)] {
+        let (output, messages, cut) = bridged_counting_cut(dir.path(), args, &[]);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        let got: Vec<String> = cli_texts(&messages)
+            .into_iter()
+            .filter(|l| l.as_str() == "y" || l.parse::<u64>().is_ok())
+            .collect();
+        if got == wanted {
+            continue;
+        }
+        let dropped: u64 = messages.iter().filter_map(|m| m["dropped"].as_u64()).sum();
+        assert!(
+            cut > 0 || dropped > 0,
+            "{args:?}: {} of {} lines reached the bridge, which gave up on none",
+            got.len(),
+            wanted.len()
+        );
+        let gave_up = format!("{args:?}: the bridge gave up ({cut} cut, {dropped} dropped)");
+        assert!(
+            wanted.starts_with(&got),
+            "{gave_up}, and its {} lines are not the flood's start",
+            got.len()
+        );
+        let records = records(dir.path());
+        let (entry, _) = records
+            .iter()
+            .max_by_key(|(_, r)| r["started"].as_str().unwrap_or_default().to_owned())
+            .expect("a record");
+        let log = std::fs::read_to_string(entry.join("output.log")).expect("output.log");
+        let kept: Vec<&str> = log
+            .lines()
+            .filter(|l| *l == "y" || l.parse::<u64>().is_ok())
+            .collect();
+        assert!(
+            kept == wanted,
+            "{gave_up}, and output.log has {} of {} lines",
+            kept.len(),
+            wanted.len()
+        );
+    }
 }
 
 /// A bridged run whose `exec()` fails sends no `replaced`: it goes on, its

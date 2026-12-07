@@ -1352,10 +1352,11 @@ fn main() -> ExitCode {
             axl_runtime::engine::route_cli_output();
             errln!("error: {message}");
             #[cfg(unix)]
-            axl_runtime::engine::bridge::finish_with(
-                true,
+            axl_runtime::engine::bridge::finish_by(
+                None,
                 2,
                 axl_runtime::engine::cancellation::blocked_stop_pending(),
+                None,
             );
             return ExitCode::from(2);
         }
@@ -1852,13 +1853,10 @@ fn install_signal_watcher() {
             // A run starting the program it hands itself over to: which
             // path the stop takes waits until it runs, or could not start.
             let until = tokio::time::Instant::now() + HANDING_OVER_WAIT;
-            while bridge::handing_over()
-                && bridge::handed_over_pid() == 0
-                && tokio::time::Instant::now() < until
-            {
+            while bridge::handing_over() && tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            if bridge::handed_over_pid() > 0 {
+            if bridge::handed_over() {
                 stop_with_handed_over(first, origin, hangup, signals.on_ci()).await;
             }
         }
@@ -1983,7 +1981,10 @@ fn install_signal_watcher() {
 /// [`bridged_grace`] to end; past it, or on a second signal, it is killed
 /// with what is left in the run's group, its own children among them, and
 /// the run ends with the signal's code, whatever the kill did to the
-/// program (`bridge::end_handed_over`).
+/// program (`bridge::end_handed_over`). A stop that comes once the program
+/// has ended (its run passing on what it left) takes this path too: the
+/// run ends with the program's code, as its record says, and a second
+/// signal, or the grace running out, only ends that wait sooner.
 #[cfg(unix)]
 async fn stop_with_handed_over(
     first: SignalKind,
@@ -2006,7 +2007,6 @@ async fn stop_with_handed_over(
         kind = another_signal(first) => kind,
         _ = tokio::time::sleep(bridged_grace(on_ci)) => first,
     };
-    errln!("aspect-cli: exiting with code {}", kind.exit_code());
     axl_runtime::engine::bridge::end_handed_over(kind.exit_code());
 }
 
@@ -2034,11 +2034,21 @@ const LATE_PROGRAM_GRACE: Duration = Duration::from_secs(1);
 /// program that started too late for the stop to wait on it gets the stop
 /// first, unless it got one already
 /// ([`axl_runtime::engine::bridge::pass_stop_once`]), and either way
-/// [`LATE_PROGRAM_GRACE`] from that pass to end on it.
+/// [`LATE_PROGRAM_GRACE`] from that pass to end on it. A program that has
+/// ended already (the run passing on what it left) is no one's to kill:
+/// the run ends with its code, sooner. A hand-over being started is waited
+/// out ([`HANDING_OVER_WAIT`]), as the signal watch waits it out; where none
+/// runs then, the hand-over is closed
+/// ([`axl_runtime::engine::bridge::close_hand_over`]): no program starts
+/// from then on, and one that was starting is killed as it starts.
 #[cfg(unix)]
 fn kill_handed_over(code: u8) {
     use axl_runtime::engine::bridge;
-    if bridge::handed_over_pid() <= 0 {
+    let until = std::time::Instant::now() + HANDING_OVER_WAIT;
+    while bridge::handing_over() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if bridge::close_hand_over() {
         return;
     }
     bridge::pass_stop_once(bridge::stop_signal());
@@ -2673,10 +2683,7 @@ fn block_sigint(block: bool) {
 fn stop_handed_over(group_reached: bool) {
     use axl_runtime::engine::bridge;
     let until = std::time::Instant::now() + HANDING_OVER_WAIT;
-    while bridge::handing_over()
-        && bridge::handed_over_pid() == 0
-        && std::time::Instant::now() < until
-    {
+    while bridge::handing_over() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
     let program = bridge::handed_over_pid();

@@ -11,7 +11,9 @@ was shown). Each object's `t` says what it is, and `ms` when it was sent,
 in milliseconds from when the run's process took its bridge, which the
 runtime stamps on every message; the first, the `task` and the `exit`
 carry `epoch_ms` too, the wall clock as each was sent (`epoch_ms - ms`
-the wall clock at `ms` 0). A message's lines carry their own times,
+the wall clock at `ms` 0). The `exit` of a run that handed over to a
+program (`exec()`) is timed when the program ended instead, though sent
+after what it left. A message's lines carry their own times,
 `times`, as runs `[[ms, count], ...]` in order: when each line ended,
 which the CLI may send well after (a task busy in its own code drains
 them late); so a run read back times its lines and builds as they came.
@@ -31,7 +33,12 @@ The feature sends:
 - `cli`, with `lines`, `times` and maybe `dropped`: the CLI's own lines
   while no build draws frames (and, from the runtime, the last of them as
   the process ends), their times, and how many the CLI let go unsent
-  before them (on the first message of a burst);
+  before them (on the first message of a burst). Once the program a run
+  handed over to (`exec()`) has ended, a write to a TUI that stopped
+  reading gives up 2 s after that end; the bridge then gets nothing more
+  but, just before the
+  `exit`, one `cli` with no lines whose `dropped` counts the lines it
+  missed (on the bridge alone: `ui.jsonl` has every line);
 - `events`, with `path`: the task history's copy of a build's event
   stream (`build.build_events_file`; every build of a bridged child has
   one, asked for or not, so a `--build_event_binary_file` from the user's
