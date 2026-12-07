@@ -7,8 +7,8 @@
 //!
 //! Each test starts the real CLI on a fixture task that announces itself on
 //! stderr once its child is running, sends the signal to the CLI process
-//! only (never to the child, which is in its own process group where needed),
-//! and reads what the task printed on the way out.
+//! alone (a CI cancel), or to its whole process group as a terminal does
+//! where the test says so, and reads what the task printed on the way out.
 //!
 //! A process a signal ends (SIGKILLed, or crashed), a Bazel client or a
 //! tool a task runs, has no exit code; the built-in tasks end with the code
@@ -68,7 +68,8 @@ struct Run {
     child: Child,
     /// Stderr's lines, read on a thread, so a wait for one has a deadline.
     stderr: Receiver<String>,
-    /// What the task printed before the signal, including the `ready` line.
+    /// What stderr showed before `finish`: through `ready`, and anything a
+    /// [`Run::wait_for`] read.
     seen: String,
 }
 
@@ -136,42 +137,18 @@ impl Run {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn aspect-cli");
-        let mut pipe = BufReader::new(child.stderr.take().expect("piped stderr"));
-        let (lines, stderr) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            loop {
-                let mut line = String::new();
-                match pipe.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if lines.send(line).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
+        let stderr = read_lines(child.stderr.take().expect("piped stderr"));
         let mut seen = String::new();
-        let started = Instant::now();
-        loop {
-            let left = READY_WITHIN.saturating_sub(started.elapsed());
-            match stderr.recv_timeout(left) {
-                Ok(line) => {
-                    seen.push_str(&line);
-                    if line.contains("ready") {
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    let doing = describe(child.id());
-                    kill_tree(child.id());
-                    let _ = child.wait();
-                    panic!("the fixture never became ready in {READY_WITHIN:?}:\n{seen}\n{doing}");
-                }
+        match read_until(&stderr, &mut seen, "ready", Instant::now() + READY_WITHIN) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => panic!("the fixture exited early:\n{seen}"),
+            Err(RecvTimeoutError::Timeout) => {
+                let doing = describe(child.id());
+                kill_tree(child.id());
+                let _ = child.wait();
+                panic!("the fixture never became ready in {READY_WITHIN:?}:\n{seen}\n{doing}");
             }
         }
-        assert!(seen.contains("ready"), "the fixture exited early:\n{seen}");
         Self {
             dir,
             child,
@@ -194,6 +171,21 @@ impl Run {
     fn signal(&self, signal: libc::c_int) {
         let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, signal) };
         assert_eq!(rc, 0, "signalling aspect-cli");
+    }
+
+    /// Wait for a stderr line containing `text`, within [`END_WITHIN`]
+    /// ([`read_until`]; lines already read count too). The CLI's `stopping`
+    /// line says it saw a stop, so a second one sent after it cannot merge
+    /// with the first.
+    fn wait_for(&mut self, text: &str) {
+        if let Err(e) = read_until(
+            &self.stderr,
+            &mut self.seen,
+            text,
+            Instant::now() + END_WITHIN,
+        ) {
+            self.give_up(&format!("(no {text:?} line: {e})\n"));
+        }
     }
 
     /// Read the rest of stderr and reap the CLI, within [`END_WITHIN`]: past
@@ -230,7 +222,10 @@ impl Run {
                 .stderr
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
-                Ok(line) => rest.push_str(&line),
+                Ok(line) => {
+                    rest.push_str(&line);
+                    rest.push('\n');
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => self.give_up(&rest),
             }
@@ -257,6 +252,41 @@ impl Run {
     }
 }
 
+/// Read `pipe`'s lines on a thread of its own, so every wait for one has a
+/// deadline.
+fn read_lines(pipe: impl std::io::Read + Send + 'static) -> Receiver<String> {
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
+/// The first line containing `text`: one already in `seen`, else the first
+/// `lines` brings by `deadline`, each line read added to `seen`.
+fn read_until(
+    lines: &Receiver<String>,
+    seen: &mut String,
+    text: &str,
+    deadline: Instant,
+) -> Result<String, RecvTimeoutError> {
+    if let Some(line) = seen.lines().find(|l| l.contains(text)) {
+        return Ok(line.to_owned());
+    }
+    loop {
+        let line = lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        seen.push_str(&line);
+        seen.push('\n');
+        if line.contains(text) {
+            return Ok(line);
+        }
+    }
+}
+
 fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
@@ -273,9 +303,15 @@ fn wait_gone(pid: i32, timeout: Duration) -> bool {
     true
 }
 
-/// A task waiting on a `sleep 30`, with a post-task hook and a defer that
-/// each leave a line on stderr. The signal stops the child, the wait returns,
-/// and the task ends on its own terms: 128 + the signal its child died of.
+/// A task waiting on a shell, with a post-task hook and a defer that each
+/// leave a line on stderr. The shell says `ready` once its traps are set,
+/// so no stop comes before them. It takes SIGINT, says so, and exits 130;
+/// it ignores SIGTERM, so the stop sequence's SIGTERM rung, should it land
+/// before a loaded machine has run the shell, cannot end it first. It waits
+/// in a loop of short `sleep`s, not on a `wait`, whose start a SIGINT can
+/// slip past, leaving its trap to run only once the job ends. The signal
+/// stops the child, the wait returns, and the task ends on its own terms,
+/// with its child's code.
 const WAITING: &str = r#"
 def _post(ctx, outcome):
     print("post-task hook saw exit code %d" % outcome.exit_code)
@@ -283,11 +319,13 @@ def _post(ctx, outcome):
 def _impl(ctx):
     ctx.hooks.post_task(_post)
     ctx.defer(print, "deferred cleanup ran")
-    child = ctx.std.process.command("sleep").arg("30").spawn()
-    print("ready pid=%d" % child.id)
+    child = ctx.std.process.command("sh").args([
+        "-c",
+        "trap 'echo child took INT >&2; exit 130' INT; trap '' TERM; " +
+        "echo ready pid=$$ >&2; while :; do sleep 0.05; done",
+    ]).spawn()
     status = child.wait()
-    print("child ended with signal %s" % status.signal)
-    return 128 + status.signal if status.signal != None else 0
+    return status.code
 
 waiting = task(summary = "Test fixture.", implementation = _impl)
 "#;
@@ -318,7 +356,7 @@ fn ctrl_c_stops_the_child_and_the_task_ends_on_its_own() {
         Some(130),
         "exit code\n--- stderr ---\n{stderr}"
     );
-    assert!(stderr.contains("child ended with signal 2"), "{stderr}");
+    assert!(stderr.contains("child took INT"), "{stderr}");
     assert!(
         !stderr.contains("ERROR: interrupted"),
         "the body returned on its own:\n{stderr}"
@@ -331,7 +369,7 @@ fn ctrl_c_stops_the_child_and_the_task_ends_on_its_own() {
 }
 
 /// SIGTERM to aspect-cli alone (a CI cancel): the child is still stopped
-/// through its own sequence, SIGINT first.
+/// through its own sequence, SIGINT first, which the fixture's child takes.
 #[test]
 fn sigterm_stops_the_child_the_same_way() {
     let run = Run::start(WAITING, "waiting");
@@ -343,7 +381,7 @@ fn sigterm_stops_the_child_the_same_way() {
         Some(130),
         "exit code\n--- stderr ---\n{stderr}"
     );
-    assert!(stderr.contains("child ended with signal 2"), "{stderr}");
+    assert!(stderr.contains("child took INT"), "{stderr}");
     assert_default_ending(&stderr, 130);
     assert!(wait_gone(child_pid, Duration::from_secs(5)));
 }
@@ -382,6 +420,66 @@ ignores = task(summary = "Test fixture.", implementation = _impl)
         stderr.contains("\n■ Cancelled ignores task (exit 143) "),
         "{stderr}"
     );
+}
+
+/// A child alive at the stop gives the body the grace of a task with
+/// children, not the prompt's, though it has exited by the time the signal
+/// watcher looks: a Ctrl+C to the run's whole group, as a terminal sends it,
+/// reaches the child, a shell whose trap exits 0.3s later (it ignores the
+/// stop sequence's SIGTERM rung), while the watcher is held back 1s
+/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`), as a loaded machine holds it.
+/// The body reaps the child at once and then works on for 2.5s, or reaps it
+/// only 1.5s after it sees the root cancelled, as a build drains its events
+/// before its wait, so the watcher looks while the child has exited
+/// unreaped. Either way the body is still at work for longer than the
+/// prompt's grace, and returns on its own with its own code.
+#[test]
+fn a_child_the_stop_ended_before_the_watcher_looked_still_gets_the_grace() {
+    const SLOW_END: &str = r#"
+load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    child = ctx.std.process.command("sh").args([
+        "-c",
+        "trap 'sleep 0.3; exit 0' INT; trap '' TERM; echo ready >&2; while :; do sleep 0.05; done",
+    ]).spawn()
+    if REAP_LATE:
+        for _ in range(6000):
+            if ctx.cancellation.root.cancelled:
+                break
+            sleep(10)
+        sleep(1500)
+    status = child.wait()
+    print("child exited %s" % status.code)
+    sleep(TAIL_MS)
+    print("body returned")
+    return 3
+
+slow_end = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    for (reap_late, tail_ms) in [(false, 2500), (true, 0)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+        std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
+        std::fs::write(
+            dir.path().join(".aspect/fixture.axl"),
+            SLOW_END
+                .replace("REAP_LATE", if reap_late { "True" } else { "False" })
+                .replace("TAIL_MS", &tail_ms.to_string()),
+        )
+        .expect("fixture");
+        let mut cmd = cli_in(dir.path());
+        cmd.arg("slow-end")
+            .env("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS", "1000");
+        let mut run = Watched::spawn(cmd);
+        run.wait_for("ready");
+        run.signal_group(libc::SIGINT);
+        let (status, seen) = run.finish();
+        assert_eq!(status.code(), Some(3), "reaped late: {reap_late}: {seen}");
+        assert!(seen.contains("child exited 0"), "{seen}");
+        assert!(seen.contains("body returned"), "{seen}");
+        assert!(!seen.contains("ERROR: interrupted"), "{seen}");
+    }
 }
 
 /// The `run --watch` shape (PR #1540): the child leads its own process group,
@@ -664,11 +762,10 @@ def _impl(ctx):
 
 sleeper = task(summary = "Test fixture.", implementation = _impl)
 "#;
-    let run = Run::start(SLOW_DEFER, "sleeper");
+    let mut run = Run::start(SLOW_DEFER, "sleeper");
     let sleep_pid = run.announced_pid();
     run.signal(libc::SIGHUP);
-    // Apart, or the two merge into one pending signal.
-    std::thread::sleep(Duration::from_millis(500));
+    run.wait_for("stopping");
     run.signal(libc::SIGHUP);
     let stderr = assert_stopped(run, sleep_pid, "two hangups");
     assert!(
@@ -724,9 +821,9 @@ def _impl(ctx):
 
 stubborn = task(summary = "Test fixture.", implementation = _impl)
 "#;
-    let run = Run::start(STUBBORN, "stubborn");
+    let mut run = Run::start(STUBBORN, "stubborn");
     run.signal(libc::SIGINT);
-    std::thread::sleep(Duration::from_millis(500));
+    run.wait_for("stopping");
     run.signal(libc::SIGINT);
     let (status, stderr) = run.finish();
     assert_eq!(status.code(), Some(130), "{stderr}");
@@ -1238,7 +1335,11 @@ late = task(summary = "Test fixture.", implementation = _impl)
 
 /// The `run --watch` ending: Ctrl+C ends the supervisor's loop, which stops
 /// the watched target (its own process group, as `run --watch` starts it)
-/// gracefully, and the run exits 0.
+/// gracefully, and the run exits 0. The watch is started before the target,
+/// whose `ready` line the Ctrl+C waits for, so it lands on a running session,
+/// not on one a loaded machine is still starting. The target ignores
+/// SIGTERM, so the stop sequence's SIGTERM rung cannot end it before its
+/// SIGINT trap has run.
 #[test]
 fn ctrl_c_ends_a_watch_session_and_stops_its_target() {
     const WATCH: &str = r#"
@@ -1248,13 +1349,14 @@ load("@aspect//private/lib/watch_supervisor.axl", "watch_supervisor")
 def _spawn(ctx):
     return ctx.std.process.command("sh").args([
         "-c",
-        "trap 'echo target handled SIGINT >&2; exit 0' INT; echo ready pid=$$ >&2; while :; do sleep 0.1; done",
+        "trap 'echo target handled SIGINT >&2; exit 0' INT; trap '' TERM; echo ready pid=$$ >&2; while :; do sleep 0.1; done",
     ]).process_group(0).spawn()
 
 def _impl(ctx):
+    ws = watch.new(ctx)
     supervisor = watch_supervisor.new(ctx, lambda environment, stdin: _spawn(ctx))
     supervisor.restart()
-    return supervisor.run(watch.new(ctx), lambda batch: None)
+    return supervisor.run(ws, lambda batch: None)
 
 watching = task(summary = "Test fixture.", implementation = _impl)
 "#;
@@ -1429,15 +1531,7 @@ impl Watched {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn aspect-cli");
-        let stderr = BufReader::new(child.stderr.take().expect("piped stderr"));
-        let (tx, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in stderr.lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+        let lines = read_lines(child.stderr.take().expect("piped stderr"));
         Self {
             child,
             lines,
@@ -1445,23 +1539,19 @@ impl Watched {
         }
     }
 
-    /// The first line containing `text`, within [`BUILD_DEADLINE`].
+    /// The first line containing `text`, within [`BUILD_DEADLINE`]
+    /// ([`read_until`]; lines already read count too).
     fn wait_for(&mut self, text: &str) -> String {
-        let deadline = Instant::now() + BUILD_DEADLINE;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(line) => {
-                    self.seen.push_str(&line);
-                    self.seen.push('\n');
-                    if line.contains(text) {
-                        return line;
-                    }
-                }
-                Err(e) => {
-                    self.kill();
-                    panic!("no {text:?} line ({e}):\n{}", self.seen);
-                }
+        match read_until(
+            &self.lines,
+            &mut self.seen,
+            text,
+            Instant::now() + BUILD_DEADLINE,
+        ) {
+            Ok(line) => line,
+            Err(e) => {
+                self.kill();
+                panic!("no {text:?} line ({e}):\n{}", self.seen);
             }
         }
     }
@@ -1670,10 +1760,10 @@ passed = task(summary = "Test fixture.", implementation = _impl, keep_history = 
                 "default = False"
             },
         );
-        let run = Run::start_building(&source, "passed");
+        let mut run = Run::start_building(&source, "passed");
         for (i, &signal) in signals.iter().enumerate() {
             if i > 0 {
-                std::thread::sleep(Duration::from_millis(500));
+                run.wait_for("stopping");
             }
             run.signal(signal);
         }
@@ -1712,7 +1802,8 @@ cut = task(summary = "Test fixture.", implementation = _impl, keep_history = Fal
 /// The backstop exits without ending the task. A build still running when
 /// it fires (bound to a token of its own, so the first Ctrl+C does not stop
 /// it, under a body that ignores the cancel) keeps its temp console folder,
-/// and the backstop names its raw log, the one line that points at it.
+/// and the backstop names its raw log, the one line that points at it. The
+/// stops wait for its console to show basil waiting, so the build is running.
 #[test]
 fn the_backstop_names_the_raw_log_of_a_build_it_cut_off() {
     const RUNNING: &str = r#"
@@ -1727,9 +1818,10 @@ def _impl(ctx):
 
 running = task(summary = "Test fixture.", implementation = _impl, keep_history = False)
 "#;
-    let run = Run::start_building(RUNNING, "running");
+    let mut run = Run::start_building(RUNNING, "running");
+    run.wait_for("basil: waiting for interrupt");
     run.signal(libc::SIGINT);
-    std::thread::sleep(Duration::from_millis(500));
+    run.wait_for("stopping");
     run.signal(libc::SIGINT);
     let (status, stderr, left) = run.finish_with_temp_consoles();
     assert_eq!(status.code(), Some(130), "{stderr}");
@@ -1764,9 +1856,9 @@ def _impl(ctx):
 
 stopped = task(summary = "Test fixture.", implementation = _impl, keep_history = False)
 "#;
-    let run = Run::start_building(STOPPED, "stopped");
+    let mut run = Run::start_building(STOPPED, "stopped");
     run.signal(libc::SIGINT);
-    std::thread::sleep(Duration::from_millis(500));
+    run.wait_for("stopping");
     run.signal(libc::SIGINT);
     let (status, stderr, left) = run.finish_with_temp_consoles();
     assert_eq!(status.code(), Some(130), "{stderr}");
@@ -2136,9 +2228,11 @@ def config(ctx):
     }
 }
 
-/// Send `run` `stops` SIGINTs, each after the CLI said it saw the one
-/// before (`stopping`), so two never merge into one.
+/// Send `run` `stops` SIGINTs, at most two, the second once the CLI said it
+/// saw the first (`stopping`, which it says once), so the two never merge
+/// into one.
 fn stop(run: &mut Watched, stops: usize) {
+    assert!(stops <= 2, "`stopping` marks the first stop alone");
     for n in 0..stops {
         if n > 0 {
             run.wait_for("stopping");

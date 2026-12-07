@@ -229,6 +229,9 @@ pub struct Signals {
     /// down ([`Signals::cancel_late_spawns`]).
     late_spawns: CancellationToken,
     stops: Mutex<Vec<Arc<Stop>>>,
+    /// A child spawned before the stop was let go after it
+    /// ([`Signals::forget`]).
+    child_let_go_since_stop: AtomicBool,
 }
 
 impl std::fmt::Debug for Signals {
@@ -260,6 +263,7 @@ impl Signals {
             on_ci,
             late_spawns: CancellationToken::new(),
             stops: Mutex::new(Vec::new()),
+            child_let_go_since_stop: AtomicBool::new(false),
         })
     }
 
@@ -318,10 +322,40 @@ impl Signals {
         self.force.cancel();
     }
 
-    /// Whether any child bound to the root is still alive: what decides how
-    /// long the body gets after a signal before it is ended.
+    /// Whether any child the run tracks is still alive, its exit not yet
+    /// seen.
     pub fn has_live_children(&self) -> bool {
         !self.alive().is_empty()
+    }
+
+    /// Whether the body may still be at work on a child: one alive now
+    /// ([`Signals::has_live_children`]), or one that may have been alive
+    /// when the stop came: spawned before the stop and still tracked, alive
+    /// or exited and not yet let go, or spawned before it and let go after
+    /// it. What decides how long the body gets after a signal before it is
+    /// ended. The stop reaches a child as it reaches this process (the
+    /// terminal's Ctrl+C to the group) or as the root is cancelled, and one
+    /// that ends at once on it can have exited by the time the signal
+    /// watcher looks, while the body is still at work on its end: a build
+    /// drains its events before its wait reaps the client, a task returns
+    /// its child's exit code. A child that exited before the stop and that
+    /// nothing waited on counts too, which only gives a body that ignores
+    /// the stop the longer grace; so does a group leader that exited while
+    /// the rest of its group ran, if bound to the root, which the stop
+    /// cancels, or let go between the stop being noted and the root
+    /// cancelled (one on a token nothing cancelled is otherwise left behind,
+    /// `Stop::left_behind`). Not counted: a child the terminal's Ctrl+C
+    /// ended that a wait reaped before this process's signal handler noted
+    /// the stop ([`stop_noted`]), a window only a loaded machine opens.
+    pub fn had_children_at_stop(&self) -> bool {
+        // The list before the flag: `forget` sets the flag before it takes
+        // the child off the list, so a child let go between the two reads
+        // is in the copy or already in the flag.
+        let stops = self.snapshot();
+        self.child_let_go_since_stop.load(Ordering::SeqCst)
+            || stops
+                .iter()
+                .any(|s| !s.left_behind() && (!s.spawned_after_stop() || s.alive()))
     }
 
     /// Whether a bridged child (`Command.bridge()`, a run the TUI shows)
@@ -424,7 +458,28 @@ impl Signals {
         }
     }
 
+    /// Let go of `stop`, a child that is gone, noting one spawned before the
+    /// stop that is let go after it ([`Signals::had_children_at_stop`]),
+    /// before it leaves the list.
     pub(crate) fn forget(&self, stop: &Arc<Stop>) {
+        self.forget_given_noted(stop, stop_noted());
+    }
+
+    /// [`Signals::forget`], `noted` whether the signal handler has noted a
+    /// stop ([`stop_noted`]). Once the root is cancelled, the child is
+    /// noted as the list's copy would count it: not when left behind
+    /// (`Stop::left_behind`). Before, a stop noted but not yet recorded
+    /// counts it whatever its token: whether it is left behind turns on a
+    /// cancel that has yet to come.
+    pub(crate) fn forget_given_noted(&self, stop: &Arc<Stop>, noted: bool) {
+        let counts = if self.root.is_cancelled() {
+            !stop.left_behind()
+        } else {
+            noted
+        };
+        if !stop.spawned_after_stop() && counts {
+            self.child_let_go_since_stop.store(true, Ordering::SeqCst);
+        }
         if let Ok(mut stops) = self.stops.lock() {
             stops.retain(|s| !Arc::ptr_eq(s, stop));
         }
@@ -439,12 +494,19 @@ impl Signals {
     /// The bound children whose stop sequence has begun and not finished:
     /// what process exit waits for.
     pub(crate) fn stopping(&self) -> Vec<Arc<Stop>> {
-        let stops: Vec<Arc<Stop>> = self
-            .stops
+        self.snapshot()
+            .into_iter()
+            .filter(|s| s.stopping())
+            .collect()
+    }
+
+    /// The tracked children, copied so they are looked at with the list let
+    /// go: whether one is alive can read every process's `/proc` entry.
+    fn snapshot(&self) -> Vec<Arc<Stop>> {
+        self.stops
             .lock()
             .map(|stops| stops.clone())
-            .unwrap_or_default();
-        stops.into_iter().filter(|s| s.stopping()).collect()
+            .unwrap_or_default()
     }
 
     /// Every bound child still alive, for the backstop, but for what a
@@ -452,14 +514,7 @@ impl Signals {
     /// nobody cancelled (see `Stop::left_behind`); a bridged child leading its own group, held
     /// unreaped once it ended, is never spared so.
     pub(crate) fn alive(&self) -> Vec<Arc<Stop>> {
-        // Looked at with the list let go: whether one is alive can read
-        // every process's `/proc` entry.
-        let stops: Vec<Arc<Stop>> = self
-            .stops
-            .lock()
-            .map(|stops| stops.clone())
-            .unwrap_or_default();
-        stops
+        self.snapshot()
             .into_iter()
             .filter(|s| !s.left_behind() && s.alive())
             .collect()
