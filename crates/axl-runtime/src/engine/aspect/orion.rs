@@ -376,7 +376,10 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// (`BUILD.bazel` is created when there is none), formatted as the file
     /// was. Nothing is written when anything stands in the way: an argument
     /// with no equivalent, or languages the target runs that no module
-    /// declares or that run in another order. Returns a struct with
+    /// declares or that run in another order. A language the root module
+    /// declares from one of the target's aspect-gazelle orion extension files
+    /// (`extensions`, or `ORION_EXTENSIONS` in its `env`), as its port in
+    /// place, counts as one the target runs. Returns a struct with
     /// `problems` (what stood in the way), `notes` (configured languages the
     /// target does not run, and where `aspect configure` behaves otherwise
     /// than the target's generator), `directives` (`key value` strings), `written`
@@ -392,10 +395,27 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         let env = Env::from_eval(eval)?;
         let root = env.bazel_root_dir.clone();
         let m = orion_core::gazelle::migrate(&root, target)?;
-        let configured: Vec<String> = orion_axl::load(&env.orion_extensions)?
-            .languages
-            .into_iter()
-            .map(|l| l.spec.name)
+        let ported: Vec<(&str, &Path)> = env
+            .orion_extensions
+            .iter()
+            .filter(|r| {
+                same_dir(&r.root, &root)
+                    && m.extension_files
+                        .iter()
+                        .any(|f| Path::new(f) == r.file.as_path())
+            })
+            .map(|r| (r.module.as_str(), r.file.as_path()))
+            .collect();
+        let loaded = orion_axl::load(&env.orion_extensions)?.languages;
+        let runs_ported = |l: &orion_axl::LoadedLanguage| {
+            ported
+                .iter()
+                .any(|(module, file)| l.module == *module && l.file == *file)
+        };
+        let configured: Vec<String> = loaded
+            .iter()
+            .filter(|l| !runs_ported(l))
+            .map(|l| l.spec.name.clone())
             .collect();
         let mut problems = m.unsupported.clone();
         let missing: Vec<&str> = m
@@ -559,4 +579,13 @@ fn register_types(globals: &mut GlobalsBuilder) {
 
 pub fn register_globals(globals: &mut GlobalsBuilder) {
     register_types(globals);
+}
+
+/// Whether `a` and `b` name the same directory, after resolving symbolic
+/// links; paths that do not resolve compare as written.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }

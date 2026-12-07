@@ -13,8 +13,10 @@
 //! prints nothing when it finds none. A root `# aspect:format_profile`
 //! directive pins the formatting profile;
 //! `aspect setup configure` moves a Gazelle target's arguments to root
-//! directives once; languages run in the order their modules are declared,
-//! and two modules defining a task of one name are an error naming both.
+//! directives once, counting the root module's languages declared from the
+//! orion extension files an `aspect_gazelle` rule lists as ones it runs;
+//! languages run in the order their modules are declared, and two modules
+//! defining a task of one name are an error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the
@@ -560,6 +562,34 @@ fn setup_configure_writes_nothing_for_languages_no_module_declares() {
         "{out}"
     );
     assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
+}
+
+#[test]
+fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
+    let lang = "load(\"@orion//orion.axl\", \"orion\")\nported = orion.language(name = \"ported\", api = 0)\nother = orion.language(name = \"other\", api = 0)\n";
+    let mut files = vec![
+        (
+            "MODULE.aspect",
+            "use_orion_language(\"tools/ported.axl\", \"ported\")\nuse_orion_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+        ),
+        ("MODULE.bazel", ""),
+        (
+            "BUILD.bazel",
+            "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:ported.axl\"])\n",
+        ),
+        ("tools/ported.axl", lang),
+        ("tools/other.axl", lang),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let output = run(&files, &["setup", "configure", "//:gazelle"]);
+    assert_ok(&output);
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(!out.contains("ported is configured"), "{out}");
+    assert!(
+        out.contains("other is configured but //:gazelle does not run it"),
+        "{out}"
+    );
 }
 
 #[test]
