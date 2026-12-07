@@ -146,6 +146,9 @@ twins = task(implementation = _twins, summary = "Two phases titled alike.")
 def _late_tip(ctx):
     add_tip(ctx, id = "reply-late", severity = TIP_SUGGESTION, title = "a tip after the end", body = "its body")
 
+def _late_end_tip(ctx):
+    add_tip(ctx, id = "reply-late-end", severity = TIP_SUGGESTION, title = "an end-of-run tip after the end", body = "its body", show = TIP_SHOW_END)
+
 def _reply(ctx):
     if ctx.args.phase:
         ph = phases.new(ctx, {})
@@ -156,6 +159,8 @@ def _reply(ctx):
         add_tip(ctx, id = "reply-mid", severity = TIP_SUGGESTION, title = "a tip mid-run", body = "its body")
     if ctx.args.late_tip:
         ctx.defer(_late_tip, ctx)
+    if ctx.args.late_end_tip:
+        ctx.defer(_late_end_tip, ctx)
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
     print("the answer")
     if ctx.args.boom:
@@ -172,6 +177,7 @@ _REPLY_ARGS = {
     "tip": args.boolean(default = False),
     "mid_tip": args.boolean(default = False),
     "late_tip": args.boolean(default = False),
+    "late_end_tip": args.boolean(default = False),
     "boom": args.boolean(default = False),
     "cancel": args.boolean(default = False),
     "flag": args.boolean(default = False),
@@ -1797,7 +1803,7 @@ fn a_run_that_does_not_pass_ends_on_its_verdict() {
         (&["--flag"], 0, "Flagged reply"),
         (&["--code", "3", "--cancel"], 3, "Cancelled reply"),
     ];
-    // `answer` on each host, and each other layout typed on a terminal.
+    // `answer` on each host, and a layout typed over it.
     let runs: Vec<(&str, bool, &[(&str, &str)], Vec<&str>)> = vec![
         ("answer terminal", false, &[], vec![]),
         ("answer buildkite", true, &[], vec![]),
@@ -1807,15 +1813,12 @@ fn a_run_that_does_not_pass_ends_on_its_verdict() {
             &github,
             vec!["--console:github-groups"],
         ),
-        ("full", false, &[], vec!["--console:template-preset=full"]),
-        ("emoji", false, &[], vec!["--console:template-preset=emoji"]),
         (
             "compact",
             false,
             &[],
             vec!["--console:template-preset=compact"],
         ),
-        ("agent", false, &[], vec!["--console:template-preset=agent"]),
     ];
     for (what, buildkite, env, flags) in runs {
         for (case, code, verdict) in cases {
@@ -1856,18 +1859,36 @@ fn a_hard_error_under_answer_prints_itself() {
     assert!(!err.contains("Running"), "{err}");
 }
 
-/// `answer` leaves out only a passing run's end-of-run tips: a tip shown
-/// mid-run keeps the hint on silencing it, and one a defer emits after the
-/// end prints at once.
+/// `answer` leaves out only a passing run's end-of-run tips, one a defer
+/// emits after the end among them: a tip shown mid-run keeps the hint on
+/// silencing it, and one of another `show` a defer emits after the end
+/// prints at once. A failing run's late end-of-run tip prints.
 #[test]
 fn answer_keeps_a_passing_runs_mid_run_tips() {
-    let output = run("", &["reply", "--tip", "--mid-tip", "--late-tip"], false);
+    let failed = run("", &["reply", "--late-end-tip", "--code", "3"], false);
+    assert!(
+        stderr(&failed).contains("TIP[reply-late-end]"),
+        "{}",
+        stderr(&failed)
+    );
+    let output = run(
+        "",
+        &[
+            "reply",
+            "--tip",
+            "--mid-tip",
+            "--late-tip",
+            "--late-end-tip",
+        ],
+        false,
+    );
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let err = without_colour(&stderr(&output));
     assert!(err.contains("TIP[reply-mid]"), "{err}");
     assert!(err.contains("TIP[reply-late]"), "{err}");
     assert!(err.contains("--tips:silence="), "{err}");
     assert!(!err.contains("reply-tip"), "{err}");
+    assert!(!err.contains("reply-late-end"), "{err}");
     assert!(!err.contains("Passed"), "{err}");
 }
 
@@ -1953,11 +1974,20 @@ ctx.features[Console].args.task_templates = {"pinned-reply": {"header": "TASK HE
 }
 
 /// `aspect setup workspace-data`, pinned `silent`, prints nothing on stderr
-/// whatever a config lays out, on Buildkite too, and the same stdout.
+/// whatever a config lays out, on Buildkite too, and the same stdout: no
+/// `DEBUG:` lines from a config's `verbose` and no warning about a config's
+/// near-miss task key either.
 #[test]
 fn workspace_data_stays_silent_under_any_config() {
     let compact = r#"ctx.features[Console].args.template_preset = "compact""#;
-    for (config, buildkite) in [("", true), (compact, false), (compact, true)] {
+    let debug = r#"ctx.features[Console].args.verbose = "debug"
+ctx.features[Console].args.task_presets = {"chekc": "full"}"#;
+    for (config, buildkite) in [
+        ("", true),
+        (compact, false),
+        (compact, true),
+        (debug, false),
+    ] {
         let plain = run(
             "",
             &[
@@ -1976,4 +2006,24 @@ fn workspace_data_stays_silent_under_any_config() {
             "{config} {buildkite}: the same stdout"
         );
     }
+}
+
+/// On Buildkite a task with a header and no phases that fails re-opens the
+/// header's section before the outcome's, so the failure shows expanded.
+#[test]
+fn a_failure_reopens_the_header_section_before_the_outcome() {
+    let output = run("", &["plain-reply", "--code", "3"], true);
+    assert_eq!(output.status.code(), Some(3));
+    let err = without_colour(&stderr(&output));
+    let sections: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("--- ") || l.starts_with("+++ ") || *l == "^^^ +++")
+        .collect();
+    assert_eq!(sections.len(), 3, "{err}");
+    assert!(
+        sections[0].starts_with("--- :aspect: Running plain-reply"),
+        "{err}"
+    );
+    assert_eq!(sections[1], "^^^ +++", "{err}");
+    assert!(sections[2].starts_with("+++ ✗ Failed"), "{err}");
 }

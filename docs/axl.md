@@ -229,7 +229,7 @@ and the task body. `ctx.hooks.pre_task(fn)` runs `fn(ctx)` before the body;
 `ctx.hooks.post_task(fn)` runs `fn(ctx, conclusion)` after it, however it
 ended: a return, an `exit`, or an error. `conclusion` is the runtime's
 `TaskConclusion` (`exit_code`, `text`, `flagged`, `message`, `verdict`
-(`passed`, `flagged` or `failed`), `passed`, and `cancelled`:
+(`passed`, `flagged` or `failed`), and `cancelled`:
 the run was cancelled before it concluded and failed, other than by an
 error, so the verdict reads `Cancelled`; "before it concluded" is before
 its last terminal status update went out through a phases handle, or
@@ -650,8 +650,9 @@ status`, `aspect history list` and `aspect worktree list` are: `full`'s
 banner; no header, phase or progress lines; `full`'s closing verdict and
 end-of-run tips only when the run doesn't pass. The lines before the
 verdict print before the outcome is known, so they are left out whatever
-it is. A line a preset leaves blank opens no Buildkite section, so a
-passing run's log is the task's own lines alone. Leave a task that builds or
+it is. A line a preset leaves blank opens no Buildkite section, and
+`answer` leaves a section of the task's own blank too, so a passing run's
+log is the task's own lines alone. Leave a task that builds or
 runs long on the default: its verdict and timing are worth reading.
 
 The declaration is a default, not the last word. The preset a run uses is
@@ -664,10 +665,13 @@ always do. So a config that sets `template_preset` lays out every task alike,
 and `task_presets` or `task_templates` adjust one.
 
 **Pinning.** `pin_console_preset = True` makes the declared preset hold
-against every `config.axl` setting (`template_preset`, `templates`,
-`task_presets`, `task_templates`) and with the `Console` feature disabled;
-only `--console:template-preset` typed on the task's own command line
-changes it. A pinned task declares a preset for every audience. Pin a
+against the `Console` feature's layout settings in a `config.axl`
+(`template_preset`, `templates`, `task_presets`, `task_templates`) and with
+the feature disabled; a config's `verbose` does not apply either, and no
+warning about a config's near-miss task key prints. Only
+`--console:template-preset` typed on the task's own command line changes
+the preset, and only a typed `--console:verbose` or `ASPECT_VERBOSE` /
+`ASPECT_DEBUG` its detail lines. A pinned task declares a preset for every audience. Pin a
 preset when another program, not a person, runs the task and copies its
 stderr into its own output: whoever wrote that config was not laying out
 that program's log. `aspect setup workspace-data` is `silent`, pinned, as
@@ -683,12 +687,13 @@ workspace_data = task(
 )
 ```
 
-stdout, `--output=json` and the task history are never templated, whatever
-the preset. A post-task hook that prints a line around every task can stay
-as quiet as the layout with `ctx.console.shows_verdict(conclusion)`, whether
-the layout prints a closing verdict for a run that ended so;
-`conclusion.verdict` (`passed`, `flagged`, `failed`) and `conclusion.passed`
-say how it ended. `aspect describe` reports each task's `console_preset`
+stdout, `--output=json` and the task history's record are never templated,
+whatever the preset; a run's `output.log` keeps the lines the preset printed,
+as it keeps everything the run printed. A post-task hook that prints a line
+around every task can stay as quiet as the layout with
+`ctx.console.shows_verdict(conclusion)`, whether the layout prints a closing
+verdict for a run that ended so; `conclusion.verdict` (`passed`, `flagged`,
+`failed`) says how it ended. `aspect describe` reports each task's `console_preset`
 (`human`, `agent`, `pinned`).
 
 ```python

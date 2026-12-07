@@ -2704,7 +2704,7 @@ fn select_feature(full: &serde_json::Value, name: &str) -> Option<serde_json::Va
 /// accepted everywhere. A task's `category` is the one it declares, `null`
 /// when none; a task inside a group is listed in help under its group, so
 /// its own category is only a vote toward the group's. A task's `display`
-/// is how the TUI shows its runs: `pane`, `view`, or `terminal` for one
+/// is how the TUI shows its runs: `pane`, `screen`, or `terminal` for one
 /// that has the terminal to itself, for which `--tui` is ignored. Its
 /// `console_preset` is the `Console` preset it declares for each audience
 /// (`human`, `agent`; `null` for the default) and whether it is `pinned`
@@ -4159,8 +4159,8 @@ mod tests {
         fn display(&self) -> TaskDisplay {
             TaskDisplay::Pane
         }
-        fn console_preset(&self) -> &axl_runtime::console::TaskPreset {
-            static NONE: OnceLock<axl_runtime::console::TaskPreset> = OnceLock::new();
+        fn console_preset(&self) -> &axl_runtime::console::DeclaredPreset {
+            static NONE: OnceLock<axl_runtime::console::DeclaredPreset> = OnceLock::new();
             NONE.get_or_init(Default::default)
         }
         fn group(&self) -> &Vec<String> {

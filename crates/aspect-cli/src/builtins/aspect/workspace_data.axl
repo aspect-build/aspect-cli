@@ -19,7 +19,8 @@ the ones this prints (`bazel/build_metadata.axl`).
 Its console preset is `silent`, pinned (`pin_console_preset = True`): Bazel,
 not a person, runs it and copies its stderr into the build's own log, so no
 `config.axl` layout (`template_preset`, `templates`, `task_presets`,
-`task_templates`) may frame every build's log with its header and verdict.
+`task_templates`) or `verbose` may put its header, verdict or detail lines,
+or a warning about a config's near-miss task key, in every build's log.
 Only `--console:template-preset` typed on its own command line changes it.
 
 Bazel runs the command itself at the start of every invocation and reads `KEY

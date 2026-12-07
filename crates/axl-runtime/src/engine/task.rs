@@ -27,7 +27,7 @@ use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
 use starlark::values::typing::StarlarkCallableParamSpec;
 
-use crate::console::{AUDIENCES, TaskPreset};
+use crate::console::{AUDIENCES, DeclaredPreset, check_preset_name};
 
 use super::arg::Arg;
 use super::arguments::Arguments;
@@ -110,7 +110,7 @@ pub trait TaskLike<'v> {
     fn display(&self) -> TaskDisplay;
     /// The console preset it declares, per audience, and whether it is
     /// pinned (the `console_preset=` and `pin_console_preset=` kwargs).
-    fn console_preset(&self) -> &TaskPreset;
+    fn console_preset(&self) -> &DeclaredPreset;
     /// Whether it is one of the CLI's internal tasks, as registered
     /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
     fn internal(&self) -> bool {
@@ -241,7 +241,7 @@ pub struct Task<'v> {
     #[trace(static)]
     pub(super) display: TaskDisplay,
     #[trace(static)]
-    pub(super) console_preset: TaskPreset,
+    pub(super) console_preset: DeclaredPreset,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
@@ -358,7 +358,7 @@ impl<'v> TaskLike<'v> for Task<'v> {
     fn display(&self) -> TaskDisplay {
         self.display
     }
-    fn console_preset(&self) -> &TaskPreset {
+    fn console_preset(&self) -> &DeclaredPreset {
         &self.console_preset
     }
     fn group(&self) -> &Vec<String> {
@@ -467,7 +467,7 @@ pub struct FrozenTask {
     #[trace(static)]
     pub(super) display: TaskDisplay,
     #[trace(static)]
-    pub(super) console_preset: TaskPreset,
+    pub(super) console_preset: DeclaredPreset,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -526,7 +526,7 @@ impl<'v> TaskLike<'v> for FrozenTask {
     fn display(&self) -> TaskDisplay {
         self.display
     }
-    fn console_preset(&self) -> &TaskPreset {
+    fn console_preset(&self) -> &DeclaredPreset {
         &self.console_preset
     }
     fn group(&self) -> &Vec<String> {
@@ -607,21 +607,22 @@ fn resolve_task_metadata(
     Ok((friendly_kind, category))
 }
 
-/// The [`TaskPreset`] `task(console_preset = ..., pin_console_preset = ...)`
+/// The [`DeclaredPreset`] `task(console_preset = ..., pin_console_preset = ...)`
 /// declares: a preset name for both audiences, or a dict naming one per
 /// audience (`human`, `agent`), each a built-in preset. Fails on another
 /// shape, an unknown audience or preset (naming the near miss), and on a pin
 /// that leaves an audience to its default.
-fn task_preset(value: Option<Value<'_>>, pinned: bool) -> anyhow::Result<TaskPreset> {
-    let mut preset = TaskPreset {
+fn task_preset(value: Option<Value<'_>>, pinned: bool) -> anyhow::Result<DeclaredPreset> {
+    let mut preset = DeclaredPreset {
         pinned,
-        ..TaskPreset::default()
+        ..DeclaredPreset::default()
     };
     match value {
         None => {}
         Some(v) if v.is_none() => {}
         Some(v) => {
             if let Some(name) = v.unpack_str() {
+                check_preset_name(name, "task console_preset").map_err(|e| anyhow::anyhow!(e))?;
                 preset.human = Some(name.to_owned());
                 preset.agent = Some(name.to_owned());
             } else if let Some(dict) = starlark::values::dict::DictRef::from_value(v) {
@@ -651,6 +652,8 @@ fn task_preset(value: Option<Value<'_>>, pinned: bool) -> anyhow::Result<TaskPre
                             )
                         ),
                     };
+                    check_preset_name(name, &format!("task console_preset[{audience:?}]"))
+                        .map_err(|e| anyhow::anyhow!(e))?;
                     *slot = Some(name.to_owned());
                 }
             } else {
@@ -661,7 +664,6 @@ fn task_preset(value: Option<Value<'_>>, pinned: bool) -> anyhow::Result<TaskPre
             }
         }
     }
-    preset.check().map_err(|e| anyhow::anyhow!(e))?;
     if pinned && (preset.human.is_none() || preset.agent.is_none()) {
         anyhow::bail!(
             "task pin_console_preset = True needs a console_preset for every audience ({}): \
@@ -888,9 +890,12 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   alone when it passes, its verdict when it does not. An unknown name fails at load,
     ///   naming the near miss.
     /// - `pin_console_preset`: only a `template_preset` typed on the task's own command line
-    ///   changes its `console_preset`, which must name one for every audience: no
-    ///   `config.axl` setting, `templates` or `task_templates` applies, and it holds with
-    ///   the `Console` feature disabled. Pin a preset when another program, not a person,
+    ///   changes its `console_preset`, which must name one for every audience. The
+    ///   `Console` feature's `template_preset`, `templates`, `task_presets`,
+    ///   `task_templates` and `verbose` set in a `config.axl` do not apply, its warnings
+    ///   about a config's near-miss task key are not printed, and the preset holds with
+    ///   the feature disabled; a typed `--console:verbose` and `ASPECT_VERBOSE` still set
+    ///   the level. Pin a preset when another program, not a person,
     ///   runs the task and copies its stderr into its own output, as Bazel does for
     ///   `aspect setup workspace-data`. Default `False`.
     ///
@@ -1194,7 +1199,7 @@ split_alias = split.alias()
                     .clone()
             })
         };
-        let p = |human: Option<&str>, agent: Option<&str>, pinned| super::TaskPreset {
+        let p = |human: Option<&str>, agent: Option<&str>, pinned| super::DeclaredPreset {
             human: human.map(str::to_owned),
             agent: agent.map(str::to_owned),
             pinned,
@@ -1213,7 +1218,7 @@ split_alias = split.alias()
         for (declaration, want) in [
             (
                 r#"console_preset = "anser""#,
-                r#"unknown template preset "anser"; did you mean "answer"?"#,
+                r#"task console_preset: unknown template preset "anser"; did you mean "answer"?"#,
             ),
             (
                 r#"console_preset = {"humans": "answer"}"#,
@@ -1221,7 +1226,7 @@ split_alias = split.alias()
             ),
             (
                 r#"console_preset = {"agent": "sielnt"}"#,
-                r#"did you mean "silent"?"#,
+                r#"task console_preset["agent"]: unknown template preset "sielnt"; did you mean "silent"?"#,
             ),
             ("console_preset = 3", "must be a preset name or a dict"),
             (

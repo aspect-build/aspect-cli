@@ -923,8 +923,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             group: task.group().clone(),
             name: task_name.to_owned(),
             path: task_command_path(task.group(), &task.kind()),
-            console_preset: task.console_preset().clone(),
         };
+        let own = task.console_preset();
         let host = Host::of(&self.loader.env).map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
         let internal = task_index >= self.tasks().len() - self.internal_task_count();
         if internal {
@@ -954,11 +954,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         {
             None => {
                 crate::out::set_unconfigured_link_format((self.loader.env.config_editor)());
-                Console::builtin(identity, host)
+                Console::builtin(identity, own, host)
             }
             Some(feature) => console_value::from_feature_args(
                 &args_builder(feature, self.heap()),
                 identity,
+                own,
                 host,
                 &self.task_paths(),
                 (self.loader.env.config_editor)(),
@@ -1373,6 +1374,28 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             }
             report_unclaimed_flags(&task_kind, &unclaimed, failed_on_its_own);
         }
+        // What the verdict line will render with, as it stands now, for
+        // `ctx.console.shows_verdict` in the post-task hooks.
+        {
+            let info = task_info_val
+                .downcast_ref::<TaskInfo>()
+                .expect("task_info_val downcasts to TaskInfo");
+            let held = crate::engine::reader_wait().saturating_sub(reader_before);
+            let elapsed = info.started_at.elapsed().saturating_sub(held);
+            let phases = info.phases.borrow().clone();
+            console.set_closing_context(
+                Closing {
+                    verdict: &verdict,
+                    cancelled,
+                    reset: &reset,
+                    label: &label,
+                    exit_code: outcome.exit_code,
+                    exit: &exit_suffix,
+                    conclusion: &outcome.text,
+                }
+                .context(elapsed, &phases, timing),
+            );
+        }
         let conclusion = heap.alloc(outcome.to_conclusion(root_cancelled));
         hooks.run_post(context, conclusion, &mut eval);
         run_deferred(context, &mut eval);
@@ -1424,28 +1447,16 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             tracing::error!(exit_code = code as i64, "task exited with non-zero status");
         }
 
-        let failed = matches!(exit_code, Some(code) if code != 0);
-        let plain_breakdown = render_phase_breakdown(&phases, timing, failed, cancelled, false);
-        let context = minijinja::context! {
-            verdict => verdict.name,
-            cancelled => cancelled,
-            glyph => verdict.glyph,
-            shortcode => verdict.bk_shortcode,
-            verb => verdict.verb,
-            highlight_style => verdict.color,
-            highlight_reset => reset,
-            label => label,
-            exit_code => exit_code.unwrap_or(0),
-            exit => exit_suffix,
-            elapsed => format_duration(elapsed),
-            elapsed_ms => elapsed.as_millis() as u64,
-            timing => render_timing_segment(timing, elapsed),
-            conclusion => conclusion,
-            breakdown => render_phase_breakdown(&phases, timing, failed, cancelled, true),
-            timings => dotted(&plain_breakdown),
-            plain_breakdown => plain_breakdown,
-            phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
-        };
+        let context = Closing {
+            verdict: &verdict,
+            cancelled,
+            reset: &reset,
+            label: &label,
+            exit_code,
+            exit: &exit_suffix,
+            conclusion: &conclusion,
+        }
+        .context(elapsed, &phases, timing);
         console.emit(Slot::Verdict, context);
 
         Ok(exit_code)
@@ -1581,37 +1592,89 @@ impl<'a> Verdict<'a> {
         warning_style: &'a str,
         error_style: &'a str,
     ) -> Self {
+        let name = crate::engine::task_info::verdict_name(
+            matches!(exit_code, Some(code) if code != 0),
+            flagged,
+            cancelled,
+        );
         if cancelled {
             return Self {
-                name: "failed",
+                name,
                 bk_shortcode: ":no_entry:",
                 glyph: "⛔",
                 verb: "Cancelled",
                 color: warning_style,
             };
         }
-        match (exit_code, flagged) {
-            (Some(0) | None, false) => Self {
-                name: "passed",
+        match name {
+            "passed" => Self {
+                name,
                 bk_shortcode: ":white_check_mark:",
                 glyph: "✅",
                 verb: "Passed",
                 color: success_style,
             },
-            (Some(0) | None, true) => Self {
-                name: "flagged",
+            "flagged" => Self {
+                name,
                 bk_shortcode: ":warning:",
                 glyph: "⚠️ ",
                 verb: "Flagged",
                 color: warning_style,
             },
-            (Some(_), _) => Self {
-                name: "failed",
+            _ => Self {
+                name,
                 bk_shortcode: ":x:",
                 glyph: "❌",
                 verb: "Failed",
                 color: error_style,
             },
+        }
+    }
+}
+
+/// What the closing `verdict` line says of a run, before its timing: the
+/// one source of the slot's context, for the line itself and for
+/// `ctx.console.shows_verdict` in a post-task hook.
+struct Closing<'a> {
+    verdict: &'a Verdict<'a>,
+    cancelled: bool,
+    reset: &'a str,
+    label: &'a str,
+    exit_code: Option<u8>,
+    exit: &'a str,
+    conclusion: &'a str,
+}
+
+impl Closing<'_> {
+    /// The `verdict` slot's context, timed at `elapsed` with `phases`, as
+    /// [`Slot::Verdict`] documents it.
+    fn context(
+        &self,
+        elapsed: std::time::Duration,
+        phases: &[PhaseRecord],
+        timing: TimingMode,
+    ) -> minijinja::Value {
+        let failed = matches!(self.exit_code, Some(code) if code != 0);
+        let plain_breakdown = render_phase_breakdown(phases, timing, failed, self.cancelled, false);
+        minijinja::context! {
+            verdict => self.verdict.name,
+            cancelled => self.cancelled,
+            glyph => self.verdict.glyph,
+            shortcode => self.verdict.bk_shortcode,
+            verb => self.verdict.verb,
+            highlight_style => self.verdict.color,
+            highlight_reset => self.reset,
+            label => self.label,
+            exit_code => self.exit_code.unwrap_or(0),
+            exit => self.exit,
+            elapsed => format_duration(elapsed),
+            elapsed_ms => elapsed.as_millis() as u64,
+            timing => render_timing_segment(timing, elapsed),
+            conclusion => self.conclusion,
+            breakdown => render_phase_breakdown(phases, timing, failed, self.cancelled, true),
+            timings => dotted(&plain_breakdown),
+            plain_breakdown => plain_breakdown,
+            phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
         }
     }
 }

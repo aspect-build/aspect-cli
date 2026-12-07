@@ -558,9 +558,7 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
 ///                  a task constructs.
 /// - `verdict`    - read-only: `passed`, `flagged` or `failed` (a cancelled
 ///                  run's too), as the closing verdict's template context
-///                  has it.
-/// - `passed`     - read-only: the verdict is `passed`: `exit_code` is 0
-///                  and the run is neither flagged nor cancelled.
+///                  has it ([`verdict_name`]).
 ///
 /// Tasks may instead return a bare `int` (treated as `TaskConclusion(
 /// exit_code=int)`) when they have nothing more to say than the
@@ -583,21 +581,23 @@ pub struct TaskConclusion {
     pub cancelled: bool,
 }
 
+/// The closing verdict's name for a run that exited non-zero (`failed`) or
+/// not, was `flagged` and `cancelled`: `failed` for a cancelled run or a
+/// non-zero exit, else `flagged` or `passed`. The one mapping the closing
+/// line, its template context and `TaskConclusion.verdict` share.
+pub fn verdict_name(failed: bool, flagged: bool, cancelled: bool) -> &'static str {
+    match (cancelled || failed, flagged) {
+        (true, _) => "failed",
+        (false, true) => "flagged",
+        (false, false) => "passed",
+    }
+}
+
 impl TaskConclusion {
     /// `passed`, `flagged` or `failed` (a cancelled run's too), as the
-    /// runtime's closing verdict reads it.
+    /// runtime's closing verdict reads it ([`verdict_name`]).
     pub fn verdict(&self) -> &'static str {
-        match (self.cancelled, self.exit_code, self.flagged) {
-            (true, _, _) => "failed",
-            (false, 0, false) => "passed",
-            (false, 0, true) => "flagged",
-            _ => "failed",
-        }
-    }
-
-    /// Whether the run passed: exit 0, neither flagged nor cancelled.
-    pub fn passed(&self) -> bool {
-        self.verdict() == "passed"
+        verdict_name(self.exit_code != 0, self.flagged, self.cancelled)
     }
 }
 
@@ -663,13 +663,6 @@ fn task_conclusion_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn verdict<'v>(this: Value<'v>) -> anyhow::Result<&'static str> {
         Ok(this.downcast_ref::<TaskConclusion>().unwrap().verdict())
-    }
-
-    /// `True` when the run passed: `exit_code` is 0 and it is neither
-    /// `flagged` nor `cancelled`, so its verdict reads `Passed`.
-    #[starlark(attribute)]
-    fn passed<'v>(this: Value<'v>) -> anyhow::Result<bool> {
-        Ok(this.downcast_ref::<TaskConclusion>().unwrap().passed())
     }
 }
 
@@ -862,7 +855,7 @@ t = task(implementation = _impl)
     /// The verdict reads as the runtime's closing line does: a cancel over
     /// everything, then a non-zero exit, then `flagged`.
     #[test]
-    fn verdict_and_passed_follow_the_closing_line() {
+    fn verdict_follows_the_closing_line() {
         let conclusion = |exit_code, flagged, cancelled| super::TaskConclusion {
             exit_code,
             text: String::new(),
@@ -879,7 +872,6 @@ t = task(implementation = _impl)
         ] {
             let c = conclusion(exit, flagged, cancelled);
             assert_eq!(c.verdict(), verdict, "{exit} {flagged} {cancelled}");
-            assert_eq!(c.passed(), verdict == "passed");
         }
     }
 

@@ -20,7 +20,8 @@ use starlark::values::{
 use starlark::{starlark_module, starlark_simple_value};
 
 use crate::console::{
-    AGENT_PRESET, Console as Surface, DEFAULT_PRESET, Host, Overrides, Slot, TaskIdentity,
+    AGENT_PRESET, Console as Surface, DEFAULT_PRESET, DeclaredPreset, Host, Overrides, Slot,
+    TaskIdentity,
 };
 
 use crate::diag::Verbose;
@@ -28,41 +29,46 @@ use crate::diag::Verbose;
 use super::arguments::Arguments;
 use super::template::json_to_minijinja;
 
-/// Resolve the surface for `task` on `host` from the `Console` feature's
-/// merged `args`.
+/// Resolve the surface for `task`, which declares `own`, on `host` from the
+/// `Console` feature's merged `args`.
 ///
-/// The preset follows the precedence [`crate::console`] documents:
-/// `template_preset` counts only when the command line or a `config.axl` set
-/// it, the task's own preset (`task.console_preset`) below both and below its
-/// `task_presets` entry, unless the task pins it; otherwise the base preset is
-/// `agent` when [`Host::coding_agent`] and `full` when not. The verbose level is the `verbose` arg when the command
-/// line set it, else [`Host::verbose`] (`ASPECT_DEBUG` / `ASPECT_VERBOSE`),
-/// else the arg from a `config.axl`, else the preset's. `auto` leaves it to
-/// the next, except that `auto` on the command line replaces the arg a
-/// `config.axl` set, so it skips to the preset when the environment sets
-/// none. `buildkite_groups = False` turns off the log sections Buildkite
-/// gets, and `github_groups = True` turns on the log groups GitHub Actions
-/// gets; off, the console lays out as in a plain log there, and the surface
-/// still knows its host. `expand_groups` and `collapse_groups` name phases to
-/// show expanded or collapsed whatever their `Phase.expanded` says. A
-/// disabled feature gives the `full` layout (a pinned preset holds), the
-/// environment's level,
-/// Buildkite's sections and no GitHub Actions groups, as the defaults are. It
-/// also sets what links to files open, for the process
-/// (`file_hyperlink_format`, see `crate::out::set_link_format`), whether or not
-/// the feature is enabled; `config_editor` is the `editor` of the user's
-/// `~/.aspect/config.json`, else of the repository's `.aspect/config.json`
-/// (`crate::out::config_link_format`), which beats a `config.axl`'s arg and
-/// loses to the command line and the environment.
+/// - **Preset**, by the precedence [`crate::console`] documents: a
+///   `template_preset` typed on the command line, the task's `task_presets`
+///   entry, a `template_preset` set in a `config.axl`, the task's own preset
+///   for the audience, else `agent` when [`Host::coding_agent`] and `full`
+///   when not. A pinned task skips the config's two.
+/// - **Verbose level**: the `verbose` arg typed on the command line, else
+///   [`Host::verbose`] (`ASPECT_DEBUG` / `ASPECT_VERBOSE`), else the arg set
+///   in a `config.axl` (not for a pinned task), else the preset's. `auto`
+///   leaves it to the next, but `auto` typed on the command line also drops
+///   the config's, so it skips to the preset when the environment sets none.
+/// - **Log groups**: `buildkite_groups = False` turns off Buildkite's
+///   sections and `github_groups = True` turns on GitHub Actions' groups; off,
+///   the console lays out as in a plain log there and still knows its host.
+///   `expand_groups` and `collapse_groups` name phases shown expanded or
+///   collapsed whatever their `Phase.expanded` says.
+/// - **Disabled feature**: the `full` layout (a pinned preset holds), the
+///   environment's level, Buildkite's sections and no GitHub Actions groups.
+///   A `template_preset` typed alongside a typed `--console=false` is refused,
+///   as it could have no effect.
+/// - **Links**: what a link to a file opens is set for the process
+///   (`file_hyperlink_format`, see `crate::out::set_link_format`) whether or
+///   not the feature is enabled. `config_editor` is the `editor` of the
+///   user's `~/.aspect/config.json`, else of the repository's
+///   `.aspect/config.json` (`crate::out::config_link_format`); it beats a
+///   `config.axl`'s arg and loses to the command line and the environment.
+///
 /// Fails on a malformed `templates`, `task_presets`, `task_templates`,
 /// `verbose`, `file_hyperlink_format`, `buildkite_groups`, `github_groups`,
 /// `expand_groups` or `collapse_groups` value and on everything
-/// [`Surface::resolve`] refuses. The surface carries a
-/// warning for each `task_presets` / `task_templates` key that is a near miss
-/// of one of `task_paths`, the command paths of the repo's tasks.
+/// [`Surface::resolve`] refuses. The surface carries a warning for each
+/// `task_presets` / `task_templates` key that is a near miss of one of
+/// `task_paths`, the command paths of the repo's tasks, except for a pinned
+/// task, whose output another program copies into its own.
 pub fn from_feature_args(
     args: &Arguments<'_>,
     task: TaskIdentity,
+    own: &DeclaredPreset,
     host: Host,
     task_paths: &[String],
     config_editor: Option<Option<bazel::console::links::LinkFormat>>,
@@ -77,7 +83,14 @@ pub fn from_feature_args(
         .and_then(|v| v.unpack_bool())
         .unwrap_or(true)
     {
-        return Ok(Surface::builtin(task, host));
+        if args.is_explicit_key("enabled") && args.is_explicit_key("template_preset") {
+            return Err(
+                "--console:template-preset has no effect with the Console feature disabled \
+                 (--console=false); drop one of them"
+                    .to_owned(),
+            );
+        }
+        return Ok(Surface::builtin(task, own, host));
     }
     let chosen =
         args.is_explicit_key("template_preset") || args.is_configured_key("template_preset");
@@ -95,6 +108,8 @@ pub fn from_feature_args(
     let verbose_arg = verbose(args)?;
     let level = if args.is_explicit_key("verbose") {
         verbose_arg.or(host.verbose)
+    } else if own.pinned {
+        host.verbose
     } else {
         host.verbose.or(verbose_arg)
     };
@@ -134,8 +149,13 @@ pub fn from_feature_args(
             overrides.set_for_task(task_key, slot, template)?;
         }
     }
-    Ok(Surface::resolve(preset, &overrides, task, host)?
-        .with_warnings(overrides.near_miss_warnings(task_paths))
+    let warnings = if own.pinned {
+        Vec::new()
+    } else {
+        overrides.near_miss_warnings(task_paths)
+    };
+    Ok(Surface::resolve(preset, &overrides, task, own, host)?
+        .with_warnings(warnings)
         .with_log_groups(
             log_groups(args, "buildkite_groups", true)?,
             log_groups(args, "github_groups", false)?,
@@ -421,9 +441,11 @@ fn console_methods(registry: &mut MethodsBuilder) {
                     conclusion.get_type()
                 )
             })?;
-        Ok(downcast(this)?
-            .0
-            .shows_verdict(conclusion.verdict(), conclusion.cancelled))
+        Ok(downcast(this)?.0.shows_verdict(
+            conclusion.verdict(),
+            conclusion.cancelled,
+            conclusion.exit_code,
+        ))
     }
 
     /// Whether this run is on Buildkite (`BUILDKITE` set), resolved once for
@@ -622,9 +644,138 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
             for (name, value) in DictRef::from_value(bound).unwrap().iter() {
                 args.insert(name.unpack_str().unwrap().into(), value);
             }
-            let surface = from_feature_args(&args, who.clone(), Host::default(), &[], None)?;
+            let surface = from_feature_args(
+                &args,
+                who.clone(),
+                &DeclaredPreset::default(),
+                Host::default(),
+                &[],
+                None,
+            )?;
             Ok(surface.render(slot, minijinja::context! { text => "x" }))
         })
+    }
+
+    /// `aspect auth status`, by kind and command path.
+    fn auth_status() -> TaskIdentity {
+        TaskIdentity {
+            kind: "status".into(),
+            group: vec!["auth".into()],
+            name: "status".into(),
+            path: "auth status".into(),
+        }
+    }
+
+    /// A pinned task takes no `verbose` level from a `config.axl` (the
+    /// environment's and a typed one still apply) and no warning about a
+    /// config's near-miss task key, as another program copies its output.
+    #[test]
+    fn a_pinned_task_takes_no_config_verbose_or_near_miss_warning() {
+        let pinned = DeclaredPreset {
+            human: Some("silent".into()),
+            agent: Some("silent".into()),
+            pinned: true,
+        };
+        let resolve = |own: &DeclaredPreset, typed_verbose: bool, host: Host| {
+            crate::test::eval(r#"v = "debug""#).with_value("v", |v| {
+                let args = Arguments::new();
+                args.insert("verbose".into(), v);
+                if typed_verbose {
+                    args.mark_explicit("verbose".into());
+                } else {
+                    args.mark_configured("verbose".into());
+                }
+                let surface = from_feature_args(
+                    &args,
+                    auth_status(),
+                    own,
+                    host,
+                    &["auth status".to_owned()],
+                    None,
+                )
+                .unwrap();
+                surface.verbosity()
+            })
+        };
+        assert_eq!(
+            resolve(&DeclaredPreset::default(), false, Host::default()),
+            Verbose::Debug
+        );
+        assert_eq!(
+            resolve(&pinned, false, Host::default()),
+            Verbose::Off,
+            "the preset's"
+        );
+        assert_eq!(
+            resolve(&pinned, true, Host::default()),
+            Verbose::Debug,
+            "typed"
+        );
+        let env = Host {
+            verbose: Some(Verbose::On),
+            ..Host::default()
+        };
+        assert_eq!(
+            resolve(&pinned, false, env),
+            Verbose::On,
+            "the environment's"
+        );
+
+        let warnings = |own: &DeclaredPreset| {
+            crate::test::eval(r#"v = {"auth statsu": "full"}"#).with_value("v", |v| {
+                let args = Arguments::new();
+                args.insert("task_presets".into(), v);
+                from_feature_args(
+                    &args,
+                    auth_status(),
+                    own,
+                    Host::default(),
+                    &["auth status".to_owned()],
+                    None,
+                )
+                .unwrap()
+                .warnings()
+                .len()
+            })
+        };
+        assert_eq!(warnings(&DeclaredPreset::default()), 1);
+        assert_eq!(warnings(&pinned), 0);
+    }
+
+    /// A `template_preset` typed with a typed `--console=false` is refused;
+    /// either alone, or with the feature disabled in a config, is not.
+    #[test]
+    fn a_typed_preset_with_the_console_disabled_is_refused() {
+        let resolve =
+            |typed_enabled: bool, typed_preset: bool| {
+                crate::test::eval(r#"v = {"enabled": False, "template_preset": "compact"}"#)
+                    .with_value("v", |v| {
+                        let args = Arguments::new();
+                        for (name, value) in DictRef::from_value(v).unwrap().iter() {
+                            args.insert(name.unpack_str().unwrap().into(), value);
+                        }
+                        if typed_enabled {
+                            args.mark_explicit("enabled".into());
+                        }
+                        if typed_preset {
+                            args.mark_explicit("template_preset".into());
+                        } else {
+                            args.mark_configured("template_preset".into());
+                        }
+                        from_feature_args(
+                            &args,
+                            auth_status(),
+                            &DeclaredPreset::default(),
+                            Host::default(),
+                            &[],
+                            None,
+                        )
+                        .map(|s| s.preset())
+                    })
+            };
+        assert!(resolve(true, true).unwrap_err().contains("--console=false"));
+        assert_eq!(resolve(true, false), Ok("full"));
+        assert_eq!(resolve(false, true), Ok("full"));
     }
 
     /// The preset a task renders with, highest first: a `template_preset`
@@ -635,19 +786,13 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
     /// always do.
     #[test]
     fn a_task_preset_takes_its_place_in_the_precedence() {
-        let declared = |human: &str, agent: &str, pinned: bool| TaskIdentity {
-            kind: "status".into(),
-            group: vec!["auth".into()],
-            name: "status".into(),
-            path: "auth status".into(),
-            console_preset: crate::console::TaskPreset {
-                human: (!human.is_empty()).then(|| human.to_owned()),
-                agent: (!agent.is_empty()).then(|| agent.to_owned()),
-                pinned,
-            },
+        let declared = |human: &str, agent: &str, pinned: bool| DeclaredPreset {
+            human: (!human.is_empty()).then(|| human.to_owned()),
+            agent: (!agent.is_empty()).then(|| agent.to_owned()),
+            pinned,
         };
         let answer = declared("answer", "", false);
-        let resolve = |code: &str, typed: bool, who: &TaskIdentity, agent: bool| -> String {
+        let resolve = |code: &str, typed: bool, own: &DeclaredPreset, agent: bool| -> String {
             let code = format!(
                 r#"template_preset = None
 templates = None
@@ -676,7 +821,8 @@ args = {{"template_preset": template_preset, "templates": templates, "task_prese
                     coding_agent: agent,
                     ..Host::default()
                 };
-                let surface = from_feature_args(&args, who.clone(), host, &[], None).unwrap();
+                let surface =
+                    from_feature_args(&args, auth_status(), own, host, &[], None).unwrap();
                 let header = surface.render(Slot::Header, minijinja::context! { label => "L" });
                 format!("{}|{}", surface.preset(), header)
             })
@@ -740,7 +886,7 @@ task_presets = {"status": "emoji"}"#,
             ),
             "full|▸ Running L"
         );
-        // A pinned preset: none of the config's settings apply; a typed one does.
+        // A pinned preset: none of the config's layout settings apply; a typed preset does.
         let pinned = declared("silent", "silent", true);
         let config = r#"template_preset = "compact"
 templates = {"header": "T"}
@@ -866,7 +1012,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
                 for (name, value) in DictRef::from_value(bound).unwrap().iter() {
                     args.insert(name.unpack_str().unwrap().into(), value);
                 }
-                from_feature_args(&args, task(), host, &[], None)
+                from_feature_args(&args, task(), &DeclaredPreset::default(), host, &[], None)
             })
         };
         assert!(surface(buildkite, "").unwrap().buildkite_groups());
@@ -953,11 +1099,26 @@ task_templates = {"check": {"progress": "mine"}}"#;
         crate::test::eval("enabled = False").with_value("enabled", |enabled| {
             let args = Arguments::new();
             args.insert("enabled".into(), enabled);
-            let surface = from_feature_args(&args, task(), Host::default(), &[], None).unwrap();
+            let surface = from_feature_args(
+                &args,
+                task(),
+                &DeclaredPreset::default(),
+                Host::default(),
+                &[],
+                None,
+            )
+            .unwrap();
             assert_eq!(surface.preset(), "full");
         });
-        let surface =
-            from_feature_args(&Arguments::new(), task(), Host::default(), &[], None).unwrap();
+        let surface = from_feature_args(
+            &Arguments::new(),
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(surface.preset(), DEFAULT_PRESET);
     }
 
@@ -1004,7 +1165,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
                 verbose: env,
                 ..Host::default()
             };
-            from_feature_args(&args, task(), host, &[], None)
+            from_feature_args(&args, task(), &DeclaredPreset::default(), host, &[], None)
         })
     }
 
@@ -1195,17 +1356,31 @@ task_templates = {"check": {"progress": "mine"}}"#;
                 let args = Arguments::new();
                 args.insert("task_presets".into(), task_presets);
                 let paths = ["check".to_owned()];
-                let surface =
-                    from_feature_args(&args, task(), Host::default(), &paths, None).unwrap();
+                let surface = from_feature_args(
+                    &args,
+                    task(),
+                    &DeclaredPreset::default(),
+                    Host::default(),
+                    &paths,
+                    None,
+                )
+                .unwrap();
                 assert_eq!(
                     surface.warnings(),
                     [r#"Console task_presets["chek"] names no task here; did you mean "check"?"#]
                 );
                 assert!(
-                    from_feature_args(&args, task(), Host::default(), &[], None)
-                        .unwrap()
-                        .warnings()
-                        .is_empty()
+                    from_feature_args(
+                        &args,
+                        task(),
+                        &DeclaredPreset::default(),
+                        Host::default(),
+                        &[],
+                        None
+                    )
+                    .unwrap()
+                    .warnings()
+                    .is_empty()
                 );
             });
     }

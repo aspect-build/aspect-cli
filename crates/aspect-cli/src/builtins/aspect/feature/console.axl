@@ -7,7 +7,9 @@ stderr to the CLI (`aspect build`, `aspect test`, `aspect lint`, ...).
 `--console=false` (or `--console:enabled=false`, or
 `ctx.features[Console].enabled = False`) sets
 both aside: Aspect's lines take the `full` layout, whatever the four layout
-args say; Bazel's stderr is left inherited, as `bazel` itself shows it, unless
+args a `config.axl` set say (a `--console:template-preset` typed with a typed
+`--console=false` is refused, as it could have no effect; a pinned task
+keeps its own); Bazel's stderr is left inherited, as `bazel` itself shows it, unless
 another feature adds stages of its own; and the tip rules are off, built-in
 and yours.
 
@@ -135,7 +137,8 @@ Buildkite emoji shortcodes.
 status`, `aspect history list`): `full`'s banner, no header, phase or
 progress lines, and `full`'s verdict and end-of-run tips only when the run
 doesn't pass. The lines before the verdict print before the outcome is
-known, so they are left out whatever it is.
+known, so they are left out whatever it is; so is a section of the task's
+own (its `section` slot is blank), which would fold its passing output.
 
 A task may declare the preset its runs default to, one for everyone or one
 per audience, an audience left out taking its default:
@@ -153,9 +156,12 @@ The preset a task renders with is the first of these that applies:
 
 `templates` apply on top unless the preset came from 2 or 4; `task_templates`
 always do, a command path's over its kind's. A task that pins its preset
-(`pin_console_preset = True`) skips 2 and 3 and takes neither `templates`
-nor `task_templates`, and keeps it with this feature disabled: only a
-`--console:template-preset` typed on its own command line changes it. A
+(`pin_console_preset = True`) skips 2 and 3, takes neither `templates`,
+`task_templates` nor a `config.axl`'s `verbose`, prints no warning about a
+config's near-miss task key, and keeps its preset with this feature
+disabled: only a `--console:template-preset` typed on its own command line
+changes it (and a typed `--console:verbose` or `ASPECT_VERBOSE` its detail
+lines). A
 task pins its preset when another program, not a person, runs it and copies
 its stderr into its own output, as Bazel does for `aspect setup
 workspace-data` (`silent`, pinned).
@@ -491,8 +497,9 @@ Console = feature(
                           "\"section\" (`icon`, `title`), the Buildkite title of " +
                           "a group a task opens itself, such as the Workflows runner metadata " +
                           "(GitHub Actions titles it `title`), and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
-                          "`id_style`, `at_end`: an end-of-run tip or its count, `verdict`: the run's " +
-                          "for a line printed as the task ends, empty mid-run), a tip's first line, " +
+                          "`id_style`, `show`: how its id shows, `each`, `first` or `end`, empty for the " +
+                          "line on silencing a tip, `verdict`: the run's for a line printed once the " +
+                          "task's code has ended, empty while it runs), a tip's first line, " +
                           "its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
                           "under `buildkite_groups = False`) and `task` (`kind`, `group`, " +

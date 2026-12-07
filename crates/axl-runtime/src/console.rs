@@ -30,10 +30,12 @@
 //! ```
 //!
 //! A task that pins its preset (`pin_console_preset = True`) skips 2 and 3
-//! and takes neither `templates` nor `task_templates`: only a preset typed on
-//! its own command line changes it, and it holds with the `Console` feature
-//! disabled. A task pins its preset when another program, not a person, runs
-//! it and copies its stderr into its own output.
+//! and takes neither `templates` nor `task_templates`, nor a `config.axl`'s
+//! `verbose`, prints no warning about a config's near-miss task key, and
+//! keeps its preset with the `Console` feature disabled: only a preset typed
+//! on its own command line changes it (and a typed `--console:verbose` or the
+//! environment's level its detail lines). A task pins its preset when another
+//! program, not a person, runs it and copies its stderr into its own output.
 //!
 //! A key that names no task here is inert, so a user-level `config.axl` can
 //! name tasks only some repos have; one that is a near miss of a task here
@@ -144,11 +146,11 @@ pub enum Slot {
     /// render prints neither. Context: `id`, `severity` (`warning`,
     /// `important`, `suggestion` or `note`), `emoji`, `title`, `tip_style`
     /// and `id_style` (the escapes that open `TIP` and the id),
-    /// `highlight_style` (the severity's), `highlight_reset`, `at_end`
-    /// (whether it is an end-of-run tip, `TIP_SHOW_END`, or its count of
-    /// those not shown, printed as the task ends) and `verdict` (the run's,
-    /// as the verdict's context has it, for a line printed as the task ends;
-    /// empty for one printed while it runs).
+    /// `highlight_style` (the severity's), `highlight_reset`, `show` (how
+    /// the tip's id shows: `each`, `first` or `end`, an end-of-run tip; empty
+    /// for the line saying how to silence a tip) and `verdict` (the run's, as
+    /// the verdict's context has it, for a line printed once the task's own
+    /// code has ended; empty for one printed while it runs).
     Tip,
 }
 
@@ -504,7 +506,8 @@ const SILENT: Preset = Preset {
 
 /// For a small task whose output is its answer (`aspect auth status`): the
 /// task's own lines alone when it passes. `full`'s banner; no header, phase
-/// or progress lines, which print before the outcome is known; `full`'s
+/// or progress lines, which print before the outcome is known, and no
+/// section of its own, so its output never folds under one; `full`'s
 /// verdict, outcome and end-of-run tips only when the run did not pass.
 /// Detail lines hidden, as under `compact`.
 const ANSWER: Preset = Preset {
@@ -524,9 +527,9 @@ const ANSWER: Preset = Preset {
         full_verdict_head!(),
         "{% endif %}"
     ),
-    section: FULL.section,
+    section: "",
     tip: concat!(
-        "{% if not (at_end and verdict == 'passed') %}",
+        "{% if not (show == 'end' and verdict == 'passed') %}",
         tip_line!(""),
         "{% endif %}",
     ),
@@ -639,11 +642,12 @@ impl Overrides {
     /// that pins its preset.
     fn for_task<'a>(
         &'a self,
-        task: &'a TaskIdentity,
+        task: &TaskIdentity,
+        own: &'a DeclaredPreset,
         host: &Host,
     ) -> (Option<&'a str>, BTreeMap<Slot, String>) {
-        let declared = task.console_preset.for_audience(host.coding_agent);
-        if task.console_preset.pinned {
+        let declared = own.for_audience(host.coding_agent);
+        if own.pinned {
             let preset = if self.preset_from_cli { None } else { declared };
             return (preset, BTreeMap::new());
         }
@@ -718,10 +722,6 @@ pub struct TaskIdentity {
     pub name: String,
     /// `<group…> <kind>`, as typed on the command line.
     pub path: String,
-    /// The preset the task declares (`task(console_preset = ...)`); not in
-    /// the slots' context.
-    #[serde(skip)]
-    pub console_preset: TaskPreset,
 }
 
 /// The console preset a task declares, `task(console_preset = ...,
@@ -730,7 +730,7 @@ pub struct TaskIdentity {
 /// whether it is pinned, so that only a preset typed on the task's command
 /// line changes it (see the module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, allocative::Allocative)]
-pub struct TaskPreset {
+pub struct DeclaredPreset {
     pub human: Option<String>,
     pub agent: Option<String>,
     pub pinned: bool,
@@ -739,7 +739,7 @@ pub struct TaskPreset {
 /// The audiences a task's preset may name, as `console_preset`'s dict keys.
 pub const AUDIENCES: [&str; 2] = ["human", "agent"];
 
-impl TaskPreset {
+impl DeclaredPreset {
     /// The preset declared for a coding agent (`agent`) or a person.
     pub fn for_audience(&self, agent: bool) -> Option<&str> {
         if agent {
@@ -748,18 +748,12 @@ impl TaskPreset {
             self.human.as_deref()
         }
     }
+}
 
-    /// Check that every preset it names is a built-in one, failing as an
-    /// unknown `template_preset` does, the near miss named.
-    pub fn check(&self) -> Result<(), String> {
-        for (audience, name) in AUDIENCES.iter().zip([&self.human, &self.agent]) {
-            if let Some(name) = name {
-                preset_named(name, &format!("console_preset[{audience:?}]"))
-                    .map_err(|e| e.replacen("Console ", "task ", 1))?;
-            }
-        }
-        Ok(())
-    }
+/// Fail unless `name` is a built-in preset, the error starting with `what`
+/// (where it was named, `task console_preset`) and naming the near miss.
+pub fn check_preset_name(name: &str, what: &str) -> Result<(), String> {
+    preset_named(name, what).map(|_| ())
 }
 
 impl TaskIdentity {
@@ -837,6 +831,9 @@ pub struct Console {
     /// The `Console` feature's `expand_last_phase_group_on_failure`: `None` for
     /// `auto`; see [`Console::expand_last_phase_group_on_failure`].
     expand_last_phase_group_on_failure: Option<bool>,
+    /// The `verdict` slot's context as the task's own code ended; see
+    /// [`Console::set_closing_context`].
+    closing: Mutex<Option<JinjaValue>>,
 }
 
 /// The log groups a task has opened so far.
@@ -871,14 +868,13 @@ impl std::fmt::Debug for Preset {
 impl Console {
     /// The `full` layout with no overrides, on `host`: what a run without the
     /// `Console` feature (or with it disabled) prints; a task that pins its
-    /// preset keeps that one.
-    pub fn builtin(task: TaskIdentity, host: Host) -> Console {
-        let pinned = task
-            .console_preset
+    /// preset (`own`) keeps that one.
+    pub fn builtin(task: TaskIdentity, own: &DeclaredPreset, host: Host) -> Console {
+        let pinned = own
             .pinned
-            .then(|| task.console_preset.for_audience(host.coding_agent))
+            .then(|| own.for_audience(host.coding_agent))
             .flatten()
-            .and_then(|name| preset_named(name, "console_preset").ok());
+            .and_then(|name| preset_named(name, "task console_preset").ok());
         Console::new(
             pinned.unwrap_or(&FULL),
             BTreeMap::new(),
@@ -895,7 +891,8 @@ impl Console {
         Console::new(&SILENT, BTreeMap::new(), host.verbose, task, host)
     }
 
-    /// Resolve `preset_name` plus `overrides` for `task`, on `host`.
+    /// Resolve `preset_name` plus `overrides` for `task`, which declares
+    /// `own`, on `host`, by the precedence the module docs give.
     ///
     /// Fails on an unknown preset or an override that does not compile,
     /// wherever it is scoped. An entry for a task this repo lacks is checked but
@@ -906,15 +903,16 @@ impl Console {
         preset_name: &str,
         overrides: &Overrides,
         task: TaskIdentity,
+        own: &DeclaredPreset,
         host: Host,
     ) -> Result<Console, String> {
         for (key, name) in &overrides.task_presets {
-            preset_named(name, &format!("task_presets[{key:?}]"))?;
+            preset_named(name, &format!("Console task_presets[{key:?}]"))?;
         }
-        let (own_preset, resolved) = overrides.for_task(&task, &host);
+        let (own_preset, resolved) = overrides.for_task(&task, own, &host);
         let preset = match own_preset {
-            Some(name) => preset_named(name, "task preset")?,
-            None => preset_named(preset_name, "template_preset")?,
+            Some(name) => preset_named(name, "task console_preset")?,
+            None => preset_named(preset_name, "Console template_preset")?,
         };
         let env = Environment::new();
         for (at, template) in overrides.iter() {
@@ -958,6 +956,7 @@ impl Console {
             expand_groups: BTreeSet::new(),
             collapse_groups: BTreeSet::new(),
             expand_last_phase_group_on_failure: None,
+            closing: Mutex::new(None),
         }
     }
 
@@ -1229,6 +1228,12 @@ impl Console {
     /// sections open, a section slot's leading whitespace is dropped, as its
     /// text titles the section.
     pub fn render(&self, slot: Slot, context: JinjaValue) -> String {
+        self.render_warning(slot, context, true)
+    }
+
+    /// [`Console::render`], a template that fails to render warning about it
+    /// once when `warn`, silently falling back to the preset's when not.
+    fn render_warning(&self, slot: Slot, context: JinjaValue, warn: bool) -> String {
         let context = minijinja::value::merge_maps([
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
@@ -1240,7 +1245,9 @@ impl Console {
         let rendered = match self.overrides.get(&slot) {
             None => render_builtin(self.preset, slot, &context),
             Some(template) => render_str(template, &context).unwrap_or_else(|e| {
-                self.warn_once(slot, &e);
+                if warn {
+                    self.warn_once(slot, &e);
+                }
                 render_builtin(self.preset, slot, &context)
             }),
         };
@@ -1253,16 +1260,30 @@ impl Console {
         rendered
     }
 
+    /// Record the `verdict` slot's context as the runtime will render it,
+    /// timed as the task's own code ended, for [`Console::shows_verdict`] in
+    /// the post-task hooks.
+    pub fn set_closing_context(&self, context: JinjaValue) {
+        *self.closing.lock().expect("closing context") = Some(context);
+    }
+
     /// Whether a run that ended with `verdict` (`passed`, `flagged` or
-    /// `failed`) and `cancelled` gets a closing verdict line: whether the
-    /// `verdict` slot renders anything for it. For a post-task hook that
-    /// prints around every task and should stay as quiet as the layout.
-    pub fn shows_verdict(&self, verdict: &str, cancelled: bool) -> bool {
+    /// `failed`), `cancelled` and `exit_code` gets a closing verdict line:
+    /// whether the `verdict` slot renders anything for it, with the rest of
+    /// the context the runtime renders it with ([`Console::set_closing_context`];
+    /// nothing more before the task's own code ends). For a post-task hook
+    /// that prints around every task and should stay as quiet as the layout.
+    /// A template that fails to render is not warned about here: the verdict
+    /// line itself warns.
+    pub fn shows_verdict(&self, verdict: &str, cancelled: bool, exit_code: i32) -> bool {
+        let closing = self.closing.lock().expect("closing context").clone();
+        // `merge_maps` takes a key from the last map that has it.
+        let context = minijinja::value::merge_maps([
+            closing.unwrap_or_default(),
+            minijinja::context! { verdict => verdict, cancelled => cancelled, exit_code => exit_code },
+        ]);
         !self
-            .render(
-                Slot::Verdict,
-                minijinja::context! { verdict => verdict, cancelled => cancelled },
-            )
+            .render_warning(Slot::Verdict, context, false)
             .trim()
             .is_empty()
     }
@@ -1394,14 +1415,15 @@ fn closest_task_key(key: &str, task_paths: &[String]) -> Option<String> {
     suggest::closest(key, known).map(str::to_owned)
 }
 
-/// The built-in preset `name`, or an error naming where it was asked for.
-fn preset_named(name: &str, at: &str) -> Result<&'static Preset, String> {
+/// The built-in preset `name`, or an error starting with `what`, where it was
+/// asked for (`Console template_preset`).
+fn preset_named(name: &str, what: &str) -> Result<&'static Preset, String> {
     if let Some((_, why)) = REMOVED_PRESETS.iter().find(|(gone, _)| *gone == name) {
-        return Err(format!("Console {at}: template preset {name:?} {why}"));
+        return Err(format!("{what}: template preset {name:?} {why}"));
     }
     PRESETS.into_iter().find(|p| p.name == name).ok_or_else(|| {
         format!(
-            "Console {at}: unknown template preset {name:?}{}",
+            "{what}: unknown template preset {name:?}{}",
             suggest::did_you_mean_then(
                 name,
                 PRESETS.map(|p| p.name),
@@ -1517,7 +1539,6 @@ mod tests {
             group: vec![],
             name: "test".into(),
             path: "test".into(),
-            ..Default::default()
         }
     }
 
@@ -1526,7 +1547,7 @@ mod tests {
             buildkite,
             ..Host::default()
         };
-        Console::resolve(preset, overrides, task(), host).unwrap()
+        Console::resolve(preset, overrides, task(), &DeclaredPreset::default(), host).unwrap()
     }
 
     fn verdict(failed: bool) -> JinjaValue {
@@ -1821,9 +1842,15 @@ mod tests {
             color: true,
             ..Host::default()
         };
-        let c = Console::resolve("full", &Overrides::default(), task(), host)
-            .unwrap()
-            .with_palette(&dark);
+        let c = Console::resolve(
+            "full",
+            &Overrides::default(),
+            task(),
+            &DeclaredPreset::default(),
+            host,
+        )
+        .unwrap()
+        .with_palette(&dark);
         let styled = |role: &str, text: &str| {
             let sgr = dark.sgr(role);
             if sgr.is_empty() {
@@ -1876,10 +1903,16 @@ mod tests {
             ..Host::default()
         };
         assert_eq!(
-            Console::resolve("full", &Overrides::default(), task(), buildkite)
-                .unwrap()
-                .with_palette(&dark)
-                .render(Slot::Outcome, cancelled_verdict()),
+            Console::resolve(
+                "full",
+                &Overrides::default(),
+                task(),
+                &DeclaredPreset::default(),
+                buildkite
+            )
+            .unwrap()
+            .with_palette(&dark)
+            .render(Slot::Outcome, cancelled_verdict()),
             format!(
                 "{} {}",
                 styled("verdict.cancelled", "■"),
@@ -1899,15 +1932,27 @@ mod tests {
     #[test]
     fn plain_is_refused_naming_full_and_emoji() {
         let removed = r#"template preset "plain" was removed: "full" is the layout without emojis, and "emoji" the one with them"#;
-        let err = Console::resolve("plain", &Overrides::default(), task(), Host::default())
-            .map(|_| ())
-            .unwrap_err();
+        let err = Console::resolve(
+            "plain",
+            &Overrides::default(),
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert_eq!(err, format!("Console template_preset: {removed}"));
         let mut o = Overrides::default();
         o.set_preset_for_task("lint", "plain".into()).unwrap();
-        let err = Console::resolve("full", &o, task(), Host::default())
-            .map(|_| ())
-            .unwrap_err();
+        let err = Console::resolve(
+            "full",
+            &o,
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert_eq!(err, format!(r#"Console task_presets["lint"]: {removed}"#));
     }
 
@@ -1991,13 +2036,13 @@ mod tests {
             !console("full", &o, false).verbose(),
             "the task's own preset decides"
         );
-        assert!(Console::builtin(task(), Host::default()).verbose());
+        assert!(Console::builtin(task(), &DeclaredPreset::default(), Host::default()).verbose());
         let host = Host {
             verbose: Some(Verbose::Debug),
             ..Host::default()
         };
         assert_eq!(
-            Console::builtin(task(), host).verbosity(),
+            Console::builtin(task(), &DeclaredPreset::default(), host).verbosity(),
             Verbose::Debug,
             "a disabled feature keeps the environment's level"
         );
@@ -2071,23 +2116,23 @@ mod tests {
     #[test]
     fn answer_leaves_out_end_of_run_tips_of_a_pass() {
         let c = console("answer", &Overrides::default(), false);
-        let tip = |at_end: bool, verdict: &str| {
+        let tip = |show: &str, verdict: &str| {
             c.render(
                 Slot::Tip,
-                minijinja::context! { id => "x", severity => "note", title => "T", at_end => at_end, verdict => verdict },
+                minijinja::context! { id => "x", severity => "note", title => "T", show => show, verdict => verdict },
             )
         };
-        assert_eq!(tip(true, "passed"), "");
-        for (at_end, verdict) in [
-            (false, ""),
-            (false, "passed"),
-            (true, "failed"),
-            (true, "flagged"),
+        assert_eq!(tip("end", "passed"), "");
+        for (show, verdict) in [
+            ("each", ""),
+            ("each", "passed"),
+            ("first", "passed"),
+            ("", "passed"),
+            ("end", ""),
+            ("end", "failed"),
+            ("end", "flagged"),
         ] {
-            assert!(
-                tip(at_end, verdict).contains("TIP[x]"),
-                "{at_end} {verdict}"
-            );
+            assert!(tip(show, verdict).contains("TIP[x]"), "{show} {verdict}");
         }
     }
 
@@ -2102,10 +2147,50 @@ mod tests {
             ("silent", false, false),
         ] {
             let c = console(preset, &Overrides::default(), false);
-            assert_eq!(c.shows_verdict("passed", false), passed, "{preset}");
-            assert_eq!(c.shows_verdict("failed", false), failed, "{preset}");
-            assert_eq!(c.shows_verdict("failed", true), failed, "{preset}");
+            assert_eq!(c.shows_verdict("passed", false, 0), passed, "{preset}");
+            assert_eq!(c.shows_verdict("failed", false, 3), failed, "{preset}");
+            assert_eq!(c.shows_verdict("failed", true, 130), failed, "{preset}");
         }
+    }
+
+    /// `shows_verdict` renders with the run's closing context, the
+    /// conclusion's `verdict`, `cancelled` and `exit_code` over it: a template
+    /// reading `exit_code` or `phases` answers as the verdict line would, and
+    /// one that fails to render is never warned about by the check.
+    #[test]
+    fn shows_verdict_renders_with_the_runs_closing_context() {
+        let mut o = Overrides::default();
+        o.set("verdict", "{% if exit_code == 3 %}three{% endif %}".into())
+            .unwrap();
+        let c = console("full", &o, false);
+        c.set_closing_context(verdict(true));
+        assert!(c.shows_verdict("failed", false, 3));
+        assert!(
+            !c.shows_verdict("failed", false, 1),
+            "the conclusion's exit code wins"
+        );
+
+        let mut o = Overrides::default();
+        o.set(
+            "verdict",
+            "{% if phases | map(attribute='name') | join(',') %}phased{% endif %}".into(),
+        )
+        .unwrap();
+        let c = console("full", &o, false);
+        let mut closing: BTreeMap<String, JinjaValue> = BTreeMap::new();
+        closing.insert(
+            "phases".into(),
+            JinjaValue::from_serialize(vec![BTreeMap::from([("name", "work")])]),
+        );
+        c.set_closing_context(JinjaValue::from_serialize(&closing));
+        assert!(c.shows_verdict("passed", false, 0));
+        assert!(c.warned.lock().unwrap().is_empty());
+
+        let mut o = Overrides::default();
+        o.set("verdict", "{{ no_such_function() }}".into()).unwrap();
+        let c = console("silent", &o, false);
+        assert!(!c.shows_verdict("passed", false, 0), "the preset's, blank");
+        assert!(c.warned.lock().unwrap().is_empty(), "the check never warns");
     }
 
     #[test]
@@ -2161,7 +2246,7 @@ mod tests {
     }
 
     fn resolved(preset: &str, o: &Overrides, task: TaskIdentity) -> Console {
-        Console::resolve(preset, o, task, Host::default()).unwrap()
+        Console::resolve(preset, o, task, &DeclaredPreset::default(), Host::default()).unwrap()
     }
 
     #[test]
@@ -2244,9 +2329,15 @@ mod tests {
     fn an_unknown_task_preset_is_refused_for_every_task() {
         let mut o = Overrides::default();
         o.set_preset_for_task("lint", "loud".into()).unwrap();
-        let err = Console::resolve("full", &o, task(), Host::default())
-            .map(|_| ())
-            .unwrap_err();
+        let err = Console::resolve(
+            "full",
+            &o,
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert!(
             err.contains(r#"task_presets["lint"]: unknown template preset "loud""#),
             "{err}"
@@ -2284,9 +2375,15 @@ mod tests {
     #[test]
     fn resolve_refuses_what_could_never_render() {
         let resolve = |preset: &str, o: &Overrides| {
-            Console::resolve(preset, o, task(), Host::default())
-                .map(|_| ())
-                .unwrap_err()
+            Console::resolve(
+                preset,
+                o,
+                task(),
+                &DeclaredPreset::default(),
+                Host::default(),
+            )
+            .map(|_| ())
+            .unwrap_err()
         };
         assert!(
             resolve("loud", &Overrides::default()).contains("unknown template preset \"loud\"")
@@ -2341,9 +2438,15 @@ mod tests {
         assert!(!slot("ph").contains("did you mean"));
 
         let preset = |name: &str| {
-            Console::resolve(name, &Overrides::default(), task(), Host::default())
-                .map(|_| ())
-                .unwrap_err()
+            Console::resolve(
+                name,
+                &Overrides::default(),
+                task(),
+                &DeclaredPreset::default(),
+                Host::default(),
+            )
+            .map(|_| ())
+            .unwrap_err()
         };
         assert!(preset("emoij").contains(r#""emoij"; did you mean "emoji"? Expected one of "#));
         assert!(!preset("loud").contains("did you mean"));

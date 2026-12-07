@@ -520,19 +520,45 @@ fn a_silent_layout_keeps_the_end_of_bazels_console() {
     );
 }
 
-/// Turning the feature off sets aside a chosen layout, too.
+/// Turning the feature off sets aside a layout a `config.axl` chose, too;
+/// a layout typed alongside a typed `--console:enabled=false` is refused, as
+/// it could have no effect.
 #[test]
 fn a_disabled_console_feature_takes_the_full_layout() {
-    let (_dir, stderr) = noisy_build(
-        &[
-            "--console:enabled=false",
-            "--console:template-preset=silent",
-        ],
-        &[],
-    );
+    let dir = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+load("@aspect//feature/console.axl", "Console")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=console_noise")
+    ctx.features[Console].args.template_preset = "silent"
+"#
+        .to_string()
+    });
+    let output = aspect(dir.path(), "build")
+        .arg("--console:enabled=false")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("Running"), "the full header: {stderr}");
     assert!(stderr.contains("Passed"), "the full verdict: {stderr}");
     assert!(!stderr.contains("Aspect hid"), "{stderr}");
+
+    let refused = aspect(dir.path(), "build")
+        .args([
+            "--console:enabled=false",
+            "--console:template-preset=compact",
+        ])
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .contains("--console:template-preset has no effect with the Console feature disabled"),
+        "{stderr}"
+    );
 }
 
 #[test]
