@@ -74,7 +74,7 @@ say_note = tui_log.say_note
 view_file = tui_pointer.view_file
 build_row = tui_render.testonly_build_row
 page_of = tui_render.page_of
-render = tui_render.render
+render = tui_testing.render_text
 end_build = tui_runs.end_build
 new_build = tui_runs.new_build
 new_run = tui_runs.new_run
@@ -232,7 +232,7 @@ def _history_state(ctx, records, **kw):
 
 def _fake_screen():
     """A held screen 120 by 30 that nothing reads keys from."""
-    return struct(held = True, size = lambda: (120, 30), write = lambda text: None, mouse = lambda on: None)
+    return struct(held = True, size = lambda: (120, 30), draw = lambda rows, prefix = "", full = False: None, mouse = lambda on: None)
 
 def _going_child(record_id, argv):
     """A child run as `start_child` keeps it, going, its task ID taken; and
@@ -2202,7 +2202,7 @@ def _test_pane_window(ctx):
     marked = _pane_state(ctx, [{"kind": "run", "input": "/ws ⬢ aspect build //a", "live": False, "lines": ["done"], "outcome": "", "record": None, "run": {}}])
     marked["main_pane"]["session"] = marked["main_pane"]["blocks"]
     marked["process"] = None
-    screen = tui_render.render(marked, 60, 20)
+    screen = tui_testing.render_text(marked, 60, 20)
     row = sorted(marked["main_pane"]["inputs_at"].keys())[0]
     drawn = screen.split("\r\n")[row]
     accent = _role("accent")

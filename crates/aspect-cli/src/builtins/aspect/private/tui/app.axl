@@ -14,10 +14,10 @@ with the terminal, and takes the screen again (`_run_on_terminal`).
 `run_app` is the internal task's body (`private/task/tui.axl`): with a
 command (`aspect build … --tui`) it starts it at once in the pane; then it
 runs the loop: a frame drawn where anything changed since the last
-(`_changed`), then the keys typed since, the first waited for, the child's
-output taken in between. Leaving the TUI gives the
-terminal back and prints a recap of the session's commands to its own
-scrollback (`_leave_screen`).
+(`_changed`), only its rows that changed written (`_draw`), then the keys
+typed since, the first waited for, the child's output taken in between.
+Leaving the TUI gives the terminal back and prints a recap of the
+session's commands to its own scrollback (`_leave_screen`).
 
 Exit codes: a TUI opened for a command exits with that run's code
 once left (1 where it could not start), whatever ran after it, and told
@@ -32,7 +32,7 @@ load("./keys.axl", "tui_keys")
 load("./pane.axl", "tui_pane")
 load("./pointer.axl", "tui_pointer")
 load("./prompt.axl", "tui_prompt")
-load("./render.axl", "tui_render")
+load("./render.axl", "Frame", "tui_render")
 load("./runs.axl", "tui_runs")
 load("./runs_list.axl", "tui_runs_list")
 load("./workspaces.axl", "tui_workspaces")
@@ -478,10 +478,7 @@ def _loop(ctx, state: dict) -> int:
         cols, rows = state["screen"].size()
         tui_child.resize_child(state, cols, rows)
         if _changed(state, now, (cols, rows)):
-            frame = render(state, cols, rows)
-            if frame != state.get("drawn"):
-                state["screen"].write(frame)
-                state["drawn"] = frame
+            _draw(state, render(state, cols, rows))
             state["drawn_ms"] = now
             state["frames"] = state.get("frames", 0) + 1
         page = page_of(state, cols, rows)
@@ -747,8 +744,17 @@ def _draw_now(state: dict) -> None:
     if screen == None:
         return
     cols, rows = screen.size()
-    state["drawn"] = render(state, cols, rows)
-    screen.write(state["drawn"])
+    _draw(state, render(state, cols, rows))
+
+def _draw(state: dict, frame: Frame) -> None:
+    """`frame` drawn on the screen: only its rows that changed
+    (`screen.draw()`), or every row where `drawn` is None (a redraw asked
+    for: Ctrl+L, a screen taken or switched); nothing where its rows are
+    the ones drawn last and it has no prefix to write."""
+    full = state.get("drawn") == None
+    if full or frame.rows != state["drawn"] or frame.prefix:
+        state["screen"].draw(frame.rows, prefix = frame.prefix, full = full)
+    state["drawn"] = frame.rows
 
 tui_app = namespace(
     mouse_wanted = mouse_wanted,
@@ -756,6 +762,7 @@ tui_app = namespace(
     refusal_reason = refusal_reason,
     run_app = run_app,
     testonly_alt_key = _alt_key,
+    testonly_draw = _draw,
     testonly_line_changed = _line_changed,
     testonly_note_ended = _note_ended,
     testonly_open_block = _open_block,

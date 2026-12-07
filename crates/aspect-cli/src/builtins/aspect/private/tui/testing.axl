@@ -1,8 +1,11 @@
 """Helpers the TUI's test suites share: an empty environment, a
-whole state over a console (`_screen`), a drawn row without its escapes,
-and the build metrics a few tests read."""
+whole state over a console (`_screen`), a frame as one text
+(`_render_text`), a drawn row without its escapes, what a row leaves set
+for the row below it (`_left_set`), and the build metrics a few tests
+read."""
 
 load("@std//theme.axl", "theme")
+load("./render.axl", "tui_render")
 load("./runs.axl", "tui_runs")
 
 _new_state = tui_runs.new_state
@@ -23,6 +26,89 @@ def _visible(row):
         else:
             out.append(c)
     return "".join(out)
+
+# SGR codes that turn an attribute on, and the one that turns it off.
+_SGR_ON = {1: "intensity", 2: "intensity", 3: "italic", 4: "underline", 5: "blink", 6: "blink", 7: "inverse", 8: "hidden", 9: "strike", 53: "overline"}
+_SGR_OFF = {22: "intensity", 23: "italic", 24: "underline", 25: "blink", 27: "inverse", 28: "hidden", 29: "strike", 55: "overline", 39: "fg", 49: "bg", 59: "underline colour"}
+
+# The colour codes that take arguments: `5;n` or `2;r;g;b` after them.
+_SGR_COLOUR = {38: "fg", 48: "bg", 58: "underline colour"}
+
+def _sgr(on: dict, params: str, row: str) -> None:
+    """`on` as an SGR sequence with `params` leaves it."""
+    codes = params.split(";")
+    skip = 0
+    for i, code in enumerate(codes):
+        if skip:
+            skip -= 1
+            continue
+        parts = code.split(":")
+        n = int(parts[0]) if parts[0] else 0
+        if n == 0:
+            on.clear()
+        elif n == 4 and parts[1:] == ["0"]:
+            on.pop("underline", None)
+        elif n in _SGR_ON:
+            on[_SGR_ON[n]] = True
+        elif n in _SGR_OFF:
+            on.pop(_SGR_OFF[n], None)
+        elif (30 <= n and n <= 37) or (90 <= n and n <= 97):
+            on["fg"] = True
+        elif (40 <= n and n <= 47) or (100 <= n and n <= 107):
+            on["bg"] = True
+        elif n in _SGR_COLOUR:
+            on[_SGR_COLOUR[n]] = True
+            if len(parts) == 1:
+                kind = codes[i + 1] if i + 1 < len(codes) else ""
+                skip = 2 if kind == "5" else 4 if kind == "2" else 0
+        else:
+            fail("SGR %d not known, in %r" % (n, row))
+
+def _left_set(row: str) -> list:
+    """What `row` leaves set at its end for the row written after it: the
+    SGR attributes still on (`fg`, `bg`, `intensity`, ...) and `link` for an
+    OSC 8 link left open, sorted. A frame's rows leave none: only the rows
+    that changed are written, so a row cannot count on the one above."""
+    on = {}
+    link = False
+    at = row.find("\x1b")
+    for _ in range(len(row)):
+        if at < 0:
+            break
+        kind = row[at + 1:at + 2]
+        end = at + 2
+        if kind == "[":
+            for end in range(at + 2, len(row) + 1):
+                if end < len(row) and "@" <= row[end] and row[end] <= "~":
+                    break
+            if row[end:end + 1] == "m":
+                _sgr(on, row[at + 2:end], row)
+            end += 1
+        elif kind == "]":
+            st, bel = row.find("\x1b\\", at), row.find("\x07", at)
+            stop = min([p for p in (st, bel) if p >= 0] or [len(row)])
+            body = row[at + 2:stop]
+            if body.startswith("8;"):
+                link = body.split(";", 2)[2] != ""
+            end = stop + (2 if stop == st else 1)
+        at = row.find("\x1b", end)
+    return sorted(list(on.keys()) + (["link"] if link else []))
+
+def _render_text(state: dict, cols: int, rows: int) -> str:
+    """`render`'s frame for `state` as one text, as a terminal would be
+    sent it whole: its prefix, home, each row cleared before it and a
+    newline between rows, and the lines below cleared where it has fewer
+    rows than the screen. Fails where a row leaves a colour or a link set
+    for the row below it (`_left_set`)."""
+    frame = tui_render.render(state, cols, rows)
+    for i, row in enumerate(frame.rows):
+        left = _left_set(row)
+        if left:
+            fail("row %d leaves %s set for the row below: %r" % (i, ", ".join(left), row))
+    text = frame.prefix + "\x1b[H" + "\r\n".join(["\x1b[K" + row for row in frame.rows])
+    if len(frame.rows) < rows:
+        text += "\r\n\x1b[J"
+    return text
 
 def _eq(label, got, want):
     if got != want:
@@ -47,6 +133,8 @@ _SUCCESS = struct(exit_code = struct(name = "SUCCESS", code = 0))
 
 tui_testing = namespace(
     eq = _eq,
+    left_set = _left_set,
+    render_text = _render_text,
     NO_ENV = _NO_ENV,
     REUSED = _REUSED,
     role = _role,

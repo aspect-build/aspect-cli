@@ -1,6 +1,7 @@
 """The TUI's frames: a run's (`render`: its header, the build panes, the
 tabs and their rows; one ended under the header `past_header` gives it)
-and the runs list's (`render_history`)."""
+and the runs list's (`render_history`), each a `Frame` of rows that
+`screen.draw()` writes, only the rows that changed."""
 
 load("@std//theme.axl", "theme")
 load("./actions.axl", "tui_actions")
@@ -138,6 +139,15 @@ _screen_has_keys = tui_runs.screen_has_keys
 
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
+
+# A frame: its rows, a line of the screen each from the top, every one
+# ending with its colours and links closed, since only the rows that
+# changed are written; and what is written before them (`prefix`: OSC
+# sequences, the pointer's shape or a copy).
+Frame = record(
+    rows = field(list[str]),
+    prefix = field(str, default = ""),
+)
 
 def headed_row(mark: str, label: str, details: list, width: int) -> tuple:
     """`(text, label)` of a Failures row headed `mark label  details` in
@@ -798,8 +808,8 @@ def _notice_shown(state: dict, rows: int) -> bool:
         return False
     return tui_prompt.notice(state, screen = tui_runs.screen_name(state)) != None and rows - 1 >= _SCREEN_ROWS
 
-def render(state: dict, cols: int, rows: int) -> str:
-    """The whole screen for `state`, `cols` by `rows`, as one string: `_top`,
+def render(state: dict, cols: int, rows: int) -> Frame:
+    """The whole screen for `state`, `cols` by `rows`, as a `Frame`: `_top`,
     then the console pane (the console or a log, scrolled, or the keys while
     `?` shows them) and the search bar, or the keys row while it is closed,
     the keys shown. The runs list while it is open (`render_history`);
@@ -1062,7 +1072,7 @@ def render(state: dict, cols: int, rows: int) -> str:
 
     return _frame_of(state, out, rows, cols)
 
-def render_history(state: dict, cols: int, rows: int) -> str:
+def render_history(state: dict, cols: int, rows: int) -> Frame:
     """The runs list, `cols` by `rows`: the app's header (its name, the
     workspace and branch, `header_parts`), the runs in a box under what it lists and how many
     (`box_title`), in columns (`table_rows`), the chosen one on the
@@ -1129,7 +1139,7 @@ def _app_header(state: dict, cols: int) -> str:
         name = _c("warning") + name + _RESET + _c("status_bar")
     return _c("status_bar") + head + name + rest + pad + _RESET
 
-def render_workspaces(state: dict, cols: int, rows: int) -> str:
+def render_workspaces(state: dict, cols: int, rows: int) -> Frame:
     """Workspaces, `cols` by `rows`, laid out as History is: the app's
     header, the workspaces in a box under what it lists and how many
     (`tui_workspaces.box_title`), in columns (`table_rows`) under a row
@@ -1724,13 +1734,10 @@ def _row_hover_colour() -> tuple | None:
     bg = theme.bg("hover", stream = True)
     return (bg, "\x1b[49m") if bg else None
 
-def _frame_of(state: dict, out: list, rows: int, cols: int) -> str:
-    """The frame of `out`'s rows: the link under the pointer lit, the
-    selection drawn, each row cleared as it is written."""
-
-    # Home, each row cleared before it is written: cleared after, a row as
-    # wide as the screen would lose its last column, where the cursor waits.
-    # No newline after the last row, which would scroll.
+def _frame_of(state: dict, out: list, rows: int, cols: int) -> Frame:
+    """The frame of `out`'s first `rows` rows: the link under the pointer
+    lit, the selection drawn, and the OSC sequences the state has queued
+    (`osc`) written before them."""
     shown = out[:rows]
 
     # The notice a full-screen view shows (`render`) above its keys row, in
@@ -1791,10 +1798,8 @@ def _frame_of(state: dict, out: list, rows: int, cols: int) -> str:
     if selected:
         on, off = _selection_colour(state)
         shown = [_mark_cells(row, [(selected[i][0], selected[i][1], on, off, on)]) if i in selected else row for i, row in enumerate(shown)]
-    frame = state.get("osc", "") + "\x1b[H" + "\r\n".join(["\x1b[K" + row for row in shown])
+    frame = Frame(rows = shown, prefix = state.get("osc", ""))
     state["osc"] = ""
-    if len(shown) < rows:
-        frame += "\r\n\x1b[J"
     return frame
 
 # Under this many rows the links row goes first, so the panes, the console
@@ -1802,6 +1807,7 @@ def _frame_of(state: dict, out: list, rows: int, cols: int) -> str:
 _SHORT_ROWS = 16
 
 tui_render = namespace(
+    Frame = Frame,
     testonly_build_row = build_row,
     output_height = output_height,
     page_of = page_of,

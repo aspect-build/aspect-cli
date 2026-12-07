@@ -30,6 +30,10 @@
 //!   terminal to a task that needs it does, on a terminal that stops
 //!   background writers, where the terminal stopping the CLI (SIGTTOU)
 //!   fails the test.
+//! - Frames drawn as rows (`screen.draw()`), only the rows that changed
+//!   written, show on a terminal (`vt100`) what each frame written whole
+//!   shows, across a scrolling log, the mouse taken and given back, a
+//!   resize and a terminal lent and taken back.
 //! - What `ui.jsonl` keeps of a line cut at the console feed's 64 KiB
 //!   holds no part of a secret the cut split.
 //! - Secrets an rc file gives Bazel are kept nowhere in the history and
@@ -3812,6 +3816,186 @@ t = task(implementation = _impl, summary = "x")
     let mouse = after.find("\x1b[?1000h").expect("the mouse taken again");
     let frame = after.find("SECOND-FRAME").expect("the second frame");
     assert!(mouse < frame, "{after:?}");
+}
+
+/// A frame of rows, drawn on a terminal of `cols` by `rows`: the header,
+/// a log from line `top` (a wide character on every fourth line), a row
+/// with a link (OSC 8) unless `link` is false, and the keys row; its
+/// header alone when `short`.
+const DRAWN_FRAMES_AXL: &str = r#"load("@std//time.axl", "sleep")
+
+def _frame(cols, height, top, spin, link = True, short = False):
+    rows = ["\x1b[44m\x1b[97m header %dx%d \x1b[0m %s" % (cols, height, ["-", "\\", "|", "/"][spin % 4])]
+    for n in range(top, top + height - 3):
+        rows.append("\x1b[2mline %d\x1b[0m %s" % (n, "漢字 ✅" if n % 4 == 0 else "plain"))
+    rows.append("see \x1b]8;;https://x.test/doc\x1b\\docs\x1b]8;;\x1b\\ here" if link else "no link")
+    rows.append("\x1b[7m keys \x1b[0m")
+    return rows[:1] if short else rows
+
+def _draw(drawn, screen, top, spin, **kw):
+    cols, height = screen.size()
+    rows = _frame(cols, height, top, spin, **kw)
+    screen.draw(rows)
+    drawn.append([cols, height, rows])
+
+def _impl(ctx):
+    drawn = []
+    screen = ctx.std.term.take(alternate = True, interrupts = False)
+    for top in range(4):
+        _draw(drawn, screen, top, top)
+    _draw(drawn, screen, 3, 4)
+    _draw(drawn, screen, 3, 4, link = False)
+    _draw(drawn, screen, 3, 4, short = True)
+    _draw(drawn, screen, 3, 5)
+    screen.mouse(True)
+    _draw(drawn, screen, 3, 5)
+    screen.mouse(False)
+    _draw(drawn, screen, 3, 6)
+    size = screen.size()
+    screen.draw(["RESIZE-ME"])
+    drawn.append([size[0], size[1], ["RESIZE-ME"]])
+    for _ in range(3000):
+        if screen.size() != size:
+            break
+        sleep(10)
+    _draw(drawn, screen, 4, 7)
+    _draw(drawn, screen, 5, 7)
+    screen.release()
+    ctx.std.process.command("sh").args(["-c", "echo LENT-RAN"]).run_with_terminal()
+    screen = ctx.std.term.take(alternate = True, interrupts = False)
+    _draw(drawn, screen, 5, 8)
+    _draw(drawn, screen, 6, 8)
+    ctx.std.fs.write("drawn.json", json.encode(drawn))
+    screen.release()
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#;
+
+/// Each line of what `parser` shows: its text and every cell's colours.
+fn shown_lines(parser: &vt100::Parser) -> Vec<Vec<u8>> {
+    let (_, cols) = parser.screen().size();
+    parser.screen().rows_formatted(0, cols).collect()
+}
+
+/// Frames drawn as rows (`screen.draw()`), each written as only the rows
+/// that changed, leave a terminal (`vt100`) showing after each exactly
+/// what it shows when that frame is written whole, as `write()` would
+/// send it: through a log scrolling, the spinner alone changing, a link
+/// row changing, a frame of fewer rows and one of more again, the mouse
+/// taken and given back, a resize, and the screen released for a program
+/// lent the terminal and taken again. Every row is written on the first
+/// frame and the first after `mouse()`, a resize or a take, and only the
+/// row that changed when one did: a link on a row left alone is not sent
+/// again.
+#[test]
+fn drawn_rows_show_what_the_whole_frame_shows() {
+    let dir = with_task(DRAWN_FRAMES_AXL);
+    let mut cli = OnPty::start(dir.path(), &["t"]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let resized_at = loop {
+        let seen = cli.seen.lock().unwrap().clone();
+        let end = find(&seen, b"RESIZE-ME").and_then(|at| {
+            find(&seen[at..], b"\x1b[?2026l").map(|end| at + end + b"\x1b[?2026l".len())
+        });
+        if let Some(end) = end {
+            break end;
+        }
+        if Instant::now() >= deadline {
+            cli.kill();
+            panic!("no RESIZE-ME frame: {:?}", cli.text());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let size = libc::winsize {
+        ws_row: 30,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCSWINSZ from a live winsize, on this test's pty.
+    assert_eq!(
+        unsafe { libc::ioctl(cli.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) },
+        0
+    );
+    let status = cli.wait();
+    let text = cli.text();
+    assert_eq!(status.code(), Some(0), "{text:?}");
+    assert!(text.contains("LENT-RAN"), "{text:?}");
+    let drawn: Vec<(u16, u16, Vec<String>)> = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("drawn.json")).expect("drawn.json"),
+    )
+    .expect("drawn frames");
+    let seen = cli.seen.lock().unwrap().clone();
+
+    // Each synchronized update is a frame; the release's own `?2026l`
+    // closes none.
+    let mut terminal = vt100::Parser::new(24, 80, 0);
+    let mut frames: Vec<&[u8]> = vec![];
+    let (mut at, mut begun, mut resized) = (0, None, false);
+    while let Some(next) = find(&seen[at..], b"\x1b[?2026").map(|p| at + p) {
+        let end = next + b"\x1b[?2026h".len();
+        terminal.process(&seen[at..end]);
+        match (seen[end - 1], begun) {
+            (b'h', None) => begun = Some(end),
+            (b'l', Some(from)) => {
+                let i = frames.len();
+                frames.push(&seen[from..next]);
+                let (cols, height, rows) = drawn
+                    .get(i)
+                    .unwrap_or_else(|| panic!("frame {i} was never drawn"));
+                let mut whole = vt100::Parser::new(*height, *cols, 0);
+                let mut bytes = b"\x1b[H".to_vec();
+                let joined: Vec<String> = rows.iter().map(|r| format!("\x1b[K{r}")).collect();
+                bytes.extend_from_slice(joined.join("\r\n").as_bytes());
+                if rows.len() < *height as usize {
+                    bytes.extend_from_slice(b"\r\n\x1b[J");
+                }
+                whole.process(&bytes);
+                assert_eq!(
+                    shown_lines(&terminal),
+                    shown_lines(&whole),
+                    "frame {i} shows otherwise: {rows:?}"
+                );
+                begun = None;
+            }
+            _ => {}
+        }
+        // The resize came once the frame asking for it was whole.
+        if end == resized_at {
+            terminal.set_size(30, 100);
+            resized = true;
+        }
+        at = end;
+    }
+    assert!(resized, "no frame ended where the resize came");
+    assert_eq!(frames.len(), drawn.len(), "{text:?}");
+    let written = |i: usize| frames[i].windows(3).filter(|w| w == b"\x1b[K").count();
+    let all = |i: usize| drawn[i].2.len();
+    for (i, why) in [
+        (0, "the first"),
+        (8, "after mouse(True)"),
+        (9, "after mouse(False)"),
+        (11, "after a resize"),
+        (13, "after a take"),
+    ] {
+        assert_eq!(written(i), all(i), "every row of frame {i}, {why}");
+    }
+    assert_eq!(written(4), 1, "the spinner's row alone");
+    let link = b"\x1b]8;;https://x.test/doc";
+    assert!(
+        find(frames[4], link).is_none(),
+        "a link not changed is sent again"
+    );
+    assert_eq!(written(5), 1, "the link's row alone");
+    assert_eq!(written(6), 0, "a frame of the header alone, unchanged");
+    assert_eq!(written(12), 27, "a log scrolled: each of its lines");
+    assert_eq!(written(14), 27, "a log scrolled after a take");
+}
+
+/// Where `what` first is in `bytes`.
+fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|w| w == what)
 }
 
 /// The process group of the terminal whose master end is `master`.
