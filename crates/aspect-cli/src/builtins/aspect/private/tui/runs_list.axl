@@ -43,7 +43,7 @@ _text_width = term_text.text_width
 _thousands = term_text.thousands
 _bazel_line = failure_records.bazel_line
 _progress_counts = failure_records.progress_counts
-_SPINNER = tui_actions.SPINNER
+_spinner_glyph = tui_actions.spinner_glyph
 _add_lines = tui_log.add_lines
 _MAX_LOG = tui_log.MAX_LOG
 _NOTE_MS = tui_log.NOTE_MS
@@ -677,7 +677,7 @@ def _live_status(state: dict) -> tuple:
         return ended_status(live)
     line = _bazel_line(live["progress"][0]) if live.get("progress") else ""
     counts = _progress_counts(line) if line else None
-    spin = _SPINNER[state["frames"] % len(_SPINNER)]
+    spin = _spinner_glyph(live["now_ms"])
     return (spin + " " + ("%s/%s" % (_thousands(counts[0]), _thousands(counts[1])) if counts else "running"), "accent")
 
 def ended_status(run: dict, state: dict | None = None) -> tuple:

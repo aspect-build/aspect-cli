@@ -43,6 +43,7 @@ note_progress = tui_actions.note_progress
 render = tui_render.render
 running_actions = tui_actions.running_actions
 shares = tui_actions.testonly_shares
+spinner_glyph = tui_actions.spinner_glyph
 short_count = term_text.short_count
 status_row = tui_actions.testonly_status_row
 count_rows = tui_actions.count_rows
@@ -233,6 +234,10 @@ def _actions_tests(ctx):
     _eq("largest remainders", shares([1, 1, 1], 10), [4, 3, 3])
     _eq("a part there is any of gets a cell", shares([1, 9998, 1], 10), [1, 8, 1])
     _eq("nothing", shares([0, 0], 5), [0, 0])
+
+    # The spinner steps by the clock: one glyph a tenth of a second,
+    # round its ten and back to the first.
+    _eq("the spinner a step every 100 ms", [spinner_glyph(ms) for ms in [0, 99, 100, 250, 900, 1000, 1099]], ["⠋", "⠋", "⠙", "⠹", "⠏", "⠋", "⠋"])
 
     # Mid-build with only the execution log: ran and the disk and remote
     # hits are its actions, what it has reported and no more, nothing

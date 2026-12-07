@@ -1375,8 +1375,9 @@ def _test_bridge(ctx):
         _eq("from %s: Details names it" % here, [l.strip(" │\r") for l in drawn if "Folder" in l][:1], ["Folder                  ~/src/other"])
     h = dict(state, prompt = {"cwd": "/Users/u/ws", "focus": "view"})
     show_run(h, dict(live, ended = False, past = None))
-    _eq("where it fits, the folder", _visible(render(h, 65, 20)).split("\n")[0].rstrip(" \r"), " ⠋ aspect build //a:b '--token=<REDACTED>' · in ~/src/other · 1s")
-    _eq("narrower, the folder gone, the command whole", _visible(render(h, 64, 20)).split("\n")[0].rstrip(" \r"), " ⠋ aspect build //a:b '--token=<REDACTED>' · 1s           Build")
+    spin = tui_actions.spinner_glyph(h["now_ms"])
+    _eq("where it fits, the folder", _visible(render(h, 65, 20)).split("\n")[0].rstrip(" \r"), " %s aspect build //a:b '--token=<REDACTED>' · in ~/src/other · 1s" % spin)
+    _eq("narrower, the folder gone, the command whole", _visible(render(h, 64, 20)).split("\n")[0].rstrip(" \r"), " %s aspect build //a:b '--token=<REDACTED>' · 1s           Build" % spin)
 
     # Cancelled reads Cancelled only when it exited non-zero.
     for exit, cancelled, phase in [(8, True, "Cancelled"), (0, False, "Done")]:

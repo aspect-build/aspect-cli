@@ -62,7 +62,7 @@ _NOTHING_FORMS = tui_actions.NOTHING_FORMS
 # finished, muted; its short form where the pane is narrower.
 _NOTHING_BEFORE_STOP = "nothing finished before the stop"
 _NOTHING_FINISHED = "nothing finished"
-_SPINNER = tui_actions.SPINNER
+_spinner_glyph = tui_actions.spinner_glyph
 _tests_words = tui_actions.tests_words
 _action_counts = tui_actions.action_counts
 _action_lines = tui_actions.action_lines
@@ -413,7 +413,7 @@ def _header(state: dict, cols: int, bar: bool) -> str:
             return _c("status_bar") + title + " " + _c("warning") + ws + _RESET + _c("status_bar") + " " + _RESET
         return _c("status_bar") + _fit(_past_header(state, cols), cols) + _RESET
     glyph = "■" if state.get("cancelled") else ("✔" if state.get("succeeded", True) else "✗")
-    spin = _SPINNER[state["frames"] % len(_SPINNER)] if not state["ended"] else glyph
+    spin = _spinner_glyph(state["now_ms"]) if not state["ended"] else glyph
 
     # The run's time by the clock its block's line reads too (pane.axl's
     # `run_line`), from its task's start, none while it is starting
