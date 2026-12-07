@@ -1586,24 +1586,6 @@ pub fn stop_passed_at() -> Option<std::time::Instant> {
     hand_over().stop_passed_at
 }
 
-/// Whether `pid`, this process's child, has exited, not yet reaped: its
-/// end seen without waiting or reaping it (`WNOHANG | WNOWAIT`).
-#[cfg(unix)]
-fn exited(pid: i32) -> bool {
-    // SAFETY: waitid fills `info`, zeroed, for this process's own child,
-    // neither waiting nor reaping it.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        ) == 0
-            && info.si_pid() != 0
-    }
-}
-
 /// Whether a stop (a second, or one whose grace ran out) asked to end the
 /// run after its handed-over program exited ([`Stage`]): the run then ends
 /// without waiting further for what the program left (a grandchild
@@ -1635,7 +1617,7 @@ pub fn end_handed_over(code: u8) -> ! {
     let pid = {
         let mut state = hand_over();
         match state.stage {
-            Stage::Running(pid) if !exited(pid) => {
+            Stage::Running(pid) if !bazel::process::signal::has_exited(pid as u32) => {
                 state.stage = Stage::Killing(pid);
                 pid
             }
