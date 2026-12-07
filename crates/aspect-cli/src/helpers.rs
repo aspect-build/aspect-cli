@@ -45,11 +45,13 @@ pub fn get_default_axl_search_paths(
     }
 }
 
-/// Asynchronously searches through the provided list of directories (`search_paths`) and collects
-/// all files that have the extension matching `axl`.
-/// For each directory, it checks if it exists and is a directory, then reads its entries and
-/// filters for files with the specified extension.
-/// Returns a vector of `PathBuf` for the found files, or an error if a file system operation fails.
+/// The `.axl` scripts and the `config.axl` files directly in each of `search_paths` that
+/// exists as a directory, `version.axl` left out, or the error of a filesystem operation
+/// that failed.
+///
+/// Both lists follow `search_paths` order. Within one directory the scripts are sorted by
+/// path, so the order they load in does not depend on the filesystem, and neither does
+/// which of two clashing tasks is the later definition.
 #[instrument]
 pub async fn search_sources(
     search_paths: &Vec<PathBuf>,
@@ -62,6 +64,7 @@ pub async fn search_sources(
 
         if dir_metadata.map_or_else(|_| false, |meta| meta.is_dir()) {
             let mut entries = fs::read_dir(&dir).await?;
+            let mut scripts = vec![];
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
                 if !path.is_file() {
@@ -75,9 +78,11 @@ pub async fn search_sources(
                     .extension()
                     .map_or(false, |e| e == AXL_SCRIPT_EXTENSION)
                 {
-                    found.push(path);
+                    scripts.push(path);
                 }
             }
+            scripts.sort();
+            found.extend(scripts);
         }
     }
 
@@ -129,5 +134,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(find_user_config(Some(&home)).await, None);
+    }
+
+    /// A directory's scripts come back sorted by path, after those of the
+    /// directories searched before it, whatever order `read_dir` gives:
+    /// the files are created out of order, neither sorted nor reversed.
+    #[tokio::test]
+    async fn scripts_come_back_sorted_within_each_directory() {
+        let (_tmp, root) = setup(&[
+            "b/mid.axl",
+            "b/zeta.axl",
+            "b/alpha.axl",
+            "a/mid.axl",
+            "a/config.axl",
+            "a/early.axl",
+            "a/late.axl",
+        ])
+        .await;
+        let (scripts, configs) = search_sources(&vec![root.join("b"), root.join("a")])
+            .await
+            .unwrap();
+        assert_eq!(
+            scripts,
+            [
+                "b/alpha.axl",
+                "b/mid.axl",
+                "b/zeta.axl",
+                "a/early.axl",
+                "a/late.axl",
+                "a/mid.axl",
+            ]
+            .map(|p| root.join(p))
+        );
+        assert_eq!(configs, [root.join("a/config.axl")]);
     }
 }

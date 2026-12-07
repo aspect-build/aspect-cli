@@ -23,7 +23,7 @@ use crate::module::Mod;
 /// ([`crate::engine::cancellation::Signals::should_unwind`]), before it is
 /// cancelled: ten of them, about ten thousand loop turns and calls, far more
 /// than a file's top level spends defining its tasks, so the files loaded
-/// after a stop (the builtin tasks among them) still load and register, and
+/// after a stop still load and register their tasks, and
 /// only one whose own code runs long (a loop at its top level) is ended. A
 /// blocking call at a file's top level (`sleep`) ends at once after the
 /// force, as any blocking call does.

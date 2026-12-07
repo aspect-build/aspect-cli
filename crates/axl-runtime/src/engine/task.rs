@@ -117,6 +117,11 @@ pub trait TaskLike<'v> {
     fn kind(&self) -> String;
     /// Absolute path to the .axl file the task was defined in.
     fn path(&self) -> &PathBuf;
+    /// How the task was registered into `ctx.tasks`, and by which file
+    /// ([`Registration`]); `None` for one never registered.
+    fn registration(&self) -> Option<Registration> {
+        None
+    }
     /// `Arguments` value carrying config.axl overrides for this task.
     /// Live tasks return their mutable store directly; frozen tasks return
     /// the frozen variant lifted to the live heap via `to_value()`.
@@ -187,6 +192,35 @@ pub fn try_as_task<'v>(value: Value<'v>) -> Option<&'v dyn TaskLike<'v>> {
     None
 }
 
+/// How a task came into `ctx.tasks`, and the file that put it there,
+/// which is not the file that defines it when that file exports, or a
+/// config adds, a task loaded from elsewhere, or when the workspace's own
+/// `MODULE.aspect` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registration {
+    /// Exported by a discovered `.aspect/*.axl` script, or by a file a
+    /// dependency's or the built-in module's `use_task` names; the path is
+    /// that file.
+    Exported(PathBuf),
+    /// Named by a `use_task` in the workspace's own `MODULE.aspect`; the
+    /// path is that file.
+    Used(PathBuf),
+    /// Added by `ctx.tasks.add(...)` while a config ran, whichever file it
+    /// loaded made the call; the path is that config.
+    Added(PathBuf),
+}
+
+impl Registration {
+    /// The file that registered the task.
+    pub fn path(&self) -> &PathBuf {
+        match self {
+            Registration::Exported(path) | Registration::Used(path) | Registration::Added(path) => {
+                path
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, ProvidesStaticType, Display, Trace, NoSerialize, Allocative)]
 #[display("<Task>")]
 pub struct Task<'v> {
@@ -210,12 +244,20 @@ pub struct Task<'v> {
     /// Registered as one of the CLI's internal tasks ([`TaskLike::internal`]).
     #[allocative(skip)]
     pub(super) internal: std::cell::Cell<bool>,
+    /// How it was registered ([`TaskLike::registration`]).
+    #[allocative(skip)]
+    #[trace(static)]
+    pub(super) registration: RefCell<Option<Registration>>,
 }
 
 impl<'v> Task<'v> {
     /// Mark it one of the CLI's internal tasks ([`TaskLike::internal`]).
     pub fn mark_internal(&self) {
         self.internal.set(true);
+    }
+    /// Record how it was registered ([`TaskLike::registration`]).
+    pub fn set_registration(&self, registration: Registration) {
+        *self.registration.borrow_mut() = Some(registration);
     }
     pub fn implementation(&self) -> values::Value<'v> {
         self.r#impl
@@ -272,6 +314,7 @@ impl<'v> Task<'v> {
             path: frozen.path.clone(),
             overrides,
             internal: std::cell::Cell::new(false),
+            registration: RefCell::new(None),
         }
     }
 }
@@ -279,6 +322,9 @@ impl<'v> Task<'v> {
 impl<'v> TaskLike<'v> for Task<'v> {
     fn internal(&self) -> bool {
         self.internal.get()
+    }
+    fn registration(&self) -> Option<Registration> {
+        self.registration.borrow().clone()
     }
     fn args(&self) -> &SmallMap<String, Arg> {
         &self.args
@@ -611,6 +657,7 @@ fn build_alias<'v>(
         path: Env::current_script_path(eval)?,
         overrides,
         internal: std::cell::Cell::new(false),
+        registration: RefCell::new(None),
     })
 }
 
@@ -867,6 +914,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             path: Env::current_script_path(eval)?,
             overrides,
             internal: std::cell::Cell::new(false),
+            registration: RefCell::new(None),
         })
     }
 }

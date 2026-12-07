@@ -22,7 +22,7 @@ use crate::engine::feature::{Feature, FeatureLike, FrozenFeature};
 use crate::engine::feature_context::FeatureContext;
 use crate::engine::feature_map::FeatureMap;
 use crate::engine::passthrough;
-use crate::engine::task::{FrozenTask, Task, TaskLike};
+use crate::engine::task::{FrozenTask, Registration, Task, TaskLike};
 use crate::engine::task_context::TaskContext;
 use crate::engine::task_group::TaskGroupInfo;
 use crate::engine::task_hooks::{self, TaskHooks};
@@ -37,7 +37,7 @@ use crate::eval::exit::TaskExit;
 use crate::eval::load::AxlLoader;
 use crate::eval::outcome::{Ending, Outcome};
 use crate::eval::task::FrozenTaskModuleLike;
-use crate::module::{AXL_BUILTIN_MODULE_NAME, Mod};
+use crate::module::{AXL_BUILTIN_MODULE_NAME, AXL_MODULE_FILE, Mod};
 
 /// Where in the CLI's own module its internal tasks are defined: run by the
 /// CLI itself, never by name (`TaskMap::insert_internal`).
@@ -310,11 +310,21 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         self.loader.eval_module(scope, abs_path)
     }
 
-    /// Phase 1: evaluate task and feature scripts plus module specs.
+    /// Phase 1: evaluate the modules' `use_task` and `use_feature` files,
+    /// then the workspace's discovered scripts and its own entries.
     ///
     /// Each file is loaded into its own frozen module (via `AxlLoader::eval_module`).
     /// `FrozenTask` and `FrozenFeature` values discovered in those modules are
     /// inserted into `self.tasks` and `self.features` on the shared heap.
+    ///
+    /// `modules`, in the order given (`aspect-cli` passes the builtin
+    /// `@aspect` module first, then the dependencies), load before the
+    /// workspace's own files: its discovered `scripts`, then the root
+    /// module's `use_task` and `use_feature` entries. So `ctx.tasks` lists
+    /// the builtin tasks first, a task that clashes with one of a module's
+    /// is the later definition, the workspace's, and a stop while a
+    /// workspace file loads finds every module's tasks already registered.
+    ///
     /// Files are read and parsed ahead of their evaluation on worker threads
     /// (see `eval::prefetch`); evaluation itself stays on this thread.
     /// Phase 2 does not do this: a config can write a file a later one
@@ -332,7 +342,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// An error that must end the run whatever the command comes back as
     /// [`PhaseFailures::ended`] — see [`Self::ends_the_run`]. It does not cut
     /// this phase short: every script is still loaded, so one pass reports
-    /// every typo and the output does not depend on `read_dir` order.
+    /// every typo, not just those in files that load before the ending one.
     ///
     /// A caller that needs the whole surface must treat a non-empty return as
     /// the failure it is — `aspect-cli`'s `main` holds the policy for which
@@ -347,58 +357,61 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     ) -> PhaseFailures {
         let mut out = PhaseFailures::default();
 
-        let skip_internal = !self.internal_tasks;
-        let roots = scripts
+        let this = &*self;
+        let prefetch_roots = |r#mod: &'m Mod| {
+            let tasks = r#mod
+                .tasks
+                .iter()
+                .filter(move |(_, (label, _))| !this.skips(r#mod, label))
+                .map(move |(path, _)| (r#mod, path.clone()));
+            let features = r#mod
+                .features
+                .iter()
+                .map(move |(path, _)| (r#mod, path.clone()));
+            tasks.chain(features)
+        };
+        let roots = modules
             .iter()
-            .map(|path| (root_mod, path.clone()))
-            .chain(modules.iter().chain([root_mod]).flat_map(|r#mod| {
-                let tasks = r#mod
-                    .tasks
-                    .iter()
-                    .filter(move |(_, (label, _))| {
-                        !(skip_internal && internal_task_file(r#mod, label))
-                    })
-                    .map(move |(path, _)| (r#mod, path.clone()));
-                let features = r#mod
-                    .features
-                    .iter()
-                    .map(move |(path, _)| (r#mod, path.clone()));
-                tasks.chain(features)
-            }))
+            .flat_map(prefetch_roots)
+            .chain(scripts.iter().map(|path| (root_mod, path.clone())))
+            .chain(prefetch_roots(root_mod))
             .collect();
         let loader = self.loader;
         loader.with_prefetch(roots, || {
-            // Evaluate auto-discovered AXL scripts (axl_sources in repo root)
+            for r#mod in modules {
+                self.eval_module_uses(r#mod, &mut out);
+            }
             for path in scripts {
                 if let Err(error) = self.eval_script_tasks(root_mod, path) {
                     self.record(&mut out, path, AxlFileRole::Tasks, error);
                 }
             }
-
-            // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
-            for mode in modules.iter().chain(vec![root_mod]) {
-                // In path order, so which file a stop or a failure reaches
-                // first does not change from run to run.
-                let mut tasks: Vec<_> = mode.tasks.iter().collect();
-                tasks.sort_by(|a, b| a.0.cmp(b.0));
-                for (abs_path, (label, symbols)) in tasks {
-                    if self.skips(mode, label) {
-                        continue;
-                    }
-                    if let Err(error) = self.eval_used_tasks(mode, abs_path, label, symbols) {
-                        self.record(&mut out, abs_path, AxlFileRole::Tasks, error);
-                    }
-                }
-
-                for (abs_path, symbol) in mode.features.iter() {
-                    if let Err(error) = self.eval_used_feature(mode, abs_path, symbol) {
-                        self.record(&mut out, abs_path, AxlFileRole::Feature, error);
-                    }
-                }
-            }
+            self.eval_module_uses(root_mod, &mut out);
         });
 
         out
+    }
+
+    /// Register what `r#mod`'s `use_task` and `use_feature` entries name,
+    /// recording each file that fails into `out`. The `use_task` files load
+    /// in path order, so which file a stop or a failure reaches first does
+    /// not change from run to run.
+    fn eval_module_uses(&self, r#mod: &'m Mod, out: &mut PhaseFailures) {
+        let mut tasks: Vec<_> = r#mod.tasks.iter().collect();
+        tasks.sort_by(|a, b| a.0.cmp(b.0));
+        for (abs_path, (label, symbols)) in tasks {
+            if self.skips(r#mod, label) {
+                continue;
+            }
+            if let Err(error) = self.eval_used_tasks(r#mod, abs_path, label, symbols) {
+                self.record(out, abs_path, AxlFileRole::Tasks, error);
+            }
+        }
+        for (abs_path, symbol) in r#mod.features.iter() {
+            if let Err(error) = self.eval_used_feature(r#mod, abs_path, symbol) {
+                self.record(out, abs_path, AxlFileRole::Feature, error);
+            }
+        }
     }
 
     /// Record one file's failure: an error that [`Self::ends_the_run`] goes to
@@ -415,12 +428,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Returns whether an ending error has now been seen, which is Phase 2's
     /// cue to stop. The two phases answer that differently on purpose. Phase 1
     /// keeps loading: the files it has yet to read may hold typos of their own,
-    /// reporting them all in one pass is the point of the tolerance, and
-    /// stopping early would make the output depend on directory order, since
-    /// scripts are discovered by `read_dir`. Phase 2 stops: a config body has
-    /// a `ctx` and can write files and send requests, and running more of them
-    /// after an author's `exit()` would be doing the work that exit exists to
-    /// prevent.
+    /// and reporting them all in one pass is the point of the tolerance.
+    /// Phase 2 stops: a config body has a `ctx` and can write files and send
+    /// requests, and running more of them after an author's `exit()` would be
+    /// doing the work that exit exists to prevent.
     fn record(
         &self,
         out: &mut PhaseFailures,
@@ -471,7 +482,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .into_iter()
             .chain(frozen.task_groups())
             .collect();
-        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
+        self.register_tasks(
+            scope,
+            Registration::Exported(path.to_path_buf()),
+            &frozen,
+            symbols.iter().map(String::as_str),
+        )
     }
 
     /// Register the tasks and `task_group()` declarations one
@@ -503,13 +519,25 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             }
         }
         let internal = internal_task_file(scope, label);
-        self.register_tasks_as(scope, &frozen, symbols.iter().map(String::as_str), internal)
+        let registration = if scope.is_root() {
+            Registration::Used(scope.root.join(AXL_MODULE_FILE))
+        } else {
+            Registration::Exported(abs_path.to_path_buf())
+        };
+        self.register_tasks_as(
+            scope,
+            registration,
+            &frozen,
+            symbols.iter().map(String::as_str),
+            internal,
+        )
     }
 
     /// Thaw `symbols` out of `frozen` and insert them into the shared
-    /// `TaskMap`, all of them or none. A symbol naming a `task_group()`
-    /// declaration is recorded in [`Self::task_groups`] instead, as `scope`'s,
-    /// under the same all-or-nothing rule.
+    /// `TaskMap`, all of them or none, each recorded as registered by
+    /// `registration`. A symbol naming a
+    /// `task_group()` declaration is recorded in [`Self::task_groups`]
+    /// instead, as `scope`'s, under the same all-or-nothing rule.
     ///
     /// Every task is thawed before the first is inserted, so a file whose
     /// later symbol is missing leaves no half of itself behind for `aspect
@@ -519,10 +547,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     fn register_tasks<'s>(
         &self,
         scope: &Mod,
+        registration: Registration,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
     ) -> Result<(), EvalError> {
-        self.register_tasks_as(scope, frozen, symbols, false)
+        self.register_tasks_as(scope, registration, frozen, symbols, false)
     }
 
     /// [`Self::register_tasks`], `internal` ones apart
@@ -531,6 +560,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     fn register_tasks_as<'s>(
         &self,
         scope: &Mod,
+        registration: Registration,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
         internal: bool,
@@ -562,6 +592,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             thawed.push(Task::from_frozen(frozen_value, heap));
         }
         for live_task in thawed {
+            live_task.set_registration(registration.clone());
             if internal {
                 live_task.mark_internal();
                 task_map.insert_internal(heap.alloc(live_task));
@@ -695,7 +726,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// (`ctx.traits`), which features and the task read. Config functions
     /// mutate `Task` and `Feature` values in-place via `set_attr`: the same `Value<'v>` objects
     /// discovered in Phase 1 are reused, so subsequent phases see the updated state.
-    /// `ctx.tasks.add(...)` may insert additional tasks into `self.tasks`.
+    /// `ctx.tasks.add(...)` may insert additional tasks into `self.tasks`,
+    /// each recorded as added by the config that was running
+    /// ([`Registration::Added`]), even when a file it loaded made the call.
     ///
     /// Each config is an absolute path paired with the module scope its `load()`
     /// statements resolve against. Files are evaluated in order, so a later
@@ -741,9 +774,22 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             self.loader.env.stream_color,
         ));
 
+        let task_map = self
+            .tasks
+            .downcast_ref::<TaskMap>()
+            .expect("self.tasks is a TaskMap");
         let mut out = PhaseFailures::default();
         for (config_path, scope) in configs {
-            if let Err(error) = self.run_config(scope, config_path, context_value) {
+            let before = task_map.values().len();
+            let result = self.run_config(scope, config_path, context_value);
+            // Whatever helper file called `ctx.tasks.add`, the config that
+            // ran it is the one a user edits.
+            for added in &task_map.values()[before..] {
+                if let Some(task) = added.downcast_ref::<Task>() {
+                    task.set_registration(Registration::Added(config_path.to_path_buf()));
+                }
+            }
+            if let Err(error) = result {
                 // Stop only once an ending error has been seen. An ordinary
                 // failure is recorded and the remaining configs still run.
                 if self.record(&mut out, config_path, AxlFileRole::Config, error) {
@@ -1862,10 +1908,12 @@ mod tests {
     };
     use crate::engine::arguments::Arguments;
     use crate::engine::passthrough;
+    use crate::engine::task::Registration;
     use crate::engine::task_info::PhaseRecord;
     use crate::eval::Loader;
-    use crate::module::Mod;
+    use crate::module::{AXL_ROOT_MODULE_NAME, Mod};
     use starlark::values::ValueLike;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -2290,6 +2338,183 @@ def config(ctx):
                     .expect("greeting override set")
                     .to_repr(),
                 r#""user""#
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Phase 1 registers the modules' tasks, the builtin module's first,
+    /// before the workspace's own: its discovered scripts, then its
+    /// `use_task` files. `ctx.tasks` lists them in that order.
+    #[test]
+    fn modules_load_before_the_workspace_files() {
+        let task = |name: &str| {
+            format!(
+                "def _impl(ctx):\n    pass\n\n{name} = task(implementation = _impl, args = {{}})\n"
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let module = |name: &str, kind: &str| {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(format!("{kind}.axl")), task(kind)).unwrap();
+            let mut r#mod = Mod::new(root.clone(), name.to_string(), root.clone());
+            r#mod.tasks.insert(
+                root.join(format!("{kind}.axl")),
+                (format!("{kind}.axl"), vec![kind.to_string()]),
+            );
+            r#mod
+        };
+        let modules = vec![
+            module(AXL_BUILTIN_MODULE_NAME, "builtin"),
+            module("dep", "dep"),
+        ];
+        let root_mod = module("_root", "used");
+        let script = root_mod.root.join("script.axl");
+        std::fs::write(&script, task("script")).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                root_mod.root.clone(),
+                root_mod.root.clone(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(std::slice::from_ref(&script), &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let kinds: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
+            assert_eq!(kinds, ["builtin", "dep", "script", "used"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Each task records the file that registered it: in phase 1 the file
+    /// exporting it, its own or one that loaded it from elsewhere, or the
+    /// workspace's `MODULE.aspect` for its own `use_task`; in phase 2 the
+    /// config that ran `ctx.tasks.add`, even through a helper of the
+    /// workspace's or of a dependency, and even when the config then
+    /// failed.
+    #[test]
+    fn a_task_records_the_file_that_registered_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let builtin_root = dir.path().join("aspect");
+        std::fs::create_dir_all(&builtin_root).unwrap();
+        let defined = builtin_root.join("b.axl");
+        std::fs::write(
+            &defined,
+            "def _impl(ctx):\n    pass\n\nb = task(implementation = _impl, args = {})\n\
+             c = task(group = [\"g\"], implementation = _impl, args = {})\n\
+             d = task(group = [\"h\"], implementation = _impl, args = {})\n\
+             e = task(group = [\"i\"], implementation = _impl, args = {})\n",
+        )
+        .unwrap();
+        let mut aspect = Mod::new(
+            builtin_root.clone(),
+            AXL_BUILTIN_MODULE_NAME.to_string(),
+            builtin_root.clone(),
+        );
+        aspect.tasks.insert(
+            defined.clone(),
+            ("b.axl".to_string(), vec!["b".to_string()]),
+        );
+        let dep_root = dir.path().join("dep");
+        std::fs::create_dir_all(&dep_root).unwrap();
+        std::fs::write(
+            dep_root.join("helper.axl"),
+            "def add_there(ctx, t):\n    ctx.tasks.add(t)\n",
+        )
+        .unwrap();
+        let dep = Mod::new(dep_root.clone(), "dep".to_string(), dep_root.clone());
+        let modules = vec![aspect, dep];
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join("lib")).unwrap();
+        std::fs::write(
+            proj.join("lib/helper.axl"),
+            "def add_here(ctx, t):\n    ctx.tasks.add(t)\n",
+        )
+        .unwrap();
+        let used = proj.join("tools/u.axl");
+        std::fs::create_dir_all(proj.join("tools")).unwrap();
+        std::fs::write(
+            &used,
+            "def _impl(ctx):\n    pass\n\nu = task(implementation = _impl, args = {})\n",
+        )
+        .unwrap();
+        let mut root_mod = Mod::new(proj.clone(), AXL_ROOT_MODULE_NAME.to_string(), proj.clone());
+        root_mod.tasks.insert(
+            used.clone(),
+            ("tools/u.axl".to_string(), vec!["u".to_string()]),
+        );
+        let script = proj.join("again.axl");
+        std::fs::write(&script, "load(\"@aspect//b.axl\", _b = \"b\")\n\nb = _b\n").unwrap();
+        let config = proj.join("config.axl");
+        std::fs::write(
+            &config,
+            "load(\"@aspect//b.axl\", \"c\", \"d\")\n\
+             load(\"./lib/helper.axl\", \"add_here\")\n\
+             load(\"@dep//helper.axl\", \"add_there\")\n\n\
+             def config(ctx):\n    add_here(ctx, c)\n    add_there(ctx, d)\n",
+        )
+        .unwrap();
+        let failing = proj.join("failing/config.axl");
+        std::fs::create_dir_all(proj.join("failing")).unwrap();
+        std::fs::write(
+            &failing,
+            "load(\"@aspect//b.axl\", \"e\")\n\n\
+             def config(ctx):\n    ctx.tasks.add(e)\n    fail(\"after adding\")\n",
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                proj.clone(),
+                proj.clone(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(std::slice::from_ref(&script), &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let failures = mpe.execute_configs(&[
+                (config.as_path(), &root_mod),
+                (failing.as_path(), &root_mod),
+            ]);
+            let failed: Vec<&std::path::Path> =
+                failures.files.iter().map(|f| f.path.as_path()).collect();
+            assert_eq!(failed, [failing.as_path()], "{:?}", failures.files);
+            let seen: Vec<(PathBuf, Option<Registration>)> = mpe
+                .tasks()
+                .iter()
+                .map(|t| (t.path().clone(), t.registration()))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (
+                        defined.clone(),
+                        Some(Registration::Exported(defined.clone()))
+                    ),
+                    (
+                        defined.clone(),
+                        Some(Registration::Exported(script.clone()))
+                    ),
+                    (
+                        used.clone(),
+                        Some(Registration::Used(proj.join("MODULE.aspect")))
+                    ),
+                    (defined.clone(), Some(Registration::Added(config.clone()))),
+                    (defined.clone(), Some(Registration::Added(config.clone()))),
+                    (defined.clone(), Some(Registration::Added(failing.clone()))),
+                ]
             );
             Ok(())
         })
