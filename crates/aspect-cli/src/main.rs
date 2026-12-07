@@ -141,10 +141,13 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     axl_runtime::engine::bridge::listen_for_resizes();
 
     if !do_not_track() {
-        start_leaving_sigint_to_the_main_thread(spawn_telemetry);
+        axl_runtime::engine::cancellation::with_sigint_blocked_for_new_threads(spawn_telemetry);
     }
 
-    let mut _tracing = start_leaving_sigint_to_the_main_thread(|| time("tracing", trace::init));
+    let mut _tracing =
+        axl_runtime::engine::cancellation::with_sigint_blocked_for_new_threads(|| {
+            time("tracing", trace::init)
+        });
     // Debug lines from config.axl and other start-up AXL print before the
     // console resolves the level; an invalid value fails there.
     if let Ok(Some(level)) = axl_runtime::diag::Verbose::from_env(|name| std::env::var_os(name)) {
@@ -227,7 +230,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     // thread was given before (Linux and macOS give one sent to the process
     // to this thread first) has then been noted.
     let (asks, mut asked) = tokio::sync::mpsc::unbounded_channel::<std::sync::mpsc::Sender<()>>();
-    axl_runtime::engine::cancellation::set_main_thread_signal_wait(move |bound| {
+    axl_runtime::engine::cancellation::set_main_thread_signal_handlers_wait(move |bound| {
         let (done, wait) = std::sync::mpsc::channel();
         if asks.send(done).is_ok() {
             let _ = wait.recv_timeout(bound);
@@ -2667,9 +2670,11 @@ const WATCHER_READY_WAIT: Duration = Duration::from_secs(5);
 /// A thread inherits the mask of the thread that starts it, and a program
 /// that of the thread that starts it. Threads made before this keep SIGINT
 /// blocked (the runtime's workers among them, and the blocking-pool
-/// threads they start), and so do those that start no program made after:
-/// those the main thread starts ([`start_leaving_sigint_to_the_main_thread`]),
-/// and a handed-over program's forwarders and `cli-lines` (`process.rs`).
+/// threads they start), and so do those that start no program made after,
+/// which start with it blocked
+/// (`cancellation::with_sigint_blocked_for_new_threads`): those the main
+/// thread starts, and a handed-over program's forwarders and `cli-lines`
+/// (`process.rs`).
 /// The task's thread unblocks it as it starts, whichever thread made it, as
 /// the programs it starts (the Bazel client, the task's own) must get it;
 /// so do the blocking-pool threads the main thread starts after this.
@@ -2688,22 +2693,6 @@ async fn take_sigint_once_watched() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     block_sigint(false);
-}
-
-/// `start()`, which starts threads that start no program, run by the main
-/// thread of a bridged child with SIGINT blocked, then unblocked again (a
-/// SIGINT pending meanwhile then delivered here): those threads inherit
-/// SIGINT blocked, leaving it to the main thread
-/// ([`take_sigint_once_watched`]). Just `start()` for any other process.
-fn start_leaving_sigint_to_the_main_thread<T>(start: impl FnOnce() -> T) -> T {
-    #[cfg(unix)]
-    if bridged() {
-        block_sigint(true);
-        let started = start();
-        block_sigint(false);
-        return started;
-    }
-    start()
 }
 
 /// Every signal a stop comes as, which a process that is no bridged child

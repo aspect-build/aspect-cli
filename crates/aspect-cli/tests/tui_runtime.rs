@@ -1592,6 +1592,48 @@ hands = task(implementation = _impl, summary = "x")
     }
 }
 
+/// A program a bridged run handed over to that exits 130 of its own, no
+/// stop sent to the run: the run waits for a stop's note a while (an end
+/// a stop would explain), then reads not cancelled, in its record and its
+/// `exit`, with the program's code.
+#[test]
+fn a_handed_over_program_exiting_130_unstopped_reads_not_cancelled() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "exit 130"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let output = wait_output(child, 60);
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    let exit = exit_of(&got);
+    assert_eq!(
+        (&exit["code"], &exit["cancelled"]),
+        (&serde_json::json!(130), &serde_json::json!(false)),
+        "{exit}"
+    );
+    let records = records(dir.path());
+    let (_, record) = records.first().expect("a record");
+    assert_eq!(
+        (&record["exit_code"], &record["cancelled"]),
+        (&serde_json::json!(130), &serde_json::json!(false)),
+        "{record}"
+    );
+}
+
 /// A bridged run handed over to a program leaves SIGINT to its main
 /// thread, which the program's end waits for (Linux's
 /// `/proc/<pid>/task/*/status`, `SigBlk`): the main thread takes it, and
@@ -1599,8 +1641,8 @@ hands = task(implementation = _impl, summary = "x")
 /// that sends the CLI's lines among them), but for the runtime's own,
 /// workers and blocking-pool threads alike, which tokio names
 /// `tokio-runtime-worker` (cut to 15 characters), as the threads that
-/// start programs. The program gets SIGINT as main gives it: neither
-/// blocked nor ignored (`/proc/<program pid>/status`). Threads just made
+/// start programs. The program gets SIGINT neither blocked nor ignored
+/// (`/proc/<program pid>/status`). Threads just made
 /// may not have set their mask yet, so the threads are read again until
 /// it holds, 60 s at most.
 #[cfg(target_os = "linux")]
@@ -1608,7 +1650,7 @@ hands = task(implementation = _impl, summary = "x")
 fn a_handed_over_runs_sigint_is_left_to_its_main_thread() {
     let dir = with_task(
         r#"def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "echo $$ > up.txt; sleep 30"]).exec()
+    ctx.std.process.command("sh").args(["-c", "echo $$ > up.txt; sleep 90"]).exec()
     return 1
 
 hands = task(implementation = _impl, summary = "x")
@@ -1670,6 +1712,9 @@ hands = task(implementation = _impl, summary = "x")
                 .map(|v| v.trim().to_owned())
                 .unwrap_or_default();
             threads.push((tid, name, mask(&status, "SigBlk:") & sigint != 0));
+        }
+        if !threads.iter().any(|(tid, _, _)| *tid == pid) {
+            return Some(format!("no main thread: {threads:?}"));
         }
         for name in ["program-bridge", "cli-lines"] {
             if !threads.iter().any(|(_, n, _)| n == name) {

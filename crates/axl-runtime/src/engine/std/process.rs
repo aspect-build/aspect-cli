@@ -390,7 +390,9 @@ impl Forward {
     }
 
     /// The forwarders that pass on what `child` writes to where `to` says,
-    /// the pipes they read taken from it.
+    /// the pipes they read taken from it, started with SIGINT blocked, as
+    /// threads that start no program
+    /// ([`crate::engine::cancellation::with_sigint_blocked_for_new_threads`]).
     fn start(self, child: &mut process::Child, to: Sink) -> Vec<Forwarder> {
         fn one(
             pipe: impl std::io::Read
@@ -401,10 +403,10 @@ impl Forward {
             stderr: bool,
             to: Sink,
         ) -> Forwarder {
-            match to {
+            crate::engine::cancellation::with_sigint_blocked_for_new_threads(|| match to {
                 Sink::CliStreams => forward(pipe, stderr),
                 Sink::Bridge => forward_to_bridge(pipe, stderr),
-            }
+            })
         }
         match self {
             Forward::Merged(read) => vec![one(read, true, to)],
@@ -1074,14 +1076,15 @@ impl Command {
             bridge::pass_stop_once(bridge::stop_signal());
         }
         let forwarders = plan.start(&mut child, Sink::Bridge);
-        let _ = std::thread::Builder::new()
-            .name("cli-lines".into())
-            .spawn(|| {
-                leave_sigint_to_the_main_thread();
-                while bridge::send_cli_lines_now() {
-                    std::thread::sleep(crate::engine::task_hooks::IDLE_EVERY);
-                }
-            });
+        let _ = crate::engine::cancellation::with_sigint_blocked_for_new_threads(|| {
+            std::thread::Builder::new()
+                .name("cli-lines".into())
+                .spawn(|| {
+                    while bridge::send_cli_lines_now() {
+                        std::thread::sleep(crate::engine::task_hooks::IDLE_EVERY);
+                    }
+                })
+        });
 
         // Its end seen but not reaped (`WNOWAIT`), so its pid stays its own
         // while the run decides who ends it: the program, or a stop that
@@ -1138,8 +1141,10 @@ impl Command {
         if !crate::engine::cancellation::stop_noted() {
             crate::engine::cancellation::wait_for_main_thread_signal_handlers();
         }
-        if !stopped_before && handed_over_end_by_a_stop(&status) {
-            crate::engine::cancellation::wait_for_stop_note();
+        if !stopped_before && handed_over_ended_by_a_stop(&status) {
+            crate::engine::cancellation::wait_for_stop_note(
+                crate::engine::cancellation::HANDED_OVER_STOP_NOTE_WAIT,
+            );
         }
         let stopped = crate::engine::cancellation::stop_noted()
             || crate::engine::cancellation::blocked_stop_pending()
@@ -1170,8 +1175,8 @@ impl Command {
         copy_held_lines();
         if let Some(signal) = status.signal() {
             // SAFETY: this process ends here by the program's own signal,
-            // unblocked on this thread first, in case it blocks it (as a
-            // blocking-pool thread a runtime worker started does).
+            // unblocked on this thread first, so the raise ends it whatever
+            // this thread's mask.
             unsafe {
                 libc::signal(signal, libc::SIG_DFL);
                 let mut only: libc::sigset_t = std::mem::zeroed();
@@ -1396,7 +1401,9 @@ impl Command {
         // cancelled itself stopped the command alone, and the task goes
         // on.
         if !stopped_before && ended_by_a_stop(&status) {
-            crate::engine::cancellation::wait_for_stop_note();
+            crate::engine::cancellation::wait_for_stop_note(
+                crate::engine::cancellation::STOP_NOTE_WAIT,
+            );
         }
         crate::engine::cancellation::settle_noted_stop(signals);
         if !stopped_before && signals.kind().is_some() {
@@ -1434,7 +1441,7 @@ fn ended_by_a_stop(status: &process::ExitStatus) -> bool {
 /// no terminal of its own for a Ctrl+C typed at it to come from, so one
 /// came to the run's group, as the TUI's Ctrl+C does.
 #[cfg(unix)]
-fn handed_over_end_by_a_stop(status: &process::ExitStatus) -> bool {
+fn handed_over_ended_by_a_stop(status: &process::ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
     ended_by_a_stop(status) || status.signal() == Some(libc::SIGINT) || status.code() == Some(130)
 }
@@ -1787,7 +1794,6 @@ fn forward(
     let handle = std::thread::Builder::new()
         .name("program-output".into())
         .spawn(move || {
-            leave_sigint_to_the_main_thread();
             let mut buf = [0u8; 8192];
             // Not yet copied; its first `shown` bytes written out already.
             let mut line = Vec::new();
@@ -1877,27 +1883,6 @@ fn forward(
         })
         .expect("a thread to pass on a program's output");
     Forwarder { handle, activity }
-}
-
-/// Block SIGINT on the calling thread, one that starts no program (a
-/// program inherits the mask of the thread that starts it), where this is
-/// a bridged child: its main thread takes SIGINT (`main.rs`'s
-/// `take_sigint_once_watched`), which a handed-over program's end waits
-/// for ([`crate::engine::cancellation::wait_for_main_thread_signal_handlers`]).
-fn leave_sigint_to_the_main_thread() {
-    #[cfg(unix)]
-    if bridge::accepted().is_none() {
-        return;
-    }
-    // SAFETY: a signal set made empty, then SIGINT added, for this
-    // thread's own mask.
-    #[cfg(unix)]
-    unsafe {
-        let mut int: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut int);
-        libc::sigaddset(&mut int, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &int, std::ptr::null_mut());
-    }
 }
 
 /// A wait after each read of a handed-over program's pipe before it is
@@ -2036,7 +2021,6 @@ fn forward_to_bridge(pipe: impl Into<std::os::fd::OwnedFd>, stderr: bool) -> For
     let handle = std::thread::Builder::new()
         .name("program-bridge".into())
         .spawn(move || {
-            leave_sigint_to_the_main_thread();
             let mut buf = [0u8; 8192];
             let fd = pipe.as_raw_fd();
             let pass_delay = test_forward_pass_delay();
