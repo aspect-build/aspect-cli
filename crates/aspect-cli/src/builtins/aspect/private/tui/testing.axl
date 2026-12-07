@@ -27,10 +27,46 @@ def _visible(row):
             out.append(c)
     return "".join(out)
 
-# The SGR codes that turn an attribute on (`_SGR_ON`) and off
-# (`_SGR_OFF`), by the attribute's name.
-_SGR_ON = {1: "intensity", 2: "intensity", 3: "italic", 4: "underline", 5: "blink", 6: "blink", 7: "inverse", 8: "hidden", 9: "strike", 53: "overline"}
-_SGR_OFF = {22: "intensity", 23: "italic", 24: "underline", 25: "blink", 27: "inverse", 28: "hidden", 29: "strike", 55: "overline", 39: "fg", 49: "bg", 59: "underline colour"}
+# The SGR codes (ECMA-48's, and the extensions terminals share) that turn
+# an attribute on (`_SGR_ON`), and those that turn attributes off
+# (`_SGR_OFF`), by the attributes' names: whatever a tool's output the
+# child's cleaner keeps may hold.
+_SGR_ON = {
+    1: "intensity",
+    2: "intensity",
+    3: "italic",
+    4: "underline",
+    5: "blink",
+    6: "blink",
+    7: "inverse",
+    8: "hidden",
+    9: "strike",
+    20: "fraktur",
+    21: "underline",
+    26: "proportional",
+    51: "framed",
+    52: "encircled",
+    53: "overline",
+    73: "superscript",
+    74: "subscript",
+}
+_SGR_OFF = {
+    10: ["font"],
+    22: ["intensity"],
+    23: ["italic", "fraktur"],
+    24: ["underline"],
+    25: ["blink"],
+    27: ["inverse"],
+    28: ["hidden"],
+    29: ["strike"],
+    39: ["fg"],
+    49: ["bg"],
+    50: ["proportional"],
+    54: ["framed", "encircled"],
+    55: ["overline"],
+    59: ["underline colour"],
+    75: ["superscript", "subscript"],
+}
 
 # The colour codes that take arguments: `5;n` or `2;r;g;b` after them.
 _SGR_COLOUR = {38: "fg", 48: "bg", 58: "underline colour"}
@@ -53,7 +89,10 @@ def _sgr(on: dict, params: str, row: str) -> None:
         elif n in _SGR_ON:
             on[_SGR_ON[n]] = True
         elif n in _SGR_OFF:
-            on.pop(_SGR_OFF[n], None)
+            for name in _SGR_OFF[n]:
+                on.pop(name, None)
+        elif 11 <= n and n <= 19:
+            on["font"] = True
         elif (30 <= n and n <= 37) or (90 <= n and n <= 97):
             on["fg"] = True
         elif (40 <= n and n <= 47) or (100 <= n and n <= 107):
@@ -66,17 +105,18 @@ def _sgr(on: dict, params: str, row: str) -> None:
         else:
             fail("SGR %d not known, in %r" % (n, row))
 
-# The control characters a row may not hold (all of C0 but ESC): each
-# moves the cursor (`\r`, `\n`, `\t`, `\b`) or does something else no
-# row's text should.
-_CONTROLS = [chr(c) for c in range(32) if c != 27]
+# The control characters a row may not hold, as the child's cleaner
+# counts them: all of C0 but ESC, DEL and C1. Each moves the cursor (`\r`,
+# `\n`, `\t`, `\b`) or does something else no row's text should.
+_CONTROLS = [chr(c) for c in range(32) if c != 27] + [chr(c) for c in range(0x7f, 0xa0)]
 
 def _scan(row: str) -> tuple:
     """`(open, stray)`: what `row` leaves open at its end for the row
     written after it (the SGR attributes still on, `fg`, `bg`,
     `intensity`, ..., and `link` for an OSC 8 link, sorted), and what in it
     a row may not hold (a control character, an escape sequence other than
-    SGR and OSC 8: a cursor move, a clear, another OSC), as written. Fails
+    SGR and OSC 8: a cursor move, a clear, another OSC or escape), as
+    written. Fails
     on a sequence it cannot read, naming it."""
     on = {}
     link = False
@@ -140,15 +180,15 @@ def _render_checked(state: dict, cols: int, rows: int) -> str:
     sent it whole: its prefix, home, each row cleared before it and a
     newline between rows, and the lines below cleared where it has fewer
     rows than the screen. Fails where a row leaves a colour or a link open
-    for the row below it, or holds a cursor move, a clear or a control
-    character (`_scan`)."""
+    for the row below it, or holds a cursor move, a clear, another OSC or
+    escape, or a control character (`_scan`)."""
     frame = tui_render.render(state, cols, rows)
     for i, row in enumerate(frame.rows):
         left, stray = _scan(row)
         if left:
             fail("row %d leaves %s open for the row below: %r" % (i, ", ".join(left), row))
         if stray:
-            fail("row %d holds %r, which only the runtime writes: %r" % (i, stray, row))
+            fail("row %d holds %r, which a row may not hold: %r" % (i, stray, row))
     text = frame.prefix + "\x1b[H" + "\r\n".join(["\x1b[K" + row for row in frame.rows])
     if len(frame.rows) < rows:
         text += "\r\n\x1b[J"

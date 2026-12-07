@@ -244,7 +244,7 @@ def _narrow_failure_rows(ctx):
             fail("headed_row at %d: %r" % (width, text))
     _eq("too narrow for the label", headed_row("✗", "//pkg/sub:a_long_target_name", details, 16), ("✗ //pkg/su…_name", "//pkg/su…_name"))
 
-def _rows_end_reset(ctx):
+def _rows_checked(ctx):
     """A frame's rows leave nothing open for the row below and hold
     nothing only the runtime writes (every `render` the suites call is
     checked so, by `tui_testing.render_checked`), as `_scan` reads a row:
@@ -262,6 +262,10 @@ def _rows_end_reset(ctx):
         ("\x1b[48:5:3mx", ["bg"]),
         ("\x1b[4:3mx\x1b[4:0m", []),
         ("\x1b[2;7mx\x1b[27m", ["intensity"]),
+        ("\x1b[21mx\x1b[24m", []),
+        ("\x1b[21;51;73mx", ["framed", "superscript", "underline"]),
+        ("\x1b[12;20;26mx\x1b[10;23;50m", []),
+        ("\x1b[52;74mx\x1b[54;75m", []),
         ("\x1b]8;;https://x.test\x1b\\x", ["link"]),
         ("\x1b]8;;https://x.test\x1b\\x\x1b]8;;\x1b\\", []),
         ("\x1b]8;id=1;https://x.test\x07x\x1b]8;;\x07", []),
@@ -270,6 +274,7 @@ def _rows_end_reset(ctx):
     for row, want in [
         ("\x1b[31mred\x1b[0m \x1b]8;;u\x07link\x1b]8;;\x07", []),
         ("a\rb\nc\td", ["\t", "\n", "\r"]),
+        ("a\x7fb\x9bc", ["\x7f", "\x9b"]),
         ("a\x1b[2;1Hb\x1b[K\x1b[J", ["\x1b[2;1H", "\x1b[K", "\x1b[J"]),
         ("\x1b]22;pointer\x1b\\x\x1b7", ["\x1b]22;pointer", "\x1b7"]),
     ]:
@@ -3956,7 +3961,7 @@ def _impl(ctx: TaskContext) -> int:
     _interrupted_mark(ctx)
     _narrow_failure_rows(ctx)
     _frame_order(ctx)
-    _rows_end_reset(ctx)
+    _rows_checked(ctx)
     _draws(ctx)
     _output_kept(ctx)
     _pane_and_stop(ctx)
