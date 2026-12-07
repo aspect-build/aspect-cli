@@ -1082,25 +1082,10 @@ impl Command {
                 }
             });
 
-        // Its end seen but not reaped (`WNOWAIT`), so its pid stays its own
-        // while the run decides who ends it: the program, or a stop that
-        // is ending it (and the process) already.
-        loop {
-            // SAFETY: waitid fills `info`, zeroed, for this process's child.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let rc = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    child.id() as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if rc == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-            {
-                break;
-            }
-        }
+        // Its end seen but not reaped, so its pid stays its own while the
+        // run decides who ends it: the program, or a stop that is ending it
+        // (and the process) already.
+        signal::wait_exited(child.id());
         if !bridge::claim_program_exit() {
             bridge::park_until_exit();
         }

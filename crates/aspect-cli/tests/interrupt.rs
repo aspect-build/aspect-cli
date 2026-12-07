@@ -348,6 +348,51 @@ fn sigterm_stops_the_child_the_same_way() {
     assert!(wait_gone(child_pid, Duration::from_secs(5)));
 }
 
+/// A child stopped by job control (SIGSTOP) has not ended: a Ctrl+C still
+/// runs its stop sequence, which ends it as it is. macOS ends a stopped
+/// process on the sequence's SIGINT, which it neither handles nor ignores;
+/// Linux holds SIGINT and SIGTERM for it until it resumes, so the
+/// sequence's SIGKILL, 3s on, ends it there. Either way the body's wait
+/// returns as the child ends, inside the 5s grace of a task with a child
+/// alive, and the body returns on its own with its own code, rather than
+/// being ended after the 1s grace of a task with none.
+#[test]
+fn a_stopped_child_still_gets_the_stop_sequence() {
+    const STOPPED: &str = r#"
+def _impl(ctx):
+    child = ctx.std.process.command("sleep").arg("30").spawn()
+    print("ready pid=%d" % child.id)
+    status = child.wait()
+    print("child ended with signal %s" % status.signal)
+    return 3
+
+stopped = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start(STOPPED, "stopped");
+    let child_pid = run.announced_pid();
+    let _cleanup = common::KillIfRunning {
+        pid: child_pid,
+        command: "sleep 30",
+    };
+    // SAFETY: a signal to the `sleep` this test's run started.
+    assert_eq!(unsafe { libc::kill(child_pid, libc::SIGSTOP) }, 0);
+    common::wait_stopped(child_pid);
+    run.signal(libc::SIGINT);
+    let (status, stderr) = run.finish();
+    assert_eq!(status.code(), Some(3), "{stderr}");
+    let ended_by = if cfg!(target_os = "macos") {
+        libc::SIGINT
+    } else {
+        libc::SIGKILL
+    };
+    assert!(
+        stderr.contains(&format!("child ended with signal {ended_by}")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("ERROR: interrupted"), "{stderr}");
+    assert!(wait_gone(child_pid, Duration::from_secs(5)));
+}
+
 /// A task that ignores the cancel and has nothing bound is ended a second
 /// after the signal, with the conventional code, its hooks and defers intact.
 #[test]
@@ -558,11 +603,11 @@ late = task(summary = "Test fixture.", implementation = _impl)
     // An ended child not yet reaped, handed to init as the CLI exits, goes
     // a moment after.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while is_sleep_300(left) && Instant::now() < deadline {
+    while common::runs_command(left, "sleep 300") && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        !is_sleep_300(left),
+        !common::runs_command(left, "sleep 300"),
         "`sleep 300` ({left}) outlived the run:\n{stderr}"
     );
     assert_eq!(status.code(), Some(130), "{stderr}");
@@ -570,15 +615,6 @@ late = task(summary = "Test fixture.", implementation = _impl)
         scratch.path().join("cleaned").exists(),
         "the cleanup ({cleanup}) did not run to its end:\n{stderr}"
     );
-}
-
-/// Whether `pid` is a `sleep 300`, not a process that took its pid since.
-fn is_sleep_300(pid: i32) -> bool {
-    let ps = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps");
-    String::from_utf8_lossy(&ps.stdout).trim() == "sleep 300"
 }
 
 /// Kills, as the test ends however it ends, the `sleep 300` whose pid the
@@ -594,7 +630,7 @@ impl Drop for KillLeftSleep {
         else {
             return;
         };
-        if is_sleep_300(pid) {
+        if common::runs_command(pid, "sleep 300") {
             // SAFETY: a signal to the `sleep` this test's run started.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }

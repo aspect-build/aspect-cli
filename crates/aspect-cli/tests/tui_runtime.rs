@@ -1782,6 +1782,76 @@ hands = task(implementation = _impl, summary = "x")
     assert!(log.contains("partial-progress"), "{log}");
 }
 
+/// A program a bridged run handed over to that job control stopped has not
+/// ended: a second stop kills it and ends the run at once, exit 130 and
+/// cancelled, rather than waiting on a program it took for ended. The
+/// program ignores SIGINT and SIGTERM, so only the kill ends it.
+#[test]
+fn a_stopped_handed_over_program_is_killed_on_the_second_stop() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "trap '' INT TERM; echo $$ > pid.txt; exec sleep 60"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let group = child.id() as i32;
+    let program: i32 = wait_lines(&mut child, &dir.path().join("pid.txt"), 1)
+        .trim()
+        .parse()
+        .expect("the program's pid");
+    let _cleanup = common::KillIfRunning {
+        pid: program,
+        command: "sleep 60",
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !common::runs_command(program, "sleep 60") {
+        assert!(
+            Instant::now() < deadline,
+            "the program never ran `sleep 60`"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: a signal to the program this test's run started.
+    assert_eq!(unsafe { libc::kill(program, libc::SIGSTOP) }, 0);
+    common::wait_stopped(program);
+    // SAFETY: signals to the group this test started, as the TUI's Ctrl+C.
+    unsafe { libc::kill(-group, libc::SIGINT) };
+    let stopped_at = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    unsafe { libc::kill(-group, libc::SIGINT) };
+    let output = wait_output(child, 20);
+    let took = stopped_at.elapsed();
+    let got = got.join().expect("bridge reader");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    let exit = exit_of(&got);
+    assert_eq!(
+        (&exit["code"], &exit["cancelled"]),
+        (&serde_json::json!(130), &serde_json::json!(true)),
+        "{got:?}"
+    );
+    assert!(
+        took < BRIDGED_GRACE,
+        "took {took:?}: the first stop's grace ran out, not the second stop"
+    );
+}
+
+/// How long the first stop waits for a program a run handed over to before
+/// it is killed, off CI (`bridged_grace` in the CLI: the body's 5s grace,
+/// the 4s exit window and 2s more).
+const BRIDGED_GRACE: Duration = Duration::from_secs(11);
+
 /// A second stop that lands while the run is starting the program it
 /// hands itself over to (widened with `ASPECT_TEST_HAND_OVER_SPAWN_DELAY_MS`,
 /// past the stop's wait on it too) leaks no program: one that started is

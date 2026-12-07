@@ -406,3 +406,47 @@ pub fn closing_line_ms(stderr: &str) -> u64 {
         (took.strip_suffix('s').unwrap().parse::<f64>().unwrap() * 1000.0) as u64
     }
 }
+
+/// What `ps` says of `pid`'s `field` (`stat`, `command`), empty for no
+/// such process.
+#[allow(dead_code)]
+pub fn ps(pid: i32, field: &str) -> String {
+    let out = std::process::Command::new("ps")
+        .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Whether `pid` runs `command`, not a process that took its pid since.
+#[allow(dead_code)]
+pub fn runs_command(pid: i32, command: &str) -> bool {
+    ps(pid, "command") == command
+}
+
+/// Wait up to 10s for `pid` to read as stopped (`ps`'s state `T`).
+#[allow(dead_code)]
+pub fn wait_stopped(pid: i32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ps(pid, "stat").starts_with('T') {
+        assert!(std::time::Instant::now() < deadline, "{pid} never stopped");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Kills, as the test ends however it ends, process `pid` if it still
+/// runs `command` ([`runs_command`]), stopped or not.
+#[allow(dead_code)]
+pub struct KillIfRunning {
+    pub pid: i32,
+    pub command: &'static str,
+}
+
+impl Drop for KillIfRunning {
+    fn drop(&mut self) {
+        if runs_command(self.pid, self.command) {
+            // SAFETY: a signal to a process the test's run started.
+            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+        }
+    }
+}

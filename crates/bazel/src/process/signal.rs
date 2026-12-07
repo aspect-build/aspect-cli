@@ -52,6 +52,7 @@ pub fn creation_flags(_cmd: &mut Command) {}
 mod imp {
     use super::Target;
     use nix::errno::Errno;
+    use nix::libc;
     use nix::sys::signal::{self, Signal};
     use nix::unistd::Pid;
 
@@ -107,12 +108,23 @@ mod imp {
         send(target, None)
     }
 
+    /// Whether `info`, filled by a `waitid` for a child, reports its end:
+    /// it exited, or a signal killed it. macOS answers `WEXITED` with a
+    /// stopped child too (`CLD_STOPPED`), which has not ended.
+    pub fn reports_exit(info: &libc::siginfo_t) -> bool {
+        info.si_signo == libc::SIGCHLD
+            && matches!(
+                info.si_code,
+                libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+            )
+    }
+
     /// Whether `pid`, a child of this process, has exited, whether or not it
     /// has been reaped. `waitid` with `WNOWAIT` peeks without reaping, so a
     /// later `Child::wait` still works; a pid that is not our child (already
-    /// reaped) counts as exited.
+    /// reaped) counts as exited, and a stopped one ([`reports_exit`]) does
+    /// not.
     pub fn has_exited(pid: u32) -> bool {
-        use nix::libc;
         // Zeroed, not uninitialized: with WNOHANG and nothing to report some
         // platforms leave the struct untouched, and a zero `si_signo` is how
         // "still running" reads below.
@@ -128,7 +140,50 @@ mod imp {
         if rc != 0 {
             return Errno::last() == Errno::ECHILD;
         }
-        info.si_signo == libc::SIGCHLD
+        reports_exit(&info)
+    }
+
+    /// Wait for `pid`, a child of this process, to end, its end seen but not
+    /// reaped (`WNOWAIT`), so its pid stays its own while the caller decides
+    /// who ends it. macOS reports a stop to this wait too, which is no end
+    /// ([`reports_exit`]), and reports it again at once for as long as it
+    /// stands: it is taken (`WSTOPPED` without `WNOWAIT`), so the wait
+    /// sleeps until the next stop or the end. Nothing else may wait on this
+    /// child for a stop, so taking the report takes it from no one. Returns
+    /// on an error other than an interrupted call too.
+    pub fn wait_exited(pid: u32) {
+        loop {
+            // SAFETY: waitid fills `info`, zeroed, for this process's child.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                if reports_exit(&info) {
+                    break;
+                }
+                if info.si_code == libc::CLD_STOPPED {
+                    // SAFETY: waitid fills `taken`, zeroed, for this
+                    // process's child.
+                    let mut taken: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            pid as libc::id_t,
+                            &mut taken,
+                            libc::WSTOPPED | libc::WNOHANG,
+                        )
+                    };
+                }
+            } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
     }
 }
 
@@ -224,6 +279,8 @@ mod imp {
 }
 
 pub use imp::{has_exited, interrupt, is_running, kill, resume, terminate, window_changed};
+#[cfg(unix)]
+pub use imp::{reports_exit, wait_exited};
 
 /// Every process below `root`, children before their own children; empty
 /// where the platform gives no way to list them.
@@ -376,6 +433,9 @@ pub(crate) fn default_sigint(cmd: &mut Command) -> &mut Command {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use nix::libc;
+    use nix::sys::signal::Signal;
+    use nix::unistd::Pid;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
 
@@ -497,6 +557,107 @@ mod tests {
         // Still reapable: WNOWAIT left the status in place.
         assert!(child.wait().unwrap().signal().is_some());
         assert!(has_exited(child.id()));
+    }
+
+    /// A child killed and reaped when dropped, a failed assert included, so
+    /// no test leaves one behind, stopped or not.
+    struct KillOnDrop(std::process::Child);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The first report of `pid` whose `si_code` is `code`, from a `waitid`
+    /// for `which`, within 5s, left in place (`WNOWAIT`).
+    fn report(pid: u32, which: libc::c_int, code: libc::c_int) -> libc::siginfo_t {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: waitid fills `info` for this test's own child.
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    which | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 && info.si_code == code {
+                return info;
+            }
+            assert!(std::time::Instant::now() < deadline, "no report {code}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A stopped or resumed child has not exited, though macOS reports its
+    /// stop to a `waitid` for exits; killed, it has. The reports themselves
+    /// are no end on any platform ([`reports_exit`]).
+    #[test]
+    fn a_stopped_child_has_not_exited() {
+        let mut child = KillOnDrop(sleeper());
+        let id = child.0.id();
+        let pid = Pid::from_raw(id as i32);
+        nix::sys::signal::kill(pid, Signal::SIGSTOP).unwrap();
+        let stopped = report(id, libc::WSTOPPED, libc::CLD_STOPPED);
+        assert!(!reports_exit(&stopped), "a stop is no end");
+        assert!(!has_exited(id), "a stopped child has not exited");
+        nix::sys::signal::kill(pid, Signal::SIGCONT).unwrap();
+        let resumed = report(id, libc::WCONTINUED, libc::CLD_CONTINUED);
+        assert!(!reports_exit(&resumed), "a resume is no end");
+        assert!(!has_exited(id), "a resumed child has not exited");
+        child.0.kill().unwrap();
+        let killed = report(id, libc::WEXITED, libc::CLD_KILLED);
+        assert!(reports_exit(&killed), "a kill is an end");
+        assert!(has_exited(id));
+    }
+
+    /// `wait_exited` returns once the child ends, not before. On macOS it
+    /// takes the report of a stop, rather than leaving it to be reported
+    /// at once again, which would spin the wait for as long as the child
+    /// stays stopped.
+    #[test]
+    fn wait_exited_waits_for_the_end_and_takes_a_stop() {
+        let mut child = KillOnDrop(sleeper());
+        let id = child.0.id();
+        #[cfg(target_os = "macos")]
+        {
+            let pid = Pid::from_raw(id as i32);
+            nix::sys::signal::kill(pid, Signal::SIGSTOP).unwrap();
+            report(id, libc::WSTOPPED, libc::CLD_STOPPED);
+        }
+        let waiter = std::thread::spawn(move || wait_exited(id));
+        #[cfg(target_os = "macos")]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: waitid fills `info` for this test's own child.
+                let rc = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        id as libc::id_t,
+                        &mut info,
+                        libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
+                    )
+                };
+                if rc == 0 && info.si_code != libc::CLD_STOPPED {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the wait left the stop to be reported again"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert!(!waiter.is_finished(), "the wait returned before the end");
+        child.0.kill().unwrap();
+        waiter.join().unwrap();
+        assert!(has_exited(id));
     }
 }
 
