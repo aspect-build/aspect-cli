@@ -1221,10 +1221,13 @@ pub(crate) mod tests {
         });
     }
 
-    /// A shell leading its own group (`Some(0)`) that starts `sleep 30` with
-    /// `&`, then runs `then` (`wait` for the job, or `exit`), and the job's
-    /// pid once the shell has written it. A non-interactive shell's `&` job
-    /// ignores SIGINT.
+    /// A shell leading its own group (`Some(0)`) that starts a job with `&`,
+    /// then runs `then` (`wait` for the job, or `exit`), and the job's pid.
+    /// The job ignores SIGINT, writes its own pid, then execs `sleep 30`, so
+    /// the pid file is a handshake: once it exists, SIGINT can no longer end
+    /// the job. `$!` is known as soon as the shell forks, before the job has
+    /// run far enough to ignore SIGINT, so under load a cancel sent once it
+    /// is read can kill the job.
     fn spawn_shell_with_job(
         signals: &Arc<Signals>,
         token: &CancellationToken,
@@ -1235,7 +1238,7 @@ pub(crate) mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg(format!(
-                "sleep 30 & echo $! > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; {then}"
+                "sh -c 'trap \"\" INT; echo $$ > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; exec sleep 30' & {then}"
             ))
             .env("PID_FILE", &pid_file)
             .stdin(Stdio::null())
