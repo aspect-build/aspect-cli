@@ -78,16 +78,22 @@ Check each one. If any fails, stop and report which.
       `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)`.
    7. Give the file a one-line module docstring that says what it generates.
 
-3. **Declare the extensions.** In the root `MODULE.aspect`, add one line per rewritten
-   file: `use_orion_language("<path from the repository root>", "<exported name>", ...)`,
-   naming every language the file exports. Do not declare a file that is only loaded
-   by others.
+3. **Declare the extensions.** In a `MODULE.aspect` in the directory that holds the
+   rewritten files (such as `tools/gazelle/MODULE.aspect`), add one line per file:
+   `use_orion_language("<path from that directory>", "<exported name>", ...)`, naming
+   every language the file exports. Do not declare a file that is only loaded by
+   others. If the files share no directory below the repository root, move them
+   into one first.
 
 4. **Declare the other languages.** For each built-in language the old generator ran
    (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
    module that provides it as a dependency in `MODULE.aspect`, with
    `auto_use_tasks = True`, in the order the old generator ran them (proto before
-   the languages that read it). If no module provides a language the repository
+   the languages that read it). Then declare the extensions' directory the same
+   way, last: `axl_local_dep(name = "<name>", path = "<directory>", auto_use_tasks = True)`.
+   aspect-gazelle ran its orion extensions after its other languages, and the run
+   order decides where new rules land in a BUILD file; the root module's own
+   `use_orion_language` lines would run before every dependency. If no module provides a language the repository
    needs, stop (see Stop conditions).
 
    Then run `aspect setup configure <the generator target CI runs>`. It writes the

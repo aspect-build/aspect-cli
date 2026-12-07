@@ -376,8 +376,8 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// (`BUILD.bazel` is created when there is none), formatted as the file
     /// was. Nothing is written when anything stands in the way: an argument
     /// with no equivalent, or languages the target runs that no module
-    /// declares or that run in another order. A language the root module
-    /// declares from one of the target's aspect-gazelle orion extension files
+    /// declares or that run in another order. A language a module declares
+    /// from one of the target's aspect-gazelle orion extension files
     /// (`extensions`, or `ORION_EXTENSIONS` in its `env`), as its port in
     /// place, counts as one the target runs. Returns a struct with
     /// `problems` (what stood in the way), `notes` (configured languages the
@@ -395,15 +395,15 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         let env = Env::from_eval(eval)?;
         let root = env.bazel_root_dir.clone();
         let m = orion_core::gazelle::migrate(&root, target)?;
+        let extension_files: Vec<PathBuf> = m
+            .extension_files
+            .iter()
+            .map(|f| same_file(&root.join(f)))
+            .collect();
         let ported: Vec<(&str, &Path)> = env
             .orion_extensions
             .iter()
-            .filter(|r| {
-                same_dir(&r.root, &root)
-                    && m.extension_files
-                        .iter()
-                        .any(|f| Path::new(f) == r.file.as_path())
-            })
+            .filter(|r| extension_files.contains(&same_file(&r.root.join(&r.file))))
             .map(|r| (r.module.as_str(), r.file.as_path()))
             .collect();
         let loaded = orion_axl::load(&env.orion_extensions)?.languages;
@@ -581,11 +581,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     register_types(globals);
 }
 
-/// Whether `a` and `b` name the same directory, after resolving symbolic
-/// links; paths that do not resolve compare as written.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
+/// `path` with symbolic links resolved, or as written when it does not
+/// resolve, so two paths of one file compare equal.
+fn same_file(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }

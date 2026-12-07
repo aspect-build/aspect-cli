@@ -13,8 +13,8 @@
 //! prints nothing when it finds none. A root `# aspect:format_profile`
 //! directive pins the formatting profile;
 //! `aspect setup configure` moves a Gazelle target's arguments to root
-//! directives once, counting the root module's languages declared from the
-//! orion extension files an `aspect_gazelle` rule lists as ones it runs;
+//! directives once, counting the languages a module declares from the orion
+//! extension files an `aspect_gazelle` rule lists as ones it runs;
 //! languages run in the order their modules are declared, and two modules
 //! defining a task of one name are an error naming both.
 //!
@@ -566,19 +566,29 @@ fn setup_configure_writes_nothing_for_languages_no_module_declares() {
 
 #[test]
 fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
-    let lang = "load(\"@orion//orion.axl\", \"orion\")\nported = orion.language(name = \"ported\", api = 0)\nother = orion.language(name = \"other\", api = 0)\n";
+    let lang = |name: &str| {
+        format!(
+            "load(\"@orion//orion.axl\", \"orion\")\n{name} = orion.language(name = \"{name}\", api = 0)\n"
+        )
+    };
+    let (ported, in_module, other) = (lang("ported"), lang("in_module"), lang("other"));
     let mut files = vec![
         (
             "MODULE.aspect",
-            "use_orion_language(\"tools/ported.axl\", \"ported\")\nuse_orion_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+            "use_orion_language(\"tools/ported.axl\", \"ported\")\nuse_orion_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\naxl_local_dep(name = \"own\", path = \"tools/own\", auto_use_tasks = True)\n",
         ),
         ("MODULE.bazel", ""),
         (
             "BUILD.bazel",
-            "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:ported.axl\"])\n",
+            "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:ported.axl\", \"//tools/own:in_module.axl\"])\n",
         ),
-        ("tools/ported.axl", lang),
-        ("tools/other.axl", lang),
+        ("tools/ported.axl", ported.as_str()),
+        ("tools/other.axl", other.as_str()),
+        (
+            "tools/own/MODULE.aspect",
+            "use_orion_language(\"in_module.axl\", \"in_module\")\n",
+        ),
+        ("tools/own/in_module.axl", in_module.as_str()),
     ];
     files.extend_from_slice(VISIBILITY);
     let output = run(&files, &["setup", "configure", "//:gazelle"]);
@@ -586,6 +596,7 @@ fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
     assert!(!out.contains("ported is configured"), "{out}");
+    assert!(!out.contains("in_module is configured"), "{out}");
     assert!(
         out.contains("other is configured but //:gazelle does not run it"),
         "{out}"

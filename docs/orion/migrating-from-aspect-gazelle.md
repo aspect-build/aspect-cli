@@ -59,7 +59,7 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | aspect-gazelle | Orion AXL API | Notes | Case |
 | --- | --- | --- | --- |
 | `aspect.orion_extension(id = "my-ext", ...)` | `my_ext = orion.language(name = "my_ext", api = 0, ...)`, exported | A language name matches `[a-z][a-z0-9_]*`, so `-` becomes `_`. | every case |
-| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_orion_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. | every case, orion_port_glob_groups |
+| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_orion_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. To run the extensions after the other languages, as aspect-gazelle did, declare them in a module of their own (see [Declare the languages](#declare-the-languages)). | every case, orion_port_glob_groups |
 | `aspect.gazelle_rule_kind(k, {"From": ..., "NonEmptyAttrs": ..., "MergeableAttrs": ..., "ResolveAttrs": ...})` | `orion.kind(name = k, loaded_from = ..., non_empty = ..., mergeable = ..., resolve = ...)` in `kinds = [...]` | | query-regex |
 | A kind with no `NonEmptyAttrs` | `orion.kind(..., non_empty = [])` | aspect-gazelle deletes a rule of such a kind whenever a removal matches it, whatever attributes it keeps. Leaving `non_empty` out keeps the rule, as for a Gazelle kind with none. | orion_port_marker_sets, orion_port_suite_configs |
 | Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `orion.kind` | `filegroup` and `alias` need no declaration. | rule-removal, source-collecting |
@@ -536,7 +536,9 @@ use_orion_language("tools/orion/jest.axl", "jest")
 axl_local_dep(name = "orion_go", path = "third_party/orion/go", auto_use_tasks = True)
 ```
 
-- Your own extensions: one `use_orion_language` line per file.
+- Your own extensions: one `use_orion_language` line per file, in the root
+  `MODULE.aspect` or, for extensions rewritten from aspect-gazelle, in a module of
+  their own (see the last point).
 - A language that lives in another module (Go, proto, Python, JS and the rest, which
   are AXL modules under `orion/extensions/` of the Aspect CLI repository until they
   move to their rulesets): an AXL module dependency with `auto_use_tasks = True`,
@@ -550,6 +552,20 @@ axl_local_dep(name = "orion_go", path = "third_party/orion/go", auto_use_tasks =
   `proto_library` rules of languages before it: rules_buf's own binary runs it after
   proto, and aspect-gazelle's runner in its `ENABLE_LANGUAGES` order, where buf
   before proto writes none.
+- aspect-gazelle runs its orion extensions after every other language, so a new
+  rule of an extension lands after the other languages' new rules in a BUILD file.
+  The root module's own languages run first, so to keep that order, give the
+  rewritten extensions a `MODULE.aspect` of their own, in the directory that holds
+  them, and declare that module after the languages':
+
+  ```python
+  # tools/gazelle/MODULE.aspect
+  use_orion_language("jest.axl", "jest")
+
+  # MODULE.aspect at the repository root
+  axl_local_dep(name = "orion_js", path = "third_party/orion/js", auto_use_tasks = True)
+  axl_local_dep(name = "gazelle_extensions", path = "tools/gazelle", auto_use_tasks = True)
+  ```
 - `--lang` restricts a run to named languages and fails on a name no module declares.
 - A language whose Gazelle binary you do not run still affects files it never
   generates rules for: Gazelle's load fixer adds the `load` of any of its kinds a
