@@ -1150,6 +1150,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         } else {
             env.history.keep_none();
         }
+        crate::engine::bridge::send_task_start(
+            &task_id,
+            env.history.shown_command_line(),
+            env.history.shown_typed_command_line(),
+        );
         let task_args = args_builder(task, heap);
 
         let span = tracing::Span::current();

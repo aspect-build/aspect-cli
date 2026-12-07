@@ -319,14 +319,31 @@ def _take_events(s: dict, child: dict) -> bool:
 def _take_output(s: dict, child: dict, now_ms: int, clean) -> bool:
     """The bridge's messages and what the child wrote to its stdout and
     stderr since the last call, at most `_POLL_LINES` of each; whether any
-    had that many, a backlog still being drained."""
+    had that many, a backlog still being drained. Read live, the run's
+    `ms` 0 on the TUI's monotonic clock (`bridge_zero_tui_ms`), which times
+    its raw output: the earliest any message implies (the least delayed
+    in its pipe), from the TUI's own clock (`clock`, the monotonic ms the
+    frames read; the frame's `now_ms` where the state has none) read right
+    after the bridge is polled, so no work done before the poll makes it
+    early; the raw output timed by the same clock read after its own
+    polls."""
     messages = child["bridge"].poll(limit = _POLL_LINES)
+    clock = s.get("clock")
+    polled_ms = clock() if clock != None else now_ms
     for line in messages:
         message = json.try_decode(line, None)
         if type(message) == "dict" and type(message.get("t")) == "string":
+            if type(message.get("ms")) == "int":
+                zero = polled_ms - message["ms"]
+                s["bridge_zero_tui_ms"] = min(s.get("bridge_zero_tui_ms", zero), zero)
             take_message(s, child, message, now_ms, clean)
     out = child["out"].poll(limit = _POLL_LINES)
     err = child["err"].poll(limit = _POLL_LINES)
+
+    # Text written past the CLI comes with no time: timed as read, on the
+    # run's clock (`bridge_zero_tui_ms`), else from the run's spawn.
+    read_ms = clock() if clock != None else now_ms
+    s["arrived_ms"] = read_ms - s.get("bridge_zero_tui_ms", s.get("start_ms", 0))
     if out:
         _add_text(s, out, clean)
     if err:
@@ -507,13 +524,43 @@ def _add_text(s: dict, lines: list, clean) -> None:
     plain = [_plain(clean, l) for l in lines]
     add_lines(s, plain, None, [_coloured(clean, l, p) or "" for l, p in zip(lines, plain)], cli = True)
 
-def _cli_lists(entries, clean):
+def _runs(value, n: int):
+    """`value`, a message's runs of its lines' times (`[[ms, count], ...]`),
+    as `(ms, count)` pairs where they are that and count `n` lines in all;
+    else None, the lines then timed by the message (`arrived_ms`)."""
+    if type(value) != "list":
+        return None
+    out = []
+    total = 0
+    for run in value:
+        if type(run) != "list" or len(run) != 2 or type(run[0]) != "int" or type(run[1]) != "int" or run[1] < 1:
+            return None
+        out.append((run[0], run[1]))
+        total += run[1]
+    return out if total == n else None
+
+def _runs_slice(runs, a: int, b: int):
+    """The runs of lines `a` to `b` of those `runs` time; None for None."""
+    if runs == None:
+        return None
+    out = []
+    at = 0
+    for ms, count in runs:
+        lo, hi = max(a, at), min(b, at + count)
+        if lo < hi:
+            out.append((ms, hi - lo))
+        at += count
+    return out
+
+def _cli_lists(entries, clean, times = None):
     """The CLI's own lines a message carries (`[line, links, coloured,
-    seq]` each, as `bridge.cli_lines()` gives them), those of that shape,
-    as `(lines, links, colours, seqs)`, each line plain and its colour
-    SGR alone (`_coloured`)."""
+    seq]` each, as `bridge.cli_lines()` gives them less their `ms`, which
+    the message's `times` carries), those of that shape,
+    as `(lines, links, colours, seqs, runs)`, each line plain and its
+    colour SGR alone (`_coloured`), `runs` their times (`times`, `_runs`;
+    None where any line was left out, or they do not fit)."""
     if type(entries) != "list":
-        return [], [], [], []
+        return [], [], [], [], None
     kept = [e for e in entries if type(e) == "list" and len(e) == 4 and type(e[0]) == "string" and type(e[1]) == "list" and type(e[2]) == "string" and type(e[3]) == "int"]
     lines = [e[0] for e in kept]
     links = [[k for k in e[1] if _link(k)] for e in kept]
@@ -521,12 +568,13 @@ def _cli_lists(entries, clean):
     if clean != None:
         lines = [_plain(clean, l) for l in lines]
         colours = [_coloured(clean, c, l) or "" for c, l in zip(colours, lines)]
-    return lines, links, colours, [e[3] for e in kept]
+    runs = _runs(times, len(kept)) if len(kept) == len(entries) else None
+    return lines, links, colours, [e[3] for e in kept], runs
 
 def _frame_lists(message: dict, clean = None):
     """A `frame`'s lines with their links, colours, kinds, whether each is
-    Bazel's own and its number (`seqs`), or None when its `lines` are not a
-    list of strings. One of the others not of its shape is left out:
+    Bazel's own, its number (`seqs`) and their times (`times`, `_runs`), or
+    None when its `lines` are not a list of strings. One of the others not of its shape is left out:
     `add_lines` reads the kinds itself then, and draws the lines plain."""
     lines = _field(message, "lines", "list")
     if lines == None or not _all(lines, "string"):
@@ -548,7 +596,7 @@ def _frame_lists(message: dict, clean = None):
     if kinds == None or own == None:
         kinds, own = None, None
     seqs = each("seqs", lambda q: type(q) == "int") or []
-    return lines, links, colours, kinds, own, seqs
+    return lines, links, colours, kinds, own, seqs, _runs(message.get("times"), n)
 
 def _slice(values, a: int, b: int):
     return values[a:b] if values != None else None
@@ -557,9 +605,10 @@ def add_arrived(s: dict, cli: tuple, bazel: tuple) -> None:
     """The CLI's own lines (`cli`, `_cli_lists`) and Bazel's console's
     (`bazel`, `_frame_lists`) read together, in the order they arrived,
     merged by the number each was given as it ended (one counter numbers
-    both, as `output.log` has them). A run of either's goes in at once."""
-    c_lines, c_links, c_colours, c_seqs = cli
-    lines, links, colours, kinds, own, seqs = bazel
+    both, as `output.log` has them). A run of either's goes in at once,
+    with its lines' times."""
+    c_lines, c_links, c_colours, c_seqs, c_times = cli
+    lines, links, colours, kinds, own, seqs, times = bazel
     i, j = 0, 0
     for _ in range(len(c_lines) + len(lines)):
         if i >= len(c_lines) and j >= len(lines):
@@ -570,7 +619,7 @@ def add_arrived(s: dict, cli: tuple, bazel: tuple) -> None:
                 if k >= len(c_lines) or (j < len(seqs) and c_seqs[k] > seqs[j]):
                     break
                 k += 1
-            add_lines(s, c_lines[i:k], c_links[i:k], c_colours[i:k], cli = True)
+            add_lines(s, c_lines[i:k], c_links[i:k], c_colours[i:k], cli = True, times = _runs_slice(c_times, i, k))
             i = k
         else:
             k = j
@@ -578,7 +627,7 @@ def add_arrived(s: dict, cli: tuple, bazel: tuple) -> None:
                 if k >= len(lines) or (i < len(c_lines) and k < len(seqs) and seqs[k] > c_seqs[i]):
                     break
                 k += 1
-            add_lines(s, lines[j:k], _slice(links, j, k), _slice(colours, j, k), _slice(kinds, j, k), _slice(own, j, k))
+            add_lines(s, lines[j:k], _slice(links, j, k), _slice(colours, j, k), _slice(kinds, j, k), _slice(own, j, k), times = _runs_slice(times, j, k))
             j = k
 
 def _update_data(data: dict) -> dict:
@@ -645,15 +694,29 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
     """One bridge message (`private/feature/bridge.axl`) into the run `s`:
     a build's first frame (or a retried attempt's) starts its own counts,
     its end folds it to a row (`end_build`), each timed by the message's
-    `ms` where it has one (else `now_ms`), from the run's start. A field not of its type is
-    left out (`_field`), and a file a message names is followed only in
-    the task history (`_kept_file`)."""
+    `ms` where it has one (else `now_ms`), from the run's start; the lines
+    it carries timed by their own (`times`), else by that `ms`
+    (`arrived_ms`), or none where it has none; the echo is timed at the
+    run's start (`ms` 0), before anything it printed; the run's task's
+    start by the `task`'s `ms` (`task_start_ms`, which the header counts
+    from, as the column and the closing line do; the runtime sends it as
+    the task starts, before any hook), and its clock by a message's
+    `epoch_ms` (its wall clock as sent, so `bridge_epoch_ms`, the wall
+    clock at `ms` 0, is `epoch_ms - ms`). A field not of its type is left
+    out (`_field`), and a file a message names is followed only in the
+    task history (`_kept_file`)."""
     kind = message["t"]
+    s["arrived_ms"] = None
     if type(message.get("ms")) == "int":
         # Timed as the child sent it, so a run read back times its builds
-        # as they ran.
+        # and lines as they came.
         now_ms = s.get("start_ms", 0) + message["ms"]
         s["last_ms"] = now_ms
+        s["arrived_ms"] = message["ms"]
+        if type(message.get("epoch_ms")) == "int":
+            s["bridge_epoch_ms"] = message["epoch_ms"] - message["ms"]
+        if kind == "task":
+            s["task_start_ms"] = now_ms
     if kind in ("task", "echo") and s.get("phase") == _STARTING:
         # Its task has started: no longer starting, though no build may
         # ever say what it does.
@@ -666,7 +729,7 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
     elif kind == "echo":
         echo = _echo_line(child, message)
         if echo != None:
-            add_lines(s, [echo], colours = [term_text.c("muted") + echo + "\x1b[0m"], cli = True)
+            add_lines(s, [echo], colours = [term_text.c("muted") + echo + "\x1b[0m"], cli = True, times = [(0, 1)])
             s["echo"] = echo
 
             # The header's command now whole, redacted as the history has it.
@@ -691,9 +754,9 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
         # for a run with no record of its own.
         child["exit"] = {"code": _field(message, "code", "int"), "cancelled": _field(message, "cancelled", "bool", False), "closing_line_printed": _field(message, "closing_line_printed", "bool", False)}
     elif kind == "cli":
-        cli = _cli_lists(message.get("lines"), clean)
+        cli = _cli_lists(message.get("lines"), clean, message.get("times"))
         _unreceived(s, max(0, _field(message, "dropped", "int", 0)))
-        add_arrived(s, cli, ([], None, None, None, None, []))
+        add_arrived(s, cli, ([], None, None, None, None, [], None))
     elif kind == "cut":
         # Its `ui.jsonl` stopped keeping messages here (read back): what
         # came after is not in it, which its header says too.
@@ -712,7 +775,7 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
         if frame[4] and True in frame[4]:
             child["bazel_seen"] = True
         _unreceived(s, max(0, _field(message, "dropped", "int", 0)))
-        add_arrived(s, _cli_lists(message.get("cli"), clean), frame)
+        add_arrived(s, _cli_lists(message.get("cli"), clean, message.get("cli_times")), frame)
         s["all_actions"] = _field(message, "all_actions", "bool", True)
         progress = _field(message, "progress", "list", [])
         if progress and _all(progress, "string"):
@@ -920,8 +983,20 @@ def start_run(state: dict, ctx, command: dict, now_ms: int, task_id = None):
     state["mode"] = "run"
     return None
 
+def task_elapsed_ms(run: dict) -> int | None:
+    """How long a run's task has gone, in ms by the TUI's clock, as its
+    header, its block's line and the prompt's running row show it: from
+    its task's start (`task_start_ms`, the `task` message's time, else the
+    run's spawn); None while it is starting (`Starting…`), so the count
+    first shows 0s and never steps back."""
+    if not run.get("ended", False) and run.get("phase") == _STARTING:
+        return None
+    return max(0, run.get("now_ms", 0) - run.get("task_start_ms", run.get("start_ms", 0)))
+
 tui_child = namespace(
     CUT_NOTE = CUT_NOTE,
+    task_elapsed_ms = task_elapsed_ms,
+    testonly_take_output = _take_output,
     run_record = run_record,
     task_id_form = _task_id_form,
     task_words = task_words,

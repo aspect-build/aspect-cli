@@ -20,12 +20,19 @@
 //! and sends the child SIGWINCH, which takes it ([`listen_for_resizes`]).
 //! The task's AXL sees the bridge as `ctx.std.bridge` ([`Bridge`]):
 //! `send()` writes a message, one JSON object a line, to the descriptor,
-//! and to `ui.jsonl` in the run's history entry (the owner's alone), both
-//! redacted of the run's secrets as its output files are (the runtime's one
-//! set, [`crate::out::secrets`], which the CLI notes as it starts, a run
-//! that keeps no history included), so what the TUI shows live is what it
-//! shows reopened; `cli_lines()` drains the feed and `cli_dropped()` counts
-//! what it let go. What is sent before the history entry is known (a `view`
+//! and to `ui.jsonl` in the run's history entry (the owner's alone). Each
+//! message is stamped with when it was sent ([`Writer::stamp`]: `ms` since
+//! the bridge was accepted, and on some, `epoch_ms`, the wall clock then),
+//! and redacted of the run's secrets as its output files are (the
+//! runtime's one set, [`crate::out::secrets`], which the CLI notes as it
+//! starts, a run that keeps no history included), so what the TUI shows
+//! live is what it shows reopened. Each line a message carries is timed
+//! by when it ended (`times`: the CLI's lines in
+//! [`crate::engine::std::term::lines_linked_and_coloured`], Bazel's in
+//! `build.output_feed()` with [`ms_at`]), not when it was sent. As the
+//! task starts, [`send_task_start`] sends `task` and the command's `echo`.
+//! `cli_lines()` drains the feed and `cli_dropped()` counts what it let
+//! go. What is sent before the history entry is known (a `view`
 //! as the task starts) is held and written to `ui.jsonl` first once it is.
 //! `ui.jsonl` keeps at most [`MAX_UI_LOG`] bytes: past them a
 //! `{"t": "cut", "max_bytes": N}` line ends it, but for the `exit` after
@@ -38,8 +45,8 @@
 //! task's secrets, so one the feed cut ends short of a secret it split
 //! ([`Feed::drain_with`]), and `redact()` lets `feature/bridge.axl` redact
 //! a line before it cuts one. At the process's end [`finish`] sends what is
-//! left of the feed (`{"t": "cli", "lines": ...}`, split to stay under
-//! [`MAX_MESSAGE_BYTES`] each) and then `{"t": "exit", "code": N,
+//! left of the feed (`{"t": "cli", "lines": ..., "times": ...}`, split to
+//! stay under [`MAX_MESSAGE_BYTES`] each) and then `{"t": "exit", "code": N,
 //! "cancelled": B, "closing_line_printed": C}`.
 //!
 //! Writes are whole lines under one process-wide lock, and block while the
@@ -278,6 +285,9 @@ pub fn fd_open(fd: RawFd) -> bool {
 /// The bridge this process accepted.
 struct Accepted {
     offer: Offer,
+    /// When it was accepted: the `ms` of every message and line counts
+    /// from it ([`ms_at`]).
+    started: std::time::Instant,
     writer: Mutex<Writer>,
     /// The CLI's own output, for `cli_lines()` and [`finish`].
     feed: Arc<Feed>,
@@ -286,6 +296,8 @@ struct Accepted {
 /// The bridge's write end and the run's `ui.jsonl`.
 struct Writer {
     out: File,
+    /// Whether a message was stamped yet: the first carries `epoch_ms`.
+    stamped: bool,
     /// The reader went (`EPIPE`): nothing more is written to `out`.
     gone: bool,
     /// The run's `ui.jsonl`, once its history entry is known.
@@ -348,12 +360,36 @@ impl Writer {
     fn new(out: File) -> Writer {
         Writer {
             out,
+            stamped: false,
             gone: false,
             ui: None,
             ui_failed: false,
             early: vec![],
             early_bytes: 0,
             early_cut: false,
+        }
+    }
+
+    /// Stamp `message`, an object, with when it is sent: `ms`, the
+    /// milliseconds since `started` (when the bridge was accepted,
+    /// [`Accepted::started`]), on every message, so a
+    /// run read back times its builds as they came; and `epoch_ms`, the
+    /// wall clock (ms since 1970) at this same moment, on the first, the
+    /// `task` and the `exit`, so a reader tells the time of day of any `ms`
+    /// (`epoch_ms - ms` is the wall clock at `ms` 0) though one of them be
+    /// lost. One clock for every message, whether the task's AXL or the
+    /// runtime sent it.
+    fn stamp(&mut self, message: &mut serde_json::Value, started: std::time::Instant) {
+        let now = std::time::SystemTime::now();
+        let ms = ms_since(std::time::Instant::now(), started);
+        let clocked = !std::mem::replace(&mut self.stamped, true)
+            || matches!(message["t"].as_str(), Some("task" | "exit"));
+        message["ms"] = ms.into();
+        if clocked {
+            let epoch = now
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            message["epoch_ms"] = epoch.into();
         }
     }
 
@@ -444,9 +480,11 @@ pub fn accept(offer: Offer) {
     // SAFETY: the descriptor is open ([`judge`]) and is this process's to
     // own from now on.
     let out = unsafe { File::from_raw_fd(offer.fd) };
+    let started = std::time::Instant::now();
     if ACCEPTED
         .set(Accepted {
             offer,
+            started,
             writer: Mutex::new(Writer::new(out)),
             feed: Arc::new(Feed::default()),
         })
@@ -455,6 +493,19 @@ pub fn accept(offer: Offer) {
     {
         crate::theme::learn_background(bg);
     }
+}
+
+/// `at` as the `ms` a bridged child's messages are stamped with: the
+/// milliseconds since it accepted its bridge, 0 for an instant before it.
+/// None for a process that is no bridged child.
+pub fn ms_at(at: std::time::Instant) -> Option<u64> {
+    Some(ms_since(at, ACCEPTED.get()?.started))
+}
+
+/// `at` in ms since `started`, 0 for an instant before it: the `ms` a
+/// bridged child's messages and lines are timed by.
+pub(crate) fn ms_since(at: std::time::Instant, started: std::time::Instant) -> u64 {
+    at.saturating_duration_since(started).as_millis() as u64
 }
 
 /// The offer this process accepted, if it is a bridged child.
@@ -499,13 +550,13 @@ pub(crate) fn route(fd: i32, bytes: &[u8]) -> bool {
 }
 
 /// Send `message` as one line, to the bridge and to the run's `ui.jsonl`
-/// (held for it until the run's history entry is known): the line written
-/// whole, waiting while the pipe is full. A reader gone is no error: the
-/// line still goes to `ui.jsonl`. Nothing once [`finish`]
-/// has sent the end, or in a process that is no bridged child. A `build`
-/// or `view` message notes that the run has its run view
-/// ([`has_view`]).
-pub fn send(message: &serde_json::Value) -> std::io::Result<()> {
+/// (held for it until the run's history entry is known), stamped with when
+/// it was sent ([`Writer::stamp`]): the line written whole, waiting while
+/// the pipe is full. A reader gone is no error: the line still goes to
+/// `ui.jsonl`. Nothing once [`finish`] has sent the end, or in a process
+/// that is no bridged child. A `build` or `view` message notes that the run
+/// has its run view ([`has_view`]).
+pub fn send(message: serde_json::Value) -> std::io::Result<()> {
     let Some(a) = ACCEPTED.get() else {
         return Ok(());
     };
@@ -516,7 +567,7 @@ pub fn send(message: &serde_json::Value) -> std::io::Result<()> {
         HAS_VIEW.store(true, Ordering::SeqCst);
     }
     let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
-    write_line(&mut writer, message)
+    write_line(&mut writer, message, a.started)
 }
 
 /// Set once this bridged child sent a `build` or `view` message: the
@@ -570,15 +621,21 @@ pub fn display() -> Option<&'static str> {
     Some(TASK_DISPLAY.get().copied().unwrap_or("pane"))
 }
 
-/// [`send`]'s write, under the writer's lock: redacted of the run's
-/// secrets ([`crate::out::secrets`]: its typed variables' values from the
-/// start, its secret flags' once its flags are read), to `ui.jsonl`
-/// ([`Writer::keep`]) and to the bridge, so the TUI shows live what a run
-/// reopened shows.
-fn write_line(writer: &mut Writer, message: &serde_json::Value) -> std::io::Result<()> {
+/// [`send`]'s write, under the writer's lock: stamped ([`Writer::stamp`],
+/// `ms` since `started`, the bridge's [`Accepted::started`]),
+/// redacted of the run's secrets ([`crate::out::secrets`]: its typed
+/// variables' values from the start, its secret flags' once its flags are
+/// read), to `ui.jsonl` ([`Writer::keep`]) and to the bridge, so the TUI
+/// shows live what a run reopened shows.
+fn write_line(
+    writer: &mut Writer,
+    mut message: serde_json::Value,
+    started: std::time::Instant,
+) -> std::io::Result<()> {
     open_ui(writer);
-    let shown = redacted(message, &crate::out::secrets());
-    let message = shown.as_ref().unwrap_or(message);
+    writer.stamp(&mut message, started);
+    let shown = redacted(&message, &crate::out::secrets());
+    let message = shown.as_ref().unwrap_or(&message);
     let line = json_line(message)?;
     writer.keep(message);
     if writer.gone {
@@ -635,9 +692,17 @@ const PROTOCOL_FIELDS: &[(&str, &[&str])] = &[
     ("task", &["id"]),
     (
         "frame",
-        &["kinds", "bazel", "seqs", "dropped", "all_actions"],
+        &[
+            "kinds",
+            "bazel",
+            "seqs",
+            "times",
+            "cli_times",
+            "dropped",
+            "all_actions",
+        ],
     ),
-    ("cli", &["dropped"]),
+    ("cli", &["dropped", "times"]),
     ("events", &["path"]),
     ("attempt_end", &["exit_code"]),
     ("end", &["log", "log_kept"]),
@@ -647,7 +712,7 @@ const PROTOCOL_FIELDS: &[(&str, &[&str])] = &[
 ];
 
 /// The fields every kind of message keeps: what it is and when it was sent.
-const ALWAYS_KEPT_FIELDS: &[&str] = &["t", "ms"];
+const ALWAYS_KEPT_FIELDS: &[&str] = &["t", "ms", "epoch_ms"];
 
 /// A tip's fields that say what it is, kept; its others (`title`, `body`,
 /// `key`, which Bazel's output can give, `vars` and the like) are redacted,
@@ -816,10 +881,11 @@ pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
 static CLI_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// The CLI's own lines since the last drain, each `[line, links, coloured,
-/// seq]` (`term::lines_linked_and_coloured`), a line the feed cut ending
-/// short of any of `secrets` it split ([`Feed::drain_with`]); with `ended`,
-/// a line still being written too. Those the feed let go meanwhile are
-/// added to [`CLI_DROPPED`]. Empty in a process that is no bridged child.
+/// seq, ms]` (`term::lines_linked_and_coloured`), `ms` when it ended, a
+/// line the feed cut ending short of any of `secrets` it split
+/// ([`Feed::drain_with`]); with `ended`, a line still being written too.
+/// Those the feed let go meanwhile are added to [`CLI_DROPPED`]. Empty in
+/// a process that is no bridged child.
 fn cli_lines(ended: bool, secrets: &[String]) -> Vec<serde_json::Value> {
     let Some(a) = ACCEPTED.get() else {
         return vec![];
@@ -830,7 +896,7 @@ fn cli_lines(ended: bool, secrets: &[String]) -> Vec<serde_json::Value> {
     }
     let drained = a.feed.drain_with(secrets);
     CLI_DROPPED.fetch_add(drained.dropped, Ordering::SeqCst);
-    match crate::engine::std::term::lines_linked_and_coloured(drained) {
+    match crate::engine::std::term::lines_linked_and_coloured(drained, a.started) {
         serde_json::Value::Array(lines) => lines,
         _ => vec![],
     }
@@ -841,8 +907,8 @@ fn json_len(value: &serde_json::Value) -> usize {
     serde_json::to_vec(value).map_or(0, |v| v.len())
 }
 
-/// `entry`, a CLI line (`[line, links, coloured, seq]`), cut to take at
-/// most `room` bytes of JSON where it alone would take more: its text
+/// `entry`, a CLI line (`[line, links, coloured, seq, ms]`), cut to take
+/// at most `room` bytes of JSON where it alone would take more: its text
 /// redacted of `secrets` whole ([`crate::out::redact_shown`]), as a cut
 /// could split one where no later redaction would find it, then cut to a
 /// share of `room` (no character is more than eight bytes as JSON writes
@@ -862,9 +928,11 @@ fn fit_line(entry: &mut serde_json::Value, room: usize, secrets: &[String]) {
     parts[2] = serde_json::Value::String(cut);
 }
 
-/// `lines` as `{"t": "cli", "lines": [...]}` messages whose lines take at
-/// most `cap` bytes of JSON each: a burst as several, a line longer than
-/// one cut, redacted of `secrets` first ([`fit_line`]). `dropped`, when
+/// `lines` (`[line, links, coloured, seq, ms]` each) as `{"t": "cli",
+/// "lines": [...], "times": [...]}` messages, each line as the wire has it
+/// and their times as runs ([`take_times`]), whose lines take at most
+/// `cap` bytes of JSON each: a burst as several, a line longer than one
+/// cut, redacted of `secrets` first ([`fit_line`]). `dropped`, when
 /// there are any, goes on the first as `dropped`: the feed let go the
 /// oldest of its lines, before these; with no lines and nothing dropped,
 /// none.
@@ -894,14 +962,35 @@ fn cli_messages(
     batches
         .into_iter()
         .enumerate()
-        .map(|(i, lines)| {
-            let mut message = serde_json::json!({"t": "cli", "lines": lines});
+        .map(|(i, mut lines)| {
+            let times = take_times(&mut lines);
+            let mut message = serde_json::json!({"t": "cli", "lines": lines, "times": times});
             if i == 0 && dropped > 0 {
                 message["dropped"] = dropped.into();
             }
             message
         })
         .collect()
+}
+
+/// The times of `entries` (each a CLI line, `[line, links, coloured, seq,
+/// ms]`, its `ms` when it ended) as runs, `[[ms, count], ...]` in order, a
+/// run of lines ended in the same millisecond one pair; each entry left as
+/// a message carries it, `[line, links, coloured, seq]`.
+fn take_times(entries: &mut [serde_json::Value]) -> serde_json::Value {
+    let mut runs: Vec<(u64, u64)> = vec![];
+    for entry in entries.iter_mut() {
+        let ms = entry
+            .as_array_mut()
+            .and_then(|parts| parts.pop())
+            .and_then(|m| m.as_u64())
+            .unwrap_or_default();
+        match runs.last_mut() {
+            Some((last, n)) if *last == ms => *n += 1,
+            _ => runs.push((ms, 1)),
+        }
+    }
+    serde_json::json!(runs)
 }
 
 /// End the bridge, once, after everything this process prints: what is
@@ -943,19 +1032,19 @@ pub fn finish_with(wait: bool, code: u8, cancelled: bool) {
     if FINISHED.swap(true, Ordering::SeqCst) {
         return;
     }
-    send_cli_lines(&mut writer);
-    let _ = write_line(&mut writer, &exit_message(code, cancelled));
+    send_cli_lines(&mut writer, a.started);
+    let _ = write_line(&mut writer, exit_message(code, cancelled), a.started);
 }
 
 /// What is left of the CLI's own output, as [`cli_messages`] of at most
 /// [`MAX_MESSAGE_BYTES`] each, under the writer's lock.
-fn send_cli_lines(writer: &mut Writer) {
+fn send_cli_lines(writer: &mut Writer, started: std::time::Instant) {
     open_ui(writer);
     let secrets = crate::out::secrets();
     let lines = cli_lines(true, &secrets);
     let dropped = CLI_DROPPED.swap(0, Ordering::SeqCst);
     for message in cli_messages(lines, dropped, MAX_MESSAGE_BYTES, &secrets) {
-        let _ = write_line(writer, &message);
+        let _ = write_line(writer, message, started);
     }
 }
 
@@ -1208,8 +1297,8 @@ pub fn before_exec() {
     if FINISHED.load(Ordering::SeqCst) {
         return;
     }
-    send_cli_lines(&mut writer);
-    let _ = write_line(&mut writer, &serde_json::json!({"t": "replaced"}));
+    send_cli_lines(&mut writer, a.started);
+    let _ = write_line(&mut writer, serde_json::json!({"t": "replaced"}), a.started);
 }
 
 /// Whether the run was stopped as its root token records it (a SIGINT,
@@ -1231,10 +1320,29 @@ fn exit_message(code: u8, cancelled: bool) -> serde_json::Value {
     serde_json::json!({"t": "exit", "code": code, "cancelled": cancelled, "closing_line_printed": printed})
 }
 
+/// Tell the TUI that this bridged child's task `id` started: `{"t":
+/// "task", "id": id}`, then its echo, `{"t": "echo", "cwd", "argv",
+/// "typed_argv"}` (the folder it runs in and its command line as the
+/// history keeps it, and as typed where the TUI's variables gave it
+/// values), sent by the runtime as the task starts, before any pre-task
+/// or idle hook runs: the `task` message's `ms` is the start its run's
+/// times count from. Nothing in a process that is no bridged child.
+pub fn send_task_start(id: &str, argv: Vec<String>, typed_argv: Vec<String>) {
+    if ACCEPTED.get().is_none() {
+        return;
+    }
+    let _ = send(serde_json::json!({"t": "task", "id": id}));
+    let cwd = std::env::current_dir()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ =
+        send(serde_json::json!({"t": "echo", "cwd": cwd, "argv": argv, "typed_argv": typed_argv}));
+}
+
 /// Send `{"t": "terminal"}` and end the bridge: the task this child was
 /// asked to run needs the terminal, which the TUI gives it instead.
 pub fn refuse_for_terminal() {
-    let _ = send(&serde_json::json!({"t": "terminal"}));
+    let _ = send(serde_json::json!({"t": "terminal"}));
     FINISHED.store(true, Ordering::SeqCst);
 }
 
@@ -1258,6 +1366,8 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
     /// Send `message` to the TUI: JSON-encoded as one line, written whole
     /// (waiting while the TUI is behind), and kept in the run's history
     /// entry (`ui.jsonl`). Once the TUI stopped reading it goes only there.
+    /// The runtime sets its `ms` (and the first message's `epoch_ms`):
+    /// when it was sent, on the one clock every message is timed by.
     fn send<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] message: Value<'v>,
@@ -1266,19 +1376,20 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
         if message.get_type() != "dict" {
             anyhow::bail!("send() takes a dict, got '{}'", message.get_type());
         }
-        send(&message.to_json_value()?)?;
+        send(message.to_json_value()?)?;
         Ok(NoneType)
     }
 
     /// The lines the CLI wrote since the last call (its console's, `print()`,
     /// diagnostics, the task's own `ctx.std.io` writes and its children's
-    /// output), each `[line, links, coloured, seq]`: `line` with its escape
-    /// sequences stripped, `links` its OSC 8 links as `[start, end, url]` by
-    /// character, `coloured` the same text with its colour kept, and `seq`
-    /// its place in the order lines arrived, counted with `output_feed()`'s
-    /// `seqs`. A line past 64 KiB is cut as it is written, ending short of
-    /// any part of the task's secret values the cut split. What is left at
-    /// the end goes to the TUI by itself.
+    /// output), each `[line, links, coloured, seq, ms]`: `line` with its
+    /// escape sequences stripped, `links` its OSC 8 links as `[start, end,
+    /// url]` by character, `coloured` the same text with its colour kept,
+    /// `seq` its place in the order lines arrived, counted with
+    /// `output_feed()`'s `seqs`, and `ms` when it ended, in the `ms` of the
+    /// bridge's messages. A line past 64 KiB is cut as it is written,
+    /// ending short of any part of the task's secret values the cut split.
+    /// What is left at the end goes to the TUI by itself.
     ///
     /// With `max_chars`, a line whose entry alone would take more than that
     /// as JSON is cut to fit, `…` where it was cut, its links dropped and its
@@ -1321,32 +1432,6 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<String> {
         this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
         Ok(crate::out::redact_shown(text, &crate::out::secrets()).into_owned())
-    }
-
-    /// The command line this run was started with, as the task history
-    /// keeps it: the program first, each secret flag's value redacted, and
-    /// each value the TUI's variables gave it.
-    fn command_line<'v>(
-        this: Value<'v>,
-        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Vec<String>> {
-        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
-        Ok(crate::engine::store::Env::from_eval(eval)?
-            .history
-            .shown_command_line())
-    }
-
-    /// For a run the TUI typed with variables, its words as typed, redacted
-    /// as `command_line()` is but for each word that names a variable
-    /// (`$TOKEN`), kept as typed; empty for any other run.
-    fn typed_command_line<'v>(
-        this: Value<'v>,
-        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Vec<String>> {
-        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
-        Ok(crate::engine::store::Env::from_eval(eval)?
-            .history
-            .shown_typed_command_line())
     }
 
     /// How many of the CLI's lines were let go since the last call, unsent:
@@ -1588,28 +1673,51 @@ mod tests {
         );
     }
 
-    /// A burst goes as several messages, each within the cap, in order; a
-    /// line too long for one is cut, its links and colour dropped; what
-    /// was dropped (let go before them) rides on the first; nothing at all
-    /// sends nothing.
+    /// A burst goes as several messages, each within the cap, in order,
+    /// each line's time in its message's runs (`times`), the line itself
+    /// as the wire has it; a line too long for one is cut, its links and
+    /// colour dropped; what was dropped (let go before them) rides on the
+    /// first; nothing at all sends nothing.
     #[test]
     fn cli_lines_go_as_messages_within_the_cap() {
         let line = |text: &str, seq: u64| {
-            serde_json::json!([text, [[0, 1, "https://x"]], format!("\x1b[31m{text}"), seq])
+            serde_json::json!([
+                text,
+                [[0, 1, "https://x"]],
+                format!("\x1b[31m{text}"),
+                seq,
+                100 * (seq / 3)
+            ])
         };
         let lines: Vec<_> = (0..10).map(|i| line(&"x".repeat(30), i)).collect();
         let cap = 200;
         let messages = cli_messages(lines, 0, cap, &[]);
         assert!(messages.len() > 1, "{messages:?}");
         let mut seqs = vec![];
+        let mut times = vec![];
         for m in &messages {
             assert_eq!(m["t"], "cli");
             assert!(m.get("dropped").is_none());
             let taken = m["lines"].as_array().unwrap();
             assert!(taken.iter().map(json_len).sum::<usize>() <= cap, "{m}");
+            assert!(
+                taken.iter().all(|l| l.as_array().unwrap().len() == 4),
+                "{m}"
+            );
             seqs.extend(taken.iter().map(|l| l[3].as_u64().unwrap()));
+            let runs = m["times"].as_array().unwrap();
+            for w in runs.windows(2) {
+                assert_ne!(w[0][0], w[1][0], "a run is one pair: {m}");
+            }
+            for run in runs {
+                times.extend(std::iter::repeat_n(
+                    run[0].as_u64().unwrap(),
+                    run[1].as_u64().unwrap() as usize,
+                ));
+            }
         }
         assert_eq!(seqs, (0..10).collect::<Vec<_>>());
+        assert_eq!(times, (0..10).map(|s| 100 * (s / 3)).collect::<Vec<_>>());
         let messages = cli_messages(
             (0..10).map(|i| line(&"x".repeat(30), i)).collect(),
             4,
@@ -1632,7 +1740,7 @@ mod tests {
 
         assert_eq!(
             cli_messages(vec![], 2, cap, &[]),
-            vec![serde_json::json!({"t": "cli", "lines": [], "dropped": 2})]
+            vec![serde_json::json!({"t": "cli", "lines": [], "times": [], "dropped": 2})]
         );
         assert!(cli_messages(vec![], 0, cap, &[]).is_empty());
     }
@@ -1766,6 +1874,44 @@ mod tests {
                 serde_json::json!({"t": "exit", "code": 0}),
             ]
         );
+    }
+
+    /// Every message is stamped with `ms` on the writer's one clock, never
+    /// going back, a stamp the sender set replaced; the first, the `task`
+    /// and the `exit` carry `epoch_ms`, the wall clock as each was sent.
+    #[test]
+    fn messages_are_stamped_on_one_clock() {
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let mut writer = writer();
+        let started = std::time::Instant::now();
+        let mut first = serde_json::json!({"t": "view", "ms": 999999});
+        let mut second = serde_json::json!({"t": "cli", "lines": []});
+        let mut task = serde_json::json!({"t": "task", "id": "x"});
+        let mut exit = serde_json::json!({"t": "exit", "code": 0});
+        writer.stamp(&mut first, started);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        writer.stamp(&mut second, started);
+        writer.stamp(&mut task, started);
+        writer.stamp(&mut exit, started);
+        let (a, b) = (
+            first["ms"].as_u64().unwrap(),
+            second["ms"].as_u64().unwrap(),
+        );
+        assert!(a < 999999 && b >= a + 5, "{a} {b}");
+        let epoch = first["epoch_ms"].as_u64().unwrap();
+        assert!(
+            epoch + 1000 >= before && epoch <= before + 1000,
+            "{epoch} {before}"
+        );
+        assert!(second.get("epoch_ms").is_none());
+        for later in [&task, &exit] {
+            let at = later["epoch_ms"].as_u64().unwrap() - later["ms"].as_u64().unwrap();
+            let start = epoch - a;
+            assert!(at.abs_diff(start) <= 2, "one clock: {at} {start}");
+        }
     }
 
     /// `ui.jsonl` is made the owner's alone, whatever the umask allows.

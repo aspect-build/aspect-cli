@@ -8,28 +8,30 @@ its running actions) and sends the TUI what its run view needs instead, a
 JSON object a line on a pipe of its own (`bridge.send`, which also keeps
 each line in the run's `ui.jsonl`, for reading the run back exactly as it
 was shown). Each object's `t` says what it is, and `ms` when it was sent,
-in milliseconds from when the feature started, so a run read back times
-its builds as they ran:
+in milliseconds from when the run's process took its bridge, which the
+runtime stamps on every message; the first, the `task` and the `exit`
+carry `epoch_ms` too, the wall clock as each was sent (`epoch_ms - ms`
+the wall clock at `ms` 0). A message's lines carry their own times,
+`times`, as runs `[[ms, count], ...]` in order: when each line ended,
+which the CLI may send well after (a task busy in its own code drains
+them late); so a run read back times its lines and builds as they came.
+The feature sends:
 
-- `task`, with `id`: the run's task ID, first;
-- `echo`, with `cwd`, `argv` and `typed_argv`: the folder the run runs in
-  and its command line as the task history keeps it (secrets redacted,
-  and a value the TUI's variables gave it), which the TUI shows as the
-  console's first line, as a shell would echo it; and, for a run the TUI
-  typed with variables, its words as typed, a word naming a variable kept
-  so (`$TOKEN`), which the TUI shows and recalls it by;
 - `frame`, with `lines` (Bazel's console's new lines, after its stages, a
   burst split over several frames), `links`, `colours`, `kinds`, `bazel`
-  and `seqs` (each line's, at the same index), `dropped` (lines let go
-  before this burst's, on its first frame), `progress` (Bazel's progress area) and `cli` (the CLI's
-  own lines since the last message, `[line, links, coloured, seq]` each),
-  as `build.output_feed()` and `bridge.cli_lines()` have them: one counter
-  numbers both, so the TUI puts them in the order they arrived; and
-  `all_actions`, whether the build reports every action's event;
-- `cli`, with `lines` and maybe `dropped`: the CLI's own lines while no
-  build draws frames (and, from the runtime, the last of them as the
-  process ends), and how many the CLI let go unsent before them (on the
-  first message of a burst);
+  and `seqs` (each line's, at the same index), `times` (their runs, sent
+  where every line has a time, as in a bridged child each has), `dropped`
+  (lines let go before this burst's, on its first frame), `progress`
+  (Bazel's progress area), `cli` (the CLI's own lines since the last
+  message, `[line, links, coloured, seq]` each) and `cli_times` (their
+  runs), as `build.output_feed()` and `bridge.cli_lines()` have them:
+  one counter numbers both, so the TUI puts them in the order they
+  arrived; and `all_actions`, whether the build reports every action's
+  event;
+- `cli`, with `lines`, `times` and maybe `dropped`: the CLI's own lines
+  while no build draws frames (and, from the runtime, the last of them as
+  the process ends), their times, and how many the CLI let go unsent
+  before them (on the first message of a burst);
 - `events`, with `path`: the task history's copy of a build's event
   stream (`build.build_events_file`; every build of a bridged child has
   one, asked for or not, so a `--build_event_binary_file` from the user's
@@ -55,7 +57,15 @@ its builds as they ran:
 - `tips`, with `tips`: the task's tips as they stand
   (`SURFACE_TUI`'s), when they change.
 
-The runtime itself sends `build` (with `verb`, before it starts a Bazel
+The runtime itself sends `task`, with `id`, the run's task ID, as the
+task starts, before any pre-task or idle hook runs (its `ms` the start
+the run's times count from), then `echo`, with `cwd`, `argv` and
+`typed_argv`: the folder the run runs in and its command line as the
+task history keeps it (secrets redacted, and a value the TUI's variables
+gave it), which the TUI shows as the console's first line, as a shell
+would echo it, and, for a run the TUI typed with variables, its words as
+typed, a word naming a variable kept so (`$TOKEN`), which the TUI shows
+and recalls it by. It sends `build` (with `verb`, before it starts a Bazel
 build, test, run, coverage or mobile-install: the TUI gives the run its
 run view from there; and `option_origins`: the build's options and where
 each came from, as its history folder keeps them,
@@ -77,7 +87,6 @@ would no longer find it.
 
 load("@aspect//bazel.axl", "BazelTrait", "ExecLogHook")
 load("@aspect//traits.axl", "Phases")
-load("@std//time.axl", "monotonic")
 load("../lib/aspect_flags.axl", "publish_all_actions_unless_sent_out")
 load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
@@ -146,8 +155,26 @@ def _cut(text: str, room: int, redact) -> str:
         text = redact(text)
     return text[:max(1, room // 8)] + "…"
 
+def runs(times: list) -> list:
+    """`times`, a time a line, as runs `[[ms, count], ...]` in order: lines
+    that ended in the same millisecond one pair, so a burst costs one."""
+    out = []
+    for ms in times:
+        if out and out[-1][0] == ms:
+            out[-1][1] += 1
+        else:
+            out.append([ms, 1])
+    return out
+
+def _wire(entries: list) -> tuple:
+    """CLI lines (`bridge.cli_lines()`'s `[line, links, coloured, seq,
+    ms]`) as a message carries them: `(entries, times)`, each entry
+    `[line, links, coloured, seq]` and their times as `runs`."""
+    return [e[:4] for e in entries], runs([e[4] for e in entries])
+
 def _cli_cost(entry: list, room: int, redact) -> int:
-    """What a CLI line (`[line, links, coloured, seq]`) costs a message as
+    """What a CLI line (`[line, links, coloured, seq, ms]`, its `ms` left
+    off the wire, `_wire`) costs a message as
     JSON, the line cut in place (its colour and links dropped) where it
     alone would pass `room`, redacted first (`_cut`)."""
     cost = len(json.encode(entry))
@@ -160,21 +187,27 @@ def _cli_cost(entry: list, room: int, redact) -> int:
 
 def cli_messages(cli: list, cap = _FRAME_CHARS, redact = None) -> list:
     """The CLI's own lines (`bridge.cli_lines()`) as `cli` messages of at
-    most `cap` characters each, as JSON writes them: a burst as several, a
-    line longer than one cut, redacted whole first by `redact` (a function
-    of a string, `bridge.redact`), when given."""
+    most `cap` characters each, as JSON writes them, with their times
+    (`_wire`): a burst as several, a line longer than one cut, redacted
+    whole first by `redact` (a function of a string, `bridge.redact`),
+    when given."""
     entries = [list(e) for e in cli]
+
+    def message(part):
+        lines, times = _wire(part)
+        return {"t": "cli", "lines": lines, "times": times}
+
     out = []
     at, size = 0, 0
     for i in range(len(entries)):
         # The list's comma and space beside each, and its brackets.
         cost = _cli_cost(entries[i], cap - 4, redact) + 2
         if i > at and size + cost > cap - 2:
-            out.append({"t": "cli", "lines": entries[at:i]})
+            out.append(message(entries[at:i]))
             at, size = i, 0
         size += cost
     if at < len(entries):
-        out.append({"t": "cli", "lines": entries[at:]})
+        out.append(message(entries[at:]))
     return out
 
 def frames(feed: dict, cli: list = [], cap = _FRAME_CHARS, all_actions = True, redact = None) -> list:
@@ -183,21 +216,24 @@ def frames(feed: dict, cli: list = [], cap = _FRAME_CHARS, all_actions = True, r
     lines, colours, links and the progress area, as JSON writes them,
     escapes and all: Bazel's lines and the CLI's in the order they arrived
     (by their numbers), cut into consecutive frames, so each frame holds a
-    stretch of both; a line longer than one frame cut (its colour and
-    links dropped), redacted whole first by `redact` (a function of a
-    string, `bridge.redact`), when given; the lines dropped (the oldest of
-    the drain, let go before these) on the first, so a reader counts them
-    where they were."""
+    stretch of both, each with its lines' times (`cli_times`, and `times`
+    where every Bazel line has one, `runs`); a line longer than one frame cut
+    (its colour and links dropped), redacted whole first by `redact` (a
+    function of a string, `bridge.redact`), when given; the lines dropped
+    (the oldest of the drain, let go before these) on the first, so a
+    reader counts them where they were."""
     lines = list(feed["lines"])
     links = list(feed.get("links") or [])
     colours = list(feed.get("colours") or [])
     kinds = list(feed.get("kinds") or [])
     own = list(feed.get("bazel") or [])
     seqs = list(feed.get("seqs") or [])
+    times = list(feed.get("times") or [])
     cli = [list(e) for e in cli]
 
     def frame(b, c, first):
-        return {
+        cli_lines, cli_times = _wire(cli[c[0]:c[1]])
+        message = {
             "t": "frame",
             "lines": lines[b[0]:b[1]],
             "links": links[b[0]:b[1]],
@@ -207,9 +243,13 @@ def frames(feed: dict, cli: list = [], cap = _FRAME_CHARS, all_actions = True, r
             "seqs": seqs[b[0]:b[1]],
             "dropped": feed["dropped"] if first else 0,
             "progress": feed["progress"],
-            "cli": cli[c[0]:c[1]],
+            "cli": cli_lines,
             "all_actions": all_actions,
         }
+        if len(times) == len(lines):
+            message["times"] = runs(times[b[0]:b[1]])
+        message["cli_times"] = cli_times
+        return message
 
     def bazel_cost(i):
         colour = colours[i] if i < len(colours) else ""
@@ -252,7 +292,6 @@ def _bridge_impl(ctx: FeatureContext):
     bridge = ctx.std.bridge
     if bridge == None:
         return
-    cwd = ctx.std.env.current_dir()
 
     state = {
         "followed": {},
@@ -265,12 +304,7 @@ def _bridge_impl(ctx: FeatureContext):
         "slowest_sent": None,
         "paths_sent": {},
         "published": {},
-        "t0": int(monotonic() * 1000),
     }
-
-    def send(message):
-        message["ms"] = int(monotonic() * 1000) - state["t0"]
-        bridge.send(message)
 
     def send_cli():
         messages = cli_messages(bridge.cli_lines(max_chars = _FRAME_CHARS), redact = bridge.redact)
@@ -280,7 +314,7 @@ def _bridge_impl(ctx: FeatureContext):
             messages = messages or [{"t": "cli", "lines": []}]
             messages[0]["dropped"] = dropped
         for message in messages:
-            send(message)
+            bridge.send(message)
 
     def send_spawns():
         now = {k: _copy(state["counts"][k]) for k in SPAWN_KEYS}
@@ -293,13 +327,13 @@ def _bridge_impl(ctx: FeatureContext):
         state["sent"] = now
         state["slowest_sent"] = slowest
         state["paths_sent"].update(paths)
-        send({"t": "spawns", "delta": d or {}, "actions": paths, "slowest": [list(s) for s in slowest]})
+        bridge.send({"t": "spawns", "delta": d or {}, "actions": paths, "slowest": [list(s) for s in slowest]})
 
     def send_tips(task_ctx):
         tips = collect_tips_sorted(task_ctx, surface = SURFACE_TUI)
         if tips != state["tips"]:
             state["tips"] = tips
-            send({"t": "tips", "tips": tips})
+            bridge.send({"t": "tips", "tips": tips})
 
     def drain(task_ctx, build):
         feed = build.output_feed()
@@ -309,13 +343,13 @@ def _bridge_impl(ctx: FeatureContext):
         path = build.build_events_file
         if path and path not in state["followed"]:
             state["followed"][path] = True
-            send({"t": "events", "path": path})
+            bridge.send({"t": "events", "path": path})
         cli = bridge.cli_lines(max_chars = _FRAME_CHARS)
         feed = dict(feed, dropped = feed["dropped"] + bridge.cli_dropped())
         if cli or feed["lines"] or feed["dropped"] or feed["progress"] != state["progress"]:
             state["progress"] = feed["progress"]
             for message in frames(feed, cli, all_actions = state["published"].get("all_actions", True), redact = bridge.redact):
-                send(message)
+                bridge.send(message)
         send_spawns()
 
     def _frame(task_ctx, build):
@@ -326,11 +360,9 @@ def _bridge_impl(ctx: FeatureContext):
 
     def _end(task_ctx, build):
         drain(task_ctx, build)
-        send({"t": "end", "log": build.output_log or "", "log_kept": build.output_log_kept, "errors": build.output_collected_errors()})
+        bridge.send({"t": "end", "log": build.output_log or "", "log_kept": build.output_log_kept, "errors": build.output_collected_errors()})
 
     def _pre(task_ctx):
-        send({"t": "task", "id": task_ctx.task.id})
-        send({"t": "echo", "cwd": cwd, "argv": bridge.command_line(), "typed_argv": bridge.typed_command_line()})
         send_cli()
 
     def _idle(task_ctx):
@@ -344,7 +376,7 @@ def _bridge_impl(ctx: FeatureContext):
         # The execution log is read to its end before an attempt ends; the
         # next one tells its actions apart afresh.
         send_spawns()
-        send({"t": "attempt_end", "exit_code": exit_code})
+        bridge.send({"t": "attempt_end", "exit_code": exit_code})
         state["counts"] = failure_records.new_counts()
         state["sent"] = {}
         state["slowest"] = {}
@@ -365,7 +397,7 @@ def _bridge_impl(ctx: FeatureContext):
         # update's data grows with the build.
         data = {k: update.data[k] for k in _UPDATE_KEYS if k in (update.data or {})}
         if data:
-            send({"t": "update", "data": data})
+            bridge.send({"t": "update", "data": data})
 
     t = ctx.traits[BazelTrait]
     t.output_display = "none"

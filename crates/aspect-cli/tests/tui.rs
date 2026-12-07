@@ -276,7 +276,9 @@ plain = task(implementation = _impl, summary = "x")
 
 /// A bridged child's messages go to fd 3 alone: its task's own first, then
 /// the CLI's lines (its own, as `[line, links, coloured, seq]`) and `exit`
-/// last, nothing of them on its stdout or stderr. Its record is its one,
+/// last, nothing of them on its stdout or stderr, each stamped with when
+/// it was sent (`ms`, never going back), the first, the task's and the
+/// exit with the wall clock then (`epoch_ms`). Its record is its one,
 /// its command line as typed, and its history entry keeps its output and
 /// the messages it sent (`ui.jsonl`).
 #[test]
@@ -318,6 +320,40 @@ fn a_bridged_child_reports_on_its_bridge_alone() {
     assert!(
         line[1].is_array() && line[2].is_string() && line[3].is_u64(),
         "[line, links, coloured, seq]: {line}"
+    );
+    let stamps: Vec<Option<u64>> = messages.iter().map(|m| m["ms"].as_u64()).collect();
+    assert!(
+        stamps.iter().all(Option::is_some) && stamps.is_sorted(),
+        "every message timed, in order: {messages:?}"
+    );
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let epoch = messages[0]["epoch_ms"].as_u64().unwrap_or_default();
+    assert!(
+        epoch <= now_ms && now_ms - epoch < 120_000,
+        "the first says the clock: {epoch} {now_ms}"
+    );
+    // The first, the task's and the exit say the clock, one clock: the
+    // wall clock at `ms` 0 alike within a few ms.
+    let starts: Vec<(&serde_json::Value, u64)> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let epoch = m.get("epoch_ms")?.as_u64()?;
+            assert!(i == 0 || m["t"] == "task" || m["t"] == "exit", "{m}");
+            Some((&m["t"], epoch - m["ms"].as_u64()?))
+        })
+        .collect();
+    let kinds: Vec<&serde_json::Value> = starts.iter().map(|(t, _)| *t).collect();
+    assert!(
+        kinds.contains(&&serde_json::json!("task")) && kinds.contains(&&serde_json::json!("exit")),
+        "{messages:?}"
+    );
+    assert!(
+        starts.iter().all(|(_, at)| at.abs_diff(starts[0].1) <= 5),
+        "{starts:?}"
     );
 
     let records = records(dir.path());
@@ -681,7 +717,8 @@ needs = task(implementation = _impl, summary = "x", display = "terminal")
     );
     let (output, messages) = bridged(dir.path(), &["needs"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(messages, vec![serde_json::json!({"t": "terminal"})]);
+    let kinds: Vec<&serde_json::Value> = messages.iter().map(|m| &m["t"]).collect();
+    assert_eq!(kinds, [&serde_json::json!("terminal")], "{messages:?}");
     assert!(!dir.path().join("ran.txt").exists());
     assert!(records(dir.path()).is_empty(), "no record");
 }
@@ -2250,6 +2287,211 @@ fn without_age(screen: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The times of every CLI line `messages` carry, in order: each line's
+/// text and the `ms` its message's `times` runs give it.
+fn timed_cli_lines(messages: &[serde_json::Value]) -> Vec<(String, u64)> {
+    let mut timed = vec![];
+    for m in messages.iter().filter(|m| m["t"] == "cli") {
+        let lines = m["lines"].as_array().expect("lines");
+        let mut times = vec![];
+        for run in m["times"].as_array().expect("times") {
+            let (ms, n) = (
+                run[0].as_u64().expect("ms"),
+                run[1].as_u64().expect("count"),
+            );
+            times.extend(std::iter::repeat_n(ms, n as usize));
+        }
+        assert_eq!(times.len(), lines.len(), "{m}");
+        for (line, ms) in lines.iter().zip(times) {
+            timed.push((line[0].as_str().unwrap_or_default().to_owned(), ms));
+        }
+    }
+    timed
+}
+
+/// A pre-task hook that blocks (prints, waits, prints) runs after the
+/// task's start: the runtime sends `task` and the echo before any hook,
+/// so they come first, the hook's lines are timed after the task's start,
+/// no time goes back, and the task's last line, timed from the task's
+/// start, covers the hook's wait too, as the closing line counts it.
+#[test]
+fn a_blocking_pre_task_hook_is_timed_from_the_tasks_start() {
+    let dir = with_task(
+        r#"load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    print("task line 1")
+    sleep(1000)
+    print("task line 2")
+    return 0
+
+hooked = task(implementation = _impl, summary = "x")
+"#,
+    );
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        r#"load("@std//time.axl", "sleep")
+
+def _pre(ctx):
+    print("hook line 1")
+    sleep(1200)
+    print("hook line 2")
+
+def config(ctx: ConfigContext):
+    ctx.hooks.pre_task(_pre)
+"#,
+    )
+    .expect("config.axl");
+    let (output, messages) = bridged(dir.path(), &["hooked"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}\n{messages:?}");
+    let at = |t: &str| messages.iter().position(|m| m["t"] == t);
+    let (task_at, echo_at, cli_at) = (at("task"), at("echo"), at("cli"));
+    assert!(
+        task_at.is_some() && task_at < echo_at && echo_at < cli_at,
+        "task, then echo, before any line: {messages:?}"
+    );
+    let task_ms = messages[task_at.unwrap()]["ms"].as_u64().expect("ms");
+    let timed = timed_cli_lines(&messages);
+    let time_of = |prefix: &str| -> (String, u64) {
+        timed
+            .iter()
+            .find(|(l, _)| l.starts_with(prefix))
+            .cloned()
+            .unwrap_or_else(|| panic!("{prefix:?}: {timed:?}"))
+    };
+    let times: Vec<u64> = timed.iter().map(|(_, ms)| *ms).collect();
+    assert!(times.is_sorted(), "never back: {timed:?}");
+    assert!(time_of("hook line 1").1 >= task_ms, "{task_ms} {timed:?}");
+    let last = time_of("task line 2").1;
+    assert!(
+        last - task_ms >= 2100,
+        "the hook's wait counted: {task_ms} {timed:?}"
+    );
+    // The closing line's duration, as the time since the task's start its
+    // own line shows.
+    let (closing, closing_ms) = time_of("✓ Passed hooked task in ");
+    let said: f64 = closing
+        .rsplit(' ')
+        .next()
+        .and_then(|d| d.strip_suffix('s'))
+        .and_then(|d| d.parse().ok())
+        .unwrap_or_else(|| panic!("{closing:?}"));
+    let shown = (closing_ms - task_ms) as f64 / 1000.0;
+    assert!(
+        (said - shown).abs() < 0.2,
+        "{closing:?} against {shown}s since the task's start"
+    );
+}
+
+/// A task busy in its own code sends its lines late, all at once, yet each
+/// line carries when it was written (its message's `times`, runs of `[ms,
+/// count]`): lines a second of work apart are a second apart.
+#[test]
+fn a_busy_tasks_lines_keep_when_they_were_written() {
+    let dir = with_task(
+        r#"load("@std//time.axl", "monotonic")
+
+def _spin(seconds):
+    end = monotonic() + seconds
+    for _ in range(1 << 30):
+        if monotonic() >= end:
+            return
+
+def _impl(ctx):
+    for i in range(4):
+        print("busy step %d" % i)
+        _spin(1.0)
+    return 0
+
+busy = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (output, messages) = bridged(dir.path(), &["busy"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let timed = timed_cli_lines(&messages);
+    let steps: Vec<u64> = (0..4)
+        .map(|i| {
+            let want = format!("busy step {i}");
+            timed
+                .iter()
+                .find(|(l, _)| *l == want)
+                .unwrap_or_else(|| panic!("{want}: {timed:?}"))
+                .1
+        })
+        .collect();
+    for pair in steps.windows(2) {
+        assert!(pair[1] >= pair[0] + 800, "a second apart: {steps:?}");
+    }
+}
+
+/// `t` in a run's Output shows when each line came, in a muted gutter
+/// before it: since the task started (a line printed 2.2s after another is
+/// 2s later or more), then the time of day, then none again.
+#[test]
+fn t_times_the_output_lines() {
+    let dir = with_task(
+        r#"load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    print("first of the run")
+    sleep(2200)
+    print("after a wait")
+    return 0
+
+timed = task(implementation = _impl, summary = "x", display = "view")
+"#,
+    );
+    let mut s = Session::start(dir.path(), &[], &[]);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("timed\r");
+    s.wait_for("after a wait", 30);
+    s.wait_for("✔", 30);
+    // The gutter of the row showing `text`, trimmed.
+    let gutter = |screen: &str, text: &str| -> String {
+        let row = screen
+            .lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} not shown:\n{screen}"));
+        let inside = row.trim_start_matches('│');
+        inside[..inside.find(text).expect("text")].trim().to_owned()
+    };
+    assert_eq!(gutter(&s.settled(10), "after a wait"), "", "off by default");
+    s.keys("t");
+    s.wait_for("s after a wait", 10);
+    let screen = s.settled(10);
+    let seconds = |text: &str| -> u64 {
+        let stamp = gutter(&screen, text);
+        stamp
+            .strip_prefix('+')
+            .and_then(|t| t.strip_suffix('s'))
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| panic!("{text:?}: {stamp:?}\n{screen}"))
+    };
+    assert!(
+        seconds("after a wait") >= seconds("first of the run") + 2,
+        "{screen}"
+    );
+    s.keys("t");
+    s.wait_gone("s after a wait", 10);
+    let clock: Vec<char> = gutter(&s.settled(10), "after a wait").chars().collect();
+    assert!(
+        clock.len() == 8
+            && clock.iter().enumerate().all(|(i, c)| if i == 2 || i == 5 {
+                *c == ':'
+            } else {
+                c.is_ascii_digit()
+            }),
+        "the time of day: {clock:?}"
+    );
+    s.keys("t");
+    s.wait_for("│ after a wait", 10);
+    s.keys("\x1b");
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
 }
 
 /// A build typed at the prompt opens its run view once Bazel starts; its last

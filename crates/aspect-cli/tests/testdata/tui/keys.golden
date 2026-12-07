@@ -23,8 +23,8 @@
 │   ?                    these keys                                                                │
 │   o  O                 open the log (or the task's output) in your editor; pick the editor       │
 │   w                    wrap long lines (the default), or cut them at the edge                    │
+│   t                    each line's time: since the task started, the time of day, or none        │
 │   ^O                   show the lines under each INFO: From (a successful action's output, fold… │
-│   z                    the console fills the screen, and back                                    │
-│ … 38 more: ↓                                                                                     │
+│ … 39 more: ↓                                                                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  ↑↓ PgUp PgDn scroll · any other key closes

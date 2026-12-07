@@ -1973,7 +1973,7 @@ impl Build {
         // reports of it: the TUI shows a run with a build in a view of its
         // own.
         if BUILD_VERBS.contains(&verb) {
-            let _ = crate::engine::bridge::send(&build_message(verb, &option_origins));
+            let _ = crate::engine::bridge::send(build_message(verb, &option_origins));
         }
 
         // Bound to `cancellation` (the root unless the task said otherwise):
@@ -2474,7 +2474,8 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
     /// `Loading:`, `//`, `[`, …), not coloured as a tool colours `INFO:`;
     /// `seqs`, each line's place in the order lines arrived, counted with
     /// `std.term`'s `output()` (`seq`), for a screen merging both to keep
-    /// that order;
+    /// that order; `times`, in a bridged child, when each line ended, in
+    /// the `ms` of the bridge's messages (empty in any other process);
     /// `dropped`, how many older lines were let go to keep at most 10000
     /// between calls; and `progress`, the rows of Bazel's progress area as it
     /// was before its latest redraw (at most one redraw behind), its status
@@ -2491,7 +2492,13 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
             return Ok(values::Value::new_none());
         };
         let got = feed.drain_with(&crate::out::secrets());
+        let times: Option<Vec<u64>> = got
+            .ended_at
+            .iter()
+            .map(|at| crate::engine::bridge::ms_at(*at))
+            .collect();
         Ok(heap.alloc(serde_json::json!({
+            "times": times.unwrap_or_default(),
             "lines": got.lines,
             "links": got.links,
             "colours": got.colours,

@@ -1,9 +1,27 @@
 """The TUI's Output tab: the task's lines with their kinds and folds
-(`add_lines`), the search over them, and where it is kept while a view or
-another tab covers it (`cover_output`)."""
+(`add_lines`), the search over them, where it is kept while a view or
+another tab covers it (`cover_output`), and each line's time.
 
+A line's time is when the run received it, as the run's own clock says
+it: when the line ended in the CLI's feed (Bazel's console's lines once
+its stages passed them, an action's output when Bazel printed it, which is
+when the action ended; a count a stage wrote, when it wrote it), as the
+bridge message that carried it says (its `times`, else its `ms`,
+`arrived_ms`); the command's echo, at the run's start (`ms` 0); for text
+the run wrote past the CLI, when the TUI read it.
+They are kept by the run of lines with one time, not the line
+(`times_at`: where each run with a time other than the one before
+starts), so a line costs nothing more, and trimmed with the lines. `t`
+shows them in a muted column before each row (`time_column_of`): the time
+since the run's task started (`+1m03s`, `+0s` for a line before it), or
+the time of day (`14:02:11`) where the run said its clock
+(`bridge_epoch_ms`); a selection leaves the column out. A run read from
+its output files has no times."""
+
+load("@std//time.axl", "local_offset_s")
 load("./actions.axl", "tui_actions")
 load("../lib/failure_records.axl", "failure_records")
+load("../lib/history_records.axl", "local_parts")
 load("../lib/term_text.axl", "term_text")
 
 _c = term_text.c
@@ -16,6 +34,7 @@ _text_width = term_text.text_width
 _wrap_line = term_text.wrap_line
 _bazel_line = failure_records.bazel_line
 _cache_hits = tui_actions.cache_hits
+_elapsed = term_text.elapsed
 _note_phase = tui_actions.note_phase
 
 # Output lines kept for scrolling back, as many as the scrollback gets
@@ -110,21 +129,33 @@ def _search_key(state: dict, key: str, page: int) -> bool:
         state["scroll"] = 0 if search["pattern"] != None else _origin_scroll(state)
     return True
 
-def shown_lines(state: dict) -> list:
-    """What the console pane lists: a log's lines or the console's, through
-    the `e` filter and a filtering search (`output_lines`)."""
+def listed_rows(state: dict) -> dict:
+    """What the console pane lists: `lines`, a log's or the console's,
+    through the `e` filter and a filtering search (`_kept`); and which of
+    the console's lines each row is, for its time (`row_times`): `folded`
+    for the folded view (`fold_src`), else `kept`, indices into the errors
+    and warnings kept from before `_MAX_LOG` (`early_count` of them) and
+    then the lines kept, or None where each row is the line kept at its
+    index (or a log's line)."""
     view = state["view"]
     if view != None:
-        return output_lines(state, view["lines"])
+        return {"lines": output_lines(state, view["lines"]), "folded": False, "kept": None, "early_count": 0}
     if folded_view(state):
-        return state["folded"]
+        return {"lines": state["folded"], "folded": True, "kept": None, "early_count": 0}
     log, kinds = state.get("log", []), state.get("kinds")
     early = state.get("early")
+    n = 0
     if early and state["filter"] != "all" and kinds != None:
         # Errors and warnings from before `_MAX_LOG`, kept for `e`.
-        log = [line for line, _ in early] + log
-        kinds = [kind for _, kind in early] + kinds
-    return output_lines(state, log, kinds)
+        log = [e[0] for e in early] + log
+        kinds = [e[1] for e in early] + kinds
+        n = len(early)
+    kept = _kept(state, log, kinds)
+    return {"lines": log if kept == None else [log[i] for i in kept], "folded": False, "kept": kept, "early_count": n}
+
+def shown_lines(state: dict) -> list:
+    """What the console pane lists (`listed_rows`' lines)."""
+    return listed_rows(state)["lines"]
 
 def _match_from(pattern, lines: list, start: int, step: int) -> int:
     """The first of `lines` from `start` on, going `step` (-1 older, 1
@@ -214,11 +245,23 @@ def output_lines(state: dict, log: list, kinds: list | None = None) -> list:
     (each line's, as the feed gives them; for lines of no feed, a log's,
     read as it reads its own, `bazel.output.line_kinds`), then its search
     when that filters (a search that jumps shows every line)."""
+    kept = _kept(state, log, kinds)
+    return log if kept == None else [log[i] for i in kept]
+
+def _kept(state: dict, log: list, kinds: list | None) -> list | None:
+    """The indices of the lines of `log` `state` shows, in order
+    (`output_lines`); None where it shows every one."""
+    kept = None
     if state["filter"] != "all":
         kinds = kinds if kinds != None and len(kinds) == len(log) else bazel.output.line_kinds(log)["kinds"]
-        log = [l for l, k in zip(log, kinds) if _shows(state["filter"], k)]
+        kept = [i for i, k in enumerate(kinds) if _shows(state["filter"], k)]
     search = state["search"]
-    return search["pattern"].filter(log) if search["pattern"] != None and search["mode"] == "filter" else log
+    if search["pattern"] != None and search["mode"] == "filter":
+        if kept == None:
+            kept = search["pattern"].filter_indices(log)
+        else:
+            kept = [kept[j] for j in search["pattern"].filter_indices([log[i] for i in kept])]
+    return kept
 
 def _output_row(state: dict, pattern, current: bool = False):
     """How a console row is painted, for the piece of a line `at` characters
@@ -380,7 +423,7 @@ def _rows_of(state: dict, lines: list) -> int:
     """How many screen rows `lines` take in the console, wrapped as drawn."""
     if not state.get("wrap", True):
         return len(lines)
-    width = max(1, state["cols"] - 4)
+    width = max(1, state["cols"] - 4 - time_column_width(state))
     rows = 0
     for line in lines:
         rows += len(_wrap_line(line, width))
@@ -635,14 +678,16 @@ def _kinds_of(lines: list, colours, cli: bool) -> tuple:
         own.append(got["bazel"][0])
     return (kinds, own)
 
-def add_lines(state: dict, lines: list, links: list | None = None, colours: list | None = None, kinds: list | None = None, own: list | None = None, cli: bool = False) -> None:
+def add_lines(state: dict, lines: list, links: list | None = None, colours: list | None = None, kinds: list | None = None, own: list | None = None, cli: bool = False, times: list | None = None) -> None:
     """Take the console's new `lines`, and with them their `links` (each
     line's `[start, end, url]`s, as `output_feed()` gives them), `kinds` and
     `own` (each line's kind, and whether it is one of Bazel's own, the
     feed's `kinds` and `bazel`; read as the feed reads them where not given,
     `_kinds_of`): kept (the newest `_MAX_LOG`, with each one's kind, its
     errors and warnings past that kept for `e`, the rest counted in
-    `dropped`), Bazel's cache tally read (`cache_hits`). Scrolled up, the console stays
+    `dropped`), timed by `times` (their runs, `[[ms, count], ...]`) or
+    else `arrived_ms` (`_note_arrival`), Bazel's cache tally read
+    (`cache_hits`). Scrolled up, the console stays
     on the lines it shows, counting the new ones and the errors among them
     (`unseen`, `unseen_errors`), as it does under a view or another tab
     (`cover_output`); a log being viewed does not move. Counted
@@ -655,6 +700,7 @@ def add_lines(state: dict, lines: list, links: list | None = None, colours: list
     shown_errors = 0
     unsearched = 0
     folded_before = len(state.get("folded", []))
+    _note_arrival(state, times, len(lines))
     if kinds == None or own == None:
         kinds, own = _kinds_of(lines, colours, cli)
     if cli:
@@ -722,9 +768,10 @@ def add_lines(state: dict, lines: list, links: list | None = None, colours: list
         over = min(len(state["log"]), over + _MAX_LOG // 10)
         state["trims"] = state.get("trims", 0) + 1
         early = state.setdefault("early", [])
-        for line, kind in zip(state["log"][:over], state["kinds"][:over]):
+        base = state.get("log_base", 0)
+        for i, (line, kind) in enumerate(zip(state["log"][:over], state["kinds"][:over])):
             if kind:
-                early.append((line, kind))
+                early.append((line, kind, _time_at(state, base + i)))
         if len(early) > _MAX_EARLY:
             state["early"] = early[-_MAX_EARLY:]
         for line in state["log"][:over]:
@@ -736,10 +783,170 @@ def add_lines(state: dict, lines: list, links: list | None = None, colours: list
         state["colour_of"] = {line: kept[line] for line in state["log"] if line in kept}
         state["dropped"] = state.get("dropped", 0) + over
         state["log_base"] = state.get("log_base", 0) + over
+        _trim_times(state)
         refold(state)
     if len(state.get("line_links", {})) > _MAX_LOG:
         kept = {line: True for line in state["log"]}
         state["line_links"] = {line: spans for line, spans in state["line_links"].items() if line in kept}
+
+# What `t` steps the Output's time column through, in order: none, the
+# time since the run's task started, the time of day.
+TIME_COLUMN_MODES = ["", "elapsed", "clock"]
+
+# The fewest cells a time since the start takes (`+0m00s`), so a run under
+# ten minutes never moves its text as it grows.
+_ELAPSED_CELLS = 6
+
+def _note_arrival(state: dict, times: list | None, count: int) -> None:
+    """Time the `count` lines about to be added: by `times`, their runs
+    (`[[ms, count], ...]`, ms on the run's clock), or all by `arrived_ms`
+    (None for none known). A new entry in `times_at`, `(number of its
+    first line since the console began, ms)`, only where a run's time
+    differs from the last entry's, so the entries stay as few as the times
+    and a batch with one time costs one comparison; the latest time seen
+    in `latest_ms`, which sizes the time column."""
+    if times == None:
+        times = [(state.get("arrived_ms"), count)]
+    entries = state.setdefault("times_at", [])
+    first = state.get("log_base", 0) + len(state["log"])
+    for ms, n in times:
+        if (entries[-1][1] if entries else None) != ms:
+            entries.append((first, ms))
+        if ms != None and ms > (state.get("latest_ms") or -1):
+            state["latest_ms"] = ms
+        first += n
+
+def _trim_times(state: dict) -> None:
+    """`times_at` without the entries for lines no longer kept: from the
+    last one that times the oldest line kept (`log_base`)."""
+    times = state.get("times_at") or []
+    base = state.get("log_base", 0)
+    keep = 0
+    for i, (first, _) in enumerate(times):
+        if first > base:
+            break
+        keep = i
+    state["times_at"] = times[keep:]
+
+def _time_at(state: dict, line: int):
+    """The time, ms on the run's clock, of `line` (its number since the
+    console began), or None for none known: the entry of `times_at` its
+    run started."""
+    times = state.get("times_at") or []
+    lo, hi = 0, len(times)
+    for _ in range(64):
+        if lo >= hi:
+            break
+        mid = (lo + hi) // 2
+        if times[mid][0] <= line:
+            lo = mid + 1
+        else:
+            hi = mid
+    return times[lo - 1][1] if line >= 0 and lo > 0 else None
+
+def can_time_lines(state: dict) -> bool:
+    """Whether the shown run has times for its lines, or will: not one
+    read from its output files, and some line came with one, or it is
+    going live (not ended, nor read back, `past`), its lines yet to
+    come."""
+    if state.get("from_files"):
+        return False
+    return state.get("latest_ms") != None or (not state.get("ended", False) and state.get("past") == None)
+
+def _column_mode(state: dict) -> str:
+    """How the Output's own lines are timed now: `t`'s choice
+    (`time_column`), the time of day only where the run said its clock
+    (`bridge_epoch_ms`), else the time since its task started; "" where it
+    has no times (`can_time_lines`)."""
+    mode = state.get("time_column") or ""
+    if not mode or not can_time_lines(state):
+        return ""
+    return "elapsed" if mode == "clock" and state.get("bridge_epoch_ms") == None else mode
+
+def next_time_column(state: dict) -> str:
+    """What `t` shows next (`TIME_COLUMN_MODES` in order, the time of day
+    left out where the run has no clock to tell it by)."""
+    nxt = TIME_COLUMN_MODES[(TIME_COLUMN_MODES.index(_column_mode(state)) + 1) % len(TIME_COLUMN_MODES)]
+    return "" if nxt == "clock" and state.get("bridge_epoch_ms") == None else nxt
+
+def _column_shown(state: dict) -> bool:
+    """Whether the Output draws its time column: on (`_column_mode`), some
+    line has a time (`latest_ms`), and it shows its own lines (no log or
+    file open over them, the `?` list closed, its tab chosen)."""
+    return _column_mode(state) != "" and state.get("latest_ms") != None and state.get("view") == None and not state.get("help") and state.get("tab", "output") == "output"
+
+def _task_offset_ms(state: dict) -> int:
+    """When the run's task started, ms on the run's clock: what its header
+    counts from too (`task_start_ms`, the `task` message's time once it
+    came, else the run's start)."""
+    return max(0, state.get("task_start_ms", 0) - state.get("start_ms", 0))
+
+def _time_text(state: dict, ms: int, mode: str, offset: int = 0) -> str:
+    """A time `ms` on the run's clock as the time column writes it: since
+    the run's task started (`_task_offset_ms`, as the header and the
+    closing line count it; `+1m03s`, `+` first, never below `+0s`), or the
+    time of day (`14:02:11`, `offset` seconds ahead of UTC) from the run's
+    clock (`bridge_epoch_ms`)."""
+    if mode == "clock":
+        _, hm, seconds, _ = local_parts(state["bridge_epoch_ms"] + ms, offset)
+        return hm + ":" + ("0" if seconds < 10 else "") + str(seconds)
+    return "+" + _elapsed(max(0, ms - _task_offset_ms(state)))
+
+def time_column_width(state: dict) -> int:
+    """The cells the time column takes before each Output row, its gap
+    after it included: the time of day's, or as wide as the latest time
+    since the start needs (`latest_ms`, `_ELAPSED_CELLS` at least), so it
+    holds still as the view scrolls; 0 when it is not drawn
+    (`_column_shown`)."""
+    if not _column_shown(state):
+        return 0
+    if _column_mode(state) == "clock":
+        return 9
+    return max(_ELAPSED_CELLS, len(_time_text(state, state["latest_ms"], "elapsed"))) + 1
+
+def row_utc_offsets(state: dict, times: list) -> dict:
+    """The seconds the time of day is ahead of UTC at each of `times` (the
+    rows' times, `row_times`), as `{ms: seconds}`: the zone's
+    (`utc_offset_s` in the state, a function of an instant, where it has
+    one, else the machine's, `local_offset_s`) at the first and the last;
+    at each where those two differ, as across a change to or from daylight
+    saving time. Empty when the column shows no time of day."""
+    timed = [ms for ms in times if ms != None]
+    if _column_mode(state) != "clock" or not timed:
+        return {}
+    zone = state.get("utc_offset_s") or local_offset_s
+    epoch = state["bridge_epoch_ms"]
+    first, last = zone(epoch + timed[0]), zone(epoch + timed[-1])
+    if first == last:
+        return {ms: first for ms in timed}
+    return {ms: zone(epoch + ms) for ms in timed}
+
+def time_column_of(state: dict, ms, text: str, width: int, offsets: dict) -> str:
+    """The time column for the first row of a line whose time is `ms`
+    (`row_times`) and text `text`, `width` cells (`time_column_width`): its
+    time right-aligned and a gap, the time of day at its UTC offset
+    (`offsets`, `row_utc_offsets`'); blank for a blank line, a fold's count
+    (which stands for several lines) or a line no time came with."""
+    if ms == None or not text:
+        return " " * width
+    shown = _time_text(state, ms, _column_mode(state), offsets.get(ms, 0))
+    return " " * max(0, width - 1 - len(shown)) + shown + " "
+
+def row_times(state: dict, listed: dict, start: int, end: int) -> list:
+    """The times of the Output's own rows `start` to `end` of `listed`
+    (`listed_rows`), ms on the run's clock (`_time_at`): an error or
+    warning kept from before the lines kept (`early`) its own, kept with
+    it; None for a fold's count row, which stands for several lines, and a
+    line no time came with."""
+    base = state.get("log_base", 0)
+    if listed["folded"]:
+        src, head = state["fold_src"], state["fold_head"]
+        return [None if head[r] >= 0 and head[r] != src[r] else _time_at(state, base + src[r]) for r in range(start, end)]
+    if listed["kept"] == None:
+        return [_time_at(state, base + r) for r in range(start, end)]
+    kept, n = listed["kept"], listed["early_count"]
+    early = state.get("early") or []
+    return [_time_at(state, base + kept[r] - n) if kept[r] >= n else early[kept[r]][2] for r in range(start, end)]
 
 # How long a note stays beside the keys at most; the next key ends it
 # sooner.
@@ -779,31 +986,40 @@ def _clock(state: dict) -> int:
     return clock() if clock != None else state.get("now_ms", 0)
 
 tui_log = namespace(
-    note_role = note_role,
     add_lines = add_lines,
     clock = _clock,
     cover_output = cover_output,
-    testonly_output_lines = output_lines,
-    output_row = _output_row,
     FILTER_TITLES = _FILTER_TITLES,
     FILTERS = _FILTERS,
-    live_note = live_note,
     folded_to_lines = folded_to_lines,
     folded_view = folded_view,
     folding = folding,
+    can_time_lines = can_time_lines,
     held = held,
+    listed_rows = listed_rows,
+    live_note = live_note,
     MAX_LOG = _MAX_LOG,
     new_search = new_search,
-    testonly_paste_text = paste_text,
+    next_time_column = next_time_column,
+    NOTE_MS = _NOTE_MS,
+    note_role = note_role,
+    output_row = _output_row,
     piece_links = _piece_links,
     refold = refold,
-    NOTE_MS = _NOTE_MS,
+    row_times = row_times,
+    row_utc_offsets = row_utc_offsets,
     say_note = say_note,
     search_bar = _search_bar,
     search_key = _search_key,
-    testonly_shows = _shows,
     shown_lines = shown_lines,
     step_match = step_match,
+    testonly_output_lines = output_lines,
+    testonly_paste_text = paste_text,
+    testonly_shows = _shows,
+    testonly_time_at = _time_at,
+    TIME_COLUMN_MODES = TIME_COLUMN_MODES,
+    time_column_of = time_column_of,
+    time_column_width = time_column_width,
     toggle_fold = toggle_fold,
     uncover_output = uncover_output,
 )

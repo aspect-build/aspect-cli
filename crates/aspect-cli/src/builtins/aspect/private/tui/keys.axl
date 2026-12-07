@@ -487,6 +487,29 @@ def _k_open(state: dict, key: str, page: int) -> bool:
     _say_note(state, said, warns = warns)
     return False
 
+def _own_output(state: dict) -> bool:
+    """Whether the Output shows its own lines: its tab chosen, no log or
+    file open over it."""
+    return state.get("tab", "output") == "output" and state["view"] == None
+
+def _k_times(state: dict, key: str, page: int) -> bool:
+    # A run with no times (read from its output files, or one ended or
+    # read back with no timed line) says so rather than make them up; a
+    # run going live turns the column on for the lines to come.
+    if not tui_log.can_time_lines(state):
+        _say_note(state, "no line times kept for this run", warns = True, short = ["no times"])
+        return False
+    state["time_column"] = tui_log.next_time_column(state)
+    state["search"]["anchored_view"] = False
+    return False
+
+# What `t` shows next, by `next_time_column`, for its label: each of
+# `tui_log.TIME_COLUMN_MODES` in turn.
+_TIME_COLUMN_LABELS = dict(zip(tui_log.TIME_COLUMN_MODES, ["hide times", "times", "clock"]))
+
+def _row_time_column(state: dict) -> list:
+    return ["t " + _TIME_COLUMN_LABELS[tui_log.next_time_column(state)]] if _own_output(state) and tui_log.can_time_lines(state) else []
+
 def _k_wrap(state: dict, key: str, page: int) -> bool:
     state["wrap"] = not state.get("wrap", True)
     state["search"]["anchored_view"] = False
@@ -723,6 +746,7 @@ KEYS = [
     _key(["?"], _always, _k_help, help = ("?", "these keys"), group = "Screen"),
     _key(["o", "O"], _always, _k_open, help = ("o  O", "open the log (or the task's output) in your editor; pick the editor"), group = "Screen", row = _row_open),
     _key(["w"], _always, _k_wrap, help = ("w", "wrap long lines (the default), or cut them at the edge"), group = "Screen", row = lambda s: ["w " + ("cut" if s.get("wrap", True) else "wrap")]),
+    _key(["t"], _own_output, _k_times, help = ("t", "each line's time: since the task started, the time of day, or none"), group = "Screen", row = _row_time_column),
     _key(["ctrl-o"], _failures_listed, _k_expand_failures, help = ("^O", "in Failures: every failure's excerpt under it, and only the chosen one's again"), group = "Failures"),
     _key(["ctrl-o"], _always, _k_unfold, help = ("^O", "show the lines under each INFO: From (a successful action's output, folded to a count), and fold every one again"), group = "Screen"),
     _key(["z"], _always, _k_zoom, help = ("z", "the console fills the screen, and back"), group = "Screen", row = lambda s: ["z " + ("unzoom" if s.get("zoom") else "zoom")]),
@@ -738,7 +762,7 @@ _KEY_GROUPS = ["Scroll", "Search", "Failures", "Screen", "Leave", "History"]
 # by what has focus: each names an entry of `KEYS` by its first key.
 _ROW_FAILURES = ["up"]
 
-_ROW_CONSOLE = ["esc", "o", "]", "ctrl-f", "n", "e", "z", "w", "pageup", "g"]
+_ROW_CONSOLE = ["esc", "o", "]", "ctrl-f", "n", "e", "z", "w", "t", "pageup", "g"]
 
 def help_rows(state: dict, width: int = 0) -> list:
     """The `?` overlay's rows, grouped (`_KEY_GROUPS`), the keys that do not
