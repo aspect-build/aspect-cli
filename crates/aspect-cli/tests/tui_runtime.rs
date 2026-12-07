@@ -1520,20 +1520,31 @@ hands = task(implementation = _impl, summary = "x")
     }
 }
 
-/// A program a bridged run handed over to, ended by the run's SIGINT while
-/// this process's handling of it is held up
+/// A program a bridged run handed over to, ended by a stop to the run's
+/// group while this process's handler of it is held up
 /// (`ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS`, as a loaded machine holds up the
-/// thread it is delivered to): one that traps it and exits with a code of
-/// its own, and one it kills. The run's record and its `exit` read stopped
-/// either way: the program's end is judged once the stop was noted.
+/// thread it is delivered to): a SIGINT the program traps, exiting with a
+/// code of its own, a SIGINT that kills it, and a SIGTERM that kills it.
+/// The run's record and its `exit` read stopped each time: the program's
+/// end is judged once the stop was noted.
 #[test]
-fn a_handed_over_program_a_stop_ended_reads_stopped_however_late_its_note() {
-    for (program, code) in [
+fn a_handed_over_program_ended_by_a_stop_reads_stopped_however_late_the_handler_runs() {
+    for (program, signal, code) in [
         (
             "trap 'exit 7' INT; echo up > up.txt; while :; do sleep 0.1; done",
+            libc::SIGINT,
             7,
         ),
-        ("echo up > up.txt; while :; do sleep 0.1; done", 130),
+        (
+            "echo up > up.txt; while :; do sleep 0.1; done",
+            libc::SIGINT,
+            130,
+        ),
+        (
+            "echo up > up.txt; while :; do sleep 0.1; done",
+            libc::SIGTERM,
+            143,
+        ),
     ] {
         let dir = with_task(&format!(
             r#"def _impl(ctx):
@@ -1556,8 +1567,8 @@ hands = task(implementation = _impl, summary = "x")
         let got = messages(read);
         wait_lines(&mut child, &dir.path().join("up.txt"), 1);
         // SAFETY: a signal to the group this test started, as the TUI's
-        // Ctrl+C.
-        unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+        // Ctrl+C or a stop to the whole run.
+        unsafe { libc::kill(-(child.id() as i32), signal) };
         let output = wait_output_any(child, 60);
         let got = got.join().expect("bridge reader");
         let ended = output
@@ -1578,6 +1589,86 @@ hands = task(implementation = _impl, summary = "x")
             (&serde_json::json!(code), &serde_json::json!(true)),
             "{program}: {record}"
         );
+    }
+}
+
+/// A bridged run handed over to a program leaves SIGINT to its main
+/// thread, which the program's end waits for (Linux's
+/// `/proc/<pid>/task/*/status`, `SigBlk`): the main thread takes it, and
+/// every other thread blocks it (the program's forwarders and the thread
+/// that sends its lines among them), but for the runtime's own
+/// (`tokio-runtime-worker`, cut to 15 characters), whose threads start
+/// programs that must get it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_handed_over_runs_sigint_is_left_to_its_main_thread() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.std.process.command("sh").args(["-c", "echo up > up.txt; sleep 30"]).exec()
+    return 1
+
+hands = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (read, write) = std::io::pipe().expect("pipe");
+    let mut cmd = cli(dir.path());
+    cmd.arg("hands")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bridged(&mut cmd, &write, false);
+    let mut child = cmd.spawn().expect("spawn");
+    drop(cmd);
+    drop(write);
+    let got = messages(read);
+    let pid = child.id();
+    wait_lines(&mut child, &dir.path().join("up.txt"), 1);
+    let mut threads = vec![];
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).expect("tasks") {
+        let task = task.expect("task").path();
+        let Ok(status) = std::fs::read_to_string(task.join("status")) else {
+            continue;
+        };
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(name))
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let blocked = u64::from_str_radix(&field("SigBlk:"), 16).expect("SigBlk");
+        let tid: u32 = task
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.parse().ok())
+            .expect("tid");
+        threads.push((
+            tid,
+            field("Name:"),
+            blocked & (1 << (libc::SIGINT - 1)) != 0,
+        ));
+    }
+    // SAFETY: a signal to the group this test started.
+    unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+    let _ = wait_output_any(child, 30);
+    let _ = got.join();
+    for name in ["program-bridge", "handed-over-out"] {
+        assert!(
+            threads.iter().any(|(_, n, _)| n == name),
+            "no {name}: {threads:?}"
+        );
+    }
+    for (tid, name, sigint_blocked) in &threads {
+        if *tid == pid {
+            assert!(
+                !sigint_blocked,
+                "the main thread blocks SIGINT: {threads:?}"
+            );
+        } else if name != "tokio-runtime-w" {
+            assert!(
+                sigint_blocked,
+                "thread {tid} ({name}) takes SIGINT: {threads:?}"
+            );
+        }
     }
 }
 
@@ -1835,10 +1926,7 @@ hands = task(implementation = _impl, summary = "x")
                 .is_ok_and(|ui| ui.contains(r#"["whole""#))
         })
     };
-    let until = Instant::now() + Duration::from_secs(30);
-    while !kept_whole() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until(&mut child, "the whole line in ui.jsonl", kept_whole);
     // SAFETY: signals to the group this test started, as the TUI's Ctrl+C.
     unsafe { libc::kill(-group, libc::SIGINT) };
     std::thread::sleep(Duration::from_millis(300));
@@ -2073,10 +2161,7 @@ hands = task(implementation = _impl, summary = "x")
                 .count()
                 > run
         };
-        let until = Instant::now() + Duration::from_secs(30);
-        while !judged() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_until(&mut child, "the program's code in the record", judged);
         // SAFETY: signals to the group this test started, as the TUI's
         // Ctrl+C.
         unsafe { libc::kill(-group, libc::SIGINT) };

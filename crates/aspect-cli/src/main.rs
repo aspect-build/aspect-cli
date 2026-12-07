@@ -141,10 +141,10 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     axl_runtime::engine::bridge::listen_for_resizes();
 
     if !do_not_track() {
-        spawn_telemetry();
+        sigint_blocked_while(spawn_telemetry);
     }
 
-    let mut _tracing = time("tracing", trace::init);
+    let mut _tracing = sigint_blocked_while(|| time("tracing", trace::init));
     // Debug lines from config.axl and other start-up AXL print before the
     // console resolves the level; an invalid value fails there.
     if let Ok(Some(level)) = axl_runtime::diag::Verbose::from_env(|name| std::env::var_os(name)) {
@@ -222,14 +222,14 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     // different thread where the span stack is empty. Capture the span and
     // re-enter it on the worker so the phase spans nest under `root`.
     let parent_span = tracing::Span::current();
-    // How a thread waits for the main thread to run once more, answered by
-    // the loop that awaits the task below: in a bridged child, whose main
-    // thread alone takes SIGINT, one delivered before has then been noted.
-    let (turns, mut turn_asks) =
-        tokio::sync::mpsc::unbounded_channel::<std::sync::mpsc::Sender<()>>();
-    axl_runtime::engine::cancellation::set_main_thread_turn(move |bound| {
+    // How another thread waits for this one, the main thread, to run once
+    // more, answered by the loop that awaits the task below: a stop this
+    // thread was given before (Linux and macOS give one sent to the process
+    // to this thread first) has then been noted.
+    let (asks, mut asked) = tokio::sync::mpsc::unbounded_channel::<std::sync::mpsc::Sender<()>>();
+    axl_runtime::engine::cancellation::set_main_thread_signal_wait(move |bound| {
         let (done, wait) = std::sync::mpsc::channel();
-        if turns.send(done).is_ok() {
+        if asks.send(done).is_ok() {
             let _ = wait.recv_timeout(bound);
         }
     });
@@ -700,11 +700,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     });
 
     // Until the task ends, the main thread runs again for any thread that
-    // asks it to (`cancellation::wait_for_main_thread_turn`).
+    // asks it to (`cancellation::wait_for_main_thread_signals`).
     let joined = loop {
         tokio::select! {
             joined = &mut out => break joined,
-            Some(done) = turn_asks.recv() => {
+            Some(done) = asked.recv() => {
                 let _ = done.send(());
             }
         }
@@ -2656,8 +2656,19 @@ const WATCHER_READY_WAIT: Duration = Duration::from_secs(5);
 /// which lives as long as the process does, a SIGINT already pending then
 /// taken as any stop. The main thread and not another: macOS keeps a
 /// signal that arrived while every thread blocked it pending on one thread
-/// (the main one), which only that thread's unblocking delivers. The
-/// threads made since keep it blocked, the main thread taking it for all.
+/// (the main one), which only that thread's unblocking delivers.
+///
+/// A thread inherits the mask of the thread that starts it, and a program
+/// that of the thread that starts it. Threads made before this keep SIGINT
+/// blocked (the runtime's workers among them), and so do those that start
+/// no program made after: those the main thread starts
+/// ([`sigint_blocked_while`]), and a handed-over program's forwarders
+/// (`process.rs`). The blocking pool's threads the main thread starts after
+/// this (the task's among them) keep it unblocked, as the programs they
+/// start (the Bazel client, the task's own) must get it. Linux and macOS
+/// give a signal sent to the process to the main thread first, which a
+/// handed-over program's end waits for
+/// (`cancellation::wait_for_main_thread_signals`).
 #[cfg(unix)]
 async fn take_sigint_once_watched() {
     if !bridged() {
@@ -2670,6 +2681,22 @@ async fn take_sigint_once_watched() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     block_sigint(false);
+}
+
+/// `start()`, which starts threads that start no program, run by the main
+/// thread of a bridged child with SIGINT blocked, then unblocked again (a
+/// SIGINT pending meanwhile then delivered here): those threads inherit
+/// SIGINT blocked, leaving it to the main thread
+/// ([`take_sigint_once_watched`]). Just `start()` for any other process.
+fn sigint_blocked_while<T>(start: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    if bridged() {
+        block_sigint(true);
+        let started = start();
+        block_sigint(false);
+        return started;
+    }
+    start()
 }
 
 /// Every signal a stop comes as, which a process that is no bridged child

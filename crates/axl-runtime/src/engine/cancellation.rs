@@ -35,7 +35,9 @@
 //! ([`settle_noted_stop`]): AXL's `Token.cancelled` and
 //! `Cancellation.exit_code`, the run's verdict
 //! (`TaskInfo::cancelled_reading`), `run_with_terminal()` before its
-//! program starts and after it ends, a failed server or flag probe read as
+//! program starts and after it ends, a bridged run's `exec()`, whose
+//! program's end is judged once the main thread has handled any stop sent
+//! with it ([`wait_for_main_thread_signals`]), a failed server or flag probe read as
 //! the stop, no client spawned after a stop, the Bazel version probe, the
 //! bridge's last message (`bridge::finish`), and the CLI's start-up after
 //! each of its steps before the task begins (a stop ends it there).
@@ -117,34 +119,51 @@ pub fn blocked_stop_pending() -> bool {
 }
 
 /// How a thread waits for the main thread to run code of its own once more
-/// ([`wait_for_main_thread_turn`]), `bound` at most; set by the binary,
-/// whose main thread runs it ([`set_main_thread_turn`]).
-static MAIN_THREAD_TURN: OnceLock<Box<dyn Fn(Duration) + Send + Sync>> = OnceLock::new();
+/// ([`wait_for_main_thread_signals`]), `bound` at most, and the main
+/// thread's id; set by the binary, whose main thread answers it
+/// ([`set_main_thread_signal_wait`]).
+type MainThreadSignalWait = (Box<dyn Fn(Duration) + Send + Sync>, std::thread::ThreadId);
 
-/// Set how a thread waits for the main thread's turn
-/// ([`wait_for_main_thread_turn`]): `wait` returns once the main thread ran
-/// code of its own after it was called, or after `bound`. Only the first
-/// call sets it.
-pub fn set_main_thread_turn(wait: impl Fn(Duration) + Send + Sync + 'static) {
-    let _ = MAIN_THREAD_TURN.set(Box::new(wait));
+/// See [`MainThreadSignalWait`].
+static MAIN_THREAD_SIGNAL_WAIT: OnceLock<MainThreadSignalWait> = OnceLock::new();
+
+/// Set, from the main thread, how another thread waits for it to run code
+/// of its own once more ([`wait_for_main_thread_signals`]): `wait` returns
+/// once the main thread ran some after `wait` was called, or after `bound`.
+/// Only the first call sets it.
+pub fn set_main_thread_signal_wait(wait: impl Fn(Duration) + Send + Sync + 'static) {
+    let _ = MAIN_THREAD_SIGNAL_WAIT.set((Box::new(wait), std::thread::current().id()));
 }
 
-/// How long [`wait_for_main_thread_turn`] waits at most.
-const MAIN_THREAD_TURN_WAIT: Duration = Duration::from_secs(2);
+/// How long [`wait_for_main_thread_signals`] waits at most.
+const MAIN_THREAD_SIGNAL_WAIT_BOUND: Duration = Duration::from_secs(2);
 
 /// Wait for the main thread to run code of its own once more,
-/// [`MAIN_THREAD_TURN_WAIT`] at most; nothing where the binary set no way
-/// to ([`set_main_thread_turn`]). A thread runs the handler of a signal
-/// pending for it before its own code, so a stop delivered to the main
-/// thread before this call has been noted once it returns
-/// ([`stop_noted`]), however long a loaded machine kept that thread from
-/// running. In a bridged child the main thread is the only one that takes
-/// SIGINT (`main.rs`'s `take_sigint_once_watched`): a caller whose child,
-/// in this process's group, ended as the run's SIGINT reached both learns
-/// whether one did.
-pub fn wait_for_main_thread_turn() {
-    if let Some(wait) = MAIN_THREAD_TURN.get() {
-        wait(MAIN_THREAD_TURN_WAIT);
+/// [`MAIN_THREAD_SIGNAL_WAIT_BOUND`] at most; nothing where the binary set
+/// no way to ([`set_main_thread_signal_wait`]). Never called from the main
+/// thread, which would wait on itself.
+///
+/// A thread runs the handler of a signal pending for it before its own
+/// code, so a stop the main thread was sent before this call has been
+/// noted once it returns ([`stop_noted`]), however long a loaded machine
+/// kept that thread from running. Linux and macOS give a stop sent to the
+/// process to its main thread first, where that thread does not block it;
+/// in a bridged child the threads that start no program keep SIGINT
+/// blocked (`main.rs`'s `take_sigint_once_watched`): a caller whose child,
+/// in this process's group, ended as the run's stop reached both learns
+/// whether one did. Linux gives one to another thread where the main
+/// thread has a signal pending already, and on macOS a stop sent to the
+/// whole group may reach this process a moment after the child it ended:
+/// a caller that has reason to think one came waits for the handler too
+/// ([`wait_for_stop_note`]).
+pub fn wait_for_main_thread_signals() {
+    if let Some((wait, main)) = MAIN_THREAD_SIGNAL_WAIT.get() {
+        debug_assert_ne!(
+            std::thread::current().id(),
+            *main,
+            "the main thread waits on itself"
+        );
+        wait(MAIN_THREAD_SIGNAL_WAIT_BOUND);
     }
 }
 
