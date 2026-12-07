@@ -36,7 +36,7 @@ fn a_full_language_round_trips_into_its_spec() {
             workspace_repo: None,
             match_any: false,
             match_attrs: vec!["importpath".into()],
-            non_empty: vec!["srcs".into()],
+            non_empty: Some(vec!["srcs".into()]),
             mergeable: vec!["srcs".into()],
             resolve: vec!["deps".into()],
             substitute: vec!["embed".into()],

@@ -156,6 +156,10 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// `KindInfo` does. `workspace_repo` names the repository the module of
     /// `loaded_from` is loaded from when `MODULE.bazel` gives it no apparent
     /// name, as a language's `ApparentLoads` falls back to a WORKSPACE name.
+    /// `non_empty` names the attributes that keep a rule the merge empties from
+    /// being deleted: with None (the default) such a rule is never deleted, as
+    /// with a Gazelle kind whose `NonEmptyAttrs` is nil, and with `[]` it always
+    /// is, as with aspect-gazelle's orion kinds declared without them.
     /// `select_merge` says how the resolved value of a `resolve` attribute
     /// merges into the existing one: `"platforms"` (the default) as Gazelle
     /// merges platform strings, selects keyed by OS and architecture;
@@ -175,7 +179,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] match_attrs: UnpackList<
             String,
         >,
-        #[starlark(require = named, default = UnpackList::default())] non_empty: UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] non_empty: NoneOr<UnpackList<String>>,
         #[starlark(require = named, default = UnpackList::default())] mergeable: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] resolve: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] substitute: UnpackList<
@@ -217,7 +221,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             workspace_repo,
             match_any,
             match_attrs: strings(match_attrs),
-            non_empty: strings(non_empty),
+            non_empty: non_empty.into_option().map(strings),
             mergeable: strings(mergeable),
             resolve: strings(resolve),
             substitute: strings(substitute),

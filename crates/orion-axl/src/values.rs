@@ -59,8 +59,9 @@ pub struct KindSpec {
     pub match_any: bool,
     /// Attributes whose equal values make an existing rule match.
     pub match_attrs: Vec<String>,
-    /// Attributes that keep a rule from being deleted as empty.
-    pub non_empty: Vec<String>,
+    /// Attributes that keep a rule from being deleted as empty; `None` when
+    /// the kind declares none, so its rules are never deleted as empty.
+    pub non_empty: Option<Vec<String>>,
     /// Attributes merged before resolution.
     pub mergeable: Vec<String>,
     /// Attributes set by resolution and merged after it.

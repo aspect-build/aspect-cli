@@ -517,7 +517,7 @@ mod tests {
     fn kind(name: &str) -> KindInfo {
         KindInfo {
             name: name.into(),
-            non_empty: vec!["srcs".into()],
+            non_empty: Some(vec!["srcs".into()]),
             mergeable: vec!["srcs".into()],
             resolve: vec!["deps".into()],
             ..KindInfo::default()

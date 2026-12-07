@@ -44,9 +44,11 @@ pub struct KindInfo {
     pub match_any: bool,
     /// Attributes whose equal values make rules match, in order.
     pub match_attrs: Vec<String>,
-    /// Attributes that keep a rule from being deleted as empty. Empty means
-    /// the kind declares none, and the generic kinds' are used.
-    pub non_empty: Vec<String>,
+    /// Attributes that keep a rule from being deleted as empty, Gazelle's
+    /// `NonEmptyAttrs`: `None` (nil) when the kind declares none, and the
+    /// generic kinds' are used, so a rule of any other kind is never empty;
+    /// `Some` of an empty list makes every rule of the kind empty.
+    pub non_empty: Option<Vec<String>>,
     /// Attributes whose generated labels are renamed when the rules they name
     /// match existing rules of another name.
     pub substitute: Vec<String>,
@@ -78,7 +80,7 @@ pub fn generic_kind(kind: &str) -> Option<KindInfo> {
         _ => return None,
     };
     Some(KindInfo {
-        non_empty: vec![attrs.to_owned()],
+        non_empty: Some(vec![attrs.to_owned()]),
         mergeable: vec![attrs.to_owned()],
         ..KindInfo::default()
     })
@@ -683,16 +685,16 @@ impl Rule {
     /// buildable, as Gazelle's `IsEmpty`.
     pub fn is_empty(&self, info: &KindInfo) -> bool {
         let generic;
-        let mut non_empty = &info.non_empty;
-        if non_empty.is_empty() {
-            match generic_kind(&self.kind) {
+        let non_empty = match &info.non_empty {
+            Some(attrs) => attrs,
+            None => match generic_kind(&self.kind) {
                 Some(g) => {
                     generic = g;
-                    non_empty = &generic.non_empty;
+                    generic.non_empty.as_deref().unwrap_or_default()
                 }
                 None => return false,
-            }
-        }
+            },
+        };
         !non_empty.iter().any(|k| self.attrs.contains_key(k))
     }
 

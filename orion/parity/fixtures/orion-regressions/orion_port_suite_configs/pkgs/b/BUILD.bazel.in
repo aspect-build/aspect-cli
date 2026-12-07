@@ -1,0 +1,15 @@
+load("@acme_test//:suite.bzl", "spec_suite")
+
+spec_suite(
+    name = "unit",
+    config = "suite.config.mjs",
+    data = ["//pkgs/b:lib"],
+)
+
+spec_suite(
+    name = "slow",
+    timeout = "eternal",
+    config = "suite.slow.config.mjs",
+    data = ["//pkgs/b:lib"],
+    tags = ["slow"],
+)

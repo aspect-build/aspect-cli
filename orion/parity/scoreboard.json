@@ -734,6 +734,8 @@
     "orion-regressions/orion_deferred_import_ambiguous": "pass",
     "orion-regressions/orion_deferred_import_nearest": "pass",
     "orion-regressions/orion_named_provider_other_language": "pass",
+    "orion-regressions/orion_port_marker_sets": "pass",
+    "orion-regressions/orion_port_suite_configs": "pass",
     "orion-regressions/proto_attr_strings": "pass",
     "orion-regressions/proto_file_mode_distinct_rule_names": "pass",
     "orion-regressions/proto_file_mode_shared_rule_name": "pass",
