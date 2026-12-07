@@ -19,6 +19,7 @@ load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
 load("../lib/option_origins.axl", "option_origins")
+load("../lib/report.axl", "shown_entries")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
 load("../lib/text.axl", "printable")
@@ -1471,12 +1472,13 @@ def details_lines(state: dict, width: int = 0) -> list:
     status = bes_get(inv.get("workspace_status"), "item") or []
     if status:
         out += ["", _c("heading") + "Workspace Status" + _RESET]
-        out += [_row_of(str(bes_get(i, "key", "")), v.partition("=")[2]) for i, v in zip(status, bazel.redact_flags([str(bes_get(i, "key", "")) + "=" + str(bes_get(i, "value", "")) for i in status]))]
+        items = [(str(bes_get(i, "key", "")), str(bes_get(i, "value", ""))) for i in status]
+        out += [_row_of(k, shown_entries({k: v})[k]) for k, v in items]
     metadata = bes_get(inv.get("build_metadata"), "metadata")
     if metadata:
         out += ["", _c("heading") + "Build metadata" + _RESET]
-        keys = sorted(metadata)
-        out += [_row_of(k, v.partition("=")[2]) for k, v in zip(keys, bazel.redact_flags([str(k) + "=" + str(metadata[k]) for k in keys]))]
+        shown = shown_entries({str(k): str(metadata[k]) for k in metadata})
+        out += [_row_of(k, shown[k]) for k in sorted(shown)]
     options = inv.get("options_parsed")
     explicit_startup = [str(f) for f in (bes_get(options, "explicit_startup_options") or [])]
     explicit = [str(f) for f in (bes_get(options, "explicit_cmd_line") or [])]

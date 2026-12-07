@@ -881,7 +881,9 @@ def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_pa
     debug(ctx.std, "registered artifacts: " + str(len(items)))
     for a in items:
         suffix = " [" + a.label + "]" if a.label else ""
-        debug(ctx.std, "  " + a.kind + suffix + " " + (a.name or "") + " -> " + a.url)
+
+        # A debug record reaches the log exporters: the URL without its credentials.
+        debug(ctx.std, "  " + a.kind + suffix + " " + (a.name or "") + " -> " + bazel.redact_flags([a.url])[0])
     debug(ctx.std, "------------------------------------")
 
 # A collected-log stream (test logs, build logs). `collect` and `cleanup` are

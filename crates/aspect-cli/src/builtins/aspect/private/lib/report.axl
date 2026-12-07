@@ -28,7 +28,10 @@ commands supersede them for every use an agent has, so this file omits them
 rather than duplicating a redaction pass that could drift out of step.
 
 This module loads nothing: it is imported by the results handle, so an import
-back into `bazel_results.axl` would be a cycle.
+back into `bazel_results.axl` would be a cycle. That is also why the build
+metadata and workspace status it publishes are redacted here
+(`shown_entries`): the renderer and the TUI load it from here to show them
+the same way.
 
 Nothing here is rendered, so adding a field is always safe; renaming one is not.
 `schema_version` is the contract.
@@ -213,8 +216,8 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
             "num_builds": bz.get("num_builds", 0),
         },
         "metadata": {
-            "build_metadata": bz.get("metadata", {}) or {},
-            "workspace_status": bz.get("workspace_status", {}) or {},
+            "build_metadata": shown_entries(bz.get("metadata", {})),
+            "workspace_status": shown_entries(bz.get("workspace_status", {})),
         },
         "commands": {
             "repro": _commands(data.get("repro_commands")),
@@ -237,6 +240,18 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
             "failed_actions_dropped": _dropped(bz.get("failed_actions_total", 0), len(failed_actions)),
         },
     }
+
+def shown_entries(kv):
+    """`kv`, a build's workspace status or build metadata, as anything that
+    shows it may: every key kept, a value that is `None` kept so, and every
+    other value made a string and shown as `bazel.redact_entries` shows it (a
+    value hidden when its key reads as a secret's (`SECRET`,
+    `STABLE_API_TOKEN`) or holding a URL's credentials, and a CI runner's
+    `EXPLICIT_COMMAND_LINE` redacted as a command line). The check runs and
+    annotations (`bazel_results.axl`) and the TUI's Details tab show them
+    so too, as does the history's copy of the build events."""
+    shown = bazel.redact_entries({str(k): str(v) for k, v in (kv or {}).items() if v != None})
+    return {str(k): (None if v == None else shown[str(k)]) for k, v in (kv or {}).items()}
 
 def _dropped(total, shown):
     """Rows a cap removed, floored at 0 — several totals are aggregates that can

@@ -131,6 +131,26 @@ def _test_missing_uri(_):
         "Uploaded 1 of 3 build events to the BES backend before the stream failed.",
     )
 
+def _test_lines_hide_a_urls_credentials(_):
+    """A backend or a results page named with a login or a query token is
+    shown without them, in each line that names it."""
+    _eq(
+        "upload line",
+        bes_upload_line("grpcs://user:pw123456@bes.acme/x?token=tok1234567", 3, 3, False),
+        "Streamed 3 build events to grpcs://<REDACTED>@bes.acme/x?token=<REDACTED>",
+    )
+    _eq(
+        "failed line",
+        bes_upload_line("grpcs://user:pw123456@bes.acme", 0, 0, True),
+        "Failed to stream build events to grpcs://<REDACTED>@bes.acme",
+    )
+    _eq(
+        "results line",
+        bes_results_line("https://app.acme/i?token=tok1234567&x=", "sink-1"),
+        "Streaming build results to " + bazel.redact_flags(["https://app.acme/i?token=tok1234567&x=/sink-1"])[0],
+    )
+    _eq("no token left", "tok1234567" in bes_results_line("https://app.acme/i?token=tok1234567&x=", "sink-1"), False)
+
 def _test_bes_results_line(_):
     """The CLI-streamed counterpart to Bazel's own "Streaming build results to:" line,
     which Bazel prints only when it uploads the BES itself."""
@@ -532,6 +552,7 @@ _UNIT_TESTS = [
     _test_results_url_matches_backend_source,
     _test_results_url_first_source_wins,
     _test_results_url_absent_without_a_match,
+    _test_lines_hide_a_urls_credentials,
 ]
 
 def _test_impl(ctx):

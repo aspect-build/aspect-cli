@@ -1281,6 +1281,7 @@ fn tee_requested_bep_file(file_sinks: &mut Vec<FileSink>, path: PathBuf, trim: b
         trim,
         flush_each: false,
         scrub_secrets: vec![],
+        redact_as_shown: false,
     });
 }
 
@@ -1725,13 +1726,18 @@ impl Build {
             build_events = build_events,
             workspace_events = workspace_events,
             execution_log = execlog_enabled,
-            flags = ?flags
+            flags = ?bazel::bes::redact::redact_shown_args(flags.iter().map(String::as_str), &[])
         );
         let _enter = span.enter();
 
         let targets: Vec<String> = targets.into_iter().collect();
         // Noted in the task's record once the client has been spawned.
         let (recorded_targets, recorded_flags) = (targets.clone(), flags.clone());
+        // Read before both move into the command, for the history's copy of
+        // the stream (below).
+        let flag_values_to_scrub = bazel::bes::redact::values_to_scrub(
+            startup_flags.iter().chain(&flags).map(String::as_str),
+        );
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
@@ -1818,6 +1824,7 @@ impl Build {
                     trim: trim_downstream,
                     flush_each: false,
                     scrub_secrets: vec![],
+                    redact_as_shown: false,
                 });
             } else {
                 grpc_sinks.push(sink);
@@ -1830,11 +1837,17 @@ impl Build {
         if build_events && let Some(path) = requested_bep_path {
             tee_requested_bep_file(&mut file_sinks, path, trim_downstream);
         }
-        // The history keeps the whole stream, redacted, and scrubbed of the
-        // run's secrets that reached Bazel's command line (a typed variable's
-        // value, a secret flag's), as the TUI shows it live and reopened from
-        // this copy; every other sink gets the stream as Bazel sent it. Bazel's
-        // own file is a temp file the reader moves away at each attempt and
+        // The history keeps the whole stream as a screen shows it
+        // (`redact_as_shown`: its command lines, options, action command
+        // lines, build metadata, workspace status and make variables redacted
+        // as any shown command line is), scrubbed of the run's secrets that
+        // reached Bazel's command line (a typed variable's value, a secret
+        // flag's) and of the secrets a shown command line hides of Bazel's
+        // (`flag_values_to_scrub`: a header's value, a URL's credentials, a
+        // secret-named setting's value, an rc entry's alike, those that read
+        // as credentials), as the TUI shows it live and reopened from this
+        // copy; every other sink gets the stream as Bazel sent it. Bazel's own
+        // file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
         // A bridged child that keeps no history writes it to the run folder
         // its parent gave it instead ([`bridge_build_dir`]), for its parent
@@ -1848,10 +1861,17 @@ impl Build {
             })
             .filter(|_| build_events)
             .map(|dir| dir.join(bazel::bes::binary_file::FILE_NAME));
+        // The telemetry the stream becomes (`tracing_sink`) is scrubbed of
+        // the same secrets.
+        let run_secrets: Vec<String> = crate::out::secrets()
+            .into_iter()
+            .chain(flag_values_to_scrub)
+            .collect();
         if let Some(path) = &kept_build_events {
             file_sinks.push(FileSink {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),
-                scrub_secrets: crate::out::secrets(),
+                scrub_secrets: run_secrets.clone(),
+                redact_as_shown: true,
                 ..FileSink::new(
                     path.to_string_lossy().into_owned(),
                     Arc::new(FileSignal::new()),
@@ -1941,7 +1961,7 @@ impl Build {
         cmd.arg("--"); // separate flags from target patterns (not strictly necessary for build & test verbs but good form)
         cmd.args(targets);
 
-        crate::trace!("exec: {:?}", cmd.get_args());
+        crate::trace!("exec: {}", bazel::command::render(&cmd));
         announce_spawn(announce, version.as_ref(), &cmd);
 
         let console = match console {
@@ -2172,7 +2192,10 @@ impl Build {
                 stream.seal();
             }
             let trace_sink = bes_telemetry.then(|| {
-                tracing_sink::Tracing::spawn(build_event_stream.stream().unwrap().subscribe())
+                tracing_sink::Tracing::spawn(
+                    build_event_stream.stream().unwrap().subscribe(),
+                    bazel::bes::redact::Scrubber::new(run_secrets.clone()),
+                )
             });
             // Without a history folder (none can be made) nothing is kept;
             // `history_dir` has said why.

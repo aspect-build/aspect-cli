@@ -347,8 +347,8 @@ pub fn describe_process(pid: u32) -> Option<String> {
 
 /// Join `args` into one line with credential-bearing values scrubbed.
 #[cfg(target_os = "linux")]
-fn redact_args<'a>(args: impl IntoIterator<Item = &'a str> + Clone) -> String {
-    crate::bes::redact::redact_command_args(args).join(" ")
+fn redact_args<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    crate::bes::redact::redact_shown_args(args, &[]).join(" ")
 }
 
 #[cfg(not(unix))]

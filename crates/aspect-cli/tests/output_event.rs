@@ -15,6 +15,8 @@
 //!   says so, under every preset, and its history says so too; a command
 //!   line Bazel refuses after its stream started (exit 2) names the
 //!   command line.
+//! * What a build exports to telemetry holds none of the secrets an rc file
+//!   gives Bazel.
 
 #![cfg(unix)]
 
@@ -1190,4 +1192,46 @@ fn a_refused_command_line_says_so() {
         .find(|l| l.starts_with("✗ Failed build task (exit 2) in "))
         .unwrap_or_else(|| panic!("no closing line in\n{stderr}"));
     assert!(line.ends_with(" · Command line error"), "{line:?}");
+}
+
+/// What a build exports to telemetry (spans, span events and log records,
+/// through the console exporters) holds none of the secrets an rc file
+/// gives Bazel: the build's span, the `bazel.flags` event and the spawn's
+/// log line show its flags redacted.
+#[test]
+fn rc_secrets_reach_no_telemetry_exporter() {
+    const SECRETS: [&str; 3] = ["otTok1234567", "otHdr7654321", "otUrl1234567"];
+    let ws = scenario_workspace("success");
+    let root = ws.path();
+    std::fs::write(
+        root.join(".bazelrc"),
+        "build --define=API_TOKEN=otTok1234567\n\
+         build --remote_header=x-api-key=otHdr7654321\n\
+         build --bes_results_url=https://r.example/i?token=otUrl1234567\n",
+    )
+    .unwrap();
+    let output = aspect(root, "build")
+        .args(["//x", "--telemetry:build-events=always"])
+        .env("BASIL_COMMAND_LINE", "1")
+        .env("BASIL_OUTPUT_BASE", root.join("base"))
+        .env("TMPDIR", root)
+        .env("ASPECT_DEBUG", "1")
+        .env("OTEL_TRACES_EXPORTER", "console")
+        .env("OTEL_LOGS_EXPORTER", "console")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("aspect build");
+    let exported = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(0), "{exported}");
+    for shown in ["span ctx.bazel.build", "API_TOKEN=<REDACTED>", "exec: "] {
+        assert!(exported.contains(shown), "{shown} in {exported}");
+    }
+    for secret in SECRETS {
+        assert!(!exported.contains(secret), "{secret} exported: {exported}");
+    }
 }
