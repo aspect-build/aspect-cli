@@ -48,9 +48,8 @@ use super::template::json_to_minijinja;
 ///   `expand_groups` and `collapse_groups` name phases shown expanded or
 ///   collapsed whatever their `Phase.expanded` says.
 /// - **Disabled feature**: the `full` layout (a pinned preset holds), the
-///   environment's level, Buildkite's sections and no GitHub Actions groups.
-///   A `template_preset` typed alongside a typed `--console=false` is refused,
-///   as it could have no effect.
+///   environment's level, Buildkite's sections and no GitHub Actions groups,
+///   whatever the layout args say, a typed `template_preset` included.
 /// - **Links**: what a link to a file opens is set for the process
 ///   (`file_hyperlink_format`, see `crate::out::set_link_format`) whether or
 ///   not the feature is enabled. `config_editor` is the `editor` of the
@@ -83,13 +82,6 @@ pub fn from_feature_args(
         .and_then(|v| v.unpack_bool())
         .unwrap_or(true)
     {
-        if args.is_explicit_key("enabled") && args.is_explicit_key("template_preset") {
-            return Err(
-                "--console:template-preset has no effect with the Console feature disabled \
-                 (--console=false); drop one of them"
-                    .to_owned(),
-            );
-        }
         return Ok(Surface::builtin(task, own, host));
     }
     let chosen =
@@ -742,10 +734,10 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
         assert_eq!(warnings(&pinned), 0);
     }
 
-    /// A `template_preset` typed with a typed `--console=false` is refused;
-    /// either alone, or with the feature disabled in a config, is not.
+    /// A disabled feature sets aside a `template_preset`, typed or set in a
+    /// config, for the `full` layout.
     #[test]
-    fn a_typed_preset_with_the_console_disabled_is_refused() {
+    fn a_disabled_feature_sets_aside_any_preset() {
         let resolve =
             |typed_enabled: bool, typed_preset: bool| {
                 crate::test::eval(r#"v = {"enabled": False, "template_preset": "compact"}"#)
@@ -773,9 +765,13 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
                         .map(|s| s.preset())
                     })
             };
-        assert!(resolve(true, true).unwrap_err().contains("--console=false"));
-        assert_eq!(resolve(true, false), Ok("full"));
-        assert_eq!(resolve(false, true), Ok("full"));
+        for (typed_enabled, typed_preset) in [(true, true), (true, false), (false, true)] {
+            assert_eq!(
+                resolve(typed_enabled, typed_preset),
+                Ok("full"),
+                "{typed_enabled} {typed_preset}"
+            );
+        }
     }
 
     /// The preset a task renders with, highest first: a `template_preset`

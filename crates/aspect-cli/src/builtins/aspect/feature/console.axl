@@ -7,9 +7,8 @@ stderr to the CLI (`aspect build`, `aspect test`, `aspect lint`, ...).
 `--console=false` (or `--console:enabled=false`, or
 `ctx.features[Console].enabled = False`) sets
 both aside: Aspect's lines take the `full` layout, whatever the four layout
-args a `config.axl` set say (a `--console:template-preset` typed with a typed
-`--console=false` is refused, as it could have no effect; a pinned task
-keeps its own); Bazel's stderr is left inherited, as `bazel` itself shows it, unless
+args say, a `--console:template-preset` typed with it included (a pinned
+task keeps its own preset); Bazel's stderr is left inherited, as `bazel` itself shows it, unless
 another feature adds stages of its own; and the tip rules are off, built-in
 and yours.
 
