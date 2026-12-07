@@ -12,6 +12,12 @@
 //! comes from: the command line, `ASPECT_FILE_HYPERLINK_FORMAT`, the `editor`
 //! in the user's `~/.aspect/config.json` (a temp `$HOME`), the one in the
 //! repository's `.aspect/config.json`, or `config.axl`.
+//!
+//! A task's own preset (`task(console_preset = ...)`) takes its place in the
+//! precedence below a typed `template_preset`, the task's `task_presets`
+//! entry and a `config.axl`'s `template_preset`, unless the task pins it;
+//! `answer` prints a passing run's own lines alone and ends any other on its
+//! verdict and end-of-run tips, on every CI host, with no log groups.
 
 mod common;
 
@@ -22,6 +28,7 @@ use std::process::Output;
 const TASKS: &str = r#"
 load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_section", "warn")
 load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
+load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -135,6 +142,59 @@ def _twins(ctx):
     return 0
 
 twins = task(implementation = _twins, summary = "Two phases titled alike.")
+
+def _late_tip(ctx):
+    add_tip(ctx, id = "reply-late", severity = TIP_SUGGESTION, title = "a tip after the end", body = "its body")
+
+def _reply(ctx):
+    if ctx.args.phase:
+        ph = phases.new(ctx, {})
+        ph.update("running", "phase progress", phase = Phase(name = "work"))
+    if ctx.args.tip:
+        add_tip(ctx, id = "reply-tip", severity = TIP_SUGGESTION, title = "a tip at the end", body = "its body", show = TIP_SHOW_END)
+    if ctx.args.mid_tip:
+        add_tip(ctx, id = "reply-mid", severity = TIP_SUGGESTION, title = "a tip mid-run", body = "its body")
+    if ctx.args.late_tip:
+        ctx.defer(_late_tip, ctx)
+    ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
+    print("the answer")
+    if ctx.args.boom:
+        fail("boom")
+    if ctx.args.cancel:
+        ctx.cancellation.root.cancel()
+    if ctx.args.flag:
+        return TaskConclusion(exit_code = 0, flagged = True)
+    return ctx.args.code
+
+_REPLY_ARGS = {
+    "code": args.int(default = 0),
+    "phase": args.boolean(default = False),
+    "tip": args.boolean(default = False),
+    "mid_tip": args.boolean(default = False),
+    "late_tip": args.boolean(default = False),
+    "boom": args.boolean(default = False),
+    "cancel": args.boolean(default = False),
+    "flag": args.boolean(default = False),
+}
+
+reply = task(implementation = _reply, summary = "Print an answer.", console_preset = "answer", args = _REPLY_ARGS)
+
+split_reply = task(
+    implementation = _reply,
+    summary = "Print an answer, per audience.",
+    console_preset = {"human": "answer", "agent": "silent"},
+    args = _REPLY_ARGS,
+)
+
+pinned_reply = task(
+    implementation = _reply,
+    summary = "Print an answer, pinned silent.",
+    console_preset = "silent",
+    pin_console_preset = True,
+    args = _REPLY_ARGS,
+)
+
+plain_reply = task(implementation = _reply, summary = "Print an answer, framed.", args = _REPLY_ARGS)
 
 passthrough_conclude = task(
     implementation = _conclude,
@@ -884,11 +944,13 @@ fn the_feature_offers_exactly_the_runtimes_presets() {
     assert!(!flag.contains("[possible values"), "{flag}");
 }
 
-/// On Buildkite every preset opens the verdict expanded, so it stays open
-/// after a phase that ran Bazel opened its own group expanded.
+/// On Buildkite every preset that renders an outcome opens it expanded, so
+/// it stays open after a phase that ran Bazel opened its own group
+/// expanded; `answer` and `silent`, which leave a passing run's outcome
+/// blank, open no section at all.
 #[test]
 fn every_preset_opens_the_verdict_expanded_on_buildkite() {
-    for preset in ["full", "emoji", "compact", "agent", "silent"] {
+    for preset in ["full", "emoji", "compact", "agent", "answer", "silent"] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["check", &flag], true);
         assert_task_behaviour(&output, preset, 0);
@@ -896,9 +958,14 @@ fn every_preset_opens_the_verdict_expanded_on_buildkite() {
         let last = err
             .lines()
             .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
-            .last()
-            .unwrap_or_else(|| panic!("{preset}: no sections in\n{err}"));
-        assert!(last.starts_with("+++ "), "{preset}: {last:?}");
+            .last();
+        match preset {
+            "answer" | "silent" => assert_eq!(last, None, "{preset}: {err}"),
+            _ => assert!(
+                last.is_some_and(|l| l.starts_with("+++ ")),
+                "{preset}: {err}"
+            ),
+        }
     }
 }
 
@@ -964,12 +1031,25 @@ fn silent_prints_nothing_of_aspects_own() {
     );
 }
 
+/// On Buildkite a line opens a section only where the preset renders it:
+/// `agent` titles its header and phases, so a failure re-opens the last and
+/// heads the outcome's; `compact` leaves the header and phases blank, so it
+/// opens only the outcome's and re-opens nothing; `silent` opens none.
 #[test]
-fn buildkite_sections_print_under_every_preset() {
-    for (preset, verdict) in [
-        ("compact", "+++ :x: "),
-        ("silent", "+++ :x: "),
-        ("agent", "+++ \u{1b}[1;38;5;203mFailed"),
+fn buildkite_sections_open_only_where_a_preset_renders_them() {
+    for (preset, want) in [
+        ("compact", &["+++ :x: "][..]),
+        ("silent", &[][..]),
+        (
+            "agent",
+            &[
+                "--- ",
+                "--- ",
+                "--- ",
+                "^^^ +++",
+                "+++ \u{1b}[1;38;5;203mFailed",
+            ][..],
+        ),
     ] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["check", &flag, "--code", "3"], true);
@@ -979,12 +1059,13 @@ fn buildkite_sections_print_under_every_preset() {
             .lines()
             .filter(|l| l.starts_with("--- ") || l.starts_with("+++ ") || *l == "^^^ +++")
             .collect();
-        assert_eq!(sections.len(), 5, "{preset}: {err}");
-        assert!(sections[0].contains("Running"), "{preset}: {err}");
-        assert_eq!(sections[3], "^^^ +++", "{preset}: {err}");
-        assert!(sections[4].starts_with(verdict), "{preset}: {err}");
+        assert_eq!(sections.len(), want.len(), "{preset}: {err}");
+        for (line, start) in sections.iter().zip(want) {
+            assert!(line.starts_with(start), "{preset}: {line:?} in {err}");
+        }
         assert!(!err.contains("heartbeat progress"), "{preset}: {err}");
         if preset == "agent" {
+            assert!(sections[0].contains("Running"), "{err}");
             assert!(!err.contains(":aspect:"), "{err}");
         }
     }
@@ -1132,8 +1213,8 @@ ctx.features[BuildkiteAnnotations].args.task_presets = {"fx chekc": "full"}"#,
     }
 }
 
-/// A preset with a blank header still prints the warning, first thing; on
-/// Buildkite it follows the task's section marker, which every preset keeps.
+/// A preset with a blank header still prints the warning, first thing, on
+/// Buildkite too, where the blank header opens no section.
 #[test]
 fn a_near_miss_warning_prints_under_a_blank_header() {
     for buildkite in [false, true] {
@@ -1153,14 +1234,8 @@ fn a_near_miss_warning_prints_under_a_blank_header() {
                 )
             })
             .unwrap_or_else(|| panic!("no warning in:\n{err}"));
-        if buildkite {
-            assert!(
-                at == 1 && lines[0].starts_with("--- ") && lines[0].contains("Running"),
-                "{err}"
-            );
-        } else {
-            assert_eq!(at, 0, "{err}");
-        }
+        assert_eq!(at, 0, "{buildkite}: {err}");
+        assert!(!err.contains("--- "), "{buildkite}: {err}");
     }
 }
 
@@ -1674,5 +1749,231 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
                 "{kind} {refused}: falls back to config.axl"
             );
         }
+    }
+}
+
+/// `answer` prints a passing run's own lines alone, a phase and an
+/// end-of-run tip left out, on a terminal, on Buildkite (no `---` or `+++`;
+/// the banner, `full`'s, is shown on a CI host it recognizes) and on GitHub
+/// Actions with groups on (no `::group::`).
+#[test]
+fn answer_prints_a_passing_runs_own_lines_alone() {
+    let github = [("GITHUB_ACTIONS", "true")];
+    for (host, buildkite, env, flags) in [
+        ("terminal", false, &[][..], &[][..]),
+        ("buildkite", true, &[][..], &[][..]),
+        (
+            "github",
+            false,
+            &github[..],
+            &["--console:github-groups"][..],
+        ),
+    ] {
+        let args = [&["reply", "--tip", "--phase"][..], flags].concat();
+        let output = run_with_env("", &args, buildkite, env);
+        assert_eq!(output.status.code(), Some(0), "{host}: {}", stderr(&output));
+        let err = without_colour(&stderr(&output));
+        let own = err
+            .strip_prefix("Aspect CLI ")
+            .and_then(|banner| banner.split_once("\n\n"))
+            .map_or(err.as_str(), |(_, rest)| rest);
+        assert_eq!(own, "the answer\n", "{host}: {err}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("preset=answer\n"),
+            "{host}"
+        );
+    }
+}
+
+/// A run under `answer` that fails, is flagged or is cancelled ends on
+/// `full`'s verdict and its end-of-run tips, with no header or phase lines,
+/// under each layout typed for it and on each CI host; on Buildkite its
+/// outcome opens the one section it prints.
+#[test]
+fn a_run_that_does_not_pass_ends_on_its_verdict() {
+    let github = [("GITHUB_ACTIONS", "true")];
+    let cases: [(&[&str], i32, &str); 3] = [
+        (&["--code", "3"], 3, "Failed reply"),
+        (&["--flag"], 0, "Flagged reply"),
+        (&["--code", "3", "--cancel"], 3, "Cancelled reply"),
+    ];
+    // `answer` on each host, and each other layout typed on a terminal.
+    let runs: Vec<(&str, bool, &[(&str, &str)], Vec<&str>)> = vec![
+        ("answer terminal", false, &[], vec![]),
+        ("answer buildkite", true, &[], vec![]),
+        (
+            "answer github",
+            false,
+            &github,
+            vec!["--console:github-groups"],
+        ),
+        ("full", false, &[], vec!["--console:template-preset=full"]),
+        ("emoji", false, &[], vec!["--console:template-preset=emoji"]),
+        (
+            "compact",
+            false,
+            &[],
+            vec!["--console:template-preset=compact"],
+        ),
+        ("agent", false, &[], vec!["--console:template-preset=agent"]),
+    ];
+    for (what, buildkite, env, flags) in runs {
+        for (case, code, verdict) in cases {
+            let args = [&["reply", "--tip", "--phase"][..], &flags[..], case].concat();
+            let output = run_with_env("", &args, buildkite, env);
+            let what = format!("{what} {case:?}");
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{what}: {}",
+                stderr(&output)
+            );
+            let err = without_colour(&stderr(&output));
+            assert!(err.contains(verdict), "{what}: {err}");
+            assert!(err.contains("TIP[reply-tip]"), "{what}: {err}");
+            if what.starts_with("answer") {
+                assert!(
+                    err.contains("\nthe answer\n") || err.starts_with("the answer\n"),
+                    "{what}: {err}"
+                );
+                for framing in ["Running", "▸ ", "▹ ", "--- ", "::group::"] {
+                    assert!(!err.contains(framing), "{what}: {framing} in\n{err}");
+                }
+                assert_eq!(err.contains("+++ "), buildkite, "{what}: {err}");
+            }
+        }
+    }
+}
+
+/// A hard error under `answer` prints itself, as under any layout.
+#[test]
+fn a_hard_error_under_answer_prints_itself() {
+    let output = run("", &["reply", "--boom"], false);
+    assert_eq!(output.status.code(), Some(1));
+    let err = without_colour(&stderr(&output));
+    assert!(err.starts_with("the answer\n"), "{err}");
+    assert!(err.contains("boom"), "{err}");
+    assert!(!err.contains("Running"), "{err}");
+}
+
+/// `answer` leaves out only a passing run's end-of-run tips: a tip shown
+/// mid-run keeps the hint on silencing it, and one a defer emits after the
+/// end prints at once.
+#[test]
+fn answer_keeps_a_passing_runs_mid_run_tips() {
+    let output = run("", &["reply", "--tip", "--mid-tip", "--late-tip"], false);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(err.contains("TIP[reply-mid]"), "{err}");
+    assert!(err.contains("TIP[reply-late]"), "{err}");
+    assert!(err.contains("--tips:silence="), "{err}");
+    assert!(!err.contains("reply-tip"), "{err}");
+    assert!(!err.contains("Passed"), "{err}");
+}
+
+/// The preset a run renders with, each step of the precedence over the next:
+/// a typed `template_preset` over everything, a `task_presets` entry over a
+/// `config.axl`'s `template_preset`, that over the task's own preset, and
+/// the task's own over the default.
+#[test]
+fn a_task_preset_takes_its_place_in_the_precedence() {
+    let preset = |config: &str, args: &[&str], env: &[(&str, &str)]| {
+        let output = run_with_env(config, args, false, env);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let config_preset = r#"ctx.features[Console].args.template_preset = "compact""#;
+    let task_preset = r#"ctx.features[Console].args.task_presets = {"reply": "emoji"}"#;
+    let both = format!("{config_preset}\n{task_preset}");
+    assert_eq!(
+        preset("", &["plain-reply"], &[]),
+        "preset=full\n",
+        "the default"
+    );
+    assert_eq!(
+        preset("", &["reply"], &[]),
+        "preset=answer\n",
+        "the task's own over the default"
+    );
+    assert_eq!(
+        preset(config_preset, &["reply"], &[]),
+        "preset=compact\n",
+        "a config's over the task's own"
+    );
+    assert_eq!(
+        preset(&both, &["reply"], &[]),
+        "preset=emoji\n",
+        "task_presets over a config's"
+    );
+    assert_eq!(
+        preset(&both, &["reply", "--console:template-preset=agent"], &[]),
+        "preset=agent\n",
+        "a typed preset over everything"
+    );
+    // Per audience: an agent's own, or its default where the task names none.
+    let agent = [("CLAUDECODE", "1")];
+    assert_eq!(preset("", &["split-reply"], &[]), "preset=answer\n");
+    assert_eq!(preset("", &["split-reply"], &agent), "preset=silent\n");
+    assert_eq!(preset("", &["reply"], &agent), "preset=answer\n");
+    assert_eq!(preset("", &["plain-reply"], &agent), "preset=agent\n");
+}
+
+/// A pinned preset ignores every `config.axl` setting, `templates` and
+/// `task_templates` too, and the `Console` feature being disabled; a preset
+/// typed on its command line still changes it.
+#[test]
+fn a_pinned_preset_yields_only_to_a_typed_preset() {
+    let config = r#"ctx.features[Console].args.template_preset = "full"
+ctx.features[Console].args.templates = {"header": "HEADER {{ label }}"}
+ctx.features[Console].args.task_presets = {"pinned-reply": "full"}
+ctx.features[Console].args.task_templates = {"pinned-reply": {"header": "TASK HEADER", "verdict": "TASK VERDICT"}}"#;
+    for config in [config, "ctx.features[Console].enabled = False"] {
+        let output = run(config, &["pinned-reply"], false);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{config}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "the answer\n", "{config}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).starts_with("preset=silent\n"),
+            "{config}"
+        );
+    }
+    let output = run(
+        config,
+        &["pinned-reply", "--console:template-preset=full"],
+        false,
+    );
+    let err = without_colour(&stderr(&output));
+    assert!(err.contains("▸ Running pinned-reply"), "{err}");
+    assert!(err.contains("✓ Passed pinned-reply"), "{err}");
+    assert!(!err.contains("HEADER"), "{err}");
+}
+
+/// `aspect setup workspace-data`, pinned `silent`, prints nothing on stderr
+/// whatever a config lays out, on Buildkite too, and the same stdout.
+#[test]
+fn workspace_data_stays_silent_under_any_config() {
+    let compact = r#"ctx.features[Console].args.template_preset = "compact""#;
+    for (config, buildkite) in [("", true), (compact, false), (compact, true)] {
+        let plain = run(
+            "",
+            &[
+                "setup",
+                "workspace-data",
+                "--console:template-preset=silent",
+            ],
+            buildkite,
+        );
+        assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+        let output = run(config, &["setup", "workspace-data"], buildkite);
+        assert_eq!(output.status.code(), Some(0), "{config} {buildkite}");
+        assert_eq!(stderr(&output), "", "{config} {buildkite}");
+        assert_eq!(
+            output.stdout, plain.stdout,
+            "{config} {buildkite}: the same stdout"
+        );
     }
 }

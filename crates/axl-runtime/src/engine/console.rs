@@ -28,27 +28,14 @@ use crate::diag::Verbose;
 use super::arguments::Arguments;
 use super::template::json_to_minijinja;
 
-/// The built-in tasks with a preset of their own, by command path, as if
-/// `task_presets` named them: `aspect history list` and `show` print only
-/// what they show (for a script to read), with no header or verdict around
-/// either. A
-/// `task_presets` entry for
-/// the task, by its command path or its kind, replaces one; a
-/// `task_templates` entry's slots beat it, as they beat any task's preset.
-/// Here rather than as the `Console` arg's default, which an `args.custom`
-/// dict cannot have.
-const BUILTIN_TASK_PRESETS: &[(&str, &str)] = &[
-    ("history list", "silent"),
-    ("history info", "silent"),
-    ("history open", "silent"),
-];
-
 /// Resolve the surface for `task` on `host` from the `Console` feature's
 /// merged `args`.
 ///
+/// The preset follows the precedence [`crate::console`] documents:
 /// `template_preset` counts only when the command line or a `config.axl` set
-/// it; otherwise the base preset is `agent` when [`Host::coding_agent`] and
-/// `full` when not. The verbose level is the `verbose` arg when the command
+/// it, the task's own preset (`task.console_preset`) below both and below its
+/// `task_presets` entry, unless the task pins it; otherwise the base preset is
+/// `agent` when [`Host::coding_agent`] and `full` when not. The verbose level is the `verbose` arg when the command
 /// line set it, else [`Host::verbose`] (`ASPECT_DEBUG` / `ASPECT_VERBOSE`),
 /// else the arg from a `config.axl`, else the preset's. `auto` leaves it to
 /// the next, except that `auto` on the command line replaces the arg a
@@ -58,7 +45,8 @@ const BUILTIN_TASK_PRESETS: &[(&str, &str)] = &[
 /// gets; off, the console lays out as in a plain log there, and the surface
 /// still knows its host. `expand_groups` and `collapse_groups` name phases to
 /// show expanded or collapsed whatever their `Phase.expanded` says. A
-/// disabled feature gives the `full` layout, the environment's level,
+/// disabled feature gives the `full` layout (a pinned preset holds), the
+/// environment's level,
 /// Buildkite's sections and no GitHub Actions groups, as the defaults are. It
 /// also sets what links to files open, for the process
 /// (`file_hyperlink_format`, see `crate::out::set_link_format`), whether or not
@@ -101,6 +89,8 @@ pub fn from_feature_args(
     let mut overrides = Overrides::default();
     if args.is_explicit_key("template_preset") {
         overrides.preset_from_cli();
+    } else if chosen {
+        overrides.preset_from_config();
     }
     let verbose_arg = verbose(args)?;
     let level = if args.is_explicit_key("verbose") {
@@ -119,14 +109,7 @@ pub fn from_feature_args(
             string_value(template, || format!("templates[{slot:?}]"))?,
         )?;
     }
-    let presets = string_dict(args, "task_presets")?;
-    for (path, name) in BUILTIN_TASK_PRESETS {
-        let kind = path.rsplit(' ').next().unwrap_or(path);
-        if !presets.iter().any(|(key, _)| *key == *path || *key == kind) {
-            overrides.set_preset_for_task(path, (*name).to_owned())?;
-        }
-    }
-    for (task_key, name) in presets {
+    for (task_key, name) in string_dict(args, "task_presets")? {
         overrides.set_preset_for_task(
             task_key,
             string_value(name, || format!("task_presets[{task_key:?}]"))?,
@@ -410,13 +393,37 @@ starlark_simple_value!(Console);
 #[starlark_module]
 fn console_methods(registry: &mut MethodsBuilder) {
     /// The preset this task renders with (`full`, `emoji`, `compact`,
-    /// `agent` or `silent`): its `task_presets` entry, else the `Console`
-    /// feature's `template_preset`, which wins outright when typed on the
-    /// command line. With neither set, `agent` under a coding agent and `full`
-    /// otherwise. For task output that should follow it.
+    /// `agent`, `answer` or `silent`), by the precedence the `Console`
+    /// feature documents: `template_preset` typed on the command line, the
+    /// task's `task_presets` entry, `template_preset` set in a `config.axl`,
+    /// the preset the task declares (`task(console_preset = ...)`), else
+    /// `agent` under a coding agent and `full` otherwise. For task output
+    /// that should follow it.
     #[starlark(attribute)]
     fn template_preset<'v>(this: Value<'v>) -> anyhow::Result<&'static str> {
         Ok(downcast(this)?.0.preset())
+    }
+
+    /// Whether the layout prints a closing verdict for a run that ended with
+    /// `conclusion`, a `TaskConclusion`: under `full` always, under `answer`
+    /// only when it did not pass, under `silent` never. For a post-task hook
+    /// that prints a line around every task and should leave it out where
+    /// the layout leaves the verdict out.
+    fn shows_verdict<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] conclusion: Value<'v>,
+    ) -> anyhow::Result<bool> {
+        let conclusion = conclusion
+            .downcast_ref::<crate::engine::task_info::TaskConclusion>()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "console.shows_verdict: expected a TaskConclusion, got {}",
+                    conclusion.get_type()
+                )
+            })?;
+        Ok(downcast(this)?
+            .0
+            .shows_verdict(conclusion.verdict(), conclusion.cancelled))
     }
 
     /// Whether this run is on Buildkite (`BUILDKITE` set), resolved once for
@@ -619,49 +626,130 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
         })
     }
 
-    /// `aspect history list` takes its built-in preset (`silent`: no header
-    /// or verdict), unless the user's own entry for it, by kind or command
-    /// path, says otherwise; so does `show`.
+    /// The preset a task renders with, highest first: a `template_preset`
+    /// typed on the command line, its `task_presets` entry, a
+    /// `template_preset` set in a `config.axl`, the preset it declares for
+    /// the audience, the audience's default. `templates` apply unless the
+    /// preset is its `task_presets` entry or its own; `task_templates`
+    /// always do.
     #[test]
-    fn history_takes_its_builtin_preset_unless_the_user_names_it() {
-        let list = TaskIdentity {
-            kind: "list".into(),
-            group: vec!["history".into()],
-            name: "list".into(),
-            path: "history list".into(),
+    fn a_task_preset_takes_its_place_in_the_precedence() {
+        let declared = |human: &str, agent: &str, pinned: bool| TaskIdentity {
+            kind: "status".into(),
+            group: vec!["auth".into()],
+            name: "status".into(),
+            path: "auth status".into(),
+            console_preset: crate::console::TaskPreset {
+                human: (!human.is_empty()).then(|| human.to_owned()),
+                agent: (!agent.is_empty()).then(|| agent.to_owned()),
+                pinned,
+            },
         };
-        let at = |code: &str, slot| render_as(code, slot, &list).unwrap();
-        assert_eq!(at("", Slot::Verdict), "");
-        assert_eq!(at("", Slot::Header), "");
+        let answer = declared("answer", "", false);
+        let resolve = |code: &str, typed: bool, who: &TaskIdentity, agent: bool| -> String {
+            let code = format!(
+                r#"template_preset = None
+templates = None
+task_presets = None
+task_templates = None
+{code}
+args = {{"template_preset": template_preset, "templates": templates, "task_presets": task_presets, "task_templates": task_templates}}"#
+            );
+            crate::test::eval(&code).with_value("args", |bound| {
+                let args = Arguments::new();
+                for (name, value) in DictRef::from_value(bound).unwrap().iter() {
+                    let name = name.unpack_str().unwrap();
+                    if value.is_none() {
+                        continue;
+                    }
+                    args.insert(name.into(), value);
+                    if name == "template_preset" {
+                        if typed {
+                            args.mark_explicit(name.into());
+                        } else {
+                            args.mark_configured(name.into());
+                        }
+                    }
+                }
+                let host = Host {
+                    coding_agent: agent,
+                    ..Host::default()
+                };
+                let surface = from_feature_args(&args, who.clone(), host, &[], None).unwrap();
+                let header = surface.render(Slot::Header, minijinja::context! { label => "L" });
+                format!("{}|{}", surface.preset(), header)
+            })
+        };
+        // 5, 4: the default, then the declared preset over it.
         assert_eq!(
-            at(
-                r#"task_templates = {"list": {"verdict": "V {{ text }}"}}"#,
-                Slot::Verdict
+            resolve("", false, &declared("", "", false), false),
+            "full|▸ Running L"
+        );
+        assert_eq!(resolve("", false, &declared("", "", false), true), "agent|");
+        assert_eq!(resolve("", false, &answer, false), "answer|");
+        assert_eq!(
+            resolve("", false, &answer, true),
+            "agent|",
+            "an audience left out"
+        );
+        // `templates` do not apply over a declared preset; `task_templates` do.
+        assert_eq!(
+            resolve(r#"templates = {"header": "T"}"#, false, &answer, false),
+            "answer|"
+        );
+        assert_eq!(
+            resolve(
+                r#"task_templates = {"status": {"header": "K"}}"#,
+                false,
+                &answer,
+                false
             ),
-            "V x"
+            "answer|K"
         );
-        assert_ne!(
-            at(r#"task_presets = {"history list": "full"}"#, Slot::Header),
-            ""
+        // 3: a config's preset beats the declared one, with its templates.
+        assert_eq!(
+            resolve(
+                r#"template_preset = "compact"
+templates = {"header": "T"}"#,
+                false,
+                &answer,
+                false
+            ),
+            "compact|T"
         );
-        assert_ne!(at(r#"task_presets = {"list": "full"}"#, Slot::Header), "");
-        for (kind, path) in [
-            ("list", "history list"),
-            ("info", "history info"),
-            ("open", "history open"),
-        ] {
-            let task = TaskIdentity {
-                kind: kind.into(),
-                group: vec!["history".into()],
-                name: kind.into(),
-                path: path.into(),
-            };
-            assert_eq!(render_as("", Slot::Verdict, &task).unwrap(), "", "{path}");
-        }
-        assert_ne!(
-            render(r#"task_presets = {"lint": "full"}"#, Slot::Header).unwrap(),
-            "",
-            "another task keeps its own"
+        // 2: `task_presets` beats a config's preset and the declared one.
+        assert_eq!(
+            resolve(
+                r#"template_preset = "compact"
+task_presets = {"auth status": "emoji"}"#,
+                false,
+                &answer,
+                false
+            ),
+            "emoji|→ 🎬 Running L"
+        );
+        // 1: a typed preset beats everything.
+        assert_eq!(
+            resolve(
+                r#"template_preset = "full"
+task_presets = {"status": "emoji"}"#,
+                true,
+                &answer,
+                false
+            ),
+            "full|▸ Running L"
+        );
+        // A pinned preset: none of the config's settings apply; a typed one does.
+        let pinned = declared("silent", "silent", true);
+        let config = r#"template_preset = "compact"
+templates = {"header": "T"}
+task_presets = {"status": "full"}
+task_templates = {"auth status": {"header": "K"}}"#;
+        assert_eq!(resolve(config, false, &pinned, false), "silent|");
+        assert_eq!(resolve(config, false, &pinned, true), "silent|");
+        assert_eq!(
+            resolve(r#"template_preset = "full""#, true, &pinned, false),
+            "full|▸ Running L"
         );
     }
 

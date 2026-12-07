@@ -923,6 +923,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             group: task.group().clone(),
             name: task_name.to_owned(),
             path: task_command_path(task.group(), &task.kind()),
+            console_preset: task.console_preset().clone(),
         };
         let host = Host::of(&self.loader.env).map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
         let internal = task_index >= self.tasks().len() - self.internal_task_count();

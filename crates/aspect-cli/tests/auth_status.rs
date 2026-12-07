@@ -135,3 +135,39 @@ fn auth_status_reads_an_empty_user_config() {
     let (_, rendered) = assert_ok(&output, "auth status with an empty config.json");
     assert!(rendered.contains("Aspect Cloud"), "{rendered}");
 }
+
+/// `auth status` declares the `answer` preset: on success it prints its
+/// listing and nothing around it, and with `--output json` its stdout is the document
+/// alone and its stderr empty. The environment is cleared to `base_env` and
+/// `$HOME` is a temp folder, so no repository or user config frames it.
+#[test]
+fn auth_status_prints_no_framing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let run = |args: &[&str]| {
+        common::aspect_command()
+            .args(["auth", "status"])
+            .args(args)
+            .current_dir(dir.path())
+            .env_clear()
+            .envs(base_env())
+            .env("HOME", dir.path().join("home"))
+            .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+            .env(
+                "ASPECT_CREDENTIALS_FILE",
+                dir.path().join("credentials.json"),
+            )
+            .output()
+            .expect("running `aspect auth status`")
+    };
+    let (_, rendered) = assert_ok(&run(&[]), "auth status");
+    assert!(rendered.starts_with("● Aspect Cloud"), "{rendered}");
+    for framing in ["Running", "Passed", "TIP"] {
+        assert!(!rendered.contains(framing), "{framing} in:\n{rendered}");
+    }
+
+    let (stdout, stderr) = assert_ok(&run(&["--output", "json"]), "auth status --output json");
+    assert_eq!(stderr, "");
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout is the document alone");
+    assert_eq!(doc["account"][0]["login_command"], "aspect auth login");
+}

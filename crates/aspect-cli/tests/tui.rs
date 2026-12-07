@@ -22,7 +22,8 @@
 //!   that takes `--output`; `__tui` cannot be typed.
 //! - the TUI on a pseudo-terminal, read through `vt100`: opening on the
 //!   alternate screen and leaving with a recap of the session's commands
-//!   on the main one, commands run as blocks of its pane, a block selected
+//!   on the main one, commands run as blocks of its pane (an `answer`
+//!   task's its output alone, but for a failure's verdict), a block selected
 //!   and its view opened, the pane keeping its place across screens, keys
 //!   that change nothing and resizes, following after a terminal task and
 //!   a switch into another workspace, the
@@ -3707,6 +3708,53 @@ nohist = task(implementation = _impl, summary = "x", keep_history = False)
     assert!(shown.contains("└ ✗ exit 3 · "), "{shown:?}");
     assert!(!written.contains("history info"), "{written}");
     assert!(records(dir.path()).is_empty(), "no record");
+}
+
+/// A task declared `console_preset = "answer"` under the TUI: a run that
+/// passes shows its input line and its own output in the pane, with no
+/// header or verdict and no line of the TUI's own, as its output says
+/// nothing of how it ended but it ended ok; one that fails ends on its
+/// verdict, once, and the TUI adds no line of its own under it. Both keep
+/// their records.
+#[test]
+fn an_answer_task_shows_only_its_output_in_the_pane() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("the short answer")
+    return ctx.args.code
+
+hushed = task(implementation = _impl, summary = "x", console_preset = "answer", args = {"code": args.int(default = 0)})
+"#,
+    );
+    let mut s = Session::start(dir.path(), &["hushed", "--tui"], &[]);
+    s.wait_for("the short answer", 30);
+    wait_for_prompt(&s, "", 30);
+    let shown = s.settled(30);
+    assert!(shown.contains("⬢ aspect hushed"), "{shown}");
+    for framing in ["Running", "Passed", "└ "] {
+        assert!(!shown.contains(framing), "{framing} in:\n{shown}");
+    }
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+
+    let mut s = Session::start(dir.path(), &["hushed", "--code", "3", "--tui"], &[]);
+    s.wait_for("Failed hushed task (exit 3)", 30);
+    wait_for_prompt(&s, "", 30);
+    let shown = s.settled(30);
+    assert_eq!(shown.matches("Failed hushed task").count(), 1, "{shown}");
+    assert!(!shown.contains("Running"), "{shown}");
+    assert!(!shown.contains("└ ✗"), "{shown}");
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(3), "{written}");
+
+    let mut codes: Vec<_> = records(dir.path())
+        .into_iter()
+        .map(|(_, r)| r["exit_code"].clone())
+        .collect();
+    codes.sort_by_key(|c| c.as_i64());
+    assert_eq!(codes, vec![serde_json::json!(0), serde_json::json!(3)]);
 }
 
 /// A task that keeps no history but builds, under the TUI: its build's

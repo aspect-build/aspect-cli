@@ -66,6 +66,7 @@ token = task(
     summary = "Mint a short-lived GitHub App token for a repository and print it to stdout.",
     implementation = _token_impl,
     keep_history = False,
+    console_preset = "answer",
     args = {
         "repo": args.positional(
             minimum = 1,

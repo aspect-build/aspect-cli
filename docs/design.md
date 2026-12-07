@@ -121,6 +121,8 @@ A command group is a command but not a task: it exists because tasks name it in 
 | Field | Effect |
 |---|---|
 | `keep_history` | Whether a run keeps an entry in the task history (`aspect history`): its record, its output and its builds' files. Default `True`. With `False` the run writes nothing there and its builds' logs go to the temp dir; the `aspect history` tasks set it, as they only read the history. |
+| `console_preset` | The `Console` preset the task's runs default to: one name, or a dict per audience (`human`, `agent`). `"answer"` suits a small task whose output is its answer: no header, phase or progress lines; the closing verdict and end-of-run tips only when the run doesn't pass. A `--console:template-preset` typed on the command line, the user's `task_presets` entry and a `template_preset` set in a `config.axl` beat it. See [`docs/axl.md`](axl.md) §20. |
+| `pin_console_preset` | Only a `--console:template-preset` typed on the task's command line changes its `console_preset`. For a task another program runs and copies the stderr of into its own output, such as `aspect setup workspace-data`. Default `False`. |
 
 #### CLI arguments
 

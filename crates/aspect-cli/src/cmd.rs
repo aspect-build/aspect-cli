@@ -2704,8 +2704,11 @@ fn select_feature(full: &serde_json::Value, name: &str) -> Option<serde_json::Va
 /// accepted everywhere. A task's `category` is the one it declares, `null`
 /// when none; a task inside a group is listed in help under its group, so
 /// its own category is only a vote toward the group's. A task's `display`
-/// is how the TUI shows its runs: `pane`, `screen`, or `terminal` for one
-/// that has the terminal to itself, for which `--tui` is ignored. Each task
+/// is how the TUI shows its runs: `pane`, `view`, or `terminal` for one
+/// that has the terminal to itself, for which `--tui` is ignored. Its
+/// `console_preset` is the `Console` preset it declares for each audience
+/// (`human`, `agent`; `null` for the default) and whether it is `pinned`
+/// (`task(console_preset = ..., pin_console_preset = ...)`). Each task
 /// and feature also lists, as `config_args`, the args only
 /// `.aspect/config.axl` can set (see [`describe_config_arg`]); they are
 /// kept out of `args` / `flags` so every entry there stays something a
@@ -2758,6 +2761,11 @@ fn describe_json(
                 "description": task.description(),
                 "category": json_category(&groups.fold(task.category())),
                 "display": task.display().as_str(),
+                "console_preset": {
+                    "human": task.console_preset().human,
+                    "agent": task.console_preset().agent,
+                    "pinned": task.console_preset().pinned,
+                },
                 "defined_in": defined_in_label(task.path(), aspect_root, modules),
                 "args": args,
                 "config_args": task
@@ -4151,6 +4159,10 @@ mod tests {
         fn display(&self) -> TaskDisplay {
             TaskDisplay::Pane
         }
+        fn console_preset(&self) -> &axl_runtime::console::TaskPreset {
+            static NONE: OnceLock<axl_runtime::console::TaskPreset> = OnceLock::new();
+            NONE.get_or_init(Default::default)
+        }
         fn group(&self) -> &Vec<String> {
             &self.group
         }
@@ -5441,6 +5453,10 @@ mod tests {
         // The command string is the whole point: an agent copies it verbatim.
         assert_eq!(t["command"], "aspect auth login");
         assert_eq!(t["display"], "pane");
+        assert_eq!(
+            t["console_preset"],
+            serde_json::json!({"human": null, "agent": null, "pinned": false})
+        );
         assert_eq!(t["path"], serde_json::json!(["auth", "login"]));
         assert_eq!(doc["aspect_cli_version"], "1.2.3");
 
