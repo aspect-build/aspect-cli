@@ -1866,7 +1866,7 @@ fn install_signal_watcher() {
         let before_task = stopped_in_startup();
         let grace = if before_task {
             Duration::ZERO
-        } else if signals.has_live_children() {
+        } else if signals.had_children_at_stop() {
             body_grace(signals.on_ci())
         } else {
             PROMPT_GRACE

@@ -207,6 +207,11 @@ impl Stop {
         self.bridged.load(Ordering::SeqCst)
     }
 
+    /// Whether a stop had reached this process before the child was spawned.
+    pub(crate) fn spawned_after_stop(&self) -> bool {
+        self.spawned_after_stop
+    }
+
     /// When the task first asked the child to stop, if it has.
     pub(crate) fn asked(&self) -> Option<Instant> {
         self.asked.get().copied()
@@ -1086,6 +1091,59 @@ pub(crate) mod tests {
         assert_eq!(signals.tracked(), 1);
         ended.mark_ended();
         assert_eq!(signals.tracked(), 0, "its group has no member left");
+    }
+
+    /// A grouped child that exited on a token nothing cancelled is left
+    /// behind: it does not count for the body's grace, tracked or let go
+    /// after the stop. One bound to the root, which the stop cancels, does.
+    #[test]
+    fn a_left_behind_child_does_not_count_for_the_grace() {
+        // Its exit seen but the binding kept, as a wait that has yet to
+        // look at the (absent) group leaves it.
+        let exited_child = |signals: &Arc<Signals>, token: &CancellationToken| {
+            let bound = bind(signals, token, u32::MAX, Some(i32::MAX), Kind::Process);
+            bound.stop.ended.store(true, Ordering::SeqCst);
+            bound
+        };
+        let signals = Signals::new();
+        let left = exited_child(&signals, &CancellationToken::new());
+        let rooted = exited_child(&signals, &signals.default_binding());
+        signals.root().cancel();
+        assert!(left.stop.left_behind());
+        assert!(!rooted.stop.left_behind());
+        assert!(signals.had_children_at_stop(), "the root's child counts");
+        rooted.forget();
+        left.forget();
+        assert_eq!(signals.tracked(), 0);
+        assert!(signals.had_children_at_stop(), "let go after the stop");
+
+        let signals = Signals::new();
+        let left = exited_child(&signals, &CancellationToken::new());
+        signals.root().cancel();
+        assert!(!signals.had_children_at_stop(), "left behind, tracked");
+        left.forget();
+        assert!(!signals.had_children_at_stop(), "left behind, let go");
+    }
+
+    /// A child bound to the root that is let go after the signal handler
+    /// noted a stop but before the watcher cancelled the root, when it
+    /// still reads as left behind, counts for the body's grace once the
+    /// root is cancelled, as it would had it stayed on the list.
+    #[test]
+    fn a_child_let_go_once_the_stop_is_noted_counts_before_the_root_is_cancelled() {
+        let signals = Signals::new();
+        let bound = bind(
+            &signals,
+            &signals.default_binding(),
+            u32::MAX,
+            Some(i32::MAX),
+            Kind::Process,
+        );
+        bound.stop.ended.store(true, Ordering::SeqCst);
+        assert!(bound.stop.left_behind(), "its token is not cancelled yet");
+        signals.forget_given_noted(&bound.stop, true);
+        signals.root().cancel();
+        assert!(signals.had_children_at_stop());
     }
 
     fn sleeper(group: bool) -> Command {

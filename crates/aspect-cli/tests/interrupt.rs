@@ -384,6 +384,66 @@ ignores = task(summary = "Test fixture.", implementation = _impl)
     );
 }
 
+/// A child alive at the stop gives the body the grace of a task with
+/// children, not the prompt's, though it has exited by the time the signal
+/// watcher looks: a Ctrl+C to the run's whole group, as a terminal sends it,
+/// reaches the child, a shell whose trap exits 0.3s later (it ignores the
+/// stop sequence's SIGTERM rung), while the watcher is held back 1s
+/// (`ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS`), as a loaded machine holds it.
+/// The body reaps the child at once and then works on for 2.5s, or reaps it
+/// only 1.5s after it sees the root cancelled, as a build drains its events
+/// before its wait, so the watcher looks while the child has exited
+/// unreaped. Either way the body is still at work for longer than the
+/// prompt's grace, and returns on its own with its own code.
+#[test]
+fn a_child_the_stop_ended_before_the_watcher_looked_still_gets_the_grace() {
+    const SLOW_END: &str = r#"
+load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    child = ctx.std.process.command("sh").args([
+        "-c",
+        "trap 'sleep 0.3; exit 0' INT; trap '' TERM; echo ready >&2; while :; do sleep 0.05; done",
+    ]).spawn()
+    if REAP_LATE:
+        for _ in range(6000):
+            if ctx.cancellation.root.cancelled:
+                break
+            sleep(10)
+        sleep(1500)
+    status = child.wait()
+    print("child exited %s" % status.code)
+    sleep(TAIL_MS)
+    print("body returned")
+    return 3
+
+slow_end = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    for (reap_late, tail_ms) in [(false, 2500), (true, 0)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+        std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
+        std::fs::write(
+            dir.path().join(".aspect/fixture.axl"),
+            SLOW_END
+                .replace("REAP_LATE", if reap_late { "True" } else { "False" })
+                .replace("TAIL_MS", &tail_ms.to_string()),
+        )
+        .expect("fixture");
+        let mut cmd = cli_in(dir.path());
+        cmd.arg("slow-end")
+            .env("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS", "1000");
+        let mut run = Watched::spawn(cmd);
+        run.wait_for("ready");
+        run.signal_group(libc::SIGINT);
+        let (status, seen) = run.finish();
+        assert_eq!(status.code(), Some(3), "reaped late: {reap_late}: {seen}");
+        assert!(seen.contains("child exited 0"), "{seen}");
+        assert!(seen.contains("body returned"), "{seen}");
+        assert!(!seen.contains("ERROR: interrupted"), "{seen}");
+    }
+}
+
 /// The `run --watch` shape (PR #1540): the child leads its own process group,
 /// so the terminal's Ctrl+C would never reach it; the runtime does, with a
 /// terminate signal first so the child's own cleanup runs.
