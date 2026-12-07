@@ -221,10 +221,10 @@ struct Held {
     /// Whether the terminal shows `last_frame`'s rows as the last `draw()`
     /// left them, so the next draw writes only the rows that changed. A
     /// draw while the screen is given back, a draw whose write failed and
-    /// a resume that did not draw the rows whole again ([`write_resumed`])
+    /// a resume that did not draw the rows whole again ([`enter_and_redraw`])
     /// clear it; a `write()` or `alternate()` replaces the rows
     /// (`LastFrame::Text`), which a draw never diffs against.
-    last_rows_shown: bool,
+    shows_last_rows: bool,
     /// When every row was last written: [`FULL_REDRAW_AFTER`] later, the
     /// next draw writes every row again.
     last_full_draw: Instant,
@@ -454,7 +454,7 @@ fn take(alternate: bool, interrupts: bool) -> anyhow::Result<u64> {
         stderr: Some(stderr),
         last_frame: LastFrame::Text(vec![]),
         frame_size: None,
-        last_rows_shown: false,
+        shows_last_rows: false,
         last_full_draw: Instant::now(),
         mouse_on: false,
         alternate,
@@ -650,7 +650,7 @@ pub(crate) fn screen_taken() -> bool {
 /// screen, the mouse when it had it, stdout and stderr captured again, its
 /// last frame drawn whole when the terminal is the size it was drawn for
 /// (else left clear for the next frame, which reads the size anew;
-/// [`write_resumed`]), and a dump on leaving from here on. A no-op unless
+/// [`enter_and_redraw`]), and a dump on leaving from here on. A no-op unless
 /// one is suspended.
 pub(crate) fn resume() {
     let mut held = lock_held();
@@ -695,7 +695,7 @@ pub(crate) fn resume() {
     if h.mouse_on {
         enter.extend_from_slice(MOUSE_ON);
     }
-    write_resumed(h, enter);
+    enter_and_redraw(h, enter);
     {
         use std::io::IsTerminal;
         mark_captured(Some((
@@ -721,9 +721,9 @@ pub(crate) fn resume() {
 /// was drawn at; else the screen stays clear until its next frame, which
 /// reads the size anew. Inline, nothing is drawn: the next frame draws
 /// below what the child left. Rows drawn so are the ones shown
-/// ([`Held::last_rows_shown`]), so the next draw writes only what changed
+/// ([`Held::shows_last_rows`]), so the next draw writes only what changed
 /// since.
-fn write_resumed(h: &mut Held, mut enter: Vec<u8>) {
+fn enter_and_redraw(h: &mut Held, mut enter: Vec<u8>) {
     let mut drew_rows = false;
     if let Some((_, height)) = h
         .frame_size
@@ -733,8 +733,8 @@ fn write_resumed(h: &mut Held, mut enter: Vec<u8>) {
         drew_rows = matches!(h.last_frame, LastFrame::Rows(_));
     }
     let wrote = h.tty.write_all(&enter).and_then(|()| h.tty.flush()).is_ok();
-    h.last_rows_shown = drew_rows && wrote;
-    if h.last_rows_shown {
+    h.shows_last_rows = drew_rows && wrote;
+    if h.shows_last_rows {
         h.last_full_draw = Instant::now();
     }
 }
@@ -1196,7 +1196,7 @@ fn release_screen(generation: u64, replay_stderr: bool) -> Vec<String> {
 
 /// `Screen.draw()` on the screen held: `rows` written, only those that
 /// changed unless `full`, the screen's size changed, the terminal is not
-/// known to show the last ones ([`Held::last_rows_shown`]) or every row was
+/// known to show the last ones ([`Held::shows_last_rows`]) or every row was
 /// last written [`FULL_REDRAW_AFTER`] ago; and kept as its last frame.
 /// Nothing is written when nothing changed and there is no `prefix`, nor
 /// while the screen is given back (a resume draws the rows whole).
@@ -1205,7 +1205,7 @@ fn draw_rows(h: &mut Held, mut rows: Vec<String>, prefix: &str, full: bool) -> s
     let height = size.unwrap_or(FALLBACK_SIZE).1 as usize;
     let shown = match &h.last_frame {
         LastFrame::Rows(last)
-            if h.last_rows_shown
+            if h.shows_last_rows
                 && !full
                 && h.frame_size == size
                 && h.last_full_draw.elapsed() < FULL_REDRAW_AFTER =>
@@ -1220,7 +1220,7 @@ fn draw_rows(h: &mut Held, mut rows: Vec<String>, prefix: &str, full: bool) -> s
     rows.truncate(height);
     h.last_frame = LastFrame::Rows(rows);
     h.frame_size = size;
-    h.last_rows_shown = false;
+    h.shows_last_rows = false;
     if h.suspended {
         return Ok(());
     }
@@ -1232,7 +1232,7 @@ fn draw_rows(h: &mut Held, mut rows: Vec<String>, prefix: &str, full: bool) -> s
     if every_row {
         h.last_full_draw = Instant::now();
     }
-    h.last_rows_shown = true;
+    h.shows_last_rows = true;
     Ok(())
 }
 
@@ -1450,7 +1450,8 @@ fn screen_methods(registry: &mut MethodsBuilder) {
     /// window follows it). Every row is written when `full`, on the first
     /// draw, after a resize, after `write()` or `alternate()`, once the
     /// screen given back for a while (a prompt, an interactive child) is
-    /// taken again without its rows drawn whole again then, and every few
+    /// taken again where its rows could not be drawn whole (another size, a
+    /// `write()` frame, inline), and every few
     /// seconds while frames are drawn, which puts right what something
     /// else wrote to the terminal. Nothing is written when nothing changed
     /// and there is no `prefix`. Rows past the screen's last line are
@@ -2023,7 +2024,7 @@ mod tests {
                 stderr: None,
                 last_frame: LastFrame::Text(vec![]),
                 frame_size: None,
-                last_rows_shown: false,
+                shows_last_rows: false,
                 last_full_draw: Instant::now(),
                 mouse_on: false,
                 suspended: false,
@@ -2453,12 +2454,13 @@ mod tests {
         assert_eq!(draw(&["x", "y"], "", false), all(&["x", "y"], 3));
     }
 
-    /// A screen taken back after it was given back ([`write_resumed`])
+    /// A screen taken back after it was given back ([`enter_and_redraw`])
     /// draws its last rows whole after its modes when the terminal is still
     /// the size they were drawn at, and the next draw writes only what
-    /// changed since. At another size it draws nothing, and after a frame
-    /// written whole (`write()`) it draws that frame; the next draw then
-    /// writes every row.
+    /// changed since. At another size it draws nothing, after a frame
+    /// written whole (`write()`) it draws that frame, inline it draws
+    /// nothing, and where its write fails the terminal shows nothing known:
+    /// in each, the next draw writes every row.
     #[test]
     fn a_resume_draws_the_last_rows_once() {
         let pty = private_pty();
@@ -2473,7 +2475,7 @@ mod tests {
             draw_rows(lock_held().as_mut().unwrap(), rows(texts), "", false).unwrap();
             read_now(&mut master)
         };
-        let resume = || write_resumed(lock_held().as_mut().unwrap(), b"ENTER".to_vec());
+        let resume = || enter_and_redraw(lock_held().as_mut().unwrap(), b"ENTER".to_vec());
         let after = |bytes: &[u8]| [b"ENTER".as_slice(), bytes].concat();
 
         assert_eq!(draw(&["a", "b"]), all(&["a", "b"], 4));
@@ -2500,6 +2502,32 @@ mod tests {
         resume();
         assert_eq!(draw(&["a", "B"]), {
             let mut want = after(&synchronized(b"text"));
+            want.extend(all(&["a", "B"], 3));
+            want
+        });
+
+        // A write that fails: the screen's terminal opened read-only.
+        use std::os::unix::fs::OpenOptionsExt;
+        // SAFETY: ttyname of a pty this test owns, read before any other
+        // call could overwrite its buffer.
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(tty.as_raw_fd())) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        let read_only = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(&name)
+            .unwrap();
+        let real = std::mem::replace(&mut lock_held().as_mut().unwrap().tty, read_only);
+        resume();
+        lock_held().as_mut().unwrap().tty = real;
+        assert_eq!(draw(&["a", "B"]), all(&["a", "B"], 3));
+
+        lock_held().as_mut().unwrap().alternate = false;
+        resume();
+        assert_eq!(draw(&["a", "B"]), {
+            let mut want = after(b"");
             want.extend(all(&["a", "B"], 3));
             want
         });

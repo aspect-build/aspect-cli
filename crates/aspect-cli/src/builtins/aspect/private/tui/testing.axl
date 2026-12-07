@@ -29,8 +29,8 @@ def _visible(row):
 
 # The SGR codes (ECMA-48's, and the extensions terminals share) that turn
 # an attribute on (`_SGR_ON`), and those that turn attributes off
-# (`_SGR_OFF`), by the attributes' names: whatever a tool's output the
-# child's cleaner keeps may hold.
+# (`_SGR_OFF`), by attribute name; a tool's colour the child's cleaner
+# keeps may use any of them.
 _SGR_ON = {
     1: "intensity",
     2: "intensity",
@@ -47,6 +47,11 @@ _SGR_ON = {
     51: "framed",
     52: "encircled",
     53: "overline",
+    60: "ideogram",
+    61: "ideogram",
+    62: "ideogram",
+    63: "ideogram",
+    64: "ideogram",
     73: "superscript",
     74: "subscript",
 }
@@ -65,6 +70,7 @@ _SGR_OFF = {
     54: ["framed", "encircled"],
     55: ["overline"],
     59: ["underline colour"],
+    65: ["ideogram"],
     75: ["superscript", "subscript"],
 }
 
@@ -105,9 +111,10 @@ def _sgr(on: dict, params: str, row: str) -> None:
         else:
             fail("SGR %d not known, in %r" % (n, row))
 
-# The control characters a row may not hold, as the child's cleaner
-# counts them: all of C0 but ESC, DEL and C1. Each moves the cursor (`\r`,
-# `\n`, `\t`, `\b`) or does something else no row's text should.
+# The control characters a row may not hold: all of C0 but ESC, DEL and
+# C1. That is the child's cleaner's set plus `\t` and `\n`, which the
+# cleaner keeps in a line but a row may not: each moves the cursor, as
+# `\r` and `\b` do, and the rest do something else no row's text should.
 _CONTROLS = [chr(c) for c in range(32) if c != 27] + [chr(c) for c in range(0x7f, 0xa0)]
 
 def _scan(row: str) -> tuple:
@@ -116,8 +123,7 @@ def _scan(row: str) -> tuple:
     `intensity`, ..., and `link` for an OSC 8 link, sorted), and what in it
     a row may not hold (a control character, an escape sequence other than
     SGR and OSC 8: a cursor move, a clear, another OSC or escape), as
-    written. Fails
-    on a sequence it cannot read, naming it."""
+    written. Fails on a sequence it cannot read, naming it."""
     on = {}
     link = False
     stray = []
