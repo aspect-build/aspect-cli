@@ -43,7 +43,7 @@ zstd = "0.13.3"
 # regexes (`regex-fancy`), with Sublime's default grammars and themes.
 syntect = { version = "5.2.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
 # How many cells a terminal draws a character in, for a screen's rows.
-unicode-width = "0.2.0"
+unicode-width = "0.2.3"
 
 libc = "0.2"
 nix = { version = "0.30.1", features = ["fs", "signal", "term"] }

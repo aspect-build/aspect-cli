@@ -117,6 +117,16 @@ mod tests {
         assert_eq!(width(""), 0);
     }
 
+    /// Emoji new in Unicode 16 (🫩, U+1FAE9) and 17 (🫪, U+1FAEA) are two
+    /// cells, as current terminals draw them, and a cut never splits one.
+    #[test]
+    fn unicode_16_and_17_emoji_are_two_cells() {
+        assert_eq!(width("🫩"), 2);
+        assert_eq!(width("🫪"), 2);
+        assert_eq!(fit("🫩🫪", 3), "🫩…");
+        assert_eq!(fit("a🫩", 3), "a🫩");
+    }
+
     /// U+FE0F after a one-cell character makes it two; after a wide one, or
     /// with nothing before it, it adds nothing.
     #[test]
