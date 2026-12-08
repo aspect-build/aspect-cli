@@ -3179,11 +3179,9 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
         }
     }
 
-    /// `-repo_config=` sets Gazelle's repository configuration back to the
-    /// WORKSPACE file, so after one the runner passes, it changes how
-    /// imports resolve: an aspect-gazelle rule's `repo_config`, or under
-    /// Bzlmod the one bazel-gazelle's runner script passes, which
-    /// aspect-gazelle's prebuilt runner does not.
+    /// aspect-gazelle's runner reads its options, and the first `-mode` when
+    /// the rule passes it none, wherever they stand, and passes a second
+    /// `-progress` or `-cache` on to Gazelle; another binary reads none.
     #[test]
     fn leaves_out_the_options_aspect_gazelles_runner_reads() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3327,7 +3325,7 @@ gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle",
     /// stops without `ENABLE_LANGUAGES`, and it honours `.gitignore` files.
     /// bazel-gazelle's rule passes its `env` as written, so a `$(rootpath)`
     /// there names no file. Other targets of aspect-gazelle's modules are
-    /// binaries setup cannot tell, as before.
+    /// binaries setup cannot tell.
     #[test]
     fn a_gazelle_that_names_aspect_gazelles_runner_runs_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3387,6 +3385,11 @@ gazelle(name = "wrapper", gazelle = "@aspect_gazelle_runner//:gazelle")
         }
     }
 
+    /// `-repo_config=` sets Gazelle's repository configuration back to the
+    /// WORKSPACE file, so after one the runner passes, it changes how
+    /// imports resolve: an aspect-gazelle rule's `repo_config`, or under
+    /// Bzlmod the one bazel-gazelle's runner script passes, which
+    /// aspect-gazelle's prebuilt runner does not.
     #[test]
     fn an_empty_repository_configuration_after_the_runners_is_reported() {
         let tmp = tempfile::tempdir().unwrap();

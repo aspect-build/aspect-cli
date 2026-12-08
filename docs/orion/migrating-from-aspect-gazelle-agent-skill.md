@@ -111,7 +111,13 @@ Check each one. If any fails, stop and report which.
    language not declared, an extension file of the rule that no module declares
    (rewrite it at its own path, as step 2 says, and declare it here; a port at
    another path does not count), or an argument with no equivalent (stop on the
-   latter). One exception: an attribute that is not written out literally only
+   latter). Stop too when it fails because the rule runs aspect-gazelle's runner
+   (an `aspect_gazelle_runner`, or a `gazelle` whose `gazelle` is the runner
+   binary or a binary setup cannot tell) with no `ENABLE_LANGUAGES` in its `env`,
+   or an empty one: the runner then runs the defaults of its version, which only a
+   person can confirm. Do not add `ENABLE_LANGUAGES` yourself. Stop as well when
+   `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a
+   `gazelle_binary`, which ignores them. One exception: an attribute that is not written out literally only
    because it names a constant (such as `languages = MY_LANGUAGES`) may be written
    out, replacing the name with the constant's value, but only when the constant
    is defined in a file you can read and its value there is itself a literal;
@@ -225,6 +231,8 @@ file, the construct and the command output when:
   grammar `generate.extract.ast` refuses (`no grammar "<name>"`);
 - an extension loads a file through `@<module>//` other than `@aspect//generate/`;
 - a language the repository needs has no AXL module (for example Java);
+- `aspect setup generate` reports an argument with no equivalent that step 4 does
+  not let you write out, or stops on the rule's `ENABLE_LANGUAGES` as step 4 says;
 - a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;
 - `aspect generate` reports `needs generate language API` or any error the table above
