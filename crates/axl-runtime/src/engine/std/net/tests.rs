@@ -2,6 +2,13 @@
 //! the loopback interface. A listener's backlog holds a connection until it
 //! is accepted, and the kernel buffers what is written, so one task can play
 //! both ends of a small exchange.
+//!
+//! Every test that runs by default connects by address, never by name: on
+//! macOS the first name lookup opens a descriptor that stays open for the
+//! life of the process and is not closed on exec, so every child a later
+//! test spawns inherits it (on fd 3, when that is free, which
+//! `std.process`'s bridge tests check a plain child does not have). The TLS
+//! tests pass the certificate's name as `server_name`.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -252,11 +259,13 @@ fn test_pki() -> TestPki {
 }
 
 /// A TLS server for one connection that echoes what it reads, uppercased,
-/// once the client finishes writing. Returns its port, and a handle whose
-/// result says whether the client ended the stream with `close_notify`.
-fn tls_echo_server(config: Arc<rustls::ServerConfig>) -> (u16, thread::JoinHandle<Option<bool>>) {
+/// once the client finishes writing. Returns its address, and a handle
+/// whose result says whether the client ended the stream with `close_notify`.
+fn tls_echo_server(
+    config: Arc<rustls::ServerConfig>,
+) -> (String, thread::JoinHandle<Option<bool>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let addr = listener.local_addr().unwrap().to_string();
     let handle = thread::spawn(move || {
         let (sock, _) = listener.accept().ok()?;
         let conn = rustls::ServerConnection::new(config).ok()?;
@@ -272,16 +281,16 @@ fn tls_echo_server(config: Arc<rustls::ServerConfig>) -> (u16, thread::JoinHandl
         let _ = tls.flush();
         Some(clean)
     });
-    (port, handle)
+    (addr, handle)
 }
 
 #[test]
 fn tls_round_trip_with_a_private_ca() {
     let pki = test_pki();
-    let (port, server) = tls_echo_server(pki.server);
+    let (addr, server) = tls_echo_server(pki.server);
     ok(&format!(
         r#"
-s = net.tls.connect("localhost:{port}", timeout_ms = 5000, ca_pem = {ca:?})
+s = net.tls.connect("{addr}", server_name = "localhost", timeout_ms = 5000, ca_pem = {ca:?})
 s.write_all("hello tls")
 s.shutdown("write")
 assert_eq(s.read_to_string(), "HELLO TLS")
@@ -296,10 +305,10 @@ s.close()
 fn tls_rejects_a_certificate_outside_ca_pem() {
     let pki = test_pki();
     let other = test_pki();
-    let (port, _server) = tls_echo_server(pki.server);
+    let (addr, _server) = tls_echo_server(pki.server);
     ok(&format!(
         r#"
-err, s = net.tls.try_connect("localhost:{port}", timeout_ms = 5000, ca_pem = {ca:?})
+err, s = net.tls.try_connect("{addr}", server_name = "localhost", timeout_ms = 5000, ca_pem = {ca:?})
 assert_eq(s, None)
 assert_eq(err.kind, "invalid_data")
 assert_eq("certificate" in err.message, True)
@@ -310,12 +319,14 @@ assert_eq("certificate" in err.message, True)
 
 #[test]
 fn tls_rejects_a_ca_pem_without_certificates() {
-    ok(r#"
-err, s = net.tls.try_connect("localhost:1", ca_pem = "not a certificate")
+    ok(&format!(
+        r#"
+err, s = net.tls.try_connect("{REFUSING_ADDR}", ca_pem = "not a certificate")
 assert_eq(err.kind, "invalid_input")
-err, s = net.tls.try_connect("localhost:1", ca_pem = b"")
+err, s = net.tls.try_connect("{REFUSING_ADDR}", ca_pem = b"")
 assert_eq(err.kind, "invalid_input")
-"#);
+"#
+    ));
 }
 
 /// Static typechecking of `snippet` against the AXL globals.
