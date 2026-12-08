@@ -2166,30 +2166,20 @@ async fn another_signal(first: SignalKind) -> SignalKind {
 /// The registry runs a signal's actions in the order registered, tokio's
 /// first, and tokio's wakes this task while the hook may have yet to run on
 /// the thread the signal was delivered to. The sender is read only once the
-/// hook has counted a signal of that kind ([`ORIGIN_HOOK_WAIT`] at most).
-/// Read earlier, it is the previous one's or none, which reads as the
-/// terminal's, and the children would miss the SIGINT the runtime then
+/// hook has noted a signal of that kind ([`take_signal`], [`ORIGIN_HOOK_WAIT`]
+/// at most). Read earlier, it is the previous one's or none, which reads as
+/// the terminal's, and the children would miss the SIGINT the runtime then
 /// takes them to have had already.
+///
+/// Cancel safe, as callers race it in `select!`: a signal taken from the
+/// streams is kept until it is returned ([`take_signal`]).
 #[cfg(unix)]
 async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
     use tokio::signal::unix::{Signal, SignalKind as Unix, signal};
     use tokio::sync::Mutex;
 
-    /// Per stop signal (indexed by `slot`): the pid of its last sender, 0 when
-    /// the kernel sent it; how many of it the origin hook has noted; and how
-    /// many of those the watcher had when it last read the sender.
-    static LAST_SENDER: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
-    static HOOKED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-    static READ: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-
-    /// The index of SIGINT (0) or SIGTERM (1) in the per-signal statics, so
-    /// one arriving with the other neither takes its sender nor waits on its
-    /// count.
-    fn slot(signo: libc::c_int) -> usize {
-        usize::from(signo == libc::SIGTERM)
-    }
+    static SENDERS: Senders = Senders::new();
 
     fn sender_of(info: &libc::siginfo_t) -> i32 {
         // Linux keeps the sender behind an accessor into the siginfo union,
@@ -2216,9 +2206,12 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
         }
     }
 
+    /// SIGINT's, SIGTERM's and SIGHUP's streams, and the signal taken from
+    /// them and not yet returned ([`take_signal`]).
+    type Streams = (Option<Signal>, Option<Signal>, Option<Signal>, Taken);
+
     // Installed once and kept for the life of the process (see above).
-    static STREAMS: OnceLock<Mutex<(Option<Signal>, Option<Signal>, Option<Signal>)>> =
-        OnceLock::new();
+    static STREAMS: OnceLock<Mutex<Streams>> = OnceLock::new();
     let streams = STREAMS.get_or_init(|| {
         // A hangup (the terminal closed) ends the run as SIGTERM does, so its
         // children are stopped rather than left running; not under `nohup`.
@@ -2264,7 +2257,6 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
             tv_nsec: delay.subsec_nanos() as libc::c_long,
         });
         for signo in [libc::SIGINT, libc::SIGTERM] {
-            let i = slot(signo);
             // SAFETY: the action only calls nanosleep and stores into
             // atomics, which is async-signal-safe.
             let registered = unsafe {
@@ -2272,10 +2264,9 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
                     if let Some(pause) = &origin_pause {
                         libc::nanosleep(pause, std::ptr::null_mut());
                     }
-                    LAST_SENDER[i].store(sender_of(info), Ordering::SeqCst);
                     note_stop_stage();
                     axl_runtime::engine::cancellation::note_stop(signo);
-                    HOOKED[i].fetch_add(1, Ordering::SeqCst);
+                    SENDERS.note(signo, sender_of(info));
                 })
             };
             if let Err(e) = registered {
@@ -2295,10 +2286,10 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
             }
         }
         SIGNAL_WATCHER_READY.store(true, Ordering::SeqCst);
-        Mutex::new((interrupt, terminate, hangup))
+        Mutex::new((interrupt, terminate, hangup, None))
     });
     let mut guard = streams.lock().await;
-    let (interrupt, terminate, hangup) = &mut *guard;
+    let (interrupt, terminate, hangup, taken) = &mut *guard;
     if interrupt.is_none() && terminate.is_none() && hangup.is_none() {
         return None;
     }
@@ -2310,30 +2301,111 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
             None => std::future::pending().await,
         }
     }
-    let (kind, signo) = tokio::select! {
-        _ = recv(interrupt) => (SignalKind::Interrupt, libc::SIGINT),
-        _ = recv(terminate) => (SignalKind::Terminate, libc::SIGTERM),
-        _ = recv(hangup) => (SignalKind::Terminate, libc::SIGHUP),
+    let next = async {
+        tokio::select! {
+            _ = recv(interrupt) => libc::SIGINT,
+            _ = recv(terminate) => libc::SIGTERM,
+            _ = recv(hangup) => libc::SIGHUP,
+        }
+    };
+    let (signo, sender) = take_signal(taken, &SENDERS, next).await;
+    let kind = if signo == libc::SIGINT {
+        SignalKind::Interrupt
+    } else {
+        SignalKind::Terminate
     };
     let hangup = signo == libc::SIGHUP;
     let origin = if hangup {
         SignalOrigin::Process
     } else {
-        let i = slot(signo);
-        let until = tokio::time::Instant::now() + ORIGIN_HOOK_WAIT;
-        while HOOKED[i].load(Ordering::SeqCst) == READ[i].load(Ordering::SeqCst)
+        origin_of(sender, std::process::id() as i32, group_signaller())
+    };
+    Some((kind, origin, hangup))
+}
+
+/// A stop signal [`next_signal`] took from tokio's streams and has yet to
+/// return, and until when it waits for the origin hook to note its sender.
+#[cfg(unix)]
+type Taken = Option<(libc::c_int, tokio::time::Instant)>;
+
+/// The signal `taken` holds, else the one `next` takes from the streams,
+/// and its sender as the origin hook noted it ([`Senders::read`], waiting
+/// [`ORIGIN_HOOK_WAIT`] at most; 0 for a SIGHUP, whose sender is not
+/// kept). The signal stays in `taken` until its sender is read: the
+/// streams have given it up, so a caller that drops this future during the
+/// wait (a `select!` whose other branch won) gets it on its next call
+/// rather than losing it.
+#[cfg(unix)]
+async fn take_signal(
+    taken: &mut Taken,
+    senders: &Senders,
+    next: impl std::future::Future<Output = libc::c_int>,
+) -> (libc::c_int, i32) {
+    let (signo, until) = match *taken {
+        Some(held) => held,
+        None => {
+            let held = (next.await, tokio::time::Instant::now() + ORIGIN_HOOK_WAIT);
+            *taken = Some(held);
+            held
+        }
+    };
+    let sender = if signo == libc::SIGHUP {
+        0
+    } else {
+        senders.read(signo, until).await
+    };
+    *taken = None;
+    (signo, sender)
+}
+
+/// Per stop signal, SIGINT's and SIGTERM's: the pid of its last sender (0
+/// when the kernel sent it) as the origin hook in [`next_signal`] noted
+/// it, how many of it the hook has noted, and how many of those the
+/// watcher had when it last read the sender. Kept apart per signal, so one
+/// arriving with the other neither takes its sender nor waits on its count.
+#[cfg(unix)]
+struct Senders {
+    last: [std::sync::atomic::AtomicI32; 2],
+    noted: [std::sync::atomic::AtomicU32; 2],
+    read: [std::sync::atomic::AtomicU32; 2],
+}
+
+#[cfg(unix)]
+impl Senders {
+    const fn new() -> Self {
+        use std::sync::atomic::{AtomicI32, AtomicU32};
+        Self {
+            last: [AtomicI32::new(0), AtomicI32::new(0)],
+            noted: [AtomicU32::new(0), AtomicU32::new(0)],
+            read: [AtomicU32::new(0), AtomicU32::new(0)],
+        }
+    }
+
+    /// The index of `signo`, SIGINT (0) or SIGTERM (1).
+    fn slot(signo: libc::c_int) -> usize {
+        usize::from(signo == libc::SIGTERM)
+    }
+
+    /// Keep `sender` as `signo`'s last, then count it. Async-signal-safe:
+    /// atomics alone.
+    fn note(&self, signo: libc::c_int, sender: i32) {
+        let i = Self::slot(signo);
+        self.last[i].store(sender, Ordering::SeqCst);
+        self.noted[i].fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `signo`'s last sender, once the hook has noted one the watcher has
+    /// not read, or once `until` has passed (polled every 1 ms).
+    async fn read(&self, signo: libc::c_int, until: tokio::time::Instant) -> i32 {
+        let i = Self::slot(signo);
+        while self.noted[i].load(Ordering::SeqCst) == self.read[i].load(Ordering::SeqCst)
             && tokio::time::Instant::now() < until
         {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        READ[i].store(HOOKED[i].load(Ordering::SeqCst), Ordering::SeqCst);
-        origin_of(
-            LAST_SENDER[i].load(Ordering::SeqCst),
-            std::process::id() as i32,
-            group_signaller(),
-        )
-    };
-    Some((kind, origin, hangup))
+        self.read[i].store(self.noted[i].load(Ordering::SeqCst), Ordering::SeqCst);
+        self.last[i].load(Ordering::SeqCst)
+    }
 }
 
 /// Note a run the TUI gave the terminal to (`ASPECT_TUI_DISPLAY` set to
@@ -3034,7 +3106,58 @@ mod exit_code_tests {
 
 #[cfg(all(test, unix))]
 mod signal_origin_tests {
-    use super::{SignalOrigin, origin_of};
+    use super::{Senders, SignalOrigin, Taken, origin_of, take_signal};
+    use std::time::Duration;
+    use tokio::time::{Instant, timeout};
+
+    /// A sender is read only once the hook has noted it, and a signal's
+    /// note is not the other's.
+    #[tokio::test]
+    async fn a_sender_is_read_once_its_hook_notes_it() {
+        static SENDERS: Senders = Senders::new();
+        let noting = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            SENDERS.note(libc::SIGTERM, 7);
+        });
+        let read = SENDERS.read(libc::SIGTERM, Instant::now() + Duration::from_secs(30));
+        assert_eq!(timeout(Duration::from_secs(30), read).await, Ok(7));
+        noting.join().unwrap();
+        let until = Instant::now() + Duration::from_millis(20);
+        assert_eq!(SENDERS.read(libc::SIGINT, until).await, 0);
+        assert!(Instant::now() >= until, "SIGTERM's note is not SIGINT's");
+    }
+
+    /// A signal whose hook never notes it reads as the last sender once the
+    /// wait is up, and leaves the count in step for the next one.
+    #[tokio::test]
+    async fn a_sender_the_hook_never_notes_reads_as_the_last() {
+        let senders = Senders::new();
+        senders.note(libc::SIGINT, 7);
+        assert_eq!(senders.read(libc::SIGINT, Instant::now()).await, 7);
+        let until = Instant::now() + Duration::from_millis(20);
+        assert_eq!(senders.read(libc::SIGINT, until).await, 7);
+        assert!(Instant::now() >= until);
+        senders.note(libc::SIGINT, 0);
+        assert_eq!(senders.read(libc::SIGINT, Instant::now()).await, 0);
+    }
+
+    /// A wait on the hook dropped part way (a `select!` whose other branch
+    /// won) keeps the signal the streams gave up: the next call returns it
+    /// without taking another.
+    #[tokio::test]
+    async fn a_signal_taken_and_dropped_is_returned_next() {
+        let senders = Senders::new();
+        let mut taken: Taken = None;
+        let first = take_signal(&mut taken, &senders, async { libc::SIGTERM });
+        assert!(timeout(Duration::from_millis(20), first).await.is_err());
+        senders.note(libc::SIGTERM, 7);
+        let again = take_signal(&mut taken, &senders, std::future::pending());
+        assert_eq!(
+            timeout(Duration::from_secs(30), again).await,
+            Ok((libc::SIGTERM, 7))
+        );
+        assert_eq!(taken, None);
+    }
 
     #[test]
     fn a_signal_to_our_own_group_counts_as_the_terminals() {
