@@ -1307,7 +1307,11 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// equivalent (see [`unread_message`]), which leaves the languages unread
 /// when it is the one they come from ([`Migration::incomplete`]); so has an
 /// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an
-/// argument with a `$(...)` Bazel expands, a directive value no line holds
+/// argument with a `$(...)` Bazel expands, an `args` element of the prebuilt
+/// module's `aspect_gazelle_runner`, a rule whose `args` Bazel splits into
+/// words, that may not be one word as written (see [`reads_as_written`];
+/// bazel-gazelle's `gazelle` passes its `args` as `extra_args`, which Bazel
+/// passes as written), a directive value no line holds
 /// (see [`reads_back`]), an aspect-gazelle rule's `repo_config` other than
 /// [`GO_REPOSITORY_CONFIG`] under Bzlmod, a `-build_file_name` under which
 /// the target reads another root BUILD file than `aspect generate` (see
@@ -1366,11 +1370,17 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
                 "repo_config {config}: {REPO_CONFIG_DERIVED}; remove it, or under Bzlmod name {GO_REPOSITORY_CONFIG}"
             ));
     }
+    let splits_args = is_kind(&rule, "aspect_gazelle_runner", &[PREBUILT_RULES]);
     for attr in ["extra_args", "args"] {
         for a in rule.lists.get(attr).into_iter().flatten() {
             if a.contains("$(") {
                 m.unsupported.push(format!(
                     "{attr} {a}: Bazel expands the $(...) in it, and setup does not; write the expanded value out"
+                ));
+            } else if attr == "args" && splits_args && !reads_as_written(a) {
+                m.unsupported.push(format!(
+                    "args {a:?}: Bazel splits the args of {} into words as a shell does, reading spaces, quotes, backslashes and $, and setup does not; pass the arguments in extra_args, which it passes as written",
+                    described_kind(&rule)
                 ));
             }
         }
@@ -1556,6 +1566,15 @@ fn runner_repo_config(root: &Path, rule: &GazelleRule) -> bool {
         .get("repo_config")
         .is_some_and(|c| !c.is_empty());
     (is_aspect_gazelle(rule) && attr) || (!prebuilt && root.join("MODULE.bazel").is_file())
+}
+
+/// Whether Bazel passes `arg`, an element of an executable rule's `args`,
+/// as written: it splits each into words as a Bourne shell does, after
+/// expanding `$$` and `$(...)`, so an empty one, or one with whitespace, a
+/// quote, a backslash or a `$`, may become other arguments.
+fn reads_as_written(arg: &str) -> bool {
+    !arg.is_empty()
+        && !arg.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$'))
 }
 
 /// Whether the line [`with_directives`] writes for the root directive `key
@@ -2889,6 +2908,51 @@ gazelle(name = "expanded", args = ["-exclude=$(location //:x)"])
         );
     }
 
+    /// Bazel splits the `args` of an executable rule into words as a shell
+    /// does, so an element of the prebuilt module's `aspect_gazelle_runner`
+    /// that may not be one word as written has no equivalent. Its
+    /// `extra_args`, and the `args` of bazel-gazelle's `gazelle`, which
+    /// passes them as `extra_args` (as the source runner module's
+    /// `aspect_gazelle_runner` does through it), are passed as written.
+    #[test]
+    fn reports_args_bazel_splits_into_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("@aspect_gazelle_prebuilt//:rules.bzl", "aspect_gazelle_runner")
+load("@aspect_gazelle_runner//:rules.bzl", source = "aspect_gazelle_runner")
+aspect_gazelle_runner(name = "split", env = {"ENABLE_LANGUAGES": "go"}, extra_args = ["-exclude=a b"], args = [
+    "-exclude=c", "-exclude=d e", "-go_prefix='x'", "-exclude=f\\g", "-exclude=$$h", "",
+])
+source(name = "source", env = {"ENABLE_LANGUAGES": "go"}, args = ["-exclude=d e"])
+gazelle(name = "gazelle", args = ["-exclude=d e"])
+"#,
+        );
+        let split = |a: &str| {
+            format!(
+                "args {a:?}: Bazel splits the args of an aspect_gazelle_runner loaded from @aspect_gazelle_prebuilt//:rules.bzl into words as a shell does, reading spaces, quotes, backslashes and $, and setup does not; pass the arguments in extra_args, which it passes as written"
+            )
+        };
+        assert_eq!(
+            migrate(root, "//:split").unwrap().unsupported,
+            [
+                split("-exclude=d e"),
+                split("-go_prefix='x'"),
+                split("-exclude=f\\g"),
+                split("-exclude=$$h"),
+                split(""),
+            ]
+        );
+        for target in ["//:source", "//:gazelle"] {
+            let m = migrate(root, target).unwrap();
+            assert!(m.unsupported.is_empty(), "{target}: {m:?}");
+            assert_eq!(m.directives, [("exclude".to_owned(), "d e".to_owned())]);
+        }
+    }
+
     /// `-repo_config=` sets Gazelle's repository configuration back to the
     /// WORKSPACE file, so after one the runner passes, it changes how
     /// imports resolve: an aspect-gazelle rule's `repo_config`, or under
@@ -2904,22 +2968,32 @@ gazelle(name = "expanded", args = ["-exclude=$(location //:x)"])
             r#"
 load("@aspect_gazelle_prebuilt//:def.bzl", "aspect_gazelle")
 load("@aspect_gazelle_runner//:def.bzl", source = "aspect_gazelle")
+load("@aspect_gazelle_prebuilt//:rules.bzl", "aspect_gazelle_runner")
 gazelle(name = "gazelle", args = ["-repo_config="])
 source(name = "source", languages = ["go"], repo_config = None, extra_args = ["-repo_config="])
 aspect_gazelle(name = "prebuilt", languages = ["go"], repo_config = None, extra_args = ["-repo_config="])
 aspect_gazelle(name = "configured", languages = ["go"], repo_config = "@bazel_gazelle_go_repository_config//:WORKSPACE", extra_args = ["-repo_config="])
+aspect_gazelle_runner(name = "runner", env = {"ENABLE_LANGUAGES": "go"}, extra_args = ["-repo_config="])
+aspect_gazelle_runner(name = "configured_runner", env = {"ENABLE_LANGUAGES": "go"}, repo_config = "@bazel_gazelle_go_repository_config//:WORKSPACE", extra_args = ["-repo_config="])
 "#,
         );
         let reset = [format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it")];
         let unsupported = |target: &str| migrate(root, target).unwrap().unsupported;
-        for target in ["//:gazelle", "//:source", "//:prebuilt"] {
+        for target in ["//:gazelle", "//:source", "//:prebuilt", "//:runner"] {
             assert!(unsupported(target).is_empty(), "{target}");
         }
         write(root, "MODULE.bazel", "module(name = \"m\")\n");
-        for target in ["//:gazelle", "//:source", "//:configured"] {
+        for target in [
+            "//:gazelle",
+            "//:source",
+            "//:configured",
+            "//:configured_runner",
+        ] {
             assert_eq!(unsupported(target), reset, "{target}");
         }
-        assert!(unsupported("//:prebuilt").is_empty());
+        for target in ["//:prebuilt", "//:runner"] {
+            assert!(unsupported(target).is_empty(), "{target}");
+        }
     }
 
     /// `ORION_EXTENSIONS_DIR` makes aspect-gazelle's runner run every `.axl`
