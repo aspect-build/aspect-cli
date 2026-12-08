@@ -229,6 +229,9 @@ repository states its order in one place. It writes nothing and exits 1 when:
     `-repo_config=` that sets one the runner passes back to the WORKSPACE file is
     no such default);
   - a value Gazelle fails on, such as `-r=auto` or `-index=1`;
+  - aspect-gazelle's runner options `-progress` and `-cache` for a binary that may
+    not read them (an aspect-gazelle rule's runner reads one of each, which setup
+    leaves out, as it leaves out `-mode`), or a `-cache` value that runner fails on;
   - an aspect-gazelle `repo_config` other than the one `go_deps` writes;
   - environment other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`;
   - an argument with a `$(...)` Bazel expands, or an `args` element of the prebuilt

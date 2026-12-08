@@ -635,6 +635,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-r` beside directories | `--recursive=true` (the default, `auto`, recurses only when no directories are given) |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
+| aspect-gazelle's `-progress`, `-cache` | nothing in an aspect-gazelle rule: its runner reads them, and neither changes what it generates |
 | `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `-version`, `-experimental_read_build_files_dir`, `-experimental_write_build_files_dir`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
 
 A flag given twice keeps its last value, as in Gazelle, except `-exclude` and
@@ -681,6 +682,11 @@ rule exactly as Bazel and the generator do:
   a quote, a backslash or a `$`: Bazel splits that rule's `args` into words at
   spaces and tabs, reading quotes and backslashes as a shell does. Pass them in `extra_args`, which it passes as written, as
   bazel-gazelle's `gazelle` passes its `args`;
+- aspect-gazelle's runner options, `-progress` and `-cache`, in a rule that runs
+  another binary, which does not read them, or one setup cannot tell; and in an
+  aspect-gazelle rule, a second of either, or `-progress` with a value, which
+  its runner passes on to Gazelle, or a `-cache` value other than `disk` or
+  `watchman`, on which its runner fails;
 - a flag value Gazelle fails on, such as `-r=auto`, `-strict=yes` or `-index=1`:
   a boolean flag takes the spellings of Go's `strconv.ParseBool` (`true`, `True`,
   `TRUE`, `t`, `T`, `1` and their `false` counterparts), and `-index` only `true`,

@@ -1318,12 +1318,15 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// [`root_build_file_problem`]), a root BUILD file the file system opens by
 /// a name the root does not hold (see [`root_build_file_alias`]), and a
 /// root BUILD file setup would create in place of the one Bazel reads (see
-/// [`root_build_file_shadow`]). Fails
+/// [`root_build_file_shadow`]). The options aspect-gazelle's runner reads
+/// are left out for a rule that runs it, as `-mode` is, and have no
+/// equivalent for another (see [`runner_options`]). Fails
 /// when the target is not one of [`GAZELLE_RULES`], when its rule or the
 /// languages it runs cannot be read (see [`languages`]), when an extension
-/// is no label, when a BUILD file an extension label is looked up in, or
-/// the `MODULE.bazel` its repository is, cannot be read or does not parse,
-/// or when the root cannot be listed.
+/// is no label, when a BUILD file an extension label, or the `gazelle` of a
+/// rule with an aspect-gazelle runner option, is looked up in, or the
+/// `MODULE.bazel` its repository is, cannot be read or does not parse, or
+/// when the root cannot be listed.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(root, target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -1394,7 +1397,14 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
             "the {other} command: aspect generate only updates BUILD files"
         )),
     }
-    translate(root, rest, runner_repo_config(root, &rule), &mut m);
+    let (rest, options) = runner_options(root, &pkg, &rule, target, rest, &mut m)?;
+    translate(
+        root,
+        &rest,
+        runner_repo_config(root, &rule),
+        &options,
+        &mut m,
+    );
     for (key, value) in &m.directives {
         if !reads_back(key, value) {
             m.unsupported.push(format!(
@@ -1428,8 +1438,16 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
 /// and not at all when its last value is Gazelle's default (see
 /// [`NO_EQUIVALENT_DEFAULTS`]), but for `-repo_config=` when `repo_config`
 /// says the runner passes a repository configuration ahead of `args` (see
-/// [`runner_repo_config`]), which that sets back to the WORKSPACE file.
-fn translate(root: &Path, args: &[String], repo_config: bool, m: &mut Migration) {
+/// [`runner_repo_config`]), which that sets back to the WORKSPACE file. A
+/// [`RUNNER_OPTIONS`] flag, which Gazelle does not define, has no
+/// equivalent as `runner_options` says.
+fn translate(
+    root: &Path,
+    args: &[String],
+    repo_config: bool,
+    runner_options: &RunnerOptions,
+    m: &mut Migration,
+) {
     let mut i = 0;
     let mut bzlmod = None;
     while i < args.len() {
@@ -1453,9 +1471,16 @@ fn translate(root: &Path, args: &[String], repo_config: bool, m: &mut Migration)
                 .map(|(_, a)| (*a, None))
         });
         let Some((arity, kind)) = known else {
-            m.unsupported.push(format!(
-                "-{name}: not a flag Gazelle or `aspect generate` defines"
-            ));
+            if !RUNNER_OPTIONS.contains(&name) {
+                m.unsupported.push(format!(
+                    "-{name}: not a flag Gazelle or `aspect generate` defines"
+                ));
+            } else if let Some(why) = runner_options.message(name) {
+                let said = format!("-{name}: {why}");
+                if !m.unsupported.contains(&said) {
+                    m.unsupported.push(said);
+                }
+            }
             continue;
         };
         let value = match (arity, inline) {
@@ -1576,6 +1601,126 @@ fn runner_repo_config(root: &Path, rule: &GazelleRule) -> bool {
 /// Other whitespace, such as a line break, is part of a word.
 fn reads_as_written(arg: &str) -> bool {
     !arg.is_empty() && !arg.contains([' ', '\t', '\'', '"', '\\', '$'])
+}
+
+/// The options of aspect-gazelle's runner it reads from its arguments, as
+/// `parseArgs` of its `runner/bin/gazelle/args.go` does, and removes before
+/// Gazelle parses the rest, besides the `-mode` [`runner_args`] leaves out:
+/// `-progress` and `-cache`, each with one or two dashes. Neither changes
+/// what the runner generates.
+const RUNNER_OPTIONS: [&str; 2] = ["progress", "cache"];
+
+/// `args`, the arguments after the command that aspect-gazelle's runner
+/// receives, without the options it reads (see [`RUNNER_OPTIONS`]), wherever
+/// they stand: the first `--progress`, or else the first `-progress`, alone,
+/// and the first `-cache` or `--cache`, alone or with a value after `=`. A
+/// `-cache` value other than `disk` or `watchman` (an empty one is `disk`),
+/// on which the runner fails, is [`Migration::unsupported`]. The runner
+/// passes any other on to Gazelle, which does not define them (see
+/// [`translate`]).
+fn without_runner_options(args: &[String], m: &mut Migration) -> Vec<String> {
+    let mut args = args.to_vec();
+    if let Some(i) = ["--progress", "-progress"]
+        .iter()
+        .find_map(|f| args.iter().position(|a| a == f))
+    {
+        args.remove(i);
+    }
+    let cache = args.iter().position(|a| {
+        ["-cache", "--cache"].iter().any(|f| {
+            a.strip_prefix(f)
+                .is_some_and(|v| v.is_empty() || v.starts_with('='))
+        })
+    });
+    if let Some(i) = cache {
+        let a = args.remove(i);
+        let value = a.split_once('=').map_or("", |(_, v)| v);
+        if !["", "disk", "watchman"].contains(&value) {
+            m.unsupported.push(format!(
+                "{a}: not a value of aspect-gazelle's runner's --cache, which takes disk or watchman, so the runner fails; remove it"
+            ));
+        }
+    }
+    args
+}
+
+/// Whether the argument `arg` is a [`RUNNER_OPTIONS`] flag, after one or
+/// two dashes, alone or with a value after `=`.
+fn names_runner_option(arg: &str) -> bool {
+    arg.strip_prefix("--")
+        .or_else(|| arg.strip_prefix('-'))
+        .map(|f| f.split_once('=').map_or(f, |(n, _)| n))
+        .is_some_and(|name| RUNNER_OPTIONS.contains(&name))
+}
+
+/// What [`translate`] says of a [`RUNNER_OPTIONS`] flag that reaches
+/// Gazelle, which does not define it (see [`runner_options`]).
+enum RunnerOptions {
+    /// The target runs aspect-gazelle's runner, which read one already (see
+    /// [`without_runner_options`]).
+    Read,
+    /// The target runs a binary that reads none, as the string says.
+    Unread(String),
+    /// None is among the arguments, or each is reported already.
+    Reported,
+}
+
+impl RunnerOptions {
+    /// Why the flag `name` has no equivalent, after `-{name}: `; None when
+    /// it is reported already.
+    fn message(&self, name: &str) -> Option<String> {
+        match self {
+            RunnerOptions::Read => Some(format!(
+                "aspect-gazelle's runner reads only one -{name} or --{name}{}, and passes this one on to Gazelle, which does not define it; remove it",
+                if name == "progress" {
+                    ", without a value"
+                } else {
+                    ""
+                }
+            )),
+            RunnerOptions::Unread(why) => Some(why.clone()),
+            RunnerOptions::Reported => None,
+        }
+    }
+}
+
+/// `args`, the arguments after the command of the target `target`, whose
+/// rule `rule` is of package `pkg` of the repository at `root`, as Gazelle
+/// receives them, with what [`translate`] says of a [`RUNNER_OPTIONS`] flag
+/// among them. aspect-gazelle's runner reads them (see
+/// [`without_runner_options`]); a binary built with its languages (see
+/// [`Binary`]) does not, so Gazelle reads one as a flag, or as another
+/// flag's value; of another binary setup cannot tell whether it reads them,
+/// so each argument that may be one is [`Migration::unsupported`], wherever
+/// it stands. Fails as [`binary`] does.
+fn runner_options(
+    root: &Path,
+    pkg: &str,
+    rule: &GazelleRule,
+    target: &str,
+    args: &[String],
+    m: &mut Migration,
+) -> Result<(Vec<String>, RunnerOptions)> {
+    if is_aspect_gazelle(rule) {
+        return Ok((without_runner_options(args, m), RunnerOptions::Read));
+    }
+    if !args.iter().any(|a| names_runner_option(a)) {
+        return Ok((args.to_vec(), RunnerOptions::Reported));
+    }
+    let options = match binary(root, pkg, rule)? {
+        Binary::Built { what, .. } => RunnerOptions::Unread(format!(
+            "an aspect-gazelle runner option, but {target} runs {what}, which does not read it; remove it"
+        )),
+        Binary::Other(why) => {
+            for a in args.iter().filter(|a| names_runner_option(a)) {
+                m.unsupported.push(format!(
+                    "{a}: an aspect-gazelle runner option, but {why}, so setup cannot tell whether the binary {target} runs reads it; remove it"
+                ));
+            }
+            RunnerOptions::Reported
+        }
+    };
+    Ok((args.to_vec(), options))
 }
 
 /// Whether the line [`with_directives`] writes for the root directive `key
@@ -2978,6 +3123,81 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
     /// imports resolve: an aspect-gazelle rule's `repo_config`, or under
     /// Bzlmod the one bazel-gazelle's runner script passes, which
     /// aspect-gazelle's prebuilt runner does not.
+    #[test]
+    fn leaves_out_the_options_aspect_gazelles_runner_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("@aspect_gazelle_prebuilt//:def.bzl", "aspect_gazelle")
+load("@aspect_gazelle_prebuilt//:rules.bzl", "aspect_gazelle_runner")
+load("@gazelle//:def.bzl", "gazelle")
+aspect_gazelle_runner(name = "runner", env = {"ENABLE_LANGUAGES": "go"}, extra_args = [
+    "-go_prefix", "--progress", "x", "-cache=watchman", "-exclude=a",
+])
+aspect_gazelle(name = "macro", extra_args = ["-progress", "--cache"])
+aspect_gazelle_runner(name = "twice", env = {"ENABLE_LANGUAGES": "go"}, extra_args = [
+    "-progress", "--progress", "-progress=true", "--cache", "-cache", "-cache=disk",
+])
+aspect_gazelle_runner(name = "bad_cache", env = {"ENABLE_LANGUAGES": "go"}, extra_args = ["--cache=nope"])
+gazelle(name = "plain", args = ["-progress", "-go_prefix", "-cache"])
+gazelle(name = "other", gazelle = "@aspect_gazelle_runner//:gazelle_prebuilt_bin", env = {"ENABLE_LANGUAGES": "go"}, args = [
+    "-go_prefix", "-progress", "x", "--cache=disk",
+])
+"#,
+        );
+        let directives = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let m = migrate(root, "//:runner").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(
+            m.directives,
+            directives(&[("go_prefix", "x"), ("exclude", "a")])
+        );
+        let m = migrate(root, "//:macro").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert!(m.directives.is_empty() && m.flags.is_empty(), "{m:?}");
+
+        assert_eq!(
+            migrate(root, "//:twice").unwrap().unsupported,
+            [
+                "-progress: aspect-gazelle's runner reads only one -progress or --progress, without a value, and passes this one on to Gazelle, which does not define it; remove it",
+                "-cache: aspect-gazelle's runner reads only one -cache or --cache, and passes this one on to Gazelle, which does not define it; remove it",
+            ]
+        );
+        assert_eq!(
+            migrate(root, "//:bad_cache").unwrap().unsupported,
+            [
+                "--cache=nope: not a value of aspect-gazelle's runner's --cache, which takes disk or watchman, so the runner fails; remove it"
+            ]
+        );
+
+        let m = migrate(root, "//:plain").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "-progress: an aspect-gazelle runner option, but //:plain runs bazel-gazelle's own binary, which does not read it; remove it"
+            ]
+        );
+        assert_eq!(m.directives, directives(&[("go_prefix", "-cache")]));
+        let m = migrate(root, "//:other").unwrap();
+        let unknown = |a: &str| {
+            format!(
+                "{a}: an aspect-gazelle runner option, but gazelle @aspect_gazelle_runner//:gazelle_prebuilt_bin is a binary of another repository, so setup cannot tell whether the binary //:other runs reads it; remove it"
+            )
+        };
+        assert_eq!(
+            m.unsupported,
+            [unknown("-progress"), unknown("--cache=disk")]
+        );
+    }
+
     #[test]
     fn an_empty_repository_configuration_after_the_runners_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
