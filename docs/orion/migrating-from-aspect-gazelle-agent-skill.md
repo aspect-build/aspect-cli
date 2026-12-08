@@ -123,16 +123,16 @@ Check each one. If any fails, stop and report which.
    constant's value, but only when the constant is defined in a file you can read
    and its value there is itself a literal; then run `aspect setup generate` again.
    A failure that ends with "Nothing was written" left every file as it was; one
-   while writing names the files it already wrote and the one it may have cut
-   short: restore that one (from git, when git tracks it) before you run it again. It notes, for a Gazelle target, that
-   `aspect generate` leaves out what `.gitignore` files match and git does not
-   track, which Gazelle reads: if
-   Verify then shows a hunk that drops only files `git check-ignore` lists, add
-   `--gitignore=false` to the command wherever you use it, CI included. Without
-   `--no-index`, `git check-ignore` reports a tracked file as not ignored, as
-   `aspect generate` reads every file git tracks. A `.gitignore` above the
-   workspace root, `.git/info/exclude` and git's global excludes file are not
-   read, so a file only they match is not left out.
+   while writing names the files it already wrote and the one it may have cut short:
+   restore that one (from git, when git tracks it) before you run it again. It
+   notes, for a Gazelle target, that `aspect generate` leaves out what `.gitignore`
+   files match and git does not track, which Gazelle reads: if Verify then shows a
+   hunk that drops only files `git check-ignore` lists, add `--gitignore=false` to
+   the command wherever you use it, CI included. Without `--no-index`,
+   `git check-ignore` reports a tracked file as not ignored, as `aspect generate`
+   reads every file git tracks. A `.gitignore` above the workspace root,
+   `.git/info/exclude` and git's global excludes file are not read, so a file only
+   they match is not left out.
 
 5. **Fix directives that name the old host language.** Run
    `git grep -n -e 'gazelle:resolve [^ ]* orion ' -e 'gazelle:lang .*orion'`.
