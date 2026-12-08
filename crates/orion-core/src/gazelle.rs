@@ -373,9 +373,15 @@ pub struct GazelleRule {
 pub const UNNAMED: &str = "*";
 
 /// `//pkg:name` as its package and name; `//pkg` names `pkg`'s last segment.
+/// `@//` and `@@//` name the main repository too, as in Bazel. Fails for
+/// any other label, a relative one or one of a named repository among them.
 pub fn split_label(label: &str) -> Result<(String, String)> {
-    let Some(rest) = label.strip_prefix("//") else {
-        bail!("target {label:?} is not an absolute label");
+    let main = label
+        .strip_prefix("@@")
+        .or_else(|| label.strip_prefix('@'))
+        .unwrap_or(label);
+    let Some(rest) = main.strip_prefix("//") else {
+        bail!("target {label:?} is not a label of this repository: write it as //<package>:<name>");
     };
     Ok(match rest.split_once(':') {
         Some((p, n)) => (p.to_owned(), n.to_owned()),
@@ -2000,6 +2006,29 @@ alias(name = "b", actual = "//:a")
             ["fix", "-r=false"]
         );
         assert!(find_rule(root, "", "nope").is_err());
+    }
+
+    /// A target of the main repository may be written after `@//` or
+    /// `@@//`, as Bazel reads it; any other label is refused.
+    #[test]
+    fn splits_labels_of_the_main_repository() {
+        let pair = |p: &str, n: &str| (p.to_owned(), n.to_owned());
+        for (label, want) in [
+            ("//tools:gazelle", pair("tools", "gazelle")),
+            ("@//tools:gazelle", pair("tools", "gazelle")),
+            ("@@//:gazelle", pair("", "gazelle")),
+            ("//tools/gazelle", pair("tools/gazelle", "gazelle")),
+        ] {
+            assert_eq!(split_label(label).unwrap(), want, "{label}");
+        }
+        for label in [":gazelle", "@other//:gazelle", "tools:gazelle"] {
+            assert_eq!(
+                split_label(label).unwrap_err().to_string(),
+                format!(
+                    "target {label:?} is not a label of this repository: write it as //<package>:<name>"
+                )
+            );
+        }
     }
 
     /// An alias's `actual` is read as a label, so one of this package
