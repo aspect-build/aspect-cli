@@ -4,7 +4,7 @@ load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.js:
         imports = [m.named["import"] for m in src.extracted.imports]
         ctx.targets.add(
@@ -42,7 +42,7 @@ dummy_js = orion.language(
     ],
     sources = {"js": orion.match.extensions(".js")},
     extract = {"imports": orion.extract.regex("import\\s+'(?P<import>[^']+)'", filter = "*.js")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     imports = _imports,
     resolve = _resolve,
 )

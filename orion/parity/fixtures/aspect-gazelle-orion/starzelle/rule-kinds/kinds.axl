@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add("my_build", "b", attrs = {"x": False})
     ctx.targets.add("my_test", "t", attrs = {"y": True})
 
@@ -13,5 +13,5 @@ gen = orion.language(
         orion.kind(name = "my_build", loaded_from = "@builder//:a.bzl", non_empty = ["x"]),
         orion.kind(name = "my_test", loaded_from = "@tester//:b.bzl", non_empty = ["y"]),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

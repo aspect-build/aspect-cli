@@ -6,7 +6,7 @@ load("@orion//resolve.axl", "resolution")
 
 _PROVIDER = "cfg-test"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.sources.default:
         ctx.targets.add(
             "cfg_provider",
@@ -45,6 +45,6 @@ orion_language = orion.language(
         "default": orion.match.extensions(".cfg"),
         "self": orion.match.extensions(".self"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

@@ -4,7 +4,7 @@ load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.js:
         stem = src.path[:src.path.rindex(".")]
         attrs = {
@@ -47,6 +47,6 @@ content_filter_test = orion.language(
         "idents_gate": orion.extract.regex("console|require", filter = "**/*.js"),
         "idents": orion.extract.ast("typescript", "(identifier) @id", filter = "**/*.js"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

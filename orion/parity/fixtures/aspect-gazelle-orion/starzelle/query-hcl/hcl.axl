@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.tf:
         ctx.targets.add(
             "hcl_library",
@@ -35,5 +35,5 @@ hcl_test = orion.language(
             filter = "*.tf",
         ),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

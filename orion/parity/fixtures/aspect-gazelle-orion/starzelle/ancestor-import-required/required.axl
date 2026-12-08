@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add("req_consumer", "consumer", attrs = {"cfg": orion.Import("req-test", "no-provider", ancestor = True)})
 
 def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
@@ -13,6 +13,6 @@ required = orion.language(
     name = "required",
     api = 0,
     kinds = [orion.kind(name = "req_consumer", loaded_from = "@required-test//:rules.bzl", resolve = ["cfg"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

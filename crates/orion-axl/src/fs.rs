@@ -1,6 +1,6 @@
 //! The ctx methods that read the file system for a callback, shared by the
 //! ctx types that have them: `ctx.list_dir` and `ctx.read_build_file`, of the
-//! `configure` and `generate` ctx, and `ctx.glob`, of the `generate` ctx and
+//! `configure` and `generate_rules` ctx, and `ctx.glob`, of the `generate_rules` ctx and
 //! a rule's (see [`crate::host`]).
 
 use orion_extract::bazel_glob::{Glob, validate_exclude, validate_include};

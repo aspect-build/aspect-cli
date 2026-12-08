@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     js = [s.path for s in ctx.sources.js]
     txt = [s.path for s in ctx.sources.txt]
     if js:
@@ -19,5 +19,5 @@ fg_groups = orion.language(
         "js": orion.match.globs("**/*.js"),
         "txt": orion.match.globs("**/*.txt"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

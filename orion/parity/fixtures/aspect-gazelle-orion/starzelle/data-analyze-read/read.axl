@@ -9,7 +9,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if ctx.rel == "":
         ctx.data["symbol_id"] = "analyzed-symbol"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for _ in ctx.sources.probe:
         ctx.targets.provide("lib", [orion.Symbol(_PROVIDER, ctx.data["symbol_id"])])
     if ctx.rel != "":
@@ -33,6 +33,6 @@ data_analyze_read = orion.language(
     ],
     sources = {"probe": orion.match.extensions(".probe")},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

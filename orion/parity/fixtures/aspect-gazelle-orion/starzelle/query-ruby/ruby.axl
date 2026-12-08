@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.rb:
         ctx.targets.add(
             "rb_library",
@@ -38,5 +38,5 @@ ruby_test = orion.language(
             filter = "*.rb",
         ),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

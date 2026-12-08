@@ -12,14 +12,14 @@
 //!    callback, top-down, a directory after its parent, on worker threads.
 //! 3. **Extract**: list the files each language's source groups claim in
 //!    the directories to update. A source's extractions run, through the
-//!    extraction cache ([`orion_extract`]), when a `generate` callback first
+//!    extraction cache ([`orion_extract`]), when a `generate_rules` callback first
 //!    reads its `.extracted`, on that callback's worker thread, so a file
 //!    nobody reads is never parsed; a failure is reported then, once per
 //!    file and extraction.
 //! 4. **Generate**, a directory after every directory below it, directories
 //!    with no such ordering concurrently: each language's `fix`, then each
 //!    language in run order generates rules, seeing the rules earlier
-//!    languages generated as `ctx.other_gen`, what its own `generate`
+//!    languages generated as `ctx.other_gen`, what its own `generate_rules`
 //!    contributed below as `ctx.contributions` and the directories below in
 //!    which a language generated a rule (`ctx.generates_rules`), and
 //!    `map_kind` applies. The directories languages ask to index with
@@ -39,7 +39,7 @@
 //! stages too.
 //!
 //! [`generate_rules`] runs steps 1 to 3 and then only each language's
-//! `generate`, in the order of step 4, rendering what the directories
+//! `generate_rules`, in the order of step 4, rendering what the directories
 //! holding a `BUILD.want` generated alone, as Gazelle's `TestGenerateRules`
 //! does.
 //!
@@ -701,7 +701,7 @@ pub fn performance_cores() -> usize {
 
 /// Gazelle's `TestGenerateRules` for `specs`: walks and configures every
 /// directory as a run does, then in every updated directory calls each
-/// language's `generate` alone (no fix, `map_kind`, merge or resolution), a
+/// language's `generate_rules` alone (no fix, `map_kind`, merge or resolution), a
 /// directory after those below it, and for each directory holding a
 /// `BUILD.want` renders the rules generated there, rules marked empty left
 /// out, into an empty BUILD file: each rule's private
@@ -1476,7 +1476,7 @@ impl Host for ConfigureHost {
     }
 }
 
-/// The host of a `generate` call: `ctx.match` matches against the
+/// The host of a `generate_rules` call: `ctx.match` matches against the
 /// directory's BUILD file as the merge will.
 struct GenerateHost {
     names: Arc<BTreeMap<String, String>>,
@@ -3843,7 +3843,7 @@ struct LangsOut {
     pending: Vec<Pending>,
 }
 
-/// Runs each enabled language's `generate` in directory `v`, whose BUILD
+/// Runs each enabled language's `generate_rules` in directory `v`, whose BUILD
 /// file is `file`, in run order, each seeing the rules the languages before
 /// it generated and marked empty, its own contributions from directories
 /// below and the directories below in which a language generated a rule

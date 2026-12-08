@@ -12,7 +12,7 @@ _TEST_EXTENSIONS = [
     for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
 ]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     tests = ctx.sources.tests
     if not tests:
         existing = [r for r in ctx.build_file.rules if r.name == "vitest"] if ctx.build_file else []
@@ -44,6 +44,6 @@ vitest_test = orion.language(
         ),
     ],
     sources = {"tests": orion.match.extensions(*_TEST_EXTENSIONS)},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

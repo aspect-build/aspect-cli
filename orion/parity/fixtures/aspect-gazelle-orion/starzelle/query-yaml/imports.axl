@@ -5,7 +5,7 @@ load("@orion//resolve.axl", "resolution")
 
 _BOOLS = {"true": True, "false": False}
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.yaml:
         doc = src.extracted.doc.value
         doc = doc if type(doc) == "dict" else {}
@@ -38,6 +38,6 @@ yamlq_test = orion.language(
     ],
     sources = {"yaml": orion.match.extensions(".yaml")},
     extract = {"doc": orion.extract.yaml_document(filter = "*.yaml")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

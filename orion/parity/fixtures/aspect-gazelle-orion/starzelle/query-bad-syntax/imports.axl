@@ -4,7 +4,7 @@ load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.js:
         stem = src.path[:src.path.rindex(".")]
         ctx.targets.add(
@@ -35,6 +35,6 @@ jsq_test = orion.language(
     extract = {
         "imports": orion.extract.ast("typescript", "(import_ statement ( @foo", filter = "**/*.js"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

@@ -356,7 +356,7 @@ fn watch_ends_with_the_last_cycles_result() {
 
 #[test]
 fn the_root_module_declares_languages_too() {
-    let lang = "load(\"@orion//orion.axl\", \"orion\")\ndef _generate(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"all\", attrs = {\"srcs\": ctx.files.regular})\nlocal = orion.language(name = \"local\", api = 0, kinds = [orion.kind(name = \"filegroup\", mergeable = [\"srcs\"])], generate = _generate)\n";
+    let lang = "load(\"@orion//orion.axl\", \"orion\")\ndef _generate_rules(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"all\", attrs = {\"srcs\": ctx.files.regular})\nlocal = orion.language(name = \"local\", api = 0, kinds = [orion.kind(name = \"filegroup\", mergeable = [\"srcs\"])], generate_rules = _generate_rules)\n";
     let files = [
         (
             "MODULE.aspect",
@@ -649,7 +649,7 @@ fn languages_run_in_the_order_their_modules_are_declared() {
 /// order of its rules, and in what each rule saw.
 fn seeing(name: &str) -> String {
     format!(
-        "load(\"@orion//orion.axl\", \"orion\")\ndef _generate(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"{name}\", attrs = {{\"srcs\": [\":\" + r.name for r in ctx.other_gen]}})\n{name} = orion.language(name = \"{name}\", api = 0, generate = _generate)\n"
+        "load(\"@orion//orion.axl\", \"orion\")\ndef _generate_rules(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"{name}\", attrs = {{\"srcs\": [\":\" + r.name for r in ctx.other_gen]}})\n{name} = orion.language(name = \"{name}\", api = 0, generate_rules = _generate_rules)\n"
     )
 }
 

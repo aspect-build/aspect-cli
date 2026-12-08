@@ -12,7 +12,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if [d for d in ctx.directives if d.key == _ANCHOR]:
         ctx.data[_ANCHOR] = ctx.rel
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     rootdir = ctx.data.get(_ANCHOR)
     if rootdir == None:
         return
@@ -46,6 +46,6 @@ multiple_import = orion.language(
     directives = {_ANCHOR: orion.directive.string(gazelle_prefix = True)},
     sources = {"widget": orion.match.extensions(".widget")},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

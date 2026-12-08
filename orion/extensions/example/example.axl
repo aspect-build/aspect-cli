@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("./naming.axl", "library_name")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     srcs = sorted([s.path for s in ctx.sources.ex if not s.path.endswith("_test.ex")])
     tests = sorted([s.path for s in ctx.sources.ex if s.path.endswith("_test.ex")])
     name = library_name(ctx.rel)
@@ -52,5 +52,5 @@ example = orion.language(
     },
     sources = {"ex": orion.match.extensions(".ex")},
     extract = {"header": orion.extract.regex("^// ex: (.*)$", filter = "*.ex")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

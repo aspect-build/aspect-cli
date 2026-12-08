@@ -6,6 +6,6 @@ stale one, and in `svc/schema` adds an `all_query_docs` filegroup whose `srcs` i
 `aspect.Import(..., multiple = True)` of that symbol, resolved to the rule of every
 package that provides it. It redeclares `filegroup` with `visibility` mergeable and
 `srcs` resolved, so the existing collector loses its hand-written visibility.
-`docs.axl` is the port: one static group claims every `.gql` file and `generate`
+`docs.axl` is the port: one static group claims every `.gql` file and `generate_rules`
 keeps those the directory's glob matches; `copy_to_bin` and `filegroup` are declared
 with `orion.kind`.

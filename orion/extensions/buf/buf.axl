@@ -345,7 +345,7 @@ def _breaking_attrs(data: typing.Any, target: str) -> dict[str, typing.Any]:
         attrs["limit_to_input_files"] = True
     return _common_attrs(data, attrs)
 
-def _proto_import_paths(ctx: orion.GenerateContext, data: typing.Any) -> list[str]:
+def _proto_import_paths(ctx: orion.GenerateRulesContext, data: typing.Any) -> list[str]:
     """rules_buf's `getProtoImportPaths`: the `.proto` files the walk lists at and below the module root, relative to it, depth first in name order, less those a config excludes."""
     out = []
     stack = [""]
@@ -373,7 +373,7 @@ def _should_remove(protos: dict[str, bool], rule: orion.Rule) -> bool:
         return False
     return not (len(targets) == 1 and targets[0].removeprefix(":") in protos)
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     """rules_buf's `GenerateRules`: lint and breaking tests for the `proto_library` rules of earlier languages, a module root's breaking test, and stale buf rules emptied."""
     data = ctx.data
     if _within_excludes(data, ctx.rel):
@@ -475,7 +475,7 @@ buf = orion.language(
     },
     extract = {"json": orion.extract.json_document(), "yaml": orion.extract.yaml_document()},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
     find = _find,
 )

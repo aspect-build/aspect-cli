@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     headers = [s.path for s in ctx.sources.cc if s.path.endswith(".h")]
     for src in ctx.sources.cc:
         if not src.path.endswith(".cc"):
@@ -41,6 +41,6 @@ rules_cc = orion.language(
         "includes": orion.extract.regex("#include\\s+\"(?P<include>[^\"]+)\\.h\"", filter = "*.cc"),
         "main": orion.extract.regex("\\bint\\s+main\\s*\\(", filter = "*.cc"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

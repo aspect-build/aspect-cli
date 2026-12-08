@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.py:
         ctx.targets.add(
             "py_library",
@@ -35,5 +35,5 @@ python_test = orion.language(
             filter = "*.py",
         ),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

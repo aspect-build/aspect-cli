@@ -9,7 +9,7 @@
 //! - [`loader`] evaluates extension files, which load the namespace with
 //!   `load("@orion//orion.axl", "orion")`, and turns their exported languages
 //!   into [`LanguageSpec`]s, in run order.
-//! - [`generate`] calls a `generate` callback on a per-thread [`Worker`], with
+//! - [`generate`] calls a `generate_rules` callback on a per-thread [`Worker`], with
 //!   a ctx built from Rust input, and returns what it emitted as Rust values;
 //!   [`hooks`] does the same for every other callback.
 //! - [`view`] holds the views of BUILD files and rules callbacks get, the

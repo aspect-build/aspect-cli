@@ -5,7 +5,7 @@ Several directories provide `loc` and no rule does, so an import of it resolves 
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.files:
         if src.path.endswith(".prov"):
             ctx.targets.add("loc_provider", "provider")
@@ -24,6 +24,6 @@ nearest = orion.language(
         orion.kind(name = "loc_consumer", loaded_from = "@nearest-test//:rules.bzl", resolve = ["dep"]),
     ],
     sources = {"files": orion.match.extensions(".prov", ".cons")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add("x_lib", "a", provides = [orion.Symbol("js", paths.join(ctx.rel, "generated"))])
     ctx.targets.add("js_library", "b", attrs = {"srcs": ["file-served-by-js_library.js"]})
 
@@ -17,6 +17,6 @@ js_imports_test = orion.language(
     name = "js_imports_test",
     api = 0,
     kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
-    generate = _generate,
+    generate_rules = _generate_rules,
     find = _find,
 )

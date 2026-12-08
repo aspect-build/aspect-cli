@@ -1,4 +1,4 @@
-//! Every callback but `generate`, called on a [`Worker`] with the calling
+//! Every callback but `generate_rules`, called on a [`Worker`] with the calling
 //! convention of [`crate::generate`].
 //!
 //! - `configure(ctx)` runs once per directory, parents first. It reads
@@ -28,7 +28,7 @@
 //!   one of the language's kinds, with an `orion.Indexed`, or None when it
 //!   cannot be imported.
 //! - `resolve(ctx, rule)` sets the resolve attributes of a generated rule with
-//!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate`
+//!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate_rules`
 //!   gave it, `orion.Import` placeholders included, and its private data. A
 //!   language without one gets `resolution.resolve_rule` of
 //!   `@orion//resolve.axl`, and placeholders left in what a `resolve` sets are
@@ -56,9 +56,9 @@
 //! (optionally of another `provider` language; the core resolves the
 //! deferred providers it meets), `ctx.finders`, `ctx.is_self`
 //! and `ctx.relative`. Every ctx has `ctx.apparent_name` and `ctx.report`;
-//! the `configure`, `generate` and rule ctx have `ctx.extract` and
+//! the `configure`, `generate_rules` and rule ctx have `ctx.extract` and
 //! `ctx.has_file`, the `configure` ctx `ctx.list_dir` and
-//! `ctx.read_build_file`, and the `generate` and rule ctx `ctx.dir`. The
+//! `ctx.read_build_file`, and the `generate_rules` and rule ctx `ctx.dir`. The
 //! methods ask the core (see [`crate::host`]).
 
 use std::cell::RefCell;
@@ -974,7 +974,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The files of directory `rel`, relative to the repository root, as
-    /// `generate`'s `ctx.dir` lists them, `ignore_errors` included: a struct
+    /// `generate_rules`'s `ctx.dir` lists them, `ignore_errors` included: a struct
     /// with `regular`, `subdirs`, `generated` and `build_file_name`, or None
     /// for a directory the walk leaves out, that does not exist or whose
     /// listing failed. gazelle_cc expands a `glob()` in `hdrs` over the
@@ -997,7 +997,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The files Bazel's `glob(include, exclude = exclude)` expands to in
-    /// the rule's package, by path from it, as `generate`'s `ctx.glob`
+    /// the rule's package, by path from it, as `generate_rules`'s `ctx.glob`
     /// expands them: what a hand-written rule's `glob()` holds. None when a
     /// pattern is one Bazel rejects.
     fn glob<'v>(

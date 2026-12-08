@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     src = "%s:x_lib" % ctx.rel
     ctx.targets.add(
         "x_lib",
@@ -36,6 +36,6 @@ imports_missing = orion.language(
             resolve = ["deps"],
         ),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

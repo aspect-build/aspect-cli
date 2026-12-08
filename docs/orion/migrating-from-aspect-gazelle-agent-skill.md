@@ -69,10 +69,10 @@ Check each one. If any fails, stop and report which.
       declared without `NonEmptyAttrs` `non_empty = []`.
    4. Turn the `prepare` result into static `sources` and `extract`. Move its
       `ctx.data` writes and `ctx.properties.is_local` checks into a `configure`
-      callback. Move every other per-directory choice into `generate`: where
+      callback. Move every other per-directory choice into `generate_rules`: where
       `prepare` built globs from `ctx.rel` or a directive, declare one group that
       claims every candidate and keep the files `orion.glob.matches` accepts.
-   5. Rename `declare` to a `generate` callback; fold `analyze` into it.
+   5. Rename `declare` to a `generate_rules` callback; fold `analyze` into it.
    6. If the extension emits any `aspect.Import`, add a `resolve` callback whose body
       is exactly
       `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)`.
@@ -125,7 +125,7 @@ Check each one. If any fails, stop and report which.
 
 | aspect-gazelle | AXL API |
 | --- | --- |
-| `aspect.orion_extension(id = "a-b", prepare, analyze, declare, properties)` | `a_b = orion.language(name = "a_b", api = 0, configure, generate, resolve, directives, ...)` |
+| `aspect.orion_extension(id = "a-b", prepare, analyze, declare, properties)` | `a_b = orion.language(name = "a_b", api = 0, configure, generate_rules, resolve, directives, ...)` |
 | `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = ...)` | `use_orion_language("<file>", "<name>")` in `MODULE.aspect` |
 | `aspect.gazelle_rule_kind(k, {From, NonEmptyAttrs, MergeableAttrs, ResolveAttrs})` | `orion.kind(name = k, loaded_from, non_empty, mergeable, resolve)` |
 | a kind without `NonEmptyAttrs` | `orion.kind(..., non_empty = [])` |
@@ -134,7 +134,7 @@ Check each one. If any fails, stop and report which.
 | a kind another language owns, such as `js_library` | emit it without declaring it |
 | `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `orion.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
 | `SourceFiles("a")` matching only the package's own `a` | `orion.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
-| sources chosen per directory in `prepare` (globs from `ctx.rel` or a directive) | one group claiming every candidate, filtered in `generate` with `orion.glob.matches(glob, src.path)` |
+| sources chosen per directory in `prepare` (globs from `ctx.rel` or a directive) | one group claiming every candidate, filtered in `generate_rules` with `orion.glob.matches(glob, src.path)` |
 | `dir(ctx.sources)`, `getattr(ctx.sources, g)`, `len(ctx.sources)` over named groups | the group names `configure` kept in `ctx.data`, the files each matched; `len` counted every group's sources together |
 | unnamed sources, `for f in ctx.sources` | a named group, `for f in ctx.sources.<group>` |
 | `aspect.RegexQuery(expression, filter, content_filter)` | `orion.extract.regex(pattern, filter =, prefilter =)`; `.captures[n]` becomes `.named[n]` |
@@ -160,7 +160,7 @@ Check each one. If any fails, stop and report which.
 | `path.join`, `path.base` | `paths.join`, `paths.base` from `@orion//paths.axl` |
 | `load("./x.star")`, `load("dir/x.star")` | `load("./x.axl")`, `load("dir/x.axl")` |
 | packages not updated, indexed implicitly | an `imports(ctx, rule)` callback returning `orion.Indexed(...)` |
-| lazy indexing of import ids | `ctx.index_dirs([...])` in `generate` |
+| lazy indexing of import ids | `ctx.index_dirs([...])` in `generate_rules` |
 | `# gazelle:<p> <value>` for an extension property | unchanged, because the directive has `gazelle_prefix = True` |
 
 ### Verify

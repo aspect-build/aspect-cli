@@ -7,20 +7,20 @@
 //! | ctx method | callbacks | answer |
 //! | --- | --- | --- |
 //! | `ctx.apparent_name(module)` | all | the apparent name `MODULE.bazel` gives a module, or `""` |
-//! | `ctx.match(kind, name, attrs)` | `generate` | the rule of `ctx.build_file` a generated rule would merge into |
+//! | `ctx.match(kind, name, attrs)` | `generate_rules` | the rule of `ctx.build_file` a generated rule would merge into |
 //! | `ctx.override(lang, imp)` | `imports`, `resolve`, `find` | the label a `resolve` or `resolve_regexp` directive gives an import |
 //! | `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import, deferred providers resolved |
 //! | `ctx.find_lacking(lang, imp, provider = None)` | `resolve`, `find` | the generated rules of the calling language, or of `provider`, declared to provide an import through a file they lack once merged |
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
-//! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to, or None |
-//! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
-//! | `ctx.dir(rel, ignore_errors = False)` | `generate`, a rule's callbacks | the files the walk lists in another directory, and the name of the BUILD file it found there |
-//! | `ctx.glob(include, exclude = [])` | `generate`, a rule's callbacks | the files Bazel's `glob()` expands to in the directory's package |
+//! | `ctx.map_kind(kind)` | `generate_rules` | the kind a `map_kind` directive in effect maps a kind to, or None |
+//! | `ctx.alias_kind(kind)` | `generate_rules` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
+//! | `ctx.dir(rel, ignore_errors = False)` | `generate_rules`, a rule's callbacks | the files the walk lists in another directory, and the name of the BUILD file it found there |
+//! | `ctx.glob(include, exclude = [])` | `generate_rules`, a rule's callbacks | the files Bazel's `glob()` expands to in the directory's package |
 //! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |
-//! | `ctx.list_dir(rel)` | `configure`, `generate` | a directory's files and subdirectories, or None |
-//! | `ctx.read_build_file(path)` | `configure`, `generate` | a BUILD file, parsed, or None |
+//! | `ctx.list_dir(rel)` | `configure`, `generate_rules` | a directory's files and subdirectories, or None |
+//! | `ctx.read_build_file(path)` | `configure`, `generate_rules` | a BUILD file, parsed, or None |
 //!
 //! The last two read the file system as it is, relative to the repository
 //! root, without the walk's exclusions, unlike `ctx.dir`: they serve
@@ -135,7 +135,7 @@ pub trait Host: Send + Sync {
         _name: &str,
         _attrs: &[(String, AttrValue)],
     ) -> Result<Option<usize>, String> {
-        Err("ctx.match is available only in generate".to_owned())
+        Err("ctx.match is available only in generate_rules".to_owned())
     }
 
     /// The label a `resolve` or `resolve_regexp` directive in effect gives
@@ -160,13 +160,13 @@ pub trait Host: Send + Sync {
     /// The kind a `map_kind` directive in effect maps `kind` to, or `None`
     /// when none maps it.
     fn map_kind(&self, _kind: &str) -> Result<Option<String>, String> {
-        Err("ctx.map_kind is available only in generate".to_owned())
+        Err("ctx.map_kind is available only in generate_rules".to_owned())
     }
 
     /// The kind an `alias_kind` directive in effect declares `kind` a
     /// wrapper of, or `None`.
     fn alias_kind(&self, _kind: &str) -> Result<Option<String>, String> {
-        Err("ctx.alias_kind is available only in generate".to_owned())
+        Err("ctx.alias_kind is available only in generate_rules".to_owned())
     }
 
     /// The files the walk lists in directory `rel`, relative to the
@@ -174,14 +174,14 @@ pub trait Host: Send + Sync {
     /// directory does not exist, and, unless `ignore_errors`, when listing
     /// it or a directory above it hit an error.
     fn dir(&self, _rel: &str, _ignore_errors: bool) -> Result<Option<Files>, String> {
-        Err("ctx.dir is available only in generate and the callbacks of a rule".to_owned())
+        Err("ctx.dir is available only in generate_rules and the callbacks of a rule".to_owned())
     }
 
     /// The files, by path from the calling callback's package, that the
     /// `glob()` `g` in the package's BUILD file expands to, sorted, as
     /// Bazel expands it ([`orion_extract::bazel_glob::Tree::expand`]).
     fn glob(&self, _g: &Glob) -> Result<Vec<String>, String> {
-        Err("ctx.glob is available only in generate and the callbacks of a rule".to_owned())
+        Err("ctx.glob is available only in generate_rules and the callbacks of a rule".to_owned())
     }
 
     fn relative(&self, _label: &str) -> Result<String, String> {
@@ -228,13 +228,13 @@ pub trait Host: Send + Sync {
     /// sorted, a symbolic link counting as a file; None when there is no such
     /// directory.
     fn list_dir(&self, _rel: &str) -> Result<Option<DirListing>, String> {
-        Err("ctx.list_dir is available only in configure and generate".to_owned())
+        Err("ctx.list_dir is available only in configure and generate_rules".to_owned())
     }
 
     /// The BUILD file at `path`, relative to the repository root, parsed, or
     /// None when there is no such file or it does not parse.
     fn read_build_file(&self, _path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
-        Err("ctx.read_build_file is available only in configure and generate".to_owned())
+        Err("ctx.read_build_file is available only in configure and generate_rules".to_owned())
     }
 }
 

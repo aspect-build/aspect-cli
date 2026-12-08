@@ -4,7 +4,7 @@ load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.src:
         deps = []
         if src.path.endswith(".js"):
@@ -59,6 +59,6 @@ query_positional_args_test = orion.language(
         "yaml": orion.extract.yaml_document(filter = "**/*.yaml"),
         "toml": orion.extract.toml_document(filter = "**/*.toml"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

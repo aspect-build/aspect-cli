@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.graphql:
         base = src.path.removesuffix(".graphql")
         ctx.targets.add(
@@ -30,6 +30,6 @@ graphql_ts_codegen = orion.language(
         ),
     ],
     sources = {"graphql": orion.match.extensions(".graphql")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     find = _find,
 )

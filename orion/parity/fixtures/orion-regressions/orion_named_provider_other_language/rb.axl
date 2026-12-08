@@ -1,7 +1,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel == "b":
         ctx.targets.provide("//c:lib", [orion.Symbol("x", "t")])
     if ctx.rel == "e":
@@ -19,6 +19,6 @@ rb = orion.language(
     kinds = [
         orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

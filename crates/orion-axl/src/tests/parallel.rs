@@ -16,7 +16,7 @@ use crate::generate::{
 };
 use crate::language::LanguageSpec;
 
-/// A language whose `generate` does the kind of work real ones do: classify
+/// A language whose `generate_rules` does the kind of work real ones do: classify
 /// sources with records and enums from its module, consult frozen module-level
 /// tables, build strings, dicts and sorted lists, call a loaded helper, and
 /// emit rules with placeholders. A directory named `boom` fails; every call
@@ -33,7 +33,7 @@ def _classify(path: str) -> _Info:
     s = stem(path)
     return _Info(name = s, test = s.endswith("_test"), words = s.split("_"))
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel.endswith("boom"):
         fail("cannot generate {}".format(ctx.rel))
     infos = [_classify(s.path) for s in ctx.sources.src]
@@ -71,13 +71,13 @@ x = orion.language(
     api = 0,
     kinds = [orion.kind(name = "x_library"), orion.kind(name = "x_test")],
     sources = {"src": orion.match.extensions(".src")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )
 
-def _noop(ctx: orion.GenerateContext) -> None:
+def _noop(ctx: orion.GenerateRulesContext) -> None:
     pass
 
-noop = orion.language(name = "noop", api = 0, sources = {"src": orion.match.extensions(".src")}, generate = _noop)
+noop = orion.language(name = "noop", api = 0, sources = {"src": orion.match.extensions(".src")}, generate_rules = _noop)
 "#;
 
 const UTIL: &str = r#"
@@ -328,7 +328,7 @@ load("@orion//orion.axl", "orion")
 _SEEN = []
 _TABLE = {"a": 1}
 
-def _generate(ctx):
+def _generate_rules(ctx):
     if ctx.rel == "append":
         _SEEN.append(ctx.rel)
     elif ctx.rel == "set":
@@ -344,7 +344,7 @@ def _generate(ctx):
     elif ctx.rel == "group":
         return ctx.sources.missing
 
-lang = orion.language(name = "lang", api = 0, kinds = [orion.kind(name = "k")], generate = _generate)
+lang = orion.language(name = "lang", api = 0, kinds = [orion.kind(name = "k")], generate_rules = _generate_rules)
 "#;
 
 #[test]
@@ -362,7 +362,7 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
         ),
         ("struct", "a `struct` cannot be an attribute value"),
         ("key", "dict keys must be strings"),
-        ("return", "generate returned `int`"),
+        ("return", "generate_rules returned `int`"),
         ("group", "missing"),
     ] {
         let err = generate(

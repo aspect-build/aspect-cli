@@ -8,7 +8,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     """Records whether this directory's own BUILD file sets the directive."""
     ctx.data["mark_is_local"] = bool([d for d in ctx.directives if d.key == _MARK])
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if not getattr(ctx.config, _MARK):
         return
     if ctx.data["mark_is_local"]:
@@ -22,5 +22,5 @@ is_local = orion.language(
     kinds = [orion.kind(name = "mark_target", loaded_from = "@is-local-test//:rules.bzl")],
     directives = {_MARK: orion.directive.bool(gazelle_prefix = True)},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

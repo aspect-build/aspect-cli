@@ -5,7 +5,7 @@ The deferred provider's own import of one rule resolves to two: ambiguous, which
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel in ["a", "b"]:
         ctx.targets.add("lib", "lib", provides = [orion.Symbol("x", "t")])
     if ctx.rel == "":
@@ -22,6 +22,6 @@ rep = orion.language(
         orion.kind(name = "lib", loaded_from = "@t//:r.bzl"),
         orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["deps"]),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

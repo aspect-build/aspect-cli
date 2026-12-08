@@ -5,7 +5,7 @@ load("@orion//resolve.axl", "resolution")
 
 _PROVIDER = "amb-test"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add("provider_a", "provider_a", attrs = {}, provides = [orion.Symbol(_PROVIDER, "config")])
     ctx.targets.add("provider_b", "provider_b", attrs = {}, provides = [orion.Symbol(_PROVIDER, "config")])
     ctx.targets.add("amb_consumer", "consumer", attrs = {"cfg": orion.Import(_PROVIDER, "config", ancestor = True)})
@@ -21,6 +21,6 @@ ambiguous = orion.language(
         orion.kind(name = "provider_b", loaded_from = "@ambiguous-test//:rules.bzl"),
         orion.kind(name = "amb_consumer", loaded_from = "@ambiguous-test//:rules.bzl", resolve = ["cfg"]),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

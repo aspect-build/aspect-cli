@@ -5,7 +5,7 @@ No rule provides `s`, so the providers `ctx.targets.provide` declared rank by ne
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel == "a":
         ctx.targets.add("lib", "lib", provides = [orion.Symbol("x", "t")])
     if ctx.rel == "far":
@@ -25,6 +25,6 @@ rep = orion.language(
         orion.kind(name = "lib", loaded_from = "@t//:r.bzl"),
         orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

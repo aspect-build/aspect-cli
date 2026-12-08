@@ -5,7 +5,7 @@ load("@orion//resolve.axl", "resolution")
 
 _PROVIDER = "demo"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.sources.widget:
         ctx.targets.add(
             "widget_library",
@@ -22,6 +22,6 @@ multiple_self = orion.language(
     api = 0,
     kinds = [orion.kind(name = "widget_library", loaded_from = "@multiple-self-test//:rules.bzl", resolve = ["deps"])],
     sources = {"widget": orion.match.extensions(".widget")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

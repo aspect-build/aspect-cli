@@ -5,7 +5,7 @@ load("@orion//resolve.axl", "resolution")
 
 _PROVIDER = "demo"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     ctx.targets.add("lib", "idx", attrs = {}, provides = [orion.Symbol(_PROVIDER, "shared")])
@@ -23,6 +23,6 @@ multiple_union = orion.language(
         orion.kind(name = "lib", loaded_from = "@multiple-union-test//:rules.bzl"),
         orion.kind(name = "consumer", loaded_from = "@multiple-union-test//:rules.bzl", resolve = ["srcs"]),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

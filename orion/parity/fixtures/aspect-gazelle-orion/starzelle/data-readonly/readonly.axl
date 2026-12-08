@@ -1,8 +1,8 @@
-"""A `noop` rule per directory, from a `generate` that also writes `ctx.data`, which only `configure` may write, so the run fails."""
+"""A `noop` rule per directory, from a `generate_rules` that also writes `ctx.data`, which only `configure` may write, so the run fails."""
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.data["late"] = ctx.rel
     ctx.targets.add("noop", "noop")
 
@@ -10,5 +10,5 @@ data_readonly = orion.language(
     name = "data_readonly",
     api = 0,
     kinds = [orion.kind(name = "noop", loaded_from = "@data-readonly-test//:rules.bzl")],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

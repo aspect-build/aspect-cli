@@ -415,7 +415,7 @@ fn go_edits_match_a_fresh_run_after_every_cycle() {
 /// holds, and that fails on a file named `bad.src`.
 const CONTRIBUTING: &str = r#"load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
     if "bad.src" in srcs:
         fail("bad source in " + ctx.rel)
@@ -440,7 +440,7 @@ lang = orion.language(
         orion.kind(name = "index", mergeable = ["names", "flag", "globbed"]),
     ],
     sources = {"src": orion.match.extensions(".src")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )
 "#;
 
@@ -512,7 +512,7 @@ fn contributions_reads_and_failures_match_a_fresh_run() {
 /// is generated (`ctx.generates_rules`), out of a fixed few.
 const CREATING: &str = r#"load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     if ctx.rel == "":
         ctx.targets.add("index", "all", attrs = {
             "generated": [d for d in ["a", "a/b", "c"] if ctx.generates_rules(d)],
@@ -530,7 +530,7 @@ lang = orion.language(
         orion.kind(name = "index", mergeable = ["generated"]),
     ],
     sources = {"src": orion.match.extensions(".src")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )
 "#;
 
@@ -572,7 +572,7 @@ fn generated_rules_below_match_a_fresh_run() {
 /// each `<name>.bad` source and gives the rule a dep for each other.
 const FAILING: &str = r#"load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
     if srcs:
         ctx.targets.add("lib", ctx.rel.split("/")[-1] or "root", attrs = {"srcs": srcs})
@@ -591,7 +591,7 @@ lang = orion.language(
     api = 0,
     kinds = [orion.kind(name = "lib", mergeable = ["srcs"], resolve = ["deps"])],
     sources = {"src": orion.match.extensions(".src", ".bad")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
 "#;
@@ -672,7 +672,7 @@ const TABLE: &str = r#"load("@orion//orion.axl", "orion")
 
 _TABLE = orion.data_file("./names.json")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     names = _TABLE.json().get(ctx.rel)
     if names:
         ctx.targets.add("index", "names", attrs = {"names": names})
@@ -681,7 +681,7 @@ lang = orion.language(
     name = "lang",
     api = 0,
     kinds = [orion.kind(name = "index", mergeable = ["names"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )
 "#;
 
@@ -862,7 +862,7 @@ fn a_rename_back_to_what_the_first_cycle_read_runs() {
 /// listing read, with `seen` when `go.txt` appeared.
 const LIST_THEN_LOOKUP: &str = r#"load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     if ctx.rel != "":
         return
     first = ctx.list_dir("sub")
@@ -879,7 +879,7 @@ lang = orion.language(
     name = "lang",
     api = 0,
     kinds = [orion.kind(name = "index", mergeable = ["names"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )
 "#;
 
@@ -1264,7 +1264,7 @@ fn a_gitignore_edit_keeps_what_git_tracks_that_it_now_matches() {
 const DEFERRED: &str = r#"load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     for f in ctx.sources.src:
         name, ext = f.path.rsplit(".", 1)
         if ext == "lib":
@@ -1286,7 +1286,7 @@ lang = orion.language(
     api = 0,
     kinds = [orion.kind(name = "lib"), orion.kind(name = "use", resolve = ["dep", "deps"])],
     sources = {"src": orion.match.extensions(".lib", ".reexport", ".use")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
 "#;
@@ -1380,7 +1380,7 @@ fn what_a_deferred_provider_resolves_through_resolves_its_importers_again() {
 const FILES: &str = r#"load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     libs = []
     for f in ctx.sources.src:
         name, ext = f.path.rsplit(".", 1)
@@ -1404,7 +1404,7 @@ lang = orion.language(
         orion.kind(name = "use", resolve = ["dep"]),
     ],
     sources = {"src": orion.match.extensions(".x", ".use")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
 "#;

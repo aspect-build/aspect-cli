@@ -72,7 +72,7 @@ cc = orion.language(
         "build": orion.extract.ast("starlark", BUILD_FILE_QUERY, filter = "{BUILD,BUILD.bazel}"),
     },
     configure = config.configure,
-    generate = generation.generate,
+    generate_rules = generation.generate_rules,
     imports = _imports,
     resolve = _resolve,
     on_finish = _on_finish,

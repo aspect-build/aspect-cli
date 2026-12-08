@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     srcs = [s.path for s in ctx.sources.txt]
     if not srcs:
         ctx.targets.empty("copy_to_bin", "ctb")
@@ -21,5 +21,5 @@ copy_txt = orion.language(
         ),
     ],
     sources = {"txt": orion.match.globs("**/*.txt")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

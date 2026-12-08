@@ -6,7 +6,7 @@ load("@orion//resolve.axl", "resolution")
 
 _PROVIDER = "nested-test"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.sources.provider:
         ctx.targets.add(
             "cfg_provider",
@@ -31,6 +31,6 @@ ancestor_import_nested = orion.language(
         "provider": orion.match.extensions(".cfg"),
         "consumer": orion.match.extensions(".consume"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

@@ -287,14 +287,14 @@ fn a_migration_that_could_not_write_every_file_writes_no_directive() {
         r#"
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     ctx.targets.add("glob_lib", "lib", attrs = {"srcs": orion.Glob(["*.txt"])})
 
 lang = orion.language(
     name = "lang",
     api = 0,
     kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
     generates_globs = True,
 )
 "#,
@@ -395,7 +395,7 @@ lang = orion.language(
     name = "lang",
     api = 0,
     kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs", "data"])],
-    generate = lambda ctx: None,
+    generate_rules = lambda ctx: None,
     generates_globs = True,
 )
 "#,
@@ -629,7 +629,7 @@ fn the_ownership_query_answers_as_the_merge_does() {
         r#"
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     if ctx.build_file == None:
         return
     for r in ctx.build_file.rules:
@@ -640,7 +640,7 @@ lang = orion.language(
     name = "lang",
     api = 0,
     kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
     generates_globs = True,
 )
 "#,
@@ -682,14 +682,14 @@ fn a_glob_of_a_merged_attribute_needs_the_declaration() {
             r#"
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     ctx.targets.add("glob_lib", "lib", attrs = {{"srcs": orion.Glob(["*.txt"]), "data": orion.Glob(["*.md"])}})
 
 lang = orion.language(
     name = "lang",
     api = 0,
     kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
-    generate = _generate,{declared}
+    generate_rules = _generate_rules,{declared}
 )
 "#
         )

@@ -10,7 +10,7 @@ def _has_default_visibility(build_file: orion.BuildFile | None) -> bool:
             return True
     return False
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     srcs = list(ctx.files.regular)
     for subdir in ctx.files.subdirs:
         pkg = ctx.rel + "/" + subdir if ctx.rel else subdir
@@ -30,5 +30,5 @@ test_filegroup = orion.language(
             mergeable = ["srcs"],
         ),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

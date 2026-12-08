@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.java:
         ctx.targets.add(
             "java_library",
@@ -28,5 +28,5 @@ java_test = orion.language(
     extract = {
         "imports": orion.extract.ast("java", "(import_declaration (scoped_identifier) @imp)", filter = "*.java"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

@@ -11,7 +11,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
         tags.append("child")
         ctx.data["child_tags"] = tags
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add(
         "data_probe",
         "probe",
@@ -27,5 +27,5 @@ data_inherit = orion.language(
     api = 0,
     kinds = [orion.kind(name = "data_probe", loaded_from = "@data-inherit-test//:rules.bzl")],
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

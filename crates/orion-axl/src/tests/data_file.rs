@@ -5,12 +5,12 @@
 use super::{Fixture, language_file};
 use crate::generate::{AttrValue, GenerateRequest, generate};
 
-/// A language whose `generate` emits one rule per entry of the JSON object in
+/// A language whose `generate_rules` emits one rule per entry of the JSON object in
 /// `data/table.json` that names the directory: `{"rel": ["name", ...]}`.
 const TABLE_LANGUAGE: &str = r#"
 _TABLE = orion.data_file("./data/table.json")
 
-def _generate(ctx):
+def _generate_rules(ctx):
     for name in _TABLE.json().get(ctx.rel, []):
         ctx.targets.add("x_library", name, attrs = {"rel": ctx.rel})
 "#;
@@ -21,7 +21,7 @@ fn table(json: &str, preamble: &str) -> Fixture {
             "lang.axl",
             &language_file(
                 &format!("{preamble}\n{TABLE_LANGUAGE}"),
-                "api = 0, kinds = [orion.kind(name = \"x_library\")], generate = _generate",
+                "api = 0, kinds = [orion.kind(name = \"x_library\")], generate_rules = _generate_rules",
             ),
         ),
         ("data/table.json", json),
@@ -114,8 +114,8 @@ fn the_file_must_exist_inside_the_module_and_be_declared_when_loading() {
         (
             "late.axl",
             &language_file(
-                "def _generate(ctx):\n    orion.data_file(\"x.json\")\n",
-                "api = 0, generate = _generate",
+                "def _generate_rules(ctx):\n    orion.data_file(\"x.json\")\n",
+                "api = 0, generate_rules = _generate_rules",
             ),
         ),
         ("x.json", "{}"),

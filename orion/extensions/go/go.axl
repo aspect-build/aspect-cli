@@ -105,7 +105,7 @@ go = orion.language(
     },
     configure = config.configure,
     fix = fix_lib.fix,
-    generate = generate_lib.generate,
+    generate_rules = generate_lib.generate_rules,
     imports = resolve_lib.imports,
     resolve = resolve_lib.resolve,
 )

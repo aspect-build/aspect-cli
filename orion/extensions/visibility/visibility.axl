@@ -18,7 +18,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if features:
         ctx.data["features"] = features
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     visibility = ctx.data.get("visibility", [])
     features = ctx.data.get("features", [])
     if not visibility and not features:
@@ -60,5 +60,5 @@ visibility = orion.language(
         "default_features": orion.directive.string(gazelle_prefix = True),
     },
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

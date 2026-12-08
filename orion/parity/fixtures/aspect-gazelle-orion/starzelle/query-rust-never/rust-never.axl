@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.rs:
         ctx.targets.add(
             "rust_library",
@@ -36,5 +36,5 @@ rust_never_test = orion.language(
             filter = "*.rs",
         ),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

@@ -1,5 +1,5 @@
 //! The `@orion//` library's helpers, `ctx.report`, and the callbacks the
-//! core calls besides `generate`: `fix`, the lifecycle callbacks, and the
+//! core calls besides `generate_rules`: `fix`, the lifecycle callbacks, and the
 //! resolution chain's `skip`, `find` and `fallback` through
 //! `resolution.resolve_rule`, with its ancestor imports and its handling of
 //! unresolved and ambiguous imports.
@@ -105,7 +105,7 @@ fn library_files_load_only_the_library() {
 }
 
 const REPORTING: &str = r#"
-def _generate(ctx):
+def _generate_rules(ctx):
     print("first")
     ctx.report("warning", "second", path = "a/BUILD.bazel", code = "second-cause")
     print("third")
@@ -117,7 +117,7 @@ def _generate(ctx):
 fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
     let fx = Fixture::new(&[(
         "lang.axl",
-        &language_file(REPORTING, "api = 0, generate = _generate"),
+        &language_file(REPORTING, "api = 0, generate_rules = _generate_rules"),
     )]);
     let spec = fx
         .load("lang.axl", &["lang"])
@@ -163,8 +163,8 @@ fn an_unknown_severity_an_invalid_code_a_plain_warning_and_an_absolute_index_dir
         r#"ctx.index_dirs(["/abs"])"#,
     ] {
         let src = language_file(
-            &format!("def _generate(ctx):\n    {body}\n"),
-            "api = 0, generate = _generate",
+            &format!("def _generate_rules(ctx):\n    {body}\n"),
+            "api = 0, generate_rules = _generate_rules",
         );
         let fx = Fixture::new(&[("lang.axl", &src)]);
         let spec = fx
@@ -195,8 +195,8 @@ fn a_failure_carries_its_codes() {
         ),
     ] {
         let src = language_file(
-            &format!("def _generate(ctx):\n    {body}\n"),
-            "api = 0, generate = _generate",
+            &format!("def _generate_rules(ctx):\n    {body}\n"),
+            "api = 0, generate_rules = _generate_rules",
         );
         let fx = Fixture::new(&[("lang.axl", &src)]);
         let spec = fx
@@ -341,10 +341,10 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
 fn only_fix_may_edit_a_build_file() {
     let src = language_file(
         r#"
-def _generate(ctx):
+def _generate_rules(ctx):
     ctx.build_file.loads[0].delete()
 "#,
-        "api = 0, generate = _generate",
+        "api = 0, generate_rules = _generate_rules",
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
     let spec = fixing_spec(&fx);

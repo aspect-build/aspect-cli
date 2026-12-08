@@ -12,7 +12,7 @@ def _provides(rel: str, files: list[str]) -> list[orion.Symbol]:
         return []
     return [orion.Symbol(_PROVIDER, paths.join(rel, "config"))]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.sources.provider:
         ctx.targets.add("cfg_provider", "config", attrs = {}, provides = _provides(ctx.rel, ctx.files.regular))
     if ctx.sources.consumer:
@@ -38,7 +38,7 @@ ancestor_import_lazy = orion.language(
         "provider": orion.match.extensions(".cfg"),
         "consumer": orion.match.extensions(".consume"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     imports = _imports,
     resolve = _resolve,
 )

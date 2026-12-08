@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add(
         "widget_library",
         "widget",
@@ -13,5 +13,5 @@ ancestor_multiple = orion.language(
     name = "ancestor_multiple",
     api = 0,
     kinds = [orion.kind(name = "widget_library", loaded_from = "@ancestor-multiple-test//:rules.bzl", resolve = ["srcs"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

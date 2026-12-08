@@ -5,7 +5,7 @@ Each deferred provider is resolved in its own directory's scope, so `//c`'s `res
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel in ["a", "b"]:
         lib = ctx.rel + "/lib"
         ctx.targets.add("sym_lib", "lib_" + ctx.rel, provides = [orion.Symbol("x", lib)])
@@ -62,6 +62,6 @@ x = orion.language(
             resolve = ["all_deps", "one_dep", "maybe_deps", "fallback_dep", "dup_deps", "unique_dep", "scoped_dep"],
         ),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

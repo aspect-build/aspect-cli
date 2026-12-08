@@ -6,7 +6,7 @@ def _language(n: str):
     name = "test_same_kind_" + n
     match_attr = "match_attr_" + n
 
-    def _generate(ctx: orion.GenerateContext) -> None:
+    def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         ctx.targets.add(
             "same_kind",
             "r" + n,
@@ -36,7 +36,7 @@ def _language(n: str):
                 resolve = ["resolve_attr_" + n],
             ),
         ],
-        generate = _generate,
+        generate_rules = _generate_rules,
         imports = _imports,
         resolve = _resolve,
     )

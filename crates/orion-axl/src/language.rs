@@ -28,8 +28,8 @@ pub enum Hook {
     Configure,
     #[display("fix")]
     Fix,
-    #[display("generate")]
-    Generate,
+    #[display("generate_rules")]
+    GenerateRules,
     #[display("imports")]
     Imports,
     #[display("resolve")]
@@ -53,7 +53,7 @@ impl Hook {
     pub const ALL: [Hook; 11] = [
         Hook::Configure,
         Hook::Fix,
-        Hook::Generate,
+        Hook::GenerateRules,
         Hook::Imports,
         Hook::Resolve,
         Hook::Skip,

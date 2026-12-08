@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _empty_existing(ctx: orion.GenerateContext, name: str) -> None:
+def _empty_existing(ctx: orion.GenerateRulesContext, name: str) -> None:
     """Marks the BUILD file's rule `name` empty, whatever its kind."""
     if ctx.build_file == None:
         return
@@ -10,7 +10,7 @@ def _empty_existing(ctx: orion.GenerateContext, name: str) -> None:
         if rule.name == name:
             ctx.targets.empty(rule.kind, name)
 
-def _declare_main_js(ctx: orion.GenerateContext) -> None:
+def _declare_main_js(ctx: orion.GenerateRulesContext) -> None:
     if not ctx.sources.main:
         _empty_existing(ctx, "main")
         return
@@ -21,7 +21,7 @@ def _declare_main_js(ctx: orion.GenerateContext) -> None:
         provides = [orion.Symbol("tool", ctx.rel)],
     )
 
-def _run_main_js(ctx: orion.GenerateContext) -> None:
+def _run_main_js(ctx: orion.GenerateRulesContext) -> None:
     inputs = ctx.sources.inputs
     if not inputs:
         _empty_existing(ctx, "bin")
@@ -39,12 +39,12 @@ main_bin = orion.language(
     name = "main_bin",
     api = 0,
     sources = {"main": orion.match.globs("main.js")},
-    generate = _declare_main_js,
+    generate_rules = _declare_main_js,
 )
 
 main_js = orion.language(
     name = "main_js",
     api = 0,
     sources = {"inputs": orion.match.globs("input*.txt")},
-    generate = _run_main_js,
+    generate_rules = _run_main_js,
 )

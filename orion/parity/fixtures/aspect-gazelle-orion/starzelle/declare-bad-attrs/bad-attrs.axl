@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.txt:
         ctx.targets.add("x_lib", "bad", attrs = src.extracted)
 
@@ -12,5 +12,5 @@ bad_attrs_test = orion.language(
     kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
     sources = {"txt": orion.match.extensions(".txt")},
     extract = {"q": orion.extract.raw()},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

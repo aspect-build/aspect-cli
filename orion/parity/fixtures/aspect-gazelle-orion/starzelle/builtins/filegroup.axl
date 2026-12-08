@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     srcs = [s.path for s in ctx.sources.files]
     if not srcs:
         ctx.targets.empty("filegroup", "all-files")
@@ -13,5 +13,5 @@ fgs = orion.language(
     name = "fgs",
     api = 0,
     sources = {"files": orion.match.globs("**/*.*")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

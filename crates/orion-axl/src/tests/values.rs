@@ -1,7 +1,7 @@
 //! The expression values (`orion.Select`, `orion.Glob`), generic kinds,
 //! contributions between directories, the directories below in which a
 //! language generated a rule, the repository rules `configure` sees, and the
-//! file system reads of `configure` and `generate`.
+//! file system reads of `configure` and `generate_rules`.
 
 use std::sync::Arc;
 
@@ -53,9 +53,9 @@ fn load(kwargs: &str, preamble: &str) -> crate::LanguageSpec {
 #[test]
 fn selects_concatenate_and_globs_build() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#,
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#,
         r#"
-def _generate(ctx):
+def _generate_rules(ctx):
     sel = orion.Select({"//c:a": ["x"], "//conditions:default": []})
     ctx.targets.add("lib", "n", attrs = {
         "one": sel,
@@ -101,9 +101,9 @@ def _generate(ctx):
 #[test]
 fn globs_are_whole_values_of_bazel_patterns() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate, generates_globs = True"#,
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules, generates_globs = True"#,
         r#"
-def _generate(ctx):
+def _generate_rules(ctx):
     case = ctx.rel
     if case == "ok":
         ctx.targets.add("lib", "n", attrs = {"srcs": orion.Glob(["b", "a"], allow_empty = True)})
@@ -184,9 +184,9 @@ def _generate(ctx):
 #[test]
 fn contributions_reach_the_directories_above() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#,
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#,
         r#"
-def _generate(ctx):
+def _generate_rules(ctx):
     ctx.contribute("", "pkg", ctx.rel)
     ctx.contribute("a", "pkg", True)
     got = [c.rel + "=" + str(c.value) for c in ctx.contributions("pkg")]
@@ -235,9 +235,9 @@ def _generate(ctx):
 #[test]
 fn generates_rules_answers_for_the_directories_below() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#,
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#,
         r#"
-def _generate(ctx):
+def _generate_rules(ctx):
     if ctx.rel != "a":
         ctx.generates_rules("a/b")
     got = [d for d in ["a/b", "a/b/c", "a/bc", "a/d"] if ctx.generates_rules(d)]

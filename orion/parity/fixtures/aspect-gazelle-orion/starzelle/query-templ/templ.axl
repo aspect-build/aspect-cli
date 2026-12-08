@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.templ:
         ctx.targets.add(
             "templ_library",
@@ -28,5 +28,5 @@ templ_test = orion.language(
     extract = {
         "imports": orion.extract.ast("go", "(import_spec path: (interpreted_string_literal) @import_path)", filter = "*.templ"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

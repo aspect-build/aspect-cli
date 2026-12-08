@@ -5,7 +5,7 @@ load("@orion//orion.axl", "orion")
 def _configure(ctx: orion.ConfigureContext) -> None:
     return None
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     return None
 
 nothing = orion.language(name = "nothing", api = 0)
@@ -15,5 +15,5 @@ empties = orion.language(
     api = 0,
     directives = {},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

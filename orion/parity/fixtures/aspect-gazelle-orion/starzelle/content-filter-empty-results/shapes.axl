@@ -7,7 +7,7 @@ _NEVER = "never-matches-any-file"
 
 _GATED = ["ast", "regex", "raw"]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.src:
         if src.path.endswith(".js"):
             for key in _GATED:
@@ -36,5 +36,5 @@ content_filter_empty_results_test = orion.language(
         "regex": orion.extract.regex("(?P<id>.*)", filter = "**/*.js", prefilter = _NEVER),
         "raw": orion.extract.raw(filter = "**/*.js", prefilter = _NEVER),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

@@ -21,7 +21,7 @@ fn a_full_language_round_trips_into_its_spec() {
     },
     sources = {"go": orion.match.extensions(".go"), "mod": orion.match.files("go.mod"), "s": orion.match.globs("**/*.s", exclude = ["gen/**"])},
     extract = {"info": orion.extract.proto_file(filter = "*.proto"), "pkg": orion.extract.regex("^name: (.*)$", prefilter = "name")},
-    configure = _cb, generate = _cb, resolve = _cb, on_finish = _cb,"#,
+    configure = _cb, generate_rules = _cb, resolve = _cb, on_finish = _cb,"#,
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
     let ext = fx.load("lang.axl", &["lang"]).unwrap();
@@ -119,7 +119,7 @@ fn a_full_language_round_trips_into_its_spec() {
         spec.hooks().collect::<Vec<_>>(),
         vec![
             Hook::Configure,
-            Hook::Generate,
+            Hook::GenerateRules,
             Hook::Resolve,
             Hook::OnFinish
         ]
@@ -238,13 +238,32 @@ fn constructors_refuse_invalid_arguments() {
             "api = 0",
             "unknown Unicode version \"16.0.0\": use \"15.0.0\" or \"17.0.0\"",
         ),
-        ("", r#"api = 0, generate = "not a function""#, "generate"),
+        (
+            "",
+            r#"api = 0, generate_rules = "not a function""#,
+            "generate_rules",
+        ),
         ("", r#"api = 0, kinds = ["go_library"]"#, "kinds"),
     ] {
         let fx = Fixture::new(&[("lang.axl", &language_file(preamble, kwargs))]);
         let err = fx.load_err("lang.axl", &["lang"]);
         assert!(err.contains(want), "{kwargs}: {err}");
     }
+}
+
+/// A callback keyword `orion.language` does not take, such as `generate` for
+/// `generate_rules`, fails the load naming it.
+#[test]
+fn an_unknown_callback_keyword_fails_naming_it() {
+    let fx = Fixture::new(&[(
+        "lang.axl",
+        &language_file("def _cb(ctx):\n    pass", "api = 0, generate = _cb"),
+    )]);
+    let err = fx.load_err("lang.axl", &["lang"]);
+    assert!(
+        err.contains("Found `generate` extra named parameter(s) for call to language"),
+        "{err}"
+    );
 }
 
 #[test]

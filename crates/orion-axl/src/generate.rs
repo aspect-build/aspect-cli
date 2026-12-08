@@ -1,4 +1,4 @@
-//! Calling a language's `generate` callback, from any thread.
+//! Calling a language's `generate_rules` callback, from any thread.
 //!
 //! The calling convention, which every callback follows:
 //!
@@ -26,7 +26,7 @@
 //! evaluator per call sixteen threads run a trivial callback no faster than
 //! one. See `docs/orion/spikes/parallel-axl.md`.
 //!
-//! The `generate` ctx carries `ctx.rel`, `ctx.repo_name` (the repository's
+//! The `generate_rules` ctx carries `ctx.rel`, `ctx.repo_name` (the repository's
 //! name, or `""`), `ctx.main_repo_names` (the names a label may give the
 //! main repository after a single `@`), `ctx.dir_name` (the directory's base
 //! name, the root directory's own name at the root), `ctx.config` (the language's typed
@@ -160,7 +160,7 @@ impl GeneratedDirs {
     }
 }
 
-/// The input of one `generate` call.
+/// The input of one `generate_rules` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateRequest {
     /// The directory, relative to the repository root; empty for the root.
@@ -298,7 +298,7 @@ impl AttrValue {
     }
 }
 
-/// A rule a `generate` call emitted with `ctx.targets.add`.
+/// A rule a `generate_rules` call emitted with `ctx.targets.add`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub kind: String,
@@ -320,7 +320,7 @@ pub struct Target {
     /// kind, such as `ts_project:{dirname}_tests`; `None` for its kind.
     pub map_kind_key: Option<String>,
     /// Private data, never written to the BUILD file: what the language's
-    /// own `resolve` and later languages' `generate` read with
+    /// own `resolve` and later languages' `generate_rules` read with
     /// `rule.private(key)`.
     pub private: Vec<(String, AttrValue)>,
 }
@@ -336,7 +336,7 @@ pub enum Provider {
     Import(Import),
 }
 
-/// A rule a `generate` call marked for deletion with `ctx.targets.empty`.
+/// A rule a `generate_rules` call marked for deletion with `ctx.targets.empty`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Empty {
     pub kind: String,
@@ -350,7 +350,7 @@ pub struct Empty {
     pub change_kind: bool,
 }
 
-/// What one `generate` call emitted.
+/// What one `generate_rules` call emitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateOutput {
     pub targets: Vec<Target>,
@@ -403,7 +403,7 @@ pub fn with_worker<R>(f: impl for<'v, 'a, 'e> FnOnce(&mut Worker<'v, 'a, 'e>) ->
     })
 }
 
-/// Call `language`'s `generate` callback for `request` on a worker of its
+/// Call `language`'s `generate_rules` callback for `request` on a worker of its
 /// own. A thread making many calls keeps one [`Worker`] instead.
 pub fn generate(
     language: &LanguageSpec,
@@ -419,7 +419,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         self.eval.heap().allocated_bytes()
     }
 
-    /// Call `language`'s `generate` callback for `request`. A language
+    /// Call `language`'s `generate_rules` callback for `request`. A language
     /// without one generates nothing.
     pub fn generate(
         &mut self,
@@ -428,15 +428,15 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
     ) -> Result<GenerateOutput, CallbackError> {
         let fail = |message: String, messages: Vec<Message>| CallbackError {
             language: language.name.clone(),
-            hook: Hook::Generate,
+            hook: Hook::GenerateRules,
             message,
             messages,
             codes: Vec::new(),
         };
-        let Some(callback) = language.callback(Hook::Generate) else {
+        let Some(callback) = language.callback(Hook::GenerateRules) else {
             return Ok(GenerateOutput::default());
         };
-        let _timed = crate::timing::callback(Hook::Generate, &language.name);
+        let _timed = crate::timing::callback(Hook::GenerateRules, &language.name);
         for (group, _) in &request.sources {
             if !language.sources.iter().any(|(g, _)| g == group) {
                 return Err(fail(
@@ -461,7 +461,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                     .collect::<Vec<_>>(),
             )
         };
-        let ctx = heap.alloc_complex_no_freeze(GenerateContext {
+        let ctx = heap.alloc_complex_no_freeze(GenerateRulesContext {
             rel: heap.alloc(request.rel.as_str()),
             repo_name: heap.alloc(request.repo_name.as_str()),
             main_repo_names: heap.alloc(
@@ -498,7 +498,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             Ok(v) if !v.is_none() => {
                 return Err(fail(
                     format!(
-                        "generate returned `{}`; emit rules with ctx.targets.add and return None",
+                        "generate_rules returned `{}`; emit rules with ctx.targets.add and return None",
                         v.get_type()
                     ),
                     messages,
@@ -615,10 +615,10 @@ fn alloc_sources<'v>(
     heap.alloc(AllocStruct(groups))
 }
 
-/// The `ctx` of a `generate` call.
+/// The `ctx` of a `generate_rules` call.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.GenerateContext")]
-pub struct GenerateContext<'v> {
+#[display("orion.GenerateRulesContext")]
+pub struct GenerateRulesContext<'v> {
     rel: Value<'v>,
     repo_name: Value<'v>,
     main_repo_names: Value<'v>,
@@ -653,8 +653,8 @@ pub struct GenerateContext<'v> {
     view: Option<Arc<BuildFileView>>,
 }
 
-#[starlark_value(type = "orion.GenerateContext")]
-impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
+#[starlark_value(type = "orion.GenerateRulesContext")]
+impl<'v> StarlarkValue<'v> for GenerateRulesContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "rel" => Some(self.rel),
@@ -693,21 +693,23 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
     }
 
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic =
-            MethodsStatic::new("orion_generate_context", generate_context_methods);
+        static RES: MethodsStatic = MethodsStatic::new(
+            "orion_generate_rules_context",
+            generate_rules_context_methods,
+        );
         Some(RES.methods())
     }
 }
 
 #[starlark_module]
-fn generate_context_methods(registry: &mut MethodsBuilder) {
+fn generate_rules_context_methods(registry: &mut MethodsBuilder) {
     /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
     /// it does not depend on it.
     fn apparent_name<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] module: &str,
     ) -> anyhow::Result<String> {
-        Ok(GenerateContext::of(this).host.0.apparent_name(module))
+        Ok(GenerateRulesContext::of(this).host.0.apparent_name(module))
     }
 
     /// The result of the language's extraction `key` on the file `path`,
@@ -718,7 +720,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: &str,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        crate::host::ctx_extract(&GenerateContext::of(this).host, key, path, heap)
+        crate::host::ctx_extract(&GenerateRulesContext::of(this).host, key, path, heap)
     }
 
     /// Whether the walk found the regular file `path`, relative to the
@@ -727,7 +729,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         this: Value<'v>,
         #[starlark(require = pos)] path: &str,
     ) -> anyhow::Result<bool> {
-        GenerateContext::of(this)
+        GenerateRulesContext::of(this)
             .host
             .0
             .has_file(path)
@@ -740,7 +742,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
     ) -> anyhow::Result<NoneOr<String>> {
-        let found = GenerateContext::of(this)
+        let found = GenerateRulesContext::of(this)
             .host
             .0
             .alias_kind(kind)
@@ -765,7 +767,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] ignore_errors: bool,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        let found = GenerateContext::of(this)
+        let found = GenerateRulesContext::of(this)
             .host
             .0
             .dir(rel, ignore_errors)
@@ -787,7 +789,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        crate::fs::glob(&GenerateContext::of(this).host, include, exclude, heap)
+        crate::fs::glob(&GenerateRulesContext::of(this).host, include, exclude, heap)
     }
 
     /// The directory at `rel`, relative to the repository root, as the file
@@ -800,7 +802,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] rel: &str,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        crate::fs::list_dir(&GenerateContext::of(this).host, rel, heap)
+        crate::fs::list_dir(&GenerateRulesContext::of(this).host, rel, heap)
     }
 
     /// The kind a `map_kind` directive in effect in the directory maps
@@ -812,7 +814,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
     ) -> anyhow::Result<NoneOr<String>> {
-        let mapped = GenerateContext::of(this)
+        let mapped = GenerateRulesContext::of(this)
             .host
             .0
             .map_kind(kind)
@@ -828,11 +830,11 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: &str,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        crate::fs::read_build_file(&GenerateContext::of(this).host, path, heap)
+        crate::fs::read_build_file(&GenerateRulesContext::of(this).host, path, heap)
     }
 
     /// Contribute `value` under `key` to the directory `ancestor_rel`, which
-    /// must be above this one (`""` for the root). Its `generate` sees it in
+    /// must be above this one (`""` for the root). Its `generate_rules` sees it in
     /// `ctx.contributions(key)`, since a directory generates after every
     /// directory below it. Values are those of attributes.
     fn contribute<'v>(
@@ -841,7 +843,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] key: &str,
         #[starlark(require = pos)] value: Value<'v>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
-        let this = GenerateContext::of(this);
+        let this = GenerateRulesContext::of(this);
         let rel = this.rel.unpack_str().unwrap_or_default();
         let above = if ancestor_rel.is_empty() {
             !rel.is_empty()
@@ -871,7 +873,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         this: Value<'v>,
         #[starlark(require = pos)] rel: &str,
     ) -> anyhow::Result<bool> {
-        let this = GenerateContext::of(this);
+        let this = GenerateRulesContext::of(this);
         let here = this.rel.unpack_str().unwrap_or_default();
         let below = if here.is_empty() {
             !rel.is_empty()
@@ -892,7 +894,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] key: &str,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        let this = GenerateContext::of(this);
+        let this = GenerateRulesContext::of(this);
         Ok(heap.alloc(
             this.contributions
                 .iter()
@@ -920,7 +922,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         attrs: UnpackDictEntries<String, Value<'v>>,
         heap: Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        let this = GenerateContext::of(this);
+        let this = GenerateRulesContext::of(this);
         let attrs: Vec<(String, AttrValue)> = attrs
             .entries
             .into_iter()
@@ -949,7 +951,7 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         this: Value<'v>,
         #[starlark(require = pos)] rels: UnpackList<String>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
-        let this = GenerateContext::of(this);
+        let this = GenerateRulesContext::of(this);
         for rel in &rels.items {
             if rel.starts_with('/') {
                 anyhow::bail!("ctx.index_dirs: {rel:?} must be relative to the repository root");
@@ -988,11 +990,11 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-impl<'v> GenerateContext<'v> {
-    fn of(value: Value<'v>) -> &'v GenerateContext<'v> {
+impl<'v> GenerateRulesContext<'v> {
+    fn of(value: Value<'v>) -> &'v GenerateRulesContext<'v> {
         value
-            .downcast_ref::<GenerateContext>()
-            .expect("orion.GenerateContext methods are called on one")
+            .downcast_ref::<GenerateRulesContext>()
+            .expect("orion.GenerateRulesContext methods are called on one")
     }
 }
 
@@ -1158,7 +1160,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// a rule that matches no existing rule before that statement of the
     /// BUILD file rather than at its end. `private` is data that travels with
     /// the rule but never reaches the BUILD file: the language's `resolve`
-    /// and later languages' `generate` (through `ctx.other_gen`) read it with
+    /// and later languages' `generate_rules` (through `ctx.other_gen`) read it with
     /// `rule.private(key)`. Its values are those of attributes.
     ///
     /// `provides` is what the index finds the rule by. A symbol naming a

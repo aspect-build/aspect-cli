@@ -18,7 +18,7 @@ def _data(pkg, group):
         "//{}/tests:{}".format(pkg, group),
     ]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel.split("/")[0] != "pkgs":
         return
     configs = [s.path for s in ctx.sources.configs]
@@ -40,5 +40,5 @@ spec_suites = orion.language(
     api = 0,
     kinds = [orion.kind(name = "spec_suite", loaded_from = "@acme_test//:suite.bzl", non_empty = [], mergeable = ["data"], resolve = [])],
     sources = {"configs": orion.match.files(MAIN_CONFIG, SLOW_CONFIG)},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

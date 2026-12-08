@@ -6,7 +6,7 @@ load("@orion//resolve.axl", "resolution")
 
 LANG = "pkg-aligning-deps"
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if not ctx.sources.package_json:
         return
     doc = ctx.sources.package_json[0].extracted.package_json.value or {}
@@ -39,7 +39,7 @@ pkg_aligning_deps = orion.language(
     kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
     sources = {"package_json": orion.match.files("package.json")},
     extract = {"package_json": orion.extract.jsonc(filter = "package.json")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     imports = _imports,
     resolve = _resolve,
 )

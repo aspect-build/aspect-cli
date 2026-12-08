@@ -38,7 +38,7 @@ this guide ("Agent skill: migrating to `aspect generate`").
 - **Static declaration.** aspect-gazelle called `prepare` in each directory to learn
   the sources and queries. An Orion language declares its source groups and
   extractions once, in `orion.language(...)`. Logic that chose sources per
-  directory moves into `generate`, which filters the static groups, and into
+  directory moves into `generate_rules`, which filters the static groups, and into
   `configure`, which derives per-directory values into `ctx.data`.
 - **One language per extension.** aspect-gazelle hosted every plugin inside one
   Gazelle language named `orion`. Each Orion extension is a language of its own,
@@ -66,12 +66,12 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `orion.kind` | `filegroup` and `alias` need no declaration. | rule-removal, source-collecting |
 | `aspect.gazelle_rule_kind("filegroup", {...})`, redeclaring a generic kind | `orion.kind(name = "filegroup", ...)` | Its attribute sets replace the generic kind's for the rules the run merges. | orion_port_doc_collector |
 | Emitting a kind another language owns, such as `js_library` | `ctx.targets.add("js_library", ...)` without declaring it | It merges and loads as the owning language declares it. | jest-targets, js_binary-main |
-| `prepare(ctx)` returning `aspect.PrepareResult(sources, queries)` | `sources = {...}` and `extract = {...}` on `orion.language` | Per-directory choices move to `configure` and `generate`. | has-file |
+| `prepare(ctx)` returning `aspect.PrepareResult(sources, queries)` | `sources = {...}` and `extract = {...}` on `orion.language` | Per-directory choices move to `configure` and `generate_rules`. | has-file |
 | `aspect.SourceExtensions(".x", ...)` | `orion.match.extensions(".x", ...)` | | query-regex |
 | `aspect.SourceFiles("a", ...)` | `orion.match.files("a", ...)` | Base names only. aspect-gazelle matched the path from the package; Orion matches the base name in a subdirectory the package holds too (`generation_mode update_only`), so compare `src.path` where only the package's own file counts. | jest-targets, orion_port_suite_configs |
 | `aspect.SourceGlobs(patterns, exclude = [...])` | `orion.match.globs(*patterns, exclude = [...])` | Patterns are checked when the extension loads. | source-collecting-excludes, bad-sourceglob |
 | An unnamed list of sources; iterating `ctx.sources` | A named group, read as `ctx.sources.<group>` | To walk several groups, concatenate them. | query-js |
-| Sources chosen per directory: `prepare` returning globs built from `ctx.rel`, or groups named by a directive | A static group that claims every candidate (`orion.match.globs("**")`, or the extensions), filtered in `generate` with `orion.glob.matches(glob, src.path)`; groups a directive names go into `ctx.data` in `configure` | | orion_port_glob_groups, orion_port_doc_collector |
+| Sources chosen per directory: `prepare` returning globs built from `ctx.rel`, or groups named by a directive | A static group that claims every candidate (`orion.match.globs("**")`, or the extensions), filtered in `generate_rules` with `orion.glob.matches(glob, src.path)`; groups a directive names go into `ctx.data` in `configure` | | orion_port_glob_groups, orion_port_doc_collector |
 | `dir(ctx.sources)` and `getattr(ctx.sources, g)` over named groups; `len(ctx.sources)` or `if ctx.sources` | The groups' names, kept by `configure`, and the files each one matched; `len(ctx.sources)` counted the sources of every group together, so it is 0 only when no group matched a file | | orion_port_glob_groups |
 | `aspect.RegexQuery(expression, filter, content_filter)` | `orion.extract.regex(pattern, filter = ..., prefilter = ...)` | `m.captures["n"]` becomes `m.named["n"]`. | query-regex |
 | `aspect.AstQuery(query, grammar, filter)` | `orion.extract.ast(grammar, query, filter = ...)` | The grammar is required; declare one extraction per grammar with a `filter` where the old one was guessed from the file name. `m.captures["n"]` (a string) becomes `m.captures["n"][0].text`. | query-java, query-ast-no-grammar |
@@ -80,10 +80,10 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | `aspect.YamlQuery("<yq>")` | `orion.extract.yaml_document()`, then compute the query over `.value` | Scalars come back as strings, `"true"` included. yq's `keys` is the dict's keys, `select(test("<re>"))` a filter written in AXL. | query-yaml, orion_port_glob_groups |
 | `aspect.TomlQuery("<yq>")` | No equivalent | Parse it another way or wait for a TOML document extractor. | query-toml (fails) |
 | `content_filter = "import"` (plain text) | `prefilter = "import"` | | content-filter |
-| `content_filter` with a regex | An extra `orion.extract.regex(...)` whose result gates the others in `generate` | `prefilter` is plain text. | content-filter |
+| `content_filter` with a regex | An extra `orion.extract.regex(...)` whose result gates the others in `generate_rules` | `prefilter` is plain text. | content-filter |
 | `file.query_results["q"]` | `src.extracted.q` | `None` when the filter or prefilter left the file out, so read it as `src.extracted.q or []`. Computed when first read: a source whose `.extracted` no callback reads is never parsed. | content-filter-empty-results |
-| `declare(ctx)` | `generate(ctx)` | | every case |
-| `analyze(ctx)`, once per source | A loop over the sources in `generate` | | data-analyze-read |
+| `declare(ctx)` | `generate_rules(ctx)` | | every case |
+| `analyze(ctx)`, once per source | A loop over the sources in `generate_rules` | | data-analyze-read |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` | The kind comes first. | every case |
 | `ctx.targets.remove(n)`, `ctx.targets.remove(n, kind)` | `ctx.targets.empty(kind, n)` when `ctx.build_file.rules` holds a rule named `n` | Without `kind`, take it from that rule. aspect-gazelle's removal did nothing where the BUILD file had no such rule, while an empty rule also deletes a rule of its name that the run adds when nothing keeps it (the merge after resolution applies it again), so check the file before a removal that the same callback follows with an add of that name. | rule-removal, jest-targets, orion_port_glob_groups |
 | `ctx.targets.add(..., attrs = {"a": []})`, an empty list | `attrs = {"a": value or None}` | aspect-gazelle left an attribute whose list is empty out of the rule; Orion writes `a = []`. | orion_port_glob_groups |
@@ -104,7 +104,7 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | `load("tools/x.star", ...)`, `load("./x.star", ...)` | `load("tools/x.axl", ...)` (from the module root) or `load("./x.axl", ...)` | Loads reach `@orion//` and the extension's own module only. | starlark_load |
 | `load("@my_module//plugins:x.star", ...)` through runfiles | No equivalent | **Untested.** Make the shared file part of the module that loads it. | none |
 | Existing rules of packages the run does not update, indexed by re-running `declare` | An `imports(ctx, rule)` callback returning `orion.Indexed(...)` | | ancestor-import-lazy, incremental-0, crossresolve-pnpm-names-lazy |
-| Every import id treated as a directory to index lazily | `ctx.index_dirs(rels)` in `generate` | | incremental_lazy-0 |
+| Every import id treated as a directory to index lazily | `ctx.index_dirs(rels)` in `generate_rules` | | incremental_lazy-0 |
 | An import of provider `js` from an extension | `orion.Import("js", ...)`; the default chain finds it through the JS language's `find` callback | | crossresolve-orion-imports-js, crossresolve-pnpm |
 | A symbol of an extension that JS imports | A `find(ctx, lang, imp)` callback on the extension | | crossresolve-js-imports-orion |
 | `# gazelle:resolve <lang> orion <imp> <label>` | Name the resolving language the extension's name, or name the extension `orion` | Overrides match the resolving language's name. | ancestor-import, imports-multiple-resolve |
@@ -178,7 +178,7 @@ After, `imports.axl`:
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.x:
         is_test = src.extracted.is_test
         ctx.targets.add(
@@ -211,7 +211,7 @@ re_test = orion.language(
         "imports": orion.extract.regex("import\\s+\"(?P<import>[^\"]+)\"", filter = "*.x"),
         "is_test": orion.extract.regex("testonly:\\s*(?P<test_flag>true|false)", filter = "*.x"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
 ```
@@ -288,7 +288,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if [d for d in ctx.directives if d.key == _ANCHOR]:
         ctx.data[_ANCHOR] = ctx.rel
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     rootdir = ctx.data.get(_ANCHOR)
     if rootdir == None:
         return
@@ -322,7 +322,7 @@ multiple_import = orion.language(
     directives = {_ANCHOR: orion.directive.string(gazelle_prefix = True)},
     sources = {"widget": orion.match.extensions(".widget")},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
 ```
@@ -408,7 +408,7 @@ CONFIG_TARGET = "jest_config"
 CONFIG_IMPORT = JEST_CONFIG.removesuffix(".js")
 SPEC_EXTENSIONS = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"]
 
-def _empty_existing(ctx: orion.GenerateContext, name: str) -> None:
+def _empty_existing(ctx: orion.GenerateRulesContext, name: str) -> None:
     """Marks the BUILD file's rule `name` empty, whatever its kind."""
     if ctx.build_file == None:
         return
@@ -416,7 +416,7 @@ def _empty_existing(ctx: orion.GenerateContext, name: str) -> None:
         if rule.name == name:
             ctx.targets.empty(rule.kind, name)
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     """The config's `js_library` provides the config's extensionless path as a `js` import, as the js language indexes a `js_library`'s sources."""
     local = [s.path for s in ctx.sources.config if "/" not in s.path]
     if local:
@@ -463,7 +463,7 @@ jest = orion.language(
         "specs": orion.match.extensions(*SPEC_EXTENSIONS),
         "config": orion.match.files(JEST_CONFIG),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
 ```

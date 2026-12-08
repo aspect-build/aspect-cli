@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     ctx.targets.provide(orion.Import("p", "pong"), [orion.Symbol("p", "ping")])
@@ -17,6 +17,6 @@ symbol_import_cycle = orion.language(
     name = "symbol_import_cycle",
     api = 0,
     kinds = [orion.kind(name = "cycle_consumer", loaded_from = "@symbol-import-cycle-test//:rules.bzl", resolve = ["deps"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

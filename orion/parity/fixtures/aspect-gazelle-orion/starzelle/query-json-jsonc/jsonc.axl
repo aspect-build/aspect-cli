@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.json:
         doc = src.extracted.doc.value
         name = doc.get("name") if type(doc) == "dict" else None
@@ -18,5 +18,5 @@ jsonc = orion.language(
     kinds = [orion.kind(name = "cfg", loaded_from = "@jsonc-test//:rules.bzl")],
     sources = {"json": orion.match.extensions(".json")},
     extract = {"doc": orion.extract.jsonc(filter = "*.json")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

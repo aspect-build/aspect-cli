@@ -161,7 +161,7 @@ mod tests {
         t.add(Slot::Stage("extract"), Duration::from_millis(5));
         t.add(Slot::Stage("walk"), Duration::from_millis(1));
         t.add(
-            Slot::Callback(Hook::Generate, "go".into()),
+            Slot::Callback(Hook::GenerateRules, "go".into()),
             Duration::from_millis(4),
         );
         t.add(Slot::Data("go".into()), Duration::from_millis(1));
@@ -171,7 +171,7 @@ mod tests {
             "orion timings (ms):\n\
              \x20 stage    walk                            3.0  x2\n\
              \x20 stage    extract                         5.0  x1\n\
-             \x20 callback go.generate                     4.0  x1\n\
+             \x20 callback go.generate_rules               4.0  x1\n\
              \x20 data     go.ctx.data                     1.0  x1\n\
              \x20 extraction cache: 1 hit\n"
         );

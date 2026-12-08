@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if not ctx.sources.txt:
         return
     ctx.targets.add("npm_package", "pkg", attrs = {"srcs": [s.path for s in ctx.sources.txt]})
@@ -11,5 +11,5 @@ npm_package_builtin = orion.language(
     name = "npm_package_builtin",
     api = 0,
     sources = {"txt": orion.match.extensions(".txt")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

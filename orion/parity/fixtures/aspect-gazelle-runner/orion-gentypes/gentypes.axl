@@ -12,7 +12,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if ctx.has_file(paths.join(ctx.rel, "tsconfig.json")):
         ctx.data[ANCHOR] = ctx.rel
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     rootdir = ctx.data.get(ANCHOR)
     if rootdir == None:
         return
@@ -49,6 +49,6 @@ gentypes = orion.language(
     ],
     sources = {"css": orion.match.extensions(".module.css")},
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

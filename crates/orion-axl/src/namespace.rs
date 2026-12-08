@@ -4,7 +4,7 @@
 //! placeholder and index record types, the expression values `orion.Select`
 //! and `orion.Glob`, `orion.has`, and the callback ctx, view
 //! and driver types for annotations (`orion.ConfigureContext`,
-//! `orion.GenerateContext`, `orion.FixContext`, `orion.RuleContext`,
+//! `orion.GenerateRulesContext`, `orion.FixContext`, `orion.RuleContext`,
 //! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
 //! `orion.BuildFile`, `orion.Rule`, `orion.Load`, `orion.Expr`, `orion.Run`,
 //! `orion.Dir`), `orion.data_file` with its type `orion.DataFile`, and
@@ -27,7 +27,7 @@ use starlark::values::typing::StarlarkCallable;
 
 use crate::data_file::DataFile;
 use crate::driver::{Dir, Run};
-use crate::generate::{AttrValue, GenerateContext, GlobAttr, Source, Targets, attr_value};
+use crate::generate::{AttrValue, GenerateRulesContext, GlobAttr, Source, Targets, attr_value};
 use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::select::{GlobValue, SelectValue};
@@ -64,7 +64,8 @@ fn non_empty_args(what: &str, args: UnpackListOrTuple<String>) -> anyhow::Result
 
 #[starlark_module]
 fn orion_members(builder: &mut GlobalsBuilder) {
-    const GenerateContext: StarlarkValueAsType<GenerateContext> = StarlarkValueAsType::new();
+    const GenerateRulesContext: StarlarkValueAsType<GenerateRulesContext> =
+        StarlarkValueAsType::new();
     const Source: StarlarkValueAsType<Source> = StarlarkValueAsType::new();
     const Targets: StarlarkValueAsType<Targets> = StarlarkValueAsType::new();
     const ConfigureContext: StarlarkValueAsType<ConfigureContext> = StarlarkValueAsType::new();
@@ -81,10 +82,10 @@ fn orion_members(builder: &mut GlobalsBuilder) {
 
     /// Declare a language extension. `api` is the extension API version the
     /// extension is written against; every callback is optional:
-    /// `configure(ctx)`, `fix(ctx)`, `generate(ctx)`, `imports(ctx, rule)`,
+    /// `configure(ctx)`, `fix(ctx)`, `generate_rules(ctx)`, `imports(ctx, rule)`,
     /// `resolve(ctx, rule)`, `skip(ctx, imp)`, `find(ctx, lang, imp)`,
     /// `fallback(ctx, imp)`, `on_start(ctx)`, `on_resolve(ctx)` and
-    /// `on_finish(ctx)`. `generates_globs` declares that `generate` sets
+    /// `on_finish(ctx)`. `generates_globs` declares that `generate_rules` sets
     /// attributes the language's kinds merge to `orion.Glob` values, which
     /// it may do only then; the first run over the whole repository with
     /// such a language switches the repository to generator-owned globs.
@@ -105,7 +106,9 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             StarlarkCallable<'v>,
         >,
         #[starlark(require = named, default = NoneOr::None)] fix: NoneOr<StarlarkCallable<'v>>,
-        #[starlark(require = named, default = NoneOr::None)] generate: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] generate_rules: NoneOr<
+            StarlarkCallable<'v>,
+        >,
         #[starlark(require = named, default = NoneOr::None)] imports: NoneOr<StarlarkCallable<'v>>,
         #[starlark(require = named, default = NoneOr::None)] resolve: NoneOr<StarlarkCallable<'v>>,
         #[starlark(require = named, default = NoneOr::None)] skip: NoneOr<StarlarkCallable<'v>>,
@@ -142,7 +145,16 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             generates_globs,
         };
         let hooks = [
-            configure, fix, generate, imports, resolve, skip, find, fallback, on_start, on_resolve,
+            configure,
+            fix,
+            generate_rules,
+            imports,
+            resolve,
+            skip,
+            find,
+            fallback,
+            on_start,
+            on_resolve,
             on_finish,
         ]
         .into_iter()

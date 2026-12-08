@@ -1,6 +1,6 @@
 """The C/C++ language's rule generation: a port of gazelle_cc's `language/cc/generate.go` and `proto.go` (Apache 2.0).
 
-`generate` classifies the directory's C and C++ files, groups them by the
+`generate_rules` classifies the directory's C and C++ files, groups them by the
 `cc_group` mode, and emits `cc_binary` rules for files with `main`,
 `cc_library` rules for the groups, `cc_test` rules for tests, and
 `cc_proto_library` and `cc_grpc_library` rules for the `proto_library` rules
@@ -55,14 +55,14 @@ def _has_default_visibility(build_file: orion.BuildFile | None) -> bool:
             return True
     return False
 
-def _should_skip_subdirectory(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> bool:
+def _should_skip_subdirectory(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any]) -> bool:
     """`shouldSkipSubdirectory`: a subdirectory without a BUILD file whose files a parent's `subdirectory` grouping takes."""
     if ctx.rel == "" or cfg["group"] != "subdirectory" or ctx.build_file != None or ctx.other_gen:
         return False
     name = paths.base(ctx.rel)
     return config.matches_include(cfg, name) or config.matches_src(cfg, name) or config.matches_test(cfg, name)
 
-def _subdir_kind(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], subdir: str) -> str:
+def _subdir_kind(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], subdir: str) -> str:
     """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all; a subdirectory with a BUILD file is a package of its own."""
     if cfg["group"] != "subdirectory":
         return ""
@@ -81,7 +81,7 @@ def _subdir_kind(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], subdir:
         return ""
     return kinds[0] if kinds else ""
 
-def _collect_file_infos(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> list[dict[str, typing.Any]]:
+def _collect_file_infos(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any]) -> list[dict[str, typing.Any]]:
     """`collectFileInfos`: the directory's C and C++ files, and in `subdirectory` grouping those of the subdirectories it takes. A parse error, after the file's absolute path, is logged under `cc_parsing_errors warn` and reported at severity `failing` under `error`, as gazelle_cc's `handleReportedError` collects it for `AfterResolvingDeps`; the core logs those together after `on_finish`."""
     envs = config.platform_envs(cfg)
     infos = []
@@ -128,7 +128,7 @@ def _rels_to_index(cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]
                 rels[groups.transform_include_path("", strip, prefix, d)] = True
     return sorted(rels.keys())
 
-def _rules_info(ctx: orion.GenerateContext) -> struct:
+def _rules_info(ctx: orion.GenerateRulesContext) -> struct:
     """`extractRulesInfo`: the existing rules by name, the sources assigned to each C/C++ rule, and the rule each file's group was assigned to."""
     defined = {}
     sources = {}
@@ -152,7 +152,7 @@ def _rules_info(ctx: orion.GenerateContext) -> struct:
         gen_files = {f: True for f in ctx.files.generated},
     )
 
-def _all_rule_deps(ctx: orion.GenerateContext, rule: orion.Rule) -> list[str]:
+def _all_rule_deps(ctx: orion.GenerateRulesContext, rule: orion.Rule) -> list[str]:
     """`getAllRuleDeps`: the rule's `implementation_deps` and `deps`, as gazelle_cc compares labels: a relative one in this package of this repository."""
     out = {}
     for d in attr_strings(rule, "implementation_deps") + attr_strings(rule, "deps"):
@@ -172,7 +172,7 @@ def label_key(repo: str, pkg: str, name: str) -> str:
 def _new_rule(kind: str, name: str) -> dict[str, typing.Any]:
     return {"kind": kind, "name": name, "attrs": {}, "private": {}}
 
-def _new_or_existing(ctx: orion.GenerateContext, kind: str, name: str, group_count: int, info: struct) -> dict[str, typing.Any]:
+def _new_or_existing(ctx: orion.GenerateRulesContext, kind: str, name: str, group_count: int, info: struct) -> dict[str, typing.Any]:
     """`newOrExistingRule`: a rule named after the existing rule it replaces, the only one of its kind when there is one group, else the one of its name."""
     r = _new_rule(kind, name)
     existing = [e for _, e in sorted(info.defined.items()) if resolve_kind(ctx, e.kind) == kind]
@@ -216,12 +216,12 @@ def _imports(rel: str, sources: list[dict[str, typing.Any]]) -> dict[str, typing
             out.append(inc)
     return {"hdr": hdr, "src": src}
 
-def _set_visibility(ctx: orion.GenerateContext, r: dict[str, typing.Any]) -> None:
+def _set_visibility(ctx: orion.GenerateRulesContext, r: dict[str, typing.Any]) -> None:
     """`setVisibilityIfNeeded`."""
     if not _has_default_visibility(ctx.build_file):
         r["attrs"]["visibility"] = ["//visibility:public"]
 
-def _split_into_groups(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]]) -> dict[str, dict[str, typing.Any]]:
+def _split_into_groups(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]]) -> dict[str, dict[str, typing.Any]]:
     """`splitSourcesIntoGroups`."""
     if cfg["group"] == "unit":
         return groups.by_units(ctx.rel, cfg["strip_include_prefix"], cfg["include_prefix"], infos)
@@ -269,7 +269,7 @@ def _squash(existing: orion.Rule, r: dict[str, typing.Any]) -> bool:
         return False
     return True
 
-def _handle_ambiguous(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], info: struct, r: dict[str, typing.Any], gen: list[dict[str, typing.Any]], empty: list[tuple], group: dict[str, typing.Any], names: list[str]) -> bool:
+def _handle_ambiguous(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], info: struct, r: dict[str, typing.Any], gen: list[dict[str, typing.Any]], empty: list[tuple], group: dict[str, typing.Any], names: list[str]) -> bool:
     """`handleAmbigiousRulesAssignment`: rules whose files now form one group merged into the new rule, or, under `cc_group_unit_cycles warn`, kept and resolved as they are. True when the new rule is to be generated."""
     sources = sorted([fi["name"] for fi in group["sources"]])
     if cfg["unit_cycles"] == "merge":
@@ -297,7 +297,7 @@ def _handle_ambiguous(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], in
         gen.append(kept)
     return False
 
-def _generate_binaries(ctx: orion.GenerateContext, infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]]) -> None:
+def _generate_binaries(ctx: orion.GenerateRulesContext, infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]]) -> None:
     """`generateBinaryRules`: a `cc_binary` for each file with `main`."""
     src_groups = groups.identity([fi for fi in infos if fi["kind"] == fileinfo.BIN_SRC])
     for id in sorted(src_groups.keys()):
@@ -308,7 +308,7 @@ def _generate_binaries(ctx: orion.GenerateContext, infos: list[dict[str, typing.
         r["private"][IMPORTS_KEY] = _imports(ctx.rel, group["sources"])
         gen.append(r)
 
-def _generate_libraries(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]], info: struct, excluded: dict[str, bool], gen: list[dict[str, typing.Any]], empty: list[tuple]) -> None:
+def _generate_libraries(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]], info: struct, excluded: dict[str, bool], gen: list[dict[str, typing.Any]], empty: list[tuple]) -> None:
     """`generateLibraryRules`: a `cc_library` for each group of headers and library sources."""
     lib = [fi for fi in infos if fi["name"] not in excluded and fi["kind"] in [fileinfo.LIB_SRC, fileinfo.LIB_HDR]]
     if not lib:
@@ -342,7 +342,7 @@ def _generate_libraries(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
         r["private"][IMPORTS_KEY] = _imports(ctx.rel, group["sources"])
         gen.append(r)
 
-def _generate_tests(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]], empty: list[tuple]) -> None:
+def _generate_tests(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]], empty: list[tuple]) -> None:
     """`generateTestRules`: `cc_test` rules, and in `unit` grouping `cc_library` rules for the test files other tests include and for a single test runner with `main`."""
     tests = [fi for fi in infos if fi["kind"] == fileinfo.TEST_SRC]
     if not tests:
@@ -417,7 +417,7 @@ def _proto_file_names(proto_file: str) -> struct:
     base = proto_file.removesuffix(".proto")
     return struct(pb_h = base + ".pb.h", pb_cc = base + ".pb.cc", grpc_h = base + ".grpc.pb.h", grpc_cc = base + ".grpc.pb.cc")
 
-def _generate_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], gen: list[dict[str, typing.Any]], empty: list[tuple]) -> dict[str, bool]:
+def _generate_proto_rules(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], gen: list[dict[str, typing.Any]], empty: list[tuple]) -> dict[str, bool]:
     """`generateProtoLibraryRules`: a `cc_proto_library`, and a `cc_grpc_library` for services, for each `proto_library` the proto language generated; the files they generate, which no `cc_library` takes."""
     consumed = {}
     if not config.should_generate_proto(cfg):
@@ -458,7 +458,7 @@ def _generate_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]
             empty.append(("cc_grpc_library", base + "_cc_grpc"))
     return consumed
 
-def _find_empty(ctx: orion.GenerateContext, infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]]) -> list[tuple]:
+def _find_empty(ctx: orion.GenerateRulesContext, infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]]) -> list[tuple]:
     """`findEmptyRules`: existing C/C++ rules none of whose files exist any more."""
     if ctx.build_file == None:
         return []
@@ -475,7 +475,7 @@ def _find_empty(ctx: orion.GenerateContext, infos: list[dict[str, typing.Any]], 
         out.append((rule.kind, rule.name))
     return out
 
-def generate(ctx: orion.GenerateContext) -> None:
+def generate_rules(ctx: orion.GenerateRulesContext) -> None:
     """gazelle_cc's `GenerateRules`."""
     cfg = ctx.data["cc"]
     if _should_skip_subdirectory(ctx, cfg):
@@ -508,5 +508,5 @@ generation = namespace(
     attr_strings = attr_strings,
     resolve_kind = resolve_kind,
     label_key = label_key,
-    generate = generate,
+    generate_rules = generate_rules,
 )

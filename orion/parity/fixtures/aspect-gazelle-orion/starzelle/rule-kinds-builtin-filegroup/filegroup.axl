@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     srcs = [s.path for s in ctx.sources.txt]
     if srcs:
         ctx.targets.add("filegroup", "all-files", attrs = {"srcs": srcs})
@@ -11,5 +11,5 @@ fg_builtin = orion.language(
     name = "fg_builtin",
     api = 0,
     sources = {"txt": orion.match.extensions(".txt")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

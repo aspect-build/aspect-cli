@@ -16,7 +16,7 @@ load("@orion//orion.axl", "orion")
 def _items(s: str) -> list[str]:
     return [p for p in s.split(",") if p]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     spec = (ctx.config.test_glob_srcs or "off").split(" ")
     kind, args = spec[0], spec[1:]
     if kind == "off" or ctx.build_file == None:
@@ -50,6 +50,6 @@ test_glob = orion.language(
         ),
     ],
     directives = {"test_glob_srcs": orion.directive.string()},
-    generate = _generate,
+    generate_rules = _generate_rules,
     generates_globs = True,
 )

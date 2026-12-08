@@ -98,7 +98,7 @@ def _empty_names(build_file: orion.BuildFile | None, files: list[str]) -> list[s
             return [r.name for r in build_file.rules if r.kind == KIND]
     return []
 
-def _loads(ctx: orion.GenerateContext, extracted: dict[str, typing.Any], f: str) -> list[str]:
+def _loads(ctx: orion.GenerateRulesContext, extracted: dict[str, typing.Any], f: str) -> list[str]:
     """The sorted modules file `f` loads, repeats kept; none when it is missing or does not parse."""
     info = extracted.get(f)
     path = ctx.rel + "/" + f if ctx.rel else f
@@ -112,7 +112,7 @@ def _loads(ctx: orion.GenerateContext, extracted: dict[str, typing.Any], f: str)
         return []
     return sorted([l.module for l in info.loads])
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     extracted = {s.path: s.extracted.loads for s in ctx.sources.bzl}
     set_visibility = ctx.build_file == None or not _has_default_visibility(ctx.build_file)
     files = ctx.files.regular + ctx.files.generated
@@ -175,7 +175,7 @@ bzl = orion.language(
     ],
     sources = {"bzl": orion.match.extensions(".bzl")},
     extract = {"loads": orion.extract.starlark_loads()},
-    generate = _generate,
+    generate_rules = _generate_rules,
     imports = _imports,
     resolve = _resolve,
 )

@@ -348,7 +348,7 @@ index's records (330,000 imports on `glob`, 1,080,000 on `globdir`) and the
 rules' private data, the JS imports each rule resolves.
 
 The directory-mode trees spend more CPU than the reference (2.1 s user against
-1.0 s): 10,000 `generate` calls, each on a fresh worker, run JS's AXL where the
+1.0 s): 10,000 `generate_rules` calls, each on a fresh worker, run JS's AXL where the
 reference runs compiled Go, and reading 40,000 sources on eight threads costs
 4.5 s of system time against 2.8 s. Wall time stays ahead (1.9 s against
 2.1-2.3 s).

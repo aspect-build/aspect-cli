@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.tool:
         name = src.path.split("/")[-1].removesuffix(".tool")
         ctx.targets.add("tool_runner", name, attrs = {"srcs": [src.path]}, provides = [orion.Symbol("tool", src.path)])
@@ -20,5 +20,5 @@ tool_runners = orion.language(
         ),
     ],
     sources = {"tool": orion.match.extensions(".tool")},
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

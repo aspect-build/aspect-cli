@@ -2,7 +2,7 @@
 
 `# gazelle:bundle_group <name> <glob> [<glob> ...]` names a group and its globs; a
 directory's own lines replace those it inherits. Orion's source groups are static, so
-`configure` keeps the groups in `ctx.data` and `generate` filters a group that claims
+`configure` keeps the groups in `ctx.data` and `generate_rules` filters a group that claims
 every file.
 """
 
@@ -23,12 +23,12 @@ def _configure_groups(ctx: orion.ConfigureContext) -> None:
         groups[parts[0]] = groups.get(parts[0], []) + parts[1:]
     ctx.data[BUNDLE_GROUP] = groups
 
-def _remove(ctx: orion.GenerateContext, kind: str, name: str) -> None:
+def _remove(ctx: orion.GenerateRulesContext, kind: str, name: str) -> None:
     """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name, kind)` did: only when the file has one, since an empty rule also deletes a rule of its name generated in the same run."""
     if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
         ctx.targets.empty(kind, name)
 
-def _generate_groups(ctx: orion.GenerateContext) -> None:
+def _generate_groups(ctx: orion.GenerateRulesContext) -> None:
     """Each group, in name order, bundles the package's files any of its globs matches; a directory where no group matches a file is left alone.
 
     A group that matches none is removed and added again with no `srcs` (the old
@@ -66,7 +66,7 @@ bundle_groups = orion.language(
     directives = {BUNDLE_GROUP: orion.directive.string(gazelle_prefix = True)},
     sources = {"all": orion.match.globs("**")},
     configure = _configure_groups,
-    generate = _generate_groups,
+    generate_rules = _generate_groups,
 )
 
 LOCKFILE = "workspace.lock.yaml"
@@ -76,7 +76,7 @@ def _is_member(key):
     name = key.removeprefix("libs/")
     return name != key and name != "" and "/" not in name
 
-def _generate_members(ctx: orion.GenerateContext) -> None:
+def _generate_members(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel != "web":
         return
     manifests = []
@@ -95,5 +95,5 @@ lock_members = orion.language(
     api = 0,
     sources = {"lock": orion.match.files(LOCKFILE)},
     extract = {"doc": orion.extract.yaml_document(filter = LOCKFILE)},
-    generate = _generate_members,
+    generate_rules = _generate_members,
 )

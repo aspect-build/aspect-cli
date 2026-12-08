@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     ctx.targets.provide(orion.Import("x", "missing/one"), [orion.Symbol("p", "u")])
@@ -17,6 +17,6 @@ symbol_import_unresolved = orion.language(
     name = "symbol_import_unresolved",
     api = 0,
     kinds = [orion.kind(name = "unresolved_consumer", loaded_from = "@symbol-import-unresolved-test//:rules.bzl", resolve = ["deps"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

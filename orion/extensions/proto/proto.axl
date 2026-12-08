@@ -124,7 +124,7 @@ def _go_package_name(pkg: dict[str, typing.Any]) -> str:
         return list(pkg["files"].keys())[0].removesuffix(".proto")
     return ""
 
-def _build_packages(ctx: orion.GenerateContext, mode: str, gen_files: list[str]) -> list[dict[str, typing.Any]]:
+def _build_packages(ctx: orion.GenerateRulesContext, mode: str, gen_files: list[str]) -> list[dict[str, typing.Any]]:
     """Gazelle's `buildPackages`: the directory's protos grouped into the packages to generate rules for."""
     group = ctx.config.proto_group or ""
     packages = {}
@@ -154,7 +154,7 @@ def _build_packages(ctx: orion.GenerateContext, mode: str, gen_files: list[str])
         return list(packages.values())
     return []
 
-def _select_package(ctx: orion.GenerateContext, packages: dict[str, typing.Any]) -> dict[str, typing.Any] | None:
+def _select_package(ctx: orion.GenerateRulesContext, packages: dict[str, typing.Any]) -> dict[str, typing.Any] | None:
     """Gazelle's `selectPackage`: the one package, or the one named after the directory."""
     if len(packages) == 0:
         return None
@@ -168,7 +168,7 @@ def _select_package(ctx: orion.GenerateContext, packages: dict[str, typing.Any])
     ctx.report("info", "directory contains multiple proto packages. Gazelle can only generate a proto_library for one package.", path = ctx.rel, code = "multiple-packages")
     return None
 
-def _import_prefix_of(ctx: orion.GenerateContext) -> str:
+def _import_prefix_of(ctx: orion.GenerateRulesContext) -> str:
     """Gazelle's `getPrefix`: the directory as a proto import path, after the strip and import prefixes."""
     strip = ctx.config.proto_strip_import_prefix or ""
     prefix = ctx.rel
@@ -190,7 +190,7 @@ def _attr_strings(rule: orion.Rule, key: str) -> list[str] | None:
         return None
     return [v for v in value if type(v) == "string"]
 
-def _generate_rule(ctx: orion.GenerateContext, mode: str, pkg: dict[str, typing.Any], set_visibility: bool) -> typing.Any:
+def _generate_rule(ctx: orion.GenerateRulesContext, mode: str, pkg: dict[str, typing.Any], set_visibility: bool) -> typing.Any:
     """Gazelle's `generateProto`: a `proto_library` of one package, with its imports and package as private data."""
     if mode == "default":
         name = rule_name([_go_package_name(pkg), ctx.rel])
@@ -241,7 +241,7 @@ def _empty_rules(build_file: orion.BuildFile | None, known: list[str]) -> list[s
             empty.append(rule.name)
     return empty
 
-def _fail_on_shared_names(ctx: orion.GenerateContext, mode: str, generated: list[typing.Any]) -> None:
+def _fail_on_shared_names(ctx: orion.GenerateRulesContext, mode: str, generated: list[typing.Any]) -> None:
     """Fails the run when two of the directory's proto packages would generate one rule name, which Gazelle settles by Go map iteration, so either package's rule wins from run to run; the error names the packages, their files and the rule, and how to tell them apart."""
     group = ctx.config.proto_group or ""
     by_name = {}
@@ -272,7 +272,7 @@ def _fail_on_shared_names(ctx: orion.GenerateContext, mode: str, generated: list
             code = "duplicate-rule",
         )
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     mode = ctx.data.get("mode", "default")
     if mode in _NO_RULES_MODES:
         return
@@ -429,7 +429,7 @@ proto = orion.language(
     extract = {"info": orion.extract.proto_file()},
     configure = _configure,
     fix = _fix,
-    generate = _generate,
+    generate_rules = _generate_rules,
     imports = _imports,
     resolve = _resolve,
     find = _find,

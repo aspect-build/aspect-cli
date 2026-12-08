@@ -17,8 +17,8 @@
 //! | `run.on_start()` | every language's `on_start` |
 //! | `run.walk()` | walk the repository and configure the core's directives; the directories visited, in post-order |
 //! | `run.configure(dirs)` | each language's directives and `configure`, parents first; a `configure` that fails stops the run |
-//! | `run.extract(dirs)` | the updated directories' sources; each is extracted, through the cache, when `generate` first reads it |
-//! | `run.generate(dirs)` | `fix` then `generate` in each updated directory, children first, and `map_kind`; the directories languages asked to index |
+//! | `run.extract(dirs)` | the updated directories' sources; each is extracted, through the cache, when `generate_rules` first reads it |
+//! | `run.generate(dirs)` | `fix` then `generate_rules` in each updated directory, children first, and `map_kind`; the directories languages asked to index |
 //! | `run.merge(dirs)` | merge the generated rules into the BUILD files, before resolution |
 //! | `run.index(dirs)` | index the rules of the directories |
 //! | `run.visit(rels)` | visit the directories lazy indexing asked for, with their unvisited parents |
@@ -228,7 +228,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
         done(pipeline(this, eval).extract(&ids(&dirs)))
     }
 
-    /// Run `fix`, then `generate`, of each language in each updated
+    /// Run `fix`, then `generate_rules`, of each language in each updated
     /// directory of `dirs`, a directory after the directories below it, and
     /// apply `map_kind`. Returns the directories languages asked to index
     /// with `ctx.index_dirs`.

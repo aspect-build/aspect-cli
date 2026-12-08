@@ -7,7 +7,7 @@ load("@orion//resolve.axl", "resolution")
 
 _PROVIDERS = ["one", "two"]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     for n in ["a", "b", "c"]:
@@ -52,7 +52,7 @@ symbol_db = orion.language(
             resolve = ["one_deps", "two_dep", "fallback_dep", "three_deps"],
         ),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
     fallback = _fallback,
 )

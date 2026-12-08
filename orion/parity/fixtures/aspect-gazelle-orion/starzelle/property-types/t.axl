@@ -19,7 +19,7 @@ def _strings(value: str | None, default):
     """`value` as a one-element list, or `default` when it is unset."""
     return default if value == None else [value]
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     c = ctx.config
     ctx.targets.add(
         "props_test",
@@ -63,5 +63,5 @@ property_types = orion.language(
         "n": orion.directive.string(gazelle_prefix = True),
         "n_defaults": orion.directive.string(gazelle_prefix = True),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

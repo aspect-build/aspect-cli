@@ -417,7 +417,7 @@ def _classify(entries: list[typing.Any], f: str) -> typing.Any:
             return g
     return None
 
-def _existing(ctx: orion.GenerateContext, name: str) -> orion.Rule | None:
+def _existing(ctx: orion.GenerateRulesContext, name: str) -> orion.Rule | None:
     if ctx.build_file == None:
         return None
     for r in ctx.build_file.rules:
@@ -425,7 +425,7 @@ def _existing(ctx: orion.GenerateContext, name: str) -> orion.Rule | None:
             return r
     return None
 
-def _package_name(ctx: orion.GenerateContext) -> str:
+def _package_name(ctx: orion.GenerateRulesContext) -> str:
     """`toDefaultTargetName`: the directory's name, or the repository's at the root."""
     if ctx.rel == "":
         return ctx.repo_name or "root"
@@ -439,7 +439,7 @@ def _relative_label(rel: str, pkg: str, name: str) -> str:
         return "//" + pkg
     return "//%s:%s" % (pkg, name)
 
-def _provide_files(ctx: orion.GenerateContext) -> None:
+def _provide_files(ctx: orion.GenerateRulesContext) -> None:
     """`collectFileLabels`: index every file of the directory by the paths it can be imported as. A declaration file keeps a path; otherwise the last file wins."""
     owner = {}
     for f in list(ctx.files.generated) + list(ctx.files.regular):
@@ -456,7 +456,7 @@ def _provide_files(ctx: orion.GenerateContext) -> None:
     for f in sorted(by_file.keys()):
         ctx.targets.provide(f, by_file[f])
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     _provide_files(ctx)
     cfg = ctx.data["cfg"]
     if not cfg["enabled"]:
@@ -538,7 +538,7 @@ def _group_map_key(group: dict[str, typing.Any] | None) -> str | None:
     m = group["kind_map"] if group != None else None
     return m["key"] if m != None and m["kind"] != None else None
 
-def _group_kinds(ctx: orion.GenerateContext, group: dict[str, typing.Any] | None) -> list[str]:
+def _group_kinds(ctx: orion.GenerateRulesContext, group: dict[str, typing.Any] | None) -> list[str]:
     """Every kind a group `map_kind` of `group` named here or above, and the kind the `map_kind` chain in effect renames each to, whose existing rules of the group's name are the group's."""
     if group == None or group["kind_map"] == None:
         return []
@@ -547,7 +547,7 @@ def _group_kinds(ctx: orion.GenerateContext, group: dict[str, typing.Any] | None
         out.extend(_kind_chain(ctx, kind))
     return out
 
-def _kind_chain(ctx: orion.GenerateContext, kind: str) -> list[str]:
+def _kind_chain(ctx: orion.GenerateRulesContext, kind: str) -> list[str]:
     """`kind`, then each kind the `map_kind` chain in effect renames it to in turn, up to the chain's end or the first kind it repeats."""
     out = []
     for _ in range(100):
@@ -557,7 +557,7 @@ def _kind_chain(ctx: orion.GenerateContext, kind: str) -> list[str]:
         kind = ctx.map_kind(kind) or kind
     return out
 
-def _remove_rule(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any] | None = None) -> None:
+def _remove_rule(ctx: orion.GenerateRulesContext, name: str, group: dict[str, typing.Any] | None = None) -> None:
     """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind or, for a source kind a `map_kind` maps, a kind its chain renames it to at any step (`_kind_chain`), the end included, as `_check_collision` reads it. The empty rule follows the whole chain (`change_kind`, whose kind-change step leaves the rule as it is, as it already merges as the chain's end), so it matches the rule `map_kind` renames to that end. aspect-gazelle takes only the first step, so under a chain of two or more steps it leaves the rule in place. A rule of one of `group`'s kinds (`_group_kinds`) is emptied as the group's rule, renamed by the group's key, after the kind-change step gives it the group's kind when the group maps to another now."""
     r = _existing(ctx, name)
     if r == None:
@@ -571,7 +571,7 @@ def _remove_rule(ctx: orion.GenerateContext, name: str, group: dict[str, typing.
             ctx.targets.empty(kind, name, change_kind = True)
             return
 
-def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> dict[str, str]:
+def _add_source_rules(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> dict[str, str]:
     """`addSourceRules`: a source rule for each group with sources, and the `npm_package` target when the package has one; returns the name of each group's rule, by group."""
     group_configs = {}
     for g in cfg["targets"]:
@@ -647,7 +647,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
         _add_package_rule(ctx, cfg, package_name, data_files, src_label)
     return source_rules
 
-def _held_files(ctx: orion.GenerateContext, held: dict[str, typing.Any]) -> dict[str, bool]:
+def _held_files(ctx: orion.GenerateRulesContext, held: dict[str, typing.Any]) -> dict[str, bool]:
     """The workspace paths of the files the package's rules hold, kept in `held["files"]` and filled in on first use, as only an import of a subdirectory's file asks: what each existing rule the index reads as a `ts_project` or `js_library` is indexed as providing (`_rule_provides`), but for the rules named in `held["own"]`, those the run generates here, whose contents it decides. The index reads a rule by the kind the merge renames it to (`_merged_kind`, `_indexed_as_source`), so a rule holds a file here exactly when the index records it as holding the file, on this run and the next. The merge leaves the others as they are, so the index holds what they list. `_add_project_rule` adds what each group's rule collects and holds once merged."""
     if held["files"] != None:
         return held["files"]
@@ -662,7 +662,7 @@ def _held_files(ctx: orion.GenerateContext, held: dict[str, typing.Any]) -> dict
                 files[p.imp] = True
     return files
 
-def _merged_kind(ctx: orion.GenerateContext, kind: str) -> str:
+def _merged_kind(ctx: orion.GenerateRulesContext, kind: str) -> str:
     """The kind the merge renames an existing rule of `kind` to, as the core's `lookup_map_kind` follows the chain of `map_kind` steps: its end, or `kind` itself when no directive maps it or the chain loops (a kind mapped to itself after the first step included), which leaves the rule as it is."""
     seen = {}
     k = kind
@@ -678,12 +678,12 @@ def _merged_kind(ctx: orion.GenerateContext, kind: str) -> str:
         k = m
     return kind
 
-def _indexed_as_source(ctx: orion.GenerateContext, kind: str) -> bool:
+def _indexed_as_source(ctx: orion.GenerateRulesContext, kind: str) -> bool:
     """Whether the index reads a rule of `kind`, the kind the merge gives it (`_merged_kind`), as a `ts_project` or `js_library`, and so through `_imports`: the kind itself, an `alias_kind` wrapper of it, or a kind one `map_kind` step maps either to, as Gazelle's meta-resolver reads a mapped kind. A kind two or more steps down a chain is read as the kind one step before it, which no language indexes."""
     kind = ctx.alias_kind(kind) or kind
     return kind in ["ts_project", "js_library"] or kind in [ctx.map_kind(k) for k in ["ts_project", "js_library"]]
 
-def _merged_rule_holds(ctx: orion.GenerateContext, existing: orion.Rule | None, attr: str, f: str) -> bool:
+def _merged_rule_holds(ctx: orion.GenerateRulesContext, existing: orion.Rule | None, attr: str, f: str) -> bool:
     """Whether the rule a target merges into, `existing` (None for a new rule), holds file `f`, by path from the package, once merged, when the target lists it in `attr`, as the index records the merged rule's files. A rule marked `# keep` holds what `_imports` indexes it as providing, from its `srcs`. Otherwise the merge sets the target's value where it owns `attr` or the rule has none, and a value it leaves as it is holds what it names (`_value_entries`), or any file when it holds something else, as the core then keeps the file's symbol."""
     if existing == None:
         return True
@@ -697,7 +697,7 @@ def _merged_rule_holds(ctx: orion.GenerateContext, existing: orion.Rule | None, 
         return True
     return len([g for g in globs if f in (ctx.glob(g.patterns, exclude = g.excludes) or [])]) > 0
 
-def _keeps_file(ctx: orion.GenerateContext, existing: orion.Rule | None, file: list[str] | None) -> bool:
+def _keeps_file(ctx: orion.GenerateRulesContext, existing: orion.Rule | None, file: list[str] | None) -> bool:
     """Whether `existing`, the rule a target merges into, names the file `file`, `[pkg, name]` (`_package_of`), in a string of `assets`, `srcs` or `data` that the merge keeps (`_entry_names`), by a path from its package or a label of the main repository, under any name Bazel gives it (`ctx.main_repo_names`): the whole value where the merge leaves it as it is, else an entry marked `# keep`. No generated value names a file of another package, so such an entry is the user's, and satisfies an import of the file that no rule provides."""
     if existing == None or file == None:
         return False
@@ -753,11 +753,11 @@ def _entry_names(rel: str, entry: str, pkg: str, name: str, repo_names: list[str
     main = l.repo in ["", "@"] or (not l.canonical and l.repo in repo_names)
     return main and l.pkg == pkg and l.name == name
 
-def _mapped_kind(ctx: orion.GenerateContext, kind: str) -> str:
+def _mapped_kind(ctx: orion.GenerateRulesContext, kind: str) -> str:
     """`kind` as the `map_kind` directive in effect renames it."""
     return ctx.map_kind(kind) or kind
 
-def _check_collision(ctx: orion.GenerateContext, name: str, group: dict[str, typing.Any]) -> None:
+def _check_collision(ctx: orion.GenerateRulesContext, name: str, group: dict[str, typing.Any]) -> None:
     """Fails when an existing rule named `name` is of a kind the group's rule can't take over: neither one of `group`'s kinds (`_group_kinds`) nor a source kind or, for a source kind a `map_kind` maps, a kind its chain renames it to at any step (`_kind_chain`), the end included. aspect-gazelle takes only the first step, so under a chain of two or more steps its own output clashes on the next run."""
     existing = _existing(ctx, name)
     if existing == None or existing.kind in _group_kinds(ctx, group):
@@ -933,7 +933,7 @@ def _deps_kept(existing: orion.Rule | None) -> bool:
     o = existing.ownership("deps", phase = "resolve")
     return o != None and o.state == "kept"
 
-def _package_subdir_file(ctx: orion.GenerateContext, path: str) -> tuple:
+def _package_subdir_file(ctx: orion.GenerateRulesContext, path: str) -> tuple:
     """`(f, other_package)` for the file at workspace path `path`, which a source of this directory imports. `f` is its path relative to this directory when it is a regular file the walk lists in a subdirectory that belongs to this package: no directory from here down to it is a package, one in which the run generates a rule, so it has or gets a BUILD file (`ctx.generates_rules`), or holding a BUILD file the walk finds (`ctx.dir`) or Bazel reads (`BUILD` or `BUILD.bazel`, whatever `build_file_name` says). A directory the run generates a rule in is known without listing it, so a cycle of a watch session reading back the BUILD file the run wrote there does not generate this directory again. `other_package` is whether the file is in another package: outside this directory, or below a subdirectory that is a package. Neither for a file of this directory, below a directory the walk leaves out or cannot list, or whose path from here Bazel would not read as a file of this package (`@icons/x.svg` names a repository, `a:b.svg` a target `b.svg`)."""
     prefix = ctx.rel + "/" if ctx.rel else ""
     if not path.startswith(prefix):
@@ -961,7 +961,7 @@ def _has_build_file(d: typing.Any) -> bool:
     """Whether directory `d`, as `ctx.dir` lists it, holds a BUILD file the walk finds or Bazel reads (`BUILD`, `BUILD.bazel`), whatever `build_file_name` says."""
     return d.build_file_name != None or "BUILD" in d.regular or "BUILD.bazel" in d.regular
 
-def _package_of(ctx: orion.GenerateContext, path: str) -> list[str] | None:
+def _package_of(ctx: orion.GenerateRulesContext, path: str) -> list[str] | None:
     """`[pkg, name]` for the file at workspace path `path`, a file of another package that a source of this directory imports: the nearest directory above it that is a package, this one, one below it that the run generates a rule in (`ctx.generates_rules`) or one holding a BUILD file (`_has_build_file`), and the file's path from there. A directory outside this one that only the run makes a package, which `ctx.generates_rules` can't tell, is not counted. None when no directory up to the root is a package."""
     prefix = ctx.rel + "/" if ctx.rel else ""
     parts = path.split("/")
@@ -1164,7 +1164,7 @@ def _add_package_json_files(ctx, cfg, patterns, data_files, sources, imports) ->
         if matches(f) and not is_import_ignored(cfg, f):
             _add_file_import(imports, ctx.rel, f)
 
-def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
+def _add_tsconfig_rules(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
     """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`.
 
     With `js_tsconfig_package_deps`, each depends on the `package.json` files of the package, and, when the directory has none of its own, on the `package_json` `js_library` of the package that holds the nearest one above (`_package_scope_label`), which it asks that package for. Before them come the libraries this package generates for packages below (`_add_package_json_libraries`). A directory without its own `package.json` tells the package holding the nearest one above that this run regenerates it (`TSCONFIG_REGENERATED`), as aspect-gazelle's `tsConfigRegeneratedRels` records it, so that package's walk below reads only the BUILD files this run leaves as they are.
@@ -1237,7 +1237,7 @@ def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
         ctx.targets.add("ts_config", name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
         _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
 
-def _package_json_scope(ctx: orion.GenerateContext) -> str | None:
+def _package_json_scope(ctx: orion.GenerateRulesContext) -> str | None:
     """`tsPackageJsonDir`: the directory of the nearest `package.json` strictly above this one, the one tsc consults for its files, including one in a directory without a BUILD file that a package above holds; None when none is above, or no package of the chain enables `js_tsconfig_package_deps`, so nothing above asks."""
     if ctx.rel == "" or not any([c["tsconfig_package_deps"] for c in ctx.data["package_cfgs"]]):
         return None
@@ -1259,7 +1259,7 @@ def _package_json_target_name(dir: str) -> str:
         return "package_json"
     return dir.replace("/", "_") + "_package_json"
 
-def _package_cfg(ctx: orion.GenerateContext, dir: str) -> dict[str, typing.Any]:
+def _package_cfg(ctx: orion.GenerateRulesContext, dir: str) -> dict[str, typing.Any]:
     """The configuration of the package that holds `dir`, this directory or one above it: the nearest configured directory at or above it, since under `generation_mode update_only` a directory without a BUILD file belongs to its parent's package."""
     for c in reversed(ctx.data["package_cfgs"]):
         if _within(c["rel"], dir):
@@ -1280,11 +1280,11 @@ def _is_package_json_library(r: orion.Rule, library_kinds: list[str]) -> bool:
     src = _package_json_library_src(r, library_kinds)
     return src != None and r.name == _package_json_target_name(_rel_dir(src))
 
-def _library_kinds(ctx: orion.GenerateContext) -> list[str]:
+def _library_kinds(ctx: orion.GenerateRulesContext) -> list[str]:
     """`js_library` and the kind a `map_kind` maps it to: aspect-gazelle's `isKind` of a rule of a BUILD file, which carries its mapped kind."""
     return ["js_library", _mapped_kind(ctx, "js_library")]
 
-def _package_build_file(ctx: orion.GenerateContext, rel: str) -> orion.BuildFile | None:
+def _package_build_file(ctx: orion.GenerateRulesContext, rel: str) -> orion.BuildFile | None:
     """The BUILD file of directory `rel` as aspect-gazelle reads it again (`GetDirInfo`), or None when it has none or the directory or its file can't be read: the one the walk found, by the `build_file_name` directives in effect there, except at the root, which is looked up by the root's own directives, so a root file that renames itself is not found."""
     d = ctx.dir(rel)
     if d == None:
@@ -1297,7 +1297,7 @@ def _package_build_file(ctx: orion.GenerateContext, rel: str) -> orion.BuildFile
         return None
     return ctx.read_build_file(paths.join(rel, name))
 
-def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
+def _package_scope_label(ctx: orion.GenerateRulesContext, scope: str) -> tuple:
     """`packageScopeLabel`: `(label, None)` for the `js_library` carrying the `package.json` of directory `scope` in the package that holds it, or `(None, reason)` when that package has none.
 
     A package that generates its libraries is asked for this one with a `PACKAGE_JSON_REQUEST` contribution. One that disables JS or `js_tsconfig_package_deps` manages none, but a hand-written `js_library` of the file serves just as well.
@@ -1320,7 +1320,7 @@ def _package_scope_label(ctx: orion.GenerateContext, scope: str) -> tuple:
     ctx.contribute(pkg_rel, PACKAGE_JSON_REQUEST, scope)
     return "//%s:%s" % (pkg_rel, _package_json_target_name(dir)), None
 
-def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
+def _add_package_json_libraries(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
     """`addPackageJsonLibraries`: a `js_library` for each `package.json` of the package that a package below needs, and the removal of those no longer needed.
 
     A `ts_config` may only copy source files of its own package into the output tree, so a package below depends on this library, whose file is already there. One is needed when a package below asked for it in this run (`PACKAGE_JSON_REQUEST`), or when a BUILD file below that this run does not regenerate already depends on it (`_unregenerated_descendant_uses`). The library is indexed under `PACKAGE_JSON_LANG` (see `_find_indexed`). Without the directive a rule of this shape is hand-written, not stale, and stays.
@@ -1348,7 +1348,7 @@ def _add_package_json_libraries(ctx: orion.GenerateContext, cfg: dict[str, typin
         if r.name not in emitted and _is_package_json_library(r, _library_kinds(ctx)):
             ctx.targets.empty("js_library", r.name)
 
-def _check_package_json_library_name(ctx: orion.GenerateContext, f: str, name: str, source_rules: dict[str, str]) -> None:
+def _check_package_json_library_name(ctx: orion.GenerateRulesContext, f: str, name: str, source_rules: dict[str, str]) -> None:
     """Fail the run when the rule of a source group in `source_rules` has the name `name` of the library of `package.json` file `f` that a package below needs.
 
     aspect-gazelle writes both rules, a BUILD file Bazel rejects, and exits 0; Orion fails, saying how to rename the group's rule or turn the library off (plan.md, Known differences).
@@ -1369,7 +1369,7 @@ def _check_package_json_library_name(ctx: orion.GenerateContext, f: str, name: s
             fix,
         ), code = "package-library-name-clash")
 
-def _unregenerated_descendant_uses(ctx: orion.GenerateContext, rel: str, name: str, regenerated: dict[str, bool]) -> bool:
+def _unregenerated_descendant_uses(ctx: orion.GenerateRulesContext, rel: str, name: str, regenerated: dict[str, bool]) -> bool:
     """`unregeneratedDescendantUses`: whether a BUILD file below `rel` that this run does not regenerate already lists this package's target `name` in a `deps` attribute, as when only an ancestor is generated.
 
     Directories with their own `package.json` are skipped with what is below them, since tsc resolves everything there to that file, and so is `node_modules`, which holds no BUILD files of the repository but may be large. The walk can't stop at `regenerated` directories: a run that does not recurse may regenerate a directory but not its subdirectories.
@@ -1394,7 +1394,7 @@ def _unregenerated_descendant_uses(ctx: orion.GenerateContext, rel: str, name: s
             work.append(sub_rel)
     fail("more than 1000000 directories below %s" % go_quote(rel), code = "too-many-directories")
 
-def _build_file_depends_on(ctx: orion.GenerateContext, rel: str, name: str) -> bool:
+def _build_file_depends_on(ctx: orion.GenerateRulesContext, rel: str, name: str) -> bool:
     """`fileDependsOn`: whether a rule of the BUILD file the walk found in directory `rel` lists this package's target `name` in its `deps`, written in any form that names it in the main repository."""
     f = _package_build_file(ctx, rel)
     if f == None:
@@ -1442,7 +1442,7 @@ def _tsconfig_imports(ctx, cfg, tsc) -> list[list]:
 # The proto modes in which the proto language generates no `proto_library` rules.
 _PROTO_NO_RULES_MODES = ["disable", "disable_global", "legacy"]
 
-def _proto_libraries(ctx: orion.GenerateContext) -> list[orion.Rule]:
+def _proto_libraries(ctx: orion.GenerateRulesContext) -> list[orion.Rule]:
     """`GetProtoLibraries`: the `proto_library` rules the proto language generated, or, where its mode generates none, those of the BUILD file."""
     mode = ctx.config.proto or "default"
     if mode == "default" and paths.base(ctx.rel) == "vendor":
@@ -1453,7 +1453,7 @@ def _proto_libraries(ctx: orion.GenerateContext) -> list[orion.Rule]:
         rules = ctx.other_gen
     return [r for r in rules if r.kind == "proto_library"]
 
-def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
+def _add_ts_proto_rules(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
     """`addTsProtoRules`: a `ts_proto_library` per `proto_library`, and empty ones for emptied protos."""
     protos = _proto_libraries(ctx)
     proto_files = {s.path: s.extracted.proto for s in ctx.sources.proto}
@@ -1489,7 +1489,7 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
         if r.kind == "proto_library":
             _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
 
-def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], info: dict[str, typing.Any]) -> list[str]:
+def _rels_to_index(ctx: orion.GenerateRulesContext, state: dict[str, typing.Any], info: dict[str, typing.Any]) -> list[str]:
     """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in, by class, each as its chain looks it up: the workspace references of its pnpm project; each import as a path, or each path a `nearest` import tries, and its tsconfig mappings; the targets of a `SUBPATH` import and of a `PACKAGE` import that names the package itself."""
     rels = []
     project = pnpm.project_of(state, ctx.data["cfg"]["rel"])
@@ -1516,7 +1516,7 @@ def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], inf
                 rels.extend([paths.join(pkg["rel"], t) for t in node.resolve_export(pkg["json"], sub)])
     return rels
 
-def _index_dirs(ctx: orion.GenerateContext, rels: list[str]) -> None:
+def _index_dirs(ctx: orion.GenerateRulesContext, rels: list[str]) -> None:
     """Asks for `rels` to be indexed, less the paths that cannot name a directory of the repository."""
     ctx.index_dirs([r for r in rels if r and not r.startswith("/") and not paths.clean(r).startswith("..")])
 
@@ -2046,7 +2046,7 @@ js = orion.language(
         "lock": orion.extract.pnpm_lock(filter = "*.yaml"),
     },
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     imports = _imports,
     resolve = _resolve,
     find = _find_for,

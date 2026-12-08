@@ -13,7 +13,7 @@ Extensions live with the ruleset they describe and load as Aspect CLI modules, s
 AXL extension API is a public, versioned contract.
 
 The extension model follows the decomposed interface of Gazelle v2: a required name
-and optional configure, generate, fix, index, resolve and find hooks. It adds:
+and optional configure, generate_rules, fix, index, resolve and find hooks. It adds:
 
 - the declarative source matchers and queries of aspect-gazelle's orion language;
 - import placeholders;
@@ -68,6 +68,10 @@ and optional configure, generate, fix, index, resolve and find hooks. It adds:
   a language's `configure` callback, with autotools' `./configure`, and with what
   Bazel means by a configuration. Released CLIs ran aspect-gazelle as
   `aspect configure`; that spelling is gone, with no alias.
+- **Decided: a language's rule callback is `generate_rules`**, Gazelle's own
+  `GenerateRules`, and its ctx is `orion.GenerateRulesContext`. Each ctx type is
+  named after its callback: `ConfigureContext`, `FixContext`, and the shared
+  `RuleContext` and `LifecycleContext`.
 - **Open:** the feature's name ("Orion") and the extension API's namespace
   (`@orion//`, `orion.*`, `use_orion_language`, `orion_language_order`,
   `ctx.aspect.orion.*`) stay until they are decided.
@@ -272,7 +276,7 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
    directives, interpreted by each language's directive schema and optional
    `configure` hook. A config is immutable once built.
 5. **Extract,** lazily: the stage lists the files each language claims, and a source's
-   extractions run through the cache when a `generate` callback first reads it.
+   extractions run through the cache when a `generate_rules` callback first reads it.
 6. **Fix, then generate**, run by a dependency scheduler. Each language's `fix`
    runs on the directory's BUILD file first, in run order, and generation sees the
    fixed file.
@@ -1239,7 +1243,7 @@ one); that part then joins the cache key.
 
 **Pipeline.** After configuration, the core lists the files each language's source
 groups claim in the directories it updates. `ctx.sources.<group>[i].extracted` is
-computed when a `generate` callback first reads it, on that callback's worker thread,
+computed when a `generate_rules` callback first reads it, on that callback's worker thread,
 through the cache: a struct of the language's results by extract key, each `None`
 where the filter or prefilter left the file out or the extraction failed. Listing
 `ctx.sources` reads nothing, so a file no callback reads is never read or parsed, as
@@ -1492,14 +1496,14 @@ go = orion.language(
     extract = {"info": orion.extract.go_file(filter = "*.go")},
     configure = _configure,     # optional: derive values into ctx.data
     fix = _fix,                 # optional
-    generate = _generate,       # optional
+    generate_rules = _generate_rules,  # optional
     imports = _imports,         # optional: index existing (hand-written) rules
     resolve = _resolve,         # optional: replaces resolution.resolve_rule
     skip = _is_std,             # optional: imports that need no label
     find = _find,               # optional: cross-language or out-of-index lookup
     fallback = _fallback,       # optional: last resort before "unresolved"
     on_start = None, on_resolve = None, on_finish = None,
-    generates_globs = False,    # True: generate may set merged attributes to orion.Glob
+    generates_globs = False,    # True: generate_rules may set merged attributes to orion.Glob
 )
 ```
 
@@ -1662,7 +1666,7 @@ moves `library = ":x",  # keep` to `embed` all the same.
 
 - `ctx.apparent_name(module)` is the apparent name `MODULE.bazel` gives a module, or
   `""` when it has no `bazel_dep` on it.
-- `ctx.extract(key, path)` (in `configure`, `generate` and the callbacks of a rule)
+- `ctx.extract(key, path)` (in `configure`, `generate_rules` and the callbacks of a rule)
   runs the language's extraction `key` on any repository file
   through the extraction cache, whatever its filter: the result, or `None` when the
   file does not exist. It is how a language reads files outside its source groups,
@@ -1684,7 +1688,7 @@ moves `library = ":x",  # keep` to `embed` all the same.
   straight to stderr rather than through its logger (aspect-gazelle's `Warning:
   Failed to validate dependencies`, a JS file's `syntax error`), while it keeps its
   code and what it is about. What a callback prints and reports keeps its order.
-- In `configure` and `generate`, `ctx.list_dir(rel)` (a directory's `files` and
+- In `configure` and `generate_rules`, `ctx.list_dir(rel)` (a directory's `files` and
   `dirs`, sorted, a symbolic link counting as a file, or `None`) and
   `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
   the file system as it is, without the walk's exclusions, for references that read
@@ -1703,7 +1707,7 @@ value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entrie
 expression inside parentheses) and `.keep`
 (whether the expression itself is marked `# keep`; see the ownership query).
 
-**`generate(ctx)`**
+**`generate_rules(ctx)`**
 
 - Reads:
   - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
@@ -1751,7 +1755,7 @@ expression inside parentheses) and `.keep`
     callbacks of a rule have it too, for the rule's package. JS reads what a
     hand-written rule's `glob()` holds with it. A cycle of a watch session counts
     each directory the expansion read;
-  - `ctx.contributions(key)`: what the language's `generate` contributed under `key`
+  - `ctx.contributions(key)`: what the language's `generate_rules` contributed under `key`
     in directories below, as structs with `rel` (the contributing directory) and
     `value`, ordered by `rel`, then by call;
   - `ctx.generates_rules(rel)`: whether a language generated a rule in directory
@@ -1827,7 +1831,7 @@ expression inside parentheses) and `.keep`
     indexed; its subdirectories are not. Proto's `proto_search` asks this way, and JS
     for its imports, as aspect-gazelle's `RelsToIndex`.
   - `ctx.contribute(ancestor_rel, key, value)`: a value for directory `ancestor_rel`,
-    above this one, whose `generate` reads it with `ctx.contributions(key)`; Go
+    above this one, whose `generate_rules` reads it with `ctx.contributions(key)`; Go
     records its packages this way, for `testdata` and `//go:embed` in the directories
     above.
 
@@ -1860,7 +1864,7 @@ expression inside parentheses) and `.keep`
   cannot be imported.
 - `ctx` has `.rel`, `.config`, `.data`, `.label` (the rule's label) and `.files` (the
   regular files of its package, so a `glob()` in `srcs` can be expanded), and
-  `ctx.dir(rel)` and `ctx.glob(include, exclude = [])` as `generate` has them, which
+  `ctx.dir(rel)` and `ctx.glob(include, exclude = [])` as `generate_rules` has them, which
   gazelle_cc's expansion of a `glob()` in `hdrs` and JS's of one in `srcs` read the
   package's subdirectories with. A generated rule that declares
   `provides` is indexed by them, without a call.
@@ -1868,7 +1872,7 @@ expression inside parentheses) and `.keep`
 **`resolve(ctx, rule)`**
 
 - Sets resolve attributes on a generated rule with `rule.set_attr(key, value)`; `rule`
-  holds the attributes `generate` gave it, placeholders included, and its private
+  holds the attributes `generate_rules` gave it, placeholders included, and its private
   data. Without the callback, the default chain replaces the rule's placeholders.
   Setting an attribute to `None` or `[]` removes it.
 - `ctx` is an `orion.RuleContext`: `.rel`, `.config`, `.data`, `.label`, `.files`,
@@ -2117,7 +2121,7 @@ level (error, for severity error, failing or critical; warning; or info, for a c
 `info` message or core log line), its code and, where the reporter knew it, the
 directory it is about (a report's `path`, or its file's directory; for a report
 without one, the directory its callback runs for: the directory a `configure`,
-`fix` or `generate` call is for, the package of the rule an `imports` or `resolve`
+`fix` or `generate_rules` call is for, the package of the rule an `imports` or `resolve`
 call is for, none for a lifecycle or driver callback; the directory of a BUILD
 file, directive or label the core reports on). A `failing` error's diagnostics are
 listed when its held message is logged, so a run that stops before it logs them
@@ -2231,7 +2235,7 @@ How the runner works:
 - Gazelle's Go and proto testdata compare each directory's generated rules alone with
   its `BUILD.want` (`TestGenerateRules`). Those `generated_rules` cases run
   `orion_core::run::generate_rules`: the walk and configuration of a run, then each
-  language's `generate` alone in every directory holding a `BUILD.want`, rendered with
+  language's `generate_rules` alone in every directory holding a `BUILD.want`, rendered with
   the `_gazelle_imports` private data as an attribute and loads fixed.
 - It writes one structured result per case.
 
@@ -2722,7 +2726,7 @@ finding that shows one of the differences below.
   package that does not generate goes nowhere. Repro, against the prebuilt-v0.0.30
   binary: `aspect-gazelle-js/tsconfig_package_deps_partial`, a run on `child` only,
   whose stderr has that line (`orion-parity run --engine reference`). Closing it needs the
-  generate ctx to say whether a directory is updated in the run, or the core to
+  generate_rules ctx to say whether a directory is updated in the run, or the core to
   hand a language the contributions no directory generated to read.
 - **A `js_files` group named like a needed `package_json` library fails the run.**
   With `js_tsconfig_package_deps`, when a package below needs the `package_json`

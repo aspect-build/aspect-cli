@@ -2,7 +2,7 @@
 
 load("@orion//orion.axl", "orion")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add(
         "selects.config_setting_group",
         "all_configs_group",
@@ -20,5 +20,5 @@ test_load_for_packed_rules = orion.language(
             mergeable = ["match_all", "match_any"],
         ),
     ],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

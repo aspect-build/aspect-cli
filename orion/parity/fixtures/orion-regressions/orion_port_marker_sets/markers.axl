@@ -14,7 +14,7 @@ def _app_depth(rel):
         return -1
     return len(parts) - 2
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     has = lambda name: ctx.has_file(paths.join(ctx.rel, name))
     depth = _app_depth(ctx.rel)
     if depth < 0 or not has("BUILD.bazel"):
@@ -28,5 +28,5 @@ marker_sets = orion.language(
     name = "marker_sets",
     api = 0,
     kinds = [orion.kind(name = "marker_set", loaded_from = "@acme_lint//:markers.bzl", non_empty = [], mergeable = [], resolve = [])],
-    generate = _generate,
+    generate_rules = _generate_rules,
 )

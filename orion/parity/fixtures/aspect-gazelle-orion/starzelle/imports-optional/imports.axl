@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add(
         "x_lib",
         "a",
@@ -21,6 +21,6 @@ optional_imports_test = orion.language(
     name = "optional_imports_test",
     api = 0,
     kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

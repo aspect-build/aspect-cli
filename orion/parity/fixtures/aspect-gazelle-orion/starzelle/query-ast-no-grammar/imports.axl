@@ -4,7 +4,7 @@ load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.ts:
         stem = src.path[:src.path.rindex(".")]
         ctx.targets.add(
@@ -35,6 +35,6 @@ ast_no_grammar_test = orion.language(
     extract = {
         "imports": orion.extract.ast("typescript", "(import_statement (string (string_fragment) @imp))", filter = "*.ts"),
     },
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

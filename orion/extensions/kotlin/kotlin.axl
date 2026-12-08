@@ -61,7 +61,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if parent == None:
         _maven_packages(ctx, cfg["maven_install"])
 
-def _existing(ctx: orion.GenerateContext, name: str, kind: str | None = None) -> orion.Rule | None:
+def _existing(ctx: orion.GenerateRulesContext, name: str, kind: str | None = None) -> orion.Rule | None:
     """The first rule of the BUILD file named `name`, and of `kind` when given."""
     if ctx.build_file == None:
         return None
@@ -70,7 +70,7 @@ def _existing(ctx: orion.GenerateContext, name: str, kind: str | None = None) ->
             return r
     return None
 
-def _library_name(ctx: orion.GenerateContext) -> str:
+def _library_name(ctx: orion.GenerateRulesContext) -> str:
     """`toDefaultTargetName`: the directory's name, or at the root the repository's, else `root`."""
     if ctx.rel == "":
         return ctx.repo_name or "root"
@@ -81,7 +81,7 @@ def _binary_name(f: str) -> str:
     base = paths.base(f)
     return base[:len(base) - len(paths.ext(base))].lower() + "_bin"
 
-def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
+def _check_collision(ctx: orion.GenerateRulesContext, name: str) -> None:
     """`CheckCollisionErrors`: fails when a rule named `name` exists whose kind is not the library's, `map_kind` applied."""
     existing = _existing(ctx, name)
     mapped = ctx.map_kind(KT_JVM_LIBRARY) or KT_JVM_LIBRARY
@@ -94,7 +94,7 @@ def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
         _go_quote(existing.kind),
     ), code = "name-clash")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     """`GenerateRules`: the library of the directory's files without a `main`, and a binary per file with one."""
     cfg = ctx.data["cfg"]
     if not cfg["enabled"]:
@@ -146,7 +146,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
             private = {INFO_KEY: _info(ctx, b["imports"])},
         )
 
-def _info(ctx: orion.GenerateContext, imports: dict[str, str]) -> dict[str, typing.Any]:
+def _info(ctx: orion.GenerateRulesContext, imports: dict[str, str]) -> dict[str, typing.Any]:
     """A rule's private data: its imports, sorted, each with the file it came from, and the repository name its error messages use."""
     return {
         "imports": [[imp, imports[imp]] for imp in sorted(imports.keys())],
@@ -248,6 +248,6 @@ kotlin = orion.language(
         "maven": orion.extract.jsonc(filter = "*.json"),
     },
     configure = _configure,
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )

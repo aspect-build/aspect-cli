@@ -9,5 +9,5 @@ errors = orion.language(
     name = "errors",
     api = 0,
     configure = _configure,
-    generate = lambda ctx: None,
+    generate_rules = lambda ctx: None,
 )

@@ -3,7 +3,7 @@
 load("@orion//orion.axl", "orion")
 load("@orion//resolve.axl", "resolution")
 
-def _generate(ctx: orion.GenerateContext) -> None:
+def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     for src in ctx.sources.r:
         stem = src.path.removesuffix(".r")
         ctx.targets.add(
@@ -32,6 +32,6 @@ raw_test = orion.language(
     ],
     sources = {"r": orion.match.extensions(".r")},
     extract = {"imports": orion.extract.raw(filter = "*.r")},
-    generate = _generate,
+    generate_rules = _generate_rules,
     resolve = _resolve,
 )
