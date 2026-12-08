@@ -1081,6 +1081,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::engine::cancellation::{Kind as SignalKind, Origin};
     use std::cell::Cell;
+    use std::path::Path;
     use std::process::Stdio;
 
     /// A group leader stays tracked until its binding forgets it, or until
