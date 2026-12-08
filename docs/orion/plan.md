@@ -233,7 +233,9 @@ repository states its order in one place. It writes nothing and exits 1 when:
   - a value Gazelle fails on, such as `-r=auto` or `-index=1`;
   - aspect-gazelle's runner options `-progress` and `-cache` for a binary that may
     not read them (aspect-gazelle's runner reads one of each, which setup leaves
-    out, as it leaves out `-mode`), or a `-cache` value that runner fails on;
+    out, as it leaves out `-mode`), or a `-cache` value that runner fails on,
+    and a `-mode` where the runner may read it or not (a `gazelle` naming the
+    runner binary with a `mode` not written out literally);
   - an aspect-gazelle `repo_config` other than the one `go_deps` writes;
   - environment other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`;
   - an argument with a `$(...)` Bazel expands, or an `args` element of the prebuilt

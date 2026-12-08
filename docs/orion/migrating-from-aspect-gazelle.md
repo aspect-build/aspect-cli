@@ -687,7 +687,10 @@ rule exactly as Bazel and the generator do:
   another binary, which does not read them, or one setup cannot tell; and in a
   rule that runs aspect-gazelle's runner, a second of either, or `-progress`
   with a value, which the runner passes on to Gazelle, or a `-cache` value
-  other than `disk` or `watchman`, on which the runner fails;
+  other than `disk` or `watchman`, on which the runner fails. The runner reads
+  the first `-mode` of the arguments too when the rule passes it none, so a
+  `-mode` among them stops setup in a `gazelle` that names the runner binary
+  and whose `mode` is not written out literally;
 - a flag value Gazelle fails on, such as `-r=auto`, `-strict=yes` or `-index=1`:
   a boolean flag takes the spellings of Go's `strconv.ParseBool` (`true`, `True`,
   `TRUE`, `t`, `T`, `1` and their `false` counterparts), and `-index` only `true`,
