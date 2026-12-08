@@ -334,13 +334,16 @@ impl Check<'_> {
                 patch::apply(&mut files, &p).with_context(|| format!("applying {expected}"))?;
             }
             let text = String::from_utf8(files.get(root_build).cloned().unwrap_or_default())?;
-            let mut text = orion_core::gazelle::with_directives(
+            let (directives, _) = orion_core::gazelle::not_overridden_by_root(
+                root,
                 root_build,
                 &text,
                 &migration.directives,
                 &default,
-            )?
-            .unwrap_or(text);
+            )?;
+            let mut text =
+                orion_core::gazelle::with_directives(root_build, &text, &directives, &default)?
+                    .unwrap_or(text);
             if pinned {
                 text = orion_core::gazelle::with_directives(root_build, &text, &pin, &profile)?
                     .unwrap_or(text);

@@ -26,13 +26,16 @@
 //! - [`runner_args`] are its arguments as bazel-gazelle's runner script
 //!   builds them.
 //! - [`FLAGS`] says what each Gazelle flag is in Orion: a run option, the root
-//!   value of a directive, or nothing Orion has.
+//!   value of a directive, or nothing Orion has, and [`ROOT_DIRECTIVES`]
+//!   whether a root directive of that key replaces the flag's value or adds
+//!   to it.
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect generate` flags that stay on the command line,
 //! what has no equivalent, and notes where `aspect generate` behaves
-//! otherwise than the target's generator; [`with_directives`] adds the
-//! directives to the root BUILD file, and [`with_language_order`] writes the
+//! otherwise than the target's generator; [`not_overridden_by_root`] leaves
+//! out those the root BUILD file already sets a value of that wins,
+//! [`with_directives`] adds the rest to it, and [`with_language_order`] writes the
 //! run order into the root `MODULE.aspect`. The parity harness derives its
 //! reference invocations from the same reading.
 
@@ -146,6 +149,101 @@ const fn directive(name: &'static str) -> Flag {
         directive: name,
         join: None,
     }
+}
+
+/// What a directive the root BUILD file already has does to the value a
+/// Gazelle flag gives the same key. Gazelle sets each key's root value from
+/// the flags first, then applies the root BUILD file's directives in file
+/// order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootDirective {
+    /// The key holds one value, and the root directive's replaces the
+    /// flag's. When `accepts` lists the values the key takes, Gazelle logs
+    /// a directive with another and keeps the flag's value.
+    Replaces {
+        accepts: Option<&'static [&'static str]>,
+    },
+    /// The root directive's values add to the flag's.
+    AddsUp,
+    /// No Gazelle directive matches the flag: the key is an Orion directive
+    /// of one value, read at the root under `# aspect:` only, the last
+    /// line's (see [`crate::config::typed_values`]).
+    AspectOnly,
+}
+
+const REPLACES: RootDirective = RootDirective::Replaces { accepts: None };
+
+/// Gazelle's proto modes, `ModeFromString` of `language/proto/config.go`.
+const PROTO_MODES: &[&str] = &[
+    "default",
+    "disable",
+    "disable_global",
+    "legacy",
+    "package",
+    "file",
+];
+
+/// Gazelle's Go naming conventions, `namingConventionFromString` of
+/// `language/go/config.go`, where the empty value resets the key to be
+/// detected again.
+const NAMING_CONVENTIONS: &[&str] = &["", "go_default_library", "import", "import_alias"];
+
+/// How a root directive meets the rule's value, for each key [`migrate`]
+/// writes a root directive of (see [`FLAGS`]), as the `Configure` methods
+/// of bazel-gazelle's configurers apply the directives, the same in v0.54.0
+/// and the pinned reference v2.0.0-beta.2 (the file of each is named
+/// below). A root `prefix` directive does not count for `go_prefix`: it
+/// replaces the prefix `-go_prefix` sets, in Gazelle and Orion alike, but
+/// the flag's prefix still picks the repositories under the main module
+/// (`CheckFlags`), so `go_prefix` is written beside it.
+pub const ROOT_DIRECTIVES: &[(&str, RootDirective)] = &[
+    // v2/config/config.go: `c.Langs = strings.Split(d.Value, ",")`.
+    ("lang", REPLACES),
+    // v2/walk/config.go, configureForWalk: `wc.validBuildFileNames = ...`,
+    // `wc.excludes = append(wc.excludes, ...)`.
+    ("build_file_name", REPLACES),
+    ("exclude", RootDirective::AddsUp),
+    // language/proto/config.go: each sets one field of the ProtoConfig.
+    (
+        "proto",
+        RootDirective::Replaces {
+            accepts: Some(PROTO_MODES),
+        },
+    ),
+    ("proto_group", REPLACES),
+    ("proto_import_prefix", REPLACES),
+    // language/go/config.go: `setBuildTags` adds to `genericTags`; the
+    // naming conventions and compilers replace their field.
+    ("build_tags", RootDirective::AddsUp),
+    (
+        "go_naming_convention",
+        RootDirective::Replaces {
+            accepts: Some(NAMING_CONVENTIONS),
+        },
+    ),
+    (
+        "go_naming_convention_external",
+        RootDirective::Replaces {
+            accepts: Some(NAMING_CONVENTIONS),
+        },
+    ),
+    ("go_proto_compilers", REPLACES),
+    ("go_grpc_compilers", REPLACES),
+    // orion/extensions/go/go.axl: `-go_prefix`, `-external`,
+    // `-go_repository_mode` and `-go_repository_module_mode`.
+    ("go_prefix", RootDirective::AspectOnly),
+    ("external", RootDirective::AspectOnly),
+    ("go_repository_mode", RootDirective::AspectOnly),
+    ("go_repository_module_mode", RootDirective::AspectOnly),
+];
+
+/// How a root directive of `key` meets the rule's value for it (see
+/// [`ROOT_DIRECTIVES`]), or None for a key setup does not know.
+pub fn root_directive(key: &str) -> Option<RootDirective> {
+    ROOT_DIRECTIVES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, r)| *r)
 }
 
 /// The flag `name`: how it takes its value and what it is.
@@ -1325,11 +1423,85 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
     m.flags.extend(args[i.min(args.len())..].iter().cloned());
 }
 
+/// Of `directives`, the root directives of a [`Migration`], those the root
+/// BUILD file `text` (at `path` in the repository at `root`) leaves for
+/// setup to write, and a note for each other it leaves out. A key that
+/// holds one value (see [`ROOT_DIRECTIVES`]) is left out when the root
+/// already sets it: in Gazelle a root directive replaces the rule's value.
+/// What counts is the last directive of the key among the file's, and the
+/// lines of the `directive_file`s it names in their place, under
+/// `# gazelle:` or `# aspect:` (only `# aspect:` for an
+/// [`RootDirective::AspectOnly`] key), with a value Gazelle accepts. The
+/// note names the key, the root's value and the rule's, unless they are
+/// the same. Fails when `text` does not parse, when a `directive_file` it
+/// names cannot be read or does not parse, and when a key is not in
+/// [`ROOT_DIRECTIVES`], since setup cannot tell whether the root's value
+/// replaces the rule's.
+pub fn not_overridden_by_root(
+    root: &Path,
+    path: &str,
+    text: &str,
+    directives: &[(String, String)],
+    profile: &bazel_starlark::Profile,
+) -> Result<(Vec<(String, String)>, Vec<String>)> {
+    use crate::directive::{self, Prefix};
+    let parsed = starlark_cst::parse_with(path, text, profile.features)
+        .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let mut set: Vec<(directive::Directive, String)> = Vec::new();
+    for d in directive::parse_stmts(&parsed.stmts) {
+        if d.key != "directive_file" {
+            set.push((d, path.to_owned()));
+            continue;
+        }
+        let file = root.join(&d.value);
+        let lines = fs::read_to_string(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|t| directive::parse_file_lines(&t))
+            .map_err(|e| anyhow::anyhow!("reading {}, a directive_file of {path}: {e}", d.value))?;
+        let from = format!("{} (a directive_file of {path})", d.value);
+        set.extend(lines.into_iter().map(|l| (l, from.clone())));
+    }
+    let mut kept = Vec::new();
+    let mut notes = Vec::new();
+    for (key, value) in directives {
+        let Some(kind) = root_directive(key) else {
+            bail!(
+                "setup cannot tell whether a root {key} directive replaces the value the rule gives it or adds to it, so it cannot write {key} {value:?}"
+            );
+        };
+        let counts = |d: &directive::Directive| match kind {
+            RootDirective::AddsUp => false,
+            RootDirective::Replaces { accepts } => {
+                accepts.is_none_or(|a| a.contains(&d.value.as_str()))
+            }
+            RootDirective::AspectOnly => d.prefix == Prefix::Aspect,
+        };
+        let Some((d, from)) = set.iter().rev().find(|(d, _)| d.key == *key && counts(d)) else {
+            kept.push((key.clone(), value.clone()));
+            continue;
+        };
+        if d.value == *value {
+            continue;
+        }
+        let line = format!("# {}{key} {}", d.prefix.as_str(), d.value);
+        let line = line.trim_end();
+        notes.push(match d.prefix {
+            Prefix::Gazelle => format!(
+                "{from} sets `{line}`, which takes the place of the rule's {key} {value:?} in Gazelle, so setup leaves that out"
+            ),
+            Prefix::Aspect => format!(
+                "{from} sets `{line}`, so setup leaves out the rule's {key} {value:?}, which Gazelle runs with, as it reads no # aspect: directives; set the directive to {value:?} to keep that"
+            ),
+        });
+    }
+    Ok((kept, notes))
+}
+
 /// The root BUILD file `text` with `# aspect:` lines for those of
 /// `directives` it does not have yet under either prefix, after its last
-/// top-level `load`, or first when it has none; None when it has them all.
-/// When `text` is formatted under `profile`, so is the result. Fails when
-/// `text` does not parse.
+/// top-level `load`, or first when it has none; None when it has them all. Setup passes the directives
+/// [`not_overridden_by_root`] keeps. When `text` is formatted under
+/// `profile`, so is the result. Fails when `text` does not parse.
 pub fn with_directives(
     path: &str,
     text: &str,
@@ -2505,6 +2677,109 @@ gazelle(
                 "-known_import: aspect generate has no equivalent",
                 "-nope: not a flag Gazelle or `aspect generate` defines",
             ]
+        );
+    }
+
+    /// Every key a flag becomes a root directive of says what a root
+    /// directive does to it.
+    #[test]
+    fn every_directive_key_says_what_a_root_directive_does_to_it() {
+        let keys = FLAGS
+            .iter()
+            .filter_map(|(_, _, f)| match f {
+                Flag::Directive { directive, .. } => Some(*directive),
+                _ => None,
+            })
+            .chain(["exclude", "build_file_name", "lang"]);
+        for key in keys {
+            assert!(root_directive(key).is_some(), "{key}");
+        }
+    }
+
+    /// A root directive of a key that holds one value replaces the rule's,
+    /// so it is left out, with a note when the values differ; one that does
+    /// not count leaves it in: of a key whose values add up, with a value
+    /// Gazelle does not accept, of an Orion-only key under `# gazelle:`, or
+    /// the root `prefix` beside `go_prefix`. The last directive of the key
+    /// counts, a `directive_file`'s lines among them.
+    #[test]
+    fn leaves_out_what_the_root_build_file_replaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "conf/directives",
+            "go_naming_convention import_alias\n",
+        );
+        let profile = bazel_starlark::profiles::default_profile();
+        let rule = |k: &str, v: &str| vec![(k.to_owned(), v.to_owned())];
+        let run = |text: &str, directives: Vec<(String, String)>| {
+            not_overridden_by_root(root, "BUILD.bazel", text, &directives, &profile).unwrap()
+        };
+        let nc = rule("go_naming_convention", "go_default_library");
+
+        let (kept, notes) = run("# gazelle:go_naming_convention import\n", nc.clone());
+        assert!(kept.is_empty());
+        assert_eq!(
+            notes,
+            [
+                "BUILD.bazel sets `# gazelle:go_naming_convention import`, which takes the place of the rule's go_naming_convention \"go_default_library\" in Gazelle, so setup leaves that out"
+            ]
+        );
+        let (kept, notes) = run("# aspect:go_naming_convention import\n", nc.clone());
+        assert!(kept.is_empty());
+        assert_eq!(
+            notes,
+            [
+                "BUILD.bazel sets `# aspect:go_naming_convention import`, so setup leaves out the rule's go_naming_convention \"go_default_library\", which Gazelle runs with, as it reads no # aspect: directives; set the directive to \"go_default_library\" to keep that"
+            ]
+        );
+        let same = "# gazelle:go_naming_convention import\n# aspect:go_naming_convention go_default_library\n";
+        assert_eq!(run(same, nc.clone()), (vec![], vec![]));
+        let (kept, notes) = run("# gazelle:directive_file conf/directives\n", nc.clone());
+        assert!(kept.is_empty());
+        assert_eq!(
+            notes,
+            [
+                "conf/directives (a directive_file of BUILD.bazel) sets `# gazelle:go_naming_convention import_alias`, which takes the place of the rule's go_naming_convention \"go_default_library\" in Gazelle, so setup leaves that out"
+            ]
+        );
+
+        for (text, directives) in [
+            ("", nc.clone()),
+            ("# gazelle:go_naming_convention bogus\n", nc.clone()),
+            ("# gazelle:exclude a\n", rule("exclude", "b")),
+            ("# gazelle:build_tags a\n", rule("build_tags", "b")),
+            ("# gazelle:go_prefix a\n", rule("go_prefix", "b")),
+            ("# gazelle:prefix a\n", rule("go_prefix", "b")),
+        ] {
+            assert_eq!(
+                run(text, directives.clone()),
+                (directives, vec![]),
+                "{text}"
+            );
+        }
+        let (kept, notes) = run("# aspect:go_prefix a\n", rule("go_prefix", "b"));
+        assert!(kept.is_empty() && notes.len() == 1, "{notes:?}");
+
+        let missing = not_overridden_by_root(
+            root,
+            "BUILD.bazel",
+            "# gazelle:directive_file nope\n",
+            &nc,
+            &profile,
+        );
+        assert!(
+            missing
+                .unwrap_err()
+                .to_string()
+                .starts_with("reading nope, a directive_file of BUILD.bazel: "),
+        );
+        let unknown =
+            not_overridden_by_root(root, "BUILD.bazel", "", &rule("nonesuch", "x"), &profile);
+        assert_eq!(
+            unknown.unwrap_err().to_string(),
+            "setup cannot tell whether a root nonesuch directive replaces the value the rule gives it or adds to it, so it cannot write nonesuch \"x\""
         );
     }
 

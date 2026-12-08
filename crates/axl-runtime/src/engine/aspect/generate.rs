@@ -388,7 +388,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// `//:gazelle`) of the repository to `aspect generate`: the `# aspect:`
     /// directives that replace its arguments go into the root BUILD file
     /// (`BUILD.bazel` is created when there is none), formatted as the file
-    /// was, and a `generate_language_order` call that runs the languages in
+    /// was, but for those whose key the root sets already, as Gazelle lets
+    /// it (see [`orion_core::gazelle::not_overridden_by_root`]), and a `generate_language_order` call that runs the languages in
     /// the target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
     /// stands in the way: an argument with no equivalent (an extension label
@@ -407,8 +408,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// setup cannot tell all the target runs (see
     /// [`orion_core::gazelle::Migration::incomplete`]), since one of them may
     /// be what it runs, and where `aspect generate`
-    /// behaves otherwise than the target's generator), `directives`
-    /// (`key value` strings), `written` (the root BUILD file's path relative
+    /// behaves otherwise than the target's generator, and the directives
+    /// the root's own replace), `directives` (`key value` strings, those
+    /// the root BUILD file takes), `written` (the root BUILD file's path relative
     /// to the root, or None when it had every directive), `order` (the
     /// language names of the call), `order_written` (`MODULE.aspect`, or
     /// None when it had that call already) and `flags` (the `aspect
@@ -417,7 +419,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// [`nothing_written`]), when the target is no Gazelle rule setup reads, its
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
-    /// root BUILD file or `MODULE.aspect` cannot be read or does not parse,
+    /// root BUILD file, a `directive_file` it names or `MODULE.aspect` cannot
+    /// be read or does not parse, a directive's key is one setup cannot tell
+    /// the root's effect on,
     /// or either cannot be opened for writing; fails too when writing one
     /// fails, saying what was written (see [`write_all`]).
     fn setup<'v>(
@@ -701,6 +705,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     let mut writes: Vec<(PathBuf, String)> = Vec::new();
     let mut written = None;
     let mut order_written = None;
+    let mut directives = m.directives.clone();
     if problems.is_empty() {
         let rel = AXL_MODULE_FILE;
         let path = env.aspect_root_dir.join(rel);
@@ -733,8 +738,16 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
             &bazel_starlark::profiles::default_profile(),
         )
         .map_err(anyhow::Error::msg)?;
-        if let Some(new) =
-            orion_core::gazelle::with_directives(&rel, &text, &m.directives, &profile)?
+        let (kept, left_out) = orion_core::gazelle::not_overridden_by_root(
+            &root,
+            &rel,
+            &text,
+            &m.directives,
+            &profile,
+        )?;
+        notes.extend(left_out);
+        directives = kept;
+        if let Some(new) = orion_core::gazelle::with_directives(&rel, &text, &directives, &profile)?
         {
             writes.push((path, new));
             written = Some(rel);
@@ -743,11 +756,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     Ok(Setup {
         problems,
         notes,
-        directives: m
-            .directives
-            .iter()
-            .map(|(k, v)| format!("{k} {v}"))
-            .collect(),
+        directives: directives.iter().map(|(k, v)| format!("{k} {v}")).collect(),
         written,
         order,
         order_written,

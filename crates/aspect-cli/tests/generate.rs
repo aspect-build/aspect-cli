@@ -12,7 +12,8 @@
 //! While watching, a rescan finds changes the file watcher did not report and
 //! prints nothing when it finds none. A root `# aspect:format_profile`
 //! directive pins the formatting profile; `aspect setup generate` moves a
-//! Gazelle target's arguments to root directives once and writes its language
+//! Gazelle target's arguments to root directives once, but for a value a root
+//! directive already replaces, and writes its language
 //! order to the root `MODULE.aspect`, counting the languages a module declares
 //! from the orion extension files an `aspect_gazelle` rule lists as ones it
 //! runs, where it lists `orion` or else after its other languages. Languages
@@ -561,6 +562,80 @@ fn setup_generate_moves_gazelle_arguments_to_root_directives() {
         out.contains("NOTE: aspect generate leaves out what .gitignore files match"),
         "{out}"
     );
+}
+
+/// A root directive of a key that holds one value replaces the rule's in
+/// Gazelle, so setup leaves the rule's out, saying so when the two differ,
+/// under `# gazelle:` or `# aspect:`. It writes the rule's value when the
+/// root does not set the key, when only a nested BUILD file does, and for a
+/// key whose values add up.
+#[test]
+fn setup_generate_leaves_out_what_a_root_directive_replaces() {
+    let rule = |arg: &str| {
+        format!(
+            "gazelle_binary(\n    name = \"bin\",\n    languages = [\"@gazelle//language/bazel/visibility\"],\n)\n\ngazelle(\n    name = \"gazelle\",\n    args = [\"{arg}\"],\n    gazelle = \":bin\",\n)\n"
+        )
+    };
+    let nc = rule("-go_naming_convention=go_default_library");
+    let written = format!("# aspect:go_naming_convention go_default_library\n\n{nc}");
+    let gazelle_note = "NOTE: BUILD.bazel sets `# gazelle:go_naming_convention import`, which takes the place of the rule's go_naming_convention \"go_default_library\" in Gazelle, so setup leaves that out\n";
+    let aspect_note = "NOTE: BUILD.bazel sets `# aspect:go_naming_convention import`, so setup leaves out the rule's go_naming_convention \"go_default_library\", which Gazelle runs with, as it reads no # aspect: directives; set the directive to \"go_default_library\" to keep that\n";
+    let cases = [
+        (
+            format!("# gazelle:go_naming_convention import\n\n{nc}"),
+            None,
+            None,
+            Some(gazelle_note),
+        ),
+        (
+            format!("# aspect:go_naming_convention import\n\n{nc}"),
+            None,
+            None,
+            Some(aspect_note),
+        ),
+        (
+            format!("# gazelle:go_naming_convention go_default_library\n\n{nc}"),
+            None,
+            None,
+            None,
+        ),
+        (nc.clone(), None, Some(written.clone()), None),
+        (
+            nc.clone(),
+            Some("# gazelle:go_naming_convention import\n"),
+            Some(written),
+            None,
+        ),
+        (
+            format!("# gazelle:exclude other\n\n{}", rule("-exclude=gen")),
+            None,
+            Some(format!(
+                "# aspect:exclude gen\n\n# gazelle:exclude other\n\n{}",
+                rule("-exclude=gen")
+            )),
+            None,
+        ),
+    ];
+    for (build, nested, want, note) in cases {
+        let mut files = vec![
+            ("MODULE.aspect", USE_VISIBILITY),
+            ("BUILD.bazel", build.as_str()),
+        ];
+        if let Some(nested) = nested {
+            files.push(("pkg/BUILD.bazel", nested));
+        }
+        let (output, out, read) = setup_gazelle(&files);
+        assert_eq!(output.status.code(), Some(0), "{out}");
+        assert_eq!(
+            read[1].as_deref(),
+            Some(want.as_deref().unwrap_or(&build)),
+            "{out}"
+        );
+        match note {
+            Some(note) => assert!(out.contains(note), "{out}"),
+            None => assert!(!out.contains("NOTE: BUILD.bazel sets"), "{out}"),
+        }
+    }
 }
 
 #[test]

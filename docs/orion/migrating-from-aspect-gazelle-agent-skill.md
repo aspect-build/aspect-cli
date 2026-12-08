@@ -102,7 +102,11 @@ Check each one. If any fails, stop and report which.
    the old generator's order, extensions included, into the root `MODULE.aspect`; it
    prints the `aspect generate` command to use from then on (with `--fix` for a
    `fix` command). Keep the call: it is the one place the run order is stated, and
-   it must name every declared language once. If it exits 1, fix what it names: a
+   it must name every declared language once. It leaves out the rule's value of a
+   key the root BUILD file already sets (Gazelle lets the root directive win) and
+   prints a note naming both: where the root's is a `# aspect:` directive, which
+   Gazelle never read, set it to the rule's value unless you mean to change the
+   output. If it exits 1, fix what it names: a
    language not declared, an extension file of the rule that no module declares
    (rewrite it at its own path, as step 2 says, and declare it here; a port at
    another path does not count), or an argument with no equivalent (stop on the

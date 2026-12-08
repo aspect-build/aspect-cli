@@ -634,6 +634,20 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
 | `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
 
+In Gazelle a root directive replaces the value a flag gives its key, so
+`aspect setup generate` leaves out the rule's value of a key the root BUILD file
+sets already, with `# gazelle:` or `# aspect:` (or in a `directive_file` it
+names), and prints a note naming the key, the root's value and the rule's. That
+holds for every key in the table but `exclude` and `build_tags`, whose root
+directives add to the flag's values, so setup writes them as well. A root
+directive Gazelle does not accept, such as `# gazelle:proto nonesuch`, does not
+count, nor does one in a BUILD file below the root. A `# aspect:` directive
+counts too, though Gazelle never read it, so the target ran with the rule's
+value: the note says so, and to set the directive to the rule's value to keep
+that. A root `# gazelle:prefix` does not replace `-go_prefix`: Gazelle still
+reads the flag's prefix for which repositories hold packages of the main module,
+so setup writes `# aspect:go_prefix` beside it.
+
 `aspect setup generate` also stops, and writes nothing, where it cannot read the
 rule exactly as Bazel and the generator do:
 
