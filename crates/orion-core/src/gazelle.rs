@@ -269,9 +269,9 @@ fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark
 /// `aspect_gazelle` macro without a `name` is named `gazelle`, its default;
 /// a rule whose `name` is not literal is none. Fails when the package's
 /// BUILD file, or the `MODULE.bazel` that names this repository, cannot be
-/// read or does not parse, when no rule has the name, when an alias's `actual` or a macro's
-/// `with_check` is not written out literally, and when an alias leads out of
-/// the package or back to itself.
+/// read or does not parse, when no rule has the name, when an alias's
+/// `actual` or a macro's `with_check` is not written out literally, and when
+/// an alias leads out of the package or back to itself.
 pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
     let Some((rel, f)) = read_package(root, pkg)? else {
         bail!("package //{pkg} has no BUILD file");
@@ -1104,8 +1104,9 @@ pub struct Migration {
     /// Whether the target may run more than [`Self::languages`] and
     /// [`Self::extension_files`] say: setup could not read the list of
     /// either, could not follow an extension to a file of this repository,
-    /// or the rule names a directory of them (`ORION_EXTENSIONS_DIR`). Each such cause is [`Self::unsupported`]. A configured
-    /// language may then be one the target runs.
+    /// or the rule names a directory of them (`ORION_EXTENSIONS_DIR`). Each
+    /// such cause is [`Self::unsupported`]. A configured language may then
+    /// be one the target runs.
     pub incomplete: bool,
     /// The root directives that replace its arguments, as `(key, value)`.
     pub directives: Vec<(String, String)>,
