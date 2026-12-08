@@ -45,6 +45,7 @@ use starlark::values::{self, NoSerialize, ProvidesStaticType, starlark_value};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -414,8 +415,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// generate` flags and directories that replace the rest). Fails, and
     /// writes nothing, when the target is no Gazelle rule setup reads, its
     /// rule or the languages it runs cannot be read (see
-    /// [`orion_core::gazelle::migrate`]), an extension does not load, or the
-    /// root BUILD file or `MODULE.aspect` does not parse.
+    /// [`orion_core::gazelle::migrate`]), an extension does not load, the
+    /// root BUILD file or `MODULE.aspect` does not parse, or either cannot
+    /// be opened for writing (see [`write_all`]).
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
@@ -553,9 +555,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 written = Some(rel);
             }
         }
-        for (path, text) in writes {
-            std::fs::write(path, text)?;
-        }
+        write_all(&writes)?;
         let heap = eval.heap();
         let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
         Ok(heap.alloc(AllocStruct([
@@ -721,6 +721,37 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
     )
 }
 
+/// Writes each of `writes`, a file's path and its new text, or none when a
+/// file cannot be opened for writing, such as a read-only one: every file is
+/// opened before any is written, and one this created is removed again.
+fn write_all(writes: &[(PathBuf, String)]) -> anyhow::Result<()> {
+    let mut opened = Vec::new();
+    for (path, text) in writes {
+        let created = !path.exists();
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+        {
+            Ok(file) => opened.push((file, text, created.then_some(path))),
+            Err(e) => {
+                for (_, _, created) in opened {
+                    if let Some(p) = created {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+                return Err(anyhow::Error::new(e).context(format!("writing {}", path.display())));
+            }
+        }
+    }
+    for (mut file, text, _) in opened {
+        file.set_len(0)?;
+        file.write_all(text.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// `path` with symbolic links resolved, or as written when it does not
 /// resolve, so two paths of one file compare equal.
 fn same_file(path: &Path) -> PathBuf {
@@ -809,6 +840,34 @@ mod tests {
             target_order(&names(&["orion", "go"]), &configured, Vec::new()),
             names(&["go"])
         );
+    }
+
+    /// A file that cannot be opened for writing (here a directory, which no
+    /// user can write as a file) leaves every file as it was, and removes
+    /// one created for the write.
+    #[test]
+    fn writes_every_file_or_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (existing, new, blocked) = (
+            tmp.path().join("MODULE.aspect"),
+            tmp.path().join("BUILD.bazel"),
+            tmp.path().join("BUILD"),
+        );
+        std::fs::write(&existing, "old text\n").unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let writes = |paths: &[&PathBuf]| -> Vec<(PathBuf, String)> {
+            paths
+                .iter()
+                .map(|p| ((*p).clone(), "new\n".to_owned()))
+                .collect()
+        };
+        let err = write_all(&writes(&[&existing, &new, &blocked])).unwrap_err();
+        assert!(format!("{err:#}").starts_with("writing "), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old text\n");
+        assert!(!new.exists());
+        write_all(&writes(&[&existing, &new])).unwrap();
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "new\n");
     }
 
     #[test]
