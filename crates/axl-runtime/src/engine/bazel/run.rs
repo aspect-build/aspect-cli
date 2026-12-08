@@ -306,11 +306,16 @@ fn runnable_methods(registry: &mut MethodsBuilder) {
     /// from, even when the build ran elsewhere through `directory`; pass
     /// them in `env` to say otherwise. `cwd` defaults to `workspace_dir`,
     /// the directory `bazel run` uses, else the directory the task was
-    /// invoked from. The command spawns in its own process group, so
-    /// cancelling its token stops everything it started.
+    /// invoked from. The command runs in the CLI's process group, as
+    /// `bazel run` runs its target; its streams are set as for any other
+    /// command. A long-lived process that must be stopped with everything
+    /// it started (a server a watch restarts) takes `process_group(0)`.
+    /// Outside the terminal's foreground group, such a process is stopped
+    /// by the kernel if it reads the terminal or changes its modes, so it
+    /// keeps the default stdin (`/dev/null`) rather than `"inherit"`.
     ///
     /// ```python
-    /// child = r.command(args = ["--port", "8080"]).stdout("piped").spawn()
+    /// child = r.command(args = ["--port", "8080"]).process_group(0).spawn()
     /// ```
     fn command<'v>(
         this: values::Value<'v>,
@@ -335,7 +340,7 @@ fn runnable_methods(registry: &mut MethodsBuilder) {
             &env,
             cwd.into_option().as_deref().map(Path::new),
         );
-        Ok(Command::from_std(cmd, true))
+        Ok(Command::from_std(cmd))
     }
 }
 
@@ -367,7 +372,7 @@ fn spawn_child(runnable: &bazel::command::run::Runnable, dirs: &Dirs, spec: Spaw
     } = spec;
     let mut cmd = runnable.command(dirs, &args, &env, cwd.as_deref());
     cmd.stdin(stdin).stdout(stdout).stderr(stderr);
-    let result = children::spawn(&mut cmd, &signals, &token, Some(0), children::Kind::Process)
+    let result = children::spawn(&mut cmd, &signals, &token, None, children::Kind::Process)
         .map(|(child, bound)| Child::from_parts(child, bound))
         .map_err(|e| {
             Failure::Internal(format!("failed to spawn {}: {e}", runnable.path.display()))
@@ -381,16 +386,26 @@ const BUILD_COMMAND: &str = "build";
 
 /// The flags both verbs add to the rc-resolved command line, and the
 /// runfiles mode the rc implies; see [`bazel::command::run::prepare_flags`].
+/// Probed on `token`; a stop that ended the probe fails as the stop.
 fn prepare_flags(
     signals: &Arc<Signals>,
+    token: &CancellationToken,
     flags: &mut Vec<String>,
     startup_flags: &[String],
 ) -> anyhow::Result<SymlinksMode> {
-    let runner = super::runner::CancellableRunner(signals);
+    let runner = super::runner::TokenRunner(signals, token);
     let server = bazel::server::Server::new(&runner, startup_flags);
-    bazel::command::run::prepare_flags(&server, flags, BUILD_COMMAND).map_err(|e| match e {
-        PrepareError::Refused(message) => RunError { message }.into(),
-        PrepareError::Other(e) => e,
+    bazel::command::run::prepare_flags(&server, flags, BUILD_COMMAND).map_err(|e| {
+        // A stop that ended its probe fails the run as the stop, as a
+        // build's server probe does.
+        crate::engine::cancellation::settle_noted_stop(signals);
+        if token.is_cancelled() && signals.root().is_cancelled() {
+            return std::io::Error::other(signals.exit_for()).into();
+        }
+        match e {
+            PrepareError::Refused(message) => RunError { message }.into(),
+            PrepareError::Other(e) => e,
+        }
     })
 }
 
@@ -422,14 +437,26 @@ fn start<'v>(
     super::require_claimed_flags(this)?;
     // `rc` is the only build input: the one given, else the active one from
     // `use_rc`, else none, in which case Bazel reads its own rc files.
-    let (mut flags, startup_flags) = match rc.or_else(|| super::read_active_rc(this)) {
+    let (mut flags, startup_flags, options) = match rc.or_else(|| super::read_active_rc(this)) {
         Some(rc) => {
-            let (startup, cmd) = rc.resolve_for_command(BUILD_COMMAND)?;
-            (cmd, startup)
+            let (startup, cmd, options) = rc.resolve_with_options(BUILD_COMMAND)?;
+            (
+                cmd,
+                startup,
+                crate::engine::option_origins::OptionOrigins::new(
+                    &options,
+                    false,
+                    &env.history.secret_values(),
+                ),
+            )
         }
-        None => (vec![], super::read_startup_flags(this)?),
+        None => (
+            vec![],
+            super::read_startup_flags(this)?,
+            crate::engine::option_origins::OptionOrigins::new(&[], true, &[]),
+        ),
     };
-    let mode = prepare_flags(&env.signals, &mut flags, &startup_flags)?;
+    let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
 
     let dirs = dirs_from_env(env);
     let labels = dirs.labels(directory.as_deref());
@@ -472,6 +499,7 @@ fn start<'v>(
         (false, vec![]),
         flags,
         startup_flags,
+        options,
         build_stdout,
         build_stderr,
         None,
@@ -853,9 +881,11 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// `bazel run` uses. `directory` moves only the build:
     /// `BUILD_WORKING_DIRECTORY` and `ASPECT_WORKING_DIRECTORY` stay the
     /// directory the task was invoked from, so a tool built from the
-    /// workspace root still acts where the user ran it. The process is its own process group bound to
-    /// `cancellation`: cancelling the token stops it and everything it
-    /// started.
+    /// workspace root still acts where the user ran it. The process runs in
+    /// the CLI's process group, as `bazel run` runs its target, bound to
+    /// `cancellation`: cancelling the token stops the process itself. To
+    /// stop everything a long-lived process starts as well, build it with
+    /// `run_all` and spawn `runnable.command(...).process_group(0)`.
     ///
     /// Returns a `Run`. `run.wait()` blocks through the build and the
     /// process and returns the process's exit status; `run.child` is the
@@ -923,7 +953,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<Run> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env_: &Env = Env::from_eval(eval)?;
-        let token = super::cancellation_token(&env_.signals, cancellation);
+        let token = super::cancellation_token(&env_.signals, cancellation)?;
         let (child_tx, child_rx) = oneshot::channel();
         let spec = SpawnSpec {
             args: args.items,
@@ -1040,7 +1070,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<Runs> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
-        let token = super::cancellation_token(&env.signals, cancellation);
+        let token = super::cancellation_token(&env.signals, cancellation)?;
         let started = start(
             this,
             env,
@@ -1100,5 +1130,94 @@ mod tests {
         is_send::<Runnable>();
         is_send::<Child>();
         is_send::<SpawnSpec>();
+    }
+
+    /// `ctx.bazel.run`'s process runs in the CLI's process group, as
+    /// `bazel run` runs its target, and cancelling its token stops it.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_process_runs_in_the_cli_group_and_stops_on_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        crate::test::default_sigint();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let signals = Signals::with_ci(false);
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("server");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho $$ > \"$PID_FILE.tmp\"\nmv \"$PID_FILE.tmp\" \"$PID_FILE\"\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pid_file = dir.path().join("pids");
+        let runnable = bazel::command::run::Runnable {
+            label: "//:server".into(),
+            workspace_name: "_main".into(),
+            exec_path: "server".into(),
+            runfiles_exec_path: "server.runfiles".into(),
+            path: script,
+            runfiles_manifest: None,
+            runfiles_dir: None,
+            workspace_dir: None,
+            args: vec![],
+            env: vec![],
+            inherited_env: vec![],
+            tags: vec![],
+            default_outputs: vec![],
+        };
+        let dirs = Dirs {
+            bazel_root: dir.path().to_path_buf(),
+            aspect_root: dir.path().to_path_buf(),
+            git_root: None,
+            cwd: dir.path().to_path_buf(),
+        };
+        let token = CancellationToken::new();
+        let (tx, mut rx) = oneshot::channel();
+        spawn_child(
+            &runnable,
+            &dirs,
+            SpawnSpec {
+                args: vec![],
+                env: vec![("PID_FILE".into(), Some(pid_file.display().to_string()))],
+                cwd: None,
+                stdin: Stdio::null(),
+                stdout: Stdio::null(),
+                stderr: Stdio::null(),
+                token: token.clone(),
+                signals,
+                tx,
+            },
+        );
+        let _child = rx.try_recv().unwrap().expect("spawned");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() {
+            assert!(Instant::now() < deadline, "the script never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::getpgid(pid) },
+            unsafe { libc::getpgrp() },
+            "runs in the CLI's group"
+        );
+        token.cancel();
+        // Reaped here, so a zombie does not read as still running.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut reaped = false;
+        while !reaped && Instant::now() < deadline {
+            reaped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } == pid;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !reaped {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(reaped, "the process outlived the cancel");
     }
 }

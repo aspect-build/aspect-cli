@@ -119,7 +119,9 @@ is one. With `appearance` `auto`, the CLI looks in this order:
    known, and the theme's fixed colours apply.
 2. What the terminal itself reports: the full-screen console asks it (OSC 11)
    when it takes the screen, and the theme is resolved again with the answer
-   (`learn_background` in `crates/axl-runtime/src/theme.rs`). Known, as above.
+   (`learn_background` in `crates/axl-runtime/src/theme.rs`). A run the TUI
+   starts takes the background the TUI's terminal reported (`ASPECT_BRIDGE`'s
+   `bg`). Known, as above.
 3. The system's light or dark preference (macOS `AppleInterfaceStyle`, read in
    process), except on a CI host or over SSH, where the system is not the
    viewer's. It picks the variant, but a terminal often differs from the
@@ -191,7 +193,8 @@ and the role keeps its parent's value. A misspelt role gets a "did you mean".
 **Core**, which a theme author fills in: `text` (never painted), `muted`
 (routine and secondary text), `subtle` (chrome: separators, borders), `accent`
 (Aspect's voice), `info` (`@muted`), `success`, `warning`, `error`,
-`link.hover`, `selection` and `hover` (full-screen backgrounds).
+`link.hover`, `selection`, `hover`, `input`, `chosen` and `cursor`
+(full-screen backgrounds).
 
 **Derived**, from the core roles in `_base`:
 
@@ -205,8 +208,11 @@ and the role keeps its parent's value. A misspelt role gets a "did you mean".
 | `prompt` | interactive questions |
 | `marker`, `scrollbar`, `border` | the full-screen console's peek marker and current match, scrollbar thumb, and boxes |
 | `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every theme, so it reads as a bar on any background |
-| `active` | the shown tab, the chosen row, a toggle that is on (reverse, without bold) |
-| `hover`, `selection` | the tab under the pointer; the mouse selection |
+| `active` | a toggle that is on, the current search match (reverse, without bold) |
+| `chosen` | the shown tab and the chosen row of a list (History, Workspaces, Failures): a blue-grey background, the text in its own colours; reverse where no background colour can be drawn |
+| `cursor` | the prompt's cursor: a grey background under the character, dimmer than reverse video; reverse where no background colour can be drawn |
+| `hover`, `selection` | the tab, or the row a click opens (an input line, a History or Workspaces row), under the pointer: a background a little lighter than `input`'s, a highlight only (a link is underlined instead; where no background can be drawn the tab is underlined and the row has only the pointer's shape); the mouse selection |
+| `input` | the full-screen UI's input lines (its prompt), set apart by a background a little lighter (dark themes) or darker (light themes) than the terminal's, fainter than `hover`; bold where no background colour can be drawn (16 colours, `mono`, `ansi`, the background unknown) |
 | `search.current`, `search.match` | the current search match; the other matches |
 | `header` | a heading drawn without a fill |
 | `link` | a link the CLI makes to a web page (`https://…`), on any line, Bazel's and tools' included: the accent, underlined, so it reads as a hyperlink |
@@ -235,7 +241,7 @@ to a role above, so no theme has to set them:
 | `phase.title` | `@highlight` | a phase heading's title: `Build` |
 | `phase.update` | `@muted` | an update's `▹` |
 | `phase.text` | `@text` | an update's text |
-| `verdict.success`, `verdict.failure`, `verdict.cancelled` | `@success`, `@error`, `@warning` | the verdict's `✓` or `✗`; `cancelled` for a run cancelled (Ctrl+C, SIGTERM) before it concluded that exited non-zero, whatever the code |
+| `verdict.success`, `verdict.failure`, `verdict.cancelled` | `@success`, `@error`, `@warning` | the verdict's `✓`, `✗` or `■`, and the TUI's `■` for a cancelled run; `cancelled` for a run cancelled (Ctrl+C, SIGTERM) before it concluded that exited non-zero, whatever the code |
 | `verdict.verb` | `@highlight` | the verdict's `Passed`, `Flagged`, `Failed` or `Cancelled` |
 
 **Bazel's own**, used when `bazel` is `shared`. Only the opening colour of the

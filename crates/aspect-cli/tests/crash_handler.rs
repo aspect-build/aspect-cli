@@ -14,10 +14,9 @@
 
 mod common;
 
-use common::aspect_cli;
 use std::os::fd::FromRawFd;
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// How long to wait for a spawned crash to land. Generous because the debug
 /// binary this suite spawns is large and unoptimized: ~2.5s just to reach
@@ -25,7 +24,7 @@ use std::process::{Command, Output};
 const CRASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn run_with_trigger(kind: &str, extra_env: &[(&str, &str)]) -> Output {
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.env("ASPECT_INTERNAL_TEST_CRASH", kind);
     for (k, v) in extra_env {
         cmd.env(k, v);
@@ -183,7 +182,7 @@ fn crash_log_is_written_when_stderr_blocks() {
     }
     set_nonblocking(write_fd, false);
 
-    let mut child = Command::new(aspect_cli())
+    let mut child = common::aspect_command()
         .env("ASPECT_INTERNAL_TEST_CRASH", "segv")
         .env("ASPECT_CRASH_LOG", path.to_str().unwrap())
         // SAFETY: `Stdio` takes ownership of the duplicate, leaving the

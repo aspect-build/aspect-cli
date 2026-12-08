@@ -65,6 +65,22 @@ pub struct FileSink {
     /// Write the stream through a [`Trim`], as it would have been without the
     /// actions the CLI asked Bazel for, instead of every event.
     pub trim: bool,
+    /// Flush after every event, for a reader following the file as it is
+    /// written; otherwise it is written a buffer at a time.
+    pub flush_each: bool,
+    /// Values this copy keeps nowhere, replaced in every event that holds
+    /// one, an event that cannot be rid of one left out
+    /// ([`super::redact::scrub_encoded`]): the run's secrets, for the copy
+    /// a screen shows (the task history's). The stream itself, and every
+    /// other sink, is unscrubbed of them; the CLI's flag redaction still
+    /// applies there.
+    pub scrub_secrets: Vec<String>,
+    /// Write each event as a screen shows it, for the copy a screen shows
+    /// (the task history's): its command lines, options, action command
+    /// lines, build metadata, workspace status and make variables redacted
+    /// as any shown command line is ([`super::redact::redact_event_shown`]),
+    /// before `scrub_secrets`.
+    pub redact_as_shown: bool,
 }
 
 impl FileSink {
@@ -74,6 +90,9 @@ impl FileSink {
             path,
             signal,
             trim: false,
+            flush_each: false,
+            scrub_secrets: vec![],
+            redact_as_shown: false,
         }
     }
 }
@@ -98,6 +117,45 @@ struct Mirror {
     /// Set for a trimmed sink, which is written the frames it lets through
     /// instead of the raw bytes.
     trim: Option<Trim>,
+    /// [`FileSink::flush_each`].
+    flush_each: bool,
+    /// [`FileSink::scrub_secrets`], each with its search built once.
+    scrubber: super::redact::Scrubber,
+    /// [`FileSink::redact_as_shown`].
+    redact_as_shown: bool,
+}
+
+/// What a sink writes of `envelope`: the event as a screen shows it, with
+/// `redact_as_shown` ([`FileSink::redact_as_shown`]), then scrubbed of
+/// `scrubber`'s secrets; the bytes as they came where neither changes them,
+/// None to leave it out. `given` is the event as Bazel wrote it, encoded,
+/// where the stream's rules changed it, so the copy a screen shows reads
+/// that too ([`super::redact::redact_event_shown`]).
+fn kept_bytes<'e>(
+    envelope: &'e BuildEventEnvelope,
+    given: Option<&Bytes>,
+    redact_as_shown: bool,
+    scrubber: &super::redact::Scrubber,
+) -> Option<std::borrow::Cow<'e, [u8]>> {
+    use super::redact::Scrubbed;
+    use std::borrow::Cow;
+    let rewritten = redact_as_shown
+        .then(|| {
+            let given = given
+                .and_then(|b| axl_proto::build_event_stream::BuildEvent::decode(b.clone()).ok());
+            super::redact::redact_event_shown(&envelope.event, given.as_ref())
+        })
+        .flatten()
+        .map(|event| event.encode_to_vec());
+    let bytes: &[u8] = rewritten.as_deref().unwrap_or(&envelope.encoded);
+    match super::redact::scrub_encoded(bytes, scrubber) {
+        Scrubbed::Kept => Some(match rewritten {
+            Some(bytes) => Cow::Owned(bytes),
+            None => Cow::Borrowed(&envelope.encoded[..]),
+        }),
+        Scrubbed::Rewritten(bytes) => Some(Cow::Owned(bytes)),
+        Scrubbed::Dropped => None,
+    }
 }
 
 impl Mirror {
@@ -113,8 +171,16 @@ impl Mirror {
         self.signal.is_complete()
     }
 
+    /// Write one event's `bytes`, flushed with it for a sink that is
+    /// followed ([`FileSink::flush_each`]), so its reader has each event as
+    /// it comes, not a buffer's worth later.
     fn write(&mut self, bytes: &[u8]) {
-        if let Some(Err(e)) = self.out.as_mut().map(|out| out.write_all(bytes)) {
+        let flush = self.flush_each;
+        let wrote = self.out.as_mut().map(|out| {
+            out.write_all(bytes)
+                .and_then(|()| if flush { out.flush() } else { Ok(()) })
+        });
+        if let Some(Err(e)) = wrote {
             self.fail(format!("write failed: {e}"));
         }
     }
@@ -131,9 +197,13 @@ impl Mirror {
             return;
         };
         let mut frame = Vec::new();
+        let (redact_as_shown, scrubber) = (self.redact_as_shown, &self.scrubber);
         push(&mut trim, &mut |envelope| {
-            prost::encoding::encode_varint(envelope.encoded.len() as u64, &mut frame);
-            frame.extend_from_slice(&envelope.encoded);
+            let Some(encoded) = kept_bytes(&envelope, None, redact_as_shown, scrubber) else {
+                return;
+            };
+            prost::encoding::encode_varint(encoded.len() as u64, &mut frame);
+            frame.extend_from_slice(&encoded);
         });
         self.trim = Some(trim);
         if !frame.is_empty() {
@@ -152,6 +222,9 @@ impl Mirrors {
                     signal: sink.signal,
                     out: None,
                     trim: sink.trim.then(Trim::new),
+                    flush_each: sink.flush_each,
+                    scrubber: super::redact::Scrubber::new(sink.scrub_secrets),
+                    redact_as_shown: sink.redact_as_shown,
                 })
                 .collect(),
         };
@@ -180,13 +253,24 @@ impl Mirrors {
         }
     }
 
-    /// Write one event, `bytes` being its length-delimited frame.
-    fn write(&mut self, bytes: &[u8], envelope: &Arc<BuildEventEnvelope>) {
+    /// Write one event, `bytes` being its length-delimited frame and `given`
+    /// the event as Bazel wrote it, where the stream's rules changed it
+    /// ([`kept_bytes`]; a trimmed sink reads the event as streamed alone).
+    fn write(&mut self, bytes: &[u8], envelope: &Arc<BuildEventEnvelope>, given: Option<&Bytes>) {
         for m in &mut self.sinks {
             if m.trim.is_some() {
                 m.write_trimmed(|trim, out| trim.push(envelope.clone(), &mut |e| out(e)));
             } else {
-                m.write(bytes);
+                match kept_bytes(envelope, given, m.redact_as_shown, &m.scrubber) {
+                    Some(std::borrow::Cow::Borrowed(_)) => m.write(bytes),
+                    Some(std::borrow::Cow::Owned(kept)) => {
+                        let mut frame = Vec::with_capacity(kept.len() + 5);
+                        prost::encoding::encode_varint(kept.len() as u64, &mut frame);
+                        frame.extend_from_slice(&kept);
+                        m.write(&frame);
+                    }
+                    None => {}
+                }
             }
         }
     }
@@ -311,7 +395,8 @@ impl BuildEventStream {
 
                 let payload = frame.payload_bytes();
                 let mut event = frame.event;
-                let mut changed = redact_event(&mut event);
+                let redacted = redact_event(&mut event);
+                let mut changed = redacted;
                 let len = if changed {
                     event.encoded_len()
                 } else {
@@ -330,10 +415,10 @@ impl BuildEventStream {
                     }
                     (Bytes::from(event.encode_to_vec()), &reencode_buf[..])
                 } else {
-                    (payload, &frame.raw[..])
+                    (payload.clone(), &frame.raw[..])
                 };
                 let envelope = Arc::new(BuildEventEnvelope { event, encoded });
-                mirrors.write(frame_bytes, &envelope);
+                mirrors.write(frame_bytes, &envelope, redacted.then_some(&payload));
                 broadcaster.send(envelope);
             }
 
@@ -1004,6 +1089,37 @@ mod tests {
         Rig::of(BuildEventStream::new(), client, client, sinks)
     }
 
+    /// A followed sink has each event on disk once the reader has passed
+    /// it on; any other is written a buffer at a time.
+    #[test]
+    fn only_a_followed_file_sink_is_flushed_per_event() {
+        let events = [started(), plain(false)];
+        let client = sleeper();
+        let (followed, (path, signal)) = file_sink();
+        let (buffered, (plain_path, plain_signal)) = file_sink();
+        let rig = sinks_rig(
+            client.id(),
+            vec![
+                FileSink {
+                    flush_each: true,
+                    ..FileSink::new(path, signal)
+                },
+                FileSink::new(plain_path, plain_signal),
+            ],
+        );
+        rig.attempt(&events);
+        rig.recv(events.len());
+        assert_eq!(std::fs::read(&followed).unwrap(), encoded_all(&events));
+        assert!(std::fs::read(&buffered).unwrap().is_empty());
+        rig.append(&encoded(&plain(true)));
+        let (joined, _, _) = rig.finish();
+        stop(client);
+        assert_eq!(joined, Ok(()));
+        let all = [started(), plain(false), plain(true)];
+        assert_eq!(take_sink(&followed), encoded_all(&all));
+        assert_eq!(take_sink(&buffered), encoded_all(&all));
+    }
+
     #[test]
     fn a_trimmed_file_sink_loses_only_the_successful_actions() {
         let events = [
@@ -1022,6 +1138,9 @@ mod tests {
                     path,
                     signal,
                     trim: true,
+                    flush_each: false,
+                    scrub_secrets: vec![],
+                    redact_as_shown: false,
                 },
                 FileSink::new(whole_path, whole_signal),
             ],
@@ -1055,6 +1174,9 @@ mod tests {
                 path,
                 signal,
                 trim: true,
+                flush_each: false,
+                scrub_secrets: vec![],
+                redact_as_shown: false,
             }],
         );
         rig.attempt(&first);

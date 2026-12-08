@@ -49,7 +49,7 @@ load(
 load("@aspect//bazel/console.axl", "bazel_console")
 load("@aspect//bazel/exec_log.axl", "bazel_exec_log")
 load("@aspect//bazel/flags.axl", "bazel_flags")
-load("@aspect//bazel/rc.axl", "bazel_rc")
+load("@aspect//bazel/rc.axl", "bazel_rc", "flags_and_origins")
 load("@aspect//bazel/trait.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "exit_code_of", "may_retry", "retry_attempts")
 load("../private/lib/text.axl", "join_url")
 
@@ -97,6 +97,8 @@ _Invocation = record(
     dropped = field(list[str]),
     # A flag, or a `(flag, version constraint)` pair the spawn resolves.
     rc_flags = field(list[str | (str, str)]),
+    # Where each of `rc_flags` came from, its `flag_origins` label.
+    rc_flag_origins = field(list[str]),
     results_url = field(str),
     bazel_streams_bes = field(bool),
     announce_version = field(bool),
@@ -184,10 +186,11 @@ def tty_flags(capturing: bool, stdout_is_tty: bool) -> list[str]:
         return []
     return ["--isatty=" + str(int(stdout_is_tty))]
 
-def _resolve(ctx, command: str) -> _Invocation:
+def _resolve(ctx, command: str, checked_sidecars: list = []) -> _Invocation:
     """Shared constructor for `build` / `test`. Reads everything a feature injected
     on the trait (BES backends, the `rc_flags` hooks); the bazel core knows
-    nothing about deployments or Aspect auth."""
+    nothing about deployments or Aspect auth. `checked_sidecars` are the sidecar
+    commands the task will certainly run under the rc (see `bazel_rc.setup`)."""
     trait = ctx.traits[BazelTrait]
 
     # Base (default) flags, prepended so user --bazel-flag overrides win.
@@ -199,7 +202,7 @@ def _resolve(ctx, command: str) -> _Invocation:
 
     # Resolve flags → parse_rc → use_rc → announce-rc disclosure. The rc set by
     # use_rc drives the health check (in results.setup) and every spawn below.
-    rc = bazel_rc.setup(ctx, command, base_flags = base_flags)
+    rc = bazel_rc.setup(ctx, command, base_flags = base_flags, checked_sidecars = checked_sidecars)
 
     # The capture asks Bazel for curses, colour and progress, after the
     # user's flags; the user's own `--curses`, `--color` and
@@ -223,10 +226,10 @@ def _resolve(ctx, command: str) -> _Invocation:
 
     # Post-rc flag hooks: features (e.g. deployment auth) inject flags computed
     # from the resolved rc; appended to each spawn after rc expansion.
-    rc_flags = bazel_rc.hook_flags(ctx, rc, command)
+    hook_flags = bazel_rc.hook_flags(ctx, rc, command)
 
     patterns, pattern_flags = resolve_targets(ctx, rc, command)
-    rc_flags.extend(pattern_flags)
+    own_flags = list(pattern_flags)
 
     # The advertised build-result viewer; reaches the CI surfaces through the
     # results handle. Only Bazel's own BES module reads `--bes_results_url` (to
@@ -234,10 +237,11 @@ def _resolve(ctx, command: str) -> _Invocation:
     # id), so the flag rides only that path — the CLI-streamed path announces
     # the URL itself. A value the user already set is never overridden.
     results_url = advertised_results_url(trait.bes_results_sources, rc, sinks, command)
-    rc_flags.extend(bes_results_url_flag(trait.bes_results_sources, rc, command))
+    own_flags.extend(bes_results_url_flag(trait.bes_results_sources, rc, command))
 
     max_attempts = retry_attempts(ctx)
-    rc_flags.extend(bazel_flags.eviction_retries(ctx, rc, command, max_attempts))
+    own_flags.extend(bazel_flags.eviction_retries(ctx, rc, command, max_attempts))
+    (rc_flags, rc_flag_origins) = flags_and_origins(hook_flags = hook_flags, own_flags = own_flags)
 
     return _Invocation(
         ctx = ctx,
@@ -248,6 +252,7 @@ def _resolve(ctx, command: str) -> _Invocation:
         sinks = sinks,
         dropped = dropped,
         rc_flags = rc_flags,
+        rc_flag_origins = rc_flag_origins,
         results_url = results_url,
         bazel_streams_bes = bes_streamed_by_bazel(trait.bes_results_sources, rc, command),
         announce_version = announce_version,
@@ -312,6 +317,8 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
     # handle binds to exactly one build.
     xl = bazel_exec_log.open(inv.trait)
 
+    (call_flags, call_flag_origins) = flags_and_origins(own_flags = _capture_flags(inv.output_processor) + extra_flags)
+
     def start():
         if inv.command == "test":
             return inv.ctx.bazel.test(
@@ -322,7 +329,8 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 announce_version = inv.announce_version,
                 announce_command = inv.announce_command,
                 output = inv.output_processor,
-                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                flags = inv.rc_flags + call_flags,
+                flag_origins = inv.rc_flag_origins + call_flag_origins,
                 *inv.patterns
             )
         else:
@@ -334,7 +342,8 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 announce_version = inv.announce_version,
                 announce_command = inv.announce_command,
                 output = inv.output_processor,
-                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                flags = inv.rc_flags + call_flags,
+                flag_origins = inv.rc_flag_origins + call_flag_origins,
                 aspects = aspects,
                 *inv.patterns
             )
@@ -428,9 +437,9 @@ def _do_finish(inv: _Invocation, w) -> None:
     for handler in inv.trait.build_end:
         handler(inv.ctx, code)
 
-def _handle(ctx, command: str):
+def _handle(ctx, command: str, checked_sidecars: list = []):
     """Build the immutable config, then a handle of thin forwarders over it."""
-    inv = _resolve(ctx, command)
+    inv = _resolve(ctx, command, checked_sidecars = checked_sidecars)
     return struct(
         rc = inv.rc,
         targets = inv.patterns,
@@ -449,9 +458,12 @@ def _build(ctx):
     """High-level `bazel build` invocation handle. See module docstring."""
     return _handle(ctx, "build")
 
-def _test(ctx):
-    """High-level `bazel test` invocation handle. See module docstring."""
-    return _handle(ctx, "test")
+def _test(ctx, checked_sidecars: list = []):
+    """High-level `bazel test` invocation handle. See module docstring.
+    `checked_sidecars` are the sidecar commands the task will certainly run under
+    the rc (`info` for a coverage report), whose own `--config`s are checked
+    up front (see `bazel_rc.setup`)."""
+    return _handle(ctx, "test", checked_sidecars = checked_sidecars)
 
 def _args(phrase: str) -> dict:
     """The command-agnostic CLI args every Bazel-spawning task registers (splat

@@ -30,14 +30,14 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
+use common::base_env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// Run `aspect setup bazelrc <args>` with `home` as the home directory and a cwd
 /// of `cwd`, against an environment that names the endpoints itself.
 fn setup_bazelrc(home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    with_stub_bazel(&mut Command::new(aspect_cli()))
+    with_stub_bazel(&mut common::aspect_command())
         .arg("setup")
         .arg("bazelrc")
         .args(args)
@@ -194,7 +194,7 @@ fn a_workflows_runner_leaves_only_the_rc_pair_behind() {
     let job_tmpdir = tempfile::tempdir().expect("temp job tmpdir");
 
     let run = || {
-        with_stub_bazel(&mut Command::new(aspect_cli()))
+        with_stub_bazel(&mut common::aspect_command())
             .args(["setup", "bazelrc"])
             .current_dir(cwd.path())
             .env("HOME", home.path())
@@ -273,7 +273,7 @@ fn setup_bazelrc_unconfigured(home: &Path, cwd: &Path, ci: bool, args: &[&str]) 
 /// The same run, unspawned, for a test that adds to its environment — a
 /// credential, say, which is what `--remote=auto` looks for.
 fn unconfigured_cmd(home: &Path, cwd: &Path, ci: bool, args: &[&str]) -> Command {
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     with_stub_bazel(&mut cmd);
     cmd.args(["setup", "bazelrc"])
         .args(args)
@@ -1047,7 +1047,7 @@ fn a_workflows_runner_writes_its_rc_even_when_the_checkout_owns_one() {
     let job_tmpdir = tempfile::tempdir().expect("temp job tmpdir");
     checkout_owning_its_rc(workspace.path());
 
-    let out = with_stub_bazel(&mut Command::new(aspect_cli()))
+    let out = with_stub_bazel(&mut common::aspect_command())
         .args(["setup", "bazelrc"])
         .current_dir(workspace.path())
         .env("HOME", home.path())

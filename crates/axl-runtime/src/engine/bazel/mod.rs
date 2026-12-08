@@ -64,7 +64,9 @@ use wrappers::ExecLogSink;
 /// (`output::pace_to_user`).
 /// An `output` the call gives is used as it is, its flags appended after
 /// `flags` too (unless the call already carries them), as it was made for
-/// them.
+/// them. Also returns those capture flags when the call carried them, so
+/// they are among the call's own options; none where the console appended
+/// its flags itself or there is none.
 /// A processor with an `intercept` stage needs `BazelTrait.output_intercept`
 /// hooks to answer its lines.
 fn console_for<'v>(
@@ -74,8 +76,9 @@ fn console_for<'v>(
     flags: &mut Vec<String>,
     command: &str,
     eval: &mut Evaluator<'v, '_, '_>,
-) -> anyhow::Result<Option<bazel::console::Config>> {
+) -> anyhow::Result<(Option<bazel::console::Config>, Vec<&'static str>)> {
     let from_trait = output::TraitConsole::of(eval);
+    let mut carried = Vec::new();
     let config = match (output, &from_trait) {
         (Some(mut config), _) => {
             let extra: Vec<String> = config
@@ -89,6 +92,8 @@ fn console_for<'v>(
             output::pace_to_user(&mut config, &flags[..at.unwrap_or(flags.len())], command);
             if at.is_none() {
                 flags.extend(extra);
+            } else {
+                carried = config.bazel_flags();
             }
             Some(config)
         }
@@ -130,7 +135,7 @@ fn console_for<'v>(
              answer, and this task has none: add a hook, or leave the stage out"
         );
     }
-    Ok(config)
+    Ok((config, carried))
 }
 
 /// Resolve the `(stdout, stderr)` `Stdio` slots from the Starlark args.
@@ -271,19 +276,19 @@ fn resolve_rc_version(
 }
 
 /// Resolve a mixed list of plain flags and conditional `(flag, constraint)` tuples into
-/// a `Vec<String>`. Plain flags are always included; conditional flags are
-/// included only when [`constraint_matches`] holds for `version`.
+/// the flags kept, each with its index in `items`. Plain flags are always included;
+/// conditional flags are included only when [`constraint_matches`] holds for `version`.
 fn resolve_flags<'v>(
     items: &[Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>],
     version: Option<&semver::Version>,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<(usize, String)>> {
     let mut result = Vec::with_capacity(items.len());
-    for item in items {
+    for (at, item) in items.iter().enumerate() {
         match item {
-            Either::Left(s) => result.push(s.as_str().to_string()),
+            Either::Left(s) => result.push((at, s.as_str().to_string())),
             Either::Right((flag, constraint)) => {
                 if constraint_matches(constraint.as_str(), version)? {
-                    result.push(flag.as_str().to_string());
+                    result.push((at, flag.as_str().to_string()));
                 }
             }
         }
@@ -304,7 +309,7 @@ fn resolve_gated_flags<'v>(
     items: &[Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>],
     startup: &[String],
     known: Option<&semver::Version>,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<(usize, String)>> {
     if !items.iter().any(|f| f.is_right()) {
         return resolve_flags(items, None);
     }
@@ -415,6 +420,7 @@ impl<'v> values::StarlarkValue<'v> for FrozenBazel {
 }
 
 pub(crate) use bazel::command::stderr_detail;
+pub use build::flush_build_events_each;
 pub(crate) use output::console_trait;
 
 /// The startup flags for an invocation: sourced from the active `Bazelrc`
@@ -471,10 +477,109 @@ fn effective_rc<'v>(
     read_active_rc(this)
 }
 
-/// Assemble `(command_flags, startup_flags)` for `command`: when a `Bazelrc`
-/// is in effect, expand it and append the per-call `flags=` as extras (auto
+/// What a Bazel call runs with ([`resolve_invocation_flags`]).
+struct ResolvedInvocation {
+    /// Its command flags.
+    flags: Vec<String>,
+    /// Its startup flags.
+    startup: Vec<String>,
+    /// Each option it gets with where it came from, for the history and the
+    /// TUI, when asked for: the rc's
+    /// ([`bazel::rc::Bazelrc::resolve_with_options`]), then the per-call
+    /// `flags =`, each with its `flag_origins` label ([`call_options`]).
+    /// Without an rc, the `flags =` alone.
+    options: Vec<bazel::rc::RenderedOption>,
+    /// Where the call's own `flags =` start in `options`, past the rc's.
+    call_from: usize,
+    /// Whether no rc was rendered, so Bazel reads rc files the CLI never
+    /// sees.
+    rc_read_by_bazel: bool,
+}
+
+impl ResolvedInvocation {
+    /// Leave out the options that are a console's own capture flags, which
+    /// the call's `flags =` carried (`console_for`'s `carried`), as the
+    /// runtime's own spawn flags are: among the call's options (past the
+    /// rc's, `call_from`), the first run of options added by the task equal
+    /// to them, in order, where `console_for` found them.
+    fn drop_console_flags(&mut self, carried: &[&str]) {
+        if carried.is_empty() {
+            return;
+        }
+        let call = &self.options[self.call_from..];
+        let run = call.windows(carried.len()).position(|w| {
+            w.iter()
+                .zip(carried)
+                .all(|(o, flag)| o.origin == bazel::rc::Origin::CallFlags && o.option == *flag)
+        });
+        if let Some(at) = run {
+            let start = self.call_from + at;
+            self.options.drain(start..start + carried.len());
+        }
+    }
+}
+
+/// Fail unless `labels`, a call's `flag_origins`, is empty or one label per
+/// flag of its `count` flags, every one a label `parse_rc` takes; checked
+/// before version gates drop any flag, so a gated-out flag's label is held to
+/// the same.
+fn check_flag_origins(labels: &[String], count: usize) -> anyhow::Result<()> {
+    if !labels.is_empty() && labels.len() != count {
+        let noun =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        anyhow::bail!(
+            "flag_origins has {} for {}; give one per flag",
+            noun(labels.len(), "label", "labels"),
+            noun(count, "flag", "flags")
+        );
+    }
+    for (at, label) in labels.iter().enumerate() {
+        bazel::rc::Origin::from_label(label)
+            .map_err(|e| anyhow::anyhow!("flag_origins[{at}]: {e}"))?;
+    }
+    Ok(())
+}
+
+/// `extras`, a call's own `flags =` that apply (each with its index in the
+/// call's `flags`), as options, each with the origin its label in `labels`
+/// names (`parse_rc`'s labels, checked by [`check_flag_origins`]), added by
+/// the task ([`bazel::rc::Origin::CallFlags`]) where `labels` is empty. A
+/// two-token option is listed as one option, with the first token's origin,
+/// as the rc's options are ([`bazel::rc::listed_pair`]): a long `--flag value`
+/// as `--flag=value`, a short `-c opt` as `-c opt`.
+fn call_options(
+    extras: &[(usize, String)],
+    labels: &[String],
+) -> anyhow::Result<Vec<bazel::rc::RenderedOption>> {
+    let origin = |at: usize| -> anyhow::Result<bazel::rc::Origin> {
+        match labels.get(at) {
+            None => Ok(bazel::rc::Origin::CallFlags),
+            Some(label) => bazel::rc::Origin::from_label(label).map_err(|e| anyhow::anyhow!(e)),
+        }
+    };
+    let mut options = Vec::new();
+    let mut extras = extras.iter().peekable();
+    while let Some((at, extra)) = extras.next() {
+        let mut option = extra.clone();
+        if let Some((_, value)) = extras.next_if(|(_, next)| bazel::rc::reads_as_value(extra, next))
+        {
+            option = bazel::rc::listed_pair(extra, value);
+        }
+        options.push(bazel::rc::RenderedOption {
+            option,
+            origin: origin(*at)?,
+            requested_by: Vec::new(),
+        });
+    }
+    Ok(options)
+}
+
+/// Assemble what `command` runs with: when a `Bazelrc` is in effect, expand
+/// it and append the per-call `flags=` as extras (auto
 /// `--ignore_all_rc_files`); otherwise the raw `flags=` and no startup flags
-/// (Bazel reads its own rc).
+/// (Bazel reads its own rc). Given `flag_origins` (the call's labels, one
+/// per flag, or an empty list for all added by the task), also each option and where
+/// it came from, from the same expansion ([`ResolvedInvocation::options`]).
 ///
 /// Version-gated `flags=` are resolved against the rc's version, else the
 /// running Bazel's (see [`resolve_gated_flags`]). Shared by every Bazel
@@ -486,30 +591,71 @@ fn resolve_invocation_flags<'v>(
     command: &str,
     rc_param: NoneOr<values::Value<'v>>,
     flags: &[Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>],
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    match effective_rc(this, rc_param) {
-        Some(rc) => {
-            let (startup, mut cmd) = rc.resolve_for_command(command)?;
-            cmd.extend(resolve_gated_flags(signals, flags, &startup, rc.version())?);
-            Ok((cmd, startup))
-        }
-        None => {
-            let extras = resolve_gated_flags(signals, flags, &[], None)?;
-            Ok((extras, Vec::new()))
-        }
+    flag_origins: Option<&[String]>,
+) -> anyhow::Result<ResolvedInvocation> {
+    if let Some(labels) = flag_origins {
+        check_flag_origins(labels, flags.len())?;
     }
+    let rc = effective_rc(this, rc_param);
+    let (startup, mut cmd, mut options) = match (&rc, flag_origins) {
+        (Some(rc), Some(_)) => rc.resolve_with_options(command)?,
+        (Some(rc), None) => {
+            let (startup, cmd) = rc.resolve_for_command(command)?;
+            (startup, cmd, Vec::new())
+        }
+        (None, _) => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let extras = resolve_gated_flags(
+        signals,
+        flags,
+        &startup,
+        rc.as_ref().and_then(|rc| rc.version()),
+    )?;
+    let call_from = options.len();
+    if let Some(labels) = flag_origins {
+        options.extend(call_options(&extras, labels)?);
+    }
+    cmd.extend(extras.into_iter().map(|(_, flag)| flag));
+    Ok(ResolvedInvocation {
+        flags: cmd,
+        startup,
+        options,
+        call_from,
+        rc_read_by_bazel: rc.is_none(),
+    })
 }
 
 /// The token a spawn is bound to: the one passed as `cancellation =`, else
-/// the run's root.
+/// the run's root. With none passed and the root cancelled already (a stop
+/// that came before the call), no Bazel starts: the task's exit instead
+/// (`Signals::exit_for`), which `invocation.axl` reads as
+/// `BazelSpawnCancelled`, rather than a client that builds on, uncancelled,
+/// until the CLI exits.
 fn cancellation_token(
     signals: &cancellation::Signals,
     token: NoneOr<&cancellation::Token>,
-) -> tokio_util::sync::CancellationToken {
+) -> anyhow::Result<tokio_util::sync::CancellationToken> {
     match token.into_option() {
-        Some(token) => token.inner().clone(),
-        None => signals.default_binding(),
+        Some(token) => Ok(token.inner().clone()),
+        None if signals.root().is_cancelled() => {
+            Err(std::io::Error::other(signals.exit_for()).into())
+        }
+        None => Ok(signals.root().clone()),
     }
+}
+
+/// `flags` with each given the origin its label in `origins` names (see
+/// `parse_rc`), checked as a call's are ([`check_flag_origins`]); all left
+/// unspecified when `origins` is empty.
+fn with_origins(
+    mut flags: Vec<bazel::rc::RcOption>,
+    origins: &[String],
+) -> anyhow::Result<Vec<bazel::rc::RcOption>> {
+    check_flag_origins(origins, flags.len())?;
+    for (flag, label) in flags.iter_mut().zip(origins) {
+        flag.origin = bazel::rc::Origin::from_label(label).map_err(|e| anyhow::anyhow!(e))?;
+    }
+    Ok(flags)
 }
 
 #[starlark_module]
@@ -627,6 +773,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   [semver](https://semver.org) constraint. Pre-release versions are
     ///   normalised before matching, so `8.0.0-rc1` is matched by `>=8`. An
     ///   invalid constraint is a hard error.
+    /// * `flag_origins` - Where each of `flags` came from, one label per
+    ///   flag, as `parse_rc` takes them (`"hook:BazelTrait.rc_flags"`), for
+    ///   the TUI's Details tab and the history to name; empty for all added
+    ///   by the task (`"call_flags"`).
     /// * `build_events` - Enable the Build Event Protocol stream. Pass `True`
     ///   or a list of `BuildEventSink` values to forward events to remote sinks.
     ///   Every event is held to the smallest `max_event_bytes` of the gRPC
@@ -641,7 +791,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   written as a copy.
     /// * `cancellation` - The `cancellation.Token` the client is bound to;
     ///   `ctx.cancellation.root` unless given. Cancelling it sends the client
-    ///   one SIGINT, bazel's graceful cancel.
+    ///   one SIGINT, bazel's graceful cancel. With none given and the root
+    ///   cancelled already (the task was stopped), no client starts and the
+    ///   call fails as the stop; a cleanup build after a stop passes
+    ///   `cancellation = ctx.cancellation.new()`.
     /// * `stdout` - Per-fd config for the child's stdout. Not passed →
     ///   inherit the parent's stdout. `None` → discard (`/dev/null`). A
     ///   `Writable` (e.g. `ctx.std.io.stderr`, `ctx.std.fs.create("out.log")`)
@@ -741,6 +894,9 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] flags: UnpackList<
             Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>,
         >,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
         #[starlark(require = named, default = NoneOr::None)] rc: NoneOr<values::Value<'v>>,
         #[starlark(require = named)] stdout: Option<NoneOr<Writable>>,
         #[starlark(require = named)] stderr: Option<NoneOr<Writable>>,
@@ -768,16 +924,30 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let execution_log = partition_execution_log(execution_log)?;
         let workspace_events = partition_workspace_events(workspace_events)?;
         let signals = Env::from_eval(eval)?.signals.clone();
-        let (mut resolved_flags, resolved_startup_flags) =
-            resolve_invocation_flags(&signals, this, "build", rc, &flags.items)?;
+        // The token the client is bound to, resolved first: its probes are
+        // bound to it too.
+        let token = cancellation_token(&signals, cancellation)?;
+        let mut invocation = resolve_invocation_flags(
+            &signals,
+            this,
+            "build",
+            rc,
+            &flags.items,
+            Some(&flag_origins.items),
+        )?;
+        let (mut resolved_flags, resolved_startup_flags) = (
+            std::mem::take(&mut invocation.flags),
+            std::mem::take(&mut invocation.startup),
+        );
         resolved_flags.extend(wrappers::materialize_aspects(
             &signals,
+            &token,
             &aspects.items,
             &resolved_startup_flags,
         )?);
         let stdout_inherited = stdout.is_none() && stdio.is_none();
         let directory = directory.into_option();
-        let mut console = console_for(
+        let (mut console, carried) = console_for(
             output.into_option().map(|p| p.config().clone()),
             stderr.is_none() && stdio.is_none(),
             stdout_inherited,
@@ -790,6 +960,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         {
             c.link_from(root);
         }
+        invocation.drop_console_flags(&carried);
         let env = Env::from_eval(eval)?;
         let (stdout, stderr) = resolve_stdio(stdio, stdout, stderr, console.is_some())?;
         let build = build::Build::spawn(
@@ -800,6 +971,11 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             workspace_events,
             resolved_flags,
             resolved_startup_flags,
+            crate::engine::option_origins::OptionOrigins::new(
+                &invocation.options,
+                invocation.rc_read_by_bazel,
+                &env.history.secret_values(),
+            ),
             stdout,
             stderr,
             console,
@@ -811,7 +987,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             },
             env.signals.clone(),
             &env.telemetry,
-            &cancellation_token(&env.signals, cancellation),
+            &token,
             env.rt.clone(),
             &env.history,
             keep_logs,
@@ -848,6 +1024,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   [semver](https://semver.org) constraint. Pre-release versions are
     ///   normalised before matching, so `8.0.0-rc1` is matched by `>=8`. An
     ///   invalid constraint is a hard error.
+    /// * `flag_origins` - Where each of `flags` came from, one label per
+    ///   flag, as `parse_rc` takes them (`"hook:BazelTrait.rc_flags"`), for
+    ///   the TUI's Details tab and the history to name; empty for all added
+    ///   by the task (`"call_flags"`).
     /// * `build_events` - Enable the Build Event Protocol stream. Pass `True`
     ///   or a list of `BuildEventSink` values to forward events to remote sinks.
     ///   Every event is held to the smallest `max_event_bytes` of the gRPC
@@ -862,7 +1042,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   written as a copy.
     /// * `cancellation` - The `cancellation.Token` the client is bound to;
     ///   `ctx.cancellation.root` unless given. Cancelling it sends the client
-    ///   one SIGINT, bazel's graceful cancel.
+    ///   one SIGINT, bazel's graceful cancel. With none given and the root
+    ///   cancelled already (the task was stopped), no client starts and the
+    ///   call fails as the stop; a cleanup build after a stop passes
+    ///   `cancellation = ctx.cancellation.new()`.
     /// * `stdout` - Per-fd config for the child's stdout. Not passed →
     ///   inherit the parent's stdout. `None` → discard (`/dev/null`). A
     ///   `Writable` (e.g. `ctx.std.io.stderr`, `ctx.std.fs.create("out.log")`)
@@ -960,6 +1143,9 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] flags: UnpackList<
             Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>,
         >,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
         #[starlark(require = named, default = NoneOr::None)] rc: NoneOr<values::Value<'v>>,
         #[starlark(require = named)] stdout: Option<NoneOr<Writable>>,
         #[starlark(require = named)] stderr: Option<NoneOr<Writable>>,
@@ -987,16 +1173,30 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let execution_log = partition_execution_log(execution_log)?;
         let workspace_events = partition_workspace_events(workspace_events)?;
         let signals = Env::from_eval(eval)?.signals.clone();
-        let (mut resolved_flags, resolved_startup_flags) =
-            resolve_invocation_flags(&signals, this, "test", rc, &flags.items)?;
+        // The token the client is bound to, resolved first: its probes are
+        // bound to it too.
+        let token = cancellation_token(&signals, cancellation)?;
+        let mut invocation = resolve_invocation_flags(
+            &signals,
+            this,
+            "test",
+            rc,
+            &flags.items,
+            Some(&flag_origins.items),
+        )?;
+        let (mut resolved_flags, resolved_startup_flags) = (
+            std::mem::take(&mut invocation.flags),
+            std::mem::take(&mut invocation.startup),
+        );
         resolved_flags.extend(wrappers::materialize_aspects(
             &signals,
+            &token,
             &aspects.items,
             &resolved_startup_flags,
         )?);
         let stdout_inherited = stdout.is_none() && stdio.is_none();
         let directory = directory.into_option();
-        let mut console = console_for(
+        let (mut console, carried) = console_for(
             output.into_option().map(|p| p.config().clone()),
             stderr.is_none() && stdio.is_none(),
             stdout_inherited,
@@ -1009,6 +1209,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         {
             c.link_from(root);
         }
+        invocation.drop_console_flags(&carried);
         let env = Env::from_eval(eval)?;
         let (stdout, stderr) = resolve_stdio(stdio, stdout, stderr, console.is_some())?;
         let test = build::Build::spawn(
@@ -1019,6 +1220,11 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             workspace_events,
             resolved_flags,
             resolved_startup_flags,
+            crate::engine::option_origins::OptionOrigins::new(
+                &invocation.options,
+                invocation.rc_read_by_bazel,
+                &env.history.secret_values(),
+            ),
             stdout,
             stderr,
             console,
@@ -1030,7 +1236,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             },
             env.signals.clone(),
             &env.telemetry,
-            &cancellation_token(&env.signals, cancellation),
+            &token,
             env.rt.clone(),
             &env.history,
             keep_logs,
@@ -1078,12 +1284,17 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<query::Query> {
         require_claimed_flags(this)?;
-        let (command_flags, startup) = resolve_invocation_flags(
+        let ResolvedInvocation {
+            flags: command_flags,
+            startup,
+            ..
+        } = resolve_invocation_flags(
             &Env::from_eval(eval)?.signals,
             this,
             "query",
             rc,
             &flags.items,
+            None,
         )?;
         query::run(
             &Env::from_eval(eval)?.signals,
@@ -1148,7 +1359,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
 
         let requested: Vec<&str> = keys.items.iter().map(|k| k.as_str()).collect();
 
-        let mut cmd = runner::CancellableRunner(&Env::from_eval(eval)?.signals).command();
+        let mut cmd = runner::DefaultRunner(&Env::from_eval(eval)?.signals).command();
         cmd.args(&startup_flags);
         cmd.arg("info");
         cmd.args(&command_flags);
@@ -1208,7 +1419,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         require_claimed_flags(this)?;
         let startup_flags = read_startup_flags(this)?;
 
-        let mut cmd = runner::CancellableRunner(&Env::from_eval(eval)?.signals).command();
+        let mut cmd = runner::DefaultRunner(&Env::from_eval(eval)?.signals).command();
         cmd.args(&startup_flags);
         cmd.arg("shutdown");
         cmd.stdin(Stdio::null());
@@ -1396,7 +1607,26 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   `(flag, version_condition)` tuple, or `(flag, version_condition, command)`
     ///   naming the section (`"build"` for an option only build-like commands
     ///   accept; default `always`, which every command reads).
-    /// * `skip_config_if_missing` - `--config` names to drop if undefined.
+    /// * `skip_config_if_missing` - `--config` names the expansion drops where
+    ///   the command reads no section defining them, wherever requested.
+    ///   `check_configs` ignores it.
+    /// * `skip_other_command_configs` - Drop a config some section defines
+    ///   but no section the expanding command reads, unless the request chain
+    ///   starts in that command's own section (`query --config=…`, or a flag
+    ///   scoped to it), which stays strict as in Bazel: what a task's sidecar
+    ///   commands need. `check_configs` ignores it.
+    /// * `flag_origins` - Where each of `flags` came from, one label per flag,
+    ///   for the error a `--config` the rc cannot expand raises, and the TUI's
+    ///   Details tab, to name: `"command_line"`, `"command_line:<arg>:<typed
+    ///   as>"` for one typed with a task arg
+    ///   (`command_line:bazel_flags:--bazel-flag`), `"trait:<field>"` for one
+    ///   set in a trait field (`BazelTrait.extra_flags`), `"hook:<field>"` for
+    ///   one a hook in a trait field returned (`BazelTrait.task_flags`),
+    ///   `"transform:<field>"` for one a flag transform made
+    ///   (`BazelTrait.flags`), `"configured_arg:<arg>"` for a task arg's value
+    ///   a `config.axl` assigned, `"task_default:<arg>"` for a task arg's own
+    ///   default, `"call_flags"` for one the task added to its call. Empty, or
+    ///   `""` or `"unspecified"` for one flag, for none; any other label fails.
     /// * `version` - Bazel version for evaluating version-gated options. When
     ///   unset, the running Bazel is probed (only if a gated option exists).
     ///
@@ -1419,6 +1649,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         >,
         #[starlark(require = named, default = UnpackList::default())]
         skip_config_if_missing: UnpackList<String>,
+        #[starlark(require = named, default = false)] skip_other_command_configs: bool,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
         #[starlark(require = named, default = NoneOr::None)] version: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<bazel::rc::Bazelrc> {
@@ -1427,9 +1661,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             .into_option()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| env.bazel_root_dir.clone());
-        let rc = bazel::rc::Bazelrc::new(root, &startup_flags.items, &flags.items)
-            .map_err(|e| anyhow::anyhow!("{}", e))?
-            .with_skip_config_if_missing(skip_config_if_missing.items);
+        let flags = with_origins(flags.items, &flag_origins.items)?;
+        let rc = bazel::rc::Bazelrc::new(root, &startup_flags.items, &flags)?
+            .with_skip_config_if_missing(skip_config_if_missing.items)
+            .with_skip_other_command_configs(skip_other_command_configs);
         let version = resolve_rc_version(&env.signals, version.into_option(), &rc)?;
         Ok(rc.with_version(version))
     }
@@ -1441,6 +1676,9 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// * `startup_flags` - Startup flags carried by the bazelrc.
     /// * `flags` - Command flags, same `str | (str, str) | (str, str, str)` shape as `parse_rc`.
     /// * `version` - Bazel version for evaluating version-gated options.
+    /// * `skip_config_if_missing`, `skip_other_command_configs`,
+    ///   `flag_origins` - As for `parse_rc`: what a merged rc drops, and
+    ///   where each flag came from.
     fn new_rc<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = UnpackList::default())] startup_flags: UnpackList<
@@ -1450,8 +1688,17 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             bazel::rc::RcOption,
         >,
         #[starlark(require = named, default = NoneOr::None)] version: NoneOr<String>,
+        #[starlark(require = named, default = UnpackList::default())]
+        skip_config_if_missing: UnpackList<String>,
+        #[starlark(require = named, default = false)] skip_other_command_configs: bool,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
     ) -> anyhow::Result<bazel::rc::Bazelrc> {
-        let rc = bazel::rc::Bazelrc::blank(&flags.items)
+        let flags = with_origins(flags.items, &flag_origins.items)?;
+        let rc = bazel::rc::Bazelrc::blank(&flags)
+            .with_skip_config_if_missing(skip_config_if_missing.items)
+            .with_skip_other_command_configs(skip_other_command_configs)
             .with_startup_flags(startup_flags.items)
             .with_version(
                 version
@@ -1516,8 +1763,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         // Send SIGINT to the Bazel client holding the server lock.
         // client_pid() uses --noblock_for_lock so it returns immediately.
         if let Some(pid) =
-            bazel::server::Server::new(&runner::CancellableRunner(&signals), &all_flags)
-                .client_pid()
+            bazel::server::Server::new(&runner::DefaultRunner(&signals), &all_flags).client_pid()
         {
             bazel::process::signal::interrupt(bazel::process::signal::Target::Pid(pid));
         }
@@ -1683,6 +1929,48 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
     fn local_path(#[starlark(require = pos)] uri: &str) -> anyhow::Result<NoneOr<String>> {
         Ok(NoneOr::from_option(
             bazel::bes::local_path(uri).map(|p| p.to_string_lossy().into_owned()),
+        ))
+    }
+
+    /// Follow a build event stream another process's build is still writing,
+    /// such as the task history's copy a build names as
+    /// `build.build_events_file`: `poll()` gives the whole events written
+    /// since the last call, the same `BuildEvent` values a live build's
+    /// `iterator()` yields, never waiting (none before the file is there).
+    /// `complete` says whether the last event `poll()` returned was Bazel's
+    /// final one, `error` why following stopped (a message that does not
+    /// decode) once every event before it was returned, and `restarts` how
+    /// often the file started over (a retried attempt), as far as the events
+    /// `poll()` returned so far go: a call never returns events from both
+    /// sides of a restart. With `kinds=[...]`, as `iterator()` takes it,
+    /// only events of those kinds are made into values; the rest are read
+    /// past (a follower of a large build need not build a value for each
+    /// of its events).
+    #[starlark(as_type = stored_events::FollowedBuildEvents)]
+    fn follow<'v>(
+        #[starlark(require = pos)] path: &str,
+        #[starlark(require = named, default = NoneOr::None)] kinds: NoneOr<
+            UnpackList<values::Value>,
+        >,
+    ) -> anyhow::Result<stored_events::FollowedBuildEvents> {
+        let kinds = match kinds {
+            NoneOr::None => None,
+            NoneOr::Other(list) => {
+                if list.items.is_empty() {
+                    anyhow::bail!(
+                        "kinds=[] is not valid; omit `kinds` to receive every event kind"
+                    );
+                }
+                let mut set = std::collections::HashSet::new();
+                for item in &list.items {
+                    set.insert(build::parse_event_kind(*item)?);
+                }
+                Some(set)
+            }
+        };
+        Ok(stored_events::FollowedBuildEvents::new(
+            std::path::Path::new(path),
+            kinds,
         ))
     }
 
@@ -1963,18 +2251,53 @@ fn register_types(globals: &mut GlobalsBuilder) {
 fn register_functions(globals: &mut GlobalsBuilder) {
     /// `flags` as a screen may show them, what may be a secret hidden: the
     /// rules the build event stream is redacted by (a header's value, an
-    /// env var's not on the `ALLOW_ENV` allowlist, a URL's login), and
-    /// what a setting named like a secret holds, whatever flag carries it
-    /// (`--define=API_TOKEN=x`, `--test_arg=--password=x`, and the next
-    /// `--test_arg=` after a bare `--test_arg=--password`). A `key=value`
+    /// env var's not on the `ALLOW_ENV` allowlist, a URL's login and query
+    /// parameters named like a secret), and what a setting named like a
+    /// secret holds, whatever flag carries it (`--define=API_TOKEN=x`,
+    /// `--test_arg=--password=x`, `--bazel-flag=--define=API_TOKEN=x`), and
+    /// the next `--test_arg=` after `--test_arg=--password`; an rc entry
+    /// (`--default_override=N:section=<flag>`) as its flag. A `key=value`
     /// string is redacted as such a setting, so a workspace status or build
     /// metadata entry passed as one comes back with its value hidden when
-    /// its key reads as a secret's. One string out per string in.
+    /// its key reads as a secret's; never a commit's author or message
+    /// (`COMMIT_AUTHOR`, `COMMIT_MESSAGE` and the rest of `NOT_SECRET_KEYS`
+    /// in `bazel::bes::redact`), shown whole. `allow_env`, glob patterns,
+    /// widens the allowlist as a `--build_metadata=ALLOW_ENV=` among `flags`
+    /// would. One string out per string in.
     fn redact_flags(
         #[starlark(require = pos)] flags: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] allow_env: UnpackList<String>,
     ) -> anyhow::Result<Vec<String>> {
         Ok(bazel::bes::redact::redact_shown_args(
             flags.items.iter().map(String::as_str),
+            &allow_env.items,
+        ))
+    }
+
+    /// `entries`, a build's workspace status, build metadata or make
+    /// variables, as a screen may show them: each value as `redact_flags`
+    /// shows the setting `key=value`, hidden when the key reads as a
+    /// secret's or the value holds a URL's credentials, and the command line
+    /// some CI runners keep in `EXPLICIT_COMMAND_LINE` (a JSON list or a
+    /// string split at whitespace) redacted as `redact_flags` redacts one.
+    /// The same entries, in order. Every key and value must be a string (a
+    /// caller with other values, `None` among them, converts or leaves them
+    /// out first).
+    fn redact_entries(
+        #[starlark(require = pos)] entries: starlark::values::dict::UnpackDictEntries<
+            String,
+            String,
+        >,
+    ) -> anyhow::Result<starlark::values::dict::AllocDict<Vec<(String, String)>>> {
+        Ok(starlark::values::dict::AllocDict(
+            entries
+                .entries
+                .into_iter()
+                .map(|(k, v)| {
+                    let shown = bazel::bes::redact::redact_entry(&k, &v);
+                    (k, shown)
+                })
+                .collect(),
         ))
     }
 }
@@ -2073,6 +2396,168 @@ mod tests {
         );
     }
 
+    /// A call's own flags are listed each with its label's origin (added by
+    /// the task without labels), a two-token pair as one with the first's
+    /// (a long one `--flag=value`, a short one `-c opt`);
+    /// every label is checked, a gated-out flag's too, an error naming its
+    /// index; the first run of the console's capture flags the call carried
+    /// is left out among its own options, and none where the console
+    /// appended them.
+    #[test]
+    fn call_options_take_their_labels() {
+        let extras: Vec<(usize, String)> = [
+            "--remote_header",
+            "x=y",
+            "--keep_going",
+            "--color=yes",
+            "--isatty=0",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(at, f)| (at, (*f).to_owned()))
+        .collect();
+        let labels: Vec<String> = [
+            "hook:BazelTrait.rc_flags",
+            "hook:BazelTrait.rc_flags",
+            "",
+            "call_flags",
+            "call_flags",
+        ]
+        .map(String::from)
+        .to_vec();
+        let options = call_options(&extras, &labels).unwrap();
+        let listed: Vec<(&str, &str)> = options
+            .iter()
+            .map(|o| (o.option.as_str(), o.origin.kind()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("--remote_header=x=y", "hook"),
+                ("--keep_going", "unspecified"),
+                ("--color=yes", "call_flags"),
+                ("--isatty=0", "call_flags"),
+            ]
+        );
+        assert!(
+            call_options(&extras, &[])
+                .unwrap()
+                .iter()
+                .all(|o| o.origin == bazel::rc::Origin::CallFlags)
+        );
+        let pairs: Vec<String> = call_options(
+            &["-c", "opt", "--jobs", "4", "-k"]
+                .iter()
+                .enumerate()
+                .map(|(at, f)| (at, (*f).to_owned()))
+                .collect::<Vec<_>>(),
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.option)
+        .collect();
+        assert_eq!(
+            pairs,
+            ["-c opt", "--jobs=4", "-k"],
+            "a short pair is never -c=opt"
+        );
+
+        // A flag a version gate dropped (index 1) leaves its label unused,
+        // which is still checked, and the error names its index.
+        let gated: Vec<(usize, String)> = vec![(0, "--plain".to_owned()), (2, "--x".to_owned())];
+        let labels: Vec<String> = ["call_flags", "hook:BazelTrait.rc_flags", "trait:F"]
+            .map(String::from)
+            .to_vec();
+        let kinds: Vec<&str> = call_options(&gated, &labels)
+            .unwrap()
+            .iter()
+            .map(|o| o.origin.kind())
+            .collect();
+        assert_eq!(kinds, ["call_flags", "trait"]);
+        assert!(check_flag_origins(&labels, 3).is_ok());
+        assert!(check_flag_origins(&[], 3).is_ok());
+        let bad = ["call_flags", "nope", "trait:F"].map(String::from).to_vec();
+        let err = check_flag_origins(&bad, 3).unwrap_err().to_string();
+        assert!(
+            err.starts_with("flag_origins[1]: unknown origin label \"nope\""),
+            "{err}"
+        );
+        assert_eq!(
+            check_flag_origins(&labels[..1], 2).unwrap_err().to_string(),
+            "flag_origins has 1 label for 2 flags; give one per flag"
+        );
+
+        // The capture flags the call carried go: the first run of them, in
+        // order, among the call's own options only; the task's own copies
+        // and an rc option of the same text stay.
+        let rc_color = bazel::rc::RenderedOption {
+            option: "--color=yes".to_owned(),
+            origin: bazel::rc::Origin::CallFlags,
+            requested_by: Vec::new(),
+        };
+        let invocation = |options: &[bazel::rc::RenderedOption]| ResolvedInvocation {
+            flags: Vec::new(),
+            startup: Vec::new(),
+            options: [rc_color.clone()]
+                .into_iter()
+                .chain(options.iter().cloned())
+                .collect(),
+            call_from: 1,
+            rc_read_by_bazel: false,
+        };
+        let left = |invocation: &ResolvedInvocation| -> Vec<String> {
+            invocation
+                .options
+                .iter()
+                .map(|o| o.option.clone())
+                .collect()
+        };
+        let ran = |flags: &[&str]| {
+            call_options(
+                &flags
+                    .iter()
+                    .enumerate()
+                    .map(|(at, f)| (at, (*f).to_owned()))
+                    .collect::<Vec<_>>(),
+                &[],
+            )
+            .unwrap()
+        };
+        let mut carried = invocation(&ran(&[
+            "--color=yes",
+            "--keep_going",
+            "--color=yes",
+            "--isatty=0",
+            "--color=yes",
+        ]));
+        carried.drop_console_flags(&["--color=yes", "--isatty=0"]);
+        assert_eq!(
+            left(&carried),
+            ["--color=yes", "--color=yes", "--keep_going", "--color=yes"]
+        );
+        let mut labelled = invocation(&options);
+        labelled.drop_console_flags(&["--color=yes", "--isatty=0"]);
+        assert_eq!(
+            left(&labelled),
+            ["--color=yes", "--remote_header=x=y", "--keep_going"]
+        );
+
+        // A console from the trait appends its own flags, so it carried none:
+        // the task's identical flags all stay.
+        let mut from_trait = invocation(&ran(&["--color=yes", "--show_progress", "--keep_going"]));
+        from_trait.drop_console_flags(&[]);
+        assert_eq!(
+            left(&from_trait),
+            [
+                "--color=yes",
+                "--color=yes",
+                "--show_progress",
+                "--keep_going"
+            ]
+        );
+    }
+
     /// A gated flag follows the version the rc was resolved against, which a
     /// caller may have named, without asking the running Bazel.
     #[test]
@@ -2085,15 +2570,27 @@ mod tests {
             let signals = cancellation::Signals::new();
             let at = |v: &str| semver::Version::parse(v).unwrap();
             assert_eq!(
-                resolve_gated_flags(&signals, &items, &[], Some(&at("8.1.0"))).unwrap(),
+                resolve_gated_flags(&signals, &items, &[], Some(&at("8.1.0")))
+                    .unwrap()
+                    .into_iter()
+                    .map(|(_, f)| f)
+                    .collect::<Vec<_>>(),
                 ["--plain", "--new"]
             );
             assert_eq!(
-                resolve_gated_flags(&signals, &items, &[], Some(&at("7.6.0"))).unwrap(),
+                resolve_gated_flags(&signals, &items, &[], Some(&at("7.6.0")))
+                    .unwrap()
+                    .into_iter()
+                    .map(|(_, f)| f)
+                    .collect::<Vec<_>>(),
                 ["--plain"]
             );
             assert_eq!(
-                resolve_gated_flags(&signals, &[plain], &[], None).unwrap(),
+                resolve_gated_flags(&signals, &[plain], &[], None)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(_, f)| f)
+                    .collect::<Vec<_>>(),
                 ["--plain"]
             );
         });
@@ -2111,6 +2608,21 @@ mod tests {
         assert_eq!(
             got,
             r#"["--define=API_TOKEN=<REDACTED>", "--jobs=4", "STABLE_KEY=<REDACTED>", "//a:b"]"#
+        );
+    }
+
+    /// `allow_env` widens the allowlist of env vars whose values
+    /// `bazel.redact_flags` shows; a secret-named one stays hidden.
+    #[test]
+    fn redact_flags_takes_allow_env_patterns() {
+        let got = crate::test::eval(
+            r#"bazel.redact_flags(["--action_env=MY_X=1a", "--action_env=MY_TOKEN=2b", "--action_env=OTHER=3c"], allow_env = ["MY_*"])"#,
+        )
+        .repr()
+        .unwrap();
+        assert_eq!(
+            got,
+            r#"["--action_env=MY_X=1a", "--action_env=MY_TOKEN=<REDACTED>", "--action_env=OTHER=<REDACTED>"]"#
         );
     }
 

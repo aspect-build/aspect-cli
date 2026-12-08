@@ -12,16 +12,24 @@
 //! comes from: the command line, `ASPECT_FILE_HYPERLINK_FORMAT`, the `editor`
 //! in the user's `~/.aspect/config.json` (a temp `$HOME`), the one in the
 //! repository's `.aspect/config.json`, or `config.axl`.
+//!
+//! A task's own preset (`task(console_template_preset = ...)`) takes its place in the
+//! precedence below a typed `template_preset`, the task's `task_presets`
+//! entry and a `config.axl`'s `template_preset`, unless the task pins it;
+//! `answer` prints a passing run's own lines alone and ends any other on its
+//! verdict and end-of-run tips, on every CI host, with no log groups.
 
 mod common;
 
 use axl_runtime::console::PRESETS;
-use common::{aspect_cli, base_env};
-use std::process::{Command, Output};
+use common::base_env;
+use std::process::Output;
 
 const TASKS: &str = r#"
 load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_section", "warn")
 load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
+load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
+load("@aspect//feature/console.axl", "CONSOLE_TEMPLATE_PRESETS")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -64,6 +72,37 @@ def _section(ctx):
 
 section = task(implementation = _section, summary = "Open a task-owned Buildkite section.")
 
+def _titled(ctx):
+    log_section(ctx, ":rocket:", "Runner metadata")
+    ph = phases.new(ctx, {})
+    ph.update("running", "phase progress", phase = Phase(name = "work", emoji = "🔨"))
+    return ph.update(
+        "failed" if ctx.args.code else "passed",
+        "final progress",
+        phase = Phase(name = "finish"),
+        final = True,
+        exit_code = ctx.args.code,
+    )
+
+def _twice(ctx):
+    ph = phases.new(ctx, {})
+    ph.update("running", "phase progress", phase = Phase(name = "work"))
+    ph.update("running", "more progress", phase = Phase(name = "work"))
+    return 0
+
+twice = task(implementation = _twice, summary = "Send a phase two updates.")
+
+def _presets(ctx):
+    ctx.std.io.stdout.write(json.encode(CONSOLE_TEMPLATE_PRESETS))
+
+presets = task(implementation = _presets, summary = "Print the built-in presets' templates.")
+
+titled = task(
+    implementation = _titled,
+    summary = "Open a section of its own, then a phase with an emoji and one without.",
+    args = {"code": args.int(default = 0)},
+)
+
 def _conclude(ctx):
     return TaskConclusion(exit_code = 0, message = "nothing to do")
 
@@ -92,6 +131,8 @@ def _groups(ctx):
     ph.update("running", "wrap progress", phase = Phase(name = "wrap", display_name = "Wrap up", expanded = True))
     if ctx.args.boom:
         fail("boom")
+    if ctx.args.cancel:
+        ctx.cancellation.root.cancel()
     return ph.update(
         "failed" if ctx.args.code else ("warning" if ctx.args.flag else "passed"),
         "final progress",
@@ -120,6 +161,7 @@ groups = task(
         "end_early": args.boolean(default = False),
         "prepare": args.boolean(default = False),
         "boom": args.boolean(default = False),
+        "cancel": args.boolean(default = False),
     },
 )
 
@@ -132,6 +174,64 @@ def _twins(ctx):
     return 0
 
 twins = task(implementation = _twins, summary = "Two phases titled alike.")
+
+def _late_tip(ctx):
+    add_tip(ctx, id = "reply-late", severity = TIP_SUGGESTION, title = "a tip after the end", body = "its body")
+
+def _late_end_tip(ctx):
+    add_tip(ctx, id = "reply-late-end", severity = TIP_SUGGESTION, title = "an end-of-run tip after the end", body = "its body", show = TIP_SHOW_END)
+
+def _reply(ctx):
+    if ctx.args.phase:
+        ph = phases.new(ctx, {})
+        ph.update("running", "phase progress", phase = Phase(name = "work"))
+    if ctx.args.tip:
+        add_tip(ctx, id = "reply-tip", severity = TIP_SUGGESTION, title = "a tip at the end", body = "its body", show = TIP_SHOW_END)
+    if ctx.args.mid_tip:
+        add_tip(ctx, id = "reply-mid", severity = TIP_SUGGESTION, title = "a tip mid-run", body = "its body")
+    if ctx.args.late_tip:
+        ctx.defer(_late_tip, ctx)
+    if ctx.args.late_end_tip:
+        ctx.defer(_late_end_tip, ctx)
+    ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
+    print("the answer")
+    if ctx.args.boom:
+        fail("boom")
+    if ctx.args.cancel:
+        ctx.cancellation.root.cancel()
+    if ctx.args.flag:
+        return TaskConclusion(exit_code = 0, flagged = True)
+    return ctx.args.code
+
+_REPLY_ARGS = {
+    "code": args.int(default = 0),
+    "phase": args.boolean(default = False),
+    "tip": args.boolean(default = False),
+    "mid_tip": args.boolean(default = False),
+    "late_tip": args.boolean(default = False),
+    "late_end_tip": args.boolean(default = False),
+    "boom": args.boolean(default = False),
+    "cancel": args.boolean(default = False),
+    "flag": args.boolean(default = False),
+}
+
+reply = task(implementation = _reply, summary = "Print an answer.", console_template_preset = "answer", args = _REPLY_ARGS)
+
+split_reply = task(
+    implementation = _reply,
+    summary = "Print an answer, per audience.",
+    console_template_preset = {"human": "answer", "agent": "bare"},
+    args = _REPLY_ARGS,
+)
+
+pinned_reply = task(
+    implementation = _reply,
+    summary = "Print an answer, pinned bare.",
+    console_template_preset = pinned("bare"),
+    args = _REPLY_ARGS,
+)
+
+plain_reply = task(implementation = _reply, summary = "Print an answer, framed.", args = _REPLY_ARGS)
 
 passthrough_conclude = task(
     implementation = _conclude,
@@ -188,14 +288,14 @@ fn run_with_files(
     }
     std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
     let config = format!(
-        "load(\"@aspect//feature/console.axl\", \"Console\")\n{OBSERVE}{}",
+        "load(\"@aspect//feature/console.axl\", \"Console\", \"CONSOLE_TEMPLATE_PRESETS\")\n{OBSERVE}{}",
         config_body
             .lines()
             .map(|l| format!("    {l}\n"))
             .collect::<String>()
     );
     std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.args(args)
         .current_dir(dir.path())
         .env_clear()
@@ -302,7 +402,7 @@ fn github_groups(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
     let lines = err
         .lines()
         .filter(|l| {
-            ["::", "▸ ", "▹ ", "✓ ", "✗ "]
+            ["::", "▸ ", "▹ ", "✓ ", "✗ ", "■ "]
                 .iter()
                 .any(|p| l.starts_with(p))
         })
@@ -321,14 +421,14 @@ fn github_groups(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
 }
 
 /// On GitHub Actions with `github_groups` each phase that shows collapsed
-/// opens a log group, titled by its heading and first update (its terminal
-/// text, as on Buildkite), escaped as a workflow command value; a phase that
+/// opens a log group, titled by its phase's title and escaped as a workflow
+/// command value, its first update a line in it; a phase that
 /// shows expanded (`Phase.expanded`) ends the open group and prints in view,
 /// as Buildkite's `+++` section is. The Setup group opens as the task asks
 /// (`ph.open_setup_group()`), so what prints before the `setup` phase lands
-/// in it. The runtime ends the last group as the task ends (passed, flagged
-/// or failed, with a final update or without one), so nothing the step runs
-/// next lands in it.
+/// in it. The runtime ends the last group as the task ends (passed, flagged,
+/// failed or cancelled, with a final update or without one), so nothing the
+/// step runs next lands in it.
 #[test]
 fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
     let github = &[("GITHUB_ACTIONS", "true")][..];
@@ -338,11 +438,13 @@ fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
     assert!(err[setup..].contains(": before setup"), "{err}");
     let lead = [
         "▸ Running",
-        "::group::Setup · Running setup",
+        "::group::Setup",
+        "▹ Running setup",
         "::endgroup::",
         "▸ Bazel",
         "▹ bazel progress",
-        "::group::Work · 50%25 of work",
+        "::group::Work",
+        "▹ 50% of work",
         "▹ heartbeat progress",
     ];
     let finished = [
@@ -355,6 +457,12 @@ fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
         (&[], 0, &finished, &["✓ Passed"]),
         (&["--code", "3"], 3, &finished, &["✗ Failed (exit 3)"]),
         (&["--flag"], 0, &finished, &["✓ Flagged"]),
+        (
+            &["--code", "3", "--cancel"],
+            3,
+            &finished,
+            &["■ Cancelled (exit 3)"],
+        ),
         (&["--early"], 0, &["::endgroup::"], &["✓ Passed"]),
         (
             &["--early", "--code", "3"],
@@ -386,17 +494,11 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
     ];
     let output = run("", &[&["groups"][..], &flags].concat(), true);
     let err = without_colour(&stderr(&output));
-    assert!(
-        err.lines().any(|l| l == "--- Bazel · bazel progress"),
-        "{err}"
-    );
-    assert!(err.lines().any(|l| l == "+++ Work · 50% of work"), "{err}");
+    assert!(err.lines().any(|l| l == "--- Bazel"), "{err}");
+    assert!(err.lines().any(|l| l == "+++ Work"), "{err}");
     let args = [&["groups", "--console:github-groups"][..], &flags].concat();
     let (_, lines) = github_groups(&args, &[("GITHUB_ACTIONS", "true")]);
-    assert!(
-        lines.iter().any(|l| l == "::group::Bazel · bazel progress"),
-        "{lines:?}"
-    );
+    assert!(lines.iter().any(|l| l == "::group::Bazel"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "▸ Work"), "{lines:?}");
     assert!(
         !lines.iter().any(|l| l.starts_with("::group::Work")),
@@ -412,10 +514,7 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
         true,
     );
     let err = without_colour(&stderr(&both));
-    assert!(
-        err.lines().any(|l| l == "--- Bazel · bazel progress"),
-        "{err}"
-    );
+    assert!(err.lines().any(|l| l == "--- Bazel"), "{err}");
 }
 
 /// A failed task (a hard error or a non-zero exit) shows its last phase's
@@ -449,6 +548,11 @@ fn a_failed_task_expands_its_last_group_where_asked() {
     assert!(
         err.contains("\n^^^ +++\n+++ ✗ Failed\n"),
         "the outcome's section opens after the marker: {err}"
+    );
+    let err = buildkite(&["--code", "3", "--cancel"]);
+    assert!(
+        err.contains("\n^^^ +++\n+++ ■ Cancelled\n"),
+        "a cancelled run's outcome reads as the TUI does: {err}"
     );
     let err = buildkite(&["--boom"]);
     assert!(reopened(&err), "a hard error is a failure too: {err}");
@@ -548,7 +652,7 @@ fn a_task_without_phases_opens_no_github_groups() {
 }
 
 /// A setup phase titled otherwise than the early Setup group reopens it with
-/// its own title, so a task's `display_name` and first update show.
+/// its own title, so a task's `display_name` shows, its first update in it.
 #[test]
 fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
     let output = run_with_env(
@@ -560,22 +664,18 @@ fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let err = without_colour(&stderr(&output));
     assert!(
-        err.contains("::endgroup::\n::group::Prepare · Running setup\n"),
+        err.contains("::endgroup::\n::group::Prepare\n▹ Running setup\n"),
         "{err}"
     );
-    let early = err
-        .find("::group::Setup · Running setup\n")
-        .expect("the early group");
-    let own = err
-        .find("::group::Prepare · Running setup\n")
-        .expect("its own group");
+    let early = err.find("::group::Setup\n").expect("the early group");
+    let own = err.find("::group::Prepare\n").expect("its own group");
     assert!(early < own, "{err}");
 }
 
 /// A group command goes to the CI log only: the task's recorded output keeps
 /// the task's lines, and a group's title as a plain line for the heading it
 /// stands in for, but no `::group::` or `::endgroup::`, so a history replayed
-/// in a later step (`aspect history show`) does not fold its log.
+/// in a later step (`aspect history info`) does not fold its log.
 #[test]
 fn group_commands_stay_out_of_the_tasks_history() {
     let history = tempfile::tempdir().expect("history dir");
@@ -600,9 +700,10 @@ fn group_commands_stay_out_of_the_tasks_history() {
     assert_eq!(read, 2, "the run's output.log and output.ansi");
     assert!(recorded.contains("heartbeat progress"), "{recorded}");
     assert!(
-        recorded.contains("Work · 50% of work\n"),
+        recorded.contains("\nWork\n"),
         "a group's title stands in for its heading: {recorded}"
     );
+    assert!(recorded.contains("50% of work\n"), "{recorded}");
     assert!(!recorded.contains("::group::"), "{recorded}");
     assert!(!recorded.contains("::endgroup::"), "{recorded}");
 }
@@ -646,18 +747,19 @@ fn the_setup_phase_reopens_an_early_group_something_ended() {
     let github = &[("GITHUB_ACTIONS", "true")][..];
     let (_, kept) = github_groups(&["groups", "--console:github-groups"], github);
     assert_eq!(
-        kept[1..3],
-        ["::group::Setup · Running setup", "::endgroup::"],
+        kept[1..4],
+        ["::group::Setup", "▹ Running setup", "::endgroup::"],
         "{kept:?}"
     );
     let args = ["groups", "--end-early", "--console:github-groups"];
     let (_, reopened) = github_groups(&args, github);
     assert_eq!(
-        reopened[1..4],
+        reopened[1..5],
         [
-            "::group::Setup · Running setup",
+            "::group::Setup",
             "::endgroup::",
-            "::group::Setup · Running setup"
+            "::group::Setup",
+            "▹ Running setup"
         ],
         "{reopened:?}"
     );
@@ -751,8 +853,8 @@ fn log_groups_turn_off_on_either_host() {
     }
 }
 
-/// On Buildkite `full` opens a section per phase, titled by its heading and
-/// first update with no glyph; later updates are `▹` lines inside it. The
+/// On Buildkite `full` opens a section per phase, titled by its heading with
+/// no glyph; its updates, the first included, are `▹` lines inside it. The
 /// outcome opens the last section expanded, the verdict line under it.
 #[test]
 fn full_on_buildkite_opens_a_section_per_phase() {
@@ -768,8 +870,9 @@ fn full_on_buildkite_opens_a_section_per_phase() {
         sections[0].starts_with("--- :aspect: Running check"),
         "{err}"
     );
-    assert_eq!(sections[1], "--- Work · phase progress", "{err}");
-    assert_eq!(sections[2], "--- Finish · final progress", "{err}");
+    assert_eq!(sections[1], "--- Work", "{err}");
+    assert_eq!(sections[2], "--- Finish", "{err}");
+    assert!(err.contains("--- Work\n▹ phase progress\n"), "{err}");
     assert_eq!(sections[3], "+++ ✓ Passed", "{err}");
     let outcome = &err[err.find("+++ ✓ Passed").unwrap()..];
     assert!(
@@ -786,9 +889,11 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
 
-/// `emoji` keeps the lines `full` printed before.
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`); a
+/// phase's updates, its first included, are `→ …` lines under its heading.
 #[test]
-fn emoji_keeps_the_previous_layout() {
+fn emoji_lays_out_a_terminal_with_emojis() {
     let output = run(
         "",
         &["check", "--console:template-preset=emoji", "--code", "3"],
@@ -798,8 +903,8 @@ fn emoji_keeps_the_previous_layout() {
     let err = stderr(&output);
     assert!(err.starts_with("→ 🎬 Running check task\n"), "{err}");
     for line in [
-        "\n\n→ Work · phase progress\n→ heartbeat progress\n",
-        "\n\n→ Finish · final progress\n",
+        "\n\n→ Work\n→ phase progress\n→ heartbeat progress\n",
+        "\n\n→ Finish\n→ final progress\n",
         "\n\n→ ❌ Failed check task (exit 3) in ",
     ] {
         assert!(err.contains(line), "{line:?} in\n{err}");
@@ -843,7 +948,7 @@ fn plain_is_refused_naming_full_and_emoji() {
 /// own; its help names each preset, in the runtime's order, and no other.
 #[test]
 fn the_feature_offers_exactly_the_runtimes_presets() {
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(["feature", "console"])
         .env_clear()
         .envs(base_env())
@@ -870,11 +975,13 @@ fn the_feature_offers_exactly_the_runtimes_presets() {
     assert!(!flag.contains("[possible values"), "{flag}");
 }
 
-/// On Buildkite every preset opens the verdict expanded, so it stays open
-/// after a phase that ran Bazel opened its own group expanded.
+/// On Buildkite every preset that renders an outcome opens it expanded, so
+/// it stays open after a phase that ran Bazel opened its own group
+/// expanded; `answer` and `bare`, which leave a passing run's outcome
+/// blank, open no section at all.
 #[test]
 fn every_preset_opens_the_verdict_expanded_on_buildkite() {
-    for preset in ["full", "emoji", "compact", "agent", "silent"] {
+    for preset in ["full", "emoji", "compact", "agent", "answer", "bare"] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["check", &flag], true);
         assert_task_behaviour(&output, preset, 0);
@@ -882,9 +989,14 @@ fn every_preset_opens_the_verdict_expanded_on_buildkite() {
         let last = err
             .lines()
             .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
-            .last()
-            .unwrap_or_else(|| panic!("{preset}: no sections in\n{err}"));
-        assert!(last.starts_with("+++ "), "{preset}: {last:?}");
+            .last();
+        match preset {
+            "answer" | "bare" => assert_eq!(last, None, "{preset}: {err}"),
+            _ => assert!(
+                last.is_some_and(|l| l.starts_with("+++ ")),
+                "{preset}: {err}"
+            ),
+        }
     }
 }
 
@@ -936,10 +1048,10 @@ fn compact_prints_the_verdict_alone() {
 }
 
 #[test]
-fn silent_prints_nothing_of_aspects_own() {
+fn bare_prints_nothing_of_aspects_own() {
     let output = run(
         "",
-        &["check", "--console:template-preset=silent", "--code", "3"],
+        &["check", "--console:template-preset=bare", "--code", "3"],
         false,
     );
     let err = stderr(&output);
@@ -950,12 +1062,22 @@ fn silent_prints_nothing_of_aspects_own() {
     );
 }
 
+/// On Buildkite `agent` and `compact` title their header and phases as
+/// `full` does, so a failure re-opens the last and heads the outcome's;
+/// `bare`, every line blank, opens none but still re-opens whatever
+/// section is open.
 #[test]
-fn buildkite_sections_print_under_every_preset() {
-    for (preset, verdict) in [
-        ("compact", "+++ :x: "),
-        ("silent", "+++ :x: "),
-        ("agent", "+++ \u{1b}[1;38;5;203mFailed"),
+fn buildkite_sections_open_only_where_a_preset_renders_them() {
+    for (preset, want) in [
+        (
+            "compact",
+            &["--- :aspect: ", "--- ", "--- ", "^^^ +++", "+++ "][..],
+        ),
+        ("bare", &["^^^ +++"][..]),
+        (
+            "agent",
+            &["--- :aspect: ", "--- ", "--- ", "^^^ +++", "+++ "][..],
+        ),
     ] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["check", &flag, "--code", "3"], true);
@@ -965,13 +1087,13 @@ fn buildkite_sections_print_under_every_preset() {
             .lines()
             .filter(|l| l.starts_with("--- ") || l.starts_with("+++ ") || *l == "^^^ +++")
             .collect();
-        assert_eq!(sections.len(), 5, "{preset}: {err}");
-        assert!(sections[0].contains("Running"), "{preset}: {err}");
-        assert_eq!(sections[3], "^^^ +++", "{preset}: {err}");
-        assert!(sections[4].starts_with(verdict), "{preset}: {err}");
+        assert_eq!(sections.len(), want.len(), "{preset}: {err}");
+        for (line, start) in sections.iter().zip(want) {
+            assert!(line.starts_with(start), "{preset}: {line:?} in {err}");
+        }
         assert!(!err.contains("heartbeat progress"), "{preset}: {err}");
-        if preset == "agent" {
-            assert!(!err.contains(":aspect:"), "{err}");
+        if preset != "bare" {
+            assert!(sections[0].contains("Running"), "{err}");
         }
     }
 }
@@ -979,7 +1101,7 @@ fn buildkite_sections_print_under_every_preset() {
 #[test]
 fn config_templates_override_the_preset_then_task_templates() {
     let output = run(
-        r#"ctx.features[Console].args.template_preset = "silent"
+        r#"ctx.features[Console].args.template_preset = "bare"
 ctx.features[Console].args.templates = {
     "header": "start {{ task.path }}",
     "progress": "· {{ text }}",
@@ -990,7 +1112,7 @@ ctx.features[Console].args.task_templates = {
         &["check", "--code", "3"],
         false,
     );
-    assert_task_behaviour(&output, "silent", 3);
+    assert_task_behaviour(&output, "bare", 3);
     let err = stderr(&output);
     let lines: Vec<&str> = err.lines().collect();
     assert_eq!(
@@ -1009,7 +1131,7 @@ ctx.features[Console].args.task_templates = {
 #[test]
 fn a_cli_preset_beats_the_config_preset() {
     let output = run(
-        r#"ctx.features[Console].args.template_preset = "silent""#,
+        r#"ctx.features[Console].args.template_preset = "bare""#,
         &["check", "--console:template-preset=compact"],
         false,
     );
@@ -1026,7 +1148,7 @@ fn a_cli_preset_beats_the_config_preset() {
 #[test]
 fn a_cli_preset_beats_task_presets() {
     let output = run(
-        r#"ctx.features[Console].args.task_presets = {"check": "silent"}"#,
+        r#"ctx.features[Console].args.task_presets = {"check": "bare"}"#,
         &["check", "--console:template-preset=full"],
         false,
     );
@@ -1078,7 +1200,7 @@ fn a_misnamed_slot_is_refused() {
 fn an_entry_for_a_task_this_repo_lacks_is_ignored() {
     let output = run(
         r#"ctx.features[Console].args.task_templates = {"deploy": {"verdict": "deployed"}}
-ctx.features[Console].args.task_presets = {"deploy": "silent"}"#,
+ctx.features[Console].args.task_presets = {"deploy": "bare"}"#,
         &["check"],
         false,
     );
@@ -1096,7 +1218,7 @@ ctx.features[Console].args.task_presets = {"deploy": "silent"}"#,
 fn a_near_miss_task_key_is_warned_about_once() {
     let output = run(
         r#"ctx.features[Console].args.task_templates = {"chek": {"verdict": "x"}, "fx chek": {"verdict": "y"}}
-ctx.features[Console].args.task_presets = {"chek": "silent", "strict-chek": "silent"}
+ctx.features[Console].args.task_presets = {"chek": "bare", "strict-chek": "bare"}
 ctx.features[BuildkiteAnnotations].args.enabled = True
 ctx.features[BuildkiteAnnotations].args.task_presets = {"fx chekc": "full"}"#,
         &["check"],
@@ -1118,17 +1240,17 @@ ctx.features[BuildkiteAnnotations].args.task_presets = {"fx chekc": "full"}"#,
     }
 }
 
-/// A preset with a blank header still prints the warning, first thing; on
-/// Buildkite it follows the task's section marker, which every preset keeps.
+/// A preset with a blank header still prints the warning, first thing, on
+/// Buildkite too, where the blank header opens no section.
 #[test]
 fn a_near_miss_warning_prints_under_a_blank_header() {
     for buildkite in [false, true] {
         let output = run(
-            r#"ctx.features[Console].args.task_presets = {"chek": "silent"}"#,
-            &["check", "--console:template-preset=silent"],
+            r#"ctx.features[Console].args.task_presets = {"chek": "bare"}"#,
+            &["check", "--console:template-preset=bare"],
             buildkite,
         );
-        assert_task_behaviour(&output, "silent", 0);
+        assert_task_behaviour(&output, "bare", 0);
         let err = stderr(&output);
         let lines: Vec<&str> = err.lines().collect();
         let at = lines
@@ -1139,14 +1261,8 @@ fn a_near_miss_warning_prints_under_a_blank_header() {
                 )
             })
             .unwrap_or_else(|| panic!("no warning in:\n{err}"));
-        if buildkite {
-            assert!(
-                at == 1 && lines[0].starts_with("--- ") && lines[0].contains("Running"),
-                "{err}"
-            );
-        } else {
-            assert_eq!(at, 0, "{err}");
-        }
+        assert_eq!(at, 0, "{buildkite}: {err}");
+        assert!(!err.contains("--- "), "{buildkite}: {err}");
     }
 }
 
@@ -1198,7 +1314,7 @@ fn a_phase_template_titles_its_buildkite_section() {
 fn disabling_the_feature_keeps_the_full_layout() {
     let output = run(
         r#"ctx.features[Console].enabled = False
-ctx.features[Console].args.template_preset = "silent""#,
+ctx.features[Console].args.template_preset = "bare""#,
         &["check"],
         false,
     );
@@ -1208,14 +1324,15 @@ ctx.features[Console].args.template_preset = "silent""#,
 }
 
 /// The Workflows runner sections open through `log_section`: a folded group on
-/// Buildkite, titled by the preset (one without emojis reaches them too), and
-/// on GitHub Actions with groups on; elsewhere, or with groups off, they print
-/// nothing, as their callers head them already.
+/// Buildkite, titled alike under `full` and `compact` and with its icon under
+/// `emoji`, and on GitHub Actions with groups on; elsewhere, or with groups
+/// off, they print nothing, as their callers head them already.
 #[test]
 fn a_task_owned_log_section_follows_the_preset() {
     for (preset, title) in [
         ("emoji", "--- :rocket: Runner metadata"),
         ("full", "--- Runner metadata"),
+        ("compact", "--- Runner metadata"),
     ] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["section", &flag], true);
@@ -1271,16 +1388,13 @@ fn buildkite_groups_follow_phases_not_rendered_titles() {
         "{err}"
     );
 
-    // Two phases titled alike, the same first update and all, are two groups.
+    // Two phases titled alike are two groups.
     let err = without_colour(&stderr(&run("", &["twins"], true)));
-    let twins = err.lines().filter(|l| *l == "--- Same · working").count();
+    let twins = err.lines().filter(|l| *l == "--- Same").count();
     assert_eq!(twins, 2, "{err}");
     let github = &[("GITHUB_ACTIONS", "true")][..];
     let (_, lines) = github_groups(&["twins", "--console:github-groups"], github);
-    let twins = lines
-        .iter()
-        .filter(|l| *l == "::group::Same · working")
-        .count();
+    let twins = lines.iter().filter(|l| *l == "::group::Same").count();
     assert_eq!(twins, 2, "{lines:?}");
 }
 
@@ -1307,9 +1421,9 @@ fn unclaimed_flags_fail_a_run_after_its_own_message() {
 #[test]
 fn task_presets_pick_a_preset_by_kind_or_command_path() {
     let config = r#"ctx.features[Console].args.templates = {"progress": "everyone"}
-ctx.features[Console].args.task_presets = {"check": "silent", "fx check": "compact"}"#;
+ctx.features[Console].args.task_presets = {"check": "bare", "fx check": "compact"}"#;
     let top = run(config, &["check"], false);
-    assert_task_behaviour(&top, "silent", 0);
+    assert_task_behaviour(&top, "bare", 0);
     assert_eq!(
         stderr(&top).trim(),
         "WARNING: task warning\nINFO: task info",
@@ -1400,7 +1514,7 @@ fn verbose_overrides_the_preset() {
         "",
         &[
             "check",
-            "--console:template-preset=silent",
+            "--console:template-preset=bare",
             "--console:verbose"
         ]
     ));
@@ -1501,7 +1615,7 @@ fn an_invalid_aspect_verbose_names_the_closest_value() {
 /// A task's exit message is its answer, so no preset hides it.
 #[test]
 fn an_exit_message_prints_under_every_preset() {
-    for preset in ["full", "compact", "agent", "silent"] {
+    for preset in ["full", "compact", "agent", "bare"] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["conclude", &flag], false);
         let err = stderr(&output);
@@ -1660,5 +1774,776 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
                 "{kind} {refused}: falls back to config.axl"
             );
         }
+    }
+}
+
+/// `answer` prints a passing run's own lines alone, a phase and an
+/// end-of-run tip left out, on a terminal, on Buildkite (no `---` or `+++`;
+/// the banner, `full`'s, is shown on a CI host it recognizes) and on GitHub
+/// Actions with groups on (no `::group::`).
+#[test]
+fn answer_prints_a_passing_runs_own_lines_alone() {
+    let github = [("GITHUB_ACTIONS", "true")];
+    for (host, buildkite, env, flags) in [
+        ("terminal", false, &[][..], &[][..]),
+        ("buildkite", true, &[][..], &[][..]),
+        (
+            "github",
+            false,
+            &github[..],
+            &["--console:github-groups"][..],
+        ),
+    ] {
+        let args = [&["reply", "--tip", "--phase"][..], flags].concat();
+        let output = run_with_env("", &args, buildkite, env);
+        assert_eq!(output.status.code(), Some(0), "{host}: {}", stderr(&output));
+        let err = without_colour(&stderr(&output));
+        let own = err
+            .strip_prefix("Aspect CLI ")
+            .and_then(|banner| banner.split_once("\n\n"))
+            .map_or(err.as_str(), |(_, rest)| rest);
+        assert_eq!(own, "the answer\n", "{host}: {err}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("preset=answer\n"),
+            "{host}"
+        );
+    }
+}
+
+/// A run under `answer` that fails, is flagged or is cancelled ends on
+/// `full`'s verdict and its end-of-run tips, with no header or phase lines,
+/// under each layout typed for it and on each CI host; on Buildkite its
+/// outcome opens the one section it prints.
+#[test]
+fn a_run_that_does_not_pass_ends_on_its_verdict() {
+    let github = [("GITHUB_ACTIONS", "true")];
+    let cases: [(&[&str], i32, &str); 3] = [
+        (&["--code", "3"], 3, "Failed reply"),
+        (&["--flag"], 0, "Flagged reply"),
+        (&["--code", "3", "--cancel"], 3, "Cancelled reply"),
+    ];
+    // `answer` on each host, and a layout typed over it.
+    let runs: Vec<(&str, bool, &[(&str, &str)], Vec<&str>)> = vec![
+        ("answer terminal", false, &[], vec![]),
+        ("answer buildkite", true, &[], vec![]),
+        (
+            "answer github",
+            false,
+            &github,
+            vec!["--console:github-groups"],
+        ),
+        (
+            "compact",
+            false,
+            &[],
+            vec!["--console:template-preset=compact"],
+        ),
+    ];
+    for (what, buildkite, env, flags) in runs {
+        for (case, code, verdict) in cases {
+            let args = [&["reply", "--tip", "--phase"][..], &flags[..], case].concat();
+            let output = run_with_env("", &args, buildkite, env);
+            let what = format!("{what} {case:?}");
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{what}: {}",
+                stderr(&output)
+            );
+            let err = without_colour(&stderr(&output));
+            assert!(err.contains(verdict), "{what}: {err}");
+            assert!(err.contains("TIP[reply-tip]"), "{what}: {err}");
+            if what.starts_with("answer") {
+                assert!(
+                    err.contains("\nthe answer\n") || err.starts_with("the answer\n"),
+                    "{what}: {err}"
+                );
+                for framing in ["Running", "▸ ", "▹ ", "--- ", "::group::"] {
+                    assert!(!err.contains(framing), "{what}: {framing} in\n{err}");
+                }
+                assert_eq!(err.contains("+++ "), buildkite, "{what}: {err}");
+            }
+        }
+    }
+}
+
+/// A hard error under `answer` prints itself, as under any layout.
+#[test]
+fn a_hard_error_under_answer_prints_itself() {
+    let output = run("", &["reply", "--boom"], false);
+    assert_eq!(output.status.code(), Some(1));
+    let err = without_colour(&stderr(&output));
+    assert!(err.starts_with("the answer\n"), "{err}");
+    assert!(err.contains("boom"), "{err}");
+    assert!(!err.contains("Running"), "{err}");
+}
+
+/// `answer` leaves out only a passing run's end-of-run tips, one a defer
+/// emits after the end among them: a tip shown mid-run keeps the hint on
+/// silencing it, and one of another `show` a defer emits after the end
+/// prints at once. A failing run's late end-of-run tip prints.
+#[test]
+fn answer_keeps_a_passing_runs_mid_run_tips() {
+    let failed = run("", &["reply", "--late-end-tip", "--code", "3"], false);
+    assert!(
+        stderr(&failed).contains("TIP[reply-late-end]"),
+        "{}",
+        stderr(&failed)
+    );
+    let output = run(
+        "",
+        &[
+            "reply",
+            "--tip",
+            "--mid-tip",
+            "--late-tip",
+            "--late-end-tip",
+        ],
+        false,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(err.contains("TIP[reply-mid]"), "{err}");
+    assert!(err.contains("TIP[reply-late]"), "{err}");
+    assert!(err.contains("--tips:silence="), "{err}");
+    assert!(!err.contains("reply-tip"), "{err}");
+    assert!(!err.contains("reply-late-end"), "{err}");
+    assert!(!err.contains("Passed"), "{err}");
+}
+
+/// The preset a run renders with, each step of the precedence over the next:
+/// a typed `template_preset` over everything, a `task_presets` entry over a
+/// `config.axl`'s `template_preset`, that over the task's own preset, and
+/// the task's own over the default.
+#[test]
+fn a_task_preset_takes_its_place_in_the_precedence() {
+    let preset = |config: &str, args: &[&str], env: &[(&str, &str)]| {
+        let output = run_with_env(config, args, false, env);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let config_preset = r#"ctx.features[Console].args.template_preset = "compact""#;
+    let task_preset = r#"ctx.features[Console].args.task_presets = {"reply": "emoji"}"#;
+    let both = format!("{config_preset}\n{task_preset}");
+    assert_eq!(
+        preset("", &["plain-reply"], &[]),
+        "preset=full\n",
+        "the default"
+    );
+    assert_eq!(
+        preset("", &["reply"], &[]),
+        "preset=answer\n",
+        "the task's own over the default"
+    );
+    assert_eq!(
+        preset(config_preset, &["reply"], &[]),
+        "preset=compact\n",
+        "a config's over the task's own"
+    );
+    assert_eq!(
+        preset(task_preset, &["reply"], &[]),
+        "preset=emoji\n",
+        "task_presets over the task's own"
+    );
+    assert_eq!(
+        preset(&both, &["reply"], &[]),
+        "preset=emoji\n",
+        "task_presets over a config's"
+    );
+    assert_eq!(
+        preset(&both, &["reply", "--console:template-preset=agent"], &[]),
+        "preset=agent\n",
+        "a typed preset over everything"
+    );
+    // Per audience: an agent's own, or its default where the task names none.
+    let agent = [("CLAUDECODE", "1")];
+    assert_eq!(preset("", &["split-reply"], &[]), "preset=answer\n");
+    assert_eq!(preset("", &["split-reply"], &agent), "preset=bare\n");
+    assert_eq!(preset("", &["reply"], &agent), "preset=answer\n");
+    assert_eq!(preset("", &["plain-reply"], &agent), "preset=agent\n");
+}
+
+/// A pinned preset ignores every `config.axl` setting, `templates` and
+/// `task_templates` too, and the `Console` feature being disabled; a preset
+/// typed on its command line still changes it.
+#[test]
+fn a_pinned_preset_yields_only_to_a_typed_preset() {
+    let config = r#"ctx.features[Console].args.template_preset = "full"
+ctx.features[Console].args.templates = {"header": "HEADER {{ label }}"}
+ctx.features[Console].args.task_presets = {"pinned-reply": "full"}
+ctx.features[Console].args.task_templates = {"pinned-reply": {"header": "TASK HEADER", "verdict": "TASK VERDICT"}}"#;
+    for config in [config, "ctx.features[Console].enabled = False"] {
+        let output = run(config, &["pinned-reply"], false);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{config}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "the answer\n", "{config}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).starts_with("preset=bare\n"),
+            "{config}"
+        );
+    }
+    let output = run(
+        config,
+        &["pinned-reply", "--console:template-preset=full"],
+        false,
+    );
+    let err = without_colour(&stderr(&output));
+    assert!(err.contains("▸ Running pinned-reply"), "{err}");
+    assert!(err.contains("✓ Passed pinned-reply"), "{err}");
+    assert!(!err.contains("HEADER"), "{err}");
+}
+
+/// `aspect setup workspace-data`, pinned `bare`, prints nothing on stderr
+/// whatever a config lays out, on Buildkite too, and the same stdout: no
+/// `DEBUG:` lines from a config's `verbose` and no warning about a config's
+/// near-miss task key either.
+#[test]
+fn workspace_data_stays_silent_under_any_config() {
+    let compact = r#"ctx.features[Console].args.template_preset = "compact""#;
+    let debug = r#"ctx.features[Console].args.verbose = "debug"
+ctx.features[Console].args.task_presets = {"chekc": "full"}"#;
+    for (config, buildkite) in [
+        ("", true),
+        (compact, false),
+        (compact, true),
+        (debug, false),
+    ] {
+        let plain = run(
+            "",
+            &["setup", "workspace-data", "--console:template-preset=bare"],
+            buildkite,
+        );
+        assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+        let output = run(config, &["setup", "workspace-data"], buildkite);
+        assert_eq!(output.status.code(), Some(0), "{config} {buildkite}");
+        assert_eq!(stderr(&output), "", "{config} {buildkite}");
+        assert_eq!(
+            output.stdout, plain.stdout,
+            "{config} {buildkite}: the same stdout"
+        );
+    }
+}
+
+/// On Buildkite a task with a header and no phases that fails re-opens the
+/// header's section before the outcome's, so the failure shows expanded.
+#[test]
+fn a_failure_reopens_the_header_section_before_the_outcome() {
+    let output = run("", &["plain-reply", "--code", "3"], true);
+    assert_eq!(output.status.code(), Some(3));
+    let err = without_colour(&stderr(&output));
+    let sections: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("--- ") || l.starts_with("+++ ") || *l == "^^^ +++")
+        .collect();
+    assert_eq!(sections.len(), 3, "{err}");
+    assert!(
+        sections[0].starts_with("--- :aspect: Running plain-reply"),
+        "{err}"
+    );
+    assert_eq!(sections[1], "^^^ +++", "{err}");
+    assert!(sections[2].starts_with("+++ ✗ Failed"), "{err}");
+}
+
+/// The log lines a run of `check` opens its groups with, colour dropped and
+/// the task's label cut after `Running`.
+fn group_lines(err: &str) -> Vec<String> {
+    raw_group_lines(err)
+        .iter()
+        .map(|l| without_colour(l))
+        .map(|l| match l.find("Running") {
+            Some(at) => l[..at + "Running".len()].to_owned(),
+            None => l.to_owned(),
+        })
+        .collect()
+}
+
+/// On CI each preset opens exactly the groups its templates title: `full`,
+/// `compact` and `agent` the header and phases on Buildkite and the folded
+/// phases on GitHub Actions, the outcome on Buildkite, a failure re-opening
+/// the last section first; `answer` only a failure's outcome; `bare` none.
+#[test]
+fn each_preset_opens_the_groups_its_templates_title() {
+    let buildkite: [(&str, &[&str], &[&str]); 5] = [
+        (
+            "full",
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "+++ ✓ Passed",
+            ],
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "^^^ +++",
+                "+++ ✗ Failed",
+            ],
+        ),
+        (
+            "compact",
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "+++ ✓ Passed",
+            ],
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "^^^ +++",
+                "+++ ✗ Failed",
+            ],
+        ),
+        (
+            "agent",
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "+++ ✓ Passed",
+            ],
+            &[
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "^^^ +++",
+                "+++ ✗ Failed",
+            ],
+        ),
+        ("answer", &[], &["^^^ +++", "+++ ✗ Failed"]),
+        ("bare", &[], &["^^^ +++"]),
+    ];
+    for (preset, pass, fail) in buildkite {
+        for (code, want) in [("0", pass), ("3", fail)] {
+            let flag = format!("--console:template-preset={preset}");
+            let output = run("", &["check", &flag, "--code", code], true);
+            assert_task_behaviour(&output, preset, code.parse().unwrap());
+            assert_eq!(
+                group_lines(&stderr(&output)),
+                want,
+                "buildkite {preset} {code}"
+            );
+        }
+    }
+    let github = [("GITHUB_ACTIONS", "true")];
+    let grouped: &[&str] = &[
+        "::group::Work",
+        "::endgroup::",
+        "::group::Finish",
+        "::endgroup::",
+    ];
+    for (preset, want) in [
+        ("full", grouped),
+        ("compact", grouped),
+        ("agent", grouped),
+        ("answer", &[][..]),
+        ("bare", &[][..]),
+    ] {
+        for code in ["0", "3"] {
+            let flag = format!("--console:template-preset={preset}");
+            let output = run_with_env(
+                "",
+                &["check", &flag, "--code", code, "--console:github-groups"],
+                false,
+                &github,
+            );
+            assert_task_behaviour(&output, preset, code.parse().unwrap());
+            assert_eq!(
+                group_lines(&stderr(&output)),
+                want,
+                "github {preset} {code}"
+            );
+        }
+    }
+}
+
+/// A phase's group title is exactly what its `phase` template renders, its
+/// first update a `progress` line under it: a user's own template titles
+/// it, the documented template puts the first update in the title too, and
+/// a blank template opens nothing, no title from another layout filling it.
+/// On GitHub Actions a phase whose title renders blank ends the open group,
+/// so its lines do not land in the previous phase's.
+#[test]
+fn a_phase_title_is_its_rendered_template() {
+    let own = r#"ctx.features[Console].args.templates = {"phase": "PHASE {{ title }}"}"#;
+    let err = without_colour(&stderr(&run(own, &["check"], true)));
+    assert!(err.contains("--- PHASE Work\n▹ phase progress\n"), "{err}");
+
+    // The documented template for the first update in the title: it shows
+    // there and again as the section's first line, and a terminal's phase
+    // line takes the same form.
+    let old = r#"ctx.features[Console].args.templates = {"phase": "{{ title }}{% if text %} · {{ text }}{% endif %}"}"#;
+    let err = without_colour(&stderr(&run(old, &["check"], true)));
+    assert!(
+        err.contains("--- Work · phase progress\n▹ phase progress\n▹ heartbeat progress\n"),
+        "{err}"
+    );
+    let err = without_colour(&stderr(&run(old, &["check"], false)));
+    assert!(err.contains("\nWork · phase progress\n"), "{err}");
+    assert!(!err.contains("▸ Work"), "{err}");
+
+    let blank = r#"ctx.features[Console].args.templates = {"header": "", "phase": "{# blank #}"}"#;
+    let output = run(blank, &["check"], true);
+    assert_task_behaviour(&output, "full", 0);
+    let lines = group_lines(&stderr(&output));
+    assert_eq!(lines, ["+++ ✓ Passed"], "{}", stderr(&output));
+
+    let github = [("GITHUB_ACTIONS", "true")];
+    let output = run_with_env(own, &["check", "--console:github-groups"], false, &github);
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("::group::PHASE Work\n▹ phase progress\n"),
+        "{err}"
+    );
+
+    let untitled = r#"ctx.features[Console].args.templates = {"phase": "{% if group_title and title == \"Finish\" %}{% else %}{{ title }}{% endif %}"}"#;
+    let output = run_with_env(
+        untitled,
+        &["check", "--console:github-groups"],
+        false,
+        &github,
+    );
+    let err = without_colour(&stderr(&output));
+    let finish = err.find("\nFinish\n").expect("Finish's line in view");
+    let work = err.find("::group::Work\n").expect("Work's group");
+    let ended = err[work..finish].contains("::endgroup::");
+    assert!(ended, "Work's group ends before Finish's lines: {err}");
+    assert!(!err.contains("::group::Finish"), "{err}");
+    assert_eq!(
+        err.matches("::group::").count(),
+        err.matches("::endgroup::").count(),
+        "every group ends: {err}"
+    );
+}
+
+/// An `answer` run that fails on Buildkite opens no section of its own, so
+/// its output lands in whatever section is open, a previous step's: the
+/// failure re-opens that one (`^^^ +++`) before the outcome's, so the run's
+/// lines show expanded.
+#[test]
+fn an_answer_failure_reopens_the_section_its_output_landed_in() {
+    let output = run("", &["reply", "--code", "3"], true);
+    assert_eq!(output.status.code(), Some(3));
+    let err = without_colour(&stderr(&output));
+    let answer = err.find("the answer\n").expect("its output");
+    let reopen = err.find("^^^ +++\n").expect("a re-open");
+    let outcome = err.find("+++ ✗ Failed").expect("the outcome");
+    assert!(answer < reopen && reopen < outcome, "{err}");
+    assert!(!err.contains("--- "), "{err}");
+}
+
+/// On GitHub Actions with groups, every update inside a phase's group, the
+/// first and a later one, is a `progress` line without the phase's `title`.
+#[test]
+fn every_update_in_a_github_group_is_a_progress_line() {
+    let config = r#"ctx.features[Console].args.templates = {"progress": "PROGRESS[{{ title }}] {{ text }}"}"#;
+    let github = [("GITHUB_ACTIONS", "true")];
+    let output = run_with_env(
+        config,
+        &["twice", "--console:github-groups"],
+        false,
+        &github,
+    );
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("::group::Work\nPROGRESS[] phase progress\nPROGRESS[] more progress\n"),
+        "{err}"
+    );
+}
+
+/// Under `emoji` on Buildkite a phase's updates, inside the section its
+/// title opens, do not name the phase again, the first or a later one. A
+/// phase whose title renders blank opens no section, so its updates land
+/// in another's and name it.
+#[test]
+fn emoji_names_the_phase_once_under_its_section() {
+    let output = run("", &["twice", "--console:template-preset=emoji"], true);
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("--- :aspect: Work\n→ phase progress\n→ more progress\n"),
+        "{err}"
+    );
+    assert!(!err.contains("→ Work · "), "{err}");
+
+    let blank = r#"ctx.features[Console].args.templates = {"phase": ""}"#;
+    let output = run(blank, &["twice", "--console:template-preset=emoji"], true);
+    let err = without_colour(&stderr(&output));
+    assert!(!err.contains("--- :aspect: Work"), "{err}");
+    assert!(
+        err.contains("→ Work · phase progress\n→ Work · more progress\n"),
+        "{err}"
+    );
+}
+
+/// The lines that open and close a run's log groups, as printed, colour
+/// and all.
+fn raw_group_lines(err: &str) -> Vec<String> {
+    err.lines()
+        .filter(|l| {
+            ["--- ", "+++ ", "^^^", "::group::", "::endgroup::"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `full`, `compact` and `agent` title their CI log groups alike, `full`'s
+/// titles, colour and all, on a pass and on a failure: on Buildkite the
+/// header, a task's own section (no icon), each phase's title alone (no
+/// emoji, `:aspect:` or first update) and the outcome; on GitHub Actions,
+/// where only sections and phases open groups, those two, and `emoji`'s
+/// are the same there. On Buildkite `emoji` keeps the shared header and
+/// leads its other sections with an emoji: the phase's or `:aspect:`, the
+/// section's icon, the outcome's shortcode.
+#[test]
+fn group_opening_presets_share_ci_titles() {
+    let github = [("GITHUB_ACTIONS", "true")];
+    for code in ["0", "3"] {
+        let lines = |preset: &str, buildkite: bool| {
+            let flag = format!("--console:template-preset={preset}");
+            let mut args = vec!["titled", "--task:name=ci", flag.as_str(), "--code", code];
+            let env: &[(&str, &str)] = if buildkite {
+                &[]
+            } else {
+                args.push("--console:github-groups");
+                &github
+            };
+            raw_group_lines(&stderr(&run_with_env("", &args, buildkite, env)))
+        };
+        for buildkite in [true, false] {
+            let full = lines("full", buildkite);
+            let plain: Vec<String> = full.iter().map(|l| without_colour(l)).collect();
+            let want: &[&str] = match (buildkite, code) {
+                (true, "0") => &[
+                    "--- :aspect: Running ci [titled]",
+                    "--- Runner metadata",
+                    "--- Work",
+                    "--- Finish",
+                    "+++ ✓ Passed",
+                ],
+                (true, _) => &[
+                    "--- :aspect: Running ci [titled]",
+                    "--- Runner metadata",
+                    "--- Work",
+                    "--- Finish",
+                    "^^^ +++",
+                    "+++ ✗ Failed",
+                ],
+                (false, _) => &[
+                    "::group::Runner metadata",
+                    "::endgroup::",
+                    "::group::Work",
+                    "::endgroup::",
+                    "::group::Finish",
+                    "::endgroup::",
+                ],
+            };
+            assert_eq!(plain, want, "full {buildkite} {code}");
+            for preset in ["compact", "agent"] {
+                assert_eq!(
+                    lines(preset, buildkite),
+                    full,
+                    "{preset} {buildkite} {code}"
+                );
+            }
+            if !buildkite {
+                assert_eq!(lines("emoji", false), full, "emoji github {code}");
+            }
+        }
+        let emoji: Vec<String> = lines("emoji", true)
+            .iter()
+            .map(|l| without_colour(l))
+            .collect();
+        let want: &[&str] = if code == "0" {
+            &[
+                "--- :aspect: Running ci [titled]",
+                "--- :rocket: Runner metadata",
+                "--- 🔨 Work",
+                "--- :aspect: Finish",
+                "+++ :white_check_mark: Passed",
+            ]
+        } else {
+            &[
+                "--- :aspect: Running ci [titled]",
+                "--- :rocket: Runner metadata",
+                "--- 🔨 Work",
+                "--- :aspect: Finish",
+                "^^^ +++",
+                "+++ :x: Failed",
+            ]
+        };
+        assert_eq!(emoji, want, "emoji buildkite {code}");
+    }
+}
+
+/// `emoji`'s outcome on Buildkite leads with the verdict's shortcode, for
+/// each verdict the runtime reaches.
+#[test]
+fn emoji_titles_each_buildkite_outcome_with_its_shortcode() {
+    for (args, want) in [
+        (&[][..], "+++ :white_check_mark: Passed"),
+        (&["--code", "3"][..], "+++ :x: Failed"),
+        (&["--flag"][..], "+++ :warning: Flagged"),
+        (&["--code", "3", "--cancel"][..], "+++ :no_entry: Cancelled"),
+    ] {
+        let args = [&["groups", "--console:template-preset=emoji"][..], args].concat();
+        let err = without_colour(&stderr(&run("", &args, true)));
+        let outcome = err.lines().filter(|l| l.starts_with("+++ ")).last();
+        assert_eq!(outcome, Some(want), "{args:?}: {err}");
+    }
+}
+
+/// `CONSOLE_TEMPLATE_PRESETS` holds every built-in preset's template for every
+/// slot, the runtime's own.
+#[test]
+fn console_template_presets_hold_the_runtimes_templates() {
+    let output = run("", &["presets"], false);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let got: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let got = got.as_object().expect("a dict of presets");
+    let want: Vec<_> = axl_runtime::console::preset_templates().collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (name, slots) in want {
+        let preset = got[name].as_object().expect("a dict of slots");
+        assert_eq!(preset.len(), slots.len(), "{name}");
+        for (slot, template) in slots {
+            assert_eq!(preset[slot], template, "{name} {slot}");
+        }
+    }
+}
+
+/// Copying `emoji`'s phase template from `CONSOLE_TEMPLATE_PRESETS` into
+/// `templates` on Buildkite titles each phase's section with its emoji (or
+/// `:aspect:`), every other line staying `full`'s; elsewhere the config
+/// copies nothing, and the phase headings are `full`'s.
+#[test]
+fn a_copied_emoji_phase_template_titles_buildkite_phases() {
+    let config = r#"if ctx.std.env.var("BUILDKITE"):
+    ctx.features[Console].args.templates = {"phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"]}"#;
+    let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], true)));
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "--- :aspect: Running ci [titled]",
+            "--- Runner metadata",
+            "--- 🔨 Work",
+            "--- :aspect: Finish",
+            "+++ ✓ Passed",
+        ],
+        "{err}"
+    );
+    assert!(err.contains("--- 🔨 Work\n▹ phase progress\n"), "{err}");
+
+    // Off Buildkite the config sets nothing: `full`'s phase headings.
+    let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], false)));
+    assert!(err.contains("\n▸ Work\n▹ phase progress\n"), "{err}");
+    assert!(!err.contains("🔨"), "{err}");
+}
+
+/// Whether `word` is a duration as the CLI prints one: `110ms`, `1.0s`,
+/// `2m`.
+fn is_duration(word: &str) -> bool {
+    let unit = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    word.len() > unit.len()
+        && word.starts_with(|c: char| c.is_ascii_digit())
+        && matches!(unit, "ms" | "s" | "m")
+}
+
+/// What a run printed on a terminal, colour, timings and the phase
+/// breakdown (its indented lines naming a duration) dropped, a generated
+/// task label read as `check`.
+fn terminal_lines(err: &str) -> String {
+    without_colour(err)
+        .lines()
+        .filter(|l| !(l.starts_with("    ") && l.split_whitespace().any(is_duration)))
+        .map(|l| {
+            let mut l = l.to_owned();
+            if let (Some(at), Some(end)) = (l.find("check-"), l.find("[check]")) {
+                l.replace_range(at..end + "[check]".len(), "check");
+            }
+            if let Some(at) = l.find(" in ") {
+                let end = l[at..].find(" ·").map_or(l.len(), |e| at + e);
+                l.replace_range(at..end, "");
+            }
+            l
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Each preset that titles CI groups lays out a terminal its own way: `full`
+/// with `▸` headings and `▹` updates, `emoji` with `→` headings and updates
+/// and emojis, `compact` and `agent` with the verdict alone. A phase's first
+/// update is a line under its heading, never part of it.
+#[test]
+fn each_preset_keeps_its_terminal_layout() {
+    let lead = "WARNING: task warning\nINFO: task detail\nINFO: task info\n";
+    let quiet_lead = "WARNING: task warning\nINFO: task info\n";
+    let full_body =
+        "\n▸ Work\n▹ phase progress\n▹ heartbeat progress\n\n▸ Finish\n▹ final progress\n\n";
+    let emoji_body =
+        "\n→ Work\n→ phase progress\n→ heartbeat progress\n\n→ Finish\n→ final progress\n\n";
+    for (preset, code, want) in [
+        (
+            "full",
+            "0",
+            format!("▸ Running check task\n{lead}{full_body}✓ Passed check task · task conclusion"),
+        ),
+        (
+            "full",
+            "3",
+            format!(
+                "▸ Running check task\n{lead}{full_body}✗ Failed check task (exit 3) · task conclusion"
+            ),
+        ),
+        (
+            "emoji",
+            "0",
+            format!(
+                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✅ Passed check task · task conclusion"
+            ),
+        ),
+        (
+            "emoji",
+            "3",
+            format!(
+                "→ 🎬 Running check task\n{lead}{emoji_body}→ ❌ Failed check task (exit 3) · task conclusion"
+            ),
+        ),
+        (
+            "compact",
+            "0",
+            format!("{quiet_lead}→ ✅ Passed check task · task conclusion"),
+        ),
+        (
+            "compact",
+            "3",
+            format!("{quiet_lead}→ ❌ Failed check task (exit 3) · task conclusion"),
+        ),
+        (
+            "agent",
+            "0",
+            format!("{quiet_lead}→ Passed check task · task conclusion"),
+        ),
+        (
+            "agent",
+            "3",
+            format!("{quiet_lead}→ Failed check task (exit 3) · task conclusion"),
+        ),
+    ] {
+        let flag = format!("--console:template-preset={preset}");
+        let output = run("", &["check", &flag, "--code", code], false);
+        assert_eq!(terminal_lines(&stderr(&output)), want, "{preset} {code}");
     }
 }

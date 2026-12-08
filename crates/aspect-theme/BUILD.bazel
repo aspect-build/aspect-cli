@@ -10,7 +10,7 @@ rust_library(
         "//crates/bazel:__pkg__",
     ],
     deps = [
-        "@crates//:serde_json",
+        "@crates//serde_json",
     ],
 )
 
@@ -19,6 +19,6 @@ rust_test(
     compile_data = glob(["src/testdata/*"]),
     crate = ":aspect-theme",
     deps = [
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )

@@ -1,6 +1,10 @@
 """
 Add AXL dependencies to MODULE.aspect from GitHub releases.
 
+The added `axl_archive_dep` sets `auto_use_tasks = True` when the module's own
+`MODULE.aspect` calls `use_task`, and `auto_use_features = True` when it calls
+`use_feature`, so the workspace takes what the module declares.
+
 Usage:
   aspect axl add gh:owner/repo          # adds latest release
   aspect axl add gh:owner/repo@latest   # same as above
@@ -85,6 +89,10 @@ def parse_dep_spec(spec: str) -> dict:
     """
     Parse a dependency specification like 'gh:owner/repo@version'.
 
+    The version is everything after the first `@`, so a tag such as
+    `svelte@4.0.0` may itself contain `@`. A missing or empty version is
+    `latest`.
+
     Returns a dict with keys: source, owner, repo, version
     """
     if not spec.startswith("gh:"):
@@ -96,9 +104,8 @@ def parse_dep_spec(spec: str) -> dict:
     # Split by @ to get version
     version = "latest"
     if "@" in remainder:
-        parts = remainder.split("@")
-        remainder = parts[0]
-        version = parts[1] if len(parts) > 1 and parts[1] else "latest"
+        remainder, version = remainder.split("@", 1)
+        version = version or "latest"
 
     # Split by / to get owner and repo
     if "/" not in remainder:
@@ -152,7 +159,7 @@ def fetch_latest_release(ctx: TaskContext, owner: str, repo: str) -> dict:
 
 def fetch_release_by_tag(ctx: TaskContext, owner: str, repo: str, tag: str) -> dict:
     """Fetch a specific release by tag from GitHub API."""
-    url = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + tag
+    url = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + escape_tag(tag)
     response = ctx.http().get(url = url, headers = get_github_headers()).block()
 
     if response.status == 404:
@@ -172,7 +179,7 @@ def fetch_tag_as_release(ctx: TaskContext, owner: str, repo: str, tag: str) -> d
     """Fetch tag info and create a synthetic release object for tags without releases."""
 
     # Check if the tag exists by trying to fetch it
-    url = "https://api.github.com/repos/" + owner + "/" + repo + "/git/refs/tags/" + tag
+    url = "https://api.github.com/repos/" + owner + "/" + repo + "/git/refs/tags/" + escape_tag(tag)
     response = ctx.http().get(url = url, headers = get_github_headers()).block()
 
     if response.status == 404:
@@ -189,20 +196,18 @@ def fetch_tag_as_release(ctx: TaskContext, owner: str, repo: str, tag: str) -> d
         "author": {"login": "unknown"},
     }
 
-def compute_integrity(ctx: TaskContext, url: str, temp_file: str) -> str:
-    """
-    Download a file and compute its SHA512 integrity hash in SSRI format.
-    """
-
-    # Download the file
-    ctx.http().download(url = url, output = temp_file, mode = 0o644, headers = get_github_headers()).block()
+def download_archive(ctx: TaskContext, url: str, temp_file: str) -> tuple:
+    """Download the file at `url` through `temp_file`, which it removes, and
+    return its SHA512 integrity hash in SSRI format and the headers of the
+    response, as (name, value) pairs."""
+    response = ctx.http().download(url = url, output = temp_file, mode = 0o644, headers = get_github_headers()).block()
 
     data = ctx.std.fs.open(temp_file).read()
     h = sha512()
     h.update(data)
     ctx.std.fs.remove_file(temp_file)
 
-    return "sha512-" + base64.encode(h.digest())
+    return "sha512-" + base64.encode(h.digest()), response.headers
 
 def sanitize_module_name(name: str) -> str:
     """Convert a repository name to a valid module name."""
@@ -210,19 +215,148 @@ def sanitize_module_name(name: str) -> str:
     # Replace hyphens with underscores and ensure it's a valid identifier
     return name.replace("-", "_").lower()
 
-def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str) -> str:
-    """Generate the axl_archive_dep() call to add to MODULE.aspect."""
+def escape_tag(tag: str) -> str:
+    """`tag` for a GitHub URL path, with the `%`, `#` and `"` a git tag may
+    hold escaped. Its `/` stays, as GitHub's ref URLs expect."""
+    for char, escaped in [("%", "%25"), ("#", "%23"), ("\"", "%22")]:
+        tag = tag.replace(char, escaped)
+    return tag
+
+def archive_url(owner: str, repo: str, tag: str) -> str:
+    """The `.tar.gz` archive GitHub serves of `owner/repo` at the tag `tag`,
+    at its direct URL, which is more reliable than the API's."""
+    return "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + escape_tag(tag) + ".tar.gz"
+
+_ARCHIVE_NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._"
+
+def archive_dir_from_tag(repo: str, tag: str) -> str:
+    """Return the top-level directory of GitHub's source archive of `tag`.
+
+    GitHub names it `<repo>-<ref>`. `<ref>` is the tag with a leading `v` or
+    `V` dropped when a digit follows it, and with each run of characters
+    other than ASCII letters, digits, `.` and `_` replaced by one `-`; the
+    run includes any `-` it touches. Observed on github.com, as repo, tag
+    and directory:
+
+        aspect-cli  v2026.47.2              aspect-cli-2026.47.2
+        aspect-cli  v.505.4                 aspect-cli-v.505.4
+        tools       gopls/v0.16.0           tools-gopls-v0.16.0
+        k3s         v1.29.0+k3s1            k3s-1.29.0-k3s1
+        kotlin      build-1.4.30--224       kotlin-build-1.4.30-224
+        changesets  @changesets/cli@2.27.1  changesets--changesets-cli-2.27.1
+
+    GitHub spells `<repo>` as the repository's current name, whatever case
+    or former name the request URL has, so the result is wrong for a
+    miscased or renamed `repo`. `aspect axl add` uses it only when
+    `archive_dir_from_headers` finds no name in GitHub's response.
+    """
+    ref = tag
+    if len(ref) > 1 and ref[0] in "vV" and ref[1] in "0123456789":
+        ref = ref[1:]
+    out = ""
+    in_run = False
+    for c in ref.elems():
+        if c in _ARCHIVE_NAME_CHARS:
+            out += c
+            in_run = False
+        elif not in_run:
+            out += "-"
+            in_run = True
+    return repo + "-" + out
+
+def archive_dir_from_headers(headers: list) -> str | None:
+    """Return the top-level directory of a GitHub `.tar.gz` source archive,
+    read from the `filename=<directory>.tar.gz` parameter of the
+    `Content-Disposition` among its download's response `headers`, a list
+    of (name, value) pairs. GitHub's archive URL redirects to codeload,
+    and `headers` are those of the final response, which carries it.
+
+    Returns None when there is no such parameter, or when the directory is
+    empty or holds a character other than the ASCII letters, digits, `.`,
+    `_` and `-` that GitHub's archive directories consist of.
+    """
+    for name, value in headers:
+        if name.lower() != "content-disposition":
+            continue
+        for param in value.split(";"):
+            key, _, filename = param.strip().partition("=")
+            filename = filename.strip().strip("\"")
+            if key.lower() != "filename" or not filename.endswith(".tar.gz"):
+                continue
+            directory = filename[:-len(".tar.gz")]
+            if directory and all([c in _ARCHIVE_NAME_CHARS or c == "-" for c in directory.elems()]):
+                return directory
+    return None
+
+def module_aspect_url(owner: str, repo: str, tag: str) -> str:
+    """Where GitHub serves the `MODULE.aspect` of `owner/repo` at the tag
+    `tag`, named as a tag so that a branch of the same name is not read."""
+    return "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + escape_tag(tag) + "/MODULE.aspect"
+
+def fetch_module_aspect(ctx: TaskContext, owner: str, repo: str, tag: str) -> str:
+    """The module's `MODULE.aspect` at `tag`, or "" when it has none."""
+    url = module_aspect_url(owner, repo, tag)
+    response = ctx.http().get(url = url, headers = {"User-Agent": "AXL-CLI"}).block()
+
+    if response.status == 404:
+        return ""
+
+    if response.status != 200:
+        fail("Failed to fetch MODULE.aspect of " + owner + "/" + repo + "@" + tag + ": HTTP " + str(response.status))
+
+    return response.body or ""
+
+def _has_call(code: str, function: str) -> bool:
+    """Whether `code` calls `function`: its name, not part of a longer
+    identifier, followed by `(`."""
+    pieces = code.split(function)
+    for i in range(len(pieces) - 1):
+        before = pieces[i][-1:]
+        if not (before.isalnum() or before == "_") and pieces[i + 1].lstrip().startswith("("):
+            return True
+    return False
+
+def module_auto_use(module_aspect: str) -> dict:
+    """The `auto_use_*` flags a dependency's `MODULE.aspect` calls for:
+    `tasks` when it calls `use_task`, `features` when it calls `use_feature`.
+
+    It reads the text rather than evaluating it, skipping only lines that
+    are comments, so it errs towards setting a flag: a call spelt inside a
+    string or a trailing comment counts too, and an unneeded flag costs
+    nothing. The flags it picks are written into the workspace's
+    `MODULE.aspect`, where they can be edited.
+    """
+    code = "\n".join([line for line in module_aspect.splitlines() if not line.lstrip().startswith("#")])
+    return {
+        "tasks": _has_call(code, "use_task"),
+        "features": _has_call(code, "use_feature"),
+    }
+
+def auto_use_flags(auto_use: dict) -> list:
+    """The `auto_use_*` flag names `auto_use` (from `module_auto_use`) sets."""
+    return [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
+
+def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
+    """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets
+    `auto_use_tasks = True` when `auto_use["tasks"]` and
+    `auto_use_features = True` when `auto_use["features"]`, as
+    `module_auto_use` returns them. Strings are written as JSON string
+    literals, which Starlark reads back unchanged, so a `"` in a tag cannot
+    end one early."""
     lines = [
         "",
         "axl_archive_dep(",
-        "    name = \"" + name + "\",",
-        "    urls = [\"" + url + "\"],",
-        "    integrity = \"" + integrity + "\",",
-        "    strip_prefix = \"" + strip_prefix + "\",",
-        "    auto_use_tasks = True,",
+        "    name = " + json.encode(name) + ",",
+        "    urls = [" + json.encode(url) + "],",
+        "    integrity = " + json.encode(integrity) + ",",
+        "    strip_prefix = " + json.encode(strip_prefix) + ",",
+    ]
+    for flag in auto_use_flags(auto_use):
+        lines.append("    " + flag + " = True,")
+    lines.extend([
         "    dev = True,",
         ")",
-    ]
+    ])
     return "\n".join(lines)
 
 def read_module_aspect(ctx: TaskContext) -> str:
@@ -289,22 +423,16 @@ def _impl(ctx: TaskContext) -> int:
         release = fetch_release_by_tag(ctx, owner, repo, version)
 
     tag_name = release["tag_name"]
+    auto_use = module_auto_use(fetch_module_aspect(ctx, owner, repo, tag_name))
 
-    # Use the direct GitHub archive URL format (more reliable than API URL)
-    tarball_url = "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + tag_name + ".tar.gz"
+    tarball_url = archive_url(owner, repo, tag_name)
 
-    # The strip_prefix is: repo-tag (without the 'v' prefix if present)
-    # GitHub's tarball extracts to: {repo}-{tag_without_v}/
-    tag_for_prefix = tag_name
-    if tag_for_prefix.startswith("v"):
-        tag_for_prefix = tag_for_prefix[1:]
-    strip_prefix = repo + "-" + tag_for_prefix
-
-    # Phase 2: Compute integrity hash
+    # Phase 2: Download the archive for its integrity hash and top-level directory
     show_phase(ctx, phases, 1)
     temp_dir = ctx.std.env.temp_dir()
     temp_file = temp_dir + "/axl_add_" + module_name + ".tar.gz"
-    integrity = compute_integrity(ctx, tarball_url, temp_file)
+    integrity, headers = download_archive(ctx, tarball_url, temp_file)
+    strip_prefix = archive_dir_from_headers(headers) or archive_dir_from_tag(repo, tag_name)
 
     # Clear progress display for confirmation
     clear_progress(ctx, len(phases) + 1)
@@ -324,6 +452,7 @@ def _impl(ctx: TaskContext) -> int:
         print(ansi.style("   Version   ", ansi.MUTED, color) + ansi.style(tag_name, ansi.STRONG, color))
         print(ansi.style("   Author    ", ansi.MUTED, color) + author_login + (ansi.style(" <" + author_url + ">", ansi.ACCENT, color) if author_url else ""))
         print(ansi.style("   Integrity ", ansi.MUTED, color) + ansi.style(integrity, ansi.MUTED, color))
+        print(ansi.style("   Auto-use  ", ansi.MUTED, color) + (", ".join(auto_use_flags(auto_use)) or "nothing: it declares no tasks or features"))
         print("")
         if not confirm(ctx, ansi.style("?", ansi.PROMPT, ctx.std.io.stdout.color) + " Add this dependency to MODULE.aspect"):
             print(ansi.style("Cancelled.", ansi.MUTED, color))
@@ -333,7 +462,7 @@ def _impl(ctx: TaskContext) -> int:
     show_phase(ctx, phases, 2)
 
     # Generate the axl_archive_dep call
-    dep_code = generate_axl_archive_dep(module_name, tarball_url, integrity, strip_prefix)
+    dep_code = generate_axl_archive_dep(module_name, tarball_url, integrity, strip_prefix, auto_use)
 
     # Append to MODULE.aspect
     new_content = current_content.rstrip() + "\n" + dep_code + "\n"
@@ -341,13 +470,16 @@ def _impl(ctx: TaskContext) -> int:
 
     # Clear progress and show success
     clear_progress(ctx, len(phases) + 1)
-    print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect")
+    flags = auto_use_flags(auto_use)
+    uses = " with " + " and ".join(flags) if flags else "; it declares no tasks or features to auto-use"
+    print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
     return 0
 
 add = task(
     group = ["axl"],
     summary = "Add an AXL dependency to MODULE.aspect",
     implementation = _impl,
+    display = "terminal",
     args = {
         "dep_spec": args.positional(),
         "name": args.string(),

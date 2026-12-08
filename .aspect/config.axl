@@ -11,9 +11,6 @@ load("@aspect//delivery_state.axl", "DeliveryState", "delivery_api", "deliveryd"
 load("@aspect//feature/artifacts.axl", "ArtifactUpload")
 load("@aspect//feature/buildkite_annotations.axl", "BuildkiteAnnotations")
 load("@aspect//feature/circleci_test_results.axl", "CircleCITestResults")
-load("@aspect//feature/dashboard/actions_test.axl", "dashboard_actions_tests")
-load("@aspect//feature/dashboard/history_test.axl", "dashboard_history_tests")
-load("@aspect//feature/dashboard_test.axl", "dashboard_tests")
 load("@aspect//feature/deployment.axl", "Deployment")
 load("@aspect//feature/failure_replay_test.axl", "failure_replay_tests")
 load("@aspect//feature/github_status_checks.axl", "GithubStatusChecks")
@@ -98,10 +95,15 @@ load("@aspect//private/lib/text_test.axl", "text_tests")
 load("@aspect//private/lib/timestamp_test.axl", "timestamp_tests")
 load("@aspect//private/lib/tips_test.axl", "tips_tests")
 load("@aspect//private/lib/warming_results_test.axl", "warming_default_preset_snapshot_tests", "warming_template_snapshot_tests")
+load("@aspect//private/lib/watch_candidates_test.axl", "watch_candidates_tests")
 load("@aspect//private/lib/watch_supervisor_test.axl", "watch_supervisor_tests")
 load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
 load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
+load("@aspect//private/tui/actions_test.axl", "tui_actions_tests")
+load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests")
+load("@aspect//private/tui/render_test.axl", "tui_tests")
+load("@aspect//private/tui/runs_list_test.axl", "tui_runs_tests")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_END", "TIP_TEMPLATE_RAW", "add_tip")
 load("@aspect//traits.axl", "BazelTrait", "DeliveryTrait", "Phases", "REPRO_FIX_ACCEPT", "ReproFixInfo", "ReproFixSuggestion", "TaskUpdate", "repro_fix_replace")
 load("@aspect//workspace_data_test.axl", "workspace_data_tests")
@@ -257,13 +259,16 @@ images:
 def _dogfood_task_hooks(ctx: ConfigContext) -> None:
     """Exercise `ctx.hooks` on every task this repo runs: the pre-task hook
     stamps the start, the post-task hook reports how the task ended and how
-    long it took, whichever way it ended."""
+    long it took, whichever way it ended, wherever the task's layout prints
+    a closing verdict for it (`ctx.console.shows_verdict`)."""
     started = {}
 
     def _pre(tctx: TaskContext) -> None:
         started[tctx.task.id] = time.now_ms()
 
     def _post(tctx: TaskContext, outcome: TaskConclusion) -> None:
+        if not tctx.console.shows_verdict(outcome):
+            return
         elapsed = time.now_ms() - started.get(tctx.task.id, time.now_ms())
         verdict = "exit code " + str(outcome.exit_code) + (" (cancelled)" if outcome.cancelled else " (flagged)" if outcome.flagged else "")
         why = ": " + outcome.message.split("\n")[0] if outcome.message else ""
@@ -473,6 +478,10 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-ibazel-strategy
     ctx.tasks.add(ibazel_strategy_tests)
 
+    # Which update strategies `run --watch` offers a target.
+    # Run with: aspect dev test-watch-candidates
+    ctx.tasks.add(watch_candidates_tests)
+
     # Watched-child update selection and permanent restart fallback.
     # Run with: aspect dev test-watch-supervisor
     ctx.tasks.add(watch_supervisor_tests)
@@ -653,16 +662,17 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-console-plugins
     ctx.tasks.add(console_plugins_tests)
 
-    # Run with: aspect dev test-dashboard
-    ctx.tasks.add(dashboard_tests)
+    # The TUI's run view: its tabs, rows and keys.
+    # Run with: aspect dev test-tui
+    ctx.tasks.add(tui_tests)
 
-    # The Dashboard's actions: the bar, the Actions rows and Metrics.
-    # Run with: aspect dev test-dashboard-actions
-    ctx.tasks.add(dashboard_actions_tests)
+    # The TUI's actions: the bar, the Actions rows and Metrics.
+    # Run with: aspect dev test-tui-actions
+    ctx.tasks.add(tui_actions_tests)
 
-    # The Dashboard's History screen and a past run read back from the history.
-    # Run with: aspect dev test-dashboard-history
-    ctx.tasks.add(dashboard_history_tests)
+    # The TUI's runs list, its child runs and a run read back from the history.
+    # Run with: aspect dev test-tui-runs
+    ctx.tasks.add(tui_runs_tests)
 
     # Recorded Bazel failures through the failure summary and the Failures tab.
     # Run with: aspect dev test-failure-replay
@@ -676,6 +686,10 @@ def config(ctx: ConfigContext):
     # results_pages.axl: the results pages an invocation has.
     # Run with: aspect dev test-results-pages
     ctx.tasks.add(results_pages_tests)
+
+    # The TUI's prompt: its line editor, recall, search and the disabled prompt.
+    # Run with: aspect dev test-tui-prompt
+    ctx.tasks.add(tui_prompt_tests)
 
     # aspect_endpoint_auth.axl: host parsing, suffix matching, credential gate.
     # Run with: aspect dev test-aspect-endpoint-auth

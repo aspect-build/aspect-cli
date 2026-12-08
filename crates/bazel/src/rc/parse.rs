@@ -1,7 +1,24 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::{BazelrcError, RcOption, preprocess, tokenize};
+use super::{BazelrcError, Origin, RcOption, preprocess, tokenize};
+
+/// `path` as an error shows it: relative to the workspace root, or to the home
+/// directory as `~/…`, where under one, else as it is.
+fn shown_path(path: &Path, workspace_root: &Path) -> String {
+    let root = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    if let Ok(rel) = path.strip_prefix(&root) {
+        return rel.display().to_string();
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && let Ok(rel) = path.strip_prefix(home.canonicalize().unwrap_or(home))
+    {
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}
 
 /// Recursively parse a bazelrc file, resolving imports.
 ///
@@ -42,9 +59,12 @@ pub(crate) fn parse_file(
     })?;
 
     let lines = preprocess::process(&content);
+    let shown = shown_path(&canonical, workspace_root);
 
-    for line in lines {
-        let tokens = tokenize::tokenize(&line);
+    for joined in lines {
+        let line = joined.text.clone();
+        let located = tokenize::tokenize_with_offsets(&line);
+        let tokens: Vec<String> = located.iter().map(|(_, token)| token.clone()).collect();
         if tokens.is_empty() {
             continue;
         }
@@ -53,12 +73,16 @@ pub(crate) fn parse_file(
             "import" => {
                 if tokens.len() != 2 {
                     return Err(BazelrcError::InvalidImportArgs {
+                        file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
                 let import_path = resolve_import_path(&tokens[1], workspace_root);
                 if !import_path.exists() {
-                    return Err(BazelrcError::ImportNotFound { path: import_path });
+                    return Err(BazelrcError::ImportNotFound {
+                        file: canonical.clone(),
+                        directive: line.clone(),
+                    });
                 }
                 parse_file(
                     &import_path,
@@ -72,6 +96,7 @@ pub(crate) fn parse_file(
             "try-import" => {
                 if tokens.len() != 2 {
                     return Err(BazelrcError::InvalidImportArgs {
+                        file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
@@ -90,6 +115,7 @@ pub(crate) fn parse_file(
             "try-import-if-bazel-version" => {
                 if tokens.len() != 3 {
                     return Err(BazelrcError::InvalidImportArgs {
+                        file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
@@ -108,32 +134,30 @@ pub(crate) fn parse_file(
                     )?;
                 }
             }
-            directive if directive.contains(':') || !directive.starts_with('-') => {
-                // command key is tokens[0]; each subsequent token is a separate RcOption
+            // `<command>[:<config>]` then options, each token a separate
+            // RcOption; a line starting with `-` that is no import directive
+            // is keyed the same way. A line with no options adds no key: as in
+            // Bazel, `build:ci` alone does not define config `ci`.
+            _ if tokens.len() > 1 => {
                 let key = tokens[0].clone();
                 let entry = options.entry(key.clone()).or_default();
-                for value in &tokens[1..] {
+                for (at, value) in &located[1..] {
                     entry.push(RcOption {
                         value: value.clone(),
                         command: key.clone(),
                         source_index,
                         version_condition: version_condition.clone(),
+                        origin: Origin::RcFile {
+                            path: shown.clone(),
+                            file: canonical.clone(),
+                            line: joined.line_at(*at),
+                            section: key.clone(),
+                        },
+                        requested_by: Vec::new(),
                     });
                 }
             }
-            _ => {
-                // Lines starting with '-' that aren't import directives
-                let key = tokens[0].clone();
-                let entry = options.entry(key.clone()).or_default();
-                for value in &tokens[1..] {
-                    entry.push(RcOption {
-                        value: value.clone(),
-                        command: key.clone(),
-                        source_index,
-                        version_condition: version_condition.clone(),
-                    });
-                }
-            }
+            _ => {}
         }
     }
 

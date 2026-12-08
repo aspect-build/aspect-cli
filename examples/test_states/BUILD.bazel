@@ -2,7 +2,7 @@
 
 Use with:
   ASPECT_CLI_TESTING=github_status_checks ASPECT_DEBUG=1 \\
-    aspect dev test //examples/test_states/...
+    aspect test //examples/test_states/...
 
 Provides:
   always_pass     — a test that always passes (sh_test exit 0)

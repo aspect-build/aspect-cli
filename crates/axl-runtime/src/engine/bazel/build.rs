@@ -1,3 +1,4 @@
+use crate::engine::option_origins::OptionOrigins;
 use crate::engine::temp_console;
 use crate::errln;
 use std::cell::RefCell;
@@ -872,12 +873,15 @@ struct Console {
     /// [`bazel::stream::fd::LINGER`] after the reader has caught up with it.
     client: Arc<std::sync::atomic::AtomicU32>,
     /// Set once the client is reaped (any wait that returns its status), or
-    /// was never spawned: gone for the
-    /// console's gate whatever a probe of its pid, which may by then name
-    /// another process, would say.
+    /// was never spawned: gone for the console's gate whatever a probe of
+    /// its pid, which may by then name another process, would say, and
+    /// told of no resize by `screen`.
     gone: Arc<std::sync::atomic::AtomicBool>,
     /// Sets `gone` if this console is dropped before the client spawned.
     abandon: Abandon,
+    /// For a PTY the screen size sized (a bridged child's), what has it
+    /// follow that size.
+    screen: Option<bazel::console::capture::ScreenFollower>,
 }
 
 /// Sets its flag when dropped, unless [`Abandon::disarm`]ed first.
@@ -902,7 +906,9 @@ impl Console {
     /// [`bazel::console::capture`]: the same capture when stdout is stderr's
     /// file, a pipe of its own otherwise), and the forwarders reading them
     /// into this process's from their own threads, so a task's own lines
-    /// interleave with them by whole line.
+    /// interleave with them by whole line. A PTY the screen size sized (a
+    /// bridged child's) follows that size until its client is reaped
+    /// ([`bazel::console::capture::follow_screen_size`]).
     fn start(
         config: &bazel::console::Config,
         stdout_inherited: bool,
@@ -914,6 +920,7 @@ impl Console {
             stdout: shared_stdout,
             reader,
             hold,
+            screen_sized,
         } = capture::open_with_stdout(
             if config.pty {
                 bazel::console::Mode::Pty
@@ -927,6 +934,15 @@ impl Console {
         let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Armed before anything below can fail and drop this console.
         let abandon = Abandon(Some(gone.clone()));
+        let screen = screen_sized
+            .then(|| capture::follow_screen_size(&reader, gone.clone()))
+            .and_then(|followed| {
+                followed
+                    .inspect_err(|e| {
+                        tracing::debug!("the console's PTY cannot follow the screen's size: {e}")
+                    })
+                    .ok()
+            });
         let gate = || {
             let (pid, gone) = (client.clone(), gone.clone());
             let mut gate = bazel::stream::Gate::new(move || {
@@ -1019,6 +1035,7 @@ impl Console {
                 client,
                 abandon,
                 gone,
+                screen,
             },
         ))
     }
@@ -1103,9 +1120,18 @@ pub struct Build {
     #[allocative(skip)]
     console_temp: Option<TempConsole>,
 
+    /// The history's copy of the build event stream, when it keeps one.
+    #[allocative(skip)]
+    kept_build_events: Option<std::path::PathBuf>,
+
     /// Tells the console's gate the client is gone once `wait()` reaps it.
     #[allocative(skip)]
     console_gone: Option<Arc<std::sync::atomic::AtomicBool>>,
+
+    /// Has the console's PTY follow the screen size until the client is
+    /// reaped (`reaped`), when it is let go.
+    #[allocative(skip)]
+    screen_follower: RefCell<Option<bazel::console::capture::ScreenFollower>>,
 
     /// The lines `intercept` stages hold, for the `BazelTrait.output_intercept`
     /// hooks: answered by `run_output_hooks()` and by `wait()`, which answers
@@ -1155,7 +1181,7 @@ pub struct Build {
     /// The client's binding to the cancellation token it was spawned under:
     /// cancelling that token sends the client one SIGINT, bazel's own
     /// graceful cancel. `handle.cancellation` in AXL. Reaping the child
-    /// (`wait` / `try_wait`) marks it exited so a reused pid is never
+    /// (`wait` / `try_wait`) marks it ended so a reused pid is never
     /// signalled.
     #[allocative(skip)]
     bound: Bound,
@@ -1189,6 +1215,51 @@ pub struct Build {
     span: RefCell<tracing::Span>,
 }
 
+/// The default bb_clientd mount root on Aspect Workflows runners, for
+/// runners that predate `ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT`
+/// (`bazel_results.axl`'s `_DEFAULT_BB_CLIENTD_ROOT`).
+const DEFAULT_BB_CLIENTD_ROOT: &str = "/mnt/ephemeral/buildbarn/bb_clientd";
+
+/// The bb_clientd mount this runner reads `bytestream://` URIs through,
+/// or None: `bazel_results.axl`'s `usable_bb_clientd_root`, the two held
+/// to the same cases (`bb_clientd_cases.json`). None where
+/// `ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD` is set; else the mount
+/// `ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT` names (the default root
+/// without it), a trailing `/` left out, when `mounts`
+/// (`/proc/self/mounts`) lists it as a mount point (its spaces, tabs,
+/// newlines and backslashes octal-escaped, as procfs writes them), or,
+/// without procfs, when it `exists`. `var` reads the environment.
+fn usable_bb_clientd_root(
+    var: impl Fn(&str) -> Option<String>,
+    mounts: Option<String>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<String> {
+    if var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let named = var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_BB_CLIENTD_ROOT.to_owned());
+    let root = match named.trim_end_matches('/') {
+        "" => "/".to_owned(),
+        trimmed => trimmed.to_owned(),
+    };
+    let mounted = match mounts.filter(|m| !m.is_empty()) {
+        Some(mounts) => {
+            let escaped = root
+                .replace('\\', "\\134")
+                .replace(' ', "\\040")
+                .replace('\t', "\\011")
+                .replace('\n', "\\012");
+            mounts
+                .lines()
+                .any(|l| l.split(' ').nth(1) == Some(escaped.as_str()))
+        }
+        None => exists(std::path::Path::new(&root)),
+    };
+    mounted.then_some(root)
+}
+
 /// Serve the caller's own `--build_event_binary_file` as a file sink.
 ///
 /// The flag `Build::spawn` appends for the CLI's own event file outranks it (the
@@ -1208,7 +1279,30 @@ fn tee_requested_bep_file(file_sinks: &mut Vec<FileSink>, path: PathBuf, trim: b
         path: path.to_string_lossy().into_owned(),
         signal: Arc::new(FileSignal::new()),
         trim,
+        flush_each: false,
+        scrub_secrets: vec![],
+        redact_as_shown: false,
     });
+}
+
+/// Set once this process is a bridged child that reports its builds to
+/// the TUI: see [`flush_build_events_each`].
+static BUILD_EVENTS_FLUSHED_EACH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Have the history's copy of each build's events (`build_events_file`)
+/// flushed after every event, for the screen following it from another
+/// process; otherwise it is written a buffer at a time, as every other file
+/// sink is.
+pub fn flush_build_events_each() {
+    BUILD_EVENTS_FLUSHED_EACH.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The bridge's `build` message for a build of `verb` about to start: the
+/// verb, and its options with where each came from (`option_origins`,
+/// [`OptionOrigins`]), the object its history folder keeps.
+fn build_message(verb: &str, options: &OptionOrigins) -> serde_json::Value {
+    serde_json::json!({"t": "build", "verb": verb, "option_origins": options})
 }
 
 /// How long [`Build::spawn`] gives a cancelled client to exit before killing
@@ -1326,6 +1420,23 @@ fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
     crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), prefix).ok()
 }
 
+/// The Bazel commands a bridged child tells the TUI of as a build
+/// (`{"t": "build"}`): those that build. `query`, `info` and the like run
+/// without one.
+const BUILD_VERBS: &[&str] = &["build", "test", "run", "coverage", "mobile-install"];
+
+/// A folder of its own for this build in the run folder a bridged child
+/// was given ([`crate::engine::bridge::run_dir`]), `bazel/<n>` as the
+/// history numbers them; None for any other process, or where it cannot be
+/// made.
+fn bridge_build_dir() -> Option<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let run = crate::engine::bridge::run_dir()?;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = run.join("bazel").join(n.to_string());
+    std::fs::create_dir_all(&dir).ok().map(|_| dir)
+}
+
 /// A temp console folder ([`temp_console::TempLog`]), removed when dropped
 /// if decided to go.
 #[derive(Debug)]
@@ -1374,7 +1485,7 @@ fn history_dir(history: &History) -> Option<PathBuf> {
 impl Build {
     /// Wait for the client to exit, a safe point: once the root is cancelled
     /// the task's exit comes back instead. `Ok(None)` when `timeout` passes
-    /// first. Reaping marks the binding exited.
+    /// first. Reaping marks the binding ended.
     fn wait_child(
         &self,
         timeout: Option<Duration>,
@@ -1393,7 +1504,8 @@ impl Build {
 
     /// What follows the client's exit, once a reap sees it: the task's
     /// record notes the exit, the console's gate is told the client is gone,
-    /// so a pid another process may reuse is not probed for it, and the
+    /// so a pid another process may reuse is not probed for it, the
+    /// console's PTY follows the screen size no more, and the
     /// profile Bazel has finished by then is copied to the path the caller
     /// asked for. Only the first call copies. A copy that fails is a warning,
     /// as a profile Bazel cannot write is. A build never reaped here (a
@@ -1406,6 +1518,7 @@ impl Build {
         if let Some(gone) = &self.console_gone {
             gone.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        self.screen_follower.borrow_mut().take();
         if let Some((from, to)) = self.profile_copy.take()
             && let Err(err) = bazel::profile::copy(&from, &to)
         {
@@ -1418,6 +1531,12 @@ impl Build {
     }
 
     /// Spawn one bazel command and the readers of what it writes.
+    ///
+    /// `option_origins` are the options the task's rc rendered and the
+    /// call's `flags =` added, each with where it came from, redacted
+    /// ([`OptionOrigins`]): sent in the TUI's `build` message, and written
+    /// to the invocation's history folder, when it has one, once the client
+    /// is spawned.
     ///
     /// The order is the contract: every output path is reserved and put on the
     /// command line before bazel is spawned; the readers start once the client
@@ -1438,6 +1557,7 @@ impl Build {
         (workspace_events, workspace_event_iters): (bool, Vec<WorkspaceEventIter>),
         flags: Vec<String>,
         startup_flags: Vec<String>,
+        option_origins: OptionOrigins,
         stdout: Stdio,
         stderr: Stdio,
         console: Option<bazel::console::Config>,
@@ -1454,10 +1574,20 @@ impl Build {
     ) -> Result<Build, std::io::Error> {
         // Logs to keep are read from the stream, which a build keeping some
         // has even with no other consumer; and keeping them makes the history
-        // folder (below).
-        let (build_events, bes_telemetry) = telemetry
-            .build_events()
-            .resolve(build_events || keep_logs.any(), telemetry.exporting());
+        // folder (below). A bridged child's build has it too, asked for or
+        // not, for the TUI to follow (its failures, the recap of its block)
+        // from the history's copy, or, in a child that keeps no history,
+        // from the run folder the TUI gave ([`bridge_build_dir`]): a run
+        // reads alike whether it keeps a record or not.
+        let bridged_followed = crate::engine::bridge::accepted().is_some()
+            && (!history.keeps_none() || crate::engine::bridge::run_dir().is_some());
+        // Whether the caller asked for the stream itself (`build_events`, an
+        // iterator, a sink), before the runtime's own readers are added.
+        let caller_asked_events = build_events || !iters.is_empty() || !sinks.is_empty();
+        let (build_events, bes_telemetry) = telemetry.build_events().resolve(
+            build_events || keep_logs.any() || bridged_followed,
+            telemetry.exporting(),
+        );
         let (flags, requests) = bazel::cli_request::take(flags);
         let history_asked = requests.execlog_in_history;
         let publish_all_actions = publish_all_actions || requests.all_actions;
@@ -1531,9 +1661,22 @@ impl Build {
         // still writing after the client has gone, or, at a retry, the abandoned
         // attempt's file if the server is still writing it once the next has
         // started.
-        let (pid, version) =
-            bazel::server::Server::new(&super::runner::CancellableRunner(&signals), &startup_flags)
-                .info()?;
+        // A stop that ended the probe (bound to the build's token) fails the
+        // build as the stop, not as a probe that failed, once a stop the
+        // watcher has yet to record has settled (`settle_noted_stop`).
+        let (pid, version) = bazel::server::Server::new(
+            &super::runner::TokenRunner(&signals, cancellation),
+            &startup_flags,
+        )
+        .info()
+        .map_err(|e| {
+            crate::engine::cancellation::settle_noted_stop(&signals);
+            if cancellation.is_cancelled() && signals.root().is_cancelled() {
+                io::Error::other(signals.exit_for())
+            } else {
+                e
+            }
+        })?;
         let recording = recording && writes_execution_log(false, true, version.as_ref());
         // `auto` telemetry reads a log the build writes anyway; `always`
         // turning it on for its telemetry is an ask of its own.
@@ -1583,13 +1726,18 @@ impl Build {
             build_events = build_events,
             workspace_events = workspace_events,
             execution_log = execlog_enabled,
-            flags = ?flags
+            flags = ?bazel::bes::redact::redact_shown_args(flags.iter().map(String::as_str), &[])
         );
         let _enter = span.enter();
 
         let targets: Vec<String> = targets.into_iter().collect();
         // Noted in the task's record once the client has been spawned.
         let (recorded_targets, recorded_flags) = (targets.clone(), flags.clone());
+        // Read before both move into the command, for the history's copy of
+        // the stream (below).
+        let flag_values_to_scrub = bazel::bes::redact::values_to_scrub(
+            startup_flags.iter().chain(&flags).map(String::as_str),
+        );
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
@@ -1617,7 +1765,7 @@ impl Build {
         // once the spawned child's pid is in hand and every subscriber is bound.
         let bes_file = build_events.then(BuildEventStream::reserve);
 
-        let mut cmd = super::runner::CancellableRunner(&signals).command();
+        let mut cmd = super::runner::DefaultRunner(&signals).command();
         cmd.args(startup_flags);
         cmd.arg(verb);
         // The BEP flags go before the caller's too: Bazel 7 and 8 stop at a
@@ -1635,6 +1783,28 @@ impl Build {
             })
             .collect();
         cmd.args(&bep_args);
+        if bes_file.is_some()
+            && !caller_asked_events
+            && requested_bep_path.is_none()
+            && usable_bb_clientd_root(
+                |k| std::env::var(k).ok(),
+                std::fs::read_to_string("/proc/self/mounts").ok(),
+                |p| p.exists(),
+            )
+            .is_none()
+        {
+            // A stream the runtime turned on for its own readers alone (its
+            // history, the TUI following a run), which read no file it names
+            // remotely, needs none of its paths turned into remote URIs:
+            // with a remote cache that does not answer, uploading them would
+            // hold the server, and the next command, until it gives up. Not
+            // on a bb_clientd runner, which reads `bytestream://` URIs
+            // through its mount (with `--remote_download_minimal`, a
+            // `file://` path to a remote-only output does not exist); nor
+            // for a stream the caller asked for. Only here, before the
+            // caller's flags, so their own setting of it outranks this.
+            cmd.arg("--nobuild_event_binary_file_path_conversion");
+        }
         cmd.args(flags);
 
         if let Some(directory) = directory {
@@ -1652,6 +1822,9 @@ impl Build {
                     path,
                     signal,
                     trim: trim_downstream,
+                    flush_each: false,
+                    scrub_secrets: vec![],
+                    redact_as_shown: false,
                 });
             } else {
                 grpc_sinks.push(sink);
@@ -1664,15 +1837,46 @@ impl Build {
         if build_events && let Some(path) = requested_bep_path {
             tee_requested_bep_file(&mut file_sinks, path, trim_downstream);
         }
-        // The history keeps the whole stream, redacted. Bazel's
-        // own file is a temp file the reader moves away at each attempt and
+        // The history keeps the whole stream as a screen shows it
+        // (`redact_as_shown`: its command lines, options, action command
+        // lines, build metadata, workspace status and make variables redacted
+        // as any shown command line is), scrubbed of the run's secrets that
+        // reached Bazel's command line (a typed variable's value, a secret
+        // flag's) and of the secrets a shown command line hides of Bazel's
+        // (`flag_values_to_scrub`: a header's value, a URL's credentials, a
+        // secret-named setting's value, an rc entry's alike, those that read
+        // as credentials), as the TUI shows it live and reopened from this
+        // copy; every other sink gets the stream as Bazel sent it. Bazel's own
+        // file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
-        if build_events && let Some(dir) = &history_dir {
-            let path = dir.join(bazel::bes::binary_file::FILE_NAME);
-            file_sinks.push(FileSink::new(
-                path.to_string_lossy().into_owned(),
-                Arc::new(FileSignal::new()),
-            ));
+        // A bridged child that keeps no history writes it to the run folder
+        // its parent gave it instead ([`bridge_build_dir`]), for its parent
+        // to follow as it would the history's.
+        let kept_build_events = history_dir
+            .clone()
+            .or_else(|| {
+                (build_events && history.keeps_none())
+                    .then(bridge_build_dir)
+                    .flatten()
+            })
+            .filter(|_| build_events)
+            .map(|dir| dir.join(bazel::bes::binary_file::FILE_NAME));
+        // The telemetry the stream becomes (`tracing_sink`) is scrubbed of
+        // the same secrets.
+        let run_secrets: Vec<String> = crate::out::secrets()
+            .into_iter()
+            .chain(flag_values_to_scrub)
+            .collect();
+        if let Some(path) = &kept_build_events {
+            file_sinks.push(FileSink {
+                flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),
+                scrub_secrets: run_secrets.clone(),
+                redact_as_shown: true,
+                ..FileSink::new(
+                    path.to_string_lossy().into_owned(),
+                    Arc::new(FileSignal::new()),
+                )
+            });
         }
 
         // Bazel's default action publishing (failed actions only) is left
@@ -1757,7 +1961,7 @@ impl Build {
         cmd.arg("--"); // separate flags from target patterns (not strictly necessary for build & test verbs but good form)
         cmd.args(targets);
 
-        crate::trace!("exec: {:?}", cmd.get_args());
+        crate::trace!("exec: {}", bazel::command::render(&cmd));
         announce_spawn(announce, version.as_ref(), &cmd);
 
         let console = match console {
@@ -1776,6 +1980,22 @@ impl Build {
         };
         cmd.stdin(Stdio::null());
 
+        // A stop that came while Bazel was being set up (`info`, the
+        // console): the root, the binding, is cancelled already (or will be
+        // once a stop noted settles), and no client starts, nor does the TUI
+        // hear of one.
+        crate::engine::cancellation::settle_noted_stop(&signals);
+        if signals.root().is_cancelled() && cancellation.is_cancelled() {
+            return Err(io::Error::other(signals.exit_for()));
+        }
+
+        // A bridged child tells the TUI a build starts, whatever else it
+        // reports of it: the TUI shows a run with a build in a view of its
+        // own.
+        if BUILD_VERBS.contains(&verb) {
+            let _ = crate::engine::bridge::send(build_message(verb, &option_origins));
+        }
+
         // Bound to `cancellation` (the root unless the task said otherwise):
         // cancelling it runs bazel's Ctrl+C sequence on the client's tree.
         let (mut child, bound) = children::spawn(
@@ -1793,6 +2013,11 @@ impl Build {
             history_dir.as_deref(),
             Some(pid),
         );
+        if let Some(dir) = &history_dir
+            && let Err(e) = option_origins.write(dir)
+        {
+            tracing::debug!("no option origins in {}: {e}", dir.display());
+        }
 
         // The client pid ends the streams: the server outlives the invocation
         // and cannot say a build is over (see `PidPair`).
@@ -1802,6 +2027,7 @@ impl Build {
         };
 
         let mut console_gone = None;
+        let mut screen_follower = None;
         let (
             console,
             console_stdout,
@@ -1819,6 +2045,10 @@ impl Build {
                     .store(child.id(), std::sync::atomic::Ordering::SeqCst);
                 console.abandon.disarm();
                 console_gone = Some(console.gone);
+                if let Some(follower) = &console.screen {
+                    follower.client_started(child.id());
+                }
+                screen_follower = console.screen;
                 (
                     Some(console.forwarder),
                     console.stdout,
@@ -1962,7 +2192,10 @@ impl Build {
                 stream.seal();
             }
             let trace_sink = bes_telemetry.then(|| {
-                tracing_sink::Tracing::spawn(build_event_stream.stream().unwrap().subscribe())
+                tracing_sink::Tracing::spawn(
+                    build_event_stream.stream().unwrap().subscribe(),
+                    bazel::bes::redact::Scrubber::new(run_secrets.clone()),
+                )
             });
             // Without a history folder (none can be made) nothing is kept;
             // `history_dir` has said why.
@@ -2024,7 +2257,7 @@ impl Build {
                             // a wrapper would outlive its parent.
                             bazel::process::signal::kill(bound.target());
                             let _ = child.wait();
-                            bound.mark_exited();
+                            bound.mark_ended();
                         }
                     });
                     // Reaped: the console's reader must not probe its pid again.
@@ -2060,7 +2293,9 @@ impl Build {
                 }
             }),
             console_temp,
+            kept_build_events,
             console_gone,
+            screen_follower: RefCell::new(screen_follower),
             console_events: RefCell::new(console_events),
             hook_error: RefCell::new(None),
             console_ended: std::cell::Cell::new(false),
@@ -2157,6 +2392,14 @@ impl<'v> values::StarlarkValue<'v> for Build {
                 Some(code) => heap.alloc(code),
                 None => Value::new_none(),
             }),
+            // The task history's copy of the build event stream, written as
+            // the build runs, or None when the history keeps none: for a
+            // reader following the build from outside (`bazel.build_events
+            // .follow`).
+            "build_events_file" => Some(match &self.kept_build_events {
+                Some(path) => heap.alloc_str(&path.to_string_lossy()).to_value(),
+                None => Value::new_none(),
+            }),
             _ => None,
         }
     }
@@ -2171,6 +2414,7 @@ impl<'v> values::StarlarkValue<'v> for Build {
                 | "output_log"
                 | "output_log_kept"
                 | "exit_code"
+                | "build_events_file"
         )
     }
 }
@@ -2253,12 +2497,16 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
     /// `Loading:`, `//`, `[`, …), not coloured as a tool colours `INFO:`;
     /// `seqs`, each line's place in the order lines arrived, counted with
     /// `std.term`'s `output()` (`seq`), for a screen merging both to keep
-    /// that order;
+    /// that order; `times`, in a bridged child, when each line ended, in
+    /// the `ms` of the bridge's messages (empty in any other process);
     /// `dropped`, how many older lines were let go to keep at most 10000
     /// between calls; and `progress`, the rows of Bazel's progress area as it
     /// was before its latest redraw (at most one redraw behind), its status
     /// line (`[n / m] …`) first and then one per running action, empty once
-    /// the console ends. None for any other build.
+    /// the console ends. None for any other build. A line past 64 KiB is
+    /// cut, ending short of any part of the task's secret values the cut
+    /// split, so redacting what is kept of it leaves none behind, and ends
+    /// with `…`.
     fn output_feed<'v>(
         this: values::Value<'v>,
         heap: values::Heap<'v>,
@@ -2267,8 +2515,14 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         let Some(feed) = &build.console_feed else {
             return Ok(values::Value::new_none());
         };
-        let got = feed.drain();
+        let got = feed.drain_with(&crate::out::secrets());
+        let times: Option<Vec<u64>> = got
+            .ended_at
+            .iter()
+            .map(|at| crate::engine::bridge::ms_at(*at))
+            .collect();
         Ok(heap.alloc(serde_json::json!({
+            "times": times.unwrap_or_default(),
             "lines": got.lines,
             "links": got.links,
             "colours": got.colours,
@@ -2408,7 +2662,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
     fn interrupt<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
         // Nothing after a reap: the pid may be someone else's by then.
-        if !build.bound.exited() {
+        if !build.bound.ended() {
             bazel::process::signal::interrupt(build.bound.target());
         }
         Ok(NoneType)
@@ -2797,6 +3051,50 @@ pub(super) mod tests {
     //! binary, selected per-test via `--scenario=<name>`.
 
     use crate::engine::history::bazel_dir;
+    use crate::engine::option_origins::OptionOrigins;
+
+    /// The bridge's `build` message carries the options as the build's
+    /// history folder keeps them, beside its verb, as one `option_origins`
+    /// object: listed with an rc, else that Bazel read its own.
+    #[test]
+    fn the_build_message_carries_the_options() {
+        let options = [bazel::rc::RenderedOption {
+            option: "--keep_going".to_owned(),
+            origin: bazel::rc::Origin::Trait {
+                field: "BazelTrait.extra_flags".to_owned(),
+            },
+            requested_by: Vec::new(),
+        }];
+        let with_rc = OptionOrigins::new(&options, false, &[]);
+        assert_eq!(
+            super::build_message("test", &with_rc),
+            serde_json::json!({"t": "build", "verb": "test", "option_origins": {"options": [{"option": "--keep_going", "kind": "trait", "field": "BazelTrait.extra_flags"}]}})
+        );
+        let without = OptionOrigins::new(&[], true, &[]);
+        assert_eq!(
+            super::build_message("build", &without),
+            serde_json::json!({"t": "build", "verb": "build", "option_origins": {"rc_read_by_bazel": true}})
+        );
+    }
+
+    /// A bb_clientd runner is told by the same cases as
+    /// `bazel_results.axl`'s `usable_bb_clientd_root` (`bazel_results_test.axl`
+    /// reads them too).
+    #[test]
+    fn a_bb_clientd_runner_is_told_as_the_axl_tells_it() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("bb_clientd_cases.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let env = case["env"].as_object().unwrap().clone();
+            let exists: Vec<String> = serde_json::from_value(case["exists"].clone()).unwrap();
+            let got = super::usable_bb_clientd_root(
+                |k| env.get(k).and_then(|v| v.as_str()).map(str::to_owned),
+                case["mounts"].as_str().map(str::to_owned),
+                |p| exists.iter().any(|e| std::path::Path::new(e) == p),
+            );
+            assert_eq!(got.as_deref(), case["root"].as_str(), "{}", case["why"]);
+        }
+    }
 
     #[test]
     fn a_hook_errors_cause_is_its_error_line() {
@@ -3942,6 +4240,58 @@ def _impl(ctx):
 Test = task(implementation = _impl)
 "#;
         run_task_with_history(script, history.path());
+    }
+
+    /// A build names the history's copy of its stream, which another
+    /// process could follow as it is written: polled after the build, it
+    /// has every event, and then nothing more.
+    #[cfg(unix)]
+    #[test]
+    fn a_builds_kept_stream_can_be_followed() {
+        let history = tempfile::tempdir().unwrap();
+        let script = r#"
+def _impl(ctx):
+    iter = bazel.build_events.iterator()
+    build = ctx.bazel.build(flags = ["--scenario=success"], build_events = [iter], stderr = None)
+    path = build.build_events_file
+    if not path or not path.endswith("/build_events.binpb"): return 1
+    followed = bazel.build_events.follow(path)
+    live = [type(e.payload) for e in iter]
+    if not build.wait().success: return 2
+    got = [type(e.payload) for e in followed.poll()]
+    if got != live or not followed.complete or followed.error != None: return 3
+    if followed.poll(): return 4
+    if bazel.build_events.follow(path + ".missing").poll(): return 6
+    return 0
+
+Test = task(implementation = _impl)
+"#;
+        run_task_with_history(script, history.path());
+    }
+
+    /// A child's output, polled line by line as it comes, never waiting
+    /// unless asked, until it ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_childs_output_can_be_polled() {
+        let script = r#"
+def _impl(ctx):
+    child = ctx.std.process.command("/bin/sh").args(["-c", "printf 'one\r\ntwo\nthree'"]).stdout("piped").spawn()
+    lines = child.stdout().poller()
+    got = []
+    for _ in range(200):
+        got += lines.poll(timeout_ms = 50)
+        if lines.ended:
+            break
+    child.wait()
+    if got != ["one", "two", "three"]: return 1
+    if lines.poll() != [] or not lines.ended: return 2
+    return 0
+
+Test = task(implementation = _impl)
+"#;
+        let exit = crate::test::eval(script).run_task(0).expect("run_task");
+        assert_eq!(exit, Some(0));
     }
 
     #[test]

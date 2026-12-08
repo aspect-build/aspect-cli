@@ -292,13 +292,15 @@ User-facing migration guide: https://aspect.build/docs/cli/migration/delivery
 """
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/flags.axl", "arg_origin", "overlay_rc")
+load("@aspect//bazel/rc.axl", "flags_and_origins")
 load("@aspect//bazel.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of", "may_retry", "retry_attempts")
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "redact_flags", "usable_bb_clientd_root", bazel_init_data = "init_data")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
 load("./private/lib/delivery_api.axl", "delivery_api")
 load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data")
@@ -885,9 +887,12 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
     # `--nokeep_state_after_build`) so the runner's shared analysis stays warm
     # for build/test jobs — phase 2 forces its own re-evaluation via the aspect
     # nonce instead of discarding the graph.
-    phase1_flags = ["--remote_download_outputs=minimal"] + endpoint_auth_flags
     max_attempts = retry_attempts(ctx)
-    phase1_flags.extend(bazel_flags.eviction_retries(ctx, rc, "build", max_attempts))
+    (phase1_flags, phase1_origins) = flags_and_origins(
+        own_before = ["--remote_download_outputs=minimal"],
+        hook_flags = endpoint_auth_flags,
+        own_flags = bazel_flags.eviction_retries(ctx, rc, "build", max_attempts),
+    )
     _t_phase1 = time.monotonic()
     announce_version, announce_command = bazel_announce.resolve(ctx)
 
@@ -954,6 +959,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
 
         build = ctx.bazel.build(
             flags = phase1_flags,
+            flag_origins = phase1_origins,
             build_events = [events] + build_events,
             execution_log = phase1_execlog_sinks,
             announce_version = announce_version,
@@ -1041,13 +1047,13 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
 
     # Phase-2 extras on the rc from setup. Force `=minimal`: phase 2 reads
     # digests from the gRPC log, not disk. The aspect rides `aspects=` below.
-    phase2_flags = endpoint_auth_flags + [
+    (phase2_flags, phase2_origins) = flags_and_origins(hook_flags = endpoint_auth_flags, own_flags = [
         "--remote_executor=" + phase2_executor_uri,
         "--experimental_remote_require_cached",
         "--remote_grpc_log=" + log_path,
         "--keep_going",
         "--remote_download_outputs=minimal",
-    ]
+    ])
 
     # Phase 2 runs on phase 1's own `rc` — same server — reusing its warm
     # analysis. The aspect is materialized into `@bazel_tools` (already in the
@@ -1086,6 +1092,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
     # local list), and the two streams describe the same thing, so they agree.
     phase2_build = ctx.bazel.build(
         flags = phase2_flags,
+        flag_origins = phase2_origins,
         rc = rc,
         aspects = [hashsum_aspect],
         build_events = [phase2_events],
@@ -1609,6 +1616,16 @@ def _delivery_impl(ctx):
         "delivery_results",
         "build",
     )
+
+    # Settle the `--config`s in release_bazel_flags in setup, dry run
+    # included, as the task's own are settled. They stay unexpanded: the rc
+    # the release build merges them into expands each `--config`, and the
+    # platform config, once.
+    release_overlay = overlay_rc(
+        ctx,
+        ctx.args.release_bazel_flags,
+        arg_origin(ctx, "release_bazel_flags", "--release-bazel-flag"),
+    )
     announce_version, announce_command = bazel_announce.resolve(ctx)
 
     delivery_trait = ctx.traits[DeliveryTrait]
@@ -1813,7 +1830,7 @@ def _delivery_impl(ctx):
         _emit_final(ph, exit_code = 1)
         ctx.std.process.exit(1, msg)
 
-    _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, redact_flags(rc.expand(command = "build")), targets, forced_targets, mode, dry_run, track_state)
+    _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, bazel.redact_flags([f[0] if type(f) == "tuple" else f for f in rc.expand(command = "build")]), targets, forced_targets, mode, dry_run, track_state)
 
     # Phase 3 builds the deliverables for running through `ctx.bazel.run_all`;
     # each one's `Runnable` lands here by normalized label as it settles, for the
@@ -2057,26 +2074,17 @@ def _delivery_impl(ctx):
     planning_error = ""
     selector = None
     if delivery_targets and not skip_delivery_build and not hook_errors:
-        # Expand any `--config=NAME` in release_bazel_flags against the rc — the
-        # release build reaches Bazel under --ignore_all_rc_files, so an
-        # unexpanded `--config=release` would fail with "Config value not
-        # defined" (the task's own expanded_flags already went through this).
-        release_flags = bazel_flags.expand_config(ctx, ctx.args.release_bazel_flags)
-
-        # Flag order (last-wins): the rc set by use_rc, then these per-call extras,
-        # folded into the bazelrc `run_all` builds under. `run_all` itself
+        # Flag order (last-wins): the rc set by use_rc, then the per-call extras
+        # (the `rc_flags` hooks' flags, then delivery's own), folded into the
+        # bazelrc `run_all` builds under. `run_all` itself
         # adds what building-to-run needs: the runinfo aspect so each deliverable's
         # `args`/env replay like `bazel run`, and the `--remote_download_outputs=toplevel`
-        # floor when the rc resolves to `=minimal`. release_flags
+        # floor when the rc resolves to `=minimal`. release_bazel_flags
         # (`--release-bazel-flag`s like `--stamp`, `--config=release`) are part of
         # the rc it reads, so a release that *raises* the floor — e.g. `=all` for a
         # rule set that won't run without dependency outputs materialized — is
         # honoured (the floor is a minimum, not a ceiling).
-        # `--noremote_upload_local_results` keeps release artifacts out of the
-        # shared remote cache (delivery-specific).
-        phase3_flags = list(release_flags) + bazel_rc.hook_flags(ctx, rc, "build") + [
-            "--noremote_upload_local_results",
-        ]
+        phase3_hook_flags = bazel_rc.hook_flags(ctx, rc, "build")
 
         # Isolate the release build (and the artifacts dispatch reads from it) on
         # its own `-<suffix>` server when the user opted in: it stamps and applies
@@ -2087,7 +2095,9 @@ def _delivery_impl(ctx):
         if delivery_suffix:
             phase3_rc = bazel_rc.sibling(ctx, lambda flags: apply_output_base_suffix(flags, "-" + delivery_suffix))
 
-        release_rc = bazel_rc.with_flags(ctx, phase3_rc, phase3_flags)
+        # `--noremote_upload_local_results` keeps release artifacts out of the
+        # shared remote cache (delivery-specific).
+        release_rc = bazel_rc.with_flags(ctx, phase3_rc.merge(release_overlay), ["--noremote_upload_local_results"], hook_flags = phase3_hook_flags)
         if delivery_trait.create_scheduler != None and not dry_run:
             report_progress = _planning_progress(ctx, ph, data, had_failure = failed_count > 0)
             planning_error, selector = delivery_scheduler.create(
@@ -2503,7 +2513,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         "release_bazel_flags": args.string_list(
             long = "release-bazel-flag",
             default = ["--stamp"],
-            description = "Bazel flags applied ONLY to the final delivery build, not to the change-detection phases. Use this for flags that add non-determinism to release artifacts and would otherwise spuriously shift the change-detection digest — e.g. --stamp, --workspace_status_command=<path>. Defaults to [\"--stamp\"] so delivered binaries embed workspace status; pass --release-bazel-flag=--nostamp to opt out. Unused under --dry-run, which skips that build unless --dry-run=build asks for it.",
+            description = "Bazel flags applied ONLY to the final delivery build, not to the change-detection phases. Use this for flags that add non-determinism to release artifacts and would otherwise spuriously shift the change-detection digest, e.g. --stamp, --workspace_status_command=<path>. Defaults to [\"--stamp\"] so delivered binaries embed workspace status; pass --release-bazel-flag=--nostamp to opt out. Unused under --dry-run, which skips that build unless --dry-run=build asks for it. Its --configs are checked in setup, --dry-run included, as the task's own are (see BazelTrait.undefined_configs).",
         ),
         "bazel_startup_flags": args.string_list(
             long = "bazel-startup-flag",

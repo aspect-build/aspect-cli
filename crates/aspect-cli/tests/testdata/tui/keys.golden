@@ -1,0 +1,30 @@
+ ⠋ aspect build · 12s                                                           3 of 9 actions done
+┌─ Keys · ↑↓ PgUp PgDn scroll · any other key closes ──────────────────────────────────────────────┐
+│ Scroll                                                                                           │
+│   ↑ ↓  k j             scroll a line; in a list, choose                                          │
+│   ⇧↑↓ ⌥↑↓  u d  ^U ^D  scroll half a page                                                        │
+│   PgUp PgDn  Space b   scroll a page                                                             │
+│   wheel                scroll                                                                    │
+│   g G  Home End        the top; the end, following the newest (scrolling up stops following)     │
+│ Search                                                                                           │
+│   /  ^F                find: jumps to the newest match; n the next one down, N the previous, ro… │
+│     Tab                in the bar: filter to the matches instead, and back                       │
+│     ^T  ⌥W             in the bar: match case (else a capital does), whole words                 │
+│     ^W                 in the bar: delete a word                                                 │
+│     ^U  Enter  Esc     in the bar: clear; keep and close; clear and go back                      │
+│   e                    every line, errors and warnings, errors only                              │
+│ Screen                                                                                           │
+│   ^L                   redraw the screen                                                         │
+│   ← →  Tab ⇧Tab        the previous or next tab: console, failures, metrics, details, tips (or … │
+│   drag                 select, and copy on release; double-click a word, triple-click a line     │
+│   ⇧ ⌥ fn +drag         the terminal's own selection while the TUI has the mouse (fn in Terminal… │
+│   click                a file's link shows the file here (o: in your editor); a web link opens;… │
+│   click a fold         an INFO: From or its +N count: show or fold its lines (^O all)            │
+│   ?                    these keys                                                                │
+│   o  O                 open the log (or the task's output) in your editor; pick the editor       │
+│   w                    wrap long lines (the default), or cut them at the edge                    │
+│   t                    each line's time: since the task started, the time of day, or none        │
+│   ^O                   show the lines under each INFO: From (a successful action's output, fold… │
+│ … 39 more: ↓                                                                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ↑↓ PgUp PgDn scroll · any other key closes

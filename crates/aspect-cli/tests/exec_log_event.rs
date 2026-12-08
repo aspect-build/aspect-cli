@@ -47,7 +47,7 @@
 
 mod common;
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -252,7 +252,7 @@ impl Case {
 
     fn command(&self, args: &[&str]) -> Command {
         let root = self.dir.path();
-        let mut cmd = Command::new(aspect_cli());
+        let mut cmd = common::aspect_command();
         cmd.args(args)
             .current_dir(root)
             .env_clear()
@@ -1033,7 +1033,7 @@ fn a_task_without_history_may_reuse_a_kept_runs_task_id() {
 /// The builtin `build` and a repo's own task that builds each keep their
 /// record in the task history by default; one that sets `keep_history =
 /// False` keeps nothing there, and its failure summary names no `aspect
-/// history show`.
+/// history info`.
 #[test]
 fn every_task_keeps_a_history_unless_it_declines() {
     let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
@@ -1054,7 +1054,7 @@ fn every_task_keeps_a_history_unless_it_declines() {
     let stderr = String::from_utf8_lossy(&own.stderr);
     assert!(own.status.success(), "{stderr}");
     assert_eq!(entries(), Vec::<PathBuf>::new(), "a task that declines");
-    assert!(!stderr.contains("aspect history show"), "{stderr}");
+    assert!(!stderr.contains("aspect history info"), "{stderr}");
 
     for (args, kind) in [(&["build", "//..."][..], "build"), (&["kept"][..], "kept")] {
         let before = entries().len();

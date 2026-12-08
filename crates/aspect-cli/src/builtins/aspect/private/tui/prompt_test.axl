@@ -1,0 +1,943 @@
+"""Tests for the TUI's prompt: its line editor (`line_edit.axl`), word
+splitting and quoting, and the prompt (`prompt.axl`): its rows between
+rules and its foot, recall of the pane's blocks and its draft, Ctrl+R,
+Ctrl+C and Ctrl+D, Esc Esc, ← to History and its guard, a paste, the
+disabled prompt while a run goes, and its variables, bash's generated
+ones among them.
+
+Run with:
+  aspect dev test-tui-prompt
+"""
+
+load("@std//theme.axl", "theme")
+load("@std//time.axl", "monotonic", "now_ms")
+load("./child.axl", "tui_child")
+load("./keys.axl", "tui_keys")
+load("./line_edit.axl", "edit_key", "expand_typed", "line_row", "line_text", "new_line", "read_command", "set_text", "shown_text", "split_words")
+load("./pane.axl", "tui_pane")
+load("./prompt.axl", "tui_prompt")
+load("./runs.axl", "tui_runs")
+load("./runs_list.axl", "tui_runs_list")
+load("../lib/history_query.axl", "history_query")
+load("../lib/shell.axl", "shell_quote")
+load("../lib/term_text.axl", "term_text")
+
+new_prompt = tui_prompt.new_prompt
+prompt_frame = tui_prompt.prompt_frame
+prompt_key = tui_prompt.prompt_key
+prompt_rows = tui_prompt.prompt_rows
+
+ANSI = term_text.ANSI
+CONTROLS = term_text.CONTROLS
+text_width = term_text.text_width
+new_browser = tui_runs_list.new_browser
+new_run = tui_runs.new_run
+new_ui = tui_runs.new_ui
+typed_command = tui_child.typed_command
+
+# The spinner's glyphs, any of which a running row shows.
+_SPIN = "⠋"
+
+def _role_in(row, role, text):
+    """Whether `text` is drawn in `role`'s styling in `row` (always, where
+    the role draws nothing)."""
+    on = term_text.c(role)
+    return (on + text) in row if on else text in row
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _visible(row):
+    """`row` without its escape sequences (`ESC [ … letter`)."""
+    out = []
+    skipping = False
+    for c in row.elems():
+        if c == "\x1b":
+            skipping = True
+        elif skipping:
+            if c.isalpha():
+                skipping = False
+        else:
+            out.append(c)
+    return "".join(out)
+
+def _history(records):
+    """A `ctx.std.history` over `records`, as the runtime gives it: a
+    workspace None the current one (`/ws`), `ALL` every one."""
+
+    def list(limit = 50, outcome = None, builds = False, workspace = None, kind = None, tasks = None, branch = None):
+        root = "/ws" if workspace == None else workspace
+        return [
+            r
+            for r in records
+            if (outcome == None or r["outcome"] == outcome) and (not builds or r["bazel"]) and (root == "*" or r.get("workspace") == root)
+        ][:limit]
+
+    def get(id):
+        found = [r for r in records if r["task"]["id"] == id]
+        return found[0] if found else None
+
+    return struct(
+        ALL = "*",
+        git = lambda dir: None,
+        list = list,
+        get = get,
+        root = lambda: "/h",
+        census = lambda since = None, workspace = None: {"runs": len(records), "unreadable": 0, "without_record": 0, "newer": 0, "workspace": workspace},
+        workspaces = lambda repo = None, dirs = None: [],
+        read_output = lambda record, limit = 5000: None,
+    )
+
+def _record(id, ended = "ok", **kw):
+    record = {
+        "status": "ended",
+        "outcome": ended,
+        "task": {"id": id, "name": "build-x", "kind": "build", "group": []},
+        "argv": ["/bin/aspect", "build", "//..."],
+        "cwd": "/ws",
+        "started": "2026-11-21T15:39:39.143Z",
+        "duration_ms": 6300,
+        "exit_code": 0 if ended == "ok" else 1,
+        "dir": "/h/" + id,
+        "workspace": "/ws",
+        "bazel": [{"command": "build"}],
+    }
+    record.update(kw)
+    return record
+
+def _fake_stream(lines, ended = False):
+    return struct(poll = lambda timeout_ms = 0, limit = 10000: [], ended = ended, close = lambda: None)
+
+def _fake_child(record):
+    """A child run as `start_child` keeps it, still going; and the signals
+    sent to it."""
+    signals = []
+    proc = struct(
+        try_wait = lambda: None,
+        interrupt = lambda: signals.append("int"),
+        terminate = lambda: signals.append("term"),
+        kill = lambda: signals.append("kill"),
+    )
+    child = {"proc": proc, "out": _fake_stream([]), "err": _fake_stream([]), "events": None, "status": None, "exited_ms": 0, "done": False, "asked": 0, "command": record, "task_id": None}
+    return child, signals
+
+def _keys(line, keys):
+    for k in keys:
+        edit_key(line, k)
+    return (line_text(line), line["cursor"])
+
+def _test_line_edit():
+    line = new_line()
+    _eq("typing inserts", _keys(line, ["a", "b", "c"]), ("abc", 3))
+    _eq("← then typing inserts there", _keys(line, ["left", "X"]), ("abXc", 3))
+    _eq("Home and End", (_keys(line, ["home"]), _keys(line, ["ctrl-e"])), (("abXc", 0), ("abXc", 4)))
+    _eq("Backspace", _keys(line, ["backspace"]), ("abX", 3))
+    _eq("Delete at the end does nothing", _keys(line, ["delete"]), ("abX", 3))
+    _eq("Delete under the cursor", _keys(line, ["home", "ctrl-d"]), ("bX", 0))
+    line = new_line("build //foo/bar:baz --keep")
+    _eq("Ctrl+W takes the word before, to a space", _keys(line, ["ctrl-w"]), ("build //foo/bar:baz ", 20))
+    _eq("Ctrl+B is never bound (tmux's prefix)", edit_key(new_line("ab"), "ctrl-b"), False)
+    _eq("no kill ring: Ctrl+Y does nothing", (edit_key(line, "ctrl-y"), line_text(line)), (False, "build //foo/bar:baz "))
+    line = new_line("build //foo/bar:baz")
+    _eq("Alt+Backspace stops at punctuation", _keys(line, ["alt-backspace"]), ("build //foo/bar:", 16))
+    _eq("Alt+B a word left", _keys(line, ["alt-b"]), ("build //foo/bar:", 12))
+    _eq("Ctrl+K to the end", _keys(line, ["ctrl-k"]), ("build //foo/", 12))
+    _eq("Ctrl+U to the start", _keys(line, ["alt-b", "ctrl-u"]), ("foo/", 0))
+    _eq("Alt+F a word right", _keys(line, ["alt-f"]), ("foo/", 3))
+    _eq("Ctrl+← and Alt+← a word left too", (_keys(new_line("a bc"), ["ctrl-left"]), _keys(new_line("a bc"), ["alt-left"])), (("a bc", 2), ("a bc", 2)))
+    _eq("a paste whole, its newlines spaces", _keys(new_line(), ["paste:a\nb\tc"]), ("a b c", 5))
+    _eq("and every other control character", _keys(new_line(), ["paste:a\x1b[?1049lb\x07\r\n\x9bc"]), ("a [?1049lb   c", 14))
+    _eq("a key not the editor's", edit_key(new_line(), "f5"), False)
+    wide = new_line("修修修修")
+    on, off = theme.sgr("cursor", stream = True), "\x1b[39;49m"
+    if not theme.bg("cursor", stream = True):
+        on, off = "\x1b[7m", "\x1b[27m"
+    _eq("drawn to the cursor, the cursor in its role's colours (reverse where it has no tint)", line_row(wide, 5), "修修" + on + " " + off)
+    wide["cursor"] = 0
+    _eq("from the start", line_row(wide, 5), on + "修" + off + "修")
+    _eq("no cursor", line_row(new_line("ab"), 10, cursor = False), "ab")
+    _eq("a control character in caret notation", line_row(new_line("a\nb\x7f"), 10, cursor = False), "a^Jb^?")
+    long = new_line("abcdefghijklmnopqrst")
+    long["cursor"] = 10
+    _eq("a long line keeps some of what follows the cursor in sight", _visible(line_row(long, 8)), "fghijklm")
+    _eq("as text quoting the line is drawn", shown_text("x\ny"), "x^Jy")
+
+    # ← and → step over a character and the combining marks on it as one.
+    marked = new_line("ae\u0301\u0302b")
+    edit_key(marked, "left")
+    _eq("← before the last character", marked["cursor"], 4)
+    edit_key(marked, "left")
+    _eq("← over e and its two marks", marked["cursor"], 1)
+    edit_key(marked, "right")
+    _eq("→ over them again", marked["cursor"], 4)
+
+    _eq("words", split_words("build  //a:b --x=1"), (["build", "//a:b", "--x=1"], None))
+    _eq("single quotes keep all", split_words("echo 'a \\ \"b' c"), (["echo", "a \\ \"b", "c"], None))
+    _eq("double quotes keep a backslash but before $ ` \" \\", split_words("x \"a\\n \\\" b\""), (["x", "a\\n \" b"], None))
+    _eq("a backslash outside escapes", split_words("a\\ b c"), (["a b", "c"], None))
+    _eq("an empty quoted word", split_words("a '' b"), (["a", "", "b"], None))
+    _eq("an open quote", split_words("a 'b")[1], "a single quote is not closed")
+    _eq("nothing", split_words("   "), ([], None))
+    _eq("$'…': bytes as UTF-8, and \\\\ \\' \\\" the character", split_words("$'a\\xe2\\x80\\xaeb\\\\c\\'d'e"), (["a\u202eb\\c'de"], None))
+    _eq("$'…': one hex digit", split_words("$'\\x9z'"), (["\tz"], None))
+    _eq("$'…': bytes that are no UTF-8", split_words("$'\\xff'")[1], "a $'…' word's bytes are not UTF-8")
+    _eq("$'…': left open", split_words("$'a")[1], "a single quote is not closed")
+    _eq("a $ alone is itself", split_words("a$ $b"), (["a$", "$b"], None))
+
+    # A leading unquoted `~` is the home folder, as a shell expands it; a
+    # quoted or escaped one, one inside a word, or `~user`, is not.
+    for typed, want in [("~", "/h"), ("~/x", "/h/x"), ("'~/x'", "~/x"), ("\"~/x\"", "~/x"), ("a~/b", "a~/b"), ("\\~/x", "~/x"), ("~\"/x\"", "~/x"), ("~user", "~user"), ("$HOME/x", "$HOME/x")]:
+        _eq("%s with a home" % typed, split_words("cd " + typed + " y", "/h"), (["cd", want, "y"], None))
+    _eq("no home: a ~ as it is", split_words("~/x"), (["~/x"], None))
+
+    # Every word `shell_quote` writes reads back as itself, so a line pasted
+    # or recalled and edited runs what it shows.
+    for word in ["plain", "a b", "it's", "evil\u202egnp", "a'b!\\c\u200b", "t\U000e0041", "x; rm -rf ~", "~/z", "~", "=x", "", "\x1b[31mred", "naïve 修"]:
+        _eq("round trip of %r" % word, split_words("x " + shell_quote(word) + " y"), (["x", word, "y"], None))
+
+_CWD = "/Users/u/ws"
+
+def _prompt_state(ctx, records):
+    """The TUI's state as `run_app` starts it, its prompt over a history
+    of `records` in workspace `/ws`, run in `_CWD` by a user whose home is
+    `/Users/u`, the pane holding this workspace's runs of them, oldest
+    first, as its earlier runs."""
+    state = new_ui(mouse = False)
+    state.update(new_run(task = "aspect"))
+    state.update(re = ctx.std.re, ansi = ctx.std.re.compile(ANSI), controls = ctx.std.re.compile(CONTROLS), env = ctx.std.env, process = ctx.std.process, fs = ctx.std.fs, home = "/Users/u", read = lambda p, c: None)
+    state["browser"] = new_browser(_history(records), workspace = "/ws")
+    state["on_pane"] = True
+    prompt = new_prompt(ctx)
+    prompt.update(cwd = _CWD)
+    state["prompt"] = prompt
+    state["main_pane"] = tui_pane.new_pane()
+    state["main_pane"]["blocks"] = [{"kind": "past", "input": "/ws $ " + " ".join(r["argv"][1:]), "lines": [], "record": r} for r in reversed(records) if r.get("workspace") == "/ws"]
+    return state
+
+def _enter(state):
+    """Enter at the prompt, and the pane's block for what it ran (or
+    refused), as the app's loop adds it."""
+    got = prompt_key(state, "enter")
+    submitted = state["prompt"].get("submitted") or {}
+    if got != None and got[0] == "run":
+        tui_pane.start_block(state, got[1], line = submitted["line"], again = submitted["again"])
+        state["main_pane"]["blocks"][-1]["live"] = False
+    elif got != None and got[0] == "no_run":
+        tui_pane.no_run_block(state, submitted["line"], got[1])
+    elif got != None and got[0] == "history" and got[1] == "typed":
+        tui_pane.no_run_block(state, submitted["line"], "History opened")
+    return got
+
+def _type(state, text):
+    for c in text.elems():
+        prompt_key(state, c)
+
+def _unboxed(row):
+    """A row as drawn, a box row's sides (`│ … │`) left out."""
+    row = _visible(row).rstrip()
+    if row.startswith("│ ") and row.endswith("│"):
+        return row[2:-1].rstrip()
+    return row
+
+def _rows(state, cols = 60):
+    return [_unboxed(r) for r in prompt_rows(state, cols)]
+
+def rows_of(state, cols = 90):
+    return _rows(state, cols)
+
+def _test_rows(ctx):
+    """The prompt in its box, the folder in its top border; the keys' list
+    (`?`) on the whole screen, exactly as tall, scrolled by ↑↓ and the page
+    keys, closed by any other key, the pane as it was; under NO_COLOR,
+    being in another workspace said in words."""
+    tall = _prompt_state(ctx, [])
+    tall["main_pane"]["top"] = 3
+    tall["main_pane"]["height"] = 10
+    prompt_key(tall, "?")
+    for rows in (30, 12, 6):
+        got = [_visible(r) for r in tui_prompt.keys_screen(tall, 60, rows)]
+        _eq("the keys' list on the whole screen, %d rows" % rows, (len(got), got[0].startswith("╭─ Keys"), "any other key closes" in got[-1]), (rows, True, True))
+    short = [_visible(r) for r in tui_prompt.keys_screen(tall, 60, 8)]
+    _eq("cut short says so", [r for r in short if "more: ↓" in r] != [], True)
+    first = [_visible(r) for r in tui_prompt.keys_screen(tall, 60, 8)][1]
+    prompt_key(tall, "down")
+    prompt_key(tall, "pagedown")
+    _eq("↓ and PgDn scroll it", (tall["prompt"]["help"], tall["prompt"]["help_top"] > 1, [_visible(r) for r in tui_prompt.keys_screen(tall, 60, 8)][1] != first), (True, True, True))
+    prompt_key(tall, "x")
+    _eq("any other key closes it, typing nothing, the pane where it was", (tall["prompt"]["help"], line_text(tall["prompt"]["line"]), tall["main_pane"]["top"]), (False, "", 3))
+    away = _prompt_state(ctx, [])
+    away["browser"]["started_in"] = "/elsewhere"
+    plain = _visible(prompt_rows(away, 60)[0])
+    _eq("switched, the box's border says so in words where no colour can", ("(switched)" in plain) == (term_text.c("warning") == ""), True)
+    state = _prompt_state(ctx, [])
+    rows = _rows(state)
+    _eq("a box: the place at its top border's end, the prompt, the bottom; the keys under it", (rows[0], rows[1], rows[2]), ("╭" + "─" * 51 + " ~/ws ─╮", "⬢ aspect build //...", "╰" + "─" * 58 + "╯"))
+    _eq("an empty pane: a dimmed example after aspect", _role_in(prompt_rows(state, 60)[1], "muted", "uild //..."), True)
+    state["main_pane"]["blocks"] = [{"kind": "card"}, {"kind": "switch", "switched_to": "~/ws"}]
+    _eq("the welcome card and a switch's line: still the example", _rows(state)[1], "⬢ aspect build //...")
+    state["main_pane"]["blocks"] = []
+    _eq("the keys row", rows[3], " ← history · ⌥↑ runs · ^R search · PgUp PgDn scroll · ? keys")
+
+    # On a Mac (the OS, not the terminal), the Mac keyboard's names: the
+    # keys row Fn with the arrows alone, the `?` list both, the Mac's
+    # first, and Terminal.app's Page Up and Down on a row of their own.
+    # Over SSH, where the keyboard is unknown, the PC's in the row, the
+    # `?` list both, the PC's first.
+    local = struct(var = lambda name: None)
+    remote = struct(var = lambda name: "10.0.0.1 1 10.0.0.2 22" if name == "SSH_CONNECTION" else None)
+    real_env = state["env"]
+    terminal_app = ("⇧fn↑↓", "PgUp PgDn in Terminal.app")
+    for name, os, env, row, focused, listed, terminal in [
+        ("linux", "linux", local, " ← history · ⌥↑ runs · ^R search · PgUp PgDn scroll · ? keys", "PgUp PgDn Home End scroll", ("PgUp PgDn", "scroll the pane half a screen"), False),
+        ("macos", "macos", local, " ← history · ⌥↑ runs · ^R search · fn↑↓ scroll · ? keys", "fn↑↓ fn←→ scroll", ("fn↑↓ (PgUp PgDn)", "scroll the pane half a screen"), True),
+        ("macos over ssh", "macos", remote, " ← history · ⌥↑ runs · ^R search · PgUp PgDn scroll · ? keys", "PgUp PgDn Home End scroll", ("PgUp PgDn (fn↑↓)", "scroll the pane half a screen"), True),
+        ("linux over ssh", "linux", remote, " ← history · ⌥↑ runs · ^R search · PgUp PgDn scroll · ? keys", "PgUp PgDn Home End scroll", ("PgUp PgDn (fn↑↓)", "scroll the pane half a screen"), True),
+    ]:
+        state["os"] = os
+        state["env"] = env
+        _eq("%s: the keys row" % name, _rows(state)[3], row)
+        state["main_pane"]["focused"] = True
+        _eq("%s: the pane's keys" % name, _visible(tui_prompt.testonly_keys_row(state, 120)).rstrip().endswith(focused + " · ? keys"), True)
+        state["main_pane"]["focused"] = False
+        state["prompt"]["help"] = True
+        narrow = [_visible(r).rstrip(" │").lstrip("│ ") for r in tui_prompt.keys_screen(state, 40, 40)]
+        _eq("%s, 40 columns: Page Up and Down's keys whole" % name, [r for r in narrow if r.startswith(listed[0] + " ")] != [], True)
+        for cols in (60, 80):
+            shown = [_visible(r).rstrip(" │") for r in tui_prompt.keys_screen(state, cols, 40)]
+            _eq("%s, %d columns: the ? list's keys and what they do, whole" % (name, cols), [r for r in shown if r.lstrip("│ ").startswith(listed[0] + " ") and r.endswith(listed[1])] != [], True)
+            _eq("%s, %d columns: Terminal.app's row, once" % (name, cols), len([r for r in shown if r.lstrip("│ ").startswith(terminal_app[0] + " ") and r.endswith(terminal_app[1])]), 1 if terminal else 0)
+            _eq("%s, %d columns: every row the screen's width" % (name, cols), [text_width(_visible(r)) for r in tui_prompt.keys_screen(state, cols, 40)], [cols] * 40)
+        wide = [_visible(r).rstrip(" │") for r in tui_prompt.keys_screen(state, 140, 40)]
+        _eq("%s: the pane's ⇧↑ ⇧↓ row says what Terminal.app makes of them" % name, [r for r in wide if "⇧↑ ⇧↓" in r][0].endswith("(⇧↑↓ is ↑↓ in Terminal.app)"), terminal)
+        _eq("%s: the ? list's keys row" % name, shown[-1].startswith(" ↑↓ fn↑↓ scroll" if name == "macos" else " ↑↓ PgUp PgDn scroll"), True)
+        state["prompt"]["help"] = False
+    state.pop("os")
+    state["env"] = real_env
+    _eq("every row the screen's width", [text_width(_visible(r)) for r in prompt_rows(state, 60)], [60] * 4)
+    state["main_pane"]["blocks"] = [{"kind": "no_run", "input": "x", "lines": [], "line": "x"}]
+    _eq("a pane with blocks: no example", _rows(state)[1], "⬢ aspect")
+    narrow = _rows(state, 40)
+    _eq("40 columns: the box fits", [text_width(r) for r in [_visible(r) for r in prompt_rows(state, 40)]], [40] * 4)
+    state["browser"]["branch"] = "main"
+    state["prompt"]["cwd"] = "/Users/u/a/rather/long/folder/name/that/cannot/fit"
+    cut = _rows(state, 40)[0]
+    _eq("a place too long: the branch dropped, the folder cut from the left", (cut.startswith("╭─ …"), cut.endswith("cannot/fit ─╮"), text_width(cut)), (True, True, 40))
+
+    # Switched into a deep folder on a long branch: the branch goes first,
+    # then the folder is cut from the left, its `(switched)` kept where no
+    # colour says so.
+    deep = _prompt_state(ctx, [])
+    deep["browser"]["started_in"] = "/elsewhere"
+    deep["browser"]["branch"] = "feature/a-branch-name-forty-four-cells-long!"
+    deep["prompt"]["cwd"] = "/Users/u/src/a/very/deep/folder/of/the/repo"
+    switched = "(switched)" if term_text.c("warning") == "" else ""
+    for cols, cut in [(40, True), (60, False)]:
+        border = _visible(prompt_rows(deep, cols)[0])
+        _eq("%d columns, deep and switched: the folder's end kept, no branch" % cols, (len(deep["browser"]["branch"]), "a-branch" in border, border.endswith(("of/the/repo " + switched).rstrip(" ") + " ─╮"), "…" in border, text_width(border)), (44, False, True, cut, cols))
+    state["prompt"]["cwd"] = _CWD
+    state["browser"]["branch"] = ""
+    state["app"] = {"switched_from": "~/ws1"}
+    _eq("a notice under the box", _rows(state)[3], " ! switched from ~/ws1 · ← ← Enter goes back")
+    state["app"] = {}
+    tui_prompt.say(state["prompt"], "nothing to open: it ran nothing")
+    _eq("a note at the keys row's right end, the keys kept", (rows_of(state)[3].endswith("nothing to open: it ran nothing"), "← history" in rows_of(state)[3]), (True, True))
+    tui_prompt.say(state["prompt"], "^C again to exit", warns = True)
+    warning = term_text.c("warning")
+    _eq("a second press's note in the warning colour", (warning + " ^C again to exit") in prompt_rows(state, 60)[-1] if warning else True, True)
+    warned = _visible(prompt_rows(state, 40)[-1]).rstrip()
+    _eq("a warning whole at 40 columns, the keys at their fewest", (warned.startswith(" ← history · ? keys "), warned.endswith(" ^C again to exit")), (True, True))
+    tui_prompt.say(state["prompt"], "git: not an aspect task", warns = True)
+    _eq("a refusal in the warning colour too", (warning + " git: not") in prompt_rows(state, 80)[-1] if warning else True, True)
+    prompt_key(state, "x")
+    _eq("the next key ends it", state["prompt"]["note"], "")
+    _eq("a line typed: the keys that act there, not ←, nor `? keys`, as ? types", _visible(prompt_rows(state, 80)[-1]).strip(), "Enter run · ↑↓ recall · ^R search · PgUp PgDn scroll")
+    prompt_key(state, "?")
+    _eq("? on a line typed is typed", (line_text(state["prompt"]["line"]), state["prompt"]["help"]), ("x?", False))
+    prompt_key(state, "backspace")
+    prompt_key(state, "backspace")
+    state["main_pane"].update(top = 3, last = 40)
+    _eq("scrolled up: how to get back to the newest", rows_of(state)[3].endswith("↓ newer · ^End"), True)
+    state["main_pane"].update(top = None)
+    _type(state, "build //a")
+    _eq("the line typed after ⬢ aspect", _rows(state)[1], "⬢ aspect build //a")
+    long = _prompt_state(ctx, [])
+    long["main_pane"]["blocks"] = state["main_pane"]["blocks"]
+    _type(long, "build " + "//pkg:t" * 20)
+    wrapped = _rows(long)
+    _eq("a long line wraps inside the box, which grows", ("".join(wrapped[1:4]), wrapped[4].startswith("╰")), ("⬢ aspect build " + "//pkg:t" * 20, True))
+    state["prompt"]["help"] = True
+    prompt_key(state, "x")
+    _eq("any key closes it, typing nothing", (_rows(state)[1], state["prompt"]["help"]), ("⬢ aspect build //a", False))
+
+def _test_recall(ctx):
+    """↑ recalls the commands of the pane's blocks, newest first, a
+    command run twice in a row once; the line being typed is a draft ↓
+    brings back; a line cleared is not recalled; recall reaches as far
+    back as the pane, no further; Enter starts a run as typed, or a
+    recalled one as it ran; a line refused, and `history`, get blocks and
+    are recalled as runs are; each entry knows its block, which ⌥↑
+    selects."""
+    there = _record("aaaa1111", argv = ["/bin/aspect", "test", "//x"])
+    elsewhere = _record("bbbb2222", argv = ["/bin/aspect", "lint"], workspace = "/other")
+    again = _record("cccc3333", argv = ["/bin/aspect", "test", "//x"])
+    state = _prompt_state(ctx, [there, elsewhere, again])
+    _type(state, "build //a")
+    got = _enter(state)
+    _eq("Enter runs the line as typed", (got[0], got[1]["run_argv"], got[1]["cwd"]), ("run", ["aspect", "build", "//a"], _CWD))
+
+    # `--tui` typed: the TUI is open already, so the command runs in the
+    # pane as any other (the child ignores the flag).
+    fresh = _prompt_state(ctx, [])
+    _type(fresh, "build //a --tui")
+    _eq("--tui typed: a run like any", _enter(fresh)[0], "run")
+    for alone in ("aspect", "--tui", "aspect --tui=true"):
+        _type(fresh, alone)
+        got = _enter(fresh)
+        _eq("%s alone: nothing run, said in a block" % alone, (got[0], got[1].startswith("aspect is open here"), line_text(fresh["prompt"]["line"])), ("no_run", True, ""))
+        _eq("its block: the line as typed, and why", (_visible(fresh["main_pane"]["blocks"][-1]["input"]).endswith(("⬢ aspect " + alone.removeprefix("aspect").strip()).rstrip(" ")), _visible(fresh["main_pane"]["blocks"][-1]["lines"][0]).startswith("└ aspect is open here")), (True, True))
+    _type(fresh, "build 'open")
+    _eq("a quote left open: said in a block", _enter(fresh), ("no_run", "a single quote is not closed"))
+    prompt_key(fresh, "up")
+    _eq("a refused line recalled as a run is", line_text(fresh["prompt"]["line"]), "build 'open")
+    _eq("its block known, for ⌥↑", tui_prompt.recalled_block(fresh), len(fresh["main_pane"]["blocks"]) - 1)
+    _eq("the keys row says what Enter and ⌥↑ do", rows_of(fresh)[3], " Enter run · ⌥↑ its run · ↑↓ older/newer")
+
+    # Ctrl+R before a query, with nothing to recall: no `(no match)` yet.
+    blank = _prompt_state(ctx, [])
+    prompt_key(blank, "ctrl-r")
+    _eq("Ctrl+R, no query yet", [_unboxed(r) for r in prompt_rows(blank, 60) if "search" in _visible(r) or "match" in _visible(r)][0], "(search) '':")
+    _type(state, "draft")
+    prompt_key(state, "up")
+    _eq("↑: the newest block's line first", line_text(state["prompt"]["line"]), "build //a")
+    prompt_key(state, "up")
+    _eq("then the pane's earlier runs", line_text(state["prompt"]["line"]), "test //x")
+    _eq("its block", tui_prompt.recalled_block(state), 1)
+    prompt_key(state, "up")
+    _eq("the same run twice in a row once; never another workspace's", line_text(state["prompt"]["line"]), "test //x")
+    prompt_key(state, "down")
+    prompt_key(state, "down")
+    _eq("↓ past the newest: the draft", line_text(state["prompt"]["line"]), "draft")
+    prompt_key(state, "ctrl-c")
+    for _ in range(3):
+        prompt_key(state, "up")
+    _eq("a draft cleared is not recalled", line_text(state["prompt"]["line"]), "test //x")
+    got = _enter(state)
+    _eq("a recalled run, unedited, runs as it ran", (got[0], got[1]["task"]["id"], got[1]["cwd"]), ("run", "aaaa1111", _CWD))
+    for words, want in [("exit", "leave"), ("quit", "leave"), ("history", "history"), ("aspect history", "history")]:
+        _type(state, words)
+        _eq(words, _enter(state)[0], want)
+    prompt_key(state, "up")
+    _eq("history, a block of its own, recalled after the prompt's own aspect", line_text(state["prompt"]["line"]), "history")
+    prompt_key(state, "up")
+    _eq("history and aspect history back to back: once", line_text(state["prompt"]["line"]), "test //x")
+    _eq("a run again recalled by the record it ran again", (line_text(state["prompt"]["line"]), state["prompt"]["recall"][state["prompt"]["recall_at"]][1]["task"]["id"]), ("test //x", "aaaa1111"))
+    prompt_key(state, "ctrl-c")
+
+    # Only as far back as the pane: a run the history keeps that the pane
+    # does not show is not recalled.
+    short = _prompt_state(ctx, [there])
+    short["browser"]["history"] = _history([there, again])
+    for _ in range(3):
+        prompt_key(short, "up")
+    _eq("recall stops where the pane does", (line_text(short["prompt"]["line"]), len(short["prompt"]["recall"])), ("test //x", 1))
+
+    # Once by the words it runs, back to back: a line typed with `aspect`
+    # or other quotes is the run the pane shows above it.
+    same = _prompt_state(ctx, [_record("dddd4444", argv = ["/bin/aspect", "test", "//x"])])
+    _type(same, "aspect  test '//x'")
+    _enter(same)
+    prompt_key(same, "up")
+    prompt_key(same, "up")
+    _eq("a command run twice in a row, once, after the prompt's own aspect", line_text(same["prompt"]["line"]), "test '//x'")
+    tui = _prompt_state(ctx, [])
+    for typed in ("test //x --tui", "test //x", "build //b", "test //x"):
+        _type(tui, typed)
+        _enter(tui)
+    seen = []
+    for _ in range(4):
+        prompt_key(tui, "up")
+        seen.append(line_text(tui["prompt"]["line"]))
+    _eq("a --tui typed is the same command; one not back to back is kept", seen, ["test //x", "build //b", "test //x", "test //x"])
+    _eq("as many entries as that", len(tui["prompt"]["recall"]), 3)
+
+    # A run's path under the home folder recalled as `~/…`, which runs as
+    # that path again.
+    homed = _prompt_state(ctx, [_record("ffff6666", argv = ["/bin/aspect", "build", "/Users/u/x"])])
+    prompt_key(homed, "up")
+    _eq("recalled with ~", line_text(homed["prompt"]["line"]), "build ~/x")
+    _type(homed, " --k")
+    _eq("edited, the path again", _enter(homed)[1]["run_argv"], ["aspect", "build", "/Users/u/x", "--k"])
+
+    # A leading `~` typed runs as the TUI's home folder; a quoted one as
+    # itself.
+    tilde = _prompt_state(ctx, [])
+    _type(tilde, "build ~/x '~/y' ~")
+    _eq("~ expanded where a shell would", prompt_key(tilde, "enter")[1]["run_argv"], ["aspect", "build", "/Users/u/x", "~/y", "/Users/u"])
+
+    # A recalled word written `$'…'`, edited: the line runs the word it
+    # shows, not its escape.
+    odd = _prompt_state(ctx, [_record("eeee5555", argv = ["/bin/aspect", "build", "//a:\u202ex"])])
+    prompt_key(odd, "up")
+    _eq("recalled as a shell writes it", line_text(odd["prompt"]["line"]), "build $'//a:\\xe2\\x80\\xaex'")
+    _type(odd, " --k")
+    got = prompt_key(odd, "enter")
+    _eq("edited, it runs the word", got[1]["run_argv"], ["aspect", "build", "//a:\u202ex", "--k"])
+
+def _test_search(ctx):
+    """Ctrl+R searches what ↑ recalls (the pane's commands) as one types,
+    readline's way, the match lit; Ctrl+R an older match; Backspace shortens the query; no match keeps
+    the last one shown; → or Tab puts it on the line; Enter runs it; Esc or
+    Ctrl+C gives the draft back."""
+    state = _prompt_state(ctx, [
+        _record("dddd4444", argv = ["/bin/aspect", "build", "//é:t"]),
+        _record("aaaa1111", argv = ["/bin/aspect", "test", "//x"]),
+        _record("bbbb2222", argv = ["/bin/aspect", "test", "//y"]),
+        _record("cccc3333", argv = ["/bin/aspect", "test", "//x"]),
+    ])
+    _type(state, "draft")
+    prompt_key(state, "ctrl-r")
+    _eq("empty, the newest", _rows(state)[1], "(search) '': build //é:t")
+    _type(state, "test")
+    _eq("the newest match", _rows(state)[1], "(search) 'test': test //x")
+    _eq("the keys row: the keys that act in the search", _visible(tui_prompt.testonly_keys_row(state, 80)).rstrip(), " Enter run · ^R older · → edit · Esc cancel")
+    _eq("at 40 columns, those it never drops", _visible(tui_prompt.testonly_keys_row(state, 40)).rstrip().startswith(" Enter run · "), True)
+    lit = [r for r in prompt_rows(state, 60) if "(search)" in r][0]
+    _eq("the match lit, bold", "\x1b[1mtest" in lit, True)
+    _eq("the row's cells, its escapes not counted", text_width(_visible(prompt_rows(state, 30)[1])), 30)
+    _eq("cut at the box's width", _rows(state, 24)[1], "(search) 'test': te…")
+    prompt_key(state, "ctrl-r")
+    _eq("^R: an older one", _rows(state)[1], "(search) 'test': test //y")
+    prompt_key(state, "ctrl-r")
+    _eq("^R: the oldest, a command again where it is not back to back", _rows(state)[1], "(search) 'test': test //x")
+    _eq("the pane's oldest block", tui_prompt.recalled_block(state), None)
+    prompt_key(state, "ctrl-r")
+    _eq("^R past the oldest stays", (_rows(state)[1], state["prompt"]["search"]["skip"]), ("(search) 'test': test //x", 2))
+    _type(state, "zz")
+    _eq("no match keeps the last", _rows(state)[1], "(no match) 'testzz': test //x")
+    prompt_key(state, "backspace")
+    prompt_key(state, "backspace")
+    _eq("Backspace shortens the query, the newest again", _rows(state)[1], "(search) 'test': test //x")
+    prompt_key(state, "esc")
+    _eq("Esc gives the draft back", (line_text(state["prompt"]["line"]), state["prompt"]["search"]), ("draft", None))
+    prompt_key(state, "ctrl-r")
+    _type(state, "//y")
+    prompt_key(state, "ctrl-c")
+    _eq("so does Ctrl+C", (line_text(state["prompt"]["line"]), state["prompt"]["search"]), ("draft", None))
+    for key in ["right", "tab"]:
+        prompt_key(state, "ctrl-r")
+        _type(state, "//y")
+        prompt_key(state, key)
+        _eq(key + " puts it on the line", (line_text(state["prompt"]["line"]), state["prompt"]["search"]), ("test //y", None))
+    for key, cursor in [("ctrl-a", 0), ("left", 7), ("ctrl-e", 8)]:
+        prompt_key(state, "ctrl-r")
+        _type(state, "//y")
+        prompt_key(state, key)
+        _eq(key + " takes the match, then moves", (line_text(state["prompt"]["line"]), state["prompt"]["line"]["cursor"], state["prompt"]["search"]), ("test //y", cursor, None))
+    prompt_key(state, "ctrl-r")
+    _type(state, "//y")
+    prompt_key(state, "down")
+    _eq("↓ takes the match, then steps to the newer one from it", line_text(state["prompt"]["line"]), "test //x")
+    prompt_key(state, "ctrl-r")
+    _type(state, "é")
+    _eq("by characters", _rows(state)[1], "(search) 'é': build //é:t")
+    prompt_key(state, "esc")
+    prompt_key(state, "ctrl-r")
+    _type(state, "nothing")
+    _eq("no match, the last (the newest) still shown", _rows(state)[1], "(no match) 'nothing': build //é:t")
+    got = prompt_key(state, "enter")
+    _eq("Enter runs the one shown", (got[0], got[1]["task"]["id"]), ("run", "dddd4444"))
+    prompt_key(state, "ctrl-r")
+    _type(state, "//x")
+    _type(state, "q")
+    got = prompt_key(state, "enter")
+    _eq("Enter runs the one shown as it ran", (got[0], got[1]["task"]["id"]), ("run", "aaaa1111"))
+
+def _test_ctrl_c_and_leaving(ctx):
+    """Ctrl+C clears a line, not kept (↑ recalls only what ran); on an
+    empty line it asks for a second within a second, which leaves; Ctrl+D
+    deletes forward, and on an empty line leaves; Esc twice clears the
+    line, not kept either."""
+    state = _prompt_state(ctx, [])
+    prompt = state["prompt"]
+    _type(state, "build //a")
+    _eq("Ctrl+C with a line clears it", (prompt_key(state, "ctrl-c"), line_text(prompt["line"])), (None, ""))
+    prompt_key(state, "up")
+    _eq("↑ does not bring it back", line_text(prompt["line"]), "")
+    _eq("Ctrl+C on an empty line asks", (prompt_key(state, "ctrl-c"), prompt["note"]), (None, "^C again to exit"))
+    _eq("a second leaves", prompt_key(state, "ctrl-c"), ("leave", None))
+    _type(state, "ab")
+    prompt_key(state, "home")
+    prompt_key(state, "ctrl-d")
+    _eq("Ctrl+D with a line deletes forward", line_text(prompt["line"]), "b")
+    prompt_key(state, "ctrl-u")
+    prompt_key(state, "end")
+    prompt_key(state, "ctrl-k")
+    prompt_key(state, "backspace")
+    _eq("Ctrl+D on an empty line leaves", prompt_key(state, "ctrl-d"), ("leave", None))
+    _type(state, "lint")
+    prompt_key(state, "esc")
+    _eq("one Esc keeps the line", line_text(prompt["line"]), "lint")
+    prompt_key(state, "esc")
+    _eq("Esc Esc clears it", line_text(prompt["line"]), "")
+    prompt_key(state, "up")
+    _eq("not kept for ↑", line_text(prompt["line"]), "")
+
+def _test_left(ctx):
+    """← moves the cursor with a line; on an empty one it opens History,
+    unless the key before it is what emptied the line: then ← again."""
+    state = _prompt_state(ctx, [])
+    prompt = state["prompt"]
+    _eq("← on an empty line: History", prompt_key(state, "left"), ("history", None))
+    _type(state, "ab")
+    _eq("← with a line moves the cursor", (prompt_key(state, "left"), prompt["line"]["cursor"]), (None, 1))
+    prompt_key(state, "end")
+    prompt_key(state, "backspace")
+    prompt_key(state, "backspace")
+    _eq("← right after the line emptied: not yet", (prompt_key(state, "left"), prompt["note"]), (None, "← again for History"))
+    _eq("← again: History", prompt_key(state, "left"), ("history", None))
+    _type(state, "x")
+    prompt_key(state, "ctrl-c")
+    _eq("after Ctrl+C cleared it, too", prompt_key(state, "left"), None)
+    _eq("Tab does nothing yet", (prompt_key(state, "tab"), line_text(prompt["line"])), (None, ""))
+
+def _test_paste(ctx):
+    """A paste is typed in whole, never run: a backslash's line break
+    joined, any other a space. ↑ recalls with the cursor anywhere (the
+    paste, once Enter ran it)."""
+    state = _prompt_state(ctx, [])
+    _eq("joined", tui_prompt.testonly_pasted_text("build //a \\\n  --keep_going\ntest //b"), "build //a   --keep_going test //b")
+    _eq("never run", prompt_key(state, "paste:build //a\ntest //b"), None)
+    _eq("on the line", line_text(state["prompt"]["line"]), "build //a test //b")
+    big = "\n".join(["//pkg%d:target" % i for i in range(400)])
+    prompt_key(state, "ctrl-c")
+    _eq("a large paste whole, never a placeholder", (prompt_key(state, "paste:" + big), line_text(state["prompt"]["line"])), (None, big.replace("\n", " ")))
+    _enter(state)
+    prompt_key(state, "paste:build //x")
+    prompt_key(state, "home")
+    prompt_key(state, "up")
+    _eq("↑ recalls wherever the cursor is", line_text(state["prompt"]["line"]), big.replace("\n", " "))
+    prompt_key(state, "down")
+    _eq("↓ past the newest gives the draft back", line_text(state["prompt"]["line"]), "build //x")
+
+def _test_running(ctx):
+    """While a run goes the prompt is disabled: its spinner and command in
+    the line's place; Ctrl+C stops it (again: again, never toward leaving);
+    Enter opens its view, any run's; ← History; any other key,
+    Esc and Ctrl+D among them, only says so."""
+    state = _prompt_state(ctx, [])
+    prompt = state["prompt"]
+    child, signals = _fake_child(typed_command(["aspect", "build", "//pkg:slow", "--token", "s3cr3t"], _CWD))
+    state["child"] = child
+    state["task"] = tui_child.task_words(child["command"])
+    running = _rows(state, 80)[1]
+    _eq("its command after ⬢ aspect, no cursor: the words before the first flag, no secret", running.startswith("⬢ aspect build //pkg:slow …"), True)
+    _eq("its spinner and how far it is at the box's right end", (running.endswith("running · 0s") or running.endswith("· 0s"), _SPIN in running), (True, True))
+    state["now_ms"] += 100
+    _eq("its spinner a step on, 100 ms later by the run's clock", "⠙" in _rows(state, 80)[1], True)
+    for key in ["x", "esc", "ctrl-d", "up"]:
+        _eq("%s: said only" % key, (prompt_key(state, key), prompt["note"]), (None, "run in progress · ^C to stop"))
+        _eq("%s: as a warning" % key, tui_prompt.foot_note(state)[1], "warning")
+
+    # The keys row with that note: `Enter view`, `^C stop` and `? keys`
+    # kept, `← history` where there is room, the note after them.
+    for cols, keys in [(40, " Enter view · ^C stop · ? keys"), (80, " Enter view · ^C stop · ← history · ? keys")]:
+        row = _visible(tui_prompt.testonly_keys_row(state, cols))
+        after = row[len(keys):]
+        shown = after.strip(" ").removeprefix("! ")
+        _eq("%d columns, a run going: the keys kept, the note after them, whole or a short form, never a fragment, `busy` at the least: %r" % (cols, row), (row.startswith(keys), after.startswith(" "), shown in ("run in progress · ^C to stop", "run in progress", "running", "busy"), len(row) <= cols), (True, True, True, True))
+    marked = tui_runs_list.warning_marked("run in progress", True)
+    _eq("where it fits, its first clause before its shortest form", tui_runs_list.fit_note(prompt["note"], text_width(marked) + 2, prompt["note_short"], True), " %s " % marked)
+    _eq("Enter on a run in the pane: its view (header and Output)", prompt_key(state, "enter"), ("view", None))
+    child["has_view"] = True
+    _eq("Enter on one in its run view: that view", prompt_key(state, "enter"), ("view", None))
+    _eq("←: History", prompt_key(state, "left"), ("history", None))
+    _eq("a paste of commands: refused", (prompt_key(state, "paste:build\ntest"), prompt["note"]), (None, "one command at a time"))
+    prompt_key(state, "ctrl-c")
+    _eq("stopping: said at 40 columns, a space after the keys", _visible(tui_prompt.testonly_keys_row(state, 40)), " Enter view · ^C stop · ? keys stopping ")
+    prompt_key(state, "ctrl-c")
+    _eq("Ctrl+C stops it, again forces it", signals, ["int", "int"])
+    child["done"] = True
+    _eq("a Ctrl+C just after the stop is the stop's", (prompt_key(state, "ctrl-c"), prompt["ctrl_c_ms"]), (None, None))
+
+def _test_expansion(ctx):
+    """`$NAME` and `${NAME}` expand from the TUI's environment, in unquoted
+    and double-quoted text only; what is shown and kept is the word as
+    typed, so a value never reaches the pane, the record or recall. Any
+    other expansion, an unset variable, a pipe or chaining, and a shell's
+    or a tool's command are said in the keys row, the line kept, nothing
+    run."""
+    env = {"A": "a1", "TOKEN": "s3cr3t-value"}
+    var = lambda n: env.get(n)
+    read = lambda text: read_command(text, None, var)
+    for text, words, shown in [
+        ("x $A", ["x", "a1"], ["x", "$A"]),
+        ("x ${A}_rc", ["x", "a1_rc"], ["x", "${A}_rc"]),
+        ("x \"x=$A\"", ["x", "x=a1"], ["x", "x=$A"]),
+        ("x '$A'", ["x", "$A"], ["x", "\\$A"]),
+        ("x \\$A", ["x", "$A"], ["x", "\\$A"]),
+        ("x a$ $1", ["x", "a$", "$1"], ["x", "a\\$", "\\$1"]),
+    ]:
+        got = read(text)
+        _eq("%s: run, shown" % text, (got["run_argv"], got["typed_argv"], got["why"]), (words, shown, None))
+        _eq("%s: the shown words expand back to what runs" % text, [expand_typed(w, var)[0] for w in got["typed_argv"]], words)
+    for text, why in [
+        ("x $NOPE", "NOPE is unset"),
+        ("x ${A:-x}", "only $NAME and ${NAME} expand here"),
+        ("x ${#A}", "only $NAME and ${NAME} expand here"),
+        ("x $(date)", "only $NAME and ${NAME} expand here"),
+        ("x $((1+1))", "only $NAME and ${NAME} expand here"),
+        ("x `date`", "only $NAME and ${NAME} expand here"),
+        ("A=1 aspect build", "only $NAME and ${NAME} expand here"),
+        ("build //a | grep x", "pipes and chaining need your shell"),
+        ("build //a > out", "pipes and chaining need your shell"),
+        ("build //a && test //a", "pipes and chaining need your shell"),
+        ("build //a || true", "pipes and chaining need your shell"),
+        ("build //a; test //a", "pipes and chaining need your shell"),
+        ("build //a &", "pipes and chaining need your shell"),
+    ]:
+        _eq("%s: refused" % text, (read(text)["why"], read(text)["note"]), (why, True))
+    _eq("quoted, an operator is a word's", read("x 'a|b' \"c>d\" e\\;f")["run_argv"], ["x", "a|b", "c>d", "e;f"])
+    _eq("without the environment, no $ expands", split_words("x $A"), (["x", "$A"], None))
+
+    # At the prompt: a refused line said in the keys row, kept to edit.
+    state = _prompt_state(ctx, [])
+    state["env"] = struct(var = var, generated_var = ctx.std.env.generated_var, current_exe = lambda: "/bin/aspect", current_dir = lambda: _CWD)
+    state["app"] = {"command_words": {"build": True, "git": True}, "command_words_stamp": ""}
+    for text, note in [
+        ("build $NOPE", "NOPE is unset"),
+        ("build //a | cat", "pipes and chaining need your shell"),
+        ("ls -la", "ls: not an aspect task"),
+        ("cd ../other", "cd: ← ← opens Workspaces"),
+        ("aspect bazel build //a", "bazel: not an aspect task"),
+    ]:
+        set_text(state["prompt"]["line"], text)
+        _eq("%s: nothing run" % text, _enter(state), None)
+        _eq("%s: said, the line kept" % text, (state["prompt"]["note"], line_text(state["prompt"]["line"])), (note, text))
+        _eq("%s: a warning" % text, tui_prompt.foot_note(state)[1], "warning")
+        prompt_key(state, "ctrl-u")
+
+    # A word naming no task here: Enter says so, as a warning.
+    state["app"]["command_words"] = {"build": True}
+    set_text(state["prompt"]["line"], "git status")
+    _eq("git, no task here: nothing run", prompt_key(state, "enter"), None)
+    _eq("git, no task here: said as a warning", tui_prompt.foot_note(state), ("git: not an aspect task", "warning", ["git: not a task", "not a task"]))
+    prompt_key(state, "ctrl-u")
+    state["app"]["command_words"] = {"build": True, "git": True}
+    set_text(state["prompt"]["line"], "git status")
+    _eq("a word that names a task here runs as the task", _enter(state)[1]["run_argv"], ["aspect", "git", "status"])
+    set_text(state["prompt"]["line"], "build $PWD/x")
+    _eq("$PWD the folder the command runs in", _enter(state)[1]["run_argv"], ["aspect", "build", _CWD + "/x"])
+
+    # A note beside the keys, never in their place: `← history` and `? keys`
+    # kept, a separator before the note.
+    tui_prompt.say(state["prompt"], "pipes and chaining need your shell")
+    for cols in (40, 80):
+        row = _visible(tui_prompt.testonly_keys_row(state, cols))
+        after = row.split("? keys")[-1]
+        shown = after.strip(" ").removesuffix("…")
+        _eq("%d columns: the keys kept, the note beside them, cut at a word" % cols, (row.startswith(" ← history · ⌥↑ runs"), after.startswith(" "), text_width(after.strip(" ")) >= 6 and ("pipes and chaining need your shell" + " ").startswith(shown + " "), len(row) <= cols), (True, True, True, True))
+
+    # Where no colour is drawn a note that is no warning takes a second
+    # space before it, to stand apart from the keys.
+    gap = 0 if term_text.c("warning") else 1
+    for note, room, want in [
+        ("run in progress · ^C to stop", 20, "run in progress "),
+        ("22 characters copied", 18, "22 characters… "),
+        ("cannot open 4abdb61f: its record cannot be read", 24, "cannot open 4abdb61f "),
+        ("git: not an aspect task", 14, "git: not an… "),
+        ("8 characters copied", 7, ""),
+    ]:
+        _eq("%r in %d cells: a clause, else whole words, never a word cut" % (note, room), tui_runs_list.fit_note(note, room + gap), (" " * (1 + gap) + want) if want else "")
+    _eq("with shorter forms, none of them fitting: nothing, never a fragment", [tui_runs_list.fit_note("run in progress · ^C to stop", room + gap, ["run in progress", "running"]) for room in (9, 7)], [" " * (1 + gap) + "running ", ""])
+
+    # A secret's value runs, and is shown and kept nowhere.
+    set_text(state["prompt"]["line"], "build //a --token=$TOKEN")
+    got = _enter(state)
+    _eq("the run gets the value", got[1]["run_argv"], ["aspect", "build", "//a", "--token=s3cr3t-value"])
+    _eq("its argv and its shown words keep the variable", (got[1]["argv"], got[1]["typed_argv"]), (["aspect", "build", "//a", "--token=$TOKEN"],) * 2)
+    _eq("the pane's input line keeps it", "s3cr3t-value" in "".join([b.get("input", "") for b in state["main_pane"]["blocks"]]), False)
+    _eq("the block's line keeps it", state["main_pane"]["blocks"][-1]["line"], "build //a --token=$TOKEN")
+    prompt_key(state, "up")
+    _eq("recalled as typed", line_text(state["prompt"]["line"]), "build //a --token=$TOKEN")
+    env["TOKEN"] = "another"
+    _eq("and expanded anew when run again", _enter(state)[1]["run_argv"][-1], "--token=another")
+    record = _record("tttt0001", argv = ["/bin/aspect", "build", "--token=<REDACTED>", "a$b"], typed_argv = ["/bin/aspect", "build", "--token=$TOKEN", "a\\$b"])
+    shell = _record("tttt0002", argv = ["/bin/aspect", "build", "price$HOME"])
+    recalled = _prompt_state(ctx, [record, shell])
+    _eq("a record's typed words recalled, a variable to expand again, a $ of its own quoted; a shell's run's $ kept literal", [r[0] for r in tui_prompt.testonly_recalled(recalled)], ["build --token=$TOKEN 'a$b'", "build 'price$HOME'"])
+
+    # What is recalled reads back to the same words: a variable expanded
+    # anew, everything else as it ran.
+    env["VV"] = "v v"
+    for text in ["x \"--define=X=$TOKEN suffix\"", "x 'a b$c'", "x 'lit$VV'", "x a\\\\$VV", "x \"$VV two\" \"q\\\"$VV\\`\"", "x ${VV}_rc plain"]:
+        got = read(text)
+        again = " ".join([history_query.typed_word(w) for w in got["typed_argv"]])
+        _eq("%s: recalled as %s, the same words" % (text, again), read(again)["run_argv"], got["run_argv"])
+
+    # A variable no one keeps secret runs and is kept as its value, never
+    # a secret of the run.
+    env["HOME"] = "/Users/u"
+    env["USER"] = "uu"
+    env["TOKEN"] = "s3cr3t-value"
+    plain = read("x $HOME/a ${USER} $TOKEN")
+    _eq("HOME and USER kept as their values, TOKEN as typed", (plain["run_argv"], plain["typed_argv"], plain["values"]), (["x", "/Users/u/a", "uu", "s3cr3t-value"], ["x", "/Users/u/a", "uu", "$TOKEN"], ["s3cr3t-value"]))
+
+    # A record recalled unedited runs from the record, whatever its line
+    # holds: a variable and a secret the history redacted, or a shell's `$`.
+    both = _record("tttt0003", argv = ["/bin/aspect", "build", "--key=<REDACTED>", "--token=<REDACTED>"], typed_argv = ["/bin/aspect", "build", "--key=<REDACTED>", "--token=$TOKEN"])
+    pq = _record("tttt0004", argv = ["/bin/aspect", "build", "p$q"])
+    for rec, line in [(both, "build '--key=<REDACTED>' --token=$TOKEN"), (pq, "build 'p$q'")]:
+        st = _prompt_state(ctx, [rec])
+        st["env"] = state["env"]
+        st["app"] = state["app"]
+        prompt_key(st, "up")
+        _eq("%s: recalled" % line, line_text(st["prompt"]["line"]), line)
+        got = prompt_key(st, "enter")
+        _eq("%s: run from its record" % line, (got[0], got[1].get("task", {}).get("id"), got[1].get("run_argv")), ("run", rec["task"]["id"], None))
+
+def _digits(value):
+    return value != None and value != "" and value.isdigit()
+
+def _test_generated(ctx):
+    """bash's generated variables (`std.env.generated_var`), with bash's
+    meaning: `RANDOM` 0 to 32767 and `SRANDOM` 32 bits, new at each
+    expansion; `EPOCHSECONDS` now in seconds; `EPOCHREALTIME` now with
+    microseconds. At the prompt they win over the environment, are no
+    secret, and are kept as typed, so the line runs with a new value each
+    time. A shell's own variable that it does not export says so."""
+    gen = ctx.std.env.generated_var
+    for name, most in [("RANDOM", 32767), ("SRANDOM", 4294967295)]:
+        drawn = [gen(name) for _ in range(8)]
+        _eq("%s: digits" % name, [v for v in drawn if not _digits(v)], [])
+        _eq("%s: 0 to %d" % (name, most), [v for v in drawn if int(v) > most], [])
+        _eq("%s: a new value each time" % name, len({v: True for v in drawn}) > 1, True)
+    now = now_ms() // 1000
+    secs = gen("EPOCHSECONDS")
+    _eq("EPOCHSECONDS: now, in seconds", _digits(secs) and int(secs) - now in (0, 1), True)
+    real = gen("EPOCHREALTIME")
+    whole, _, micros = real.partition(".")
+    _eq("EPOCHREALTIME: seconds and 6 digits of microseconds", (_digits(whole), _digits(micros), len(micros), int(whole) - now in (0, 1)), (True, True, 6, True))
+    later = real
+    for _ in range(100000):
+        later = gen("EPOCHREALTIME")
+        if later != real:
+            break
+    _eq("EPOCHREALTIME: a new value as time goes", later > real, True)
+    _eq("any other name: none, whatever the environment holds", [gen(n) for n in ("HOME", "PATH", "SECONDS", "random", "")], [None] * 5)
+
+    env = {"RANDOM": "from-env", "EPOCHSECONDS": "from-env", "TOKEN": "s3cr3t-value"}
+    var = lambda n: env.get(n)
+    read = lambda text: read_command(text, None, var, gen)
+    for name in ["RANDOM", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME"]:
+        for ref in ["$" + name, "${" + name + "}"]:
+            got = read("build --action_env=X=%s,rc" % ref)
+            value = got["run_argv"][1].removeprefix("--action_env=X=").removesuffix(",rc")
+            _eq("%s: runs its value" % ref, _digits(value.replace(".", "", 1)), True)
+            _eq("%s: kept as typed, no secret" % ref, (got["typed_argv"], got["values"], got["why"]), (["build", "--action_env=X=%s,rc" % ref], [], None))
+            again, why = expand_typed(got["typed_argv"][1], var, gen)
+            _eq("%s: the shown word expands back to a new value of its own" % ref, (why, again.startswith("--action_env=X=") and again.endswith(",rc") and "from-env" not in again), (None, True))
+    _eq("a generated variable wins over the environment's", "from-env" in read("x $RANDOM $EPOCHSECONDS")["run_argv"], False)
+    both = read("x --t=$TOKEN --c=$RANDOM")
+    _eq("beside a secret, only the secret is one", (both["typed_argv"], both["values"]), (["x", "--t=$TOKEN", "--c=$RANDOM"], ["s3cr3t-value"]))
+    _eq("without generated values, the environment's", read_command("x $RANDOM", None, var)["run_argv"], ["x", "from-env"])
+    env["RANDOM_SEED"] = "seed"
+    for text, words, why in [
+        ("x $RANDOMX", None, "RANDOMX is unset"),
+        ("x $RANDOM_SEED", ["x", "seed"], None),
+        ("x ${RANDOM}X", None, None),
+    ]:
+        got = read(text)
+        _eq("%s: a longer name is its own" % text, (words == None or got["run_argv"] == words, got["why"]), (True, why))
+    _eq("${RANDOM}X: the number, then X", _digits(read("x ${RANDOM}X")["run_argv"][1].removesuffix("X")), True)
+    env.update(A = "a1", B = "b2", USER = "greg", LANG = "en_US.UTF-8", HOME = "/Users/u")
+    for text, shown, runs in [
+        ("x $RANDOM\"X\"", "${RANDOM}X", None),
+        ("x $RANDOM$USER", "${RANDOM}greg", None),
+        ("x $A$USER", "${A}greg", "a1greg"),
+        ("x $A\"$USER\"", "${A}greg", "a1greg"),
+        ("x $A${USER}", "${A}greg", "a1greg"),
+        ("x $A\"$LANG\"", "${A}en_US.UTF-8", "a1en_US.UTF-8"),
+        ("x $A$HOME", "$A/Users/u", "a1/Users/u"),
+        ("x $A$TOKEN", "$A$TOKEN", "a1s3cr3t-value"),
+        ("x $A\"x\"$B\"y\"", "${A}x${B}y", "a1xb2y"),
+        ("x $A\"1\"", "${A}1", "a11"),
+        ("x $TOKEN\"_x\"", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x \"$TOKEN\"_x", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN'_x'", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN\\_x", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN$'_x'", "${TOKEN}_x", "s3cr3t-value_x"),
+        ("x $TOKEN/x", "$TOKEN/x", "s3cr3t-value/x"),
+        ("x \"$TOKEN\"", "$TOKEN", "s3cr3t-value"),
+        ("x \"$TOKEN\"\"\"/x", "$TOKEN/x", "s3cr3t-value/x"),
+    ]:
+        got = read(text)
+        _eq("%s: kept as %s" % (text, shown), got["typed_argv"][1], shown)
+        if runs != None:
+            _eq("%s: runs" % text, got["run_argv"][1], runs)
+            again = read("x " + history_query.typed_word(got["typed_argv"][1]))
+            _eq("%s: recalled, runs the same" % text, (again["why"], again["run_argv"]), (None, got["run_argv"]))
+        else:
+            after = shown.removeprefix("${RANDOM}")
+            first = got["run_argv"][1]
+            _eq("%s: runs a number, then what follows" % text, (first.endswith(after), _digits(first.removesuffix(after))), (True, True))
+            again = read("x " + history_query.typed_word(got["typed_argv"][1]))
+            number = again["run_argv"][1].removesuffix(after) if again["why"] == None else ""
+            _eq("%s: recalled, a new number before what follows" % text, (again["why"], _digits(number)), (None, True))
+    env["HOME"] = "b$B"
+    got = read("x $A$HOME")
+    again = read("x " + history_query.typed_word(got["typed_argv"][1]))
+    _eq("HOME=b$B after $A: braced, its $ kept literal, recalled the same", (got["typed_argv"][1], got["run_argv"][1], again["why"], again["run_argv"]), ("${A}b\\$B", "a1b$B", None, got["run_argv"]))
+    env["HOME"] = "/Users/u"
+    for name in ["UID", "EUID", "PPID", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASH_VERSION"]:
+        _eq("$%s: a shell's own, to export" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment; export it first" % name, True))
+    for name in ["PIPESTATUS", "GROUPS", "LINENO", "BASHPID", "SECONDS", "COLUMNS", "LINES"]:
+        _eq("$%s: a shell's own, no use exported" % name, (read("x $" + name)["why"], read("x ${%s}" % name)["note"]), ("%s is a shell variable, not in the environment" % name, True))
+    env["UID"] = "501"
+    _eq("$UID exported: expanded as any other", read("x $UID")["run_argv"], ["x", "501"])
+    _eq("$NOPE: unset", read("x $NOPE")["why"], "NOPE is unset")
+    env.pop("UID")
+
+    # At the prompt: run with a new value each time, its number shown in
+    # no `<REDACTED>`, the line kept and recalled as typed.
+    state = _prompt_state(ctx, [])
+    state["env"] = struct(var = var, generated_var = gen, current_exe = lambda: "/bin/aspect", current_dir = lambda: _CWD)
+    state["app"] = {"command_words": {"build": True}, "command_words_stamp": ""}
+    line = "build //... --action_env=CACHEBUST=$RANDOM"
+    set_text(state["prompt"]["line"], line)
+    seen = []
+    for at in range(8):
+        got = _enter(state)
+        flag = got[1]["run_argv"][-1]
+        _eq("run %d: a number" % at, flag.startswith("--action_env=CACHEBUST=") and _digits(flag.removeprefix("--action_env=CACHEBUST=")), True)
+        _eq("run %d: kept as typed, no secret" % at, (got[1]["typed_argv"][-1], got[1]["values"]), ("--action_env=CACHEBUST=$RANDOM", []))
+        _eq("run %d: the block's line as typed" % at, state["main_pane"]["blocks"][-1]["line"], line)
+        seen.append(flag)
+        prompt_key(state, "up")
+        _eq("run %d: recalled as typed" % at, line_text(state["prompt"]["line"]), line)
+    _eq("each run again a new value", len({f: True for f in seen}) > 1, True)
+    prompt_key(state, "ctrl-u")
+    set_text(state["prompt"]["line"], "build $UID")
+    _eq("$UID: nothing run", _enter(state), None)
+    _eq("$UID: said as a warning, the line kept", (tui_prompt.foot_note(state)[:2], line_text(state["prompt"]["line"])), (("UID is a shell variable, not in the environment; export it first", "warning"), "build $UID"))
+
+def _impl(ctx: TaskContext) -> int:
+    _test_line_edit()
+    _test_rows(ctx)
+    _test_recall(ctx)
+    _test_search(ctx)
+    _test_ctrl_c_and_leaving(ctx)
+    _test_left(ctx)
+    _test_paste(ctx)
+    _test_running(ctx)
+    _test_expansion(ctx)
+    _test_generated(ctx)
+    print("prompt_test.axl: OK")
+    return 0
+
+tui_prompt_tests = task(
+    summary = "Run the tests of the TUI's prompt.",
+    kind = "test-tui-prompt",
+    group = ["dev"],
+    implementation = _impl,
+)

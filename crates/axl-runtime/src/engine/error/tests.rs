@@ -457,3 +457,39 @@ Mine = std.io.Error.type()
 assert_eq(isinstance(Mine("x", kind = "other"), std.io.Error), True)
 "#);
 }
+
+/// An error raised with a cause that carries a task's stop (a Bazel spawn
+/// refused once the task was stopped, caught and raised as
+/// `BazelSpawnCancelled` is) ends the task with that stop's exit, 130, not
+/// an error's 1, with the raised error's message; one with a plain cause
+/// is an error's.
+#[test]
+fn a_raised_error_whose_cause_is_a_stop_ends_the_task_as_stopped() {
+    let signals = crate::engine::cancellation::Signals::global();
+    let stopped = axl_check!(
+        r#"
+Stopped = error.type(traceback = False)
+err, _ = __test_future(stopped = True).catch().block()
+fail(Stopped("bazel build did not start: the task was cancelled", cause = err))
+"#
+    )
+    .expect_err("raised");
+    let exit = crate::eval::TaskExit::from_starlark(&stopped, signals).expect("an exit");
+    assert_eq!(
+        (exit.code, exit.message.as_deref()),
+        (
+            130,
+            Some("bazel build did not start: the task was cancelled")
+        )
+    );
+    let plain = axl_check!(
+        r#"
+Failed = error.type(traceback = False)
+err, _ = __test_future(error = "request failed").catch().block()
+fail(Failed("it failed", cause = err))
+"#
+    )
+    .expect_err("raised");
+    let exit = crate::eval::TaskExit::from_starlark(&plain, signals).expect("an exit");
+    assert_eq!(exit.code, 1);
+}

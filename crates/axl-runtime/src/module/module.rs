@@ -45,6 +45,18 @@ pub enum UseKind {
 }
 
 impl UseKind {
+    pub const ALL: [UseKind; 3] = [UseKind::Task, UseKind::Feature, UseKind::GenerateLanguage];
+
+    /// What the declarations make available, in the plural, as messages
+    /// name it.
+    pub fn noun(self) -> &'static str {
+        match self {
+            UseKind::Task => "tasks",
+            UseKind::Feature => "features",
+            UseKind::GenerateLanguage => "generate languages",
+        }
+    }
+
     /// The MODULE.aspect function that makes the declaration.
     pub fn function(self) -> &'static str {
         match self {
@@ -160,7 +172,8 @@ impl Mod {
     /// order, where it is declared. A dependency's own dependencies are not
     /// loaded, so they contribute nothing. Modules the root does not declare,
     /// the builtins, come first; a declared dependency missing from
-    /// `modules`, one whose tasks are not used, contributes nothing.
+    /// `modules`, or one whose languages the root does not take
+    /// ([`AutoUse::takes`]), contributes nothing.
     pub fn generate_languages(root: &Mod, modules: &[Mod]) -> orion_axl::Declarations {
         let mut refs = Vec::new();
         let mut push = |m: &Mod, u: &Use| {
@@ -221,6 +234,56 @@ impl Dep {
             Dep::Remote(remote) => &remote.name,
         }
     }
+
+    pub fn auto_use(&self) -> AutoUse {
+        match self {
+            Dep::Local(local) => local.auto_use,
+            Dep::Remote(remote) => remote.auto_use,
+        }
+    }
+}
+
+/// Which declarations in a dependency's own `MODULE.aspect` the workspace
+/// takes, set by `auto_use_tasks` and `auto_use_features` on its
+/// `axl_local_dep` or `axl_archive_dep`. `tasks` registers the tasks its
+/// `use_task` calls name, and the generate languages its
+/// `use_generate_language` calls name; `features` the features its
+/// `use_feature` calls name. With neither, the dependency is only a module
+/// to `load()` from. The builtins take both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Allocative)]
+pub struct AutoUse {
+    pub tasks: bool,
+    pub features: bool,
+}
+
+impl AutoUse {
+    pub const ALL: AutoUse = AutoUse {
+        tasks: true,
+        features: true,
+    };
+
+    /// Whether the workspace takes anything from the dependency's
+    /// `MODULE.aspect`, and so has to read it.
+    pub fn any(self) -> bool {
+        self.tasks || self.features
+    }
+
+    /// Whether the workspace takes the dependency's declarations of `kind`.
+    pub fn takes(self, kind: UseKind) -> bool {
+        match kind {
+            UseKind::Task | UseKind::GenerateLanguage => self.tasks,
+            UseKind::Feature => self.features,
+        }
+    }
+
+    /// The `axl_local_dep` and `axl_archive_dep` flag that takes a
+    /// dependency's declarations of `kind`.
+    pub fn flag(kind: UseKind) -> &'static str {
+        match kind {
+            UseKind::Task | UseKind::GenerateLanguage => "auto_use_tasks",
+            UseKind::Feature => "auto_use_features",
+        }
+    }
 }
 
 impl Eq for Dep {}
@@ -242,7 +305,7 @@ impl Hash for Dep {
 pub struct AxlLocalDep {
     pub name: String,
     pub path: PathBuf,
-    pub auto_use_tasks: bool,
+    pub auto_use: AutoUse,
 }
 
 #[starlark_value(type = "AxlLocalDep")]
@@ -259,7 +322,7 @@ pub struct AxlArchiveDep {
     pub dev: bool,
     pub name: String,
     pub strip_prefix: String,
-    pub auto_use_tasks: bool,
+    pub auto_use: AutoUse,
 }
 
 #[starlark_value(type = "AxlArchiveDep")]
@@ -296,7 +359,7 @@ mod tests {
         Dep::Local(AxlLocalDep {
             name: name.to_owned(),
             path: PathBuf::from(name),
-            auto_use_tasks: true,
+            auto_use: AutoUse::ALL,
         })
     }
 

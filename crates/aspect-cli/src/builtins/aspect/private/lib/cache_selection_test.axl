@@ -59,6 +59,12 @@ def _impl(ctx: TaskContext) -> int:
         "--default_override=0:common=--test_tag_filters=-noci",
         "--default_override=0:common=--keep_going",
     ])
+    _eq("short options stay one override per token", testonly_attribution_flags(["-c", "opt", "-k", "--jobs", "4"]), [
+        "--default_override=0:common=-c",
+        "--default_override=0:common=opt",
+        "--default_override=0:common=-k",
+        "--default_override=0:common=--jobs=4",
+    ])
     _eq("common overrides remain Bazel-owned", testonly_attribution_flags(["--default_override=0:common=--test_tag_filters=-noci"]), ["--default_override=0:common=--test_tag_filters=-noci"])
     versioned = ctx.bazel.new_rc(version = "7.4.0", flags = [
         ("--define=old_graph=yes", "<8"),
@@ -121,6 +127,7 @@ fixture_test(name = "private_test")
         ("build filters do not filter tests", ["//:skip"], ["--build_tag_filters=-noci"], ["//:skip"]),
         ("selection does not upload BEP files", ["//:ci"], ["--remote_cache=grpc://127.0.0.1:1"], ["//:ci"]),
         ("override nobuild", ["//:ci"], ["--nobuild"], ["//:ci"]),
+        ("short options", ["//:ci"], ["-c", "opt", "-k"], ["//:ci"]),
         ("bad pattern", ["//missing/..."], [], None),
         ("partial loading failure", ["//:ci", "//missing/..."], ["--keep_going"], None),
         ("unknown flag", ["//:ci"], ["--definitely_not_a_flag"], None),

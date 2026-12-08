@@ -520,6 +520,7 @@ fn construct<'v>(
         cause,
         values: values.into_boxed_slice(),
         stack: eval.call_stack(),
+        exit: None,
     }))
 }
 

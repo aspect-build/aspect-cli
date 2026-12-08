@@ -788,10 +788,13 @@ async fn body_kind_to_bytes(body_kind: BodyKind) -> anyhow::Result<Vec<u8>> {
                     StdReadable::Stdin(s) => {
                         (&**s).read_to_end(&mut buf)?;
                     }
-                    StdReadable::ChildStdout(s) => {
+                    StdReadable::ChildStdout(s, _) => {
                         s.lock().unwrap().read_to_end(&mut buf)?;
                     }
-                    StdReadable::ChildStderr(s) => {
+                    StdReadable::ChildStderr(s, _) => {
+                        s.lock().unwrap().read_to_end(&mut buf)?;
+                    }
+                    StdReadable::Bridge(s) => {
                         s.lock().unwrap().read_to_end(&mut buf)?;
                     }
                     StdReadable::File(_) => unreachable!(),

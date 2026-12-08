@@ -7,10 +7,11 @@ rust_library(
         "//crates/axl-runtime:__pkg__",
     ],
     deps = [
-        "@crates//:notify",
-        "@crates//:serde_json",
-        "@crates//:thiserror",
-        "@crates//:tracing",
+        "@crates//libc",
+        "@crates//notify",
+        "@crates//serde_json",
+        "@crates//thiserror",
+        "@crates//tracing",
     ],
 )
 
@@ -19,6 +20,6 @@ rust_test(
     size = "small",
     crate = ":fswatch",
     deps = [
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )

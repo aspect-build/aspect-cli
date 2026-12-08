@@ -1,7 +1,9 @@
-"""Unit tests for workspace watch batch dispatch."""
+"""Unit tests for workspace watch batch dispatch and local repository
+discovery."""
 
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
-load("./watch.axl", "watch")
+load("./changedetector.axl", "changedetector")
+load("./watch.axl", "ExternalChange", "LocalRepository", "RepositoryName", "WatchChanges", "watch")
 
 def _eq(label, got, want):
     if got != want:
@@ -20,8 +22,8 @@ def _session(values):
 
     return struct(try_pop = try_pop)
 
-def _batch():
-    return struct(events = [], rescan = False)
+def _changes():
+    return WatchChanges()
 
 def _test_no_batch_does_not_run(_ctx):
     runs = []
@@ -30,12 +32,12 @@ def _test_no_batch_does_not_run(_ctx):
 
 def _test_batch_runs_once(_ctx):
     runs = []
-    _eq("batch result", watch.run_pending(_session([_batch(), None]), lambda: runs.append(True)), True)
+    _eq("batch result", watch.run_pending(_session([_changes(), None]), lambda: runs.append(True)), True)
     _eq("batch callback", runs, [True])
 
 def _test_queued_batches_are_coalesced(_ctx):
     runs = []
-    ws = _session([_batch(), _batch(), _batch(), None])
+    ws = _session([_changes(), _changes(), _changes(), None])
     _eq("coalesced result", watch.run_pending(ws, lambda: runs.append(True)), True)
     _eq("coalesced callback", runs, [True])
     _eq("queue drained", watch.run_pending(ws, lambda: runs.append(True)), False)
@@ -43,15 +45,17 @@ def _test_queued_batches_are_coalesced(_ctx):
 def _test_take_pending_merges_queued_batches(_ctx):
     a = struct(path = "a")
     b = struct(path = "b")
+    ext = ExternalChange(path = "external/r/x")
     ws = _session([
-        struct(events = [a], rescan = False),
-        struct(events = [b], rescan = True),
+        WatchChanges(events = [a]),
+        WatchChanges(events = [b], external_changes = [ext], rescan = True),
         None,
-        struct(events = [a], rescan = False),
+        WatchChanges(events = [a]),
         None,
     ])
     merged = watch.take_pending(ws)
     _eq("merged events", [e.path for e in merged.events], ["a", "b"])
+    _eq("merged external changes", merged.external_changes, [ext])
     _eq("merged rescan", merged.rescan, True)
     _eq("next batch", [e.path for e in watch.take_pending(ws).events], ["a"])
     _eq("none ready", watch.take_pending(ws), None)
@@ -63,11 +67,11 @@ def _failing_cycle():
     fail("not a cancel")
 
 def _test_a_cycle_whose_spawn_was_cancelled_ends_quietly(_ctx):
-    ws = struct(try_pop = _session([_batch(), None]).try_pop)
+    ws = struct(try_pop = _session([_changes(), None]).try_pop)
     _eq("cancelled cycle result", watch.run_pending(ws, _cancelled_spawn), True)
 
 def _test_any_other_cycle_failure_raises(_ctx):
-    ws = struct(try_pop = _session([_batch(), None]).try_pop)
+    ws = struct(try_pop = _session([_changes(), None]).try_pop)
     err, _ = catch(watch.run_pending, ws, _failing_cycle)
     _eq("error raised", str(err), "not a cancel")
 
@@ -78,7 +82,7 @@ def _looped(ctx, cycles, last = None):
     pending = list(cycles)
     batches = []
     for _ in cycles:
-        batches.extend([_batch(), None])
+        batches.extend([_changes(), None])
 
     def cycle():
         run = pending.pop(0)
@@ -170,6 +174,501 @@ def _test_repo_patterns_only_match_directories(_ctx):
     )
     _eq("regular file retained", [event.path for event in batch.events], ["generated/client"])
 
+def _sh(ctx, cwd, argv):
+    out = ctx.std.process.command(argv[0]).args(argv[1:]).current_dir(cwd) \
+        .stdout("piped").stderr("piped").spawn().wait_with_output()
+    if not out.status.success:
+        fail("%s: %s" % (" ".join(argv), out.stderr))
+
+def _local_repository_fixture(ctx):
+    """A temporary tree with an output base whose `external/` links one of
+    each kind of repository, for a workspace at `<tmp>/parent/ws`. Returns
+    the canonical temporary directory."""
+    tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
+    for d in [
+        "parent/ws/nested",
+        "parent/ws/ignored",
+        "outside/inner",
+        "vendor/v1+",
+        "vendor/v2+",
+        "output_base/external",
+        "output_base/generated",
+        "repository_cache/contents/0123/entry",
+        "install/key/embedded_tools",
+        "locked/inner",
+    ]:
+        ctx.std.fs.create_dir_all(tmp + "/" + d)
+    for f in [
+        "file.txt",
+        "repository_cache/contents/0123/entry.recorded_inputs",
+        "install/key/install_base_key",
+        "vendor/VENDOR.bazel",
+        "vendor/@v1+.marker",
+    ]:
+        ctx.std.fs.write(tmp + "/" + f, "")
+    external = tmp + "/output_base/external"
+    _sh(ctx, tmp + "/vendor", ["ln", "-s", external, "bazel-external"])
+    for name, target in [
+        ("_main", tmp + "/parent/ws"),
+        ("ws_alias+", tmp + "/parent/ws"),
+        ("parent+", tmp + "/parent"),
+        ("in_workspace+", tmp + "/parent/ws/nested"),
+        ("ignored_in_workspace+", tmp + "/parent/ws/ignored"),
+        ("outside+", tmp + "/outside"),
+        ("also_outside+", "../../outside/."),
+        ("inner+", tmp + "/outside/inner"),
+        ("v1+", tmp + "/vendor/v1+"),
+        ("v2+", tmp + "/vendor/v2+"),
+        ("fetched+", tmp + "/repository_cache/contents/0123/entry"),
+        ("bazel_tools", tmp + "/install/key/embedded_tools"),
+        ("in_output_base+", tmp + "/output_base/generated"),
+        ("dangling+", tmp + "/gone"),
+        ("file+", tmp + "/file.txt"),
+        ("loop+", "loop+"),
+        ("locked+", tmp + "/locked/inner"),
+    ]:
+        _sh(ctx, external, ["ln", "-s", target, name])
+    ctx.std.fs.create_dir_all(external + "/directory+")
+    _sh(ctx, tmp, ["chmod", "000", "locked"])
+    _retime(ctx, external, 1)
+    return tmp
+
+def _remove_fixture(ctx, tmp):
+    _sh(ctx, tmp, ["chmod", "-R", "u+rwx", "."])
+    ctx.std.fs.remove_dir_all(tmp)
+
+def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
+    tmp = _local_repository_fixture(ctx)
+    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base")
+    _remove_fixture(ctx, tmp)
+    _eq("local repositories, every name kept", [(r.directory, r.names, r.vendor_dir) for r in found], [
+        (tmp + "/outside", ["also_outside+", "outside+"], None),
+        (tmp + "/outside/inner", ["inner+"], None),
+        (tmp + "/parent", ["parent+"], None),
+        (tmp + "/parent/ws", ["ws_alias+"], None),
+        (tmp + "/parent/ws/ignored", ["ignored_in_workspace+"], None),
+        (tmp + "/parent/ws/nested", ["in_workspace+"], None),
+        (tmp + "/vendor/v1+", ["v1+"], tmp + "/vendor"),
+        (tmp + "/vendor/v2+", ["v2+"], tmp + "/vendor"),
+    ])
+
+def _test_no_external_directory_is_no_repositories(ctx):
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos")
+    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base")
+    ctx.std.fs.remove_dir_all(tmp)
+    _eq("no external directory", found, [])
+
+def _fake_watches(fail_on = [], exists = None):
+    """A stand-in for `fs.watch` that records each watch it starts, as
+    `{directory: struct(serial, ignore, queue)}`, `serial` counting the
+    watches started, and fails for each directory in `fail_on`, and with
+    `exists`, as `fs.watch` does, for one that does not exist. A watch on a
+    directory in `broken` fails every pop. Every `drain()` is recorded in
+    `drained` and every `close()` in `closed`; a closed watch pops None."""
+    started = {}
+    broken = {}
+    drained = []
+    closed = []
+    serial = [0]
+
+    def watch_directory(directory, ignore):
+        if directory in fail_on or (exists != None and not exists(directory)):
+            fail("cannot watch " + directory)
+        queue = []
+        serial[0] += 1
+        started[directory] = struct(serial = serial[0], ignore = ignore, queue = queue)
+        is_closed = [False]
+
+        def try_pop():
+            if is_closed[0]:
+                return None
+            if directory in broken:
+                fail("watch on %s failed" % directory)
+            return queue.pop(0) if queue else None
+
+        def close():
+            is_closed[0] = True
+            closed.append(directory)
+
+        return struct(try_pop = try_pop, idle = lambda: not queue, drain = lambda: drained.append(directory), close = close)
+
+    return started, watch_directory, broken, drained, closed
+
+# watch.axl's `_WATCH_FAILURE_LIMIT`.
+_WATCH_FAILURE_LIMIT = 3
+
+def _batch(*paths):
+    return struct(events = [struct(path = p) for p in paths], rescan = False)
+
+def _test_local_repository_watch_wiring(ctx):
+    tmp = _local_repository_fixture(ctx)
+    ws = tmp + "/parent/ws"
+    started, watch_directory, _broken, _drained, _closed = _fake_watches(fail_on = [tmp + "/outside"])
+    reported = []
+    repositories = watch.local_repository_watch(
+        ctx.std.fs,
+        ws,
+        lambda directory: directory == ws + "/ignored",
+        watch_directory,
+        reported.append,
+    )
+    repositories.update(tmp + "/output_base")
+
+    # The workspace watch covers the workspace and `nested`; the vendor
+    # directory's repositories share one watch; `outside` could not start,
+    # so `outside/inner`, which its watch would cover, has its own from the
+    # same update.
+    _eq("watched", sorted(started.keys()), [tmp + "/outside/inner", tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
+    repositories.update(tmp + "/output_base")
+    _eq("watched", sorted(started.keys()), [tmp + "/outside/inner", tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
+    _eq("one report for the watch that failed", [m for m in reported if "cannot watch" in m and tmp + "/outside" in m], reported)
+    _eq("reported once", len(reported), 1)
+    for directory, started_watch in started.items():
+        _eq("%s ignores the output base" % directory, tmp + "/output_base" in started_watch.ignore, True)
+    _eq("the repository holding the workspace ignores it", ws in started[tmp + "/parent"].ignore, True)
+    _eq("one that does not, does not", ws in started[ws + "/ignored"].ignore, False)
+    _eq("the vendor directory's link to external/ is ignored", tmp + "/vendor/bazel-external" in started[tmp + "/vendor"].ignore, True)
+
+    started[tmp + "/parent"].queue.append(_batch("lib/y.txt"))
+    started[ws + "/ignored"].queue.append(_batch("z.txt"))
+    started[tmp + "/vendor"].queue.append(_batch("v1+/BUILD", "@v1+.marker", "bazel-external/x"))
+    got = repositories.pop([struct(path = "nested/n.txt"), struct(path = "src.txt")])
+    _eq("changes", sorted([change.path for change in got.changes]), sorted([
+        "external/in_workspace+/n.txt",
+        "external/parent+/ws/nested/n.txt",
+        "external/ws_alias+/nested/n.txt",
+        "external/parent+/ws/src.txt",
+        "external/ws_alias+/src.txt",
+        "external/parent+/lib/y.txt",
+        "external/ignored_in_workspace+/z.txt",
+        "external/v1+/BUILD",
+        # The vendor directory's own files, as the workspace watch would
+        # report them were the vendor directory in the workspace.
+        tmp + "/vendor/@v1+.marker",
+    ]))
+    _eq("a watch that could not start missed nothing", got.rescan, False)
+
+    # A listing that fails is reported once, until one succeeds. Each
+    # change to `external/`'s mtime, as Bazel's changes to it make, has the
+    # update list it again.
+    def change_external(mode, minute):
+        _sh(ctx, tmp, ["chmod", mode, "output_base/external"])
+        _retime(ctx, tmp + "/output_base/external", minute)
+
+    change_external("000", 2)
+    repositories.update(tmp + "/output_base")
+    change_external("000", 3)
+    repositories.update(tmp + "/output_base")
+    change_external("755", 4)
+    repositories.update(tmp + "/output_base")
+    change_external("000", 5)
+    repositories.update(tmp + "/output_base")
+    _remove_fixture(ctx, tmp)
+    _eq("listing failures reported", len([m for m in reported if "could not list" in m]), 2)
+
+def _test_a_session_watches_and_names_every_local_repository(ctx):
+    tmp = _local_repository_fixture(ctx)
+    ws = tmp + "/parent/ws"
+    started, watch_directory, broken, drained, closed = _fake_watches()
+    reported = []
+    batches = []
+    session = watch.session(
+        ctx.std.fs,
+        ws,
+        [ws + "/ignored"],
+        [],
+        watch_directory,
+        reported.append,
+        local_repositories = True,
+        on_batch = lambda: batches.append(True),
+    )
+    session.update_repositories(tmp + "/output_base")
+
+    # `outside/inner` is left to the watch on `outside`; `ignored` is ignored
+    # by the workspace watch and by the one on `parent`, so it has its own.
+    _eq("watched", sorted(started.keys()), [tmp + "/outside", tmp + "/parent", ws, ws + "/ignored", tmp + "/vendor"])
+
+    started[ws].queue.append(_batch("nested/n.txt", "ignored/z.txt"))
+    started[tmp + "/outside"].queue.append(_batch("inner/x.txt"))
+    started[ws + "/ignored"].queue.append(_batch("z.txt"))
+    started[tmp + "/vendor"].queue.append(_batch("VENDOR.bazel", "v2+/BUILD"))
+    started[tmp + "/parent"].queue.append(struct(events = [], rescan = True))
+    got = session.try_pop()
+    _eq("workspace events", [event.path for event in got.events], ["nested/n.txt"])
+    _eq("changes", sorted([change.path for change in got.external_changes]), sorted([
+        "external/in_workspace+/n.txt",
+        "external/parent+/ws/nested/n.txt",
+        "external/ws_alias+/nested/n.txt",
+        "external/also_outside+/inner/x.txt",
+        "external/outside+/inner/x.txt",
+        "external/inner+/x.txt",
+        "external/ignored_in_workspace+/z.txt",
+        tmp + "/vendor/VENDOR.bazel",
+        "external/v2+/BUILD",
+    ]))
+    _eq("a repository watch's rescan", got.rescan, True)
+    _eq("nothing more", session.try_pop(), None)
+
+    # A failed pop closes the watch and asks for a rescan; the next listing
+    # starts a fresh one. Only the first failure is reported, and failures
+    # with a batch delivered in between never give the directory up.
+    outside = tmp + "/outside"
+    output_base = tmp + "/output_base"
+
+    def fail_once():
+        old = started[outside].serial
+        broken[outside] = True
+        started[outside].queue.append(_batch("inner/y.txt"))
+        got = session.try_pop()
+        _eq("a failure asks for a rescan", (got.rescan, got.external_changes), (True, []))
+        _eq("the watch is closed", closed[-1], outside)
+        broken.pop(outside)
+        session.update_repositories(output_base)
+        _eq("a fresh watch", started[outside].serial > old, True)
+
+    for _ in range(_WATCH_FAILURE_LIMIT):
+        fail_once()
+        started[outside].queue.append(_batch("inner/z.txt"))
+        _eq("the fresh watch works", sorted([c.path for c in session.try_pop().external_changes]), [
+            "external/also_outside+/inner/z.txt",
+            "external/inner+/z.txt",
+            "external/outside+/inner/z.txt",
+        ])
+    _eq("reported once", [m for m in reported if outside in m and "missed changes" in m], reported)
+    _eq("one report", len(reported), 1)
+
+    # Failures with nothing delivered in between give the directory up on the
+    # last, and `outside/inner`, which its watch covered, gets a watch of its
+    # own.
+    for _ in range(_WATCH_FAILURE_LIMIT - 1):
+        fail_once()
+        _eq("an idle tick delivers nothing", session.try_pop(), None)
+        started[outside].queue.append(_batch(".git/HEAD"))
+        _eq("nor does a batch of ignored changes", session.try_pop(), None)
+    broken[outside] = True
+    _eq("given up: a rescan", session.try_pop().rescan, True)
+    _eq("reported", len([m for m in reported if "gave up" in m and outside in m]), 1)
+    _eq("inner watched on its own", tmp + "/outside/inner" in started, True)
+    started[tmp + "/outside/inner"].queue.append(_batch("v.txt"))
+    _eq("named", [c.path for c in session.try_pop().external_changes], ["external/inner+/v.txt"])
+    old = started[outside].serial
+    session.update_repositories(output_base)
+    _eq("not watched again", started[outside].serial, old)
+
+    # Once no repository links to `outside/inner`, the listing closes its
+    # watch, so it can neither report nor ask for anything; a later listing
+    # that needs it starts a fresh watch.
+    inner = tmp + "/outside/inner"
+    ctx.std.fs.remove_file(output_base + "/external/inner+")
+    _retime(ctx, output_base + "/external", 2)
+    session.update_repositories(output_base)
+    _eq("an orphaned watch is closed", closed[-1], inner)
+    reports = len(reported)
+    started[inner].queue.append(_batch("w.txt"))
+    broken[inner] = True
+    _eq("nothing from it", session.try_pop(), None)
+    _eq("no report", len(reported), reports)
+    broken.pop(inner)
+    old = started[inner].serial
+    _sh(ctx, output_base + "/external", ["ln", "-s", inner, "inner+"])
+    _retime(ctx, output_base + "/external", 3)
+    session.update_repositories(output_base)
+    _eq("a fresh watch for it", started[inner].serial > old, True)
+    _eq("never drained", drained, [])
+    _eq("on_batch runs for a workspace batch only", batches, [True])
+    _remove_fixture(ctx, tmp)
+
+def _test_nested_watches_that_cannot_start_are_planned_around_in_one_update(ctx):
+    tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
+    ctx.std.fs.create_dir_all(tmp + "/a/b/c/d")
+    ctx.std.fs.create_dir_all(tmp + "/ws")
+    ctx.std.fs.create_dir_all(tmp + "/output_base/external")
+    for name, target in [("a+", "a"), ("b+", "a/b"), ("c+", "a/b/c"), ("d+", "a/b/c/d")]:
+        _sh(ctx, tmp + "/output_base/external", ["ln", "-s", tmp + "/" + target, name])
+    started, watch_directory, _broken, _drained, _closed = _fake_watches(fail_on = [tmp + "/a", tmp + "/a/b", tmp + "/a/b/c"])
+    reported = []
+    repositories = watch.local_repository_watch(ctx.std.fs, tmp + "/ws", lambda _directory: False, watch_directory, reported.append)
+    repositories.update(tmp + "/output_base")
+    ctx.std.fs.remove_dir_all(tmp)
+    _eq("the innermost watched", sorted(started.keys()), [tmp + "/a/b/c/d"])
+    _eq("each failure reported", len(reported), 3)
+
+def _test_a_repository_inside_another_is_left_to_its_watch_in_any_order(_ctx):
+    plan = watch.watch_plan(
+        [LocalRepository(directory = "/a/b", names = ["b+"]), LocalRepository(directory = "/a", names = ["a+"])],
+        "/ws",
+        lambda _directory: False,
+    )
+    _eq("one watch", plan, {"/a": {"": [_name("a+")], "b": [_name("b+")]}})
+
+def _links(ctx, tmp, links):
+    for name, target in links:
+        _sh(ctx, tmp + "/output_base/external", ["ln", "-s", tmp + "/" + target, name])
+
+def _retime(ctx, path, minute):
+    """Set `path`'s mtime to `minute` minutes past midnight on 1 January
+    2026, so each change a test makes reads as one however coarse the file
+    system's clock, and one it hides keeps the old mtime."""
+    _sh(ctx, "/", ["touch", "-t", "2026010100" + ("0" + str(minute))[-2:], path])
+
+def _test_a_give_up_that_closes_a_watch_later_in_the_same_pop(ctx):
+    # `a` ignores `b/c`, so `a/b/c` has a watch of its own; giving `a` up
+    # watches `a/b` instead, which takes `a/b/c` in and closes its watch
+    # while the pop has yet to reach it.
+    tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
+    for d in ["a/b/c", "ws", "output_base/external"]:
+        ctx.std.fs.create_dir_all(tmp + "/" + d)
+    ctx.std.fs.write(tmp + "/a/.bazelignore", "b/c\n")
+    _links(ctx, tmp, [("a+", "a"), ("b+", "a/b"), ("c+", "a/b/c")])
+    started, watch_directory, broken, _drained, closed = _fake_watches()
+    reported = []
+    repositories = watch.local_repository_watch(ctx.std.fs, tmp + "/ws", lambda _directory: False, watch_directory, reported.append)
+    repositories.update(tmp + "/output_base")
+    _eq("watched", sorted(started.keys()), [tmp + "/a", tmp + "/a/b/c"])
+    for _ in range(_WATCH_FAILURE_LIMIT):
+        broken[tmp + "/a"] = True
+        broken[tmp + "/a/b/c"] = True
+        _eq("both failures ask for a rescan", repositories.pop([]).rescan, True)
+        broken.clear()
+        repositories.update(tmp + "/output_base")
+    ctx.std.fs.remove_dir_all(tmp)
+    _eq("a given up", len([m for m in reported if "gave up" in m and tmp + "/a after" in m]), 1)
+    _eq("a/b watched in its place, holding a/b/c", sorted(started.keys()), [tmp + "/a", tmp + "/a/b", tmp + "/a/b/c"])
+    _eq("a/b/c's own watch closed", closed[-1], tmp + "/a/b/c")
+
+def _test_repositories_are_listed_again_only_when_external_changes(ctx):
+    tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
+    external = tmp + "/output_base/external"
+    for d in ["x", "y", "ws", "output_base/external"]:
+        ctx.std.fs.create_dir_all(tmp + "/" + d)
+    _links(ctx, tmp, [("x+", "x")])
+    _retime(ctx, external, 1)
+    started, watch_directory, broken, _drained, closed = _fake_watches(exists = ctx.std.fs.exists)
+    reported = []
+    repositories = watch.local_repository_watch(ctx.std.fs, tmp + "/ws", lambda _directory: False, watch_directory, reported.append)
+    repositories.update(tmp + "/output_base")
+
+    # While `external/`'s mtime stands still the last listing holds: a link
+    # added under the old mtime is not seen, but a closed watch restarts.
+    _links(ctx, tmp, [("y+", "y")])
+    _retime(ctx, external, 1)
+    first = started[tmp + "/x"].serial
+    broken[tmp + "/x"] = True
+    _eq("a failure", repositories.pop([]).rescan, True)
+    broken.clear()
+    repositories.update(tmp + "/output_base")
+    _eq("watched afresh from the last listing", started[tmp + "/x"].serial > first, True)
+    _eq("not listed again", tmp + "/y" in started, False)
+
+    # A closed watch whose directory has gone is skipped, not given up: it is
+    # watched again once the directory is back.
+    serial = started[tmp + "/x"].serial
+    broken[tmp + "/x"] = True
+    repositories.pop([])
+    broken.clear()
+    ctx.std.fs.remove_dir_all(tmp + "/x")
+    repositories.update(tmp + "/output_base")
+    _eq("skipped", started[tmp + "/x"].serial, serial)
+    ctx.std.fs.create_dir_all(tmp + "/x")
+    repositories.update(tmp + "/output_base")
+    _eq("watched again", started[tmp + "/x"].serial > serial, True)
+    _eq("not given up", [m for m in reported if "gave up" in m or "cannot watch" in m], [])
+
+    # A change to `external/` lists again: `y` is seen.
+    _retime(ctx, external, 2)
+    repositories.update(tmp + "/output_base")
+    _eq("listed again", tmp + "/y" in started, True)
+
+    # So does a listing with a link that led nowhere, until the next one:
+    # `z`, created later, is seen without a change to `external/`.
+    _links(ctx, tmp, [("z+", "z")])
+    _retime(ctx, external, 3)
+    repositories.update(tmp + "/output_base")
+    ctx.std.fs.create_dir_all(tmp + "/z")
+    repositories.update(tmp + "/output_base")
+    _eq("a dangling link's directory, once created", tmp + "/z" in started, True)
+
+    # Otherwise the last listing is planned again: `x`'s link, removed under
+    # the old mtime, is missed.
+    closes = len(closed)
+    ctx.std.fs.remove_file(external + "/x+")
+    _retime(ctx, external, 3)
+    repositories.update(tmp + "/output_base")
+    ctx.std.fs.remove_dir_all(tmp)
+    _eq("cached", len(closed), closes)
+
+def _test_the_listing_hooks_into_the_trait_and_leaves_build_event_after_the_output_base(_ctx):
+    calls = []
+    output_base = [None]
+    listing = struct(
+        build_event = lambda _ctx, _event: calls.append("event"),
+        build_start = lambda _ctx: calls.append("start"),
+        build_end = lambda _ctx, _code: calls.append("end"),
+        output_base = lambda: output_base[0],
+    )
+    trait = struct(build_event = [], build_start = [], build_end = [])
+    watch.hook_repository_listing(trait, listing)
+    _eq("hooked", (trait.build_event, trait.build_start, len(trait.build_end)), ([listing.build_event], [listing.build_start], 1))
+    trait.build_end[0](None, 0)
+    _eq("kept until the output base is known", trait.build_event, [listing.build_event])
+    output_base[0] = "/ob"
+    trait.build_end[0](None, 0)
+    _eq("then removed", trait.build_event, [])
+    trait.build_end[0](None, 0)
+    _eq("each build end lists", calls, ["end", "end", "end"])
+
+def _test_repositories_are_listed_once_the_output_base_is_known_and_as_each_build_starts_and_ends(_ctx):
+    updates = []
+    listing = watch.repository_listing(updates.append)
+    listing.build_start(None)
+    listing.build_end(None, 0)
+    _eq("nothing before the output base is known", (updates, listing.output_base()), ([], None))
+    listing.build_event(None, struct(kind = "workspace_config", payload = struct(local_exec_root = "/ob/execroot/_main")))
+    listing.build_event(None, struct(kind = "workspace_config", payload = struct(local_exec_root = "/elsewhere/execroot/_main")))
+    _eq("output base", listing.output_base(), "/ob")
+    listing.build_end(None, 0)
+    listing.build_start(None)
+    listing.build_end(None, 1)
+    _eq("listings", updates, ["/ob"] * 4)
+
+def _name(name, prefix = ""):
+    return RepositoryName(name = name, prefix = prefix)
+
+def _test_changes_are_named_under_each_name_and_prefix(_ctx):
+    names = {
+        "": [_name("whole+", "ws")],
+        "a/b": [_name("ab+"), _name("ab~")],
+    }
+    changes = watch.named_changes([struct(path = "a/b/c/d.txt"), struct(path = "a/b"), struct(path = "a/bc"), struct(path = "")], names)
+    _eq("paths", [change.path for change in changes], [
+        "external/whole+/ws/a/b/c/d.txt",
+        "external/ab+/c/d.txt",
+        "external/ab~/c/d.txt",
+        "external/whole+/ws/a/b",
+        "external/ab+",
+        "external/ab~",
+        "external/whole+/ws/a/bc",
+        "external/whole+/ws",
+    ])
+    _eq("none removed", [change.removed for change in changes], [False] * 8)
+    _eq("no names", watch.named_changes([struct(path = "a/b/x")], {}), [])
+
+def _test_changed_paths_include_local_repositories(_ctx):
+    changed, removed = watch.changed_paths(WatchChanges(
+        events = [struct(path = "src.txt")],
+        external_changes = [ExternalChange(path = "external/lib+/a"), ExternalChange(path = "external/lib+/b", removed = True)],
+    ))
+    _eq("changed", changed, ["src.txt", "external/lib+/a", "external/lib+/b"])
+    _eq("removed", removed, ["external/lib+/b"])
+
+def _test_local_repository_changes_match_runfiles_origins(_ctx):
+    manifest = changedetector.parse_manifest(
+        "_main/app /ws/app\nlib+/data.txt /output_base/external/lib+/data.txt\n",
+        "/ws",
+    )
+    changes = watch.named_changes([struct(path = "data.txt")], {"": [_name("lib+")]})
+    _eq("the change names the runfile", manifest.origins.get(changes[0].path), ["lib+/data.txt"])
+
 _UNIT_TESTS = [
     _test_no_batch_does_not_run,
     _test_batch_runs_once,
@@ -183,6 +682,19 @@ _UNIT_TESTS = [
     _test_repo_patterns_only_match_directories,
     _test_a_session_ends_with_its_last_runs_result,
     _test_a_rerun_runs_on_fresh_data_and_puts_it_back_when_cancelled,
+    _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in,
+    _test_no_external_directory_is_no_repositories,
+    _test_local_repository_watch_wiring,
+    _test_a_session_watches_and_names_every_local_repository,
+    _test_nested_watches_that_cannot_start_are_planned_around_in_one_update,
+    _test_a_repository_inside_another_is_left_to_its_watch_in_any_order,
+    _test_repositories_are_listed_once_the_output_base_is_known_and_as_each_build_starts_and_ends,
+    _test_a_give_up_that_closes_a_watch_later_in_the_same_pop,
+    _test_repositories_are_listed_again_only_when_external_changes,
+    _test_the_listing_hooks_into_the_trait_and_leaves_build_event_after_the_output_base,
+    _test_changes_are_named_under_each_name_and_prefix,
+    _test_changed_paths_include_local_repositories,
+    _test_local_repository_changes_match_runfiles_origins,
 ]
 
 def _test_impl(ctx):
@@ -192,7 +704,7 @@ def _test_impl(ctx):
     return 0
 
 watch_tests = task(
-    summary = "Run the workspace watch AXL unit tests.",
+    summary = "Run the watch session AXL unit tests.",
     kind = "test-watch",
     group = ["dev"],
     implementation = _test_impl,

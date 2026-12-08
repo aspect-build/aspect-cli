@@ -1,0 +1,868 @@
+"""The TUI's screen keys: `KEYS`, the one table `on_key`, the keys row and
+the `?` overlay read, the runs list's (runs_list.axl) among them. The
+prompt's own are prompt.axl's."""
+
+load("./actions.axl", "tui_actions")
+load("./child.axl", "tui_child")
+load("./log.axl", "tui_log")
+load("./pointer.axl", "tui_pointer")
+load("./run_view.axl", "tui_run_view")
+load("./runs.axl", "tui_runs")
+load("./runs_list.axl", "tui_runs_list")
+load("./workspaces.axl", "tui_workspaces")
+load("../lib/failures.axl", "failures")
+load("../lib/history_query.axl", "history_query")
+load("../lib/term_text.axl", "term_text")
+
+_fit = term_text.fit
+_text_width = term_text.text_width
+_tab_extras = failures.tab_extras
+_FILTERS = tui_log.FILTERS
+_search_key = tui_log.search_key
+_folded_to_lines = tui_log.folded_to_lines
+_folding = tui_log.folding
+_held = tui_log.held
+_refold = tui_log.refold
+_say_note = tui_log.say_note
+_shown_lines = tui_log.shown_lines
+_step_match = tui_log.step_match
+_failure_total = tui_run_view.failure_total
+_items = tui_run_view.items
+_listed_position = tui_run_view.listed_position
+_open_failure = tui_run_view.open_failure
+_open_unlogged = tui_run_view.open_unlogged
+_pick = tui_run_view.pick
+_PICKED_TABS = tui_run_view.PICKED_TABS
+_shown_record = tui_run_view.shown_record
+_back_to = tui_run_view.back_to
+_listed_failures = tui_run_view.listed_failures
+_picked_build = tui_run_view.picked_build
+_show_tab = tui_run_view.show_tab
+_shown_tips = tui_run_view.shown_tips
+_tips_count = tui_run_view.tips_count
+_toggle_silence = tui_run_view.toggle_silence
+_editor = tui_pointer.editor
+_view_file = tui_pointer.view_file
+_mouse_key = tui_pointer.mouse_key
+_copied = tui_pointer.copied
+_next_editor = tui_pointer.next_editor
+_open_in_editor = tui_pointer.open_in_editor
+_cycle_filter = tui_runs_list.cycle_filter
+_history_open = tui_runs_list.history_open
+_history_records = tui_runs_list.history_records
+_history_rows = tui_runs_list.history_rows
+_show_past = tui_runs_list.show_past
+_set_history_text = tui_runs_list.set_text
+_open_workspaces = tui_workspaces.open_workspaces
+
+# Alt (Option) with an arrow scrolls half a page, not an Esc and the arrow.
+_ALT_SCROLL = ["alt-up", "alt-down"]
+
+# How many lines a turn of the mouse wheel scrolls.
+_WHEEL = tui_runs_list.WHEEL
+
+_child_running = tui_child.child_running
+fit_ranked = tui_runs_list.fit_ranked
+on_mac = tui_runs_list.on_mac
+key_names = tui_runs_list.key_names
+
+def _keys_said(state: dict):
+    """What the keys row says: a text whole, when that is all there is to
+    say (the run stopping, the keys overlay open); else the labels, the
+    likeliest first (a list): a tab's own (Metrics, Details, Tips) or
+    those for what has focus, what Esc does first, then `^C stop` while
+    the run shown goes."""
+    if state.get("help"):
+        return key_names(state, " ↑↓ PgUp PgDn scroll · any other key closes")
+    if _shows_run_going(state) and state["cancelling"]:
+        return " stopping… · ^C again sends another"
+    stop = ["^C stop"] if _shows_run_going(state) else []
+    if state.get("tab") in _PICKED_TABS:
+        return [_esc_label(state)] + stop + ["↑↓ scroll", "← → tabs"]
+    if state.get("tab") == "tips" and state["view"] == None:
+        tips = _shown_tips(state)
+        chosen = tips[max(0, min(state.get("tip_selected", 0), len(tips) - 1))] if tips else None
+        choose = ["↑↓ choose", "s %s" % ("undo" if chosen[1] else "silence")] if tips else []
+        return [_esc_label(state)] + stop + choose + ["← → tabs"]
+    return row_labels(state)
+
+def _kept_labels(state: dict) -> int:
+    """How many of the keys row's first labels it never drops: the first,
+    and `^C stop` after it while the run shown is the one going."""
+    return 2 if _shows_run_going(state) else 1
+
+def _shows_run_going(state: dict) -> bool:
+    """Whether the run shown is the one going, which ^C stops."""
+    return _child_running(state) and state.get("aside") == None
+
+def keys_row(state: dict, cols: int) -> str:
+    """The keys row, `cols` wide (`_keys_said`): a text cut to fit, the `?`
+    list's hint whole or shortened (`help_hint`), or the labels as many as
+    fit before `? keys` (the last key's note goes beside them, render.axl's
+    `_versioned`, in what `keys_min_width` leaves)."""
+    said = _keys_said(state)
+    if state.get("help"):
+        return _fit(tui_runs_list.help_hint(said, cols), cols)
+    return _fit(said, cols) if type(said) == "string" else fit_labels(said, cols, kept = _kept_labels(state))
+
+def keys_min_width(state: dict, cols: int) -> int:
+    """How wide the keys row is at its narrowest whole: a text all of it,
+    the labels those it never drops (`_kept_labels`) and `? keys`; while
+    `?` lists the keys, the longest form of its hint the note fits beside
+    in `cols` (`help_floor`), so a copy there is confirmed."""
+    if state.get("help"):
+        return tui_runs_list.help_floor(_keys_said(state), cols, tui_log.live_note(state), state.get("note_short") or [], tui_log.note_role(state) == "warning")
+    said = _keys_said(state)
+    if type(said) == "string":
+        return _text_width(said)
+    return _text_width(" " + " · ".join(said[:_kept_labels(state)] + ["? keys"]))
+
+def fit_labels(parts: list, cols: int, kept: int = 1) -> str:
+    """A keys row of `parts`, the likeliest first, `cols` wide: the first
+    `kept`, then as many whole ones as fit before `? keys`, which is
+    always there."""
+    text = (" " + " · ".join(parts[:kept])) if parts else ""
+    for part in parts[kept:]:
+        if _text_width(text) + 3 + _text_width(part) + len(" · ? keys") > cols:
+            break
+        text += " · " + part
+    return _fit((text + " · ? keys") if text else " ? keys", cols)
+
+def on_key(state: dict, key: str, page: int) -> bool:
+    """Apply a key to a full-screen view's state; whether the view is left
+    (Esc or `q` back where it was opened from; the app then goes there).
+    The mouse first (`mouse_key`: a click on History's rows opens one,
+    `_history_click`); any other key clears the last one's note; then
+    History's `/` filter while it is typed; an `early` entry of `KEYS`
+    (Ctrl+L; on History, its own keys); then the modes that take the keys:
+    an Esc typed before a key as Alt with it, the `?` overlay open (↑↓,
+    `k`/`j` and the wheel scroll it a row, PgUp and PgDn a page, any other
+    key closes it), the search bar open (`_search_key`, every key but the
+    arrows and the wheel). Else the first entry of `KEYS` that takes the
+    key and applies now."""
+    if _mouse_key(state, key, click = _history_click if _history_open(state) and not state.get("help") else None):
+        return False
+    _say_note(state, "")
+    if _history_open(state) and state["browser"]["typing"]:
+        return _history_typed(state, key)
+    for k in KEYS:
+        if k.early and key in k.keys and k.when(state):
+            return k.do(state, key, page)
+    if _history_open(state) and not state.get("help"):
+        return False
+
+    # An Esc typed just before a key reads as Alt with it: apart from the
+    # bar's own Alt toggles, it is the two keys.
+    if key.startswith("alt-") and key not in _ALT_SCROLL and not (state["search"]["open"] and key in ("alt-c", "alt-w", "alt-backspace")):
+        if on_key(state, "esc", page):
+            return True
+        return on_key(state, key[len("alt-"):], page)
+    if state.get("help"):
+        if key in ("up", "k", "wheel-up"):
+            state["help_top"] = max(0, state.get("help_top", 0) - 1)
+        elif key in ("down", "j", "wheel-down"):
+            state["help_top"] = state.get("help_top", 0) + 1
+        elif key in ("pageup", "pagedown"):
+            # A page of the overlay, which the next frame holds within it.
+            step = max(1, page - 1)
+            state["help_top"] = max(0, state.get("help_top", 0) + (step if key == "pagedown" else -step))
+        else:
+            state["help"] = False
+        return False
+    if state["search"]["open"] and _search_key(state, key, page):
+        return False
+    for k in KEYS:
+        if key in k.keys and k.when(state):
+            return k.do(state, key, page)
+    return False
+
+# Key bindings, as data: one table (`KEYS`) drives `on_key`, the keys row
+# (`keys_row`) and the `?` overlay (`help_rows`), so none of them can name a
+# key another does not. An entry: the keys it takes (`keys`, none for one
+# only documented, as the mouse's), whether it applies now (`when`), what
+# it does (`do(state, key, page)`, whether it leaves the finished screen),
+# its overlay row (`help`: the keys as shown, and what they do) in a
+# `group`, shown when `shown` says (else when it applies), and its labels
+# in the keys row (`row(state)`, a list). `on_key` runs the first entry
+# that takes the key and applies; the order is the precedence (a tab's own
+# keys before the console's), and an `early` one goes before the overlay
+# and the search bar take the keys.
+
+def _always(state: dict) -> bool:
+    return True
+
+def _bar_closed(state: dict) -> bool:
+    return not state["search"]["open"]
+
+def _in_list_tab(state: dict) -> bool:
+    return state.get("tab") in _PICKED_TABS and state["view"] == None
+
+def _over_actions(state: dict) -> bool:
+    at = state.get("actions_at")
+    hover = state.get("hover")
+    return at != None and hover != None and at[0] <= hover[1] and hover[1] <= at[1] and hover[0] < at[2]
+
+def _has_items(state: dict) -> bool:
+    return bool(_items(state))
+
+def _has_rows(state: dict) -> bool:
+    return bool(_items(state)) or _failure_total(state) > 0
+
+def _tips_listed(state: dict) -> bool:
+    return state.get("tab") == "tips" and state["view"] == None
+
+def _failures_focused(state: dict) -> bool:
+    return state["focus"] == "failures"
+
+def _k_tab_cycle(state: dict, key: str, page: int) -> bool:
+    # The tabs with something to show, in their order: Tab and ⇧Tab round
+    # and round, ← and → to the ends and no further.
+    names = tui_run_view.visible_tabs(state)
+    i = names.index(state.get("tab", "output")) if state.get("tab", "output") in names else 0
+    if key in ("tab", "shift-tab"):
+        _show_tab(state, names[(i + (1 if key == "tab" else -1)) % len(names)])
+        return False
+    at = max(0, min(len(names) - 1, i + (1 if key == "right" else -1)))
+    if at != i:
+        _show_tab(state, names[at])
+    return False
+
+def _shown_command(state: dict) -> str:
+    """The command of the run the view shows, as its record has it
+    (redacted), else as it was typed; `""` for one that keeps neither."""
+    record = state.get("past")
+    child = state.get("child")
+    if record == None and child != None and state.get("aside") == None:
+        record = child.get("record") or child.get("command")
+    return history_query.command(record, typed = True) if record != None else ""
+
+def _k_copy_command(state: dict, key: str, page: int) -> bool:
+    text = _shown_command(state)
+    if text:
+        _copied(state, text)
+    else:
+        _say_note(state, "no command to copy", warns = True, short = ["nothing to copy"])
+    return False
+
+def _k_tips(state: dict, key: str, page: int) -> bool:
+    rows = _shown_tips(state)
+    if not rows:
+        return False
+    at = max(0, min(state.get("tip_selected", 0), len(rows) - 1))
+    if key == "s":
+        _toggle_silence(state, rows[at])
+    else:
+        at = max(0, min(len(rows) - 1, at + (-1 if key in ("up", "k") else 1)))
+    state["tip_selected"] = at
+    return False
+
+def _k_actions_wheel(state: dict, key: str, page: int) -> bool:
+    # The wheel over the running actions scrolls them, not the console.
+    state["actions_scroll"] = max(0, state.get("actions_scroll", 0) + (_WHEEL if key == "wheel-down" else -_WHEEL))
+    return False
+
+def _k_pick_build(state: dict, key: str, page: int) -> bool:
+    newest = len(state.get("builds", [])) - (0 if state.get("building") else 1)
+    state["picked_build"] = max(0, min(newest, _picked_build(state) + (1 if key == ">" else -1)))
+    state["tab_scroll"] = 0
+    return False
+
+def _k_tab_scroll(state: dict, key: str, page: int) -> bool:
+    if key in ("g", "home", "G", "end"):
+        state["tab_scroll"] = 0 if key in ("g", "home") else 1 << 30
+        return False
+    step = {"up": -1, "k": -1, "wheel-up": -_WHEEL, "down": 1, "j": 1, "wheel-down": _WHEEL, "pageup": -page, "pagedown": page, "b": -page, " ": page, "u": -page // 2, "d": page // 2}
+    state["tab_scroll"] = max(0, state.get("tab_scroll", 0) + step[key])
+    return False
+
+def _depth(state: dict) -> int:
+    """How deep the view shown is: 0 for a tab's own, 1 for a log or file
+    opened from it, and so on."""
+    return len(state.get("views", [])) + (1 if state["view"] != None else 0)
+
+def _search_inner(state: dict) -> bool:
+    """Whether a search or filter is kept, and inside the view shown (made
+    there, not in a view it opened since)."""
+    search = state["search"]
+    kept = search["pattern"] != None or bool(search["query"])
+    return kept and search.get("depth", 0) >= _depth(state)
+
+def _k_esc(state: dict, key: str, page: int) -> bool:
+    # Innermost first (the `?` overlay and the bar have taken their Esc):
+    # a search kept after Enter, or its filter, made in the view shown,
+    # whose lines become every line again, followed from the newest; a log
+    # or file opened (one opened since a search keeps it, as it was);
+    # then a search made under it.
+    search = state["search"]
+    kept = search["pattern"] != None or search["query"]
+    if kept and (_search_inner(state) or state["view"] == None):
+        state["search"] = tui_log.new_search()
+        if search["mode"] == "filter":
+            state["scroll"] = 0
+        return False
+    if state["view"] != None:
+        # Back a crumb: to the view it was opened from, else the tab's own.
+        _back_to(state, len(state.get("views", [])))
+        return False
+
+    # On any tab, back where the run was opened from, not tab by tab.
+    return _leave(state)
+
+def _esc_label(state: dict) -> str:
+    """The keys row's word for what Esc (and `q`) does now (`_k_esc`):
+    clear a search or filter kept, else close a log or file opened, else
+    back, or, for a run the TUI was opened for alone (`aspect history
+    open`), exit."""
+    search = state["search"]
+    if (search["pattern"] != None or search["query"]) and (_search_inner(state) or state["view"] == None):
+        return "Esc clear filter" if search["mode"] == "filter" else "Esc clear search"
+    if state["view"] != None:
+        return "Esc close"
+    return "Esc exit" if state.get("run_from") == "open" else "Esc back"
+
+def _leave(state: dict) -> bool:
+    """Esc with nothing open on a run, or `q`: back where the run view was
+    opened from (`app.axl`'s `_back`), the run it showed chosen in
+    History. A run going goes on, its block in the pane saying how far it
+    is, and Enter there opens its view again."""
+    shown = (state.get("past") or {}).get("task", {}).get("id", "")
+    if not shown and state.get("aside") == None and state.get("child") != None:
+        shown = state["child"].get("task_id") or ""
+    if shown and state.get("browser") != None:
+        state["browser"]["chosen"] = shown
+    return True
+
+def _k_list(state: dict, key: str, page: int) -> bool:
+    # The Failures list's rows (`listed_failures`, then the failed targets
+    # without a log of their own: a blocked one opens what blocks it); a
+    # row's record is the one its heading and excerpt tell.
+    items = _items(state)
+    pick = _pick(state)
+    chosen = state.get(pick, 0)
+    listed = _listed_failures(state)
+    order = listed + [len(items) + k for k in range(_failure_total(state) - len(items))]
+    at = min(_listed_position(state, listed, chosen), len(order) - 1)
+    if not order:
+        return False
+    if key in ("up", "k", "wheel-up"):
+        state[pick] = order[max(0, at - 1)]
+    elif key in ("down", "j", "wheel-down"):
+        state[pick] = order[min(len(order) - 1, at + 1)]
+    elif key in ("g", "home", "G", "end"):
+        state[pick] = order[0] if key in ("g", "home") else order[-1]
+    elif order[at] >= len(items):
+        _open_unlogged(state, order[at])
+    else:
+        _open_failure(state, order[at])
+    return False
+
+def _k_step_record(state: dict, key: str, page: int) -> bool:
+    # The chosen record's log first (or the chosen row's), unless the
+    # Failures tab shows it already: then a step. Over the failures, the Failures list's rows in its order
+    # (`listed_failures`, then `_tab_extras`: a blocked target, Bazel's
+    # other errors), so a step from any row goes to its neighbour.
+    items = _items(state)
+    listed = _listed_failures(state)
+    order = listed + [len(items) + k for k in range(len(_tab_extras(state)))]
+    if not order:
+        return False
+    chosen = state.get("selected", 0)
+    at = min(_listed_position(state, listed, chosen), len(order) - 1)
+    if chosen < len(items):
+        shown = _shown_record(state) == items[chosen]
+    else:
+        shown = state.get("stepped") == chosen and state["view"] != None
+    _show_tab(state, "failures")
+    target = order[(at + (1 if key == "]" else -1)) % len(order)] if shown else chosen
+    state["stepped"] = target
+    if target >= len(items):
+        _open_unlogged(state, target)
+    else:
+        _open_failure(state, target)
+    return False
+
+def _k_step_attempt(state: dict, key: str, page: int) -> bool:
+    # Another attempt, shard or run of the target shown, stepped from the
+    # one shown (else the chosen one). One shown from a list it is no
+    # longer in (another list, a newer build's) opens its target's first
+    # record here, or the chosen one where it has none, without a step.
+    items = _items(state)
+    if not items:
+        return False
+    chosen = min(state.get(_pick(state), 0), len(items) - 1)
+    _show_tab(state, "failures")
+    shown = _shown_record(state)
+    if shown != None and shown not in items:
+        same = [i for i, r in enumerate(items) if r["label"] == shown["label"]]
+        _open_failure(state, same[0] if same else chosen)
+        return False
+    at = items.index(shown) if shown != None else chosen
+    same = sorted([i for i, r in enumerate(items) if r["label"] == items[at]["label"]], key = lambda i: (items[i].get("shard", 1), items[i].get("run", 1), items[i].get("attempt", 1), i))
+    _open_failure(state, same[(same.index(at) + (1 if key == "}" else -1)) % len(same)])
+    return False
+
+def _k_find(state: dict, key: str, page: int) -> bool:
+    # Where the bar opened, in the lines a search that jumps lists (a kept
+    # filter's scroll counts only its matches, so the newest), no higher
+    # than the top page, as `render` draws it.
+    search = state["search"]
+    held = _held(state) and state["view"] == None
+    search["open"] = True
+    search["depth"] = _depth(state)
+    if search["mode"] == "filter" and search["pattern"] != None:
+        search["origin"] = 0
+    else:
+        search["origin"] = min(state["scroll"], max(0, len(_shown_lines(state)) - page))
+
+    # Folded, the view's rows; the search reads every line, so the origin
+    # is kept in lines too, `origin_rows` to go back to.
+    search["origin_rows"] = search["origin"]
+    if _folding(state):
+        search["origin"] = _folded_to_lines(state, search["origin"])
+    search["anchored"] = search["origin"] > 0 or held
+    return False
+
+def _scroll_by(page: int) -> dict:
+    """How far each scrolling key moves the console, up as positive."""
+    half = max(1, page // 2)
+    return {
+        "up": 1,
+        "k": 1,
+        "wheel-up": _WHEEL,
+        "shift-up": half,
+        "alt-up": half,
+        "u": half,
+        "ctrl-u": half,
+        "b": page,
+        "pageup": page,
+        "down": -1,
+        "j": -1,
+        "wheel-down": -_WHEEL,
+        "shift-down": -half,
+        "alt-down": -half,
+        "d": -half,
+        "ctrl-d": -half,
+        " ": -page,
+        "pagedown": -page,
+    }
+
+def _k_scroll(state: dict, key: str, page: int) -> bool:
+    state["scroll"] = max(0, state["scroll"] + _scroll_by(page)[key])
+    state["search"]["anchored_view"] = False
+    return False
+
+def _k_match(state: dict, key: str, page: int) -> bool:
+    _step_match(state, 1 if key == "n" else -1, page)
+    return False
+
+def _k_ends(state: dict, key: str, page: int) -> bool:
+    if key in ("g", "home"):
+        # The top, as far as `render` lets it (the oldest lines that fill
+        # the pane, wrapped).
+        state["scroll"] = 1 << 30
+    else:
+        state["scroll"] = 0
+        state["search"]["back"] = -1
+    state["search"]["anchored_view"] = False
+    return False
+
+def _k_filter(state: dict, key: str, page: int) -> bool:
+    state["filter"] = _FILTERS[(_FILTERS.index(state["filter"]) + 1) % len(_FILTERS)]
+    state["scroll"] = 0
+    state["search"]["back"] = -1
+    state["search"]["anchored_view"] = False
+    return False
+
+def _k_help(state: dict, key: str, page: int) -> bool:
+    state["help"] = True
+    state["help_top"] = 0
+    return False
+
+def _k_open(state: dict, key: str, page: int) -> bool:
+    if key == "o":
+        path, line = _view_file(state)
+        said, warns = _open_in_editor(state, path, line)
+    else:
+        said, warns = _next_editor(state)
+    _say_note(state, said, warns = warns)
+    return False
+
+def _own_output(state: dict) -> bool:
+    """Whether the Output shows its own lines: its tab chosen, no log or
+    file open over it."""
+    return state.get("tab", "output") == "output" and state["view"] == None
+
+def _k_times(state: dict, key: str, page: int) -> bool:
+    # A run with no times (read from its output files, or one ended or
+    # read back with no timed line) says so rather than make them up; a
+    # run going live turns the column on for the lines to come.
+    if not tui_log.can_time_lines(state):
+        _say_note(state, "no line times kept for this run", warns = True, short = ["no times"])
+        return False
+    state["time_column"] = tui_log.next_time_column(state)
+    state["search"]["anchored_view"] = False
+    return False
+
+# What `t` shows next, by `next_time_column`, for its label: each of
+# `tui_log.TIME_COLUMN_MODES` in turn.
+_TIME_COLUMN_LABELS = dict(zip(tui_log.TIME_COLUMN_MODES, ["hide times", "times", "clock"]))
+
+def _row_time_column(state: dict) -> list:
+    return ["t " + _TIME_COLUMN_LABELS[tui_log.next_time_column(state)]] if _own_output(state) and tui_log.can_time_lines(state) else []
+
+def _k_wrap(state: dict, key: str, page: int) -> bool:
+    state["wrap"] = not state.get("wrap", True)
+    state["search"]["anchored_view"] = False
+    return False
+
+def _failures_listed(state: dict) -> bool:
+    return state.get("tab") == "failures" and state["view"] == None
+
+def _k_expand_failures(state: dict, key: str, page: int) -> bool:
+    state["expand_failures"] = not state.get("expand_failures", False)
+    return False
+
+def _k_unfold(state: dict, key: str, page: int) -> bool:
+    # The lines folded under each `INFO: From`, shown or folded again, from
+    # the newest line, as the rows change under the view; what clicks
+    # opened forgotten, so folding again folds every one.
+    state["unfolded"] = not state.get("unfolded", False)
+    if state.get("fold_open"):
+        state["fold_open"] = {}
+        _refold(state)
+    state["scroll"] = 0
+    state["search"]["anchored_view"] = False
+    return False
+
+def _k_zoom(state: dict, key: str, page: int) -> bool:
+    state["zoom"] = not state.get("zoom", False)
+    return False
+
+def _k_redraw(state: dict, key: str, page: int) -> bool:
+    # The next frame is written though unchanged: the terminal was cleared
+    # behind it.
+    state["drawn"] = None
+    return False
+
+def _row_page(state: dict) -> list:
+    # On a Mac, ⌥↑↓ rather than ⇧↑↓: Terminal.app sends Shift with an
+    # arrow as the arrow alone, unless its profile's keyboard settings say
+    # otherwise.
+    return ["fn↑↓ ⌥↑↓ u d page" if on_mac(state) else "PgUp PgDn ⇧↑↓ u d page"]
+
+def _row_step(state: dict) -> list:
+    if not _has_rows(state):
+        return []
+    if state["view"] == None:
+        return ["← → tabs"]
+    return ["] [ next/prev failure"]
+
+def _row_open(state: dict) -> list:
+    name = _editor(state)[1]
+    return ["o open in " + name] if name and _view_file(state)[0] else []
+
+# What each key moves the runs list's choice by: rows, half a page
+# (`half`), a page, or to the newest or the oldest (`end`).
+_HISTORY_MOVES = tui_runs_list.LIST_MOVES
+
+_workspaces_open = tui_workspaces.workspaces_open
+
+_HISTORY_KEYS = list(_HISTORY_MOVES.keys()) + ["f", "/", "enter", "right", "left", "esc", "q", "y", "?"]
+
+def _history_typed(state: dict, key: str) -> bool:
+    """A key while `/`'s filter is typed in History: typed into it (the
+    list filtered as it is typed), Backspace a character, Enter keeps it,
+    Esc clears it; every key is the filter's."""
+    b = state["browser"]
+    if key in ("enter", "esc", "ctrl-c"):
+        # What the typed text searched (`pool`) goes with it.
+        b["typing"] = False
+        b["pool"] = None
+    if key in ("esc", "ctrl-c"):
+        _set_history_text(state, "")
+    elif key == "backspace":
+        _set_history_text(state, b["text"][:-1])
+    elif key == "ctrl-u":
+        _set_history_text(state, "")
+    elif key.startswith("paste:"):
+        _set_history_text(state, b["text"] + " ".join(key[len("paste:"):].split()))
+    elif len(key) == 1 and key >= " ":
+        _set_history_text(state, b["text"] + key)
+    return False
+
+def _history_key(state: dict, key: str, page: int) -> str | None:
+    """A key on History: `open` (Enter, a row chosen), `close` (Esc or
+    `q`, once the filter `/` typed is cleared: the first clears it; →, the
+    pane, History being in the middle of the strip Workspaces ‹ History ‹
+    pane), `workspaces` (←), or None, having moved the choice
+    (`_HISTORY_MOVES`, half a `page` or a page of it), changed what it
+    shows (`f` the main tasks' runs or every task's, which the title
+    names; `/` a filter typed), or copied the chosen run's command (`y`)."""
+    b = state["browser"]
+    _history_records(state)
+    rows = _history_rows(state)
+    n = len(rows)
+    if key in _HISTORY_MOVES:
+        b["selected"] = tui_runs_list.list_move(b["selected"], n, key, page)
+        b["chosen"] = None
+    elif key == "f":
+        _cycle_filter(state)
+    elif key == "/":
+        b["typing"] = True
+    elif key == "y" and n:
+        _copied(state, history_query.command(rows[b["selected"]], typed = True))
+    elif key == "y":
+        _say_note(state, "nothing to copy", warns = True, short = ["none listed", "none"])
+    elif key == "enter" and n:
+        return "open"
+    elif key == "left":
+        return "workspaces"
+    elif key in ("esc", "q") and b["text"]:
+        _set_history_text(state, "")
+    elif key in ("esc", "q", "right"):
+        return "close"
+    return None
+
+def _k_history(state: dict, key: str, page: int) -> bool:
+    # Enter opens the chosen run; ← Workspaces; Esc, q and → the pane.
+    if key == "?":
+        return _k_help(state, key, page)
+    what = _history_key(state, key, page)
+    b = state["browser"]
+    if what == "open":
+        _show_past(state, _history_rows(state)[b["selected"]])
+    elif what == "workspaces":
+        _open_workspaces(state)
+    elif what == "close":
+        return True
+    return False
+
+def _history_click(state: dict, col: int, row: int) -> bool:
+    """A click on the runs list (`mouse_key`'s `click`): the row under it
+    chosen and opened, as Enter opens it. Whether it was on a row."""
+    b = state["browser"]
+    top, bottom = state.get("pane", (-1, -1))
+    rows = _history_rows(state)
+    at = b["top"] + row - top
+    if row < top or row > bottom or at < 0 or at >= len(rows):
+        return False
+    b["selected"] = at
+    b["chosen"] = None
+    _show_past(state, rows[at])
+    return True
+
+# A key binding (`_key`): see `_key` for its fields.
+_Key = record(
+    keys = field(list[str]),
+    when = field(typing.Callable),
+    do = field(typing.Callable | None),
+    help = field(tuple | None, default = None),
+    group = field(str | None, default = None),
+    row = field(typing.Callable | None, default = None),
+    shown = field(typing.Callable),
+    early = field(bool, default = False),
+)
+
+def _key(keys: list[str], when, do, help: tuple | None = None, group: str | None = None, row = None, shown = None, early: bool = False) -> _Key:
+    """A binding: its `keys`, `when` it applies, what it does (`do`), its
+    overlay row (`help`, `(keys, text)`) under `group`, and keys-row labels
+    (`row`); `shown`, when the overlay lists it (`when` unless given);
+    `early`, whether it applies before the `?` overlay and the search bar
+    take the key. A toggle says what it left in its label or the title,
+    never in a note."""
+    return _Key(keys = keys, when = when, do = do, help = help, group = group, row = row, shown = shown or when, early = early)
+
+def _f_help(state: dict) -> str:
+    """What `f` does in History, naming the main tasks where `config.axl`
+    names them (`History.main_tasks`)."""
+    tasks = state["browser"]["default"].get("tasks") or []
+    main = "the main tasks' runs (%s)" % ", ".join(tasks) if tasks else "the main tasks' runs (those that started Bazel)"
+    return "%s, or every task's; the title says which" % main
+
+# What `e` shows next, for its label (the console's title names the level
+# shown).
+_NEXT_LEVEL = {"all": "errors+warnings", "warnings": "errors only", "errors": "every line"}
+
+def _documented(keys: str, text, group: str, shown = _always) -> _Key:
+    """An overlay row for keys another layer reads (the mouse, the bar);
+    `text` a string, or a function of the state giving one."""
+    return _key([], shown, None, help = (keys, text), group = group, shown = shown)
+
+KEYS = [
+    _key(["ctrl-l"], _always, _k_redraw, help = ("^L", "redraw the screen"), group = "Screen", early = True),
+    _key(_HISTORY_KEYS, lambda s: _history_open(s) and not s.get("help"), _k_history, early = True),
+    _documented("↑ ↓  k j", "choose a run", "History", shown = _history_open),
+    _documented("Enter  click", "open it; the run going here as it goes", "History", shown = _history_open),
+    _documented("g G  Home End", "the newest; the oldest", "History", shown = _history_open),
+    _documented("u d  ^U ^D", "half a page", "History", shown = _history_open),
+    _documented("PgUp PgDn", "a page (b and Space too)", "History", shown = _history_open),
+    _documented("⇧↑↓  ⌥↑↓", "half a page", "History", shown = _history_open),
+    _documented("f", _f_help, "History", shown = _history_open),
+    _documented("/", "filter by text as you type: Enter keeps it, Esc clears it", "History", shown = _history_open),
+    _documented("y", "copy the chosen run's command", "History", shown = _history_open),
+    _documented("drag", "select, and copy on release", "History", shown = _history_open),
+    _documented("←", "Workspaces: every workspace the history keeps", "History", shown = _history_open),
+    _documented("→", "the pane", "History", shown = _history_open),
+    _documented("Esc  q", "clear the filter; then the pane", "History", shown = _history_open),
+    _documented("^C", "the pane", "History", shown = _history_open),
+    _documented("↑ ↓  k j", "choose a workspace", "Workspaces", shown = _workspaces_open),
+    _documented("g G  Home End", "the first; the last", "Workspaces", shown = _workspaces_open),
+    _documented("u d  ^U ^D", "half a page", "Workspaces", shown = _workspaces_open),
+    _documented("PgUp PgDn", "a page (b and Space too)", "Workspaces", shown = _workspaces_open),
+    _documented("⇧↑↓  ⌥↑↓", "half a page", "Workspaces", shown = _workspaces_open),
+    _documented("Enter  click", "switch the TUI into it: History lists its runs, a command runs in its root; the one left last is chosen when Workspaces opens, so ← ← Enter from the pane goes back to it", "Workspaces", shown = _workspaces_open),
+    _documented("f", "this workspace's repository's workspaces only, or every one", "Workspaces", shown = _workspaces_open),
+    _documented("/", "filter by text as you type: Enter keeps it, Esc clears it", "Workspaces", shown = _workspaces_open),
+    _documented("y", "copy the chosen workspace's root", "Workspaces", shown = _workspaces_open),
+    _documented("drag", "select, and copy on release", "Workspaces", shown = _workspaces_open),
+    _documented("→", "back to History", "Workspaces", shown = _workspaces_open),
+    _documented("Esc  q", "clear the filter; then the pane", "Workspaces", shown = _workspaces_open),
+    _documented("^C", "the pane", "Workspaces", shown = _workspaces_open),
+    _key(["tab", "shift-tab", "left", "right"], _bar_closed, _k_tab_cycle, help = ("← →  Tab ⇧Tab", "the previous or next tab: console, failures, metrics, details, tips (or click one); ← → stop at the ends, Tab and ⇧Tab go round"), group = "Screen"),
+    _key(["up", "k", "down", "j", "s"], _tips_listed, _k_tips, help = ("s", "in Tips, ↑↓ choose a tip and s silences it on this machine, or undoes it"), group = "Failures", shown = lambda s: s.get("tab") == "tips" or _tips_count(s) > 0),
+    _key(["wheel-up", "wheel-down"], _over_actions, _k_actions_wheel),
+    _key(["<", ">"], lambda s: s.get("tab") in _PICKED_TABS and s["view"] == None, _k_pick_build, help = ("<  >", "in Metrics and Details, the previous or next build"), group = "Screen", shown = lambda s: len(s.get("builds", [])) > 0),
+    _key(["g", "home", "G", "end", "up", "k", "wheel-up", "down", "j", "wheel-down", "pageup", "pagedown", "b", " ", "u", "d"], _in_list_tab, _k_tab_scroll),
+    _key(["esc"], _always, _k_esc, help = ("Esc", "the innermost first: clear a search or filter kept; close a file or log opened, back to what it was opened from; else, from any tab, back where the run was opened from (a run going goes on)"), group = "Leave", row = lambda s: [_esc_label(s)]),
+    _key(["up", "k", "wheel-up", "down", "j", "wheel-down", "g", "home", "G", "end", "enter"], _failures_focused, _k_list, help = ("Enter", "in the list: show the chosen log"), group = "Failures", row = lambda s: ["↑↓ choose", "Enter show its log", "← → tabs", _esc_label(s)], shown = lambda s: _failure_total(s) > 0 or bool(_items(s))),
+    _key(["]", "["], _has_rows, _k_step_record, help = ("]  [  }  {", "the next or previous failure, its log in Failures; } { its next attempt or shard"), group = "Failures", row = _row_step),
+    _key(["}", "{"], _has_items, _k_step_attempt),
+    _key(["ctrl-f", "/"], _always, _k_find, help = ("/  ^F", "find: jumps to the newest match; n the next one down, N the previous, round the ends"), group = "Search", row = lambda s: ["/ find"]),
+    _documented("  Tab", "in the bar: filter to the matches instead, and back", "Search"),
+    _documented("  ^T  ⌥W", "in the bar: match case (else a capital does), whole words", "Search"),
+    _documented("  ^W", "in the bar: delete a word", "Search"),
+    _documented("  ^U  Enter  Esc", "in the bar: clear; keep and close; clear and go back", "Search"),
+    _key(["up", "k", "down", "j"], _always, _k_scroll, help = ("↑ ↓  k j", "scroll a line; in a list, choose"), group = "Scroll"),
+    _key(["shift-up", "alt-up", "u", "ctrl-u", "shift-down", "alt-down", "d", "ctrl-d"], _always, _k_scroll, help = ("⇧↑↓ ⌥↑↓  u d  ^U ^D", "scroll half a page"), group = "Scroll"),
+    _key(["pageup", "pagedown", " ", "b"], _always, _k_scroll, help = ("PgUp PgDn  Space b", "scroll a page"), group = "Scroll", row = _row_page),
+    _key(["wheel-up", "wheel-down"], _always, _k_scroll, help = ("wheel", "scroll"), group = "Scroll"),
+    _key(["n", "N"], _always, _k_match, row = lambda s: ["n N next/prev match"] if s["search"]["pattern"] != None and s["search"]["mode"] == "jump" else []),
+    _key(["g", "home", "G", "end"], _always, _k_ends, help = ("g G  Home End", "the top; the end, following the newest (scrolling up stops following)"), group = "Scroll", row = lambda s: ["g G top/end"]),
+    _key(["e"], _always, _k_filter, help = ("e", "every line, errors and warnings, errors only"), group = "Search", row = lambda s: ["e " + _NEXT_LEVEL[s["filter"]]]),
+    _documented("drag", "select, and copy on release; double-click a word, triple-click a line", "Screen"),
+    _documented("⇧ ⌥ fn +drag", "the terminal's own selection while the TUI has the mouse (fn in Terminal.app, ⌥ in iTerm2, ⇧ elsewhere); ASPECT_TUI_MOUSE=0 leaves the mouse to the terminal", "Screen"),
+    _documented("click", "a file's link shows the file here (o: in your editor); a web link opens; any other is copied", "Screen"),
+    _documented("click a fold", "an INFO: From or its +N count: show or fold its lines (^O all)", "Screen"),
+    _key(["?"], _always, _k_help, help = ("?", "these keys"), group = "Screen"),
+    _key(["o", "O"], _always, _k_open, help = ("o  O", "open the log (or the task's output) in your editor; pick the editor"), group = "Screen", row = _row_open),
+    _key(["w"], _always, _k_wrap, help = ("w", "wrap long lines (the default), or cut them at the edge"), group = "Screen", row = lambda s: ["w " + ("cut" if s.get("wrap", True) else "wrap")]),
+    _key(["t"], _own_output, _k_times, help = ("t", "each line's time: since the task started, the time of day, or none"), group = "Screen", row = _row_time_column),
+    _key(["ctrl-o"], _failures_listed, _k_expand_failures, help = ("^O", "in Failures: every failure's excerpt under it, and only the chosen one's again"), group = "Failures"),
+    _key(["ctrl-o"], _always, _k_unfold, help = ("^O", "show the lines under each INFO: From (a successful action's output, folded to a count), and fold every one again"), group = "Screen"),
+    _key(["z"], _always, _k_zoom, help = ("z", "the console fills the screen, and back"), group = "Screen", row = lambda s: ["z " + ("unzoom" if s.get("zoom") else "zoom")]),
+    _key(["q"], _always, _k_esc, help = ("q", "as Esc"), group = "Leave"),
+    _key(["y"], _always, _k_copy_command, help = ("y", "copy the run's command"), group = "Screen"),
+    _documented("^C", "stop the run going, as a terminal's ^C (again: Bazel's own escalation); with none going, as Esc", "Leave"),
+]
+
+# The overlay's groups, in order.
+_KEY_GROUPS = ["Scroll", "Search", "Failures", "Screen", "Leave", "History"]
+
+# The keys row's labels, in the order they are shown, the likeliest first,
+# by what has focus: each names an entry of `KEYS` by its first key.
+_ROW_FAILURES = ["up"]
+
+_ROW_CONSOLE = ["esc", "o", "]", "ctrl-f", "n", "e", "z", "w", "t", "pageup", "g"]
+
+def help_rows(state: dict, width: int = 0) -> list:
+    """The `?` overlay's rows, grouped (`_KEY_GROUPS`), the keys that do not
+    apply now left out, then what the actions', the tests' and the
+    targets' words are (`_wrapped_key`, `_key_rows`, in rows of
+    `width` cells); on History or Workspaces, its own group alone. The
+    keys named as this machine's keyboard names them (`help_list`), in a
+    column as wide as they need, what they do keeping the rest
+    (`help_keys_width`)."""
+    alone = ["History"] if _history_open(state) else (["Workspaces"] if _workspaces_open(state) else None)
+    groups = []
+    for group in (alone or _KEY_GROUPS):
+        entries = [k for k in KEYS if k.group == group and k.help != None and k.shown(state)]
+        if entries:
+            groups.append((group, [(k.help[0], k.help[1](state) if type(k.help[1]) == "function" else k.help[1]) for k in entries]))
+    groups = tui_runs_list.help_list(state, groups)
+
+    keys_w = tui_runs_list.help_keys_width([keys for _, listed in groups for keys, _ in listed], width)
+    rows = []
+    for group, listed in groups:
+        rows.append(group)
+        rows += ["  " + _fit(tui_runs_list.help_keys_fitted(keys, keys_w), keys_w) + " " + what for keys, what in listed]
+    if alone:
+        return rows
+    return rows + _wrapped_key("Actions", _ACTIONS_KEY, width) + _key_rows("Tests", _TESTS_KEY, width) + _wrapped_key("Targets", _TARGETS_KEY, width)
+
+# What the bar and the Actions rows' words are, for the `?` overlay, a
+# line each; the Targets counts after them. The rows draw no glyphs: the
+# bar keys no kinds.
+_ACTIONS_KEY = [
+    "█ ░ the bar: Bazel's progress, its done count (█) of its total (N of T actions; + while it analyses), N actions at the end",
+    "N evaluated: every action Bazel evaluated this build, its own count; untouched ones it had no need to check are left out, so it isn't the whole graph. N of T while that count is short of Bazel's total, the bar's pair: live, or a build that stopped before its end. ≥N where the kinds below outnumber Bazel's count, which missed its end",
+    "R ran · H cache hits (P%): what was executed (ok + failed) and what a cache gave (action cache + disk cache + remote cache), the cache hit rate; live of the hits seen so far, the action cache's coming at the end",
+    "ok: executed this build and succeeded, locally, sandboxed, in a worker or remotely (green, as passed and built are)",
+    "failed: executed this build and failed (red, as in Targets and Tests; test failures are under Tests)",
+    "action cache: outputs Bazel's action cache on this machine said were still valid, known at the end",
+    "disk cache / remote cache: outputs from the --disk_cache directory, or from the remote cache (including a remote executor's cached result)",
+    "internal: Bazel bookkeeping with no command (runfiles trees, file writes, workspace status)",
+    "other: executed, in no runner of Bazel's counts",
+    "evaluated only: evaluated by Bazel but neither run, taken from a cache, nor internal: unchanged, blocked by a failure, or made by an identical action. What is left of N once the kinds are taken, at the end",
+    "running · pending: what is not done yet, of the bar's total",
+    "P%: the cache hit rate, cache hits ÷ (ran + cache hits); internal, other and evaluated-only actions are in neither",
+]
+
+# What the Targets counts are, for the `?` overlay.
+_TARGETS_KEY = [
+    "analyzed: the targets Bazel analysed for the patterns given, as its Analyzed N targets line counts them",
+    "configured (Metrics): every target analysed for the build, from all repositories, once per configuration, source files included, as Bazel's Analyzed line counts them (aspects apart)",
+]
+
+def _wrapped_key(title: str, parts: list, width: int) -> list:
+    """The `?` overlay's rows saying what `title`'s words are
+    (`_ACTIONS_KEY`, `_TARGETS_KEY`): the heading, then a line each,
+    wrapped to `width` cells (whole without a width)."""
+    rows = [title]
+    for part in parts:
+        lines = [""]
+        for word in part.split(" "):
+            if width and lines[-1] and _text_width(lines[-1] + " " + word) > width - (2 if len(lines) == 1 else 4):
+                lines.append("")
+            lines[-1] += (" " if lines[-1] else "") + word
+        rows += ["  " + lines[0]] + ["    " + l for l in lines[1:]]
+    return rows
+
+# What the Tests row says past its counts (`test_progress`, `tests_cached_text`).
+_TESTS_KEY = ["running · pending: test targets", "(N cached): every run from a cache"]
+
+def _key_rows(title: str, parts: list, width: int) -> list:
+    """`title`, then `parts` as many to a row of `width` cells as fit (all
+    on one without a width), indented under it."""
+    rows = [[]]
+    for part in parts:
+        if width and rows[-1] and 2 + _text_width(" · ".join(rows[-1] + [part])) > width:
+            rows.append([])
+        rows[-1].append(part)
+    return [title] + ["  " + " · ".join(row) for row in rows]
+
+def row_labels(state: dict) -> list:
+    """The keys row's labels for what has focus (`_ROW_FAILURES`,
+    `_ROW_CONSOLE`), each from its entry in `KEYS`; while the run shown is
+    the one going, `Esc back` (or what Esc does) then `^C stop` first, as
+    the pane's row has them, never dropped (`_kept_labels`)."""
+    order = _ROW_FAILURES if state["focus"] == "failures" else _ROW_CONSOLE
+    out = []
+    for name in order:
+        for k in KEYS:
+            if k.row != None and k.keys and (k.keys[0] == name):
+                out += k.row(state)
+                break
+    if _shows_run_going(state) and out:
+        esc = _esc_label(state)
+        out = [esc, "^C stop"] + [l for l in out if l != esc]
+    return out
+
+tui_keys = namespace(
+    fit_labels = fit_labels,
+    fit_ranked = fit_ranked,
+    help_rows = help_rows,
+    testonly_KEYS = KEYS,
+    keys_min_width = keys_min_width,
+    keys_row = keys_row,
+    on_key = on_key,
+)

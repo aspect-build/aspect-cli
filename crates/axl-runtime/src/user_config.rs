@@ -130,11 +130,20 @@ fn lock_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.lock"))
 }
 
+/// A held [`lock`]: released on drop.
+#[cfg(unix)]
+pub(crate) type FileLock = nix::fcntl::Flock<fs::File>;
+#[cfg(not(unix))]
+pub(crate) type FileLock = ();
+
 /// An exclusive advisory `flock` of [`lock_path`], opened read-write (an NFS
 /// lock needs a writable descriptor) and created readable by this user
 /// alone; released on drop. Else why none can be taken.
+///
+/// `flock` belongs to the open file description, so two calls block each other
+/// even from threads of one process, not only across processes.
 #[cfg(unix)]
-fn lock(path: &Path) -> Result<nix::fcntl::Flock<fs::File>, String> {
+pub(crate) fn lock(path: &Path) -> Result<FileLock, String> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .read(true)
@@ -151,7 +160,7 @@ fn lock(path: &Path) -> Result<nix::fcntl::Flock<fs::File>, String> {
 }
 
 #[cfg(not(unix))]
-fn lock(_path: &Path) -> Result<(), String> {
+pub(crate) fn lock(_path: &Path) -> Result<FileLock, String> {
     Ok(())
 }
 

@@ -16,6 +16,13 @@ would take the whole script — and with it the build — down. Both sets of lin
 land in the same `volatile-status.txt`, so pick keys that do not collide with
 the ones this prints (`bazel/build_metadata.axl`).
 
+Its console preset is `bare`, pinned
+(`console_template_preset = pinned("bare")`): Bazel, not a person, runs it and copies its stderr into the build's own log, so no
+`config.axl` layout (`template_preset`, `templates`, `task_presets`,
+`task_templates`) or `verbose` may put its header, verdict or detail lines,
+or a warning about a config's near-miss task key, in every build's log.
+Only `--console:template-preset` typed on its own command line changes it.
+
 Bazel runs the command itself at the start of every invocation and reads `KEY
 value` lines from its stdout, so the values are computed per build rather than
 written somewhere and left to go stale. That is what makes this safe where a
@@ -66,4 +73,5 @@ workspace_data = task(
     description = "Print the current commit, branch, pull request, actor, repository and CI run as Bazel workspace status — `KEY value` lines on stdout, for `bazel --workspace_status_command=\"aspect setup workspace-data\"`. Bazel runs it at the start of every invocation, so the values are always this build's; pointing at it from a shared rc is what lets a vanilla `bazel` in any workspace on a CI runner reach the Aspect Web UI with full attribution, without any per-build file to go stale. The keys match the `--build_metadata` an `aspect <task>` sends, which the Web UI merges with these. They are unprefixed, so they land in volatile-status.txt and never invalidate a stamped action. Prints nothing and exits 0 where there is no metadata to report.",
     implementation = _workspace_data_impl,
     keep_history = False,
+    console_template_preset = pinned("bare"),
 )

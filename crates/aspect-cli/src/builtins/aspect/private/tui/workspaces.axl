@@ -1,0 +1,378 @@
+"""The TUI's Workspaces screen (← from History, the left end of the
+strip Workspaces ‹ History ‹ pane): every workspace the task history
+keeps runs of whose root is still there (`aspect gc` removes the rest),
+and those this session has been in with none yet, the one the TUI is in
+first, then those this session left, then the rest
+by when they were used (`workspace_rows`): each by its path, `~` for the
+home folder, with its repository and when it last ran, under a row
+naming the columns, the one the TUI is in marked `●` and the one it
+started in `· started here`. `f` shows every repository's or only this
+one's (the library's repo filter), `/` filters by text (`history_query.
+workspace_matches`), and Enter or a click switches the TUI into the one
+chosen (`switch_workspace`): History lists its runs, commands run in its
+root, and the headers name it in the warning colour. render.axl draws it
+(`render_workspaces`); app.axl routes its keys (`workspaces_key`).
+"""
+
+load("@std//time.axl", "now_ms")
+load("./child.axl", "tui_child")
+load("./log.axl", "tui_log")
+load("./pointer.axl", "tui_pointer")
+load("./prompt.axl", "tui_prompt")
+load("./runs_list.axl", "tui_runs_list")
+load("../lib/history_query.axl", "history_query")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+
+forget_recall = tui_prompt.forget_recall
+_copied = tui_pointer.copied
+_mouse_key = tui_pointer.mouse_key
+_say_note = tui_log.say_note
+
+_c = term_text.c
+_fit = term_text.fit
+_RESET = term_text.RESET
+_text_width = term_text.text_width
+_thousands = term_text.thousands
+_ago = tui_runs_list.ago
+_tail = term_text.tail
+_home_short = tui_runs_list.home_short
+
+# The repo filters `f` toggles.
+_FILTERS = ["all repos", "this repo"]
+
+# What Enter on another workspace says while a run goes, cleared once it
+# ends (app.axl's `_note_ended`).
+CANNOT_SWITCH_NOTE = "cannot switch: a run is going"
+
+def open_workspaces(state: dict) -> None:
+    """Show Workspaces, read anew: the workspace the TUI left last chosen,
+    else the one it is in (`workspace_rows`)."""
+    state["app"]["workspaces"] = {
+        "listed": None,
+        "selected": 0,
+        "top": 0,
+        "filter": _FILTERS[0],
+        "text": "",
+        "typing": False,
+        "repo": None,
+        "now_ms": 0,
+        "checkouts": {},
+    }
+    state["mode"] = "workspaces"
+    state["help"] = False
+
+def workspaces_open(state: dict) -> bool:
+    """Whether Workspaces is shown."""
+    return state.get("mode") == "workspaces"
+
+def visited(state: dict) -> list:
+    """The workspaces this session has been in, the one it is in first,
+    then the one it left last, and so on (`switch_workspace` keeps it)."""
+    b = state["browser"]
+    return state["app"].get("visited") or ([b["workspace"]] if b.get("workspace") else [])
+
+def workspace_rows(state: dict) -> list:
+    """The workspaces listed, by the repo filter and the text, read once
+    each time Workspaces opens or a filter changes: every repository's, or
+    with `f` only those of the repository the TUI's workspace is in (its
+    `repo`, as git says it, `_checkout`, whether or not it has runs yet;
+    none outside one), and those this session has been in that the
+    history has no runs of (`_unrecorded`); none without a root. The one
+    the TUI is in first, then those this session left, the last left
+    first (`visited`), then the rest, the one used most recently first;
+    the one left last chosen, so ← ← Enter from the pane goes back to it,
+    as `cd -` does."""
+    w = state["app"]["workspaces"]
+    if w["listed"] == None:
+        b = state["browser"]
+        history = b["history"]
+        w["now_ms"] = now_ms()
+        w["repo"] = _checkout(w, history, b["workspace"])["repo"]
+        shown = history_query.workspaces(history, repo = w["repo"] if w["filter"] == "this repo" else None, read = state.get("read"))
+        been = visited(state)
+        shown = shown + _unrecorded(w, history, been, [x.get("root") for x in shown], w["repo"] if w["filter"] == "this repo" else None)
+        if w["filter"] == "this repo" and not w["repo"]:
+            shown = []
+        listed = [x for x in shown if x.get("root") and not x.get("gone") and history_query.workspace_matches(x, w["text"])]
+        order = {root: i for i, root in enumerate(been)}
+        w["listed"] = sorted(listed, key = lambda x: order.get(x.get("root"), len(been)))
+        roots = [x.get("root") for x in w["listed"]]
+        back = been[1] if len(been) > 1 else b["workspace"]
+        w["selected"] = roots.index(back) if back in roots else (roots.index(b["workspace"]) if b["workspace"] in roots else 0)
+    return w["listed"]
+
+def _checkout(w: dict, history, root: str) -> dict:
+    """`history_query.checkout` of `root`, asked once while Workspaces is
+    open (`checkouts`), so a filter typed asks git nothing."""
+    if root not in w["checkouts"]:
+        w["checkouts"][root] = history_query.checkout(history, root)
+    return w["checkouts"][root]
+
+def _unrecorded(w: dict, history, been: list, listed: list, repo: str | None) -> list:
+    """The workspaces this session has been in (`been`) that the history
+    lists none of (`listed`, its roots): one the TUI launched in before any
+    run there, kept so a switch away can come back. Each as `workspaces`
+    lists one, with its git checkout (`_checkout`) and no runs; with
+    `repo`, only those of that repository."""
+    out = []
+    for root in been:
+        if not root or root in listed:
+            continue
+        git = _checkout(w, history, root)
+        if repo != None and git["repo"] != repo:
+            continue
+        out.append({"root": root, "repo": git["repo"], "origin": git["origin"], "newest_started": None})
+    return out
+
+def _refilter(state: dict) -> None:
+    w = state["app"]["workspaces"]
+    w["listed"] = None
+    w["top"] = 0
+
+def switch_workspace(state: dict, workspace: dict) -> None:
+    """Switch the TUI into `workspace` (`workspaces`' entry): History lists
+    its runs, a command typed runs in its root, ↑ and Ctrl+R recall its
+    commands (`forget_recall`), its branch read for the header; `just_switched`
+    says so for the pane to add its earlier runs under a line naming it;
+    the one left is the first in `visited` after it, and a notice under the
+    prompt says how to go back (`switched_from`, worded by prompt.axl's
+    `notice`, until a command runs; none once back in the one the TUI
+    started in, `started_in`). History's
+    default listing stays the one the TUI's own `config.axl` gives
+    (`default`), as `aspect history list --workspace` lists another
+    workspace's runs: no other workspace's config is read. The workspace
+    the TUI is in already switches nothing."""
+    b = state["browser"]
+    root = workspace.get("root") or ""
+    if not root or root == b["workspace"]:
+        return
+    left = b["workspace"]
+    state["app"]["visited"] = [root] + [r for r in visited(state) if r != root]
+    state["app"]["switched_from"] = (left or None) if root != b.get("started_in") else None
+    b["workspace"] = root
+    b["branch"] = history_query.checkout(b["history"], root)["branch"] or ""
+    b["records"] = None
+    b["census"] = None
+    b["selected"] = 0
+    b["chosen"] = None
+    b["text"] = ""
+    b["typing"] = False
+    if state.get("prompt") != None:
+        state["prompt"]["cwd"] = root
+        forget_recall(state["prompt"])
+    state["app"]["just_switched"] = root
+
+def _typed(state: dict, key: str) -> None:
+    """A key while `/`'s filter is typed: typed into it, Backspace a
+    character, Enter keeps it, Esc clears it."""
+    w = state["app"]["workspaces"]
+    if key == "enter":
+        w["typing"] = False
+        return
+    if key in ("esc", "ctrl-c"):
+        w["typing"] = False
+        w["text"] = ""
+    elif key == "backspace":
+        w["text"] = w["text"][:-1]
+    elif key == "ctrl-u":
+        w["text"] = ""
+    elif key.startswith("paste:"):
+        w["text"] += " ".join(key[len("paste:"):].split())
+    elif len(key) == 1 and key >= " ":
+        w["text"] += key
+    else:
+        return
+    _refilter(state)
+
+def _click(state: dict, col: int, row: int) -> bool:
+    """A click on Workspaces' rows (`mouse_key`'s `click`): the row under
+    it chosen and switched into, as Enter does (`went` says where that
+    leaves the screen). Whether it was on a row."""
+    w = state["app"]["workspaces"]
+    top, bottom = state.get("pane", (-1, -1))
+    at = w["top"] + row - top
+    if row < top or row > bottom or at < 0 or at >= len(workspace_rows(state)):
+        return False
+    w["selected"] = at
+    w["went"] = workspaces_key(state, "enter", 0)
+    return True
+
+def workspaces_key(state: dict, key: str, page: int) -> str | None:
+    """A key on Workspaces: `pane` (Enter or a click on a row once it
+    switched; never into another workspace while a run goes, whose output
+    and line belong to the one it runs in, which it says; Esc or `q` once a
+    filter typed is cleared; Ctrl+C), `back` (→, to History: Workspaces is
+    the strip's left end, where ← does nothing), or None, having moved the
+    choice (History's moves, `tui_runs_list.LIST_MOVES`, a page `page`
+    rows), toggled the repo filter (`f`), started a text filter (`/`),
+    copied the chosen workspace's root (`y`, or Ctrl+C with text selected)
+    or opened the keys' list (`?`, which ↑↓ and the page keys scroll and
+    any other key closes). The mouse selects and copies (`mouse_key`)."""
+    w = state["app"]["workspaces"]
+    if key.startswith("mouse-"):
+        w["went"] = None
+        _mouse_key(state, key, click = None if state.get("help") else _click)
+        return w.pop("went", None)
+    _say_note(state, "")
+    if state.get("help"):
+        if key in ("up", "k", "wheel-up", "down", "j", "wheel-down"):
+            state["help_top"] = max(0, state.get("help_top", 0) + (-1 if key in ("up", "k", "wheel-up") else 1))
+        elif key in ("pageup", "pagedown"):
+            state["help_top"] = max(0, state.get("help_top", 0) + max(1, page - 1) * (1 if key == "pagedown" else -1))
+        else:
+            state["help"] = False
+        return None
+    if w["typing"]:
+        _typed(state, key)
+        return None
+    rows = workspace_rows(state)
+    n = len(rows)
+    if key in tui_runs_list.LIST_MOVES:
+        w["selected"] = tui_runs_list.list_move(w["selected"], n, key, page)
+    elif key == "f":
+        w["filter"] = _FILTERS[(_FILTERS.index(w["filter"]) + 1) % len(_FILTERS)]
+        _refilter(state)
+    elif key == "/":
+        w["typing"] = True
+    elif key == "?":
+        state["help"] = True
+        state["help_top"] = 0
+    elif key == "y" and n and rows[w["selected"]].get("root"):
+        _copied(state, rows[w["selected"]]["root"])
+    elif key == "y":
+        _say_note(state, "nothing to copy", warns = True)
+    elif key == "enter" and n and tui_child.child_running(state) and rows[w["selected"]].get("root") != state["browser"]["workspace"]:
+        # Its output, and its line, belong to the workspace it runs in.
+        _say_note(state, CANNOT_SWITCH_NOTE, warns = True)
+    elif key == "enter" and n:
+        switch_workspace(state, rows[w["selected"]])
+        return "pane"
+    elif key in ("esc", "q") and w["text"]:
+        w["text"] = ""
+        _refilter(state)
+    elif key in ("esc", "q", "ctrl-c"):
+        return "pane"
+    elif key == "right":
+        return "back"
+    return None
+
+def box_title(state: dict, width: int = 1 << 30) -> str:
+    """Workspaces' box title: `Workspaces · 4`, `· this repo` with the repo
+    filter, the text filtered by, in `width` cells."""
+    w = state["app"]["workspaces"]
+    n = len(w["listed"] or [])
+    parts = ["Workspaces"]
+    if w["filter"] == "this repo":
+        parts.append("this repo")
+    if w["text"] or w["typing"]:
+        parts.append('"%s"' % printable(w["text"], keep = "") + ("▏" if w["typing"] else ""))
+    parts.append(_thousands(n))
+    return _fit(" · ".join(parts), width).rstrip(" ")
+
+def empty_text(state: dict) -> str:
+    """What Workspaces says with none to list: none of this repository's
+    (or the TUI's workspace in none), none matching the text, none kept."""
+    w = state["app"]["workspaces"]
+    if w["text"]:
+        return 'No workspace matches "%s".' % printable(w["text"], keep = "")
+    if w["filter"] == "this repo":
+        return "This workspace is in no git repository; f shows every workspace." if not w["repo"] else "No other workspace of this repository."
+    return "No workspace has runs in the history yet."
+
+def keys_labels(state: dict) -> list:
+    """Workspaces' keys row's labels, `(label, rank)` as History's: with
+    none listed, only the keys that still act: `f all repos` where the repo
+    filter hid them, `/ filter` where a text did, and how to leave; its
+    neighbour on the strip, History, never dropped (rank -1)."""
+    w = state["app"]["workspaces"]
+    if w["typing"]:
+        return [("Enter keep", 0), ("Esc clear", 0)]
+    shows = "f all repos" if w["filter"] == "this repo" else "f this repo"
+    leave = [("→ history", -1), ("Esc clear" if w["text"] else "Esc pane", 2)]
+    if not w["listed"]:
+        return ([(shows, 3)] if w["filter"] == "this repo" else []) + ([("/ filter", 4)] if w["text"] else []) + leave
+    return [("Enter switch", 0), ("↑↓ choose", 6), (shows, 3), ("/ filter", 4), ("y copy root", 7)] + leave
+
+# What started here says after its path.
+_STARTED = " · started here"
+
+# `_STARTED` where the path would keep fewer than `PATH_MIN_CELLS` cells
+# beside it (term_text's, the least a path keeps before even that goes).
+_STARTED_SHORT = " · here"
+
+def _left_cut(text: str, width: int) -> str:
+    """`text` in `width` cells, cut from the left with `…` where it is
+    wider (a path's end tells it apart), padded where it is narrower."""
+    if _text_width(text) <= width:
+        return _fit(text, width)
+    return "…" + _tail(text, max(0, width - 1))
+
+def _columns(state: dict, rows: list, width: int) -> tuple:
+    """`rows` (workspaces) as cells (`mark`, `path`, `started`, `repo`,
+    `last`), and the columns' widths, `(path, repo, last)`, in `width`."""
+    w = state["app"]["workspaces"]
+    b = state["browser"]
+    now = w["now_ms"] or now_ms()
+    cells = []
+    for x in rows:
+        cells.append(dict(
+            mark = "●" if x.get("root") == b["workspace"] else " ",
+            path = printable(_home_short(state, x.get("root") or "") or x.get("name") or "", keep = ""),
+            started = _STARTED if x.get("root") and x.get("root") == b.get("started_in") else "",
+            repo = printable(history_query.repo_name(x), keep = ""),
+            last = _ago(history_query.stamp_ms(x.get("newest_started") or ""), now, short = True) if x.get("newest_started") else "",
+        ))
+    widest = lambda key, least: max([least] + [_text_width(c[key]) for c in cells])
+    last_w = widest("last", len(_HEADINGS[2]))
+    room = width - 2 - last_w - 2
+    path_w = min(max([_text_width(c["path"] + c["started"]) for c in cells] + [len(_HEADINGS[0])]), max(10, room * 2 // 3))
+    repo_w = max(0, room - path_w - 2)
+    return cells, (path_w, repo_w, last_w)
+
+# The columns' names: what the path, the repository and the time are.
+_HEADINGS = ["Workspace", "Repository", "Last run"]
+
+def table_heading(state: dict, rows: list, width: int) -> str:
+    """The row naming `table_rows`' columns, muted, as wide."""
+    _, (path_w, repo_w, last_w) = _columns(state, rows, width)
+    text = "  " + "  ".join([_fit(_HEADINGS[0], path_w), _fit(_HEADINGS[1], repo_w), _fit(_HEADINGS[2], last_w)])
+    return _c("muted") + _fit(text, width) + _RESET
+
+def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
+    """`rows` (workspaces) in columns `width` wide, the `chosen`th on the
+    `chosen` tint (`term_text.chosen_row`): a mark for the one the TUI is
+    in (`●`), its path (home as `~`, cut from the left with `…` where it
+    does not fit), `· started here` after the one the TUI started in
+    (`· here` where the path would keep fewer than `PATH_MIN_CELLS` cells
+    beside it, nothing where even that would), its repository (muted,
+    `history_query.repo_name`) and when it last ran (short, `3h`)."""
+    cells, (path_w, repo_w, last_w) = _columns(state, rows, width)
+    out = []
+    for i, c in enumerate(cells):
+        started = c["started"]
+        for said in ([_STARTED, _STARTED_SHORT, ""] if started else [""]):
+            started = said
+            if path_w - _text_width(said) >= min(term_text.PATH_MIN_CELLS, _text_width(c["path"])):
+                break
+        path = _left_cut(c["path"], max(1, path_w - _text_width(started))) + started
+        pieces = [(c["mark"], "accent"), (_fit(path, path_w), ""), (_fit(c["repo"], repo_w), "muted"), (_fit(c["last"], last_w), "")]
+        joined = " ".join([pieces[0][0], "  ".join([p for p, _ in pieces[1:]])])
+        plain = _fit(joined, width)
+        drawn = (_c("accent") + c["mark"] + _RESET) + " " + "  ".join([(_c(role) + p + _RESET) if role else p for p, role in pieces[1:]]) + " " * max(0, width - _text_width(joined))
+        out.append(term_text.chosen_row(drawn, plain) if i == chosen else drawn)
+    return out
+
+tui_workspaces = namespace(
+    CANNOT_SWITCH_NOTE = CANNOT_SWITCH_NOTE,
+    box_title = box_title,
+    empty_text = empty_text,
+    keys_labels = keys_labels,
+    open_workspaces = open_workspaces,
+    table_heading = table_heading,
+    table_rows = table_rows,
+    visited = visited,
+    workspace_rows = workspace_rows,
+    workspaces_key = workspaces_key,
+    workspaces_open = workspaces_open,
+)

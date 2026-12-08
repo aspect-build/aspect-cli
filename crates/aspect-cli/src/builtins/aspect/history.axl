@@ -6,22 +6,23 @@ sub-workspace's runs with the rest), else, outside one, per directory a run
 was in; each folder notes the git repository it is in, if any.
 
     aspect history list [--all-tasks] [--kind=<task>] [--builds] [--outcome=failed] [--branch=main] [--workspace=<dir>|all] [--limit=20] [--output=json]
-    aspect history show <task-id> [--output=json]
-    aspect history browse
+    aspect history info <task-id> [--output=json]
+    aspect history open <task-id>
 
 `list` reads the Aspect workspace it runs in, another (`--workspace=<dir>`,
 a directory in it, resolved as the CLI finds its own root) or every one
 (`--workspace=all`; a directory named `all` is `./all`). It lists the runs
 that started Bazel, or the runs of the tasks `config.axl` names in the
-`History` feature's `default_tasks` (`history_settings.default_filter`);
+`History` feature's `main_tasks` (`history_settings.default_filter`);
 `--all-tasks` lists every run, and `--kind` (a task as typed, or its kind)
 or `--builds` those runs instead. An empty list says why, and how many runs
 `--all-tasks` would list. It gives a run a line: the start of its task ID
-(enough for `show`), when it started (local time), how it ended (`ok`,
-`exit <n>`, `error`, `cancelled`, `running`, or `abandoned` for one whose
+(enough for `info` and `open`), when it started (local time), how it ended (`ok`,
+`exit <n>`, `error`, `cancelled`, `running`, `replaced` for one that handed
+its process over to another command (`exec`), or `abandoned` for one whose
 process is gone without writing its end), how long it took, the workspace
 (every workspace's list only), the task, and its command line, redacted;
-runs a newer CLI recorded are counted on stderr. `show` gives one run
+runs a newer CLI recorded are counted on stderr. `info` gives one run
 whole, found by its ID, or the start of one, in any workspace (a start
 several IDs share is refused, naming them): its command line, where it ran
 (the directory, and the git branch and commit), each Bazel invocation by
@@ -35,33 +36,26 @@ server it ran on where one was read before it started (`server_pid`), and
 the builds a task dropped are summed up in `dropped`. Both print only that:
 no header or verdict line around it.
 
-`browse` is the Dashboard's History screen on a full screen of its own
-(`feature/dashboard/history.axl`): the default listing's runs, in this
-workspace when run inside one (`f` and `w` widen it), where Enter opens a
-run as the dashboard showed it, read back from the build events and output
-the history kept. Ctrl+C leaves it with exit code 130, a signal with the
-shell's code for it (143 for SIGTERM or a hangup).
+`open` opens one run, found as `info` finds it, in the Aspect terminal UI's
+run view, as it ran, whatever the `tui` setting: it execs a bare `aspect`
+with `ASPECT_TUI_OPEN` naming the run (main.rs reads and clears it), and
+Esc there leaves the TUI. An unknown run exits 1. Where the TUI cannot
+open (`std.history.open_refusal`: `--tui=false`, a pipe, CI, a coding agent,
+`TERM` unset or `dumb`, a terminal under 40x12) it refuses, saying why and
+pointing at `info`, and exits 2.
+
+The Aspect terminal UI (a bare `aspect` on a terminal) lists the same runs
+full-screen and opens one as it ran (`private/tui/`); `history open <id>`
+typed at its prompt opens the run in place.
 
 `aspect history`'s own runs are not kept: its tasks set `keep_history =
 False`.
 """
 
-load("@aspect//feature/dashboard/history.axl", "dashboard_history")
-load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
-load("@aspect//feature/dashboard/render.axl", "dashboard_render")
-load("@aspect//feature/dashboard/state.axl", "dashboard_state")
-load("@aspect//feature/dashboard.axl", "refusal_reason")
 load("@std//time.axl", "now_ms")
 load("./private/lib/history_query.axl", "history_query")
 load("./private/lib/history_records.axl", "kept_reader", "list_lines", "show_lines")
 load("./private/lib/history_settings.axl", "history_settings")
-
-_open_history = dashboard_history.open_history
-_standalone_state = dashboard_history.standalone_state
-_on_key = dashboard_keys.on_key
-_draw_now = dashboard_render.draw_now
-_page_of = dashboard_render.page_of
-_render = dashboard_render.render
 
 def _options(a) -> dict:
     """`list`'s args `a` as `history_query.query` takes them."""
@@ -117,7 +111,7 @@ def _reader(ctx: TaskContext):
     it (`std.fs.try_read_tail`'s form)."""
     return ctx.std.fs.try_read_tail
 
-def _show_impl(ctx: TaskContext) -> int:
+def _info_impl(ctx: TaskContext) -> int:
     found = history_query.resolve(ctx.std.history, ctx.args.id[0])
     if found["found"] != "record":
         print("error: " + found["error"])
@@ -149,59 +143,6 @@ def _show_impl(ctx: TaskContext) -> int:
         out.write(line + "\n")
     return 0
 
-def _browse_refusal(std) -> str:
-    """Why `aspect history browse` does not take this terminal, and what a
-    script reads instead; "" when it does. As the Dashboard refuses one
-    (`refusal_reason`), stdin a terminal too, for the keys."""
-    why, detail = refusal_reason(std)
-    if why in ("tty", "unsized") or not std.io.stdin.is_tty:
-        return "aspect history browse needs a terminal on stdin and stdout; for a script: aspect history list --output=json"
-    if why == "ci":
-        return "aspect history browse is interactive and this is CI; aspect history list --output=json prints the runs"
-    if why == "agent":
-        return "aspect history browse is interactive and a coding agent is running this; aspect history list --output=json prints the runs"
-    if why == "term":
-        return "aspect history browse: TERM is %s; aspect history list prints the runs" % detail
-    if why == "size":
-        return "aspect history browse: the terminal is %s; aspect history list prints the runs" % detail
-    return ""
-
-def _browse_impl(ctx: TaskContext) -> int:
-    why = _browse_refusal(ctx.std)
-    if why:
-        ctx.std.io.stderr.write("error: " + why + "\n")
-        return 1
-    screen = ctx.std.term.take()
-    screen.interrupts(False)
-    state = _standalone_state(ctx, screen, default = history_settings.default_filter(ctx))
-    screen.wheel_keys(True)
-    screen.mouse(True)
-    state["draw"] = lambda: _draw_now(state)
-    _open_history(state)
-    code = 0
-    drawn = None
-    for _ in range(1 << 30):
-        if ctx.cancellation.root.cancelled:
-            # Asked to stop (SIGINT, SIGTERM, SIGHUP): the shell's code for it.
-            code = ctx.cancellation.exit_code or 130
-            break
-        if not screen.held:
-            break
-        cols, rows = screen.size()
-        frame = _render(state, cols, rows)
-        if frame != drawn or state.get("drawn") == None:
-            screen.write(frame)
-            drawn = frame
-            state["drawn"] = frame
-        key = screen.key(timeout_ms = 250)
-        if key == "ctrl-c":
-            code = 130
-            break
-        if key != None and _on_key(state, key, _page_of(state, cols, rows)):
-            break
-    screen.release()
-    return code
-
 _OUTPUT = args.string(
     default = "text",
     values = ["text", "json"],
@@ -212,46 +153,68 @@ history_list = task(
     kind = "list",
     group = ["history"],
     summary = "List the tasks run in this workspace, newest first.",
-    description = "List the task runs the history keeps for this workspace (outside one, this directory), newest first: when each started (local time), how it ended, how long it took, the task and its command line, redacted. By default the runs that started Bazel, or the runs of the tasks the History feature's `default_tasks` names in config.axl; `--all-tasks` lists every run. Runs whose files a prune removed are still listed, from the record kept of them; runs a newer aspect recorded are counted on stderr.",
+    description = "List the task runs the history keeps for this workspace (outside one, this directory), newest first: when each started (local time), how it ended, how long it took, the task and its command line, redacted. By default the runs that started Bazel, or the runs of the tasks the History feature's `main_tasks` names in config.axl; `--all-tasks` lists every run. Runs whose files a prune removed are still listed, from the record kept of them; runs a newer aspect recorded are counted on stderr.",
     implementation = _list_impl,
     keep_history = False,
+    console_template_preset = "answer",
     args = {
-        "all_tasks": args.boolean(default = False, description = "Every task's runs, not only those the default listing shows (the runs that started Bazel, or those of the History feature's `default_tasks`)."),
+        "all_tasks": args.boolean(default = False, description = "Every task's runs, not only those the default listing shows (the runs that started Bazel, or those of the History feature's `main_tasks`)."),
         "kind": args.string(default = "", description = "Only runs of this task, as typed after `aspect` (`build`, `worktree add`) or by its kind, in place of the default listing."),
         "outcome": args.string(
             default = "all",
-            values = ["all", "ok", "failed", "error", "cancelled", "running", "abandoned"],
-            description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit, not cancelled), `error`, `cancelled` (a non-zero exit once the run was cancelled, as by Ctrl+C or SIGTERM), `running`, or `abandoned` (its process gone without writing its end).",
+            values = ["all", "ok", "failed", "error", "cancelled", "replaced", "running", "abandoned"],
+            description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit, not cancelled), `error`, `cancelled` (a non-zero exit once the run was cancelled, as by Ctrl+C or SIGTERM), `replaced` (it handed over to another program with `exec()`, any program, whose exit is the run's; `cancelled` when that was stopped), `running`, or `abandoned` (its process gone without writing its end).",
         ),
         "branch": args.string(default = "", description = "Only runs on this git branch."),
-        "workspace": args.string(default = "", description = "The workspace whose runs to list: a directory in it, however spelled, resolved to its Aspect workspace (the closest `MODULE.aspect` or `.aspect/version.axl` above it, else its Bazel workspace), else itself, as runs there are filed; or `all` (or `*`) for every workspace's runs, each line naming its workspace (a directory named `all` is `./all`). The one you are in by default (`.`). The default listing (the History feature's `default_tasks`) is the current workspace's config's, whichever workspace is listed."),
+        "workspace": args.string(default = "", description = "The workspace whose runs to list: a directory in it, however spelled, resolved to its Aspect workspace (the closest `MODULE.aspect` or `.aspect/version.axl` above it, else its Bazel workspace), else itself, as runs there are filed; or `all` (or `*`) for every workspace's runs, each line naming its workspace (a directory named `all` is `./all`). The one you are in by default (`.`). The default listing (the History feature's `main_tasks`) is the current workspace's config's, whichever workspace is listed."),
         "builds": args.boolean(default = False, description = "Only runs that started Bazel, in place of the default listing."),
         "limit": args.uint(default = 20, description = "The most runs listed."),
         "output": _OUTPUT,
     },
 )
 
-history_show = task(
-    kind = "show",
+history_info = task(
+    kind = "info",
     group = ["history"],
-    summary = "Show one task run from the history: its command, builds, failures and logs.",
-    description = "Show one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure or when that build's files were removed (a task keeps the files of its newest 10 builds), and where the run's files are.",
-    implementation = _show_impl,
+    summary = "Print one task run from the history: its command, builds, failures and logs.",
+    description = "Print one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure or when that build's files were removed (a task keeps the files of its newest 10 builds), and where the run's files are.",
+    implementation = _info_impl,
     keep_history = False,
+    console_template_preset = "answer",
     args = {
         "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
         "output": _OUTPUT,
     },
 )
 
-testonly_browse_refusal = _browse_refusal
-testonly_options = _options
+# What names the run to open to the bare `aspect` `open` execs (main.rs's
+# `TUI_OPEN_VAR`).
+_OPEN_VAR = "ASPECT_TUI_OPEN"
 
-history_browse = task(
-    kind = "browse",
+def _open_impl(ctx: TaskContext) -> int:
+    found = history_query.resolve(ctx.std.history, ctx.args.id[0])
+    if found["found"] != "record":
+        print("error: " + found["error"])
+        return 1
+    id = found["record"].get("task", {}).get("id", "")
+    refused = ctx.std.history.open_refusal(id)
+    if refused != None:
+        print(refused)
+        return 2
+    ctx.std.process.command(ctx.std.env.current_exe()).env(_OPEN_VAR, id).exec()
+    return 1
+
+history_open = task(
+    kind = "open",
     group = ["history"],
-    summary = "Browse the task history full-screen, and open a run as the dashboard showed it.",
-    description = "Browse the task history full-screen: this workspace's runs that started Bazel (or those of the History feature's `default_tasks`), newest first (`f` failed ones, all runs; `w` every workspace). Enter opens a run as the dashboard showed it: console, failures, kept logs, metrics. `?` lists the keys. Needs a terminal; for scripts, `aspect history list --output=json`.",
-    implementation = _browse_impl,
+    summary = "Open one task run from the history in the terminal UI's run view.",
+    description = "Open one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history info` finds it), in the Aspect terminal UI's run view, as it ran, whatever the `tui` setting; Esc leaves. It needs a terminal the TUI can take: it refuses with `--tui=false`, in a pipe, in CI, under a coding agent, with `TERM` unset or `dumb`, or on a terminal under 40x12, saying why, points at `aspect history info` and exits 2; an unknown run exits 1.",
+    implementation = _open_impl,
     keep_history = False,
+    console_template_preset = "answer",
+    args = {
+        "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
+    },
 )
+
+testonly_options = _options

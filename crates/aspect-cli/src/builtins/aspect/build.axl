@@ -51,7 +51,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
 
     # Watch before the first build so edits made during it aren't missed.
-    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
+    ws = watch.new(ctx, local_repositories = True, rc = bz.rc) if ctx.args.watch else None
     bz.start()  # --cancel
 
     if not ctx.args.watch:
@@ -70,7 +70,7 @@ build = task(
     args = {
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C; the task ends with the last build's result. Restart it after editing a Bazel rc file.",
+            description = "Stay running after the first build, watching the workspace and the local repositories its builds have used (`local_path_override` and the like), and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C; the task ends with the last build's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
     category = "build",

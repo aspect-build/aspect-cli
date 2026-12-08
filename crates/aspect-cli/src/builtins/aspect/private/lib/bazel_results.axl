@@ -62,8 +62,7 @@ load(
 )
 load("./lifecycle.axl", "Phases", "phases")
 load("./log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_action_snippet", "extract_junit_failure", "extract_snippet", "has_snippet")
-load("./path_glob.axl", "match_path")
-load("./report.axl", "REPORT_ARTIFACT_KIND")
+load("./report.axl", "REPORT_ARTIFACT_KIND", "shown_entries")
 load(
     "./repro_commands.axl",
     "ASPECT_CLI_INSTALL_HINT_MARKDOWN",
@@ -231,15 +230,21 @@ def bb_clientd_root(env: std.Env) -> str | None:
     (ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD=1) — bytestream URIs cannot be
     resolved locally at all, so callers should skip remote-blob reads.
     Otherwise the runner-exported ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT, falling
-    back to the legacy hard-coded root for runners predating the env vars.
+    back to the legacy hard-coded root for runners predating the env vars,
+    a trailing `/` left out.
 
     An implementation detail of the runner platform, deliberately absent from
     the public `@aspect//helpers.axl` facade: user code resolves URIs through
     `file_uri_to_path(env, uri)`, which reads the same configuration.
     """
-    if env.var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD"):
+    return _root_of(env.var)
+
+def _root_of(var) -> str | None:
+    """`bb_clientd_root` by `var`, a reader of the environment."""
+    if var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD"):
         return None
-    return env.var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT") or _DEFAULT_BB_CLIENTD_ROOT
+    root = var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT") or _DEFAULT_BB_CLIENTD_ROOT
+    return root.rstrip("/") or "/"
 
 def file_uri_to_path(env: std.Env, uri) -> str:
     """Convert a Bazel output `file://` or `bytestream://` URI to a local path.
@@ -296,12 +301,25 @@ def bb_clientd_mounted(std, root) -> bool:
 
     Read from /proc/self/mounts: procfs never blocks, while stat()ing the
     mount root would be served by the (possibly wedged) bb_clientd daemon
-    itself. Without procfs (macOS) fall back to a direct existence check.
+    itself; a line's mount point, its spaces, tabs, newlines and
+    backslashes octal-escaped as procfs writes them. Without procfs (macOS)
+    fall back to a direct existence check. The runtime's own
+    (`build.rs`'s `usable_bb_clientd_root`) is held to the same cases
+    (`bb_clientd_cases.json`).
     """
-    mounts = std.fs.try_read_to_string("/proc/self/mounts")
+    return _mounted_in(root, std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
+
+def _mounted_in(root: str, mounts, exists) -> bool:
+    """`bb_clientd_mounted` by `mounts` (`/proc/self/mounts`, None without
+    procfs) and `exists`, a check of a path."""
     if mounts:
-        return " " + root + " " in mounts
-    return std.fs.exists(root)
+        escaped = root.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+        for line in mounts.split("\n"):
+            fields = line.split(" ")
+            if len(fields) > 1 and fields[1] == escaped:
+                return True
+        return False
+    return exists(root)
 
 def usable_bb_clientd_root(std) -> str | None:
     """The bb_clientd root `bytestream://` URIs should resolve through, or None.
@@ -312,8 +330,14 @@ def usable_bb_clientd_root(std) -> str | None:
     the output-tree fallback in `local_output_path`. Resolve once per task and
     pass the result to `process_event`.
     """
-    root = bb_clientd_root(std.env)
-    if root != None and not bb_clientd_mounted(std, root):
+    return testonly_usable_root_of(std.env.var, lambda: std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
+
+def testonly_usable_root_of(var, read_mounts, exists) -> str | None:
+    """`usable_bb_clientd_root` by `var` (the environment), `read_mounts`
+    (`/proc/self/mounts`, read only for a root to look for; None without
+    procfs) and `exists`, for a test to give each its own."""
+    root = _root_of(var)
+    if root != None and not _mounted_in(root, read_mounts(), exists):
         return None
     return root
 
@@ -481,6 +505,10 @@ def init_data():
         # sink_invocation_id, bazel (full sub-dict snapshot)}. Populated by
         # archive_bazel_attempt (bazel_runner.run_bazel_task, delivery._get_output_shas).
         "bazel_attempts": [],
+        # The Bazel client's exit code once it exited, set by the task
+        # (`conclude`, run.axl); 0 until then. `compute_invocation_state`
+        # names a failed run's cause by it (`_EXIT_CODE_LABELS`).
+        "bazel_exit_code": 0,
 
         # BES-derived state, populated by process_event. Non-bazel tasks leave
         # this at defaults; the renderer skips empty sub-blocks.
@@ -1132,8 +1160,9 @@ def process_event(data, event, bb_root, std = None):
         # invocation as ABORTED_STATE ("Invocation disconnected") on
         # BazelExitCode.INTERRUPTED, or on no exit code at all (a stream with
         # no BuildFinished, which `compute_invocation_state` reads off
-        # `stream`), and everything else non-zero, including OOM (33) and a
-        # remote-environment failure (32), as FAILED_TO_BUILD.
+        # `stream`), and everything else non-zero as FAILED_TO_BUILD. The
+        # label of a failure no bucket explains is the client's exit code's
+        # (`_EXIT_CODE_LABELS`), not the Web UI's.
         # An `Aborted` payload's reason cannot stand in for it: under
         # `--nokeep_going` Bazel merges a Ctrl-C down to Aborted(INCOMPLETE),
         # what an ordinary red build emits, while the exit code is 8 either way.
@@ -1516,8 +1545,9 @@ def compose_title(ctx, template, status, state, target_pattern = "", task_kind =
 def summary_title(data, status, target_pattern = "", task_kind = ""):
     """Build the check run title in the form '<status_emoji> <task_kind> <subject> · <state>'.
 
-    Mirrors Aspect Web UI conventions — see _BUCKET_INVOCATION_LABELS
-    for the state vocabulary and compute_invocation_state for priority rules.
+    Follows the Aspect Web UI's labels (`_BUCKET_INVOCATION_LABELS`), but
+    for a failure its exit code names (`_EXIT_CODE_LABELS`); see
+    compute_invocation_state for the priority rules.
 
     Examples:
         "🔄 test //... · Running..."
@@ -1562,7 +1592,7 @@ def summary_title_state(data, status):
     `state` variable for a `title` template override."""
     return compute_invocation_state(data, status)
 
-def conclusion(status: str, data: dict, cancelled: bool = False, exit_code: int = 0) -> str:
+def conclusion(status: str, data: dict, cancelled: bool = False) -> str:
     """Bazel build/test task's terminal bookend conclusion, which the task
     history keeps as the line the run ended on.
 
@@ -1572,15 +1602,14 @@ def conclusion(status: str, data: dict, cancelled: bool = False, exit_code: int 
     failure label when no stream started); the bookend reads "Interrupted"
     when Bazel's BuildFinished says INTERRUPTED (`bazel.aborted`), or when
     the build failed without a BuildFinished and either the task was
-    cancelled or Bazel's client exited INTERRUPTED (a SIGINT that reached it
-    alone).
+    cancelled or Bazel's client exited INTERRUPTED (`data`'s
+    `bazel_exit_code`: a SIGINT that reached it alone).
 
     Args:
         status:    the lifecycle status (`pick_status`).
         data:      dict from init_data().
         cancelled: whether the task's root cancellation token is cancelled
                    (`ctx.cancellation.root.cancelled`).
-        exit_code: the Bazel client's exit code.
     """
     if status in ("running", "failing"):
         return ""
@@ -1588,7 +1617,7 @@ def conclusion(status: str, data: dict, cancelled: bool = False, exit_code: int 
     if bz.get("aborted", False):
         return "Interrupted"
     unfinished = status == "failed" and bz.get("stream", "") != "finished"
-    if unfinished and (cancelled or exit_code == exit_codes.INTERRUPTED):
+    if unfinished and (cancelled or data.get("bazel_exit_code", 0) == exit_codes.INTERRUPTED):
         return "Interrupted"
     state = compute_invocation_state(data, status)
 
@@ -2289,17 +2318,42 @@ _FAILURE_BUCKETS = [
     _BUCKET_TEST_TIMEOUT,
 ]
 
+# What a failed invocation's Bazel client exit code says went wrong, where no
+# failed target or test does, or where its stream was cut: the codes that say
+# more than "the build failed". BUILD_FAILURE and TESTS_FAILED read "Failed to
+# build" there. Codes from Bazel's ExitCode.java (`exit_codes`).
+_EXIT_CODE_LABELS = {
+    exit_codes.COMMAND_LINE_ERROR: "Command line error",
+    exit_codes.NO_TESTS_FOUND: "No test targets found",
+    exit_codes.ANALYSIS_FAILURE: "Analysis failed",
+    exit_codes.LOCK_HELD_NOBLOCK_FOR_LOCK: "Another Bazel command is running",
+    exit_codes.REMOTE_ENVIRONMENTAL_ERROR: "Remote environment error",
+    exit_codes.OOM_ERROR: "Bazel ran out of memory",
+    exit_codes.REMOTE_ERROR: "Remote execution or cache error",
+    exit_codes.LOCAL_ENVIRONMENTAL_ERROR: "Local environment error",
+    exit_codes.BLAZE_INTERNAL_ERROR: "Bazel server crashed",
+    exit_codes.TRANSIENT_BUILD_EVENT_SERVICE_UPLOAD_ERROR: "Bazel's build event upload failed",
+    exit_codes.REMOTE_CACHE_EVICTED: "Remote cache evicted build outputs",
+    exit_codes.PERSISTENT_BUILD_EVENT_SERVICE_UPLOAD_ERROR: "Bazel's build event upload failed",
+    exit_codes.EXTERNAL_DEPS_ERROR: "External dependency error",
+}
+
 def compute_invocation_state(data, status):
     """Return the invocation-state label for the title.
 
     Walks priority groups top-down; first group with a non-empty bucket wins
     (in-group order is the tiebreaker). "Running..." while in progress (partial
     data isn't authoritative). A failed build whose stream started and never
-    reached a BuildFinished reads "Invocation disconnected", as the Aspect Web
-    UI reads an invocation with no exit code. Otherwise, when status ==
-    "failed", restricts to `_FAILURE_BUCKETS` and falls back to "Failed to
-    build", or an analysis-phase failure (no failed_action/target) would
-    read "Successful build".
+    reached a BuildFinished reads as the Bazel client's exit code
+    (`bazel_exit_code`) names it in `_EXIT_CODE_LABELS` (Bazel 9 starts the
+    stream of a command line it then refuses, exit 2), else "Invocation
+    disconnected", as the Aspect Web UI reads an invocation with no exit
+    code. Otherwise, when status == "failed": the first of
+    `_FAILURE_BUCKETS` with a target or test; else the exit code's label,
+    so a run with nothing failed of its own (exit 4) says why where the Web
+    UI reads "Failed to build"; else "Failed to build", since an
+    analysis-phase failure (no failed_action/target) would read "Successful
+    build".
     """
 
     # Aborted: fixed label regardless of what else ran.
@@ -2309,14 +2363,17 @@ def compute_invocation_state(data, status):
     # In-progress: always Running... regardless of mid-stream failures.
     if status in ("running", "failing"):
         return _BUCKET_INVOCATION_LABELS[_BUCKET_PENDING]
+    code_label = _EXIT_CODE_LABELS.get(data.get("bazel_exit_code", 0), "")
     if status == "failed" and data["bazel"].get("stream") == "started":
-        return _BUCKET_INVOCATION_LABELS[_BUCKET_ABORTED_STATE]
+        return code_label or _BUCKET_INVOCATION_LABELS[_BUCKET_ABORTED_STATE]
     counts = _compute_bucket_counts(data)
 
     if status == "failed":
         for bucket in _FAILURE_BUCKETS:
             if counts.get(bucket, 0) > 0:
                 return _BUCKET_INVOCATION_LABELS[bucket]
+        if code_label:
+            return code_label
 
         # `aspect run` builds a target and then executes it. When the build
         # succeeded and the program exited non-zero there is no failure bucket,
@@ -2333,341 +2390,20 @@ def compute_invocation_state(data, status):
                 return _BUCKET_INVOCATION_LABELS[bucket]
     return ""
 
-_REDACTED = "<REDACTED>"
-
-# Bazel flags whose values are gRPC/HTTP headers — always redacted (carry
-# bearer tokens, API keys, cookies).
-_HEADER_OPTION_NAMES = [
-    "remote_header",
-    "remote_cache_header",
-    "remote_exec_header",
-    "remote_downloader_header",
-    "bes_header",
-]
-
-# Bazel `--foo=KEY=VALUE` env-passthrough flags. VALUE is redacted unless KEY is
-# on the ALLOW_ENV allowlist. `common_env` deliberately omitted (not standard).
-_ENV_VAR_OPTION_NAMES = [
-    "action_env",
-    "client_env",
-    "host_action_env",
-    "repo_env",
-    "test_env",
-]
-
-# Env vars expected to hold a git repo URL: stay visible but any user:password
-# prefix is scrubbed. Common CI-provided git-url vars.
-_KNOWN_GIT_REPO_URL_KEYS = [
-    "REPO_URL",
-    "GIT_URL",
-    "TRAVIS_REPO_SLUG",
-    "BUILDKITE_REPO",
-    "GIT_REPOSITORY_URL",
-    "CIRCLE_REPOSITORY_URL",
-    "GITHUB_REPOSITORY",
-    "CI_REPOSITORY_URL",
-]
-
-# Default ALLOW_ENV: CI/VCS identifiers publicly safe to surface (commit SHA,
-# branch, PR number, run ID, repo URL). Unrecognized vars are redacted by
-# default. Override via `--build_metadata=ALLOW_ENV=MY_VAR,OTHER_*`.
-_DEFAULT_ALLOW_ENV = [
-    # Who ran the build.
-    "USER",
-    "GITHUB_ACTOR",
-    "BUILDKITE_BUILD_CREATOR",
-    "GITLAB_USER_NAME",
-    "CIRCLE_USERNAME",
-    # Repo URLs (creds stripped separately, see _KNOWN_GIT_REPO_URL_KEYS).
-    "GITHUB_REPOSITORY",
-    "BUILDKITE_REPO",
-    "TRAVIS_REPO_SLUG",
-    "GIT_URL",
-    "GIT_REPOSITORY_URL",
-    "CI_REPOSITORY_URL",
-    "REPO_URL",
-    "CIRCLE_REPOSITORY_URL",
-    # Commit SHAs.
-    "GITHUB_SHA",
-    "CIRCLE_SHA1",
-    "BUILDKITE_COMMIT",
-    "TRAVIS_COMMIT",
-    "BITRISE_GIT_COMMIT",
-    "GIT_COMMIT",
-    "VOLATILE_GIT_COMMIT",
-    "CI_COMMIT_SHA",
-    "COMMIT_SHA",
-    # Run identifiers + URLs.
-    "GITHUB_RUN_ID",
-    "BUILDKITE_BUILD_URL",
-    "BUILDKITE_JOB_ID",
-    # Branches / refs.
-    "GITHUB_HEAD_REF",
-    "GITHUB_REF",
-    "CIRCLE_BRANCH",
-    "BUILDKITE_BRANCH",
-    "TRAVIS_BRANCH",
-    "BITRISE_GIT_BRANCH",
-    "GIT_BRANCH",
-    "CI_COMMIT_BRANCH",
-    "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
-    # Generic CI flags.
-    "CI",
-    "CI_RUNNER",
-]
-
-# Env values always safe regardless of allowlist (no-op markers + booleans,
-# never secrets). Boolean comparison is case-insensitive.
-_SAFE_ENV_VALUES_LITERAL = ["", "0", "1"]
-_SAFE_ENV_VALUES_BOOL = ["true", "false"]
-
 def _allow_env_patterns(metadata):
-    """Resolve ALLOW_ENV glob patterns from --build_metadata=ALLOW_ENV=...
-
-    Comma-separated globs; falls back to _DEFAULT_ALLOW_ENV. A single `*` allows
-    everything.
-    """
+    """The ALLOW_ENV glob patterns a build's `--build_metadata=ALLOW_ENV=...`
+    set (comma-separated), which widen the redaction's default allowlist of
+    env vars whose values are shown."""
     raw = (metadata or {}).get("ALLOW_ENV", "")
-    if not raw:
-        return _DEFAULT_ALLOW_ENV
     return [p.strip() for p in raw.split(",") if p.strip()]
 
-def _is_allowed_env(key, allow_env):
-    """True when KEY is on the allowlist (case-insensitive, globs supported).
-
-    Lowercases both sides and delegates to path_glob.match_path; ALLOW_ENV globs
-    have no `/`, so the path-aware matcher behaves identically.
-    """
-    key_lc = key.lower()
-    for pat in allow_env:
-        if pat == "*" or match_path(pat.lower(), key_lc):
-            return True
-    return False
-
-def _is_safe_env_value(value):
-    """True for values always safe regardless of allowlist: empty, `0`, `1`,
-    `true`/`false` (case-insensitive) — booleanish flags carry no secret.
-    """
-    if value in _SAFE_ENV_VALUES_LITERAL:
-        return True
-    lowered = value.lower()
-    for b in _SAFE_ENV_VALUES_BOOL:
-        if lowered == b:
-            return True
-    return False
-
-def strip_url_creds(s):
-    """Redact the secret in the userinfo of any embedded URL in `s`.
-
-    `scheme://user:password@host` → `scheme://user:<REDACTED>@host`, keeping the
-    user so an operator can still tell which identity a build used.
-    `scheme://token@host` has no user/password split, so the single component is
-    itself the secret and the whole userinfo goes: → `scheme://<REDACTED>@host`.
-
-    Where a login ends is `_login_end`'s: a raw `@`, `/`, `?` or `#` in a
-    password is part of it, an `@` in a path or a query is not. Every `://`
-    in `s` starts a URL, whatever comes before it, as in the Rust copy
-    (`bazel::bes::redact::strip_url_creds`).
-    """
-    if "://" not in s:
-        return s
-    result = s
-    cursor = 0
-
-    # Every URL in it, as the Rust copy: each pass moves past one.
-    for _ in range(len(s)):
-        idx = result.find("://", cursor)
-        if idx < 0:
-            break
-
-        # The `@` closing the userinfo (`_login_end`), within the URL's text
-        # up to whitespace, and the user/password `:` before it.
-        start = idx + 3
-        end = len(result)
-        for j in range(start, len(result)):
-            if result[j] in " \t\r\n":
-                end = j
-                break
-        login = _login_end(result[start:end])
-        if login < 0:
-            cursor = start
-            continue
-        at = start + login
-        colon = result.find(":", start, at)
-        keep_to = colon + 1 if colon >= 0 else idx + 3
-        result = result[:keep_to] + _REDACTED + result[at:]
-        cursor = keep_to + len(_REDACTED) + 1
-    return result
-
-def _first_of(s, chars, start = 0):
-    """The index of the first of `chars` in `s` from `start`, else `len(s)`."""
-    for i in range(start, len(s)):
-        if s[i] in chars:
-            return i
-    return len(s)
-
-def _login_end(url):
-    """Where the login of the URL whose text after `://` is `url` ends: the
-    index of its closing `@`, or -1 for a URL with none. As
-    `bazel::bes::redact::login_end` reads it: up to the last `@` before the
-    first `/`, `?` or `#`; else a later `@` after a `user:password` with a raw
-    `/`, `?` or `#` in the password (a `:` before the first of those, not a
-    port's nor an IPv6 host's, and no `=` or `&`), the last before the next
-    of those."""
-    authority = _first_of(url, "/?#")
-    at = url.rfind("@", 0, authority)
-    if at >= 0:
-        return at
-
-    # A bracketed IPv6 host (`[::1]:8080`) has no login before it.
-    if url.startswith("["):
-        return -1
-    colon = url.find(":", 0, authority)
-    if colon < 0:
-        return -1
-    port = url[colon + 1:authority]
-    if port and port.isdigit():
-        return -1
-    first = url.find("@", authority)
-    if first < 0 or "=" in url[:first] or "&" in url[:first]:
-        return -1
-    return url.rfind("@", 0, _first_of(url, "/?#", first + 1))
-
-def _split_combined_form(arg):
-    """Split `--flag=value` into (`--flag`, `value`) on the first `=`; empty
-    value when no `=`.
-    """
-    eq = arg.find("=")
-    if eq < 0:
-        return (arg, "")
-    return (arg[:eq], arg[eq + 1:])
-
-def _is_header_option(name):
-    """True when `name` (bare flag name, no leading `--`) is a header option."""
-    for h in _HEADER_OPTION_NAMES:
-        if name == h:
-            return True
-    return False
-
-def _is_env_option(name):
-    """True when `name` (bare flag name, no leading `--`) is an env-passthrough."""
-    for e in _ENV_VAR_OPTION_NAMES:
-        if name == e:
-            return True
-    return False
-
-def _redact_env_value(value, allow_env):
-    """Redact the value of an env-passthrough flag (`VAR=stuff`).
-
-    Preserves wrapping `"`/`'` quotes. No `=` (e.g. `--action_env=FOO` inherit)
-    → as-is. Known git-URL vars keep the URL but strip creds. Safe values
-    (""/0/1/true/false) never redacted. Else redact when not allowlisted.
-    """
-    if not value:
-        return value
-
-    first = value[0]
-    last = value[-1] if len(value) > 0 else ""
-    if (first == "\"" or first == "'") and last == first and len(value) >= 2:
-        inner = value[1:-1]
-        return first + _redact_env_value(inner, allow_env) + first
-
-    eq = value.find("=")
-    if eq < 0:
-        return value
-    var_name = value[:eq]
-    var_value = value[eq + 1:]
-
-    if _is_safe_env_value(var_value):
-        return var_name + "=" + var_value
-
-    # Known git-URL vars: keep URL, strip creds.
-    upper_name = var_name.upper()
-    for key in _KNOWN_GIT_REPO_URL_KEYS:
-        if upper_name == key:
-            return var_name + "=" + strip_url_creds(var_value)
-
-    # Allowlisted → show value (creds stripped as belt-and-suspenders).
-    if _is_allowed_env(var_name, allow_env):
-        return var_name + "=" + strip_url_creds(var_value)
-    return var_name + "=" + _REDACTED
-
-def _redact_header_value(value):
-    """Redact a request-header flag value, keeping the header name. Bazel accepts
-    `Name=Value` and `Name: Value`, so split on the first `=` or `:`:
-      `X-Aspect=tok` -> `X-Aspect=<REDACTED>`
-      `Authorization: Bearer t` -> `Authorization:<REDACTED>`
-    No separator → fully redacted.
-    """
-    eq = value.find("=")
-    colon = value.find(":")
-    seps = [i for i in [eq, colon] if i >= 0]
-    if not seps:
-        return _REDACTED
-    i = min(seps)
-    return value[:i + 1] + _REDACTED
-
-_DEFAULT_OVERRIDE_PREFIX = "--default_override="
-
-def _override_payload_start(arg):
-    """Index of the option inside a `--default_override=N:section=<option>`
-    token — how the CLI restates rc-file entries — or -1 for any other token."""
-    if not arg.startswith(_DEFAULT_OVERRIDE_PREFIX):
-        return -1
-    colon = arg.find(":", len(_DEFAULT_OVERRIDE_PREFIX))
-    if colon < 0:
-        return -1
-    eq = arg.find("=", colon)
-    if eq <= colon + 1 or eq + 1 >= len(arg):
-        return -1
-    return eq + 1
-
-def _redact_arg(arg, allow_env):
-    """Redact one command-line token:
-
-      1. Header flags → name kept, value <REDACTED> (`_redact_header_value`).
-      2. Env-passthrough → value per allowlist/safe/git-URL (`_redact_env_value`).
-      3. Other flag values → URL creds stripped.
-
-    A `--default_override` token keeps its wrapper and has the option it
-    carries redacted by the same rules. Non-flag tokens pass through
-    (subcommands, target patterns).
-    """
-    start = _override_payload_start(arg)
-    if start >= 0:
-        return arg[:start] + _redact_option(arg[start:], allow_env)
-    return _redact_option(arg, allow_env)
-
-def _redact_option(arg, allow_env):
-    """`_redact_arg` for a token that is not a `--default_override`."""
-    if not arg.startswith("--"):
-        return strip_url_creds(arg)
-    name, value = _split_combined_form(arg)
-
-    bare = name[2:] if name.startswith("--") else name
-    if _is_header_option(bare):
-        return name + "=" + _redact_header_value(value)
-    if _is_env_option(bare):
-        return name + "=" + _redact_env_value(value, allow_env)
-
-    # Generic flag — URL credential stripping only.
-    if value:
-        return name + "=" + strip_url_creds(value)
-    return arg
-
 def _redact_args(args, allow_env):
-    """Apply _redact_arg to each element of a list. An entry may be the
-    `(flag, constraint[, command])` tuple a producer version-gated or scoped
-    its flag as (what `rc.expand` hands back); only its flag text is shown."""
-    return [_redact_arg(a[0] if type(a) == "tuple" else a, allow_env) for a in args]
-
-def redact_flags(args, metadata = None):
-    """Redact a raw flag list (e.g. `rc.expand(...)`) for terminal output.
-
-    ALLOW_ENV is resolved from `metadata` (`--build_metadata` dict), defaulting
-    when unset.
-    """
-    return _redact_args(args or [], _allow_env_patterns(metadata))
+    """`args`, flags from the build's events, as anything that shows a
+    command line shows them (`bazel.redact_flags`), the `allow_env` patterns
+    widening its allowlist."""
+    if not args:
+        return []
+    return bazel.redact_flags([str(a) for a in args], allow_env = allow_env)
 
 # Chars safe to leave unquoted in a shell token; anything else triggers quoting.
 _SHELL_SAFE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_=./:@,+%"
@@ -3790,7 +3526,8 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
     extra_meta = []
     keys = metadata_keys or []
     show_all = keys == ["*"]
-    for k, v in meta.items():
+    shown = shown_entries(meta)
+    for k in meta:
         if k in RENDER_META_STANDARD_KEYS:
             continue
 
@@ -3798,7 +3535,7 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
         if k == "TAGS" or k.startswith("TAG_"):
             continue
         if show_all or k in keys:
-            extra_meta.append({"key": html_escape(k), "value": html_escape(v)})
+            extra_meta.append({"key": html_escape(k), "value": html_escape(shown[k])})
 
     return {
         "last_update": last_update,
@@ -4185,7 +3922,7 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
     """
 
     # Command-line views from options_parsed (not structured_command_line).
-    # ALLOW_ENV from --build_metadata=ALLOW_ENV=... (defaults when unset). See _redact_arg.
+    # ALLOW_ENV from --build_metadata=ALLOW_ENV=..., widening the default allowlist. See _redact_args.
     allow_env = _allow_env_patterns(data["bazel"].get("metadata", {}))
     opts_parsed = data["bazel"].get("options_parsed", {}) or {}
     target_pattern_for_cmd = (render_ctx or {}).get("subject", "") if render_ctx else ""
@@ -4663,8 +4400,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         # sections only.
         "invocation_rows": build_invocation_detail_rows(data, start_date, finish_date),
         "aspect_runner_rows": build_aspect_runner_rows(std) if std else [],
-        "workspace_status_rows": build_kv_rows(data["bazel"].get("workspace_status", {})),
-        "build_metadata_rows": build_kv_rows(data["bazel"].get("metadata", {})),
+        "workspace_status_rows": build_kv_rows(shown_entries(data["bazel"].get("workspace_status", {}))),
+        "build_metadata_rows": build_kv_rows(shown_entries(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),
@@ -5136,8 +4873,9 @@ def _pick_status(command, data, had_failure, terminal):
     actionable fact. It also keeps the status consistent with
     `compute_invocation_state`, which returns the Aborted title label
     regardless of which other buckets are populated. A failed build whose
-    stream never reached its BuildFinished stays `failed`, though its title
-    reads "Invocation disconnected" too.
+    stream never reached its BuildFinished stays `failed`; its title reads
+    as its exit code names it (`_EXIT_CODE_LABELS`), else "Invocation
+    disconnected".
     """
     if data.get("bazel", {}).get("aborted"):
         return "aborted"
@@ -5399,6 +5137,7 @@ def _results_new(ctx, command, report_uploader = None):
         # verdict off the reliable `success` bool and take the code a shell
         # would report.
         code = 0 if w.success else exit_code_of(w)
+        data["bazel_exit_code"] = code
 
         # If retries occurred, append the final attempt so `bazel_attempts` holds
         # the full ordered history (failed priors + final).
@@ -5448,7 +5187,7 @@ def _results_new(ctx, command, report_uploader = None):
         if report_uploader:
             report_uploader(data, final_status, command, targets)
 
-        bookend = conclusion(final_status, data, cancelled = ctx.cancellation.root.cancelled, exit_code = code)
+        bookend = conclusion(final_status, data, cancelled = ctx.cancellation.root.cancelled)
         ph.dispatch(phases.Update(
             kind = "bazel_results",
             status = final_status,

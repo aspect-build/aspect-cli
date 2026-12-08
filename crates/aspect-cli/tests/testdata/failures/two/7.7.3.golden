@@ -29,7 +29,7 @@ exit 1
 ✗ //two:unicode  Genrule · exit 1 · two/BUILD.bazel:5:8
 
 ✗ //two:longline  Genrule · exit 1 · two/BUILD.bazel:3:8
-… and 4 more failures · aspect history show t-replay
+… and 4 more failures · aspect history info t-replay
 0 built, 10 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ //two:two  Beta · exit 3 · two/BUILD.bazel:2:4

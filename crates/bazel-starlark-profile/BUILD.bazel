@@ -9,9 +9,9 @@ rust_library(
     deps = [
         "//crates/axl-types",
         "//crates/bazel-starlark",
-        "@crates//:anyhow",
-        "@crates//:include_dir",
-        "@crates//:starlark",
+        "@crates//anyhow",
+        "@crates//include_dir",
+        "@crates//starlark",
     ],
 )
 
@@ -22,6 +22,6 @@ rust_test(
     crate = ":bazel-starlark-profile",
     deps = [
         "//crates/starlark-cst",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )

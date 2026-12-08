@@ -1,9 +1,12 @@
 //! Whether hand-rendered output may carry ANSI color.
 //!
-//! Clap decides for itself whether `--help` and its errors carry color. The
+//! Clap's own output (`--help`, `aspect help`, `aspect feature <name>` and
+//! its errors) is printed through the CLI's output by the rules below
+//! without the CI addition ([`clap_supports_color`]: a terminal's alone, as
+//! clap's own print has it, or the TUI's screen in a run it started). The
 //! surfaces that print their own layout (`aspect feature`, the console lines
-//! around a task, and anything else assembling SGR sequences by hand) ask here,
-//! so they must agree with clap: the rules below are clap's (anstream's), in
+//! around a task, and anything else assembling SGR sequences by hand) ask here
+//! too, so they agree with clap: the rules below are clap's (anstream's), in
 //! its order, with one addition for stderr on CI hosts whose logs render ANSI.
 //!
 //! 1. A non-empty `NO_COLOR` (<https://no-color.org>) turns color off.
@@ -12,6 +15,9 @@
 //! 4. A terminal gets color when `TERM` is not `dumb` (and, off Windows, is
 //!    set), or when `CLICOLOR` or `CI` is set. Stderr also gets it on a CI
 //!    host whose log viewer renders ANSI ([`crate::ci::renders_ansi`]).
+//!    The TUI's bridged child's stdout and stderr count as terminals: the
+//!    TUI shows them on its screen ([`stdout_reaches_screen`],
+//!    [`stderr_reaches_screen`]).
 //!    Anything else, such as a log file, a `| grep` or an AI agent capturing
 //!    output, stays plain.
 //!
@@ -36,13 +42,9 @@ impl StreamColor {
     pub fn of_process() -> Self {
         static PROCESS: OnceLock<StreamColor> = OnceLock::new();
         *PROCESS.get_or_init(|| {
-            // As the streams were before a full screen captured them, if one
-            // has: a pipe then, they are the terminal's still.
-            Self::from_snapshot(
-                crate::engine::stdout_is_terminal(),
-                crate::engine::stderr_is_terminal(),
-                |name| std::env::var_os(name),
-            )
+            Self::from_snapshot(stdout_reaches_screen(), stderr_reaches_screen(), |name| {
+                std::env::var_os(name)
+            })
         })
     }
 
@@ -60,10 +62,45 @@ impl StreamColor {
     }
 }
 
+/// Whether stdout reaches a screen a person reads: a terminal (as it was
+/// before a full screen captured it, a pipe then), or, in the TUI's
+/// bridged child, the TUI's screen, which shows what the child writes as a
+/// terminal would, though it reads it through a pipe.
+pub fn stdout_reaches_screen() -> bool {
+    crate::engine::stdout_is_terminal() || crate::engine::bridge::accepted().is_some()
+}
+
+/// Whether stderr reaches a screen a person reads, as
+/// [`stdout_reaches_screen`] says for stdout.
+pub fn stderr_reaches_screen() -> bool {
+    crate::engine::stderr_is_terminal() || crate::engine::bridge::accepted().is_some()
+}
+
 /// Whether stdout may carry ANSI color: [`stdout_color_from`] over the
 /// process ([`StreamColor::of_process`]).
 pub fn stdout_supports_color() -> bool {
     StreamColor::of_process().stdout
+}
+
+/// The stream Clap's output goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClapStream {
+    Stdout,
+    Stderr,
+}
+
+/// Whether Clap's output to `stream` may carry ANSI color: Clap's own rule
+/// over that stream ([`stdout_color_from`]), without the CI-log addition
+/// the runtime's console lines get, so an error on Buildkite or GitHub
+/// Actions stays plain as Clap printed it. A stream reaches a terminal
+/// as [`stdout_reaches_screen`] and [`stderr_reaches_screen`] say: the
+/// TUI's screen too, in a run it started.
+pub fn clap_supports_color(stream: ClapStream) -> bool {
+    let tty = match stream {
+        ClapStream::Stderr => stderr_reaches_screen(),
+        ClapStream::Stdout => stdout_reaches_screen(),
+    };
+    stdout_color_from(tty, |name| std::env::var_os(name))
 }
 
 /// Whether the lines the runtime prints to stderr (the console slots, `WARNING:`

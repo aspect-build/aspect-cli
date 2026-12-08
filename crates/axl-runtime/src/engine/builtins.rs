@@ -20,6 +20,7 @@ use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::typing::Ty;
+use starlark::values::dict::AllocDict;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::{
     self, Heap, NoSerialize, StarlarkValue, Trace, Value, ValueLike, starlark_value,
@@ -92,12 +93,12 @@ pub(crate) const ASPECT_MARKER: &str = "#_is_aspect#";
 
 /// Gate for what only the `@aspect` builtins may reach, checked as one of
 /// their modules loads: a task, hook or config never runs in such a module.
-fn check_aspect_context(eval: &Evaluator) -> anyhow::Result<()> {
+fn check_aspect_context(eval: &Evaluator, name: &str) -> anyhow::Result<()> {
     if eval.module().get(ASPECT_MARKER).is_some() {
         Ok(())
     } else {
         Err(anyhow::anyhow!(
-            "__builtins__.task_internals() is only available to the @aspect builtins"
+            "__builtins__.{name}() is only available to the @aspect builtins"
         ))
     }
 }
@@ -675,8 +676,23 @@ fn builtins_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<super::task_info::TaskInternals> {
         let _ = this;
-        check_aspect_context(eval)?;
+        check_aspect_context(eval, "task_internals")?;
         Ok(super::task_info::TaskInternals)
+    }
+
+    /// The built-in console presets' templates, preset name to slot name to
+    /// template ([`crate::console::preset_templates`]). Only callable while
+    /// one of the `@aspect` builtins' modules loads:
+    /// `@aspect//feature/console.axl` keeps it as `CONSOLE_TEMPLATE_PRESETS`.
+    fn console_template_presets<'v>(
+        this: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let _ = this;
+        check_aspect_context(eval, "console_template_presets")?;
+        Ok(eval.heap().alloc(AllocDict(
+            crate::console::preset_templates().map(|(name, slots)| (name, AllocDict(slots))),
+        )))
     }
 }
 

@@ -280,14 +280,20 @@ impl TaskInfo {
     /// `signals` now: the post-task hook concludes that surface with this
     /// reading. Otherwise the reading of the last terminal status update, so
     /// the verdict agrees with what it told its surfaces, or the token now
-    /// if no surface was ever opened.
+    /// if no surface was ever opened. The token is read once a stop the
+    /// signal handler already noted has reached it
+    /// ([`crate::engine::cancellation::settle_noted_stop`]): a SIGTERM or
+    /// Ctrl+C that also ended the child the body waited on can end the body
+    /// before the watcher, on another thread, cancels the root.
     pub fn cancelled_reading(&self, signals: &crate::engine::cancellation::Signals) -> bool {
+        let root = || {
+            crate::engine::cancellation::settle_noted_stop(signals);
+            signals.root().is_cancelled()
+        };
         if self.open_surfaces.get() > 0 {
-            return signals.root().is_cancelled();
+            return root();
         }
-        self.terminal_cancelled
-            .get()
-            .unwrap_or_else(|| signals.root().is_cancelled())
+        self.terminal_cancelled.get().unwrap_or_else(root)
     }
 
     /// Close the active phase, if any. Idempotent — safe to call after
@@ -550,6 +556,9 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
 ///                  failed, other than by an error, which
 ///                  the verdict reads as `Cancelled`. Always `False` on one
 ///                  a task constructs.
+/// - `verdict`    - read-only: `passed`, `flagged` or `failed` (a cancelled
+///                  run's too), as the closing verdict's template context
+///                  has it ([`verdict_name`]).
 ///
 /// Tasks may instead return a bare `int` (treated as `TaskConclusion(
 /// exit_code=int)`) when they have nothing more to say than the
@@ -570,6 +579,26 @@ pub struct TaskConclusion {
     pub flagged: bool,
     pub message: Option<String>,
     pub cancelled: bool,
+}
+
+/// The closing verdict's name for a run that exited non-zero (`failed`) or
+/// not, was `flagged` and `cancelled`: `failed` for a cancelled run or a
+/// non-zero exit, else `flagged` or `passed`. The one mapping the closing
+/// line, its template context and `TaskConclusion.verdict` share.
+pub fn verdict_name(failed: bool, flagged: bool, cancelled: bool) -> &'static str {
+    match (cancelled || failed, flagged) {
+        (true, _) => "failed",
+        (false, true) => "flagged",
+        (false, false) => "passed",
+    }
+}
+
+impl TaskConclusion {
+    /// `passed`, `flagged` or `failed` (a cancelled run's too), as the
+    /// runtime's closing verdict reads it ([`verdict_name`]).
+    pub fn verdict(&self) -> &'static str {
+        verdict_name(self.exit_code != 0, self.flagged, self.cancelled)
+    }
 }
 
 starlark_simple_value!(TaskConclusion);
@@ -627,6 +656,13 @@ fn task_conclusion_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn cancelled<'v>(this: Value<'v>) -> anyhow::Result<bool> {
         Ok(this.downcast_ref::<TaskConclusion>().unwrap().cancelled)
+    }
+
+    /// `"passed"`, `"flagged"` or `"failed"` (a cancelled run's too), as
+    /// the closing verdict's template context has it.
+    #[starlark(attribute)]
+    fn verdict<'v>(this: Value<'v>) -> anyhow::Result<&'static str> {
+        Ok(this.downcast_ref::<TaskConclusion>().unwrap().verdict())
     }
 }
 
@@ -814,6 +850,29 @@ t = task(implementation = _impl)
         .run_task(0)
         .expect_err("a task body is refused");
         assert!(format!("{err:#}").contains(want), "{err:#}");
+    }
+
+    /// The verdict reads as the runtime's closing line does: a cancel over
+    /// everything, then a non-zero exit, then `flagged`.
+    #[test]
+    fn verdict_follows_the_closing_line() {
+        let conclusion = |exit_code, flagged, cancelled| super::TaskConclusion {
+            exit_code,
+            text: String::new(),
+            flagged,
+            message: None,
+            cancelled,
+        };
+        for (exit, flagged, cancelled, verdict) in [
+            (0, false, false, "passed"),
+            (0, true, false, "flagged"),
+            (1, true, false, "failed"),
+            (1, false, false, "failed"),
+            (130, false, true, "failed"),
+        ] {
+            let c = conclusion(exit, flagged, cancelled);
+            assert_eq!(c.verdict(), verdict, "{exit} {flagged} {cancelled}");
+        }
     }
 
     #[test]

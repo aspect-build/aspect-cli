@@ -125,12 +125,12 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         command = command,
         targets = targets,
     ))
-    bz = bazel_invocation.test(ctx)
+    bz = bazel_invocation.test(ctx, checked_sidecars = ["info"] if ctx.args.coverage else [])
 
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
 
     # Watch before the first run so edits made during it aren't missed.
-    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
+    ws = watch.new(ctx, rc = bz.rc, local_repositories = True) if ctx.args.watch else None
     bz.start()
 
     def run(final):
@@ -174,7 +174,7 @@ test = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first test invocation, watching the workspace and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a Bazel rc file.",
+            description = "Stay running after the first test invocation, watching the workspace and the local repositories its builds have used (`local_path_override` and the like), and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("test") | bazel_invocation.args("the test invocation") | repro_flavor_args(),
     implementation = _impl,

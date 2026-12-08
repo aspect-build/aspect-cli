@@ -3,7 +3,9 @@
 aspect command line, startup and command flag composition, and `--config`
 expansion. `bazel/rc.axl` parses the `.bazelrc` with what this resolves.
 `eviction_retries` is the flag a retry loop adds to leave cache eviction
-retries to itself.
+retries to itself. `settle_rc` decides what a `--config` the rc cannot expand
+does, as `BazelTrait.undefined_configs` says, and names where it was
+requested.
 
 A flag the CLI parser does not recognize is routed by where it was typed, the
 same way Bazel splits its own command line: before the task name it joins the
@@ -128,6 +130,7 @@ Stateless functions taking `ctx` and deriving the active `BazelTrait` from
 load("@aspect//bazel/no_value_flags.axl", "BAZEL_NO_VALUE_FLAGS", "BAZEL_STARTUP_NO_VALUE_FLAGS")
 load("@aspect//bazel/trait.axl", "BazelTrait", "exit_codes")
 load("@aspect//bazel/value_flags.axl", "BAZEL_STARTUP_VALUE_FLAGS", "BAZEL_VALUE_FLAGS")
+load("../private/lib/environment.axl", "warn")
 
 def _require_arg(ctx, name: str) -> None:
     """Fail with a clear contract error when a helper's required CLI arg is
@@ -456,10 +459,15 @@ def _apply_plan(flags: list, plan: list) -> list:
         out.append(_scoped_entry(flag, section))
     return out
 
+# The origin label of a flag an `injected_flag_filters` hook added.
+_FILTER_HOOK_LABEL = "hook:BazelTrait.injected_flag_filters"
+
 def _injected_groups(ctx, bazel_trait) -> list:
     """The command flags the active traits inject, as
-    `[(flags, section, carve_out)]` groups — filtered by the user's
-    `injected_flag_filters` but not yet scoped.
+    `[(flags, section, carve_out, origins)]` groups, filtered by the user's
+    `injected_flag_filters` but not yet scoped. `origins` labels each flag
+    with the trait field it came from (see `_label_by_value`), for the error
+    an undefined `--config` raises to name.
 
     The four `extra_*_flags` fields and the `task_flags` hooks, in section
     order: the `build` group (`extra_flags`, `extra_build_flags`, the hook
@@ -478,20 +486,89 @@ def _injected_groups(ctx, bazel_trait) -> list:
     into all four sections. Running them per non-empty group is also what lets a
     hook see each flag as the feature spelled it rather than as a scoped
     triple."""
-    build = list(bazel_trait.extra_flags) + list(bazel_trait.extra_build_flags)
+    hooked = []
     for hook in bazel_trait.task_flags:
-        build.extend(hook(ctx))
+        hooked.extend(hook(ctx))
+    build = [
+        (list(bazel_trait.extra_flags), "trait:BazelTrait.extra_flags"),
+        (list(bazel_trait.extra_build_flags), "trait:BazelTrait.extra_build_flags"),
+        (hooked, "hook:BazelTrait.task_flags"),
+    ]
 
     groups = []
-    for (flags, section, carve_out) in [
+    for (sources, section, carve_out) in [
         (build, _BUILD_SECTION, True),
-        (list(bazel_trait.extra_test_flags), _TEST_SECTION, False),
-        (list(bazel_trait.extra_query_flags), _QUERY_SECTION, False),
-        (list(bazel_trait.extra_info_flags), _INFO_SECTION, False),
+        ([(list(bazel_trait.extra_test_flags), "trait:BazelTrait.extra_test_flags")], _TEST_SECTION, False),
+        ([(list(bazel_trait.extra_query_flags), "trait:BazelTrait.extra_query_flags")], _QUERY_SECTION, False),
+        ([(list(bazel_trait.extra_info_flags), "trait:BazelTrait.extra_info_flags")], _INFO_SECTION, False),
     ]:
+        flags = []
+        labelled = []
+        for (entries, label) in sources:
+            flags.extend(entries)
+            labelled.extend([(entry, label) for entry in entries])
         if flags:
-            groups.append((_filter_injected(ctx, flags), section, carve_out))
+            filtered = _filter_injected(ctx, flags)
+            groups.append((filtered, section, carve_out, _label_by_value(filtered, labelled, _FILTER_HOOK_LABEL)))
     return groups
+
+def _flag_units(flags: list) -> list:
+    """`flags` as `[(key, span)]` units: a `--config NAME` pair is one unit
+    of span 2, keyed by both entries, every other entry one of span 1."""
+    units = []
+    skip = False
+    for i in range(len(flags)):
+        if skip:
+            skip = False
+            continue
+        text = flags[i][0] if type(flags[i]) == "tuple" else flags[i]
+        if text == _CONFIG_FLAG and i + 1 < len(flags):
+            value = flags[i + 1][0] if type(flags[i + 1]) == "tuple" else flags[i + 1]
+            if not value.startswith("-"):
+                units.append(((flags[i], flags[i + 1]), 2))
+                skip = True
+                continue
+        units.append((flags[i], 1))
+    return units
+
+def _label_by_value(flags: list, labelled: list, fallback: str) -> list:
+    """The label of each entry of `flags`, from the `(entry, label)` pairs of
+    `labelled`: what a hook that filtered or transformed a flag list leaves of
+    where each entry came from.
+
+    When the hook returned the list as it was, each entry keeps its label.
+    Otherwise entries are matched by value, a `--config NAME` pair as one
+    unit, each pair of `labelled` claimed once. A value whose unclaimed
+    entries in `labelled` carry different labels has no single origin, so it
+    gets none (`""`) rather than a guess; an entry nothing unclaimed in
+    `labelled` holds, one the hook invented, gets `fallback`."""
+    if flags == [entry for (entry, _) in labelled]:
+        return [label for (_, label) in labelled]
+    pending = []
+    at = 0
+    for (key, span) in _flag_units([entry for (entry, _) in labelled]):
+        pending.append((key, labelled[at][1]))
+        at += span
+    out = []
+    for (key, span) in _flag_units(flags):
+        candidates = [label for (pending_key, label) in pending if pending_key == key]
+        label = fallback
+        if candidates:
+            label = candidates[0] if all([c == candidates[0] for c in candidates]) else ""
+            for i in range(len(pending)):
+                if pending[i][0] == key:
+                    pending.pop(i)
+                    break
+        out.extend([label] * span)
+    return out
+
+def _base_flags_and_origins(ctx) -> (list, list):
+    """`BazelTrait.base_flags` through the injected-flag filters, each with
+    its `parse_rc(flag_origins = ...)` label. Internal: the module-level
+    export is for `bazel/rc.axl`."""
+    raw = list(ctx.traits[BazelTrait].base_flags)
+    flags = _filter_injected(ctx, raw)
+    return (flags, _label_by_value(flags, [(flag, "trait:BazelTrait.base_flags") for flag in raw], _FILTER_HOOK_LABEL))
 
 def _resolve_flags(ctx) -> list:
     """`ctx.args.bazel_flags + post-command passthrough + what the traits inject`,
@@ -522,19 +599,42 @@ def _resolve_flags(ctx) -> list:
     the whole list by rc section before Bazel sees it, so precedence is section
     specificity first and list position only within a section; the table lives
     in this file's module docstring."""
+    (flags, _) = _resolve_flags_and_origins(ctx)
+    return flags
+
+def _arg_origin(ctx, name: str, typed_as: str) -> str:
+    """The `parse_rc(flag_origins = ...)` label for the flags of the task arg
+    `name`: typed as `typed_as` on the command line, the value a `config.axl`
+    assigned, or the task's own default."""
+    if ctx.args.is_explicit(name):
+        return "command_line:%s:%s" % (name, typed_as)
+    if ctx.args.configured(name) != None:
+        return "configured_arg:" + name
+    return "task_default:" + name
+
+def _resolve_flags_and_origins(ctx) -> (list, list):
+    """`_resolve_flags`, and where each flag came from, as the
+    `parse_rc(flag_origins = ...)` label for it: typed on the command line
+    (`--bazel-flag`, or a Bazel flag typed directly), a `bazel_flags` value a
+    `config.axl` assigned, the trait field that injected it, or the
+    `trait.flags` transform for an entry the transform made (see
+    `_label_by_value`). Internal: the module-level export is for
+    `bazel/rc.axl`."""
     bazel_trait = ctx.traits[BazelTrait]
     _require_arg(ctx, "bazel_flags")
-    user = list(ctx.args.bazel_flags)
-    user.extend(_claim_bucket(ctx, _PASSTHROUGH_FLAGS_ARG))
+    bazel_flags_origin = _arg_origin(ctx, "bazel_flags", "--bazel-flag")
+    labelled = [(flag, bazel_flags_origin) for flag in ctx.args.bazel_flags]
+    labelled.extend([(flag, "command_line") for flag in _claim_bucket(ctx, _PASSTHROUGH_FLAGS_ARG)])
 
-    plan = [(flag, _UNSCOPED) for flag in user]
-    for (flags, section, carve_out) in _injected_groups(ctx, bazel_trait):
+    plan = [(flag, _UNSCOPED) for (flag, _) in labelled]
+    for (flags, section, carve_out, origins) in _injected_groups(ctx, bazel_trait):
         plan.extend(_plan_sections(flags, section, carve_out))
+        labelled.extend([(flags[i], origins[i]) for i in range(len(flags))])
 
     flags = [flag for (flag, _) in plan]
     if bazel_trait.flags:
         flags = bazel_trait.flags(flags)
-    return _apply_plan(flags, plan)
+    return (_apply_plan(flags, plan), _label_by_value(flags, labelled, "transform:BazelTrait.flags"))
 
 _CONFIG_FLAG = "--config"
 _CONFIG_PREFIX = _CONFIG_FLAG + "="
@@ -543,8 +643,7 @@ def _requested_config_names(flags: list) -> list:
     """The config names `flags` requests, in either spelling Bazel accepts —
     `--config=NAME` or `--config NAME`. Called on a resolved list, so an item is
     a plain string or a `(flag, cond)` / `(flag, cond, command)` tuple; only the
-    flag text is read. Fed to `parse_rc(skip_config_if_missing=...)` so a sidecar
-    `query` drops a build-only config instead of erroring."""
+    flag text is read."""
     values = [flag[0] if type(flag) == "tuple" else flag for flag in flags]
     names = []
     for i, value in enumerate(values):
@@ -553,6 +652,163 @@ def _requested_config_names(flags: list) -> list:
         elif value == _CONFIG_FLAG and i + 1 < len(values) and not values[i + 1].startswith("-"):
             names.append(values[i + 1])
     return names
+
+def _warn_and_annotate(ctx, message: str, file: str = "", line: int = 0) -> None:
+    """`message` as a `WARNING:` line, and on GitHub Actions also as a
+    `::warning::` annotation, which the run's summary lists, placed at line
+    `line` of `file` when given."""
+    warn(ctx.std, message)
+    ctx.console.github_annotation("warning", message, file = file, line = line)
+
+_UNDEFINED_CONFIGS = ["error", "warn"]
+
+def _undefined_configs(ctx) -> str:
+    """The trait's `undefined_configs` policy. Any other value ends the task,
+    exit code 2, naming the values it takes."""
+    policy = ctx.traits[BazelTrait].undefined_configs
+    if policy not in _UNDEFINED_CONFIGS:
+        ctx.std.process.exit(2, "BazelTrait.undefined_configs must be \"error\" or \"warn\", not %r" % policy)
+    return policy
+
+def _warn_dropped(ctx, problem, seen: list, sidecar: str = "") -> None:
+    """Warn that the config `problem` (a `Bazelrc.unexpandable_configs`
+    record) names is dropped, once per message: its message with `; ignored`
+    after the first line, or `; ignored for bazel <command>` when it is
+    dropped only for one command (one that other commands define, or one
+    only the `sidecar` requests). On GitHub Actions it is also annotated at
+    the innermost rc line in the request chain that is inside the checkout.
+    `seen` holds the messages already warned about."""
+    if problem.message in seen:
+        return
+    seen.append(problem.message)
+    lines = problem.message.split("\n")
+    if problem.defined_for:
+        ignored = "; ignored for bazel " + problem.command
+    elif sidecar:
+        ignored = "; ignored for bazel " + sidecar
+    else:
+        ignored = "; ignored"
+    file = ""
+    line = 0
+    for request in problem.requested_by:
+        if request.kind == "rc_file" and ctx.console.checkout_path(request.file) != None:
+            file = request.file
+            line = request.line
+            break
+    _warn_and_annotate(ctx, "\n".join([lines[0] + ignored] + lines[1:]), file = file, line = line)
+
+# The commands a task runs beside its own under the same rc: target-resolving
+# queries and the `info` probes.
+_SIDECARS = ["query", "info"]
+
+def _settle_rc(
+        ctx,
+        startup_flags: list,
+        flags: list,
+        origins: list,
+        command: str,
+        checked_command: str = "",
+        quiet: bool = False,
+        also_runs: list = [],
+        checked_sidecars: list = [],
+        warn_rc_lines: bool = True) -> (bazel.Bazelrc, list):
+    """Parse the rc under `startup_flags` and `flags` (with `origins`, a
+    `parse_rc(flag_origins = ...)` label each), settle every `--config` it
+    expands for the `bazel <command>` the task runs, checked against
+    `checked_command` (`command` when empty), and return `(rc, skip)`, `skip`
+    being the rc's `skip_config_if_missing`. Internal: the module-level
+    export is for `bazel/rc.axl`.
+
+    The rc drops a config only other commands define, unless the request
+    chain starts in the expanding command's own section, so it also serves
+    the task's sidecar commands (a `query` under a build, the `info` probes):
+    as in Bazel, a sidecar's own entries (`extra_query_flags`,
+    `extra_info_flags`, a `query --config=` rc line) stay strict. For
+    `checked_command`, and each of `also_runs` (the other commands the task
+    runs under the rc, as cache diff builds as well as tests), wherever the
+    request came from (typed, an rc line, a trait field), a config no rc file
+    defines, or only other commands' sections define, is what
+    `BazelTrait.undefined_configs` says:
+
+    * `"error"`: the task ends with Bazel's error and exit code 2, naming
+      where the config was requested. So does a sidecar of
+      `checked_sidecars` (those the task will certainly run, `info` for
+      `aspect test --coverage`) failing on its own entries; for any other
+      sidecar, that ends the task when the sidecar runs;
+    * `"warn"`: the config is dropped everywhere it is requested, or, when
+      only other commands define it, for the command that cannot expand it,
+      with a warning (also a GitHub Actions annotation) naming the same,
+      unless `quiet`. That covers what a sidecar would fail on too. Without
+      `warn_rc_lines` (the task's setup warned about the same rc files
+      already), only for a config the `flags` request.
+
+    Where `checked_command` differs from `command` (`run` for a task that
+    runs `bazel build` and then the target itself), a config
+    `checked_command` expands and `command` cannot (a `run:`-only config) is
+    dropped for `command`, silently, whatever requested it."""
+    checked_command = checked_command or command
+
+    def parse(skip: list) -> bazel.Bazelrc:
+        return ctx.bazel.parse_rc(
+            startup_flags = startup_flags,
+            flags = flags,
+            flag_origins = origins,
+            skip_config_if_missing = skip,
+            skip_other_command_configs = True,
+        )
+
+    def add(skip: list, names: list) -> None:
+        for name in names:
+            if name not in skip:
+                skip.append(name)
+
+    rc = parse([])
+    skip = []
+    if _undefined_configs(ctx) == "error":
+        for checked in [checked_command] + [c for c in also_runs if c != checked_command]:
+            rc.check_configs(command = checked)
+        for sidecar in checked_sidecars:
+            rc.expand_all(command = sidecar)
+    else:
+        problems = [(problem, "") for problem in rc.unexpandable_configs(command = checked_command)]
+        for other in also_runs:
+            if other != checked_command:
+                problems.extend([(problem, "") for problem in rc.unexpandable_configs(command = other)])
+        for sidecar in _SIDECARS:
+            if sidecar != checked_command:
+                problems.extend([(problem, sidecar) for problem in rc.unexpandable_configs(command = sidecar, include_skipped = False)])
+        if not quiet:
+            seen = []
+            for (problem, sidecar) in problems:
+                if warn_rc_lines or problem.requested_by[-1].kind != "rc_file":
+                    _warn_dropped(ctx, problem, seen, sidecar = sidecar)
+        add(skip, [problem.name for (problem, _) in problems])
+    if checked_command != command:
+        add(skip, [problem.name for problem in rc.unexpandable_configs(command = command, include_skipped = False)])
+    return (parse(skip) if skip else rc, skip)
+
+def _overlay_rc(ctx, overlay_flags: list, origin: str, command: str = "build") -> bazel.Bazelrc:
+    """`overlay_flags`, per-call extras the task merges into its rc
+    (`rc.merge`), as an rc of their own, with their `--config` requests, and
+    any platform config they turn on, settled for `command` as `_settle_rc`
+    settles a task's (`origin` the label each flag gets), and left
+    unexpanded: the merged rc expands each `--config`, and the platform
+    config, once. Warns only about what `overlay_flags` request, the task's
+    setup having warned about its rc files. Call it during the task's setup,
+    so a refusal or a warning surfaces before any build. Internal: the
+    module-level export is for `delivery`."""
+    overlay_flags = list(overlay_flags)
+    origins = [origin] * len(overlay_flags)
+    texts = [flag[0] if type(flag) == "tuple" else flag for flag in overlay_flags]
+    skip = []
+    if _requested_config_names(overlay_flags) or [text for text in texts if "enable_platform_specific_config" in text]:
+        (_, skip) = _settle_rc(ctx, _resolve_startup_flags(ctx), overlay_flags, origins, command, warn_rc_lines = False)
+    return ctx.bazel.new_rc(
+        flags = overlay_flags,
+        flag_origins = origins,
+        skip_config_if_missing = skip,
+        skip_other_command_configs = True,
+    )
 
 def _flags_delta(base_flags: list, full_flags: list) -> list:
     """The multiset difference `full_flags − base_flags`, preserving `full_flags`
@@ -577,19 +833,30 @@ def _expand_config_flags(ctx, extra_flags: list, command: str = "build") -> list
 
     A `Bazelrc` in effect adds `--ignore_all_rc_files`, so a `--config=NAME` in
     a per-call `flags = [...]` extras list would otherwise hit Bazel un-expanded
-    and fail. This resolves it exactly as the task's own flags do. Returns ONLY
+    and fail. This resolves it against the rc. Returns ONLY
     the options `extra_flags` contributes (the `flags_delta` between expansions
     with and without them), so rc defaults aren't re-applied over the user's
-    `--bazel-flag` overrides."""
-    startup_flags = _resolve_startup_flags(ctx)
+    `--bazel-flag` overrides.
 
-    base_rc = ctx.bazel.parse_rc(startup_flags = startup_flags, flags = [])
+    Unlike the task's own flags, a config `extra_flags` requests itself that
+    no rc file defines, or only other commands' sections define, is dropped
+    silently, whatever `BazelTrait.undefined_configs` says. A config nested
+    in one that expands is not: one no section `command` reads defines ends
+    the task with Bazel's error and exit code 2. A config an rc line
+    requests is settled as for the task's own rc (see `_settle_rc`), without
+    warning again: under `"warn"` one the rc files cannot expand is dropped,
+    under `"error"` it ends the task. That settles for `command` only, not
+    for a task's checked command (`run` for `aspect run`)."""
+    startup_flags = _resolve_startup_flags(ctx)
+    (_, skip) = _settle_rc(ctx, startup_flags, [], [], command, quiet = True)
+
+    base_rc = ctx.bazel.parse_rc(startup_flags = startup_flags, flags = [], skip_config_if_missing = skip)
     _, base = base_rc.expand_all(command = command)
 
     full_rc = ctx.bazel.parse_rc(
         startup_flags = startup_flags,
         flags = list(extra_flags),
-        skip_config_if_missing = _requested_config_names(list(extra_flags)),
+        skip_config_if_missing = skip + _requested_config_names(list(extra_flags)),
     )
     _, full = full_rc.expand_all(command = command)
 
@@ -649,12 +916,17 @@ bazel_flags = namespace(
 )
 
 # Shared with the rest of `bazel/`, which composes them into the rc and the
-# announce args.
+# announce args, and with `delivery`, which settles flags of its own:
+# module-level, not part of the public `bazel_flags`.
 require_arg = _require_arg
-filter_injected = _filter_injected
-requested_config_names = _requested_config_names
+resolve_flags_and_origins = _resolve_flags_and_origins
+base_flags_and_origins = _base_flags_and_origins
+arg_origin = _arg_origin
+settle_rc = _settle_rc
+overlay_rc = _overlay_rc
 
 testonly_flags_delta = _flags_delta
+testonly_requested_config_names = _requested_config_names
 testonly_eviction_retry_flag = _eviction_retry_flag
 
 # Exported for the unit tests: the per-entry section rule is only reachable from
@@ -664,5 +936,6 @@ testonly_eviction_retry_flag = _eviction_retry_flag
 # a test composes them the way `_resolve_flags` does — plan, then apply — rather
 # than through a second composition production never runs.
 testonly_plan_sections = _plan_sections
+testonly_label_by_value = _label_by_value
 testonly_apply_plan = _apply_plan
 testonly_unscoped_injected = _UNSCOPED_INJECTED

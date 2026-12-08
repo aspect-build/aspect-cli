@@ -300,7 +300,7 @@ _SURFACE_CAN_REMOVE = {"buildkite_annotation": True}
 # the task. So an unscoped hook can't corrupt the surfaces it wasn't written for.
 _SURFACE_STYLES = {
     "buildkite_annotation": ["success", "info", "warning", "error"],
-    "github_check": ["success", "neutral", "failure"],
+    "github_check": ["success", "neutral", "failure", "cancelled"],
     "gitlab_commit_status": ["pending", "running", "success", "failed", "canceled", "skipped"],
 }
 
@@ -339,9 +339,9 @@ StatusSurfaceUpdate = record(
     # The styling this write would carry, in the surface's own vocabulary — a
     # restyle must answer in the same one:
     #   buildkite_annotation   annotation style: success|info|warning|error
-    #   github_check           conclusion: success|neutral|failure, or "" when
-    #                          this write lands no conclusion (mid-run PATCH; a
-    #                          restyle is a no-op there)
+    #   github_check           conclusion: success|neutral|failure|cancelled,
+    #                          or "" when this write lands no conclusion
+    #                          (mid-run PATCH; a restyle is a no-op there)
     #   gitlab_commit_status   state: pending|running|success|failed|canceled|
     #                          skipped
     style = field(str),
@@ -396,10 +396,16 @@ def _threaded(ctx, update: StatusSurfaceUpdate, decision: StatusSurfaceDecision)
 
     Unset fields keep the incoming value. A style outside this surface's
     vocabulary (`_SURFACE_STYLES`) is refused, so a hook written for another
-    surface leaves this one's styling intact rather than corrupting it.
+    surface leaves this one's styling intact rather than corrupting it. A
+    write with no style (a GitHub check's mid-run PATCH, which lands no
+    conclusion) stays without one, so a restyle can't add a conclusion to it.
     """
     style = update.style
-    if decision.style and decision.style != update.style:
+    if not update.style:
+        if decision.style:
+            _LOG.debug(ctx.std, "status_surface_update returned style %r for a %s write that lands none; keeping none" %
+                                (decision.style, update.surface))
+    elif decision.style and decision.style != update.style:
         if decision.style in (_SURFACE_STYLES.get(update.surface) or []):
             style = decision.style
         else:
@@ -437,7 +443,9 @@ def apply_status_surface_hooks(ctx, lifecycle, update: StatusSurfaceUpdate) -> S
     (`_SURFACE_CAN_REMOVE`), and a style outside the surface's vocabulary
     (`_SURFACE_STYLES`) leaves the incoming style standing. Both are reported by
     `_refuse`. Callers therefore never see a `remove` on a surface that can't
-    retract, nor a style it can't express.
+    retract, nor a style it can't express. A restyle of a write with no style
+    (a GitHub check's mid-run PATCH) is ignored and logged at debug level: it
+    would conclude the check while its task still runs.
 
     Returns a resolved verdict: on `publish` the decision's `style` and `body`
     are always set (the incoming values when no hook rewrote them), so the
@@ -691,10 +699,15 @@ def _dispatch(ctx, lifecycle, update):
 
 def _new_surface():
     """What a handle's status surfaces have seen so far: whether any update
-    opened them, the last non-empty `kind`, and whether a final update
-    concluded them. The handle's post-task hook reads it to decide whether a
-    final update is still owed."""
-    return {"opened": False, "kind": "", "final": False}
+    opened them, the last non-empty `kind`, whether a final update concluded
+    them, and the phase whose log group this handle last opened
+    (`grouped_phase`, empty when the current phase opened none; a section
+    opened mid-phase or the outcome's does not clear it). The handle's
+    post-task hook reads
+    `opened` and `final` to decide whether a final update is still owed;
+    `_update` reads `grouped_phase` to tell an update inside its phase's
+    own group from one outside it."""
+    return {"opened": False, "kind": "", "final": False, "grouped_phase": ""}
 
 # The id and first update of the phase `ph.setup` and `ph.setup_surface` open.
 _SETUP_PHASE = "setup"
@@ -784,11 +797,13 @@ def _phase_folded(ctx, phase: Phase) -> bool:
 
 def _open_phase_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressStyles) -> bool:
     """Open `phase`'s log group (`ctx.console.open_group`), folded unless it
-    shows expanded, titled by the console's `phase` slot with its first
-    update (`progress_styles.stream`, falling back to `.body`). One group per
+    shows expanded, titled by the console's `phase` slot rendered with its
+    first update as `text` (`progress_styles.stream`, falling back to
+    `.body`), which a built-in layout leaves out of the title. One group per
     phase: a `---`/`+++` section on Buildkite, a group on GitHub Actions for
-    a folded phase. Returns whether a title printed, which then carries that
-    update."""
+    a folded phase; none where the slot renders blank. Returns whether a
+    group opened (or continues), so the update prints in it as a `progress`
+    line."""
     return ctx.console.open_group(
         "phase",
         folded = _phase_folded(ctx, phase),
@@ -849,11 +864,22 @@ def _resolve_progress_styles(progress):
 def _update(ctx, surface, status, progress, kind = "", data = None, priority = True, phase = None, final = False, conclusion = "", exit_code = 0, subject = ""):
     """Emit a TaskUpdate to all `Phases.task_update` handlers and print the
     progress through the console's `phase` / `progress` slot (`▹ <progress>`
-    in the `full` layout) to stderr. A new phase first opens its Buildkite
-    section or GitHub Actions group, whose title then stands in for the
-    phase's heading and first update. When `final = True`, returns a
+    in the `full` layout) to stderr. When `final = True`, returns a
     `TaskConclusion(exit_code, text=conclusion, flagged=(status=="warning"))`
     that `_impl` returns to drive the runtime's closing bookend (else None).
+
+    A new phase first opens its Buildkite section or GitHub Actions group,
+    titled by its `phase` line. Every update inside the group this handle
+    opened for its phase, the first included, is a `progress` line with no
+    `title` or `emoji`, as the group's title names the phase. A
+    phase-tagged update outside such a group gets the phase's title
+    context: on Buildkite a `progress` line (a phase whose title rendered
+    blank opened no section, so its lines land in another's); elsewhere a
+    `phase` line, `continued` once its phase is shown. A section opened
+    mid-phase (`log_section`, `ctx.console.open_group`) does not end the
+    phase's group for this purpose: the phase's later updates print as
+    `progress` lines with no title, in that section. No built-in task
+    updates a phase after opening a section in it.
 
     Args:
         ctx:       The TaskContext; `Phases` handler list read from `ctx.traits`.
@@ -870,7 +896,7 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
                    `phase.description` falls back to the resolved (ANSI-stripped)
                    surface text. See `Phase`.
         final:     `True` on the terminal emit; returns the `TaskConclusion`
-                   the runtime renders as `✓/✗ ... · <conclusion>`.
+                   the runtime renders as `✓/✗/■ ... · <conclusion>`.
         conclusion: One-line terminal summary, appended as ` · <conclusion>`.
                    Read only when `final=True`. Use each `*_results.axl`'s
                    `conclusion(status, data)`, which reads as the check-run
@@ -885,10 +911,6 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
 
     # Resolve once — every downstream consumer reads this same record.
     progress_styles = _resolve_progress_styles(progress)
-
-    # True after a Buildkite section header or GitHub Actions group is
-    # printed, so the line below doesn't repeat its text.
-    section_emitted = False
 
     phase_change = False
 
@@ -905,17 +927,17 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
             display_name = phase.display_name,
         )
         if phase.name != prev_phase:
-            section_emitted = _open_phase_group(ctx, phase, progress_styles)
+            grouped = _open_phase_group(ctx, phase, progress_styles)
+            surface["grouped_phase"] = phase.name if grouped else ""
             phase_change = True
 
-    # Without Buildkite sections a phase-tagged update is a `phase` line,
-    # `continued` when its phase is already shown; a Buildkite section header
-    # or GitHub Actions group title already carries the first one, so only
-    # same-phase updates stream.
+    # Inside its phase's own group, a `progress` line naming no phase; see
+    # the docstring.
     cli_text = progress_styles.stream
-    if cli_text and not section_emitted:
-        phase_context = _phase_line_context(ctx, phase) if phase != None else {}
-        slot = "phase" if phase != None and not ctx.console.buildkite_groups else "progress"
+    if cli_text:
+        in_own_group = phase != None and surface["grouped_phase"] == phase.name
+        slot = "phase" if phase != None and not in_own_group and not ctx.console.buildkite_groups else "progress"
+        phase_context = _phase_line_context(ctx, phase) if phase != None and not in_own_group else {}
         if slot == "phase":
             phase_context["continued"] = not phase_change
         line = ctx.console.render(slot, text = cli_text, **phase_context)
@@ -979,7 +1001,7 @@ def pick_task_status(data, kind_key, had_failure, terminal):
             return "failed" if terminal else "failing"
     return "passed" if terminal else "running"
 
-def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []):
+def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = [], checked_command = ""):
     """Run the `setup` phase - all pre-task work - and return the task's
     `Bazelrc`.
 
@@ -995,7 +1017,9 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
          surface body from `data`. Runs before the steps that can fail
          (rc parse, health check) so failures surface on a created check run.
       3. Bazel setup: `bazel_rc.setup` resolves flags, parses `.bazelrc`,
-         sets the result with `ctx.bazel.use_rc`, and returns it.
+         sets the result with `ctx.bazel.use_rc`, and returns it. A refused
+         `--config` or an rc Bazel would refuse ends the task here, with
+         Bazel's message and exit code (2, or 37 for an unreadable rc file).
       4. `health_check` hooks - must run after step 3 (they read its startup flags). On unhealthy, concludes
          the surface ("Health check failed") and ends the task with the
          message and no traceback — never returns.
@@ -1010,10 +1034,16 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
                    surface body and the health-failure terminal.
       command:     rc sections to expand ("build"/"test").
       base_flags:  default flags for `bazel_rc.setup`.
+      checked_command: the command whose rc sections the `--config`s are
+                   checked against, when not `command`: `"run"` for a task
+                   that builds a target to run it (see `resolve_rc` in
+                   `bazel/rc.axl`).
 
     Returns:
       Bazelrc: the parsed rc (also set with `ctx.bazel.use_rc`). Does not
-      return when a health check fails (step 4).
+      return when step 3 refuses the rc (the post-task `close` hook that
+      `phases.new` registers then concludes the surface as failed) or when a
+      health check fails (step 4).
     """
     append_runner_job_history(ctx)
 
@@ -1031,7 +1061,7 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
     )
 
     # Must precede the health checks, which inspect the rc's startup flags.
-    rc = bazel_rc.setup(ctx, command, base_flags = base_flags)
+    rc = bazel_rc.setup(ctx, command, base_flags = base_flags, checked_command = checked_command)
 
     # Health checks last. A non-None result is fatal: concludes the surface
     # and fails the task — never returns.
@@ -1118,7 +1148,7 @@ def _new(ctx, data):
     Methods:
       ph.ctx  — the bound TaskContext (for helpers that also need ctx directly).
       ph.data — the bound data dict. Kept a stable reference across `reset`.
-      ph.setup(subject, kind, command="build", base_flags=[]) -> Bazelrc
+      ph.setup(subject, kind, command="build", base_flags=[], checked_command="") -> Bazelrc
       ph.update(status, progress, kind="", data=None, priority=True, phase=None,
                 final=False, conclusion="", exit_code=0, subject="")
                 — `data=None` uses the held dict; pass `data={}` for a data-less
@@ -1136,8 +1166,8 @@ def _new(ctx, data):
 
     surface = _new_surface()
 
-    def setup(subject, kind, command = "build", base_flags = []):
-        return _setup(ctx, surface, subject, kind, data, command, base_flags)
+    def setup(subject, kind, command = "build", base_flags = [], checked_command = ""):
+        return _setup(ctx, surface, subject, kind, data, command, base_flags, checked_command)
 
     def setup_surface(subject, kind):
         _setup_surface(ctx, surface, subject, kind, data)

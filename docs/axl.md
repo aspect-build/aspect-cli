@@ -228,7 +228,8 @@ on. A surface you wire without `phases` needs the same hook.
 and the task body. `ctx.hooks.pre_task(fn)` runs `fn(ctx)` before the body;
 `ctx.hooks.post_task(fn)` runs `fn(ctx, conclusion)` after it, however it
 ended: a return, an `exit`, or an error. `conclusion` is the runtime's
-`TaskConclusion` (`exit_code`, `text`, `flagged`, `message`, and `cancelled`:
+`TaskConclusion` (`exit_code`, `text`, `flagged`, `message`, `verdict`
+(`passed`, `flagged` or `failed`), and `cancelled`:
 the run was cancelled before it concluded and failed, other than by an
 error, so the verdict reads `Cancelled`; "before it concluded" is before
 its last terminal status update went out through a phases handle, or
@@ -416,22 +417,51 @@ seconds after the signal is ended at its next blocking call with exit 130 (143
 for SIGTERM): post-task hooks, `ctx.defer` callbacks and the bookend still run,
 and `catch` never swallows it. A second Ctrl+C ends everything at once.
 
+A stop that comes before the task begins, while the CLI loads its AXL files
+or runs the `config.axl` files or the features, gets no grace: the rest of
+the start-up is skipped and the task never runs. What a config or feature is
+running ends at its next blocking call or evaluation step, once the processes
+it spawned have ended on the stop (at most about 2s, their SIGTERM rung), so
+its waits on them usually return how they ended; an AXL file being loaded
+still loads, but one whose own code runs long (a loop at its top level) is
+ended soon after. The task history keeps the run as stopped (`cancelled`,
+exit 130 or 143), started when the CLI did, with the start-up stage the stop
+came in (`stopped_in`: `load`, `configs` or `features`), and the run exits
+with that code. A second Ctrl+C ends what start-up is running at once;
+start-up still writes the record within its exit window (4s), or within a
+second while it is still loading. A command that runs no task (`version`,
+`help`) exits with the stop's code too, and a deliberate exit or error that
+ended start-up keeps its own. A run stopped before the CLI knows its task
+keeps no record: a command line that names no task (`--help`, a typo), a task
+a config that never ran would have added, a task in a file whose own code
+runs long as the stop comes, or a start-up still fetching or reading its
+modules when the exit window ends.
+
 The whole vocabulary is eight names: `ctx.cancellation.root`,
 `ctx.cancellation.new()` (a token nothing cancels but you), `tok.child()`,
-`tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, `cancellation =
-tok` on `command(...).spawn()` / `.status()` and `ctx.bazel.build/test`, and
-`ctx.cancellation.exit_code`: the code a task that ends on its own terms
-after the root was cancelled returns to end as the default would, by the
-first signal's kind: 143 when that was SIGTERM or a hangup, 130 otherwise
+`tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, `cancellation = tok`
+on `command(...).spawn()` / `.status()` and `ctx.bazel.build`, `test`, `run`
+and `runs`, and `ctx.cancellation.exit_code`: the code a task that ends on its
+own terms after the root was cancelled returns to end as the default would, by
+the first signal's kind: 143 when that was SIGTERM or a hangup, 130 otherwise
 (Ctrl+C, or `root.cancel()` with no signal), None while the root is not
-cancelled. Every
-`std.process.Child` and `bazel.Build` carries its own token as
-`handle.cancellation`, a `child()` of the one it was spawned under, so
+cancelled. Every `std.process.Child` and `bazel.Build` carries its own token
+as `handle.cancellation`, a `child()` of the one it was spawned under, so
 `handle.cancellation.cancel()` stops that one process the appropriate way.
 `interrupt()`, `terminate()` and `kill()` send one signal with no escalation.
 A process spawned after the root was cancelled (cleanup in a hook or defer) is
 bound to a token of its own, so cleanup is never cancelled by the cancel it
-cleans up after.
+cleans up after; so are the Bazel clients the runtime starts for a cleanup
+step (`ctx.bazel.query`, `info`, `shutdown`, the version probe). A Bazel
+build is the exception: with no `cancellation =` and the root cancelled
+already, `ctx.bazel.build`, `ctx.bazel.test`, `ctx.bazel.run` and
+`ctx.bazel.runs` start no client and fail as the stop (so a Ctrl+C just
+before a build never leaves one running uncancelled); a cleanup build after
+a stop passes `cancellation = ctx.cancellation.new()`, and its server probe
+and aspects are bound to that token too. A process spawned after the cancel
+and still running when the task ends is stopped as the CLI exits; wait on
+cleanup that must finish, and bind one that must outlive the CLI to
+`ctx.cancellation.new()`.
 
 ```python
 # A library takes a token as a plain argument.
@@ -460,11 +490,14 @@ for _tick in sleep_iter(100):
 
 Iterators never end on a cancel, so a loop stays yours to leave. Cleanup that
 must wait on something after a cancel belongs in a post-task hook or a
-`ctx.defer`: blocking calls block normally there. A read of `ctx.std.io.stdin`
-is ended with the task, so a prompt nobody will answer does not hold a cancelled
-run. The BES sink library registers `ctx.defer(drain_bes_sinks, ctx, sinks)`, so
-even a task ended at the deadline gives an interrupted bazel's `BuildFinished`
-a bounded window to reach its backend.
+`ctx.defer`: blocking calls block normally there, within a bound. A task still
+running when the stop's grace ends is ended, and its hooks and defers get the
+exit window after it (4s); then every process still running is killed and the
+CLI exits, so a cleanup build there must fit. A read of `ctx.std.io.stdin` is
+ended with the task, so a prompt nobody will answer does not hold a cancelled
+run. The BES sink library registers `ctx.defer(drain_bes_sinks, ctx, sinks)`,
+so even a task ended at the deadline gives an interrupted bazel's
+`BuildFinished` a bounded window to reach its backend.
 
 A child's streams the task does not set are the runtime's. Stdin is
 `/dev/null`; stdout and stderr are piped through the CLI, copied to the
@@ -474,10 +507,12 @@ history's `output.log` (for a task that keeps one, any but one declared
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the
 CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
-for output worth keeping, `"null"`, or `"inherit"`) and leads its own group
-with `process_group(0)`, so a Ctrl+C on the CLI does not reach it. One
-backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
-waits a bounded time for it, and then it dies when it next writes.
+for output worth keeping, `"null"`, or `"inherit"`), leads its own group
+with `process_group(0)`, so a Ctrl+C on the CLI does not reach it, and is
+bound to `cancellation = ctx.cancellation.new()`, so neither a stop nor the
+CLI's exit stops it. One backgrounded by an unmarked child keeps that child's
+pipe: at exit the CLI waits a bounded time for it, and then it dies when it
+next writes.
 
 **§18 Commands and their help.** What you type is a command. Every command
 is a task you can program, except the built-in commands (`describe`,
@@ -552,3 +587,150 @@ reports each command's `category`, the built-in commands under `builtins`,
 and each group under `groups` with its `description`, its `commands` and the
 `category` help lists it under (`null` for a nested group, which is not
 listed at the top level); `aspect describe deploy` selects one group.
+
+**§19 Where a task shows.** `task(display = ...)` says where the Aspect
+terminal UI (the TUI: a bare `aspect`, or `--tui`) shows a run of the task.
+Outside the TUI it changes nothing, but for `"terminal"` below.
+
+- `"pane"`, the default: the run's output goes into its block in the TUI's
+  pane. A run that starts a Bazel build moves to its run view at that
+  build, as every build does.
+- `"view"`: the run gets its run view from its start (Output, Failures,
+  Metrics, Details), and its block in the pane keeps only its recap: its
+  line and its first failures. For a task that draws a lot, or whose
+  results read best in the tabs.
+- `"terminal"`: the task needs the real terminal (it prompts, or runs an
+  interactive program). The TUI gives the terminal up, runs the task with
+  it, and takes it back once it ends; its block keeps only its end line.
+  Such a task ignores `--tui`, with a note (`ignored --tui: aspect run
+  needs the terminal`). `run`, `init`, `gc`, `auth login`,
+  `auth configure`, `setup tools-bazel-wrapper` and `axl add` are
+  declared so.
+
+Any other value fails at load, naming the three.
+
+```python
+deploy = task(
+    summary = "Ship the services",
+    display = "view",
+    implementation = _deploy_impl,
+)
+
+shell = task(
+    summary = "A shell with the toolchain on PATH",
+    display = "terminal",
+    implementation = _shell_impl,
+)
+```
+
+**§20 A task's console preset.** The `Console` feature lays out the lines
+Aspect prints around a task from a preset (`full`, `emoji`, `compact`,
+`agent`, `answer`, `bare`). A task declares the preset its runs default
+to with `console_template_preset`: one name for everyone, or a dict per
+audience, `human` and `agent` (a coding agent), an audience left out taking
+its default (`full` for people, `agent` for coding agents). Any other name or
+audience fails at load, naming the near miss.
+
+```python
+whoami = task(
+    summary = "Print who you are logged in as",
+    console_template_preset = "answer",
+    implementation = _whoami_impl,
+)
+
+report = task(
+    summary = "Summarize the last build",
+    console_template_preset = {"human": "answer", "agent": "bare"},
+    implementation = _report_impl,
+)
+```
+
+`answer` is for a small task whose output is its answer, as `aspect auth
+status`, `aspect history list` and `aspect worktree list` are: `full`'s
+banner; no header, phase or progress lines; `full`'s closing verdict and
+end-of-run tips only when the run doesn't pass. The lines before the
+verdict print before the outcome is known, so they are left out whatever
+it is. A line a preset leaves blank opens no Buildkite section, and
+`answer` leaves a section of the task's own blank too, so a passing run's
+log is the task's own lines alone. Leave a task that builds or
+runs long on the default: its verdict and timing are worth reading.
+
+The declaration is a default, not the last word. The preset a run uses is
+the first of these that applies: `--console:template-preset` typed on the
+command line; the user's `task_presets` entry for the task; a
+`template_preset` set in a `config.axl`; the preset the task declares for
+the audience; the audience's default. `templates` apply on top unless the
+preset is the task's `task_presets` entry or its own; `task_templates`
+always do. So a config that sets `template_preset` lays out every task alike,
+and `task_presets` or `task_templates` adjust one.
+
+**Copying a preset's slot.** `CONSOLE_TEMPLATE_PRESETS`, loaded from
+`@aspect//feature/console.axl` next to `Console`, holds every built-in
+preset's templates, preset name to slot to template, read-only. Assign one
+to `templates` to take that part of a preset alone. `emoji`'s phase titles
+on Buildkite, every other line `full`'s:
+
+```python
+load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
+
+def config(ctx):
+    if ctx.std.env.var("BUILDKITE"):
+        ctx.features[Console].args.templates = {
+            "phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"],
+        }
+```
+
+The recipe assumes Buildkite's sections are on: with `buildkite_groups =
+False`, phase lines take `emoji`'s arrow form while progress lines stay
+`▹`. `ctx.features[Console].args.template_preset = "emoji"` under the same
+condition takes all of `emoji` there instead. Neither reaches a task with
+its own `task_presets` entry, nor a pinned one; `templates` also skip a task
+on the preset it declares, which `template_preset` replaces.
+
+**Pinning.** `console_template_preset = pinned(...)`, of a preset name or a
+dict per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`
+(`template_preset`, `templates`, `task_presets`, `task_templates`) and with
+the feature disabled; a config's `verbose` does not apply either, and no
+warning about a config's near-miss task key prints. Only
+`--console:template-preset` typed on the task's own command line changes
+the preset, and only a typed `--console:verbose` or `ASPECT_VERBOSE` /
+`ASPECT_DEBUG` its detail lines. A pinned dict names both audiences:
+`pinned({"human": "answer"})` fails at load, as it leaves out `agent`. Pin a
+preset when another program, not a person, runs the task and copies its
+stderr into its own output: whoever wrote that config was not laying out
+that program's log. `aspect setup workspace-data` is `bare`, pinned, as
+Bazel runs it as `--workspace_status_command` and copies its stderr into
+every build's log. Nothing else is a reason to pin.
+
+```python
+workspace_data = task(
+    summary = "Print this build's metadata as Bazel workspace status",
+    console_template_preset = pinned("bare"),
+    implementation = _workspace_data_impl,
+)
+```
+
+Under `answer` or `bare` a run opens no header or phase section on
+Buildkite. A failing one still prints `^^^ +++`, which re-opens whatever
+section is still open: it holds this run's output. `answer` opens only the
+outcome's section (`+++ ✗ Failed`, `+++ ✓ Flagged`), when the run doesn't
+pass; `bare` opens none.
+
+`task.alias(...)` cannot set `console_template_preset`: an alias inherits its
+base task's, pinned or not, as it inherits `display` and `keep_history`.
+
+stdout, `--output=json` and the task history's record are never templated,
+whatever the preset; a run's `output.log` keeps the lines the preset printed,
+as it keeps everything the run printed. A post-task hook that prints a line
+around every task can stay as quiet as the layout with
+`ctx.console.shows_verdict(conclusion)`, whether the layout prints a closing
+verdict for a run that ended so; `conclusion.verdict` (`passed`, `flagged`,
+`failed`) says how it ended. `aspect describe` reports each task's
+`console_template_preset` (`human`, `agent`, `pinned`).
+
+```python
+def _post(ctx: TaskContext, outcome: TaskConclusion):
+    if not ctx.console.shows_verdict(outcome):
+        return
+    print("ended with " + str(outcome.exit_code))
+```

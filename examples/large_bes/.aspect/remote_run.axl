@@ -135,8 +135,8 @@ def _impl(ctx):
 
     return result.exit_code
 
-remote_run = task(
-    name = "run",
+run = task(
+    summary = "Run a shell command on the remote executor",
     group = ["remote"],
     implementation = _impl,
     args = {

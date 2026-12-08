@@ -1,0 +1,949 @@
+"""The TUI's prompt: `⬢ aspect` and the line typed after it, in a rounded
+box at the foot of the TUI's screen, under the main pane (pane.axl, which
+draws it: `prompt_rows`), the box's top border naming where commands run
+(`place`); under it, the notice (`notice`) and the keys row with the
+last note at its right end (`keys_row`). A command typed runs as a child
+run (`child.axl`).
+
+Idle, the prompt has the keys (`prompt_key`): Enter runs the line (`aspect`
+before it may be left out; `exit` or `quit` leaves; `history` opens
+History; `history open <id>` opens that run's view in place, Esc back to
+the pane; a line refused, `aspect` alone among them, says why in a block
+of its own); ↑↓ (Ctrl+P/N) recall the commands of the pane's blocks, newest
+first, a command run twice in a row once, the line being typed kept as a
+draft and back past the newest, so recall reaches as far back as the pane
+does; Ctrl+R searches that list as one types, readline's way (`(search)
+'dep': deploy`, the match lit; Ctrl+R again an older match; Enter runs
+the one shown, → or Tab puts it on the line; Esc or Ctrl+C gives the line
+back as it was); ← on an empty prompt opens History (twice, where the key
+before it is what emptied the line), → there does nothing; Ctrl+C clears
+a line, and on an empty one asks to be pressed again within a second to
+leave, as Ctrl+D does at once; Esc twice clears the line; `?` on an empty
+line lists the keys (the pane's among them) on the whole screen
+(`keys_screen`); Ctrl+L redraws the screen; a
+paste is typed in, never run, a backslash's line break joined and any
+other a space. The rest edit the line (`line_edit.axl`). Tab and
+Shift+Tab do nothing. A note at the foot lasts until the next key, 4
+seconds at most, in the warning colour where it says what was typed or
+pressed did nothing (`say`). The keys row and the `?` list name keys as
+this machine's keyboard does (`foot_keys`, `keys_screen`: `fn↑↓` on a
+Mac).
+
+While a run goes, the prompt is disabled: its command, and at the box's
+right end its spinner and how far it is, stand in the line's place, and
+only Ctrl+C (stop it, again to force it, as Bazel's own escalation goes;
+never toward leaving), Enter (the run's full view: its header and Output
+at least), ← (History) and `?` act; any other key says so for a
+moment. One run goes at a time, since Bazel locks its output base per
+command.
+"""
+
+load("@std//time.axl", "monotonic")
+load("./actions.axl", "tui_actions")
+load("./child.axl", "tui_child")
+load("./line_edit.axl", "EXPANDS_ONLY", "ONE_COMMAND", "cursor_colour", "edit_key", "line_rows", "line_text", "new_line", "read_command", "set_text", "shown_text", "split_words")
+load("./log.axl", "tui_log")
+load("./runs_list.axl", "tui_runs_list")
+load("../lib/history_query.axl", "history_query")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+
+child_running = tui_child.child_running
+home_short = tui_child.home_short
+interrupt_child = tui_child.interrupt_child
+typed_command = tui_child.typed_command
+fit = term_text.fit
+text_width = term_text.text_width
+_c = term_text.c
+_RESET = term_text.RESET
+_live_note = tui_log.live_note
+
+_BOLD = "\x1b[1m"
+
+# How long a note at the foot stays at most (the next key ends it
+# sooner), and how long a first Ctrl+C on an empty prompt waits for the
+# second that leaves.
+_NOTE_MS = 4000
+
+_AGAIN_MS = 1000
+
+# The notes that say a second press does what the first did not, which
+# the foot draws in the warning colour.
+_AGAIN_NOTE = "^C again to exit"
+
+_LEFT_AGAIN_NOTE = "← again for History"
+
+# How soon after a stop a Ctrl+C is the stop's, never one toward leaving.
+AFTER_STOP_MS = 1000
+
+# How far apart the two Escs that clear the line may be.
+_ESC_ESC_MS = 600
+
+# What a key does while a run goes, said a moment.
+_RUNNING_NOTE = "run in progress · ^C to stop"
+
+# What the foot says only while a run goes, said no more once it ends.
+_ONE_AT_A_TIME_NOTE = "one command at a time"
+
+# The prompt's refusals' shorter forms, for a narrow keys row (`say`'s
+# `short`).
+_REFUSAL_SHORT = {EXPANDS_ONLY: ["only $NAME expands", "$NAME only"], ONE_COMMAND: ["use your shell"]}
+
+# The keys at the prompt, as `?` lists them, named as a PC keyboard names
+# them (`keys_screen` names them as this machine's does, `help_list`).
+PROMPT_HELP = [
+    ("Enter", "run the one aspect command after ⬢ aspect: $NAME and ${NAME} expand, a leading ~ too; no pipes or chaining"),
+    ("↑ ↓  ^P ^N", "recall the pane's commands, newest first"),
+    ("^R", "search them: type to filter, ^R older, Enter run, → or Tab edit, Esc cancel"),
+    ("←", "on an empty line, History; from there ← Workspaces, and → back"),
+    ("← →  ^A ^E", "move the cursor; ⌥← ⌥→  ⌥B ⌥F  ^← ^→ a word"),
+    ("Home End", "the line's start; its end"),
+    ("^W  ⌥⌫  ⌥D  ^U  ^K", "delete a shell word; a word back; a word forward; to the start; to the end"),
+    ("^C", "clear the line; twice on an empty line, leave"),
+    ("^D", "delete forward; on an empty line, leave"),
+    ("Esc Esc", "clear the line"),
+    ("^L", "redraw the screen"),
+    ("PgUp PgDn", "scroll the pane half a screen"),
+    ("^Home ^End", "the pane's top; its foot, following the newest"),
+    ("wheel", "scroll the pane"),
+    ("click", "a command's line: open its run; a link: open it"),
+    ("drag", "select, and copy on release; double-click a word, triple-click a line"),
+    ("⇧ ⌥ fn +drag", "the terminal's own selection (fn in Terminal.app, ⌥ in iTerm2, ⇧ elsewhere); ASPECT_TUI_MOUSE=0 leaves the mouse to the terminal"),
+    ("⌥↑", "the pane: the newest run, or the one recalled, selected"),
+    ("  ↑ ↓  ⌥↑ ⌥↓", "in the pane: the previous or next run"),
+    ("  Enter", "in the pane: open the run selected"),
+    ("  ⇧↑ ⇧↓", "in the pane: scroll a line"),
+    ("  PgUp PgDn", "in the pane: scroll half a screen"),
+    ("  Home End", "in the pane: the top; the foot, following the newest"),
+    ("  ←", "in the pane: History"),
+    ("  Esc", "in the pane: back to the prompt (typing goes there too)"),
+    ("?", "these keys"),
+]
+
+def new_prompt(ctx) -> dict:
+    """The prompt's state, the line empty, for a TUI run by `ctx`: commands
+    run in its working directory."""
+    env = ctx.std.env
+    return {
+        "line": new_line(),
+        "recall": None,
+        "recall_at": -1,
+        "draft": "",
+        "note": "",
+        "note_until": None,
+        "note_warns": False,
+        "note_short": [],
+        "search": None,
+        "help": False,
+        "emptied": False,
+        "esc_ms": None,
+        "ctrl_c_ms": None,
+        "stopped_ms": None,
+        "cwd": env.current_dir(),
+        "exe": env.current_exe(),
+    }
+
+def _now() -> int:
+    return int(monotonic() * 1000)
+
+# What the foot says once a Ctrl+C stopped the run going, until it ends.
+STOPPING_NOTE = "stopping · ^C again forces it"
+
+def say(prompt: dict, note: str, ms = _NOTE_MS, warns = False, short = []):
+    """Say `note` at the foot for `ms`; with `warns`, in the warning
+    colour (`note_warns` in the prompt, as a screen's `say_note` keeps
+    it): one rule, a note saying what was typed or pressed did nothing (a
+    refusal, a key while a run goes, a run that could not start, a block
+    with nothing to open) is a warning. `short`, shorter forms of it,
+    shortest last, for a narrow row (`fit_note`)."""
+    prompt["note"] = note
+    prompt["note_until"] = _now() + ms
+    prompt["note_warns"] = warns
+    prompt["note_short"] = short
+
+def _strip(words: list) -> list:
+    """`words` without the `aspect` that may start a line."""
+    return words[1:] if words and words[0] == "aspect" else list(words)
+
+def _words_of(state: dict, text: str, record: dict | None):
+    """What a recalled line runs, to tell two apart by: a run's own words
+    (`record`'s, redacted, `history_query.shown_args`), not its quoted text
+    read again; else the line's words as the shell reads them, a leading
+    `~` expanded (`split_words`), without `aspect` or a `--tui` (which the
+    run ignores), or its text where they do not read."""
+    if record != None:
+        return tuple(history_query.shown_args(record, typed = True))
+    words, why = split_words(text, tui_child.argv_home(state))
+    return tuple([w for w in _strip(words) if w != "--tui" and not w.startswith("--tui=")]) if why == None else text
+
+def _recall_text(state: dict, record: dict) -> str:
+    """A run's command line as ↑ recalls it, without `aspect`: as the TUI
+    typed it where its record keeps that (`typed_argv`), a word naming a
+    variable as typed (`history_query.typed_word`), so the line expands it
+    again when run; every other word as a shell would echo it, so a `$` in
+    one run from a shell stays a `$`."""
+    return history_query.command(record, tui_child.argv_home(state), typed = True).removeprefix("aspect").strip()
+
+def _recalled(state: dict) -> list:
+    """What ↑ steps through: the commands of the pane's blocks (this
+    workspace's earlier runs, then each line run this session, `history`,
+    `exit` and the lines refused among them), newest first, so recall
+    reaches exactly as far back as the pane, a command run twice in a row
+    once by the words it runs (`_words_of`, so `build //a` and `aspect
+    build '//a'` are one), as `(text, record, at)`: a line typed here as
+    typed and the record it ran again, if any (`again`); an earlier run's
+    command line as the TUI shows it (`history_query.command`, a path under
+    the home folder as `~/…`), without `aspect` (redacted), and its record,
+    so it runs as typed when recalled unedited (`_submit`); and `at`, its
+    block, which ⌥↑ selects."""
+    blocks = (state.get("main_pane") or {}).get("blocks") or []
+    out = []
+    before = None
+    for at in range(len(blocks) - 1, -1, -1):
+        block = blocks[at]
+        if block["kind"] in ("run", "no_run") and block.get("line"):
+            text, record = block["line"], block.get("again")
+        elif block["kind"] == "past" and block.get("record") != None:
+            record = block["record"]
+            text = _recall_text(state, record)
+        else:
+            continue
+        words = _words_of(state, text, record)
+        if text and words != before:
+            out.append((text, record, at))
+        before = words
+    return out
+
+def _recall(state: dict, step: int):
+    """Step `step` through the pane's commands (`_recalled`), the line
+    being typed kept as the draft and back past the newest. An entry edited
+    keeps its edit while the line is not run, as readline's history does."""
+    prompt = state["prompt"]
+    if prompt["recall"] == None:
+        prompt["recall"] = _recalled(state)
+        prompt["recall_at"] = -1
+    at = max(-1, min(len(prompt["recall"]) - 1, prompt["recall_at"] + step))
+    if at == prompt["recall_at"]:
+        return
+    if prompt["recall_at"] == -1:
+        prompt["draft"] = line_text(prompt["line"])
+    else:
+        text, record, block = prompt["recall"][prompt["recall_at"]]
+        edited = line_text(prompt["line"])
+        same = edited == text
+        prompt["recall"][prompt["recall_at"]] = (edited, record if same else None, block if same else None)
+    prompt["recall_at"] = at
+    set_text(prompt["line"], prompt["draft"] if at == -1 else prompt["recall"][at][0])
+
+def recalled_block(state: dict) -> int | None:
+    """The pane block of the command ↑ put on the line, or None with none
+    recalled, or the line edited since (an entry left edited keeps no
+    block): what ⌥↑ selects."""
+    prompt = state["prompt"]
+    if prompt["recall"] == None or prompt["recall_at"] < 0 or prompt["search"] != None:
+        return None
+    recalled = prompt["recall"][prompt["recall_at"]]
+    return recalled[2] if line_text(prompt["line"]) == recalled[0] else None
+
+def _clear_line(state: dict):
+    """The line cleared (a Ctrl+C, Esc Esc), not kept: ↑ recalls only what
+    ran."""
+    prompt = state["prompt"]
+    set_text(prompt["line"], "")
+    prompt["recall"] = None
+    prompt["recall_at"] = -1
+
+def forget_recall(prompt: dict) -> None:
+    """What ↑ and Ctrl+R step through read anew, from the newest, the draft
+    and a search dropped: the TUI switched into another workspace, whose
+    pane is its own."""
+    prompt["recall"] = None
+    prompt["recall_at"] = -1
+    prompt["draft"] = ""
+    prompt["search"] = None
+
+def _search_matches(state: dict) -> list:
+    """What Ctrl+R's query matches among what ↑ recalls (the pane's
+    commands), newest first."""
+    prompt = state["prompt"]
+    if prompt["recall"] == None:
+        prompt["recall"] = _recalled(state)
+        prompt["recall_at"] = -1
+    query = prompt["search"]["query"]
+    return [entry for entry in prompt["recall"] if query in entry[0]]
+
+def search_match(state: dict):
+    """What Ctrl+R's search matches, or None: the newest match, or the
+    `skip`th older one, the oldest once there are no more."""
+    matches = _search_matches(state)
+    skip = state["prompt"]["search"]["skip"]
+    return matches[min(skip, len(matches) - 1)] if matches else None
+
+def _search_found(state: dict):
+    """What the search shows after a key: the match, kept as the last one;
+    with none, the last match still shown."""
+    search = state["prompt"]["search"]
+    match = search_match(state)
+    if match != None:
+        search["last"] = match
+    return match
+
+# The keys that, while Ctrl+R searches, take the match onto the line and
+# then do what they do there, as readline's do.
+_ACCEPT_THEN = ["left", "home", "ctrl-a", "ctrl-e", "end", "up", "ctrl-p", "down", "ctrl-n"]
+
+def _search_key(state: dict, key: str):
+    """A key while Ctrl+R searches: typed into the query (Backspace
+    shortens it); Ctrl+R an older match; Enter runs the command shown; → or
+    Tab puts it on the line to edit, and ←, Home, Ctrl+A/E, ↑ and ↓ put it
+    there and then move (`_ACCEPT_THEN`); Esc or Ctrl+C cancels, the line
+    (the draft) as it was."""
+    prompt = state["prompt"]
+    search = prompt["search"]
+    if key in ("esc", "ctrl-c"):
+        prompt["search"] = None
+        return None
+    if key == "ctrl-r":
+        if search["skip"] + 1 < len(_search_matches(state)):
+            search["skip"] += 1
+        _search_found(state)
+        return None
+    if key == "backspace":
+        search["query"] = search["query"][:-1]
+        search["skip"] = 0
+        _search_found(state)
+        return None
+    if key in ("enter", "right", "tab") or key in _ACCEPT_THEN:
+        shown = search["last"]
+        prompt["search"] = None
+        if shown == None:
+            return None
+        set_text(prompt["line"], shown[0])
+        prompt["recall_at"] = prompt["recall"].index(shown)
+        if key == "enter":
+            return _submit(state)
+        if key in ("up", "ctrl-p", "down", "ctrl-n"):
+            # From the match, as readline's history steps from it.
+            _recall(state, 1 if key in ("up", "ctrl-p") else -1)
+        elif key in _ACCEPT_THEN:
+            edit_key(prompt["line"], key)
+        return None
+    if len(key) == 1 or key.startswith("paste:"):
+        search["query"] += pasted_text(key[len("paste:"):]) if key.startswith("paste:") else key
+        search["skip"] = 0
+        _search_found(state)
+    return None
+
+# Commands a shell or a tool runs, which typed here say they are none of
+# aspect's (unless a task has the name).
+_SHELL_WORDS = ["cd", "ls", "pwd", "git", "bazel", "bazelisk", "make", "npm", "cat", "echo", "export"]
+
+def _var(state: dict):
+    """A name's value in the TUI's own environment, None where it is
+    unset: what `$NAME` expands to; `$PWD` the folder the command runs in
+    (the prompt's), not the one the TUI started in."""
+    env = state.get("env")
+    cwd = (state.get("prompt") or {}).get("cwd")
+
+    def var(name):
+        if name == "PWD" and cwd:
+            return cwd
+        return env.var(name) if env != None else None
+
+    return var
+
+def _generated(state: dict):
+    """A new value of one of bash's generated variables (`$RANDOM` and the
+    like, `std.env.generated_var`), None for any other name: what `$NAME`
+    expands to before the environment."""
+    env = state.get("env")
+    return lambda name: env.generated_var(name) if env != None else None
+
+# How long the prompt waits on `aspect describe` for another folder's
+# commands, and in what slices.
+_DESCRIBE_MS = 2000
+
+_DESCRIBE_SLICE_MS = 100
+
+def aspect_stamp(state: dict, root: str) -> str:
+    """When `root`'s `.aspect` folder last changed (a task file added or
+    removed), as a string to compare; "" for none."""
+    fs = state.get("fs")
+    meta = catch(lambda: fs.try_metadata(root + "/.aspect"))[1] if fs != None else None
+    return str(meta.modified) if meta != None else ""
+
+def _tasks(state: dict) -> dict:
+    """The first words of the commands where commands run: the TUI's own
+    (`command_words`, main.rs's, for the workspace it started in, while
+    that workspace's `.aspect` folder is as it was then,
+    `command_words_stamp`); else the folder's from `aspect describe`
+    there, waited on `_DESCRIBE_MS` at most (killed past it, as none),
+    read again when its workspace's `.aspect` folder changed (a task file
+    added or removed); empty where nothing says."""
+    prompt = state["prompt"]
+    cwd = prompt["cwd"]
+    b = state.get("browser") or {}
+    app = state.get("app") or {}
+    stamp = aspect_stamp(state, b.get("workspace") or cwd)
+    own = app.get("command_words")
+    if own != None and b.get("workspace") and b.get("workspace") == b.get("started_in") and stamp == app.get("command_words_stamp"):
+        return own
+    process, env = state.get("process"), state.get("env")
+    kept = prompt.setdefault("tasks", {})
+    if cwd in kept and kept[cwd][0] == stamp:
+        return kept[cwd][1]
+    names = {}
+    if process != None and env != None:
+        err, child = catch(lambda: process.command(env.current_exe()).args(["describe"]).current_dir(cwd).stdin("null").stdout("piped").stderr("null").spawn())
+        status = None
+        for _ in range(_DESCRIBE_MS // _DESCRIBE_SLICE_MS):
+            if err:
+                break
+            status = child.try_wait(timeout_ms = _DESCRIBE_SLICE_MS)
+            if status != None:
+                break
+        if not err and status == None:
+            catch(child.kill)
+            catch(child.wait)
+        elif not err and status.success:
+            err, out = catch(child.wait_with_output)
+            err, doc = catch(lambda: json.decode(out.stdout)) if not err else (err, None)
+            for c in ([] if err else doc.get("commands") or []):
+                words = (c.get("command") or "").split(" ")
+                if len(words) > 1:
+                    names[words[1]] = True
+    kept[cwd] = (stamp, names)
+    return names
+
+def _not_a_task(state: dict, word: str) -> tuple | None:
+    """What the prompt says of a first word that is a shell's or a tool's
+    command and names no task here (`_SHELL_WORDS`, `_tasks`), `(text,
+    short)` with its shorter forms (`say`'s), else None."""
+    if word not in _SHELL_WORDS or word in _tasks(state):
+        return None
+    if word == "cd":
+        return ("cd: ← ← opens Workspaces", ["← ← Workspaces"])
+    return ("%s: not an aspect task" % word, ["%s: not a task" % word, "not a task"])
+
+def _submit(state: dict):
+    """Run the line: what `prompt_key` returns for it, the line cleared and
+    what it was kept for the pane's block (`submitted`: the line, without
+    an `aspect` typed after the prompt's own, and the record it runs again,
+    if any). Its words are read as `read_command` reads them, `$NAME` and
+    `${NAME}` expanded for the run alone, bash's generated `$RANDOM` and
+    the like (`_generated`) before the TUI's environment: what is shown
+    and kept is the words as typed (`shown`). A shell's habit (a
+    pipe, another expansion, an unset variable, a command of a shell's or
+    a tool's) is said in the keys row, the line kept to edit, nothing run.
+    A line refused runs nothing and says why: `("no_run", why)`, the app's
+    block for it saying so, as `history` does too."""
+    prompt = state["prompt"]
+    text = line_text(prompt["line"])
+    got = read_command(text, tui_child.argv_home(state), _var(state), _generated(state))
+    if got["why"] != None and got["note"]:
+        say(prompt, got["why"], _NOTE_MS, warns = True, short = _REFUSAL_SHORT.get(got["why"], []))
+        return None
+    words, shown, why = got["run_argv"], got["typed_argv"], got["why"]
+    if why == None and words and not [w for w in _strip(words) if w != "--tui" and not w.startswith("--tui=")]:
+        # `aspect`, or `--tui`, alone: no command to run.
+        why = "aspect is open here: type the command after it (build //...)"
+    if why == None:
+        start = 1 if words and words[0] == "aspect" else 0
+        words, shown = words[start:], shown[start:]
+        if not words:
+            return None
+        habit = _not_a_task(state, words[0])
+        if habit != None:
+            say(prompt, habit[0], _NOTE_MS, warns = True, short = habit[1])
+            return None
+
+    # A run of the history's, recalled and not edited: its command as
+    # typed, secrets and all, which the line shown has redacted, its
+    # variables expanded anew (`history.command`, which tells the run its
+    # typed words and their values).
+    entry = prompt["recall"][prompt["recall_at"]] if prompt["recall"] != None and prompt["recall_at"] >= 0 else None
+    again = entry[1] if entry != None and entry[1] != None and entry[0] == text else None
+    if why == None and again == None and "<REDACTED>" in text:
+        why = "a secret the history redacted is in the line: recall it unedited to run it as typed, or type the secret"
+    typed = text.strip()
+    prompt["submitted"] = {"line": typed[len("aspect"):].lstrip(" ") if typed == "aspect" or typed.startswith("aspect ") else typed, "again": again}
+    prompt["recall"] = None
+    prompt["recall_at"] = -1
+    prompt["draft"] = ""
+    set_text(prompt["line"], "")
+    if why != None:
+        return ("no_run", why)
+    if words in (["exit"], ["quit"]):
+        return ("leave", None)
+    if words == ["history"]:
+        # Typed: its block says so (← opens History with no block).
+        return ("history", "typed")
+    opened = [w for w in words if w != "--tui" and not w.startswith("--tui=")]
+    if len(opened) == 3 and opened[:2] == ["history", "open"] and not opened[2].startswith("-"):
+        # Opened here, in place (app.axl's `_open_run`), not by a run that
+        # would ask for the terminal the TUI has; `--help` and the like go
+        # to the task.
+        return ("open", opened[2])
+    if again != None:
+        return ("run", dict(again, cwd = prompt["cwd"]))
+
+    # A `--tui` typed before `--` is nothing to the run (the TUI is open),
+    # so it is left out of both; one after it is the program's.
+    end = words.index("--") if "--" in words else len(words)
+    keep = [i for i, w in enumerate(words) if i >= end or (w != "--tui" and not w.startswith("--tui="))]
+    return ("run", typed_command(["aspect"] + [words[i] for i in keep], prompt["cwd"], typed_argv = ["aspect"] + [shown[i] for i in keep], values = got["values"]))
+
+def pasted_text(text: str) -> str:
+    """A paste as the line takes it: a backslash's line break joined, any
+    other line break a space."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\\\n", "")
+    return text.replace("\n", " ")
+
+def _running_key(state: dict, key: str):
+    """A key while a run goes (see the module docs)."""
+    prompt = state["prompt"]
+    if key == "ctrl-c":
+        interrupt_child(state)
+        prompt["stopped_ms"] = _now()
+        say(prompt, STOPPING_NOTE, 2000, short = ["stopping"])
+        return None
+    if key == "left":
+        return ("history", None)
+    if key == "?":
+        prompt["help"] = True
+        prompt["help_top"] = 0
+        return None
+    if key == "enter":
+        # Its view, whether or not it has its own: the header and its
+        # Output at least.
+        return ("view", None)
+    if key.startswith("paste:") and pasted_text(key[len("paste:"):]).strip():
+        say(prompt, _ONE_AT_A_TIME_NOTE, warns = True, short = ["one at a time"])
+        return None
+    say(prompt, _RUNNING_NOTE, warns = True, short = ["run in progress", "running", "busy"])
+    return None
+
+def prompt_key(state: dict, key: str):
+    """A key at the prompt (see the module docs); what the app does
+    for it, as `(what, record)`: `run` (start `record`), `history`
+    (`typed` where the line said it, else None), `view` (the run going's
+    view), `open` (`history open <id>`, `record` the ID), `leave`, `no_run`
+    (a line refused, `record` saying why); else
+    None. Any key ends the last one's note, but the
+    stop's while it lasts."""
+    prompt = state["prompt"]
+    now = _now()
+    if prompt["note"] != STOPPING_NOTE:
+        prompt["note"] = ""
+        prompt["note_until"] = None
+    if prompt["help"]:
+        # ↑↓ and the page keys scroll the keys' list; any other closes it.
+        page = max(1, prompt.get("help_height", 10) - 1)
+        step = {"up": -1, "k": -1, "wheel-up": -1, "down": 1, "j": 1, "wheel-down": 1, "pageup": -page, "pagedown": page}.get(key)
+        if step != None:
+            prompt["help_top"] = max(0, prompt.get("help_top", 0) + step)
+        elif not key.startswith("mouse-"):
+            prompt["help"] = False
+        return None
+    if child_running(state):
+        return _running_key(state, key)
+    if prompt["search"] != None:
+        return _search_key(state, key)
+    if key in ("tab", "shift-tab"):
+        return None
+    had = bool(prompt["line"]["chars"])
+    emptied = prompt["emptied"]
+    prompt["emptied"] = False
+    if key != "ctrl-c":
+        prompt["ctrl_c_ms"] = None
+    if key != "esc":
+        prompt["esc_ms"] = None
+    if key == "ctrl-c":
+        if had:
+            _clear_line(state)
+            prompt["emptied"] = True
+            return None
+        if prompt["stopped_ms"] != None and now - prompt["stopped_ms"] <= AFTER_STOP_MS:
+            # The stop's, not a first of two that leave.
+            return None
+        if prompt["ctrl_c_ms"] != None and now - prompt["ctrl_c_ms"] <= _AGAIN_MS:
+            return ("leave", None)
+        prompt["ctrl_c_ms"] = now
+        say(prompt, _AGAIN_NOTE, _AGAIN_MS, warns = True, short = ["^C again"])
+        return None
+    if key == "ctrl-d" and not had:
+        return ("leave", None)
+    if key == "esc":
+        if had and prompt["esc_ms"] != None and now - prompt["esc_ms"] <= _ESC_ESC_MS:
+            _clear_line(state)
+            prompt["esc_ms"] = None
+            prompt["emptied"] = True
+        else:
+            prompt["esc_ms"] = now
+        return None
+    if key == "left" and not had:
+        if emptied:
+            # The key before emptied the line: ← again for History.
+            say(prompt, _LEFT_AGAIN_NOTE, warns = True, short = ["← again"])
+            return None
+        return ("history", None)
+    if key == "?" and not had:
+        prompt["help"] = True
+        prompt["help_top"] = 0
+        return None
+    if key == "ctrl-l":
+        state["drawn"] = None
+        return None
+    if key == "ctrl-r":
+        prompt["search"] = {"query": "", "skip": 0, "last": None}
+        _search_found(state)
+        return None
+    if key == "enter":
+        return _submit(state)
+    if key in ("up", "ctrl-p"):
+        _recall(state, 1)
+        return None
+    if key in ("down", "ctrl-n"):
+        _recall(state, -1)
+        return None
+    if key.startswith("paste:"):
+        edit_key(prompt["line"], "paste:" + pasted_text(key[len("paste:"):]))
+    else:
+        edit_key(prompt["line"], key)
+    prompt["emptied"] = had and not prompt["line"]["chars"]
+    return None
+
+def prompt_frame(state: dict):
+    """Each frame: a note said long enough goes."""
+    prompt = state["prompt"]
+    if prompt["note_until"] != None and _now() > prompt["note_until"]:
+        prompt["note"] = ""
+        prompt["note_until"] = None
+
+def _styled(parts: list, cols: int) -> str:
+    """`parts`, each `(style, text)`, as one row `cols` cells wide: their
+    text fitted as plain text (`fit` would count a style's escapes as
+    cells), then each part's piece of it in its style."""
+    fitted = fit("".join([text for _, text in parts]), cols)
+    out = ""
+    at = 0
+    for style, text in parts:
+        piece = fitted[at:at + len(text)]
+        out += style + piece + _RESET if style and piece else piece
+        at += len(text)
+    return out + fitted[at:]
+
+def _boxed(content: str, cols: int) -> str:
+    """A row of the prompt's box: `content` (drawn, `cols - 4` cells or
+    fewer) between its muted sides, padded to the box's width."""
+    pad = max(0, cols - 4 - text_width(_plain(content)))
+    return _c("muted") + "│" + _RESET + " " + content + _RESET + " " * pad + " " + _c("muted") + "│" + _RESET
+
+def _plain(text: str) -> str:
+    return term_text.plain(text)
+
+def _running_row(state: dict, cols: int) -> str:
+    """The box's row while a run goes: its command after `⬢ aspect`, as
+    its header names it (`task`: typed, its words before the first flag
+    until the run says its command redacted), and at its right end the
+    spinner and how far it is (`▶`'s words in its block: its actions done,
+    else its phase) and how long its task has gone, from the task's start
+    (no time while it is starting, `task_elapsed_ms`)."""
+    run = tui_child.child_run(state)
+    spin = tui_actions.spinner_glyph(run["now_ms"])
+    task = printable(run.get("task") or "", keep = "")
+    status = tui_actions.phase_status(run, False)
+    what = status[0] if status else (run.get("phase") or "running")
+    right = spin + " " + _plain(what)
+    ran = tui_child.task_elapsed_ms(run)
+    if ran != None:
+        right += " · " + term_text.elapsed(ran)
+    inner = cols - 4
+    room = max(0, inner - text_width(right) - 2)
+    left = fit("⬢ aspect " + task, room).rstrip(" ") if room > 9 else ""
+    gap = max(1, inner - text_width(left) - text_width(right))
+    if not left:
+        right = fit(right, inner)
+        gap = 0
+    drawn = (_c("accent") + left[:1] + _RESET + _c("muted") + left[1:] + _RESET if left else "") + " " * gap + _c("accent") + right[:1] + _RESET + right[1:]
+    return _boxed(drawn, cols)
+
+def _search_row(state: dict, cols: int) -> str:
+    """Ctrl+R's row, readline's way: `(search) 'query': ` and the command
+    it matches, the match lit; `(no match)` with the last match still
+    shown when the query matches nothing, but for no query yet, which is
+    only `(search) '': `."""
+    search = state["prompt"]["search"]
+    query = shown_text(search["query"])
+    match = search_match(state)
+    shown = search["last"]
+    head = ("(search)" if match != None or not query else "(no match)") + " '" + query + "': "
+    text = shown_text(shown[0]) if shown != None else ""
+    at = text.find(query) if match != None and query else -1
+    if at < 0:
+        return _styled([(_c("muted"), head), ("", text)], cols)
+    return _styled([(_c("muted"), head), ("", text[:at]), (_c("accent") + _BOLD, query), ("", text[at + len(query):])], cols)
+
+def foot_keys(state: dict) -> list:
+    """The keys row's keys, `(label, rank)` as `fit_ranked` takes them, for
+    what has the keys (`_foot_keys`), named as this machine's keyboard
+    names them (`key_names`: `fn↑↓` on a Mac)."""
+    return [(tui_runs_list.key_names(state, label), rank) for label, rank in _foot_keys(state)]
+
+def _foot_keys(state: dict) -> list:
+    """`foot_keys` as a PC keyboard names them, for what has the keys:
+    Ctrl+R's search; the pane (⌥↑), a run going or not; a run going; a
+    recalled line; a line typed, where ← and → move the cursor; else the
+    empty prompt."""
+    if state["prompt"]["search"] != None:
+        return [("Enter run", -1), ("^R older", 1), ("→ edit", 2), ("Esc cancel", -1)]
+    pane = state.get("main_pane") or {}
+    if pane.get("focused"):
+        return [("↑↓ runs", 0), ("Enter view", 0), ("Esc prompt", 1), ("← history", 2), ("PgUp PgDn Home End scroll", 5)]
+    if child_running(state):
+        return [("Enter view", -1), ("^C stop", -1), ("← history", 1)]
+    if recalled_block(state) != None:
+        return [("Enter run", 0), ("⌥↑ its run", 0), ("↑↓ older/newer", 1)]
+    if state["prompt"]["line"]["chars"]:
+        return [("Enter run", -1), ("↑↓ recall", 1), ("^R search", 3), ("PgUp PgDn scroll", 5)]
+    return [("← history", -1), ("⌥↑ runs", 1), ("^R search", 3), ("PgUp PgDn scroll", 5)]
+
+def foot_note(state: dict) -> tuple:
+    """What the keys row says at its right end, `(text, role, short)`: the
+    last key's note (the prompt's, else a screen's, `live_note`) and its
+    shorter forms (`say`'s `short`), in the warning colour where it says
+    what was typed or pressed did nothing or asks for a second press
+    (`note_warns`, a screen's `note_role`); else, scrolled up, how to get
+    back to the newest; else nothing."""
+    prompt = state["prompt"]
+    if prompt["note"]:
+        return (prompt["note"], "warning" if prompt["note_warns"] else "strong", prompt.get("note_short") or [])
+    note = _live_note(state)
+    if note:
+        return (note, tui_log.note_role(state), state.get("note_short") or [])
+    pane = state.get("main_pane") or {}
+    if pane.get("top") != None and pane["top"] < pane.get("last", 0):
+        return ("↓ newer · ^End", "muted", [])
+    return ("", "", [])
+
+def _place_parts(state: dict) -> tuple:
+    """`place`'s `(folder, branch, from_text, away)`: the folder as
+    `away_name` names it, its branch (or ""), and the `from ~/ws1` after a
+    switch (or None)."""
+    b = state.get("browser") or {}
+    away = tui_runs_list.header_away(state)
+    folder = tui_runs_list.away_name(state, state["prompt"]["cwd"])
+    branch = printable(b.get("branch") or "", keep = "")
+    left = (state.get("app") or {}).get("visited", [])[1:2] if away else []
+    from_text = ("from " + tui_child.home_short(state, left[0])) if left else None
+    return (folder, branch, from_text, away)
+
+def place(state: dict) -> tuple:
+    """Where commands run, as the box's top border names it, `(text,
+    away)`: the folder (home as `~`), its git branch, and after a switch
+    into another workspace the one left (`· from ~/ws1`, workspaces.axl's
+    `visited`); `away` while it is another than the TUI started in, which
+    the border draws in the warning colour."""
+    folder, branch, from_text, away = _place_parts(state)
+    return (" · ".join([p for p in (folder, branch, from_text) if p]), away)
+
+def _top_border(state: dict, cols: int) -> str:
+    """The box's top border, the place at its right end (`place`): where
+    it does not fit, as History's header fits its own (`header_parts`):
+    the `from` a switch adds dropped, then the branch, then the folder cut
+    from the left, its ` (switched)` kept at its end (`cut_name`), so the
+    folder commands run in is the last to go."""
+    text, away = place(state)
+    room = max(0, cols - 6)
+    folder, branch, from_text, _ = _place_parts(state)
+    if text_width(text) > room:
+        text = " · ".join([p for p in (folder, branch) if p])
+    if text_width(text) > room:
+        text = tui_runs_list.cut_name(state, state["prompt"]["cwd"], room) if room > 0 else ""
+    label = (" " + text + " ") if text else ""
+    fill = max(0, cols - 3 - text_width(label))
+    drawn = (_c("warning") if away else _c("muted")) + label + _RESET if label else ""
+    return _c("muted") + "╭" + "─" * fill + _RESET + drawn + _c("muted") + "─╮" + _RESET
+
+def _bottom_border(cols: int) -> str:
+    return _c("muted") + "╰" + "─" * max(0, cols - 2) + "╯" + _RESET
+
+# How many rows the box's line grows to, wrapped.
+_LINE_ROWS = 5
+
+# What an empty pane's prompt shows after `aspect`, dimmed.
+_PLACEHOLDER = "build //..."
+
+def _line_rows(state: dict, cols: int) -> list:
+    """The box's rows for the line: `⬢ aspect` (the mark in the accent,
+    `aspect` muted), then the line typed, wrapped onto as many as
+    `_LINE_ROWS` rows, the cursor's in sight; on an empty line in a pane
+    with no run in it (the welcome card and a switch's line are none), a
+    dimmed example (`_PLACEHOLDER`) after the cursor."""
+    prompt = state["prompt"]
+    inner = cols - 4
+    head = _c("accent") + "⬢" + _RESET + _c("muted") + " aspect" + _RESET + " "
+    blocks = (state.get("main_pane") or {}).get("blocks") or []
+    ran = [b for b in blocks if b["kind"] not in ("card", "switch")]
+    if not prompt["line"]["chars"] and not ran:
+        on, off = cursor_colour()
+        example = _PLACEHOLDER[:max(0, inner - 10)]
+        return [_boxed(head + on + _c("muted") + example[:1] + _RESET + off + _c("muted") + example[1:] + _RESET, cols)]
+    rows, start = line_rows(prompt["line"], max(1, inner - 9), max(1, inner), _LINE_ROWS)
+    return [_boxed((head if start == 0 and i == 0 else "") + r, cols) for i, r in enumerate(rows)]
+
+# How each screen goes back to the workspace a switch left: from the pane,
+# ← to History, ← to Workspaces, Enter on it; from History one ← fewer;
+# from Workspaces Enter alone. The run view has none of these keys. Each
+# without `goes back` where the path would keep less than `PATH_MIN_CELLS`.
+_BACK_KEYS = {"pane": "← ← Enter goes back", "history": "← Enter goes back", "workspaces": "Enter goes back"}
+
+# What the notice says before the path a switch left.
+_SWITCHED_FROM = "switched from"
+
+def _notice_parts(state: dict, screen: str | None) -> tuple | None:
+    """The notice's `(path, keys)`: the folder a switch left
+    (`switched_from` in the app's state, home as `~`) and how `screen` goes
+    back (`_BACK_KEYS`, "" on the run view); None without one."""
+    left = (state.get("app") or {}).get("switched_from")
+    if not left:
+        return None
+    return (tui_child.home_short(state, left), _BACK_KEYS.get(screen) or "")
+
+def notice(state: dict, screen: str | None = "pane") -> str | None:
+    """What `screen` (`pane`, `history`, `workspaces`, `run_view`) says
+    until it no longer holds: after a switch into another workspace, that
+    it switched (`switched_from` in the app's state, which the next
+    command clears) and how to go back from there, where its keys go back;
+    None without one."""
+    parts = _notice_parts(state, screen)
+    if parts == None:
+        return None
+    path, keys = parts
+    return _SWITCHED_FROM + " " + path + (" · " + keys if keys else "")
+
+def notice_row(state: dict, cols: int, screen: str | None = "pane") -> str | None:
+    """`notice` as `screen` shows it, `cols` wide: ` ! ` in the warning
+    colour, then the words, muted; where it does not fit, its path cut
+    from the left (`…` and its end), keeping at least `PATH_MIN_CELLS`
+    cells, its keys without `goes back` before that (`· ← ← Enter`), the
+    words kept whole. None without one."""
+    parts = _notice_parts(state, screen)
+    if parts == None:
+        return None
+    path, keys = parts
+    for said in [keys, keys.removesuffix(" goes back")]:
+        after = (" · " + said) if said else ""
+        room = cols - 3 - text_width(_SWITCHED_FROM + " " + after)
+        if room >= min(term_text.PATH_MIN_CELLS, text_width(path)):
+            break
+    if text_width(path) > room:
+        path = ("…" + term_text.tail(path, max(1, room - 1)))
+    return _styled([("", " "), (_c("warning"), "!"), ("", " "), (_c("muted"), _SWITCHED_FROM + " " + path + after)], cols)
+
+def _question_mark_types(state: dict) -> bool:
+    """Whether `?` types a character now: into Ctrl+R's search, or onto a
+    line typed or recalled (`?` lists the keys only on an empty line)."""
+    prompt = state["prompt"]
+    return prompt["search"] != None or bool(prompt["line"]["chars"])
+
+def keys_row(state: dict, cols: int) -> str:
+    """The keys row under the box and its notice: the keys for what has
+    them (`foot_keys`, as many as fit, and `? keys` but where `?` types a
+    character, `_question_mark_types`), the note at its
+    right end (`foot_note`), cut to leave the keys their narrowest whole
+    beside its shortest form (`ranked_min_width`, `note_room`: `stopping`
+    after ^C); a warning only those the row never drops and
+    `? keys`, `floor_width`), none where fewer than `MIN_NOTE` cells of
+    it would show (`fit_note`)."""
+    note, role, short = foot_note(state)
+    parts = foot_keys(state)
+    with_help = not _question_mark_types(state)
+
+    # A warning is cut only to leave the keys the row never drops.
+    floor = tui_runs_list.floor_width(parts, with_help) if role == "warning" else tui_runs_list.ranked_min_width(parts, cols, with_help, tui_runs_list.note_room(short))
+    tag = tui_runs_list.fit_note(note, max(0, cols - floor), short, role == "warning")
+    room = max(0, cols - text_width(tag))
+    keys = tui_runs_list.fit_ranked(parts, room, with_help).rstrip(" ")
+    return _styled([(_c("muted"), fit(keys, room)), (_c(role) if role else "", tag)], cols)
+
+def keys_screen(state: dict, cols: int, rows: int) -> list:
+    """The keys' list (`?`, `PROMPT_HELP`, named as this machine's keyboard
+    names them, `help_list`) on the whole screen, `cols` by `rows`: in a
+    box headed `Keys`, scrolled from `help_top` (↑↓, PgUp and PgDn), a
+    last row counting what is below; the keys row saying how to close it
+    (`help_hint`, shortened to leave a note room: `help_floor`), the last
+    note (a copy's) at its right end. The pane under it is left as it
+    was."""
+    prompt = state["prompt"]
+    entries = tui_runs_list.help_list(state, [("", PROMPT_HELP)])[0][1]
+
+    keys_w = tui_runs_list.help_keys_width([k for k, _ in entries], cols - 4)
+    listed = [_styled([("", " " + fit(tui_runs_list.help_keys_fitted(k, keys_w), keys_w) + " "), (_c("muted"), what)], cols - 4) for k, what in entries]
+    height = max(1, rows - 3)
+    prompt["help_height"] = height
+    top = max(0, min(prompt.get("help_top", 0), max(0, len(listed) - height)))
+    prompt["help_top"] = top
+    shown = listed[top:top + height]
+    if len(listed) - top > height:
+        shown = shown[:-1] + [_styled([(_c("muted"), " … %d more: ↓" % (len(listed) - top - height + 1))], cols - 4)]
+    head = _c("muted") + "╭─ " + _RESET + _c("strong") + "Keys" + _RESET + " " + _c("muted") + "─" * max(0, cols - 9) + "╮" + _RESET
+    out = [head] + [_boxed(r, cols) for r in shown] + [_boxed("", cols)] * (height - len(shown)) + [_bottom_border(cols)]
+
+    # The keys row, the last note at its right end (a copy's), as the
+    # prompt's own keys row has it.
+    keys = tui_runs_list.key_names(state, " ↑↓ PgUp PgDn scroll · any other key closes")
+    note, role, short = foot_note(state)
+    floor = tui_runs_list.help_floor(keys, cols, note if role != "muted" else "", short, role == "warning")
+    tag = tui_runs_list.fit_note(note, max(0, cols - floor), short, role == "warning") if role != "muted" else ""
+    hint = tui_runs_list.help_hint(keys, cols - text_width(tag))
+    return out + [_styled([(_c("muted"), fit(hint, cols - text_width(tag))), (_c(role) if tag else "", tag)], cols)]
+
+def prompt_rows(state: dict, cols: int) -> list:
+    """The prompt's rows, redrawn every frame at the foot of the main
+    screen: the box, its top border naming the place (`_top_border`), its
+    line or lines (the line and its cursor, wrapped, `_line_rows`; Ctrl+R's
+    search; while a run goes, its command and how far it is,
+    `_running_row`); its notice (`notice_row`); and the keys row
+    (`keys_row`). Which rows are the box's (`prompt_box`: its first and
+    last) is kept for a selection to leave its frame out."""
+    prompt = state["prompt"]
+    if child_running(state):
+        lines = [_running_row(state, cols)]
+    elif prompt["search"] != None:
+        lines = [_boxed(_search_row(state, cols - 4), cols)]
+    else:
+        lines = _line_rows(state, cols)
+    row = notice_row(state, cols)
+    below = ([row] if row != None else []) + [keys_row(state, cols)]
+    rows = []
+    state["prompt_box"] = (len(rows), len(rows) + len(lines) + 1)
+    rows.append(_top_border(state, cols))
+    rows += lines
+    rows.append(_bottom_border(cols))
+    return rows + below
+
+tui_prompt = namespace(
+    RUNNING_ONLY_NOTES = [STOPPING_NOTE, _RUNNING_NOTE, _ONE_AT_A_TIME_NOTE],
+    AFTER_STOP_MS = AFTER_STOP_MS,
+    forget_recall = forget_recall,
+    notice = notice,
+    notice_row = notice_row,
+    testonly_top_border = _top_border,
+    testonly_STOPPING_NOTE = STOPPING_NOTE,
+    place = place,
+    foot_keys = foot_keys,
+    foot_note = foot_note,
+    recalled_block = recalled_block,
+    new_prompt = new_prompt,
+    prompt_frame = prompt_frame,
+    prompt_key = prompt_key,
+    aspect_stamp = aspect_stamp,
+    keys_screen = keys_screen,
+    prompt_rows = prompt_rows,
+    say = say,
+    testonly_keys_row = keys_row,
+    testonly_pasted_text = pasted_text,
+    testonly_recalled = _recalled,
+    testonly_running_row = _running_row,
+)

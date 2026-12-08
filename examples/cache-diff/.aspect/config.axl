@@ -1,6 +1,8 @@
-# Self-contained example config: no extra Bazel flags, so a plain
-# `bazel test` baseline and `aspect cache diff` probe compute identical action
-# digests (the cache keys must match). The aspect-cli repo's own config.axl
-# injects redaction-test --action_env flags; this isolates the example from them.
+# This example adds no Bazel flags of its own. Config files stack from the
+# Aspect root down, so inside the aspect-cli checkout the repo's own
+# `.aspect/config.axl` applies here too and injects redaction-test
+# `--action_env` flags: seed the baseline with `aspect test`, not a plain
+# `bazel test`, so the baseline and the `aspect cache diff` probe compute the
+# same action digests (the cache keys must match).
 def config(ctx):
     pass

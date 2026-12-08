@@ -1,0 +1,735 @@
+"""The TUI's mouse and links: link spans, selection and copy, peeks,
+and opening a file or a web link (`mouse_key`)."""
+
+load("@std//base64.axl", "base64")
+load("@std//theme.axl", "theme")
+load("@std//time.axl", "monotonic")
+load("./log.axl", "tui_log")
+load("./run_view.axl", "tui_run_view")
+load("../lib/failure_records.axl", "failure_records")
+load("../lib/history_records.axl", "unlinked_under")
+load("../lib/term_text.axl", "term_text")
+
+_c = term_text.c
+_cell_slice = term_text.cell_slice
+_cells = term_text.cells
+_cut_escaped = term_text.cut_escaped
+_escape_state = term_text.escape_state
+_RESET = term_text.RESET
+_widths = term_text.widths
+_text_width = term_text.text_width
+_wrap_line = term_text.wrap_line
+_log_paths = failure_records.record_logs
+_say_note = tui_log.say_note
+_toggle_fold = tui_log.toggle_fold
+_keep_view = tui_run_view.keep_view
+_back_to = tui_run_view.back_to
+_show_tab = tui_run_view.show_tab
+
+# The link under the pointer is lit in its text (`link.hover`), a
+# selection in its background (`selection`): each turned off alone, so
+# the rest of the cell's colour stays.
+_NO_FOREGROUND = "\x1b[39m"
+
+_NO_BACKGROUND = "\x1b[49m"
+
+def _selection_colour(state: dict) -> tuple:
+    """How a selection is drawn, `(on, off)`: its background, or where the
+    theme draws it otherwise (reverse, at 16 colours or in `mono`), that,
+    then a full reset."""
+    bg = theme.bg("selection", stream = True)
+    return (bg, _NO_BACKGROUND) if bg else (_c("selection"), _RESET)
+
+def _hover_colour(state: dict) -> tuple:
+    """How the link under the pointer is drawn, `(on, off)`, as a
+    selection's is."""
+    fg = theme.fg("link.hover", stream = True)
+    return (fg, _NO_FOREGROUND) if fg else (_c("link.hover"), _RESET)
+
+# How a link the console made is drawn: an OSC 8 link, which a terminal
+# with the mouse opens on a click, underlined so it shows as one where the
+# terminal does not draw them (Terminal.app).
+_UNDERLINE = "\x1b[4m"
+
+_NO_UNDERLINE = "\x1b[24m"
+
+def _peek_paint(highlighted: str) -> typing.Callable:
+    """A colour for `_box_row` drawing a peek's row: its highlighted line,
+    as wide as the text `fit` kept of it (its `…` too)."""
+
+    def paint(shown: str) -> str:
+        cut = shown.endswith("…")
+        return _cut_escaped(highlighted, _text_width(shown) - (1 if cut else 0)) + ("…" if cut else "")
+
+    return paint
+
+# How many lines a peek reads around the line it shows, and before them for
+# the highlighter to start a comment or a string where the file does.
+_PEEK_LINES = 5000
+
+_PEEK_CONTEXT = 40
+
+def peek_gutter(text: str) -> int:
+    """The cells before the code on a peek's row `text`: its mark, its
+    line's number (padded to five, longer past 99999) and their two-space
+    gap (`▸  100  `, ` 123456  `); 0 for a row with none."""
+    rest = text[1:]
+    digits = rest.lstrip(" ")
+    lead = len(rest) - len(digits)
+    n = 0
+    for c in digits.elems():
+        if not c.isdigit():
+            break
+        n += 1
+    return 1 + lead + n + 2 if n and digits[n:n + 2] == "  " else 0
+
+def peek_pieces(text: str, width: int) -> list:
+    """A peek's row `text` wrapped to `width` cells as `wrap_line` gives
+    its rows, `(piece, start)`, each row past the first starting at the
+    code's column, its gutter blank before it (`peek_gutter`)."""
+    gutter = peek_gutter(text)
+    if not gutter or len(text) <= gutter or width <= gutter + 1:
+        return _wrap_line(text, width)
+    pieces = _wrap_line(text[gutter:], width - gutter)
+    return [(text[:gutter] + pieces[0][0], 0)] + [(" " * gutter + piece, gutter + at) for piece, at in pieces[1:]]
+
+# What a peek highlights, at most: past it (generated or minified code) the
+# lines are shown plain, as highlighting them would hold the screen.
+_HIGHLIGHT_BYTES = 512 * 1024
+
+_HIGHLIGHT_LINE = 1000
+
+def highlightable(lines: list) -> bool:
+    """Whether `lines` are few and short enough to highlight at once."""
+    total = 0
+    for text in lines:
+        if len(text) > _HIGHLIGHT_LINE:
+            return False
+        total += len(text) + 1
+        if total > _HIGHLIGHT_BYTES:
+            return False
+    return True
+
+def open_peek(state: dict, path: str, line: int) -> bool:
+    """Show `path` in the console pane around `line` (`_PEEK_LINES` of it),
+    highlighted (unless too large to, `highlightable`), numbered, `line`
+    marked and in the middle; `o` opens it in the editor. Each line is
+    drawable, as a log's: escapes stripped, a carriage return's redraw
+    resolved, other controls dropped, a tab two spaces. Whether it could be
+    read (a directory, a binary file past reading, cannot)."""
+    fs = state.get("fs")
+    syntax = state.get("syntax")
+    if fs == None or _linked_out(state, path):
+        return False
+    span = _PEEK_LINES
+    first = max(1, line - span // 4)
+    start = max(1, first - _PEEK_CONTEXT)
+    got = fs.try_read_lines(path, start, (first - start) + span)
+    if got == None:
+        return False
+    lines, more = got
+    ansi, controls = state.get("ansi"), state.get("controls")
+    clean = []
+    for text in lines:
+        if ansi != None:
+            text = ansi.replace(text, "")
+        text = text.rstrip("\r").rpartition("\r")[2].replace("\t", "  ")
+        if controls != None:
+            text = controls.replace(text, "")
+        clean.append(text)
+    lines = clean
+    env = state.get("env")
+    truecolor = env != None and (env.var("COLORTERM") or "") in ("truecolor", "24bit")
+    hl = syntax.highlight(lines, path, truecolor = truecolor) if syntax != None and highlightable(lines) else lines
+    plain = []
+    painted = []
+    for i in range(first - start, len(lines)):
+        n = start + i
+        mark = "▸" if n == line else " "
+        number = " " * max(0, 5 - len(str(n))) + str(n)
+        plain.append(mark + number + "  " + lines[i])
+        painted.append((_c("marker") + "▸" + _RESET if n == line else " ") + _c("border") + number + "  " + _RESET + hl[i])
+    if not plain:
+        plain, painted = ["(line %d is past the end of the file)" % line], ["(line %d is past the end of the file)" % line]
+    name = path.rpartition("/")[2]
+    _keep_view(state)
+    state["view"] = {"title": "%s:%d" % (name, line), "lines": plain, "hl": painted, "cut": more, "record": None, "path": path, "line": line, "peek": True, "marked": line - first}
+    state["search"]["back"] = -1
+    state["focus"] = "output"
+
+    # The line in the middle of the pane: under it the whole lines that fit
+    # in half of it, as many rows as each is drawn in (wrapped, unless `w`
+    # cut them; a row each before a frame has given the width), so the
+    # line itself stays in sight however long they are.
+    end = line - first
+    rows = 0
+    for below in range(end + 1, len(plain)):
+        more = len(peek_pieces(plain[below], max(1, state["cols"] - 4))) if state.get("cols") and state.get("wrap", True) else 1
+        if rows + more > state.get("page_h", 20) // 2:
+            break
+        end = below
+        rows += more
+    state["scroll"] = max(0, len(plain) - 1 - end)
+    return True
+
+def link_spans(row: str, url: str) -> list:
+    """The cells `(start, end)` of each OSC 8 link to `url` drawn in `row`."""
+    out = []
+    at = 0
+    esc = 0
+    seq = []
+    current = ""
+    start = 0
+    for c in row.codepoints():
+        if esc != 0 or c == 0x1b:
+            seq.append(chr(c))
+            esc = _escape_state(esc, c)
+            if esc == 0:
+                text = "".join(seq)
+                seq = []
+                if text.startswith("\x1b]8;"):
+                    if current == url and start < at:
+                        out.append((start, at))
+                    current = text[len("\x1b]8;"):].rstrip("\x07").removesuffix("\x1b\\").partition(";")[2]
+                    start = at
+            continue
+        at += 1 if c < 0x0300 else _cells(c)
+    if current == url and start < at:
+        out.append((start, at))
+    return out
+
+def link_at(row: str, col: int) -> str | None:
+    """The URL of the OSC 8 link drawn at cell `col` of `row`, or None."""
+    at = 0
+    esc = 0
+    seq = []
+    url = ""
+    for c in row.codepoints():
+        if esc != 0 or c == 0x1b:
+            seq.append(chr(c))
+            esc = _escape_state(esc, c)
+            if esc == 0:
+                text = "".join(seq)
+                seq = []
+                if text.startswith("\x1b]8;"):
+                    body = text[len("\x1b]8;"):].rstrip("\x07").removesuffix("\x1b\\")
+                    url = body.partition(";")[2]
+            continue
+        n = 1 if c < 0x0300 else _cells(c)
+        if url and at <= col and col < at + n:
+            return url
+        at += n
+    return None
+
+def link_marks(text: str, links: list | None, room: int) -> list:
+    """`links` (`[start, end, url]` by character of `text`) as `mark_cells`
+    marks in cells, as `fit` draws `text` (a tab as two spaces), clipped to
+    `room` cells."""
+    if not links:
+        return []
+    cells = [0]
+    for c, n in _widths(text):
+        cells.append(cells[-1] + (2 if c == 0x09 else n))
+    marks = []
+    for start, end, url in sorted(links):
+        if start >= len(text) or end > len(text) or start >= end:
+            continue
+        c0, c1 = cells[start], min(cells[end], room)
+        if c0 < c1 and (not marks or c0 >= marks[-1][1]):
+            # A web page's link in the theme's `link`; a file's underlined
+            # alone, in the line's own colour.
+            web = url.startswith("http://") or url.startswith("https://")
+            on = _UNDERLINE + (_c("link") if web else "")
+            off = _NO_UNDERLINE + (_NO_FOREGROUND if web else "")
+            marks.append((c0, c1, "\x1b]8;;" + url + "\x1b\\" + on, off + "\x1b]8;;\x1b\\", on))
+    return marks
+
+def selection_rows(state: dict, cols: int) -> list:
+    """The selection as `(row, start, end)` in cells, its rows in order:
+    from where the drag began to where it is, across rows as text reads,
+    within the console pane's text when it began there; a box's frame
+    (`framed`: the prompt's, its border rows and sides) left out."""
+    sel = state.get("select")
+    if sel == None or not sel["dragged"]:
+        return []
+    a, b = sel["from"], sel["to"]
+    if (a[1], a[0]) > (b[1], b[0]):
+        a, b = b, a
+    left, right = sel["bounds"]
+    top, bottom = sel.get("rows", (0, 1 << 30))
+    framed = state.get("framed") or {}
+    out = []
+    for row in range(max(a[1], top), min(b[1], bottom) + 1):
+        start = a[0] if row == a[1] else left
+        end = b[0] + 1 if row == b[1] else right
+        start, end = max(start, left), min(end, right)
+        if row in framed:
+            # A box's border is no text; its sides are none either.
+            if framed[row] == None:
+                continue
+            start, end = max(start, framed[row][0]), min(end, framed[row][1])
+        if start < end:
+            out.append((row, start, end))
+    return out
+
+def selected_text(state: dict, cols: int) -> str:
+    """What the selection covers, as the rows were drawn: each row's
+    trailing spaces dropped, as a terminal trims them, but for a row a
+    wrapped line goes on from where the selection goes on to the next
+    row, which ends where its text does (`wrap_ends`: a space there is
+    the line's; the padding past it, after a 2-cell character or a word
+    moved to the next row, is not), with the spaces it ends with that are
+    not drawn (`wrap_tails`); and a wrapped line's rows joined again, a
+    peek's or a tab's without the blank they are indented by (`continued`
+    gives it)."""
+    frame = state.get("frame") or []
+    continued = state.get("continued", {})
+    ends = state.get("wrap_ends", {})
+    tails = state.get("wrap_tails", {})
+    lines = []
+    selected = selection_rows(state, cols)
+    rows = {row: True for row, _, _ in selected}
+    for row, start, end in selected:
+        if row < len(frame):
+            plain = state["ansi"].replace(frame[row], "") if state.get("ansi") != None else frame[row]
+            goes_on = row + 1 in continued and row + 1 in rows
+            tail = ""
+            if goes_on and row in ends:
+                tail = tails.get(row, "") if end >= ends[row] else ""
+                end = min(end, ends[row])
+            text = (_cell_slice(plain, start, end, overhang = True) if start < end else "") + tail
+            if not goes_on:
+                text = text.rstrip(" ")
+            if lines and row in continued:
+                # A wrapped line's next row: the same line.
+                indent = continued[row] if type(continued[row]) == "int" else 0
+                lines[-1] += text[min(indent, len(text) - len(text.lstrip(" "))):]
+            else:
+                lines.append(text)
+    return "\n".join(lines)
+
+def _remote(env) -> bool:
+    """Whether the TUI runs in an SSH session, as the CLI tells one
+    (axl-runtime's `ssh::in_ssh_session`): one of SSH's variables set to
+    a value."""
+    return env != None and [k for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY") if env.var(k)] != []
+
+def copy_text(state: dict, text: str) -> str:
+    """Put `text` on the clipboard: by OSC 52 with the next frame, which a
+    terminal that allows it takes (over SSH too), and on this machine's own
+    (`pbcopy`, `wl-copy`, `xclip`, `xsel`, the first there that takes it)
+    unless it is a remote session. What happened, for the keys row: only
+    OSC 52's hope where no tool took it, as over SSH, where OSC 52 is all
+    that is sent."""
+    state["osc"] = "\x1b]52;c;" + base64.encode(text) + "\x07"
+    process = state.get("process")
+    if process == None:
+        return "copied"
+    if _remote(state.get("env")):
+        return _OSC_52_ONLY
+    env = state["env"]
+    wayland = env.var("WAYLAND_DISPLAY") != None
+    x11 = env.var("DISPLAY") != None
+    for argv in (["pbcopy"], ["wl-copy"] if wayland else [], ["xclip", "-selection", "clipboard"] if x11 else [], ["xsel", "--clipboard", "--input"] if x11 else []):
+        if argv and process.which(argv[0]) != None:
+            child = _detached(state, process.command(argv[0]).args(argv[1:]).stdin("piped").stdout("null").stderr("null"))
+            stdin = child.stdin()
+
+            # One that exits at once without reading it all says by its
+            # exit status alone.
+            catch(lambda: stdin.write(text))
+            catch(stdin.close)
+            status = catch(child.wait)[1]
+            if status != None and status.success:
+                return "copied"
+    return _OSC_52_ONLY
+
+# What a copy says where only OSC 52 carried it (over SSH, or with no
+# clipboard tool here): the terminal may not have taken it.
+_OSC_52_ONLY = "copied (if the terminal allows OSC 52)"
+
+# What a click opens: a web page, or a file in an editor, by the URLs
+# `--console:file-hyperlink-format`'s editors open a file at (not their
+# other handlers, an extension's or a clone's). Any other link, which output
+# a build ran could have written (a `file://` script, `-a App`), is copied
+# rather than handed to the system's opener.
+_OPENED_PREFIXES = [
+    "http://",
+    "https://",
+    "vscode://file/",
+    "vscode-insiders://file/",
+    "vscodium://file/",
+    "cursor://file/",
+    "zed://file/",
+    "idea://open?file=",
+    "mvim://open?url=file://",
+    "txmt://open?url=file://",
+]
+
+def opens(url: str) -> bool:
+    """Whether a click opens `url`: one of `_OPENED_PREFIXES` and more,
+    printable ASCII with no space, so the opener reads it as one URL."""
+    for c in url.codepoints():
+        if c <= 0x20 or c >= 0x7f:
+            return False
+    for prefix in _OPENED_PREFIXES:
+        if url.startswith(prefix) and len(url) > len(prefix):
+            return True
+    return False
+
+def _detached(state: dict, command):
+    """`command` spawned in a process group of its own, on a token nothing
+    cancels, so the screen's `q` (its group's SIGINT) and a cancel leave a
+    browser it started or a clipboard daemon running. Its streams are set
+    (`"null"`), as a process that outlives the CLI sets them."""
+    command = command.process_group(0)
+    cancellation = state.get("cancellation")
+    return command.spawn(cancellation = cancellation.new()) if cancellation != None else command.spawn()
+
+def _editor(state: dict) -> tuple:
+    """The editor `o` opens a file in, `(format, name)`: the one `O` chose
+    this session, else the console's (`--console:file-hyperlink-format`)."""
+    io = state.get("io")
+    if io == None:
+        return ("none", "")
+    choice = state.get("editor_choice")
+    if choice:
+        for alias, name in io.editors():
+            if alias == choice:
+                return (alias, name)
+    return io.editor()
+
+_KEEP_EDITOR = "to keep it, set ctx.features[Output].args.file_hyperlink_format = \"%s\" in .aspect/config.axl (or ASPECT_FILE_HYPERLINK_FORMAT=%s)"
+
+def editor_link(state: dict, path: str, line: int = 1) -> str | None:
+    """The link opening `path` at `line` in `_editor`'s editor; None with no
+    editor, one whose link is `file://`, which would have the system run
+    the file, or for a history file reached through a symbolic link
+    (`unlinked_under`)."""
+    io = state.get("io")
+    if io == None or not path or _linked_out(state, path):
+        return None
+    alias = _editor(state)[0]
+    url = io.editor_url(path, line = line, format = "" if alias in ("none", "template") else alias) if alias != "none" else None
+    return None if url == None or url.startswith("file:") else url
+
+def open_in_editor(state: dict, path: str, line: int = 1) -> tuple:
+    """Open `path` at `line` in `_editor`'s editor (`editor_link`); what
+    happened, for the keys row, `(text, warns)`: `warns` where nothing
+    was opened (no file, no editor, a link refused; the run shown still
+    going, its files not yet named, `still running`)."""
+    if state.get("io") == None or not path:
+        child = state.get("child")
+        if child != None and not child.get("done") and state.get("aside") == None:
+            return ("still running", True)
+        return ("no file to open", True)
+    url = editor_link(state, path, line)
+    if url == None:
+        return ("no editor to open it in: O picks one, or set --console:file-hyperlink-format", True)
+    said, warns = open_link(state, url, trusted = True)
+    return (said.replace("opened " + url, "opened in " + _editor(state)[1]), warns)
+
+def next_editor(state: dict) -> tuple:
+    """`O`: the next installed editor for `o`, this session; how to keep
+    it, `(text, warns)`: `warns` where there is none to pick."""
+    io = state.get("io")
+    editors = io.editors() if io != None else []
+    if not editors:
+        return ("no editor found: install one, or set --console:file-hyperlink-format", True)
+    aliases = [alias for alias, _ in editors]
+    current = _editor(state)[0]
+    i = (aliases.index(current) + 1) % len(aliases) if current in aliases else 0
+    state["editor_choice"] = aliases[i]
+    return ("o opens in %s now; %s" % (editors[i][1], _KEEP_EDITOR % (aliases[i], aliases[i])), False)
+
+def _view_file(state: dict) -> tuple | None:
+    """The file `o` opens, `(path, line)`: the peek's, the log shown's, or
+    for the console the task's whole output (`output.log` in its history
+    folder, beside its builds' `bazel/<n>/`, or a past run's own folder),
+    else Bazel's console log; none (`""`) for a history file reached
+    through a symbolic link (`unlinked_under`)."""
+    path, line = _view_target(state)
+    if path and _linked_out(state, path):
+        return ("", 1)
+    return (path, line)
+
+def _view_target(state: dict) -> tuple:
+    """`_view_file`'s file before it is checked."""
+    view = state["view"]
+    if view != None and view.get("path"):
+        return (view["path"], view.get("line", 1))
+    if view != None and view.get("record") != None:
+        paths = _log_paths(state, view["record"])
+        return (paths[0][1] if paths else "", 1)
+    console = state.get("log_path", "")
+    task_dir = console.rpartition("/bazel/")[0] or (state.get("past") or {}).get("dir", "")
+    output = task_dir + "/output.log" if task_dir else ""
+    if output and state.get("read") != None and state["read"](output, 0) != None:
+        return (output, 1)
+    return (console, 1)
+
+def _linked_out(state: dict, link: str) -> bool:
+    """Whether `link`, a path or a link naming one (`file://`, an
+    editor's), opens a file in the task history reached through a symbolic
+    link: where it is in the history found from the filesystem
+    (`std.history.within`, however it spells the history's folder), then
+    refused by `unlinked_under`, as is one whose name an escape that is not
+    UTF-8 left as U+FFFD, which names no file there. With no `within` to
+    ask (a test's state), a path in the history's own spelling."""
+    fs = state.get("fs")
+    root = state.get("history_root", "")
+    if fs == None or not root:
+        return False
+    within = state.get("history_within")
+    if within != None:
+        inside = within(link)
+    else:
+        inside = link if link.startswith(root.rstrip("/") + "/") else None
+    return inside != None and ("\ufffd" in inside or not unlinked_under(fs, root, inside))
+
+def open_link(state: dict, url: str, trusted: bool = False) -> tuple:
+    """Open `url` as this machine does (`open`, `xdg-open`) when a click
+    opens it (`opens`); copy it instead in a remote session, which would
+    open it there, and for any other link; never one opening a history
+    file reached through a symbolic link (`_linked_out`). The opener is
+    waited on for `_OPEN_WAIT_MS` at most: one that fails by then (no app
+    for a `cursor://` link) has the link copied instead; one still running
+    (a browser taking it) has opened it. What happened, for the keys row,
+    `(text, warns)`: `warns` where nothing was opened, refused or copied
+    instead."""
+    if _linked_out(state, url):
+        return ("not opened: it links out of its history entry", True)
+    process = state.get("process")
+    if process == None or _remote(state.get("env")) or not (trusted or opens(url)):
+        copy_text(state, url)
+        return ("link copied: " + url, False)
+    for opener in ("open", "xdg-open"):
+        if process.which(opener) != None:
+            child = _detached(state, process.command(opener).args([url]).stdin("null").stdout("null").stderr("null"))
+            status = None
+            for _ in range(_OPEN_WAIT_MS // _OPEN_POLL_MS):
+                status = child.try_wait(timeout_ms = _OPEN_POLL_MS)
+                if status != None:
+                    break
+            if status != None and not status.success:
+                copy_text(state, url)
+                return ("couldn't open %s, copied it" % url, True)
+            return ("opened " + url, False)
+    copy_text(state, url)
+    return ("link copied: " + url, False)
+
+# How long a click waits to see whether the opener failed, in slices.
+_OPEN_WAIT_MS = 300
+
+_OPEN_POLL_MS = 50
+
+# How soon a second press on the same cell makes a double click.
+_DOUBLE_CLICK_MS = 400
+
+# What ends a word a double click selects: a space, a bracket, a quote, a
+# comma, so a path (`src/a.cc:12`), a label or a URL is one word.
+_WORD_ENDS = " \t()[]{}<>\"'`,;|"
+
+def _copied(state: dict, text: str) -> None:
+    """Copy `text` (`copy_text`), the keys row saying how many characters,
+    the count first (`72 characters copied`), shorter where the row is
+    narrow (`72 copied`, `copied`), so a copy is always confirmed; where
+    only OSC 52 may have taken it (over SSH, or with no clipboard tool
+    here that took it), the short forms keep that doubt (`72 copied (OSC
+    52)`, `72 copied?`, `copied?`)."""
+    said = copy_text(state, text)
+    n = len(text)
+    count = "%d character%s" % (n, "" if n == 1 else "s")
+    if said == "copied":
+        short = ["%d copied" % n, "copied"]
+    else:
+        short = ["%d copied (OSC 52)" % n, "%d copied?" % n, "copied?"]
+    _say_note(state, "%s %s" % (count, said), short = short)
+
+def _row_cells(state: dict, row: int) -> list:
+    """Row `row` of the frame as drawn, `(start, end, char)` a cell each."""
+    frame = state.get("frame") or []
+    if row >= len(frame):
+        return []
+    plain = state["ansi"].replace(frame[row], "") if state.get("ansi") != None else frame[row]
+    cells = []
+    at = 0
+    for c, n in _widths(plain):
+        cells.append((at, at + n, chr(c)))
+        at += n
+    return cells
+
+def _row_bounds(state: dict, row: int) -> tuple:
+    """The cells a selection on `row` keeps to, `(left, right)`: the
+    console pane's text where `row` is in it, its frame left out; else
+    the screen's width."""
+    cols = state["cols"]
+    top, bottom = state.get("pane", (-1, -1))
+    edge = state.get("pane_edge", 2)
+    return (edge, max(edge, cols - edge)) if top <= row and row <= bottom else (0, cols)
+
+def _select_cells(state: dict, row: int, first: tuple, last: tuple) -> None:
+    """Select row `row`'s cells `first` to `last` and copy them, as a drag
+    would, within the pane's text where it is in it (`_row_bounds`)."""
+    cols = state["cols"]
+    state["select"] = {"from": (first[0], row), "to": (last[1] - 1, row), "dragged": True, "done": True, "bounds": _row_bounds(state, row), "rows": (0, 1 << 30)}
+    text = selected_text(state, cols)
+    if text:
+        _copied(state, text)
+
+def _select_word(state: dict, col: int, row: int) -> None:
+    """Select the word drawn at `col` of `row` and copy it, as a drag would."""
+    cells = _row_cells(state, row)
+    hit = [i for i, (a, b, _) in enumerate(cells) if a <= col and col < b]
+    if not hit or cells[hit[0]][2] in _WORD_ENDS:
+        return
+    first = hit[0]
+    for i in range(hit[0], -1, -1):
+        if cells[i][2] in _WORD_ENDS:
+            break
+        first = i
+    last = hit[0]
+    for i in range(hit[0], len(cells)):
+        if cells[i][2] in _WORD_ENDS:
+            break
+        last = i
+    _select_cells(state, row, cells[first], cells[last])
+
+def _select_line(state: dict, row: int) -> None:
+    """Select row `row`'s text, within the pane's where it is in it
+    (`_row_bounds`) and inside a box's frame (`framed`), its blank ends
+    left out, and copy it."""
+    left, right = _row_bounds(state, row)
+    framed = (state.get("framed") or {}).get(row, (left, right))
+    if framed == None:
+        return
+    left, right = max(left, framed[0]), min(right, framed[1])
+    cells = _row_cells(state, row)
+    drawn = [c for c in cells if c[2] != " " and left <= c[0] and c[1] <= right]
+    if drawn:
+        _select_cells(state, row, drawn[0], drawn[-1])
+
+def mouse_key(state: dict, key: str, click = None) -> bool:
+    """A left button's `mouse-press`, `mouse-drag` or `mouse-release` key,
+    or the pointer moving: a drag selects (within the console pane's text
+    when it starts there) and its release copies, the selection then shown
+    until the next press; a second press on the same cell within
+    `_DOUBLE_CLICK_MS` selects and copies the word under it, a third the
+    line (any other key lets the selection go, app.axl). A click (a press and a release with no drag) goes to the
+    screen's own `click(state, col, row)` first, which says whether it
+    acted (a row opened); then a tab, a link (`open_link`) or a fold.
+    Where a click acted, the presses that follow it each within
+    `_DOUBLE_CLICK_MS` of the last (a double- or triple-click's rest) are
+    let go, so none lands on the view the first opened, until a key
+    (app.axl clears `clicked_ms`). Whether `key` was the mouse's."""
+    kind, _, at = key.partition(":")
+    if kind not in ("mouse-press", "mouse-drag", "mouse-release", "mouse-move"):
+        return False
+    col, _, row = at.partition(":")
+    if not col.isdigit() or not row.isdigit():
+        return True
+    col, row = int(col), int(row)
+    if kind == "mouse-move":
+        # Where the pointer is, for `render` to light the link or the row
+        # under it.
+        state["hover"] = (col, row)
+        return True
+    cols = state["cols"]
+    now = int(monotonic() * 1000)
+    if kind == "mouse-press":
+        acted = state.get("clicked_ms")
+        if acted != None and now - acted <= _DOUBLE_CLICK_MS:
+            # Each press soon after the one let go is let go too: a
+            # triple-click's third as its second.
+            state["clicked_ms"] = now
+            state["select"] = {"from": (col, row), "to": (col, row), "dragged": False, "done": True, "bounds": (0, cols), "rows": (0, 0)}
+            return True
+        last = state.get("last_press")
+        count = last[3] + 1 if last != None and last[0] == col and last[1] == row and now - last[2] <= _DOUBLE_CLICK_MS else 1
+        state["last_press"] = (col, row, now, count)
+        if count == 2:
+            _select_word(state, col, row)
+            return True
+        if count >= 3:
+            state["last_press"] = None
+            _select_line(state, row)
+            return True
+        top, bottom = state.get("pane", (-1, -1))
+        inside = top <= row and row <= bottom
+        state["select"] = {
+            "from": (col, row),
+            "to": (col, row),
+            "dragged": False,
+            "bounds": _row_bounds(state, row),
+            "rows": (top, bottom) if inside else (0, 1 << 30),
+        }
+        return True
+    sel = state.get("select")
+    if sel == None or sel.get("done"):
+        # No press since the last release (a legacy report names any
+        # button's release as the left's), or the press was let go.
+        return True
+    if kind == "mouse-drag":
+        sel["to"] = (col, row)
+        sel["dragged"] = sel["dragged"] or (col, row) != sel["from"]
+        return True
+    sel["to"] = (col, row)
+    sel["done"] = True
+    if sel["dragged"]:
+        text = selected_text(state, cols)
+        if text:
+            _copied(state, text)
+        return True
+    state["select"] = None
+    if click != None and click(state, col, row):
+        state["clicked_ms"] = now
+        state["last_press"] = None
+        return True
+    if row == state.get("tab_row"):
+        for a, b, tab in state.get("tab_spans", []):
+            if a <= col and col < b:
+                if type(tab) == "tuple":
+                    _back_to(state, tab[1])
+                else:
+                    _show_tab(state, tab)
+                return True
+    frame = state.get("frame") or []
+    url = link_at(frame[row], col) if row < len(frame) else None
+    if url != None:
+        # A file's link shows the file here (`o` opens it in the editor);
+        # any other opens.
+        io = state.get("io")
+        target = io.editor_target(url) if io != None else None
+        if target != None and open_peek(state, target[0], target[1]):
+            _say_note(state, "o opens it in " + (_editor(state)[1] or "your editor") + ", Esc goes back")
+        else:
+            said, warns = open_link(state, url)
+            _say_note(state, said, warns = warns)
+        return True
+    _toggle_fold(state, row)
+    return True
+
+tui_pointer = namespace(
+    remote = _remote,
+    testonly_copy_text = copy_text,
+    editor = _editor,
+    editor_link = editor_link,
+    testonly_highlightable = highlightable,
+    hover_colour = _hover_colour,
+    link_at = link_at,
+    link_marks = link_marks,
+    link_spans = link_spans,
+    copied = _copied,
+    mouse_key = mouse_key,
+    next_editor = next_editor,
+    open_in_editor = open_in_editor,
+    testonly_open_link = open_link,
+    testonly_open_peek = open_peek,
+    testonly_opens = opens,
+    peek_paint = _peek_paint,
+    peek_gutter = peek_gutter,
+    peek_pieces = peek_pieces,
+    selection_colour = _selection_colour,
+    selection_rows = selection_rows,
+    view_file = _view_file,
+)

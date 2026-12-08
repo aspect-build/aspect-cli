@@ -1,0 +1,265 @@
+"""The main pane's earlier runs: what this workspace ran before, the
+first blocks of the pane (pane.axl) when the TUI opens or switches into a
+workspace, so the pane reads as if it had been open all along. Each run of
+the workspace's history (the newest `_ENTRIES`, every task's, oldest
+first; `history_query.query`) is a block: its command as a shell would
+echo it (`input`), then what it printed (its `output.ansi`, folded as a
+run in the pane is), or, for a run that had its run view
+(`history_query.had_view`, the rule History and a run read back use
+too; a run the TUI never showed counts only where a build of it kept a
+summary, else its output is all there is) or one whose output was not
+kept, its line and up to three failures
+(`└ ✗ exit 1 · 2 failed · 41.2s · 4abdb61f`, its recap), which also
+follows the output of a run that handed over, that is still running or
+was abandoned, or whose output does not end with its closing line (its
+record's `closing_line_printed` false: stopped by force, or failed with an
+error; `needs_outcome_line`); for
+a run the TUI gave the terminal to (`display: "terminal"`), its line
+alone, as it read once it ended. Each block reads as the same run's did
+in the session that ran it, a run that handed over to a program
+(`exec()`) with that program's output, which the CLI kept as the run's
+own. A divider says the day whenever it changes from the run before
+(`divider`). What each run is and how it ended is the library's
+(`history_query.row`).
+"""
+
+load("@std//time.axl", "now_ms")
+load("./child.axl", "tui_child")
+load("./runs_list.axl", "tui_runs_list")
+load("../lib/failure_records.axl", "failure_records")
+load("../lib/history_query.axl", "history_query")
+load("../lib/history_records.axl", "MONTHS", "WEEKDAYS", "civil", "local_parts")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+
+_c = term_text.c
+_RESET = term_text.RESET
+_text_width = term_text.text_width
+
+# The most runs the pane shows of a workspace's history.
+_ENTRIES = 100
+
+# How many lines of a run's output a block shows before it folds the
+# rest behind `fold_line`, and how many of its last after the fold: a run
+# of this session (pane.axl) and an earlier one alike.
+FOLD = 40
+
+TAIL = 3
+
+# How many runs `aspect history list` lists unless given `--limit`.
+_LIST_DEFAULT_LIMIT = 20
+
+# The most characters of one line of the earlier runs' blocks (a minified
+# file's line can run to megabytes), and the most the blocks hold in all,
+# filled from the newest run back: what is drawn on every launch stays
+# bounded.
+_BLOCK_LINE_CHARS = 4096
+
+_BLOCKS_CHARS = 1 << 20
+
+def fold_line(left: int) -> str:
+    """The line a fold leaves for the `left` lines it holds (the block's
+    view, Enter on it, has its Output whole)."""
+    return _c("muted") + term_text.counts("… %d more line", left) + ("" if left == 1 else "s") + _RESET
+
+def _cut(line: str) -> str:
+    """`line` as a block shows it: whole up to `_BLOCK_LINE_CHARS`, else its
+    text alone (its colour dropped, so no escape sequence is cut) cut there,
+    with `…`."""
+    if len(line) <= _BLOCK_LINE_CHARS:
+        return line
+    return term_text.plain(line)[:_BLOCK_LINE_CHARS] + "…"
+
+def _day_text(day: int, today: int) -> str:
+    """A day (days since 1970, local) as a divider names it: `Tue Dec 1`,
+    the year after it when not this one's."""
+    y, m, d = civil(day)
+    text = "%s %s %d" % (WEEKDAYS[day % 7], MONTHS[m - 1], d)
+    return text if y == civil(today)[0] else "%s %d" % (text, y)
+
+def day_of(ms: int) -> int:
+    """The local day (days since 1970) `ms` (wall-clock, in milliseconds)
+    falls on: what a divider and a block of this session's keep, compared
+    as a number, named only as drawn (`day_text`)."""
+    return local_parts(ms)[0]
+
+def wall_ms(state: dict) -> int:
+    """The time now, wall-clock, in milliseconds: the state's clock
+    (`wall_clock`, which a test sets), else the machine's."""
+    return (state.get("wall_clock") or now_ms)()
+
+def day_text(state: dict, day: int | None) -> str:
+    """What a divider of `day` (`day_of`; None for runs with no start)
+    says, as drawn now by the state's clock (`wall_ms`): `Tue Dec 1`, its
+    year where it is not this one's; `earlier` for None."""
+    return _day_text(day, day_of(wall_ms(state))) if day != None else "earlier"
+
+def divider(label: str, cols: int) -> str:
+    """A muted rule across `cols` with `label` in it: `── Tue Dec 1 ──…`."""
+    head = "── " + label + " "
+    return _c("muted") + head + "─" * max(2, cols - _text_width(head)) + _RESET
+
+# The most failures a run's line has under it, in its block.
+_FAILURES = 3
+
+def outcome_lines(row: dict, state: dict) -> list:
+    """A run's one line in its block, from its row (`history_query.row`), and up
+    to `_FAILURES` of its failures under it (`✗ //app:broken  Genrule`):
+    the same once a run the TUI showed in its run view has ended, and in
+    the next session's pane."""
+    return [outcome_line(row, state)] + failure_rows(row["failures"])
+
+def failure_rows(failures: list) -> list:
+    """Up to `_FAILURES` of a run's failures (`history_query.failure_list`'s)
+    as its block lists them under its line (`✗ //app:broken  Genrule`), the
+    failures of their own first, then a target blocked by others' failures,
+    muted, `○ //q:on_le  blocked by //le:x`, as the run's view draws it
+    (`failure_records.blocked_text`): the same for a run with a record and
+    one without."""
+    out = []
+    ordered = [f for f in failures if not f.get("blocked_by")] + [f for f in failures if f.get("blocked_by")]
+    for f in ordered[:_FAILURES]:
+        if f.get("blocked_by"):
+            out.append("  " + _c("muted") + "○ " + printable(f["label"] + "  " + failure_records.blocked_text(f["label"], f["blocked_by"]), keep = "") + _RESET)
+        else:
+            out.append("  " + _c("error") + "✗ " + _RESET + printable(f["label"] + ("  " + f["detail"] if f["detail"] else ""), keep = ""))
+    return out
+
+def outcome_line(row: dict, state: dict) -> str:
+    """A run's one line: `└`, how it ended (`status_text`), what failed
+    itself and what was blocked (`history_query.failure_pair`), how long
+    it took, and its ID."""
+    status, role = tui_runs_list.status_text(row, state)
+    failed = history_query.failure_text(row.get("failure_pair") or (0, 0))
+    parts = [_c(role) + status + _RESET]
+    if failed:
+        parts.append(failed)
+    if row["took"]:
+        parts.append(row["took"])
+    parts.append(row["short_id"])
+    return _c("muted") + "└ " + _RESET + " · ".join(parts)
+
+def output_lines(state: dict, record: dict) -> list | None:
+    """What `record`'s run printed, each line cut (`_cut`), folded exactly
+    as a run in the pane is: its first `FOLD` lines, `fold_line` with how
+    many lines it holds, its last `TAIL` (the runtime reads the output's two
+    ends and counts the lines between, `read_output(head = ...)`). None
+    where it kept none, or it does not read."""
+    err, output = catch(lambda: state["browser"]["history"].read_output(record, head = FOLD, limit = TAIL))
+    if err or output == None or not (output["head"] or output["lines"]):
+        return None
+    head = [_cut(l["colour"]) for l in output["head"]]
+    tail = [_cut(l["colour"]) for l in output["lines"]]
+    between = output["dropped"]
+    return head + ([fold_line(between)] if between else []) + tail
+
+def needs_outcome_line(handed_over: bool, outcome: str, closing_line_printed: bool | None) -> bool:
+    """Whether a run's block needs its line after its output, which does
+    not say how it ended: what the program it handed over to printed is
+    not in it (`handed_over`), it goes on or was abandoned (`outcome`), or
+    it ended other than ok without the CLI's closing line (`closing_line_printed`
+    false; None where that is not known, a record of a run outside the
+    TUI). The one rule for this session's blocks (pane.axl's `_outcome_rows`)
+    and the next session's."""
+    if handed_over or outcome in ("running", "abandoned"):
+        return True
+    return closing_line_printed == False and outcome != "ok"
+
+def history_blocks(state: dict, exclude: dict = {}) -> list:
+    """The blocks of the workspace History shows (`browser`'s), oldest
+    first, the runs whose task IDs `exclude` holds left out (this
+    session's, which the pane shows as its own blocks): a `divider`
+    (`day`, `day_of`'s number, named as drawn, `day_text`) at each change
+    of day, then each run's block
+    (`past`: its `input`, its `lines`, its `record`), and first, where the
+    history holds more runs than it shows (past `_ENTRIES`, or the
+    budget), a `marker` line saying how many and the command that lists them
+    (`--limit` the workspace's runs past `history list`'s 20, and
+    `--workspace=<root>` once the TUI switched away from the workspace it
+    started in)."""
+    b = state["browser"]
+    history = b["history"]
+    listed = history.list(**history_query.query(history, b["default"], workspace = b["workspace"] or None, all_tasks = True, limit = _ENTRIES + len(exclude) + 1))
+    listed = [r for r in listed if r.get("task", {}).get("id") not in exclude]
+    more = len(listed) > _ENTRIES
+    listed = listed[:_ENTRIES]
+    folders = history_query.by_folder(history_query.workspaces(history, read = state.get("read"), dirs = history_query.folders_of(listed)))
+    now = now_ms()
+
+    # Each run's block, newest first, while the budget lasts.
+    blocks = []
+    used = 0
+    for record in listed:
+        row = history_query.row(record, now, folders, typed = True)
+        where = (tui_child.home_short(state, row["cwd"]) + " ") if row["cwd"] else ""
+        if record.get("display") == "terminal":
+            lines = [outcome_line(row, state)]
+        else:
+            # A run that had its run view shows its recap; one the TUI
+            # never showed (no `display`) whose builds kept no summary has
+            # no recap to show, so its output instead.
+            summarized = [b for b in record.get("bazel") or [] if b.get("summary")]
+            recap = history_query.had_view(record) and (record.get("display") or summarized)
+            lines = None if recap else output_lines(state, record)
+            if lines == None:
+                lines = outcome_lines(row, state)
+            elif needs_outcome_line(bool(record.get("handed_over")), row["outcome"], record.get("closing_line_printed")):
+                # Its output does not say how it ended: its line does.
+                lines.append(outcome_line(row, state))
+        size = 0
+        for l in lines:
+            size += len(l)
+        if blocks and used + size > _BLOCKS_CHARS:
+            break
+        used += size
+        blocks.append({"kind": "past", "input": printable(where + "⬢ " + history_query.command(record, tui_child.argv_home(state), typed = True), keep = ""), "lines": lines, "record": record, "row": row})
+    out = []
+    left = len(listed) - len(blocks)
+
+    # Every run the workspace keeps, this session's among them.
+    total = len(listed) + len(exclude)
+    if more:
+        # How many the history holds past these: its census of the
+        # workspace, the runs this session shows itself aside.
+        err, census = catch(lambda: history.census(workspace = b["workspace"] or None))
+        total = max(total, census.get("runs", 0) if not err and census else 0)
+        left = max(left + 1, total - len(blocks) - len(exclude))
+    if left > 0:
+        # A command that lists them all (`history list` lists 20 unless
+        # told more), and past a switch the workspace the pane shows, a
+        # word of its own, so a `~/…` there is expanded back as the
+        # prompt and a shell expand a word's leading `~`.
+        limit = " --limit=%d" % total if total > _LIST_DEFAULT_LIMIT else ""
+        away = " --workspace " + history_query.shown_word(b["workspace"], tui_child.argv_home(state)) if b["workspace"] and b["workspace"] != b.get("started_in") else ""
+
+        # The command whole after the words, or not at all (`more`).
+        out.append({
+            "kind": "marker",
+            "text": _c("muted") + term_text.counts("… %d earlier run", left) + ("" if left == 1 else "s") + _RESET,
+            "more": _c("muted") + " · aspect history list --all-tasks" + limit + away + _RESET,
+        })
+    last = ()
+    for block in reversed(blocks):
+        row = block["row"]
+        day = day_of(row["started_ms"]) if row["started_ms"] != None else None
+        if day != last:
+            out.append({"kind": "divider", "day": day})
+            last = day
+        out.append(block)
+    return out
+
+tui_earlier_runs = namespace(
+    FOLD = FOLD,
+    TAIL = TAIL,
+    outcome_line = outcome_line,
+    outcome_lines = outcome_lines,
+    failure_rows = failure_rows,
+    fold_line = fold_line,
+    day_of = day_of,
+    day_text = day_text,
+    wall_ms = wall_ms,
+    divider = divider,
+    history_blocks = history_blocks,
+    output_lines = output_lines,
+    needs_outcome_line = needs_outcome_line,
+)

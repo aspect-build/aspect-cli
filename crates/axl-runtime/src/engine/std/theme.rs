@@ -419,6 +419,35 @@ def _impl(ctx):
         );
     }
 
+    /// `input` is a faint background in the default family, a little
+    /// lighter than a dark terminal's and darker than a light one's, and
+    /// bold where no background can be drawn: at 16 colours, and in `mono`
+    /// (a full-screen surface under `NO_COLOR`).
+    #[test]
+    fn the_input_role_is_a_faint_background_else_bold() {
+        check(
+            r#"
+def _impl(ctx):
+    t = ctx.std.theme
+    got = []
+    for appearance, depth in [("dark", 24), ("dark", 256), ("light", 24), ("light", 256), ("dark", 16)]:
+        t.testonly_pin("aspect", depth = depth, appearance = appearance)
+        got.append(t.sgr("input", stream = True))
+    t.testonly_pin("mono", depth = 256, appearance = "dark")
+    got.append(t.sgr("input", stream = True))
+    want = [
+        "\x1b[48;2;52;58;68m",
+        "\x1b[48;5;237m",
+        "\x1b[48;2;230;233;238m",
+        "\x1b[48;5;254m",
+        "\x1b[1m",
+        "\x1b[1m",
+    ]"#,
+            false,
+            &[],
+        );
+    }
+
     /// A pinned theme answers the same whatever the run's environment: here
     /// one whose streams take no colour.
     #[test]

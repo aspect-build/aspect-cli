@@ -48,7 +48,7 @@ use starlark::starlark_simple_value;
 use starlark::values::none::NoneOr;
 #[cfg(feature = "starlark")]
 use starlark::values::{
-    NoSerialize, ProvidesStaticType, StarlarkValue, UnpackValue, Value, starlark_value,
+    Heap, NoSerialize, ProvidesStaticType, StarlarkValue, UnpackValue, Value, starlark_value,
     type_repr::StarlarkTypeRepr,
 };
 use thiserror::Error;
@@ -73,6 +73,262 @@ pub struct RcOption {
     /// opaque string (e.g. `">=8.0.0"`, `"~8"`); version evaluation is left to
     /// the caller.
     pub version_condition: Option<String>,
+    /// Where the option came from: an rc file's line, or what passed it to
+    /// the rc. Kept through `expand_configs`, unlike `command`, so an error
+    /// names where a `--config` was written.
+    pub origin: Origin,
+    /// On an option out of `expand_configs` that a config defined, the
+    /// `--config` requests that expanded it, innermost first (the request
+    /// for its own config, then each config whose expansion made that
+    /// request); empty for any other option.
+    pub requested_by: Vec<ConfigRequest>,
+}
+
+/// Where an option came from, for an error or a warning to name: what Bazel
+/// does not say, and what a UI could show beside a flag.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// Passed to the rc with no origin given.
+    #[default]
+    Unspecified,
+    /// Typed on the command line: through the task arg `arg` (`bazel_flags`)
+    /// spelled `typed_as` (`--bazel-flag`), or, with neither, as a Bazel flag
+    /// typed directly.
+    CommandLine {
+        arg: Option<String>,
+        typed_as: Option<String>,
+    },
+    /// Set in the trait field `field` (`BazelTrait.extra_flags`), by a
+    /// `config.axl`, a feature or a module alike.
+    Trait { field: String },
+    /// Returned by one of the hooks in the trait field `field`
+    /// (`BazelTrait.task_flags`, `BazelTrait.injected_flag_filters`).
+    Hook { field: String },
+    /// Made by the flag transform in the trait field `field`
+    /// (`BazelTrait.flags`).
+    Transform { field: String },
+    /// The value a `config.axl` assigned the task arg `arg` (`bazel_flags`),
+    /// as `ctx.args.configured()` reports it.
+    ConfiguredArg { arg: String },
+    /// The task's own default for its arg `arg` (`bazel_flags`), neither
+    /// typed nor set in `config.axl`.
+    TaskDefault { arg: String },
+    /// Added by the task to one Bazel call: through its `flags =`, past the
+    /// rc (`ctx.bazel.build(flags = ...)`), or layered on its rc as extras.
+    CallFlags,
+    /// Line `line` of the rc file `file`, shown as `path` (relative to the
+    /// workspace, or to the home directory, where under one), in `section`
+    /// (`build:all`).
+    RcFile {
+        path: String,
+        file: PathBuf,
+        line: usize,
+        section: String,
+    },
+}
+
+impl Origin {
+    /// The origin an AXL label names: `""` or `"unspecified"` for none,
+    /// `"command_line"`, `"command_line:<arg>:<typed as>"`,
+    /// `"trait:<field>"`, `"hook:<field>"`, `"transform:<field>"`,
+    /// `"configured_arg:<arg>"`, `"task_default:<arg>"` or `"call_flags"`.
+    pub fn from_label(label: &str) -> Result<Origin, String> {
+        let named = |kind: &str, value: &str| {
+            if value.is_empty() {
+                Err(format!("origin label {label:?} names no {kind}"))
+            } else {
+                Ok(value.to_owned())
+            }
+        };
+        match label.split_once(':') {
+            None if label.is_empty() || label == "unspecified" => Ok(Origin::Unspecified),
+            None if label == "command_line" => Ok(Origin::CommandLine {
+                arg: None,
+                typed_as: None,
+            }),
+            None if label == "call_flags" => Ok(Origin::CallFlags),
+            Some(("command_line", rest)) => {
+                let (arg, typed_as) = rest.split_once(':').unwrap_or((rest, ""));
+                Ok(Origin::CommandLine {
+                    arg: Some(named("arg", arg)?),
+                    typed_as: Some(named("spelling", typed_as)?),
+                })
+            }
+            Some(("trait", field)) => Ok(Origin::Trait {
+                field: named("field", field)?,
+            }),
+            Some(("hook", field)) => Ok(Origin::Hook {
+                field: named("field", field)?,
+            }),
+            Some(("transform", field)) => Ok(Origin::Transform {
+                field: named("field", field)?,
+            }),
+            Some(("configured_arg", arg)) => Ok(Origin::ConfiguredArg {
+                arg: named("arg", arg)?,
+            }),
+            Some(("task_default", arg)) => Ok(Origin::TaskDefault {
+                arg: named("arg", arg)?,
+            }),
+            _ => Err(format!(
+                "unknown origin label {label:?}: expected \"\", \"unspecified\", \"command_line\", \"command_line:<arg>:<typed as>\", \"trait:<field>\", \"hook:<field>\", \"transform:<field>\", \"configured_arg:<arg>\", \"task_default:<arg>\" or \"call_flags\""
+            )),
+        }
+    }
+
+    /// The kind of origin, as AXL names it: `unspecified`, `command_line`,
+    /// `trait`, `hook`, `transform`, `configured_arg`, `task_default`,
+    /// `call_flags` or `rc_file`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Origin::Unspecified => "unspecified",
+            Origin::CommandLine { .. } => "command_line",
+            Origin::Trait { .. } => "trait",
+            Origin::Hook { .. } => "hook",
+            Origin::Transform { .. } => "transform",
+            Origin::ConfiguredArg { .. } => "configured_arg",
+            Origin::TaskDefault { .. } => "task_default",
+            Origin::CallFlags => "call_flags",
+            Origin::RcFile { .. } => "rc_file",
+        }
+    }
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Origin::Unspecified => f.write_str("(origin not known)"),
+            Origin::CommandLine { typed_as: None, .. } => f.write_str("typed on the command line"),
+            Origin::CommandLine {
+                typed_as: Some(typed_as),
+                ..
+            } => write!(f, "typed with {typed_as}"),
+            Origin::Trait { field } => write!(f, "set in {field}"),
+            Origin::Hook { field } => write!(f, "set by a {field} hook"),
+            Origin::Transform { field } => write!(f, "set by the {field} transform"),
+            Origin::ConfiguredArg { arg } => write!(f, "set for {arg} in config.axl"),
+            Origin::TaskDefault { arg } => write!(f, "set by the task's default for {arg}"),
+            Origin::CallFlags => f.write_str("added by the task"),
+            Origin::RcFile {
+                path,
+                line,
+                section,
+                ..
+            } => write!(f, "at {path}:{line} ({section})"),
+        }
+    }
+}
+
+/// One option of a Bazel command line an rc rendered
+/// ([`Bazelrc::resolve_with_options`]): the `option` as Bazel reads it
+/// (`--jobs=8`), where it came from (`origin`: for a config's option, the rc
+/// line that defined it), and, for a config's option, the `--config` requests
+/// that expanded it, innermost first (`requested_by`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedOption {
+    pub option: String,
+    pub origin: Origin,
+    pub requested_by: Vec<ConfigRequest>,
+}
+
+/// An [`Origin`] as fields, the names `Bazelrc.unexpandable_configs`
+/// records and the history's option records share: its `kind`
+/// ([`Origin::kind`]), and what that kind names: an rc file's `path`
+/// (relative to the workspace, or `~/` under the home folder), absolute
+/// `file`, `line` and `section`; a trait `field`; a task `arg`, and the
+/// spelling it was `typed_as`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OriginFields {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_as: Option<String>,
+}
+
+impl From<&Origin> for OriginFields {
+    fn from(origin: &Origin) -> Self {
+        let mut fields = OriginFields {
+            kind: origin.kind().to_owned(),
+            ..Default::default()
+        };
+        match origin {
+            Origin::RcFile {
+                path,
+                file,
+                line,
+                section,
+            } => {
+                fields.path = Some(path.clone());
+                fields.file = Some(file.display().to_string());
+                fields.line = Some(*line as u64);
+                fields.section = Some(section.clone());
+            }
+            Origin::Trait { field } | Origin::Hook { field } | Origin::Transform { field } => {
+                fields.field = Some(field.clone());
+            }
+            Origin::ConfiguredArg { arg } | Origin::TaskDefault { arg } => {
+                fields.arg = Some(arg.clone())
+            }
+            Origin::CommandLine { arg, typed_as } => {
+                fields.arg = arg.clone();
+                fields.typed_as = typed_as.clone();
+            }
+            Origin::CallFlags | Origin::Unspecified => {}
+        }
+        fields
+    }
+}
+
+/// One `--config` request in the chain an undefined config error names: the
+/// `flag` that made it (`--config=ci`, or the `--enable_platform_specific_config`
+/// setting that requests the platform config), the `config` it requests, and
+/// where that flag came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigRequest {
+    pub flag: String,
+    pub config: String,
+    pub origin: Origin,
+}
+
+impl fmt::Display for ConfigRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.flag.starts_with("--config") {
+            write!(f, "{} {}", self.flag, self.origin)
+        } else {
+            write!(f, "{} (config {}) {}", self.flag, self.config, self.origin)
+        }
+    }
+}
+
+/// The lines naming `requested_by`, innermost first: the request for the
+/// config, then each config whose expansion made it. None when no request in
+/// the chain has an origin to name.
+fn request_lines(requested_by: &[ConfigRequest]) -> String {
+    if requested_by.iter().all(|r| r.origin == Origin::Unspecified) {
+        return String::new();
+    }
+    requested_by
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let how = if i == 0 {
+                "requested by"
+            } else {
+                "expanded from"
+            };
+            format!("\n  {how} {r}")
+        })
+        .collect()
 }
 
 /// Caller-supplied flags become synthetic rc entries under the section each
@@ -115,33 +371,88 @@ impl fmt::Display for RcOption {
     }
 }
 
-/// Errors that can occur when loading or using a `Bazelrc`.
+/// Errors that can occur when loading or using a `Bazelrc`. Each is worded as
+/// Bazel words the same refusal.
 #[derive(Debug, Error)]
 pub enum BazelrcError {
-    #[error("import target not found: {path}")]
-    ImportNotFound { path: PathBuf },
+    /// An `import` line naming a file that does not exist; `directive` is the
+    /// line as written.
+    #[error(
+        "Nonexistent path in import declaration in config file '{}': '{directive}' (are you in your source checkout/WORKSPACE?)",
+        file.display()
+    )]
+    ImportNotFound { file: PathBuf, directive: String },
 
-    #[error("bazelrc file not found: {path}")]
+    /// A `--bazelrc` (or `BAZELRC`) file that does not exist.
+    #[error("Unable to read .bazelrc file '{}'.", path.display())]
     BazelrcNotFound { path: PathBuf },
 
-    #[error("import cycle detected: {}", chain.join(" → "))]
+    /// An rc file importing itself: `chain` is the import stack, the repeated
+    /// file last, one per line.
+    #[error("Import loop detected:\n{}", chain.iter().map(|f| format!("  {f}")).collect::<Vec<_>>().join("\n"))]
     ImportCycle { chain: Vec<String> },
 
-    #[error("--config expansion cycle: {}", cycle.join(" → "))]
-    ConfigCycle { cycle: Vec<String> },
+    /// Config `name` expanding to itself through `chain`, the configs being
+    /// expanded when it was requested again.
+    #[error(
+        "Config expansion has a cycle: config value {name} expands to itself, see inheritance chain [{}]",
+        chain.join(", ")
+    )]
+    ConfigCycle { name: String, chain: Vec<String> },
 
-    #[error("undefined config '{name}' for command '{command}'")]
-    UndefinedConfig { command: String, name: String },
+    /// A `--config` no rc file defines for any command; `requested_by` is the
+    /// chain of requests that reached it, innermost first.
+    #[error(
+        "Config value '{name}' is not defined in any .rc file{}",
+        request_lines(requested_by)
+    )]
+    UndefinedConfig {
+        name: String,
+        requested_by: Vec<ConfigRequest>,
+    },
 
-    #[error("invalid import directive arguments: {directive}")]
-    InvalidImportArgs { directive: String },
+    /// A `--config` an rc file defines, but only in sections `command` does not read;
+    /// `defined_for` names the sections that do define it. Worded as Bazel words it,
+    /// as it does `UndefinedConfig`, then the sections that define it.
+    #[error(
+        "Config value '{name}' is not defined in any .rc file\n  defined for: {}{}",
+        defined_for.join(", "),
+        request_lines(requested_by)
+    )]
+    ConfigNotForCommand {
+        command: String,
+        name: String,
+        defined_for: Vec<String>,
+        requested_by: Vec<ConfigRequest>,
+    },
 
-    #[error("I/O error reading {file}: {source}")]
+    /// An `import` or `try-import` line in `file` without exactly one path;
+    /// `directive` is the line as written.
+    #[error("Invalid import declaration in config file '{}': '{directive}'", file.display())]
+    InvalidImportArgs { file: PathBuf, directive: String },
+
+    /// An rc file that exists but cannot be read.
+    #[error("Unexpected error reading config file '{}': {}", file.display(), os_error_text(source))]
     Io {
         file: PathBuf,
         #[source]
         source: std::io::Error,
     },
+}
+
+/// `err` as Bazel's client words an OS error, `(error: 13): Permission denied`,
+/// or as Rust does when it carries no OS error code.
+fn os_error_text(err: &std::io::Error) -> String {
+    let text = err.to_string();
+    match err.raw_os_error() {
+        Some(code) => {
+            let description = text
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&text);
+            format!("(error: {code}): {description}")
+        }
+        None => text,
+    }
 }
 
 /// Parsed representation of one or more `.bazelrc` files, plus the user-supplied
@@ -164,10 +475,18 @@ pub struct Bazelrc {
     /// Ordered list of source files that were loaded.
     #[cfg_attr(feature = "starlark", allocative(skip))]
     sources: Vec<PathBuf>,
-    /// `--config` names to drop when undefined (so a sidecar `query` does not
-    /// fail on a config that only the build command defines).
+    /// `--config` names the expansion drops where the command reads no section
+    /// defining them, whether another command's does or none at all, wherever
+    /// they are requested. `check_configs` ignores it.
     #[cfg_attr(feature = "starlark", allocative(skip))]
     skip_config_if_missing: Vec<String>,
+    /// Whether the expansion drops a config some section defines but no
+    /// section the command reads, whatever requested it, unless the request
+    /// chain starts in the command's own section (`query --config=…`, or an
+    /// entry scoped to it): how one rc serves a task's own command and its
+    /// sidecars. `check_configs` ignores it.
+    #[cfg_attr(feature = "starlark", allocative(skip))]
+    skip_other_command_configs: bool,
     /// User-provided startup flags (e.g. `--output_base=`), distinct from the
     /// rc-file `startup` section; a Bazel invocation sources startup options
     /// from here.
@@ -256,10 +575,17 @@ impl Bazelrc {
         })
     }
 
-    /// Carry the `--config` skip policy (consumed by query/inspection so an
-    /// undefined config doesn't error). Builder; returns `self`.
+    /// Set the `--config` names the expansion drops (see the field). Builder;
+    /// returns `self`.
     pub fn with_skip_config_if_missing(mut self, skip: Vec<String>) -> Self {
         self.skip_config_if_missing = skip;
+        self
+    }
+
+    /// Set whether a config only other commands define is dropped (see the
+    /// field). Builder; returns `self`.
+    pub fn with_skip_other_command_configs(mut self, skip: bool) -> Self {
+        self.skip_other_command_configs = skip;
         self
     }
 
@@ -354,6 +680,49 @@ impl Bazelrc {
         &self.sources[option.source_index]
     }
 
+    /// The sections that define config `name` (`build` for `build:name`),
+    /// sorted. Empty when no rc file defines it for any command, which is what
+    /// Bazel checks before calling a `--config` undefined.
+    pub(crate) fn config_sections(&self, name: &str) -> Vec<&str> {
+        let mut sections: Vec<&str> = self
+            .options
+            .keys()
+            .filter_map(|key| key.split_once(':'))
+            .filter(|(_, config)| *config == name)
+            .map(|(section, _)| section)
+            .collect();
+        sections.sort_unstable();
+        sections.dedup();
+        sections
+    }
+
+    /// Whether an rc file defines config `name`, in any section.
+    pub fn defines_config(&self, name: &str) -> bool {
+        !self.config_sections(name).is_empty()
+    }
+
+    /// Whether an rc file defines config `name` in exactly `section`
+    /// (`run` for a `run:<name>` line), whatever other sections define.
+    pub fn defines_config_in_section(&self, name: &str, section: &str) -> bool {
+        self.options.contains_key(&format!("{section}:{name}"))
+    }
+
+    /// The configs Bazel warns are "expanded more than once" for `command`,
+    /// in Bazel's order: each the moment its expansions reach two. Expands
+    /// with the rc's own skip policy, so it fails where the command's own
+    /// expansion would.
+    pub fn repeated_configs(&self, command: &str) -> Result<Vec<String>, BazelrcError> {
+        let expanded =
+            expand::expand_configs(self, command, self.on_missing(&self.skip_list()))?.counted;
+        let mut repeated: Vec<String> = Vec::new();
+        for (i, name) in expanded.iter().enumerate() {
+            if !repeated.contains(name) && expanded[..i].contains(name) {
+                repeated.push(name.clone());
+            }
+        }
+        Ok(repeated)
+    }
+
     /// Direct map lookup — returns options for exactly this key (e.g. `"build"` or `"build:opt"`).
     pub fn raw_options(&self, command_key: &str) -> &[RcOption] {
         self.options
@@ -418,10 +787,13 @@ impl Bazelrc {
     /// are annotated with `[if <cond>]`.
     ///
     /// `root` is the workspace root and `home` the user's home directory; they
-    /// drive how source paths are displayed (see `shorten`). `redact` scrubs
-    /// each flag's value before it's printed — the caller passes the same
-    /// redaction the rest of the CLI uses, so secrets in `--remote_header=…` /
-    /// `--action_env=…` etc. don't leak into CI logs.
+    /// drive how source paths are displayed (see `shorten`). `redact` takes
+    /// one source's section (its flags in order, one string out per string
+    /// in) and hides what may be a secret before it's printed: the caller
+    /// passes the redaction the rest of the CLI shows command lines with, so
+    /// a secret in `--remote_header=…`, `--define=API_TOKEN=…` or a header's
+    /// value given as the next flag (`--remote_header` `Authorization: …`)
+    /// doesn't leak into CI logs.
     pub fn announce(
         &self,
         command: &str,
@@ -429,7 +801,7 @@ impl Bazelrc {
         max_width: usize,
         root: &Path,
         home: Option<&Path>,
-        redact: impl Fn(&str) -> String,
+        redact: impl Fn(&[&str]) -> Vec<String>,
     ) -> String {
         let (b, d, y, r) = match palette {
             Some(p) => (
@@ -441,12 +813,15 @@ impl Bazelrc {
             None => (String::new(), String::new(), String::new(), ""),
         };
 
-        let fmt_flag = |opt: &RcOption| -> String {
-            let value = redact(&opt.value);
-            match &opt.version_condition {
-                None => value,
-                Some(cond) => format!("{}[if {}]{} {}", y, cond, r, value),
-            }
+        let fmt_flags = |opts: &[&RcOption]| -> Vec<String> {
+            let values: Vec<&str> = opts.iter().map(|o| o.value.as_str()).collect();
+            opts.iter()
+                .zip(redact(&values))
+                .map(|(opt, value)| match &opt.version_condition {
+                    None => value,
+                    Some(cond) => format!("{}[if {}]{} {}", y, cond, r, value),
+                })
+                .collect()
         };
 
         // Display an rc source path relative to the most meaningful anchor:
@@ -548,10 +923,9 @@ impl Bazelrc {
                         .options
                         .get(key)
                         .map(|v| {
-                            v.iter()
-                                .filter(|o| o.source_index == source_idx)
-                                .map(|o| fmt_flag(o))
-                                .collect()
+                            let opts: Vec<&RcOption> =
+                                v.iter().filter(|o| o.source_index == source_idx).collect();
+                            fmt_flags(&opts)
                         })
                         .unwrap_or_default();
                     if flags.is_empty() {
@@ -570,10 +944,9 @@ impl Bazelrc {
                         .options
                         .get(key)
                         .map(|v| {
-                            v.iter()
-                                .filter(|o| o.source_index == source_idx)
-                                .map(|o| fmt_flag(o))
-                                .collect()
+                            let opts: Vec<&RcOption> =
+                                v.iter().filter(|o| o.source_index == source_idx).collect();
+                            fmt_flags(&opts)
                         })
                         .unwrap_or_default();
                     if flags.is_empty() {
@@ -651,6 +1024,7 @@ impl Bazelrc {
                 command: "always".to_owned(),
                 source_index,
                 version_condition: version_condition.map(|s| s.to_owned()),
+                ..RcOption::default()
             });
     }
 
@@ -681,6 +1055,7 @@ impl Bazelrc {
                 merged.skip_config_if_missing.push(s.clone());
             }
         }
+        merged.skip_other_command_configs |= other.skip_other_command_configs;
         if other.version.is_some() {
             merged.version = other.version.clone();
         }
@@ -701,7 +1076,73 @@ impl Bazelrc {
         command: &str,
         skip_config_if_missing: &[&str],
     ) -> Result<Vec<RcOption>, BazelrcError> {
-        expand::expand_configs(self, command, skip_config_if_missing)
+        expand::expand_configs(self, command, self.on_missing(skip_config_if_missing))
+            .map(|expansion| expansion.options)
+    }
+
+    /// Fail as Bazel would when `command` cannot expand a `--config` it is
+    /// given, whatever the skip policy says: one no rc file defines, one only
+    /// other commands' sections define, or a cycle.
+    pub fn check_configs(&self, command: &str) -> Result<(), BazelrcError> {
+        expand::expand_configs(self, command, expand::OnMissing::Strict).map(|_| ())
+    }
+
+    /// Each `--config` `command` cannot expand, as the error
+    /// [`check_configs`](Self::check_configs) would raise for it, in the
+    /// order expansion meets them; a cycle still fails.
+    ///
+    /// Without `include_skipped`, only those this rc's own expansion of
+    /// `command` fails on, leaving out those its skip policy drops.
+    pub fn unexpandable_configs(
+        &self,
+        command: &str,
+        include_skipped: bool,
+    ) -> Result<Vec<BazelrcError>, BazelrcError> {
+        let names = self.skip_list();
+        let policy = (!include_skipped).then(|| self.skip_policy(&names));
+        expand::expand_configs(self, command, expand::OnMissing::Collect(policy))
+            .map(|expansion| expansion.problems)
+    }
+
+    /// Each config `command` expands, the platform config included, once, in
+    /// the order first expanded.
+    pub fn expanded_configs(&self, command: &str) -> Result<Vec<String>, BazelrcError> {
+        let names = self.skip_list();
+        let expanded = expand::expand_configs(
+            self,
+            command,
+            expand::OnMissing::Skip(self.skip_policy(&names)),
+        )?
+        .expanded;
+        let mut unique: Vec<String> = Vec::new();
+        for name in expanded {
+            if !unique.contains(&name) {
+                unique.push(name);
+            }
+        }
+        Ok(unique)
+    }
+
+    /// What the expander drops: `names`, and a config only other commands
+    /// define when this rc skips those (see `skip_other_command_configs`).
+    fn on_missing<'a>(&self, names: &'a [&'a str]) -> expand::OnMissing<'a> {
+        expand::OnMissing::Skip(self.skip_policy(names))
+    }
+
+    /// This rc's skip policy over `names`.
+    fn skip_policy<'a>(&self, names: &'a [&'a str]) -> expand::SkipPolicy<'a> {
+        expand::SkipPolicy {
+            names,
+            other_commands: self.skip_other_command_configs,
+        }
+    }
+
+    /// `skip_config_if_missing`, as the names a [`expand::SkipPolicy`] takes.
+    fn skip_list(&self) -> Vec<&str> {
+        self.skip_config_if_missing
+            .iter()
+            .map(String::as_str)
+            .collect()
     }
 
     /// Assemble the `(startup_flags, command_flags)` to run `command` with this
@@ -713,13 +1154,78 @@ impl Bazelrc {
     /// section plus `--ignore_all_rc_files` (the on-disk rc is already absorbed).
     pub fn resolve_for_command(&self, command: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
         let opts = self.applicable_options(command, None)?;
-        let (overrides, regular) = partition_expand_all(&opts, |o| self.is_command_line(o));
-        let command_flags: Vec<String> = overrides
+        Ok((self.invocation_startup_flags(), self.command_flags(&opts)))
+    }
+
+    /// [`resolve_for_command`](Self::resolve_for_command)'s
+    /// `(startup_flags, command_flags)`, and, from the same expansion, the
+    /// options those command flags give `command`, with where each came
+    /// from ([`options_of`](Self::options_of)).
+    pub fn resolve_with_options(
+        &self,
+        command: &str,
+    ) -> anyhow::Result<(Vec<String>, Vec<String>, Vec<RenderedOption>)> {
+        let opts = self.applicable_options(command, None)?;
+        Ok((
+            self.invocation_startup_flags(),
+            self.command_flags(&opts),
+            self.options_of(&opts, command),
+        ))
+    }
+
+    /// The command flags `opts`, `command`'s applicable options, render to.
+    fn command_flags(&self, opts: &[RcOption]) -> Vec<String> {
+        let (overrides, regular) = partition_expand_all(opts, |o| self.is_command_line(o));
+        overrides
             .into_iter()
             .map(|(v, _)| v)
             .chain(regular.into_iter().map(|(v, _)| v))
-            .collect();
-        Ok((self.invocation_startup_flags(), command_flags))
+            .collect()
+    }
+
+    /// [`options_of`](Self::options_of) from an expansion of its own, for
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn rendered_options(&self, command: &str) -> anyhow::Result<Vec<RenderedOption>> {
+        let opts = self.applicable_options(command, None)?;
+        Ok(self.options_of(&opts, command))
+    }
+
+    /// The options `opts`, `command`'s applicable options, give it on the
+    /// command line [`command_flags`](Self::command_flags) renders, read off
+    /// the same [`rendered_units`], each as Bazel reads it (a two-token long
+    /// `--flag value` is one `--flag=value`, a short `-c opt` one `-c opt`,
+    /// literal or not) with where it came from, in the order Bazel applies
+    /// them: those riding `--default_override` first, grouped by section in
+    /// [`sections_for`]'s order (Bazel applies an rc source's sections in
+    /// that order, whatever order their tokens come in), each section's in
+    /// its own order; then the literal ones. So the last of a flag listed is
+    /// the one Bazel keeps. A flag whose value starts with `-` is listed as
+    /// two options ([`reads_as_value`]): the CLI cannot tell such a value from
+    /// the next option, so it lists the tokens as passed; Bazel pairs them
+    /// when the flag takes a value.
+    fn options_of(&self, opts: &[RcOption], command: &str) -> Vec<RenderedOption> {
+        let sections = sections_for(command);
+        let rank = |section: &str| {
+            sections
+                .iter()
+                .position(|s| *s == section)
+                .unwrap_or(sections.len())
+        };
+        let (mut overrides, literal): (Vec<_>, Vec<_>) =
+            rendered_units(opts, |o| self.is_command_line(o))
+                .into_iter()
+                .partition(|unit| unit.is_override);
+        overrides.sort_by_key(|unit| rank(unit.section));
+        overrides
+            .into_iter()
+            .chain(literal)
+            .map(|unit| RenderedOption {
+                option: unit.option(),
+                origin: opts[unit.at].origin.clone(),
+                requested_by: opts[unit.at].requested_by.clone(),
+            })
+            .collect()
     }
 
     /// Whether `opt` is caller-supplied (synthetic source `"<command line>"`)
@@ -763,14 +1269,7 @@ impl Bazelrc {
         command: &str,
         version_override: Option<&str>,
     ) -> anyhow::Result<Vec<RcOption>> {
-        let skip: Vec<&str> = self
-            .skip_config_if_missing
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let opts = self
-            .expand_configs(command, &skip)
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        let opts = self.expand_configs(command, &self.skip_list())?;
 
         if !opts.iter().any(|o| o.version_condition.is_some()) {
             return Ok(opts);
@@ -824,7 +1323,9 @@ struct DefaultOverride<'a> {
     /// `expand_configs` consumes every `--config=` request, so no config is active on the
     /// command line Bazel receives for a `{section}:{config}` override to key off.
     command: &'a str,
-    /// The option, in the single-token `--flag=value` form Bazel requires here.
+    /// One argv token of the option: Bazel parses each payload as a single token and never
+    /// re-splits it on whitespace (see [`partition_expand_all`] for how a two-token option is
+    /// rendered).
     option: &'a str,
 }
 
@@ -929,71 +1430,170 @@ type RenderedFlag = (String, Option<String>);
 /// entry keeps its `version_condition` so version-gated options aren't silently promoted
 /// to unconditional.
 ///
-/// A two-token option (`--flag value`, parsed as a bare-flag `RcOption` followed by its value
-/// `RcOption`) is folded into the canonical `--flag=value` form for its single
-/// `--default_override=0:<section>=--flag=value` entry. Bazel parses each override value as one
-/// option token and does not re-split it on whitespace, so a space-joined `--flag value`
-/// payload is rejected as a single unrecognized option. Two payloads *do* pair when they land
-/// in one parse bucket — a run of override tokens sharing an rc index, read a section at a
-/// time ([`override_chunks`]) — and leave the bare flag an `Expected value after --flag` error
-/// when they do not. The fold makes the emitted form independent of that bucketing. (Probed
-/// against Bazel 9.0.1 and 9.3.0.) Regular flags need no such fold — they pass through as
-/// adjacent argv tokens, which Bazel pairs natively.
+/// Bazel parses each override payload as one argv token and does not re-split it on
+/// whitespace, so a two-token option (a bare-flag `RcOption` followed by its value `RcOption`)
+/// is rendered in one of two ways:
 ///
-/// Accepted trade-off: a bare token following a boolean flag is folded as if it were the flag's
-/// value, even when it is really a non-option argument. Bazel's bazelrc supports non-option args
-/// in rc lines (e.g. `build --keep_going //:all`, where `//:all` is a default target prepended
-/// to the command line); under this fold that becomes `--keep_going=//:all` and the target is
-/// lost. Telling the two apart needs a per-flag "takes a value" registry we don't have, and the
-/// value-flag case (`--remote_download_outputs minimal`) is by far the common one — so we do
-/// not support non-option arguments in rc lines that ride the override transport. Put default
-/// targets on the command line; a caller flag (which stays literal) can still carry one.
+/// - A long option (`--flag value`) is folded into the canonical `--flag=value` form for its
+///   single `--default_override=0:<section>=--flag=value` entry. Bazel would pair two
+///   payloads as well, but the CLI's own readers look at one token per option:
+///   [`crate::command::flags::effective_value`] matches only `--name=`, the per-token
+///   redactors (`redact_flag`, under `bazel.redact_flags` in AXL) key on `--remote_header=`
+///   and its kin, and [`take_flag`] matches a payload of `name=value`. Split in two, the value
+///   would be invisible to those readers and missed by those redactors.
+/// - A short option (`-c opt`, `-j 8`) cannot be folded: Bazel rejects `-c=opt` as `Invalid
+///   options syntax`. It is rendered as one override per token, as Bazel's own client does,
+///   and the two pair because the CLI emits every override under one rc index, so a section's
+///   payloads always share a bucket ([`override_chunks`]). (Probed against Bazel 7.7.3, 8.9.0
+///   and 9.3.3.)
+///
+/// Regular flags need neither - they pass through as adjacent argv tokens, which Bazel pairs
+/// natively.
+///
+/// Accepted trade-off: a bare token following a boolean long flag is folded as if it were the
+/// flag's value, even when it is really a non-option argument. Bazel's bazelrc supports
+/// non-option args in rc lines (e.g. `build --keep_going //:all`, where `//:all` is a default
+/// target prepended to the command line); under this fold that becomes `--keep_going=//:all`
+/// and the target is lost. Telling the two apart needs a per-flag "takes a value" registry we
+/// don't have, and the value-flag case (`--remote_download_outputs minimal`) is by far the
+/// common one - so we do not support non-option arguments in rc lines that ride the override
+/// transport. Put default targets on the command line; a caller flag (which stays literal) can
+/// still carry one.
 fn partition_expand_all(
     opts: &[RcOption],
     is_caller: impl Fn(&RcOption) -> bool,
 ) -> (Vec<RenderedFlag>, Vec<RenderedFlag>) {
     let mut overrides = Vec::new();
     let mut flags = Vec::new();
-    let mut i = 0;
-    while i < opts.len() {
-        let opt = &opts[i];
-        let section = opt.section();
-        if section == "common" || !is_caller(opt) {
-            let mut value = opt.value.clone();
-            if let Some(next) = opts.get(i + 1).filter(|next| is_two_token_pair(opt, next)) {
-                value = format!("{}={}", opt.value, next.value);
-                i += 1;
-            }
-            overrides.push((
-                DefaultOverride {
-                    index: DefaultOverride::SOLE_SOURCE,
-                    command: section,
-                    option: &value,
-                }
-                .to_string(),
-                opt.version_condition.clone(),
-            ));
+    for unit in rendered_units(opts, is_caller) {
+        let condition = &opts[unit.at].version_condition;
+        if unit.is_override {
+            let payloads = if unit.folds {
+                vec![unit.tokens.join("=")]
+            } else {
+                unit.tokens
+                    .iter()
+                    .map(|token| (*token).to_owned())
+                    .collect()
+            };
+            overrides.extend(payloads.iter().map(|payload| {
+                (
+                    DefaultOverride {
+                        index: DefaultOverride::SOLE_SOURCE,
+                        command: unit.section,
+                        option: payload,
+                    }
+                    .to_string(),
+                    condition.clone(),
+                )
+            }));
         } else {
-            flags.push((opt.value.clone(), opt.version_condition.clone()));
+            flags.extend(
+                unit.tokens
+                    .iter()
+                    .map(|token| ((*token).to_owned(), condition.clone())),
+            );
         }
-        i += 1;
     }
     (overrides, flags)
 }
 
-/// Whether `flag` is a bare option whose value is the immediately following `value` option —
-/// the two-token `--flag value` form. Mirrors `flag_value_list`'s next-token pairing: `flag`
-/// must start with `-` and carry no `=`, `value` must not start with `-`, and both must share
-/// the same command section, source and version condition (i.e. originate from the same rc
-/// line).
+/// One option of a command line rendered from an expanded option list
+/// ([`rendered_units`]): `at`, the index of its first entry in that list;
+/// whether it rides the `--default_override` transport (`is_override`),
+/// under `section`; its `tokens`, one, or a bare option and its value in
+/// one section ([`pairs_in_one_section`]); and whether that pair `folds`
+/// to one `--flag=value` ([`folds_to_eq_form`]). An override renders a
+/// folding pair as one payload and any other as one payload per token; a
+/// literal keeps its tokens as they are. Listed, a folding pair reads
+/// `--flag=value` and any other `-c opt`, as Bazel's `combined_form` does.
+struct RenderedUnit<'a> {
+    at: usize,
+    section: &'a str,
+    is_override: bool,
+    tokens: Vec<&'a str>,
+    folds: bool,
+}
+
+impl RenderedUnit<'_> {
+    /// The option as Bazel reads it: a pair as [`listed_pair`] lists it, a
+    /// lone token as it is.
+    fn option(&self) -> String {
+        match self.tokens[..] {
+            [flag, value] => listed_pair(flag, value),
+            _ => self.tokens.join(" "),
+        }
+    }
+}
+
+/// `opts`, an expanded option list, as the options of the command line
+/// rendered from it, in order: an rc file's option, and a caller's scoped
+/// to `common`, ride the override transport; any other caller option
+/// (`is_caller`) stays literal. The one split [`partition_expand_all`]
+/// renders and [`Bazelrc::resolve_with_options`] lists.
+fn rendered_units<'a>(
+    opts: &'a [RcOption],
+    is_caller: impl Fn(&RcOption) -> bool,
+) -> Vec<RenderedUnit<'a>> {
+    let mut units = Vec::new();
+    let mut i = 0;
+    while i < opts.len() {
+        let opt = &opts[i];
+        let mut tokens = vec![opt.value.as_str()];
+        if let Some(next) = opts
+            .get(i + 1)
+            .filter(|next| pairs_in_one_section(opt, next))
+        {
+            tokens.push(next.value.as_str());
+        }
+        let folds = tokens.len() == 2 && folds_to_eq_form(tokens[0], tokens[1]);
+        units.push(RenderedUnit {
+            at: i,
+            section: opt.section(),
+            is_override: opt.section() == "common" || !is_caller(opt),
+            tokens,
+            folds,
+        });
+        i += units.last().map_or(1, |unit| unit.tokens.len());
+    }
+    units
+}
+
+/// Whether `value` reads as the value of `flag`, a bare option: `flag` starts
+/// with `-` and carries no `=`, and `value` does not start with `-`. Mirrors
+/// `flag_value_list`'s next-token pairing.
 ///
-/// Purely positional — it cannot tell a value-taking flag from a boolean flag trailed by a
-/// non-option argument, so `--keep_going //:all` also matches. See `partition_expand_all` for
-/// why that trade-off is accepted (non-option args cannot ride the override transport).
-fn is_two_token_pair(flag: &RcOption, value: &RcOption) -> bool {
-    flag.value.starts_with('-')
-        && !flag.value.contains('=')
-        && !value.value.starts_with('-')
+/// Purely positional - it cannot tell a value-taking flag from a boolean flag
+/// trailed by a non-option argument, so `--keep_going //:all` also matches. See
+/// `partition_expand_all` for why that trade-off is accepted (non-option args
+/// cannot ride the override transport).
+pub fn reads_as_value(flag: &str, value: &str) -> bool {
+    flag.starts_with('-') && !flag.contains('=') && !value.starts_with('-')
+}
+
+/// Whether `flag` and its `value` ([`reads_as_value`]) fold into one
+/// `--flag=value`: only a long option does. A short option such as `-c` never
+/// does, because Bazel has no `-c=opt` form.
+pub fn folds_to_eq_form(flag: &str, value: &str) -> bool {
+    flag.starts_with("--") && reads_as_value(flag, value)
+}
+
+/// `flag` and its `value` ([`reads_as_value`]) as one option is listed, as
+/// Bazel's `combined_form` gives it: `--flag=value` where the pair folds
+/// ([`folds_to_eq_form`]), else `-c opt`.
+pub fn listed_pair(flag: &str, value: &str) -> String {
+    let joint = if folds_to_eq_form(flag, value) {
+        "="
+    } else {
+        " "
+    };
+    format!("{flag}{joint}{value}")
+}
+
+/// Whether `value` is `flag`'s value ([`reads_as_value`]) in one section:
+/// both from the same command section, source and version condition.
+fn pairs_in_one_section(flag: &RcOption, value: &RcOption) -> bool {
+    reads_as_value(&flag.value, &value.value)
         && flag.command == value.command
         && flag.source_index == value.source_index
         && flag.version_condition == value.version_condition
@@ -1048,10 +1648,11 @@ pub fn flag_values_in(tokens: &[&str], name: &str) -> Vec<String> {
 /// turn, so a `build` payload beats a `common` one however the tokens are ordered, and only
 /// within one section does the later bucket win. (Probed against Bazel 9.0.1 and 9.3.0.)
 ///
-/// None of this is a live path: `partition_expand_all` folds a two-token option into
-/// `--flag=value` before rendering, and emits a single rc index, so the CLI never splits a
-/// pair. It matters because this function is `pub` and is the single authority on "has this
-/// flag been requested?", so it must not read a value out of a shape Bazel would reject.
+/// The CLI itself never splits a pair: `partition_expand_all` folds a two-token long option
+/// into `--flag=value`, and renders a short one (`-c opt`) as two payloads under one rc index,
+/// which share a bucket. It matters because this function is `pub` and is the single
+/// authority on "has this flag been requested?", so it must not read a value out of a shape
+/// Bazel would reject.
 pub fn last_flag_value(args: &[String], name: &str, command: &str) -> Option<String> {
     let tokens: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Some(literal) = flag_values_in(&tokens, name).pop() {
@@ -1382,13 +1983,68 @@ fn alloc_flag<'v>(eval: &mut Evaluator<'v, '_, '_>, opt: &RcOption) -> Value<'v>
     }
 }
 
+/// `problem`, a config error `unexpandable_configs` collected expanding
+/// `command`, as the record `Bazelrc.unexpandable_configs` documents.
+#[cfg(feature = "starlark")]
+fn problem_record<'v>(heap: Heap<'v>, command: &str, problem: &BazelrcError) -> Value<'v> {
+    let (name, defined_for, requested_by) = match problem {
+        BazelrcError::UndefinedConfig { name, requested_by } => {
+            (name.clone(), Vec::new(), requested_by.as_slice())
+        }
+        BazelrcError::ConfigNotForCommand {
+            name,
+            defined_for,
+            requested_by,
+            ..
+        } => (name.clone(), defined_for.clone(), requested_by.as_slice()),
+        _ => (String::new(), Vec::new(), &[][..]),
+    };
+    let text = |value: Option<&str>| match value {
+        Some(value) => heap.alloc(value),
+        None => Value::new_none(),
+    };
+    let requests: Vec<Value<'v>> = requested_by
+        .iter()
+        .map(|request| {
+            let fields = OriginFields::from(&request.origin);
+            heap.alloc(starlark::values::structs::AllocStruct([
+                ("flag", text(Some(&request.flag))),
+                ("config", text(Some(&request.config))),
+                ("kind", text(Some(&fields.kind))),
+                ("path", text(fields.path.as_deref())),
+                ("file", text(fields.file.as_deref())),
+                (
+                    "line",
+                    fields
+                        .line
+                        .map(|n| heap.alloc(n as i32))
+                        .unwrap_or_else(Value::new_none),
+                ),
+                ("section", text(fields.section.as_deref())),
+                ("field", text(fields.field.as_deref())),
+                ("arg", text(fields.arg.as_deref())),
+                ("typed_as", text(fields.typed_as.as_deref())),
+            ]))
+        })
+        .collect();
+    heap.alloc(starlark::values::structs::AllocStruct([
+        ("name", heap.alloc(name)),
+        ("command", heap.alloc(command)),
+        ("defined_for", heap.alloc(defined_for)),
+        ("message", heap.alloc(problem.to_string())),
+        ("requested_by", heap.alloc(requests)),
+    ]))
+}
+
 #[cfg(feature = "starlark")]
 #[starlark::starlark_module]
 fn runcommand_methods(registry: &mut starlark::environment::MethodsBuilder) {
     /// Overlay `other` on top of this bazelrc, returning a new one. `other`
-    /// wins on conflicts (its options apply after this one's under last-write-wins);
-    /// startup flags, `--config` skip policy, and `version` are merged with `other`
-    /// taking precedence when set. Neither input is mutated.
+    /// wins on conflicts (its options apply after this one's under
+    /// last-write-wins); startup flags are concatenated, the `--config` skip
+    /// policies united (either side's tolerance of other commands' configs
+    /// holds), and `other`'s `version` takes precedence when set.
+    /// Neither input is mutated.
     fn merge<'v>(
         this: &Bazelrc,
         #[starlark(require = pos)] other: &Bazelrc,
@@ -1509,6 +2165,78 @@ fn runcommand_methods(registry: &mut starlark::environment::MethodsBuilder) {
             })
             .collect();
         Ok((startup, flags))
+    }
+
+    /// Check that every `--config` `command` expands can be expanded, and fail
+    /// as Bazel would where one cannot: one no rc file defines, one defined
+    /// only for other commands, or a cycle. The error names the chain of
+    /// requests that reached the config and where each came from. Ignores the
+    /// skip policy, so a task checks its own command with it.
+    fn check_configs(
+        this: &Bazelrc,
+        #[starlark(require = named)] command: String,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        this.check_configs(&command)?;
+        Ok(starlark::values::none::NoneType)
+    }
+
+    /// A record for each `--config` `command` cannot expand, in the order
+    /// expansion meets them; empty when every one expands, and a cycle still
+    /// fails. With `include_skipped = False`, only those this rc's own
+    /// expansion of `command` would fail on, leaving out those its skip
+    /// policy drops. Each has the config's `name`, the `command` expanding
+    /// it, `defined_for` (the sections that do define it; empty when none
+    /// does), `message` (the error `check_configs` would raise for it) and
+    /// `requested_by`: the chain of requests that reached it, innermost
+    /// first, each with the `flag` that made it, the `config` it requests,
+    /// and its origin: `kind` (`command_line`, `trait`, `hook`, `transform`,
+    /// `configured_arg`, `rc_file` or `unspecified`), and `path` (as shown),
+    /// `file` (absolute), `line`, `section`, `field`, `arg` and `typed_as`
+    /// where the kind has one, else `None`.
+    fn unexpandable_configs<'v>(
+        this: &Bazelrc,
+        #[starlark(require = named)] command: String,
+        #[starlark(require = named, default = true)] include_skipped: bool,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Vec<Value<'v>>> {
+        Ok(this
+            .unexpandable_configs(&command, include_skipped)?
+            .into_iter()
+            .map(|problem| problem_record(heap, &command, &problem))
+            .collect())
+    }
+
+    /// Each config `command` expands, the platform config included, once, in
+    /// the order first expanded, with this rc's skip policy.
+    fn expanded_configs(
+        this: &Bazelrc,
+        #[starlark(require = named)] command: String,
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(this.expanded_configs(&command)?)
+    }
+
+    /// Whether an rc file defines config `name`: in exactly `section` when
+    /// given (`"run"` for a `run:<name>` line), else in any section, for any
+    /// command.
+    fn defines_config(
+        this: &Bazelrc,
+        #[starlark(require = pos)] name: String,
+        #[starlark(require = named, default = NoneOr::None)] section: NoneOr<String>,
+    ) -> anyhow::Result<bool> {
+        Ok(match section.into_option() {
+            Some(section) => this.defines_config_in_section(&name, &section),
+            None => this.defines_config(&name),
+        })
+    }
+
+    /// The configs Bazel warns are "expanded more than once" for `command`
+    /// (a repeatable flag in one counts twice), in Bazel's order: each the
+    /// moment its expansions reach two.
+    fn repeated_configs(
+        this: &Bazelrc,
+        #[starlark(require = named)] command: String,
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(this.repeated_configs(&command)?)
     }
 
     /// The source file paths that were loaded.
@@ -2166,8 +2894,7 @@ mod runcommand_tests {
     #[test]
     fn partition_folds_two_token_common_override_to_eq_form() {
         // `common:ci --remote_download_outputs minimal` must become ONE override in
-        // the canonical `=` form — Bazel does not re-split the override value on
-        // whitespace, so two overrides (or a space-joined one) are both rejected.
+        // the canonical `=` form, so the pair does not depend on Bazel's bucketing.
         let (overrides, _) = partition_expand_all(
             &common_ci(&["--remote_download_outputs", "minimal"]),
             |_| false,
@@ -2178,6 +2905,63 @@ mod runcommand_tests {
                 "--default_override=0:common=--remote_download_outputs=minimal".to_string(),
                 None
             )]
+        );
+    }
+
+    /// The `RcOption`s one rc line in `section` parses into.
+    fn rc_line(section: &str, values: &[&str]) -> Vec<RcOption> {
+        values
+            .iter()
+            .map(|v| RcOption {
+                value: v.to_string(),
+                command: section.to_string(),
+                ..RcOption::default()
+            })
+            .collect()
+    }
+
+    /// Bazel rejects `-c=opt` as `Invalid options syntax`, so a short option and its value
+    /// stay two payloads, one per token, as Bazel's own client renders them. A long option
+    /// in the same list still folds.
+    #[test]
+    fn partition_renders_a_short_option_pair_one_override_per_token() {
+        let opts: Vec<RcOption> = [
+            rc_line("build", &["-c", "opt"]),
+            rc_line("common", &["-c", "dbg"]),
+            rc_line("build", &["-j", "8"]),
+            rc_line("build", &["-k"]),
+            rc_line("build", &["-s"]),
+            rc_line("test", &["-t-"]),
+            rc_line("build", &["--jobs", "4"]),
+        ]
+        .concat();
+        let (overrides, flags) = partition_expand_all(&opts, |_| false);
+        let rendered: Vec<&str> = overrides.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(
+            rendered,
+            [
+                "--default_override=0:build=-c",
+                "--default_override=0:build=opt",
+                "--default_override=0:common=-c",
+                "--default_override=0:common=dbg",
+                "--default_override=0:build=-j",
+                "--default_override=0:build=8",
+                "--default_override=0:build=-k",
+                "--default_override=0:build=-s",
+                "--default_override=0:test=-t-",
+                "--default_override=0:build=--jobs=4",
+            ]
+        );
+        assert!(flags.is_empty(), "{flags:?}");
+
+        // A caller's `common`-scoped short option rides the transport the same way.
+        let (overrides, _) = partition_expand_all(&rc_line("common", &["-c", "opt"]), |_| true);
+        assert_eq!(
+            overrides,
+            vec![
+                ("--default_override=0:common=-c".to_string(), None),
+                ("--default_override=0:common=opt".to_string(), None),
+            ]
         );
     }
 
@@ -2492,6 +3276,16 @@ mod tests {
         let err =
             parse::parse_file(&a, root, None, &mut sources, &mut options, &mut stack).unwrap_err();
         assert!(matches!(err, BazelrcError::ImportCycle { .. }));
+        let (a, b) = (a.canonicalize().unwrap(), b.canonicalize().unwrap());
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Import loop detected:\n  {}\n  {}\n  {}",
+                a.display(),
+                b.display(),
+                a.display()
+            )
+        );
     }
 
     #[test]
@@ -2538,6 +3332,7 @@ import {}
                 command: key.to_string(),
                 source_index: *source_index,
                 version_condition: None,
+                ..RcOption::default()
             });
         }
         Bazelrc {
@@ -2616,7 +3411,9 @@ import {}
                 ("common", 2, "--curses=no"),
             ],
         );
-        let out = rc.announce("build", None, 200, root, Some(home), |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, Some(home), |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(out.contains("./.bazelrc"), "{out}");
         assert!(out.contains("~/.bazelrc"), "{out}");
         assert!(out.contains("/etc/bazel.bazelrc"), "{out}");
@@ -2635,7 +3432,9 @@ import {}
             &[Path::new("/work/repo-foo/.bazelrc")],
             &[("common", 0, "--jobs=4")],
         );
-        let out = rc.announce("build", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(out.contains("/work/repo-foo/.bazelrc"), "{out}");
         assert!(!out.contains("./"), "string-prefix must not anchor: {out}");
     }
@@ -2647,7 +3446,9 @@ import {}
         let home = Path::new("/home/dev");
         let root = Path::new("/home/dev/repo");
         let rc = rc_with(&[&root.join(".bazelrc")], &[("common", 0, "--jobs=4")]);
-        let out = rc.announce("build", None, 200, root, Some(home), |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, Some(home), |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(out.contains("./.bazelrc"), "{out}");
         assert!(
             !out.contains("~/repo"),
@@ -2663,15 +3464,42 @@ import {}
             &[("common", 0, "--remote_header=Authorization: Bearer s3cr3t")],
         );
         // Redactor that drops everything after the first '=' for env/header-like flags.
-        let redact = |flag: &str| -> String {
-            match flag.split_once('=') {
-                Some((name, _)) => format!("{name}=<REDACTED>"),
-                None => flag.to_string(),
-            }
+        let redact = |flags: &[&str]| -> Vec<String> {
+            flags
+                .iter()
+                .map(|flag| match flag.split_once('=') {
+                    Some((name, _)) => format!("{name}=<REDACTED>"),
+                    None => flag.to_string(),
+                })
+                .collect()
         };
         let out = rc.announce("build", None, 200, root, None, redact);
         assert!(out.contains("--remote_header=<REDACTED>"), "{out}");
         assert!(!out.contains("s3cr3t"), "secret leaked: {out}");
+    }
+
+    /// A section's flags are redacted together, so a value an rc line gives
+    /// as the next word (`--remote_header "Authorization: …"`) is hidden as
+    /// the flag's, and so is the value of the `--test_arg=` after
+    /// `--test_arg=--password`.
+    #[test]
+    fn announce_redacts_a_value_given_as_the_next_word() {
+        let root = Path::new("/work/repo");
+        let rc = rc_with(
+            &[&root.join(".bazelrc")],
+            &[
+                ("build", 0, "--remote_header"),
+                ("build", 0, "Authorization: Bearer s3cr3tA"),
+                ("build", 0, "--action_env"),
+                ("build", 0, "SOMEVAR=s3cr3tB"),
+                ("build", 0, "--test_arg=--password"),
+                ("build", 0, "--test_arg=s3cr3tC"),
+            ],
+        );
+        let redact = crate::bes::redact::redactor(rc.all_option_values());
+        let out = rc.announce("build", None, 200, root, None, redact);
+        assert!(!out.contains("s3cr3t"), "secret leaked: {out}");
+        assert!(out.contains("Authorization:<REDACTED>"), "{out}");
     }
 
     #[test]
@@ -2689,7 +3517,9 @@ import {}
                 ("test:ci", 0, "--flaky_test_attempts=2"),
             ],
         );
-        let out = rc.announce("test", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("test", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(
             out.contains("--disk_cache=/cache"),
             "inherited build flag missing: {out}"
@@ -2724,7 +3554,9 @@ import {}
                 ("test:ci", 0, "--remote_cache=C"),
             ],
         );
-        let out = rc.announce("test", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("test", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         let always_at = out.find("always:ci").expect("always:ci shown");
         let common_at = out.find("common:ci").expect("common:ci shown");
         let build_at = out.find("build:ci").expect("build:ci shown");
@@ -2747,7 +3579,9 @@ import {}
                 ("test", 0, "--test_output=errors"),
             ],
         );
-        let out = rc.announce("build", None, 200, root, None, |s| s.to_string());
+        let out = rc.announce("build", None, 200, root, None, |v: &[&str]| {
+            v.iter().map(|s| s.to_string()).collect()
+        });
         assert!(
             out.contains("--disk_cache=/cache"),
             "build flag missing: {out}"
@@ -2782,9 +3616,8 @@ build:opt --compilation_mode=opt
 
     #[test]
     fn two_token_common_option_folds_into_single_eq_override() {
-        // Regression: `common:ci --remote_download_outputs minimal` was emitted as
-        // two `--default_override` flags, stranding `minimal` as its own
-        // (unrecognized) option. It must fold into one canonical `=`-form override.
+        // `common:ci --remote_download_outputs minimal` folds into one canonical
+        // `=`-form override.
         let dir = make_workspace();
         let root = dir.path();
         fs::write(
@@ -2800,6 +3633,61 @@ build:opt --compilation_mode=opt
                 &"--default_override=0:common=--remote_download_outputs=minimal".to_string()
             ),
             "expected a single `=`-form override, got {command_flags:?}",
+        );
+    }
+
+    /// Short options in rc lines reach Bazel one override per token, the form its own
+    /// client restates them in and the only one it parses: `-c=opt` is `Invalid options
+    /// syntax`. The readers pair them back up, and a config the caller requests stays
+    /// literal.
+    #[test]
+    fn short_option_rc_lines_render_one_override_per_token() {
+        let resolve = |bazelrc: &str, caller: &[&str]| {
+            let dir = make_workspace();
+            fs::write(dir.path().join(".bazelrc"), bazelrc).unwrap();
+            let rc = Bazelrc::new(dir.path(), ISOLATE, &flags(caller)).unwrap();
+            rc.resolve_for_command("build").unwrap().1
+        };
+
+        let command_flags = resolve("build -c opt\ncommon -k\nbuild -j 8\n", &[]);
+        assert_eq!(
+            command_flags,
+            [
+                "--default_override=0:common=-k",
+                "--default_override=0:build=-c",
+                "--default_override=0:build=opt",
+                "--default_override=0:build=-j",
+                "--default_override=0:build=8",
+            ]
+        );
+        assert_eq!(
+            last_flag_value(&command_flags, "-c", "build"),
+            Some("opt".to_string())
+        );
+        assert_eq!(
+            last_flag_value(&command_flags, "-j", "build"),
+            Some("8".to_string())
+        );
+
+        let command_flags = resolve("build:dbg -c dbg\nbuild --config=dbg\n", &[]);
+        assert_eq!(
+            command_flags,
+            [
+                "--default_override=0:build=-c",
+                "--default_override=0:build=dbg"
+            ],
+            "an rc-requested config renders under the section that requested it"
+        );
+        assert_eq!(
+            last_flag_value(&command_flags, "-c", "build"),
+            Some("dbg".to_string())
+        );
+
+        let command_flags = resolve("build:dbg -c dbg\n", &["--config=dbg"]);
+        assert_eq!(
+            command_flags,
+            ["-c", "dbg"],
+            "a caller-requested config stays literal"
         );
     }
 
@@ -3120,6 +4008,33 @@ build:b --config=a
         let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config=a"])).unwrap();
         let err = rc.expand_configs("build", &[]).unwrap_err();
         assert!(matches!(err, BazelrcError::ConfigCycle { .. }));
+        assert_eq!(
+            err.to_string(),
+            "Config expansion has a cycle: config value a expands to itself, see inheritance chain [a, b]"
+        );
+    }
+
+    /// An `import` of a file that does not exist is an error worded as
+    /// Bazel's, naming the rc file and the line.
+    #[test]
+    fn import_of_a_missing_file_errors() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "import %workspace%/missing.bazelrc\n",
+        )
+        .unwrap();
+
+        let err = Bazelrc::new(root, ISOLATE, &[]).unwrap_err();
+        let rc_file = root.join(".bazelrc").canonicalize().unwrap();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Nonexistent path in import declaration in config file '{}': 'import %workspace%/missing.bazelrc' (are you in your source checkout/WORKSPACE?)",
+                rc_file.display()
+            )
+        );
     }
 
     /// Bazel accepts `--config NAME` as readily as `--config=NAME`, and the
@@ -3195,13 +4110,17 @@ build:b --config=a
         }
     }
 
-    /// Cycle detection and `skip_config_if_missing` key off the config name, so
-    /// they must see it through either spelling.
+    /// Cycle detection and the skip list key off the config name, so they must
+    /// see it through either spelling.
     #[test]
-    fn config_space_form_shares_cycle_and_skip_handling() {
+    fn config_space_form_shares_cycle_and_skip_list_handling() {
         let dir = make_workspace();
         let root = dir.path();
-        fs::write(root.join(".bazelrc"), "build:loop --config loop\n").unwrap();
+        fs::write(
+            root.join(".bazelrc"),
+            "build:loop --config loop\nbuild:rel --copt=-O2\n",
+        )
+        .unwrap();
 
         let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config", "loop"])).unwrap();
         assert!(matches!(
@@ -3209,27 +4128,567 @@ build:b --config=a
             BazelrcError::ConfigCycle { .. }
         ));
 
-        let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config", "absent"])).unwrap();
-        assert!(rc.expand_configs("build", &[]).is_err());
-        assert_eq!(rc.expand_configs("build", &["absent"]).unwrap().len(), 0);
+        let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config", "rel"])).unwrap();
+        assert!(rc.expand_configs("query", &[]).is_err());
+        assert_eq!(rc.expand_configs("query", &["rel"]).unwrap().len(), 0);
     }
 
+    /// A config no section defines is Bazel's "not defined in any .rc file",
+    /// whether the command line or an rc line requests it. The error names
+    /// where the request came from, and for a nested one the chain of
+    /// configs that reached it.
     #[test]
     fn config_undefined_errors() {
         let dir = make_workspace();
         let root = dir.path();
         let rc_path = root.join(".bazelrc");
-        fs::write(&rc_path, "build --jobs=4\n").unwrap();
+        fs::write(&rc_path, "build --jobs=4\nbuild:rel --copt=-O2\n").unwrap();
 
-        let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config=nonexistent"])).unwrap();
-        let err = rc.expand_configs("build", &[]).unwrap_err();
-        assert!(matches!(err, BazelrcError::UndefinedConfig { .. }));
+        let mut typed = flags(&["--config=nonexistent"]);
+        typed[0].origin = Origin::CommandLine {
+            arg: None,
+            typed_as: None,
+        };
+        let rc = Bazelrc::new(root, ISOLATE, &typed).unwrap();
+        let err = rc.check_configs("build").unwrap_err();
+        assert!(
+            matches!(&err, BazelrcError::UndefinedConfig { name, .. } if name == "nonexistent"),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Config value 'nonexistent' is not defined in any .rc file\n  requested by --config=nonexistent typed on the command line"
+        );
+        // The skip policy drops it, but `check_configs` ignores that policy.
+        assert!(rc.expand_configs("build", &["nonexistent"]).is_ok());
+        let skipping = rc.with_skip_config_if_missing(vec!["nonexistent".to_owned()]);
+        assert!(skipping.check_configs("build").is_err());
+
+        fs::write(
+            &rc_path,
+            "build:all --config=ci\n# a comment\nbuild --config=nope2\n",
+        )
+        .unwrap();
+        let mut injected = flags(&["--config=all"]);
+        injected[0].origin = Origin::Trait {
+            field: "BazelTrait.extra_flags".to_owned(),
+        };
+        let rc = Bazelrc::new(root, ISOLATE, &injected).unwrap();
+        let problems: Vec<String> = rc
+            .unexpandable_configs("build", true)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            problems,
+            vec![
+                "Config value 'nope2' is not defined in any .rc file\n  requested by --config=nope2 at .bazelrc:3 (build)".to_owned(),
+                "Config value 'ci' is not defined in any .rc file\n  requested by --config=ci at .bazelrc:1 (build:all)\n  expanded from --config=all set in BazelTrait.extra_flags".to_owned(),
+            ]
+        );
+    }
+
+    /// `rendered_options` lists what `resolve_for_command` renders, one
+    /// entry per option (a two-token pair folded, rc line or literal), each
+    /// with its origin and, for a config's option, the chain of requests
+    /// that expanded it, innermost first.
+    #[test]
+    fn rendered_options_name_each_options_origin() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "build --jobs=4\nbuild:all --config=ci\nbuild:ci --remote_download_outputs minimal\ntest --test_output=errors\n",
+        )
+        .unwrap();
+        let mut caller = flags(&["--config=all", "--remote_header", "x=y", "--keep_going"]);
+        let typed = Origin::CommandLine {
+            arg: Some("bazel_flags".to_owned()),
+            typed_as: Some("--bazel-flag".to_owned()),
+        };
+        caller[0].origin = typed.clone();
+        caller[1].origin = typed.clone();
+        caller[2].origin = typed.clone();
+        caller[3].origin = Origin::Trait {
+            field: "BazelTrait.extra_flags".to_owned(),
+        };
+        let rc = Bazelrc::new(root, ISOLATE, &caller).unwrap();
+
+        let rendered = rc.rendered_options("build").unwrap();
+        let options: Vec<&str> = rendered.iter().map(|o| o.option.as_str()).collect();
+        assert_eq!(
+            options,
+            [
+                "--jobs=4",
+                "--remote_download_outputs=minimal",
+                "--remote_header=x=y",
+                "--keep_going"
+            ]
+        );
+        assert_eq!(
+            rc.resolve_for_command("build").unwrap().1,
+            [
+                "--default_override=0:build=--jobs=4",
+                "--remote_download_outputs",
+                "minimal",
+                "--remote_header",
+                "x=y",
+                "--keep_going",
+            ],
+            "the caller's config's options stay literal, as the command line has them"
+        );
+        let line = |at: usize, section: &str| Origin::RcFile {
+            path: ".bazelrc".to_owned(),
+            file: fs::canonicalize(root.join(".bazelrc")).unwrap(),
+            line: at,
+            section: section.to_owned(),
+        };
+        assert_eq!(rendered[0].origin, line(1, "build"));
+        assert!(rendered[0].requested_by.is_empty());
+        assert_eq!(rendered[1].origin, line(3, "build:ci"));
+        assert_eq!(
+            rendered[1].requested_by,
+            [
+                ConfigRequest {
+                    flag: "--config=ci".to_owned(),
+                    config: "ci".to_owned(),
+                    origin: line(2, "build:all"),
+                },
+                ConfigRequest {
+                    flag: "--config=all".to_owned(),
+                    config: "all".to_owned(),
+                    origin: typed.clone(),
+                },
+            ]
+        );
+        assert_eq!(rendered[2].origin, typed);
+        assert_eq!(
+            rendered[3].origin,
+            Origin::Trait {
+                field: "BazelTrait.extra_flags".to_owned()
+            }
+        );
+        let test: Vec<String> = rc
+            .rendered_options("test")
+            .unwrap()
+            .into_iter()
+            .map(|o| o.option)
+            .collect();
+        assert!(
+            test.contains(&"--test_output=errors".to_owned()),
+            "{test:?}"
+        );
+    }
+
+    /// The options are listed in the order Bazel applies them, so the last
+    /// of a flag listed is the one it keeps: a `common:x` option a `build`
+    /// line's `--config=x` pulls in renders under `common`, which Bazel
+    /// applies before `build`, so it comes first.
+    #[test]
+    fn rendered_options_follow_the_order_bazel_applies_them() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "build --jobs=5\nbuild --config=x\ncommon:x --jobs=7\n",
+        )
+        .unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        assert_eq!(
+            rc.resolve_for_command("build").unwrap().1,
+            [
+                "--default_override=0:build=--jobs=5",
+                "--default_override=0:common=--jobs=7"
+            ]
+        );
+        let listed: Vec<String> = rc
+            .rendered_options("build")
+            .unwrap()
+            .into_iter()
+            .map(|o| o.option)
+            .collect();
+        assert_eq!(listed, ["--jobs=7", "--jobs=5"]);
+    }
+
+    /// The rendered command line, its tokens read back (an override's
+    /// option under its section, two tokens Bazel pairs as one) and put in
+    /// the order Bazel applies them, is the option list: over nested
+    /// configs, the platform config, version-gated imports either side of
+    /// the version, a caller flag scoped to `common`, a literal pair, and a
+    /// short option and its value, as an rc line (two payloads Bazel pairs),
+    /// in a config and typed.
+    #[test]
+    fn rendered_options_are_the_rendered_command_line() {
+        let dir = make_workspace();
+        let root = dir.path();
+        let os = std::env::consts::OS;
+        fs::write(root.join("new.rc"), "build --newer=1\n").unwrap();
+        fs::write(root.join("old.rc"), "build --older=1\n").unwrap();
+        fs::write(
+            root.join(".bazelrc"),
+            format!(
+                "common --enable_platform_specific_config\nbuild:{os} --os=1 --config=deep\nbuild:deep --deep value\nbuild --jobs=4 --config=ci\nbuild -c opt\nbuild:ci --ci=1 -j 8\ncommon:ci --everywhere=1\ntest --test_output=errors\ntry-import-if-bazel-version >=8.0.0 %workspace%/new.rc\ntry-import-if-bazel-version <8.0.0 %workspace%/old.rc\n"
+            ),
+        )
+        .unwrap();
+        let mut caller = flags(&[
+            "--config=ci",
+            "--remote_header",
+            "k=v",
+            "--keep_going",
+            "-c",
+            "dbg",
+        ]);
+        caller.push(RcOption {
+            value: "--color=yes".to_owned(),
+            command: "common".to_owned(),
+            ..RcOption::default()
+        });
+        let rc = Bazelrc::new(root, ISOLATE, &caller)
+            .unwrap()
+            .with_version(Some(semver::Version::new(9, 0, 0)));
+        for command in ["build", "test"] {
+            let rendered = rc.resolve_for_command(command).unwrap().1;
+            // Bazel pairs a short option's two payloads in one section, and
+            // two literal tokens; a long pair reads `--flag=value`, a short
+            // one `-c opt`.
+            let joined = listed_pair;
+            let mut overrides: Vec<(&str, String)> = Vec::new();
+            let mut literal: Vec<String> = Vec::new();
+            let mut tokens = rendered.iter().peekable();
+            while let Some(token) = tokens.next() {
+                if let Some(over) = DefaultOverride::parse(token) {
+                    let next = tokens.peek().and_then(|next| DefaultOverride::parse(next));
+                    match next.filter(|next| {
+                        next.command == over.command && reads_as_value(over.option, next.option)
+                    }) {
+                        Some(value) => {
+                            overrides.push((over.command, joined(over.option, value.option)));
+                            tokens.next();
+                        }
+                        None => overrides.push((over.command, over.option.to_owned())),
+                    }
+                } else if tokens
+                    .peek()
+                    .is_some_and(|next| reads_as_value(token, next))
+                {
+                    literal.push(joined(token, tokens.next().unwrap()));
+                } else {
+                    literal.push(token.clone());
+                }
+            }
+            let sections = sections_for(command);
+            overrides.sort_by_key(|(section, _)| sections.iter().position(|s| s == section));
+            let read_back: Vec<String> = overrides
+                .into_iter()
+                .map(|(_, option)| option)
+                .chain(literal)
+                .collect();
+            let listed: Vec<String> = rc
+                .rendered_options(command)
+                .unwrap()
+                .into_iter()
+                .map(|o| o.option)
+                .collect();
+            assert_eq!(listed, read_back, "{command}: {rendered:?}");
+            let (startup, flags, options) = rc.resolve_with_options(command).unwrap();
+            assert_eq!(
+                (startup, flags),
+                rc.resolve_for_command(command).unwrap(),
+                "{command}: one expansion renders the same command line"
+            );
+            assert_eq!(
+                options.into_iter().map(|o| o.option).collect::<Vec<_>>(),
+                listed,
+                "{command}: and the same options"
+            );
+            for want in [
+                "--os=1",
+                "--deep=value",
+                "--newer=1",
+                "--everywhere=1",
+                "--color=yes",
+                "--remote_header=k=v",
+                "-c opt",
+                "-c dbg",
+                "-j 8",
+            ] {
+                assert!(
+                    listed.iter().any(|o| o == want),
+                    "{command}: {want} in {listed:?}"
+                );
+            }
+            assert!(!listed.iter().any(|o| o == "--older=1"), "{listed:?}");
+        }
+    }
+
+    /// The platform config's options name the setting that turned it on,
+    /// then the requests that made that setting, innermost first.
+    #[test]
+    fn rendered_options_name_the_platform_configs_chain() {
+        let dir = make_workspace();
+        let root = dir.path();
+        let os = std::env::consts::OS;
+        fs::write(
+            root.join(".bazelrc"),
+            format!("build:ci --enable_platform_specific_config\nbuild:{os} --jobs=3\n"),
+        )
+        .unwrap();
+        let mut typed = flags(&["--config=ci"]);
+        typed[0].origin = Origin::CommandLine {
+            arg: None,
+            typed_as: None,
+        };
+        let rc = Bazelrc::new(root, ISOLATE, &typed).unwrap();
+        let jobs = rc
+            .rendered_options("build")
+            .unwrap()
+            .into_iter()
+            .find(|o| o.option == "--jobs=3")
+            .expect("--jobs=3");
+        let line = |at: usize, section: &str| Origin::RcFile {
+            path: ".bazelrc".to_owned(),
+            file: fs::canonicalize(root.join(".bazelrc")).unwrap(),
+            line: at,
+            section: section.to_owned(),
+        };
+        assert_eq!(jobs.origin, line(2, &format!("build:{os}")));
+        assert_eq!(
+            jobs.requested_by,
+            [
+                ConfigRequest {
+                    flag: "--enable_platform_specific_config".to_owned(),
+                    config: os.to_owned(),
+                    origin: line(1, "build:ci"),
+                },
+                ConfigRequest {
+                    flag: "--config=ci".to_owned(),
+                    config: "ci".to_owned(),
+                    origin: typed[0].origin.clone(),
+                },
+            ]
+        );
+    }
+
+    /// An rc that skips other commands' configs drops one an rc line in
+    /// another section requests, and still fails on a config no rc file
+    /// defines; `check_configs` skips nothing.
+    #[test]
+    fn skipping_other_command_configs_covers_rc_lines_but_not_undefined_configs() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "common --config=bonly\nbuild:bonly --jobs=2\n",
+        )
+        .unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[])
+            .unwrap()
+            .with_skip_other_command_configs(true);
+        assert!(rc.expand_configs("query", &[]).is_ok());
+        assert!(rc.check_configs("query").is_err());
+
+        fs::write(root.join(".bazelrc"), "common --config=nope\n").unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[])
+            .unwrap()
+            .with_skip_other_command_configs(true);
+        assert!(matches!(
+            rc.expand_configs("query", &[]).unwrap_err(),
+            BazelrcError::UndefinedConfig { .. }
+        ));
+    }
+
+    /// Skipping other commands' configs stops where the request chain starts in
+    /// the command's own section: Bazel fails `bazel query` on a `query
+    /// --config=` line, or a query-scoped flag, naming a config only `build`
+    /// defines, nested or not.
+    #[test]
+    fn skipping_other_command_configs_keeps_the_commands_own_section_strict() {
+        let dir = make_workspace();
+        let root = dir.path();
+        for rc_text in [
+            "query --config=bonly\nbuild:bonly --jobs=2\n",
+            "query --config=outer\nquery:outer --config=bonly\nbuild:bonly --jobs=2\n",
+        ] {
+            fs::write(root.join(".bazelrc"), rc_text).unwrap();
+            let rc = Bazelrc::new(root, ISOLATE, &[])
+                .unwrap()
+                .with_skip_other_command_configs(true);
+            assert!(
+                matches!(
+                    rc.expand_configs("query", &[]).unwrap_err(),
+                    BazelrcError::ConfigNotForCommand { .. }
+                ),
+                "{rc_text}"
+            );
+        }
+
+        fs::write(root.join(".bazelrc"), "build:bonly --jobs=2\n").unwrap();
+        let mut scoped = flags(&["--config=bonly"]);
+        scoped[0].command = "query".to_owned();
+        let rc = Bazelrc::new(root, ISOLATE, &scoped)
+            .unwrap()
+            .with_skip_other_command_configs(true);
+        assert!(rc.expand_configs("query", &[]).is_err());
+        // The skip list still drops it, as it does wherever it is requested.
+        assert!(rc.expand_configs("query", &["bonly"]).is_ok());
+        assert_eq!(rc.unexpandable_configs("query", false).unwrap().len(), 1);
+
+        let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config=bonly"]))
+            .unwrap()
+            .with_skip_other_command_configs(true);
+        assert!(rc.expand_configs("query", &[]).is_ok());
+        assert!(rc.unexpandable_configs("query", false).unwrap().is_empty());
+        assert_eq!(rc.unexpandable_configs("query", true).unwrap().len(), 1);
+    }
+
+    /// A config the platform config requests names the chain that turned the
+    /// platform config on, through the config that set the enabler.
+    #[test]
+    fn platform_config_request_keeps_the_enablers_chain() {
+        let dir = make_workspace();
+        let root = dir.path();
+        let os = std::env::consts::OS;
+        fs::write(
+            root.join(".bazelrc"),
+            format!("build:ci --enable_platform_specific_config\nbuild:{os} --config=nope\n"),
+        )
+        .unwrap();
+        let mut typed = flags(&["--config=ci"]);
+        typed[0].origin = Origin::CommandLine {
+            arg: None,
+            typed_as: None,
+        };
+        let rc = Bazelrc::new(root, ISOLATE, &typed).unwrap();
+        assert_eq!(
+            rc.check_configs("build").unwrap_err().to_string(),
+            format!(
+                "Config value 'nope' is not defined in any .rc file\n  requested by --config=nope at .bazelrc:2 (build:{os})\n  expanded from --enable_platform_specific_config (config {os}) at .bazelrc:1 (build:ci)\n  expanded from --config=ci typed on the command line"
+            )
+        );
+    }
+
+    /// Each config a command expands, once, in the order first expanded, the
+    /// platform config included at its enabler, though the repeat warning
+    /// does not count it.
+    #[test]
+    fn expanded_configs_lists_each_config_once() {
+        let dir = make_workspace();
+        let root = dir.path();
+        let os = std::env::consts::OS;
+        fs::write(
+            root.join(".bazelrc"),
+            format!(
+                "build --config=a\nbuild:a --config=b\nbuild --enable_platform_specific_config\nbuild --config=c\nbuild --config=b\nbuild:b --jobs=2\nbuild:c --jobs=3\nbuild:{os} --jobs=4\n"
+            ),
+        )
+        .unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        assert_eq!(
+            rc.expanded_configs("build").unwrap(),
+            vec!["a", "b", os, "c"]
+        );
+        assert_eq!(rc.repeated_configs("build").unwrap(), vec!["b"]);
+    }
+
+    /// An origin label is one of the kinds `parse_rc` documents, naming what
+    /// its kind needs.
+    #[test]
+    fn origin_labels_are_checked() {
+        assert_eq!(Origin::from_label(""), Ok(Origin::Unspecified));
+        assert_eq!(
+            Origin::from_label("command_line"),
+            Ok(Origin::CommandLine {
+                arg: None,
+                typed_as: None
+            })
+        );
+        assert_eq!(Origin::from_label("unspecified"), Ok(Origin::Unspecified));
+        assert_eq!(
+            Origin::from_label("command_line:bazel_flags:--bazel-flag"),
+            Ok(Origin::CommandLine {
+                arg: Some("bazel_flags".to_owned()),
+                typed_as: Some("--bazel-flag".to_owned())
+            })
+        );
+        assert_eq!(
+            Origin::from_label("trait:BazelTrait.extra_flags"),
+            Ok(Origin::Trait {
+                field: "BazelTrait.extra_flags".to_owned()
+            })
+        );
+        assert_eq!(
+            Origin::from_label("configured_arg:bazel_flags"),
+            Ok(Origin::ConfiguredArg {
+                arg: "bazel_flags".to_owned()
+            })
+        );
+        assert_eq!(
+            Origin::from_label("hook:BazelTrait.task_flags")
+                .unwrap()
+                .to_string(),
+            "set by a BazelTrait.task_flags hook"
+        );
+        assert_eq!(
+            Origin::from_label("transform:BazelTrait.flags")
+                .unwrap()
+                .to_string(),
+            "set by the BazelTrait.flags transform"
+        );
+        assert_eq!(
+            Origin::from_label("task_default:bazel_flags")
+                .unwrap()
+                .to_string(),
+            "set by the task's default for bazel_flags"
+        );
+        assert_eq!(
+            Origin::from_label("call_flags").unwrap().to_string(),
+            "added by the task"
+        );
+        assert_eq!(Origin::Unspecified.to_string(), "(origin not known)");
+        for bad in [
+            "command_line:",
+            "command_line:bazel_flags",
+            "trait:",
+            "configured_arg:",
+            "task_default:",
+            "call_flags:x",
+            "hook:",
+            "transform:",
+            "config_axl:x",
+            "typo",
+        ] {
+            assert!(Origin::from_label(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// In a line continuation, each option names its own physical line.
+    #[test]
+    fn a_continued_line_keeps_each_options_line() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "build \\\n  --jobs=2 \\\n  --config=nope\n",
+        )
+        .unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        let lines: Vec<usize> = rc
+            .raw_options("build")
+            .iter()
+            .map(|o| match &o.origin {
+                Origin::RcFile { line, .. } => *line,
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(lines, vec![2, 3]);
     }
 
     #[test]
     fn build_only_config_is_undefined_for_query() {
         // `query` has no `build` ancestor, so a config defined only as
-        // `build:<name>` is invisible to it and errors — even though the same
+        // `build:<name>` is invisible to it and errors, even though the same
         // config resolves fine for `build`. (Regression context: the delivery
         // resolve query.)
         let dir = make_workspace();
@@ -3243,16 +4702,154 @@ build:b --config=a
         );
         let err = rc.expand_configs("query", &[]).unwrap_err();
         assert!(
-            matches!(err, BazelrcError::UndefinedConfig { .. }),
+            matches!(err, BazelrcError::ConfigNotForCommand { .. }),
             "got: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Config value 'rel' is not defined in any .rc file\n  defined for: build"
         );
     }
 
+    /// A config section with no options defines nothing, as in Bazel: a
+    /// request for it is undefined.
     #[test]
-    fn skip_config_if_missing_drops_undefined_config() {
-        // Naming the config in `skip_config_if_missing` turns the otherwise
-        // fatal undefined-config into a silent no-op — how the delivery query
-        // tolerates a build-only `--config` it can't resolve.
+    fn an_empty_config_section_defines_nothing() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "build:empty\nbuild:ci # TODO\ncommon:x\n",
+        )
+        .unwrap();
+
+        let rc = Bazelrc::new(root, ISOLATE, &flags(&["--config=empty"])).unwrap();
+        assert!(!rc.defines_config("empty"));
+        assert!(!rc.defines_config("ci"));
+        assert!(!rc.defines_config("x"));
+        assert!(matches!(
+            rc.check_configs("build").unwrap_err(),
+            BazelrcError::UndefinedConfig { .. }
+        ));
+    }
+
+    /// `defines_config` answers for any section, or for the sections one
+    /// command reads; `defines_config_in_section` for one exact section;
+    /// `config_sections` names them.
+    #[test]
+    fn defines_config_reads_sections() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "test:t --test_output=errors\nrun:r --run_under=x\nbuild:t --jobs=2\n",
+        )
+        .unwrap();
+
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        assert!(rc.defines_config("t"));
+        assert!(!rc.defines_config("nope"));
+        assert!(rc.defines_config_in_section("r", "run"));
+        assert!(!rc.defines_config_in_section("t", "run"));
+        assert_eq!(rc.config_sections("t"), vec!["build", "test"]);
+    }
+
+    /// Bazel warns about a config expanded more than once, however it got
+    /// there: twice on the command line, or once there and once from an rc
+    /// line or another config. It lists the names in the order each reaches
+    /// its second expansion, and does not count the platform config itself.
+    #[test]
+    fn repeated_configs_follow_bazel() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "build:ci --jobs=3\nbuild:all --config=ci\nbuild:once --jobs=1\nbuild:a --config=b\nbuild:b --jobs=2\n",
+        )
+        .unwrap();
+
+        let repeated = |caller: &[&str]| {
+            Bazelrc::new(root, ISOLATE, &flags(caller))
+                .unwrap()
+                .repeated_configs("build")
+                .unwrap()
+        };
+        assert_eq!(repeated(&["--config=ci", "--config=ci"]), vec!["ci"]);
+        assert_eq!(repeated(&["--config=all", "--config=ci"]), vec!["ci"]);
+        assert!(repeated(&["--config=ci", "--config=once"]).is_empty());
+        assert_eq!(
+            repeated(&["--config=a", "--config=b", "--config=b", "--config=a"]),
+            vec!["b", "a"]
+        );
+
+        let os = std::env::consts::OS;
+        fs::write(
+            root.join(".bazelrc"),
+            format!("build:ci --jobs=3\nbuild:{os} --config=ci\nbuild:once --jobs=1\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            repeated(&["--enable_platform_specific_config", "--config=ci"]),
+            vec!["ci"]
+        );
+        assert!(repeated(&["--enable_platform_specific_config", "--config=once"]).is_empty());
+
+        // The platform config's expansions count at its enabler, ahead of a
+        // config requested after it, as Bazel counts them.
+        fs::write(
+            root.join(".bazelrc"),
+            format!("build:ci --jobs=3\nbuild:c2 --jobs=4\nbuild:{os} --config=ci\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            repeated(&[
+                "--enable_platform_specific_config",
+                "--config=c2",
+                "--config=ci",
+                "--config=c2",
+            ]),
+            vec!["ci", "c2"]
+        );
+        assert_eq!(
+            repeated(&[
+                "--config=c2",
+                "--config=ci",
+                "--enable_platform_specific_config",
+                "--config=c2",
+            ]),
+            vec!["ci", "c2"]
+        );
+    }
+
+    /// `--enable_platform_specific_config` with no `<os>` section adds nothing
+    /// and is no error, as in Bazel.
+    #[test]
+    fn missing_platform_config_is_skipped() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "build --enable_platform_specific_config\n",
+        )
+        .unwrap();
+
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        let values: Vec<String> = rc
+            .expand_configs("build", &[])
+            .unwrap()
+            .into_iter()
+            .map(|o| o.value)
+            .collect();
+        assert_eq!(
+            values,
+            vec!["--enable_platform_specific_config".to_string()]
+        );
+    }
+
+    /// A name on the skip list turns the otherwise fatal build-only config into
+    /// a silent no-op for `query`.
+    #[test]
+    fn skip_list_drops_a_build_only_config_for_query() {
         let dir = make_workspace();
         let root = dir.path();
         fs::write(root.join(".bazelrc"), "build:rel --copt=-O2\n").unwrap();
@@ -3910,6 +5507,35 @@ import {}
 
         let err = Bazelrc::new(root, &["--bazelrc=/nonexistent/missing.bazelrc"], &[]).unwrap_err();
         assert!(matches!(err, BazelrcError::BazelrcNotFound { .. }));
+        assert_eq!(
+            err.to_string(),
+            "Unable to read .bazelrc file '/nonexistent/missing.bazelrc'."
+        );
+    }
+
+    /// An rc file that exists but cannot be read is Bazel's "Unexpected
+    /// error reading config file", with the OS error as its client words it.
+    #[test]
+    fn unreadable_rc_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = make_workspace();
+        let root = dir.path();
+        let rc = root.join(".bazelrc");
+        fs::write(&rc, "build --jobs=4\n").unwrap();
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&rc).is_ok() {
+            // Running as root: nothing makes the file unreadable.
+            return;
+        }
+        let err = Bazelrc::new(root, ISOLATE, &[]).unwrap_err();
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Unexpected error reading config file '{}': (error: 13): Permission denied",
+                rc.canonicalize().unwrap().display()
+            )
+        );
     }
 
     // ── Error cases ───────────────────────────────────────────────────────────
@@ -3922,6 +5548,13 @@ import {}
 
         let err = Bazelrc::new(root, ISOLATE, &[]).unwrap_err();
         assert!(matches!(err, BazelrcError::InvalidImportArgs { .. }));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Invalid import declaration in config file '{}': 'import foo bar'",
+                root.join(".bazelrc").canonicalize().unwrap().display()
+            )
+        );
     }
 
     #[test]
@@ -3932,6 +5565,25 @@ import {}
 
         let err = Bazelrc::new(root, ISOLATE, &[]).unwrap_err();
         assert!(matches!(err, BazelrcError::InvalidImportArgs { .. }));
+    }
+
+    /// A bare `import` or `try-import`, naming no file, is Bazel's invalid
+    /// import declaration.
+    #[test]
+    fn bare_import_errors() {
+        let dir = make_workspace();
+        let root = dir.path();
+        for line in ["import", "try-import"] {
+            fs::write(root.join(".bazelrc"), format!("{line}\n")).unwrap();
+            let err = Bazelrc::new(root, ISOLATE, &[]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Invalid import declaration in config file '{}': '{line}'",
+                    root.join(".bazelrc").canonicalize().unwrap().display()
+                )
+            );
+        }
     }
 
     // ── Config expansion ──────────────────────────────────────────────────────

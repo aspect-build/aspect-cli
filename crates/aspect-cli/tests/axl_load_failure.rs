@@ -24,11 +24,10 @@
 
 mod common;
 
-use common::aspect_cli;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// A task file that parses, so a degraded `help` has something of the user's
 /// own left to list.
@@ -135,7 +134,7 @@ impl<'a> Fixture<'a> {
         let cwd = dir.path().join(self.cwd);
         std::fs::create_dir_all(&cwd).expect("cwd");
 
-        let mut cmd = Command::new(aspect_cli());
+        let mut cmd = common::aspect_command();
         let cmd = cmd.args(args).current_dir(&cwd).env("HOME", &home).env(
             "ASPECT_CREDENTIALS_FILE",
             dir.path().join("credentials.json"),

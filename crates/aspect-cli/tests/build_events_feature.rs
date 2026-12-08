@@ -16,8 +16,8 @@
 
 mod common;
 
-use common::{aspect_cli, base_env, basil_bin};
-use std::process::{Command, Output};
+use common::{base_env, basil_bin};
+use std::process::Output;
 
 const TASKS: &str = r#"load("@aspect//bazel/build_events.axl", "grpc_sink")
 load("@aspect//private/lib/build_events_settings.axl", s = "build_events_settings")
@@ -73,7 +73,7 @@ fn run(task: &str, args: &[&str], env: &[(&str, &str)], config: Option<&str>) ->
     if let Some(config) = config {
         std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
     }
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .arg(task)
         .args(args)
         .current_dir(dir.path())

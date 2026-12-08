@@ -107,8 +107,8 @@ def _test_build_finished_handles_lifecycle_results(_ctx):
     _eq("failed build unknown sources restart", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, runfiles = {}, sources = {}), cycle)
     _eq("empty delta unchanged", (outcome.action, outcome.status), (watch_result.KEEP, "unchanged"))
-    outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True), cycle)
-    _eq("unknown delta restarts", outcome.action, watch_result.RESTART)
+    outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, changes_unknown = True), cycle)
+    _eq("unknown changes restart", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, outputs_changed = True), cycle)
     _eq("output change restarts", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, restart_required = True), cycle)
@@ -116,6 +116,67 @@ def _test_build_finished_handles_lifecycle_results(_ctx):
     outcome = incremental_build_protocol_host.build_finished("sources", watch_result.result(True, changes_unknown = True, sources = {}), cycle)
     _eq("unknown prior changes restart sources", outcome.action, watch_result.RESTART)
     _eq("non-update results send no additional cycles", cycle_calls, [])
+
+def _test_initialize_pauses_before_first_cycle(_ctx):
+    events = []
+
+    def run_cycle(changes):
+        events.append(("cycle", changes))
+        return None
+
+    def initialize(baseline):
+        return incremental_build_protocol_host.initialize(
+            "runfiles",
+            baseline,
+            None,
+            run_cycle,
+            lambda: events.append("pause"),
+            lambda timeout_ms: events.append(("read timeout", timeout_ms)),
+            30000,
+        )
+
+    err = initialize(lambda: {"_main/app.js": {}})
+    _eq("initialized", err, None)
+    _eq("pause, then the first cycle under a short read timeout", events, [
+        "pause",
+        ("read timeout", 30000),
+        ("cycle", {"_main/app.js": {}}),
+        ("read timeout", 5 * 60 * 1000),
+    ])
+
+    # A client that dropped the CYCLE fails the initial timeout, and the
+    # longer timeout still comes back for later cycles.
+    events.clear()
+    err = incremental_build_protocol_host.initialize(
+        "runfiles",
+        lambda: {"_main/app.js": {}},
+        None,
+        lambda _changes: error("timed out"),
+        lambda: None,
+        lambda timeout_ms: events.append(timeout_ms),
+        30000,
+    )
+    _eq("initial cycle failure reported", (err != None and "timed out" in str(err), events), (True, [30000, 5 * 60 * 1000]))
+
+    events.clear()
+    err = initialize(None)
+    _eq("missing baseline", _error_message(err), "no baseline for the negotiated scope")
+    _eq("no pause or cycle without a baseline", events, [])
+
+def _test_mode_follows_tags_and_platform(_ctx):
+    host = incremental_build_protocol_host
+    ibp = [host.SUPPORT_TAG]
+    for tags, supported, ibazel, want in [
+        (ibp, True, True, host.MODE_REQUIRED_OR_IBAZEL),
+        (ibp, True, False, host.MODE_REQUIRED),
+        (ibp, False, True, host.MODE_IBAZEL),
+        (ibp, False, False, host.MODE_OPTIONAL),
+        ([], True, True, host.MODE_IBAZEL),
+        ([], True, False, host.MODE_OPTIONAL),
+        ([], False, True, host.MODE_IBAZEL),
+        ([], False, False, host.MODE_OPTIONAL),
+    ]:
+        _eq("mode for %r, supported=%r, ibazel=%r" % (tags, supported, ibazel), host.mode(tags, supported, ibazel), want)
 
 def _test_build_finished_reports_cycle_error(_ctx):
     outcome = incremental_build_protocol_host.build_finished(
@@ -183,6 +244,14 @@ def _test_support_tag_selects_required_connection(ctx):
     std = struct(env = struct(var = lambda name: "25000" if name == incremental_build_protocol_host.CONNECTION_TIMEOUT_ENV else ""))
     _eq("tagged connection timeout override", incremental_build_protocol_host.connection_timeout_ms(std), 25000)
 
+def _test_invalid_connection_timeout_uses_default(_ctx):
+    for raw in ["soon", "0", "-5", "1.5"]:
+        std = struct(
+            env = struct(var = lambda name, raw = raw: raw if name == incremental_build_protocol_host.CONNECTION_TIMEOUT_ENV else ""),
+            io = struct(stderr = struct(color = False)),
+        )
+        _eq("invalid timeout %r" % raw, incremental_build_protocol_host.connection_timeout_ms(std), incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS)
+
 def _test_close_stops_source_tracking(ctx):
     if ctx.std.env.os() == "windows":
         return
@@ -203,11 +272,14 @@ _UNIT_TESTS = [
     _test_cycle_terminal_responses,
     _test_build_finished_selects_negotiated_scope,
     _test_build_finished_handles_lifecycle_results,
+    _test_initialize_pauses_before_first_cycle,
+    _test_mode_follows_tags_and_platform,
     _test_build_finished_reports_cycle_error,
     _test_baseline_selects_negotiated_scope,
     _test_server_uses_unique_socket_paths,
     _test_empty_listener_poll_returns_not_connected,
     _test_support_tag_selects_required_connection,
+    _test_invalid_connection_timeout_uses_default,
     _test_close_stops_source_tracking,
 ]
 

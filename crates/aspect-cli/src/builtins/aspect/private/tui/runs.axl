@@ -1,0 +1,592 @@
+"""The TUI's state: a Bazel attempt's (`attempt_state`), a build's start
+and end in a run (`new_build`, `end_build`), each ended build folded to a
+row (`fold_build`, the newest `builds_kept` of them), its build events
+(`take_event`, which starts a build's over when Bazel restarts it in
+place), and the whole state as the TUI starts (`new_state`).
+
+The state is the UI's keys (`new_ui`, `_UI_KEYS`: what is open, the focus,
+the scroll, the search, the mouse, what the task's context gives,
+`use_context`) and the shown run's (`new_run`, every other key: one task
+invocation's builds, console and failures). While another run is shown,
+the run going here waits in `aside`, and what it sends goes there
+(`on_run`, child.axl's `pump_child`), out of sight. The runs come from
+child.axl (live, and read back from what they sent) and runs_list.axl
+(read back from the history's files).
+"""
+
+load("./actions.axl", "tui_actions")
+load("./log.axl", "tui_log")
+load("./run_view.axl", "tui_run_view")
+load("../lib/bazel_results.axl", "bb_clientd_root", "bes_get")
+load("../lib/failure_records.axl", "failure_records")
+load("../lib/failures.axl", "failures")
+load("../lib/history_records.axl", "kept_reader")
+load("../lib/results_pages.axl", "bes_results_url")
+load("../lib/term_text.axl", "term_text")
+
+_ANSI = term_text.ANSI
+_CONTROLS = term_text.CONTROLS
+_build_outcome = failure_records.build_outcome
+_collect_event = failure_records.collect_event
+_build_succeeded = failure_records.build_succeeded
+_build_pair = failures.build_pair
+_action_split = tui_actions.action_split
+_actions_text = tui_actions.actions_text
+_rate_text = tui_actions.rate_text
+_new_search = tui_log.new_search
+_refold = tui_log.refold
+_refresh_test_view = tui_run_view.refresh_test_view
+
+def attempt_state(now_ms: int) -> dict:
+    """What a Bazel attempt starts with: its own counts, console, failures
+    and actions, nothing open, timed from `now_ms`."""
+    return dict(
+        failure_records.new_state(),
+        fresh = False,
+        phase = "Starting Bazel…",
+        selected = 0,
+        cache = None,
+        unseen = 0,
+        focus = "output",
+        view = None,
+        log = [],
+        log_size = 0,
+        times_at = [],
+        latest_ms = None,
+        views = [],
+        parked = {},
+        tab_scroll = 0,
+        hover = None,
+        select = None,
+        kinds = [],
+        own = [],
+        early = [],
+        dropped = 0,
+        unseen_errors = 0,
+        slowest = {},
+        critical = "",
+        spawn_slowest = [],
+        folded = [],
+        fold_src = [],
+        fold_head = [],
+        fold_open = {},
+        log_base = 0,
+        fold_n = -1,
+        fold_seen = 0,
+        scroll = 0,
+        start_ms = now_ms,
+        bazel_uuid = "",
+        exec_log_read = False,
+        done_total = None,
+    )
+
+def _clear_build(state: dict) -> None:
+    """What a build keeps beside `attempt_state`'s, which the next build and a
+    retried attempt alike start without: the root causes it noted, and what
+    was worked out from them."""
+    state["root_causes"] = {}
+    for key in ("blocked_cache", "entries_cache", "own_cache", "ties_cache"):
+        state[key] = None
+
+# What a build has of its own, which the next build (or a retried attempt)
+# starts afresh; the Output and what is open in it are the task's.
+_PER_BUILD = ["fails", "outputs", "selected", "cache", "last_attempts", "spread", "test_counts", "counts", "inv", "slowest", "spawn_slowest", "critical", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "excerpts"]
+
+def new_build(state: dict, now_ms: int) -> None:
+    """Start the next build (or a retried attempt) in the task's screen: its
+    own counts, failures and invocation, timed from `now_ms`. The Output is
+    the task's, so it, the search over it (its current match, where the bar
+    opened, whether it is anchored there) and what is open in it are kept.
+    The Failures list, if focused, goes back to the Output, as its rows are
+    the old build's. A `build_started` that came before this (`take_event`)
+    is the build's own."""
+    fresh = attempt_state(now_ms)
+    for key in _PER_BUILD:
+        state[key] = fresh[key]
+    _clear_build(state)
+    state["progress"] = []
+    state["fresh"] = False
+    state["build_failed"] = False
+    state["build_start_ms"] = now_ms
+    state["picked_build"] = None
+    state["started_seen"] = state.get("started_early", False)
+    state["started_early"] = False
+    if state.get("focus") == "failures":
+        state["focus"] = "output"
+
+def end_build(state: dict, now_ms: int) -> None:
+    """A build's end, inside `wait()`: its execution log was read to its end
+    before then, so the build folded to a row (`fold_build`; the task goes
+    on, and its finished screen shows its builds) keeps that it was."""
+    state["exec_log_read"] = True
+    fold_build(state, now_ms)
+    state["building"] = False
+
+# The most folded builds a run keeps where the task's context does not say
+# (`builds_kept`), as the history keeps a task's.
+_BUILDS_KEPT = 10
+
+def fold_build(state: dict, now_ms: int) -> None:
+    """Keep the build that just ended as a folded row (`build_row`) and what
+    its tabs show, for `<`/`>` to pick it again: the newest `builds_kept`
+    (`use_context`'s) of them, as the history keeps a task's, so a long
+    `--watch` session holds no more; the older ones dropped are counted
+    (`builds_dropped`), what they failed summed as a record sums a task's
+    dropped builds (`builds_dropped_summary`, `failures.run_summaries`
+    counts it in), the build picked staying picked while it is kept."""
+    failed, blocked = _build_pair(state)
+    started = state.get("inv", {}).get("build_started")
+    split = _action_split(dict(state, building = False))
+    state.setdefault("builds", []).append(dict(
+        command = str(bes_get(started, "command", "") or "") or state.get("build_command", "") or "bazel",
+        actions = _rate_text(split) or _actions_text(split),
+        failed = failed,
+        blocked = blocked,
+        ok = failed == 0 and not state["counts"]["tests_failed"] and not state.get("build_failed") and _build_succeeded(state.get("inv") or {}),
+        outcome = _build_outcome(state.get("inv") or {}),
+        ms = max(0, now_ms - state.get("build_start_ms", now_ms)),
+        snapshot = dict({k: state.get(k) for k in _BUILD_KEYS}, building = False, blocked_cache = None, entries_cache = None, own_cache = None, ties_cache = None, excerpts = {}),
+    ))
+    builds = state["builds"]
+    over = len(builds) - max(1, state.get("builds_kept") or _BUILDS_KEPT)
+    if over > 0:
+        summed = dict(state.get("builds_dropped_summary") or {})
+        for b in builds[:over]:
+            one = failures.summary_of_build(b["snapshot"])
+            for key in _DROPPED_SUMS:
+                summed[key] = summed.get(key, 0) + (one.get(key) or 0)
+        state["builds_dropped_summary"] = summed
+        state["builds"] = builds[over:]
+        state["builds_dropped"] = state.get("builds_dropped", 0) + over
+        if state.get("picked_build") != None:
+            state["picked_build"] = max(0, state["picked_build"] - over)
+
+# What a dropped build's summary adds to the run's sums
+# (`builds_dropped_summary`), as a record's `dropped` sums them.
+_DROPPED_SUMS = ["targets_failed_own", "targets_blocked", "tests_failed", "tests_failed_to_build"]
+
+# What a folded build keeps for its tabs.
+_BUILD_KEYS = ["option_origins", "counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]
+
+# What of a build its events told, which Bazel restarting it in place
+# starts over; its console and what came of it (the closing block, the
+# slowest actions, the critical path) are the stream's, as Bazel wrote it.
+_PER_ATTEMPT = ["fails", "outputs", "last_attempts", "spread", "test_counts", "counts", "inv", "bazel_uuid", "bep_done_total", "excerpts"]
+
+def _run_event(run: dict, event) -> bool:
+    """One build event into a run (its keys, and only one of the UI's: the
+    Failures list's choice, `selected`, which `collect_event` keeps in range
+    as a row is dropped, and which a run aside keeps unread): the
+    invocation's id and `--bes_results_url` for its results pages, then
+    what the failure summary and the Failures list read (`collect_event`).
+    A second `build_started` in the build, Bazel restarting it in place
+    (as after a remote cache eviction), starts what its events told over
+    (`_PER_ATTEMPT`), as its summary does, and says so (True); its console,
+    Bazel's errors and its start go on. One that comes before the build's
+    first frame counts for it (`new_build`)."""
+    kind = event.kind
+    restarted = False
+    if kind == "build_started":
+        if run.get("building") and not run["fresh"]:
+            if run.get("started_seen"):
+                fresh = attempt_state(0)
+                for key in _PER_ATTEMPT:
+                    run[key] = fresh[key]
+                _clear_build(run)
+                restarted = True
+            run["started_seen"] = True
+        else:
+            run["started_early"] = True
+        run["bazel_uuid"] = str(bes_get(event.payload, "uuid", "") or "")
+    elif kind == "options_parsed":
+        run["bes_base"] = bes_results_url(event) or run["bes_base"]
+    _collect_event(run, event)
+    return restarted
+
+def take_event(state: dict, event) -> None:
+    """One build event into the run shown, live or read back from the
+    history (`_run_event`), and what it changes on the screen: a restart in
+    place empties the lists, so their choice goes back to the top and focus
+    on the Failures list to the Output; a test's open log is shown anew
+    (`refresh_test_view`)."""
+    if _run_event(state, event):
+        state["selected"] = 0
+        if state.get("focus") == "failures":
+            state["focus"] = "output"
+    _refresh_test_view(state, event)
+
+def new_ui(**fields) -> dict:
+    """The UI's keys of the TUI's state as it starts: nothing open,
+    following the Output, nothing of the task's context taken yet
+    (`use_context`), no runs list (`browser`) nor another run shown (`aside`,
+    the run going here aside); `fields` set over it. `app` holds the
+    app's own flags and its screens' state (`just_switched`, `first_code`,
+    `workspaces`), which showing another run never touches (`show_run`).
+    `utc_offset_s`, where set, says the time of day's zone (a function of
+    an instant, its seconds ahead of UTC) in place of the machine's, as a
+    test pins it."""
+    ui = dict(
+        screen = None,
+        filter = "all",
+        search = _new_search(),
+        re = None,
+        read = None,
+        history_root = "",
+        history_within = None,
+        home = "",
+        home_real = "",
+        ansi = None,
+        bb_root = None,
+        controls = None,
+        process = None,
+        excerpt = None,
+        clock = None,
+        utc_offset_s = None,
+        selected = 0,
+        focus = "output",
+        view = None,
+        views = [],
+        parked = {},
+        scroll = 0,
+        output_under = None,
+        tab_scroll = 0,
+        unseen = 0,
+        unseen_errors = 0,
+        help = False,
+        zoom = False,
+        time_column = "",
+        mouse = False,
+        hover = None,
+        select = None,
+        frame = [],
+        pane = (-1, -1),
+        cols = 80,
+        osc = "",
+        note = "",
+        mode = "run",
+        browser = None,
+        aside = None,
+        app = {},
+    )
+    ui.update(fields)
+    return ui
+
+# The UI's keys: `new_ui`'s, and those set as the screen is drawn, keys are
+# read and the task's context is taken. Every other key of the state is the
+# shown run's.
+_UI_KEYS = {k: True for k in list(new_ui().keys()) + [
+    "drawn",
+    "draw",
+    "env",
+    "os",
+    "io",
+    "fs",
+    "syntax",
+    "cancellation",
+    "cli_version",
+    "silencer",
+    "tab",
+    "tab_row",
+    "tab_spans",
+    "row_lines",
+    "continued",
+    "actions_at",
+    "actions_scroll",
+    "folded_at",
+    "folded_rows",
+    "wrap",
+    "unfolded",
+    "expand_failures",
+    "panes",
+    "picked_build",
+    "tip_selected",
+    "stepped",
+    "page_h",
+    "last_size",
+    "last_press",
+    "editor_choice",
+    "help_top",
+    "note_until",
+    "ctrl_c_ms",
+    "ended_runs",
+    "exit_with_run",
+    "cleaner",
+    "child",
+    "prompt",
+    "on_pane",
+    "main_pane",
+    "recap_max",
+    "mouse_wanted",
+    "click_rows",
+    "framed",
+    "prompt_box",
+    "clicked_ms",
+    "pane_edge",
+    "pointer_shape",
+    "run_from",
+    "history_from",
+]}
+
+def real_path(fs, path: str) -> str:
+    """`path` with each symbolic link in it followed, as `current_dir()`
+    names a folder (`/tmp` → `/private/tmp` on macOS): the home as the
+    folders a run names hold it. `path` itself where a link cannot be read
+    or there are too many."""
+    if not path.startswith("/"):
+        return path
+    done = ""
+    todo = [p for p in path.split("/") if p]
+    for _ in range(256):
+        if not todo:
+            return done or "/"
+        part = todo.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            done = done.rpartition("/")[0]
+            continue
+        here = done + "/" + part
+        err, meta = catch(lambda: fs.try_metadata(here))
+        if err != None or meta == None or not meta.is_symlink:
+            done = here
+            continue
+        err, target = catch(lambda: fs.read_link(here))
+        if err != None:
+            return path
+        todo = [p for p in target.split("/") if p] + todo
+        if target.startswith("/"):
+            done = ""
+    return path
+
+def new_run(**fields) -> dict:
+    """The shown run's keys of the TUI's state before its first build: a
+    first attempt's (`attempt_state`) but the UI's keys, its console empty,
+    nothing ended; `fields` set over it (its `task`, `<group> <kind>`,
+    `run_cwd`, the folder it runs in, and `phase`)."""
+    run = {k: v for k, v in attempt_state(0).items() if k not in _UI_KEYS}
+    run.update(
+        task = "",
+        task_kind = "",
+        run_cwd = "",
+        run_dir = "",
+        log_kept = True,
+        log_named = "",
+        echo = None,
+        signal = None,
+        from_files = False,
+        replaced = False,
+        start_ms = 0,
+        now_ms = 0,
+        arrived_ms = None,
+        bridge_epoch_ms = None,
+        progress = [],
+        line_links = {},
+        all_actions = True,
+        ended = False,
+        pages = [],
+        bes_base = "",
+        update = {},
+        output_only = False,
+    )
+    run.update(fields)
+    return run
+
+def new_state(**fields) -> dict:
+    """The TUI's whole state as it starts: the UI's
+    (`new_ui`) and a run's (`new_run`), nothing taken or read yet, with
+    `fields` set over it (the task's arguments and runtime, or a test's)."""
+    state = new_ui()
+    state.update(new_run())
+    state.update(fields)
+    return state
+
+def run_of(state: dict) -> dict:
+    """The shown run's keys of `state` (all but `_UI_KEYS`)."""
+    return {k: v for k, v in state.items() if k not in _UI_KEYS}
+
+def show_run(state: dict, run: dict) -> None:
+    """Show `run` in `state` in place of the run shown, its UI kept."""
+    for k in [k for k in state.keys() if k not in _UI_KEYS]:
+        state.pop(k)
+    state.update(run)
+
+def on_run(state: dict, run: dict, change: typing.Callable) -> dict:
+    """`run` once `change` (a function of a state) has been applied to it as
+    if it were shown, on a copy of `state`, so what the change does to the
+    UI (a new build moving focus, new lines counted unseen, the search's
+    current match, the Output's place kept under a view or another tab,
+    `output_under`) stays off the screen the user is looking at."""
+    scratch = dict(state)
+    scratch["search"] = dict(state["search"])
+    scratch["parked"] = dict(state.get("parked", {}))
+    show_run(scratch, run)
+    change(scratch)
+    return run_of(scratch)
+
+# The run view's place in a run: what `fresh_view` resets, kept with the
+# run going while another is shown (`put_aside`), so it comes back as it
+# was left.
+_VIEW_KEYS = ["scroll", "view", "views", "parked", "output_under", "tab", "tab_scroll", "focus", "search", "selected", "picked_build", "panes", "unseen", "unseen_errors", "stepped", "actions_scroll", "tip_selected"]
+
+def _view_of(state: dict) -> dict:
+    """The run view's place in the run shown (`_VIEW_KEYS`), copied; a key
+    the state has not got yet as `fresh_view` would set it."""
+    fresh = {}
+    fresh_view(fresh, refold = False)
+    kept = {k: state[k] if k in state else fresh.get(k) for k in _VIEW_KEYS}
+    kept["search"] = dict(state["search"])
+    kept["parked"] = dict(state.get("parked") or {})
+    kept["views"] = list(state.get("views") or [])
+    return kept
+
+def put_aside(state: dict) -> None:
+    """Keep the run going aside (`aside`) while another is shown, with its
+    run view's place (`kept_view`), which the lines that come meanwhile move
+    as they would on screen (`on_aside`)."""
+    if state.get("child") != None and state.get("aside") == None:
+        state["aside"] = dict(run_of(state), kept_view = _view_of(state))
+
+def take_aside(state: dict) -> bool:
+    """Show the run going again in place of the one shown, its run view as
+    it was left (`put_aside`): the same place in its Output, or still
+    following. Whether one was aside."""
+    aside = state.get("aside")
+    if aside == None:
+        return False
+    show_run(state, {k: v for k, v in aside.items() if k != "kept_view"})
+    state["aside"] = None
+    fresh_view(state)
+    kept = aside.get("kept_view")
+    if kept != None:
+        state.update(kept)
+        _refold(state)
+    return True
+
+def on_aside(state: dict, change: typing.Callable) -> None:
+    """`change` applied to the run going aside, as `on_run` applies it, on
+    its own run view's place (`kept_view`), which keeps what the change
+    did to it (new lines counted unseen, the Output's place held)."""
+    aside = state["aside"]
+    kept = aside.get("kept_view")
+    scratch = dict(state)
+    if kept != None:
+        scratch.update(kept)
+    scratch["search"] = dict(scratch["search"])
+    scratch["parked"] = dict(scratch.get("parked") or {})
+    show_run(scratch, {k: v for k, v in aside.items() if k != "kept_view"})
+    change(scratch)
+    out = run_of(scratch)
+    if kept != None:
+        out["kept_view"] = _view_of(scratch)
+    state["aside"] = out
+
+def live_of(state: dict) -> dict:
+    """The run going here (or that went last): aside while another is
+    shown, else the state."""
+    return state["aside"] if state.get("aside") != None else state
+
+def fresh_view(state: dict, refold: bool = True) -> None:
+    """The UI as a newly shown run starts: its console, following it,
+    nothing open, its folds drawn for the mouse as it is (unless not
+    `refold`); the filter, zoom, wrap, the mouse and what Ctrl+O shows
+    kept."""
+    state.update(
+        scroll = 0,
+        view = None,
+        views = [],
+        parked = {},
+        output_under = None,
+        tab = "output",
+        tab_scroll = 0,
+        focus = "output",
+        search = _new_search(),
+        selected = 0,
+        picked_build = None,
+        panes = None,
+        unseen = 0,
+        unseen_errors = 0,
+        help = False,
+        select = None,
+        stepped = None,
+        actions_scroll = 0,
+        tip_selected = 0,
+    )
+    if refold:
+        _refold(state)
+
+def use_context(state: dict, ctx) -> None:
+    """What reading a log, opening a link or a file and cancelling take,
+    from a task's `ctx`: its `std` modules (`re`, and `ANSI` and `CONTROLS`
+    compiled; `read`, `std.fs.try_read_tail` refusing a history file reached
+    through a symbolic link (`kept_reader`), the history's folder,
+    `history_root`, where a link's file is in it, `history_within`, and how
+    many of a task's newest builds it keeps, their records and folders,
+    `builds_kept`; `env`, `process`, `io`, `fs`, `syntax`), the OS (`os`,
+    which names keys as its keyboard does), the runner's bb_clientd mount (`bb_root`), the CLI's version
+    and the task's `cancellation`."""
+    std = ctx.std
+    state.update(
+        re = std.re,
+        cli_version = std.env.aspect_cli_version() or "",
+        read = kept_reader(std.fs, std.history.root()),
+        history_root = std.history.root(),
+        history_within = std.history.within,
+        builds_kept = std.history.builds_kept(),
+        home = std.env.home_dir() or "",
+        home_real = real_path(std.fs, std.env.home_dir() or ""),
+        ansi = std.re.compile(_ANSI),
+        controls = std.re.compile(_CONTROLS),
+        env = std.env,
+        os = std.env.os(),
+        bb_root = bb_clientd_root(std.env),
+        process = std.process,
+        io = std.io,
+        fs = std.fs,
+        syntax = std.syntax,
+        cancellation = ctx.cancellation,
+    )
+
+# What `screen_name` names each full-screen view by, by its `mode`.
+_SCREENS = {"run": "run_view", "history": "history", "workspaces": "workspaces"}
+
+def on_pane(state: dict) -> bool:
+    """Whether the main pane is shown (`on_pane`, which the TUI starts
+    with), not a full-screen view in its place; a state that never says
+    (a test's) shows a full-screen view."""
+    return state.get("on_pane") == True
+
+def screen_name(state: dict) -> str:
+    """The name of the screen shown: `pane` (`on_pane`), or the
+    full-screen view its `mode` says: `run_view`, `history` or
+    `workspaces`."""
+    if on_pane(state):
+        return "pane"
+    return _SCREENS.get(state.get("mode"), "run_view")
+
+def screen_has_keys(state: dict) -> bool:
+    """Whether a full-screen view (a run, History, Workspaces) has the
+    keys: whatever is shown that is not the pane (`on_pane`)."""
+    return not on_pane(state)
+
+tui_runs = namespace(
+    real_path = real_path,
+    end_build = end_build,
+    fresh_view = fresh_view,
+    fold_build = fold_build,
+    live_of = live_of,
+    new_build = new_build,
+    new_run = new_run,
+    new_state = new_state,
+    new_ui = new_ui,
+    on_aside = on_aside,
+    on_run = on_run,
+    put_aside = put_aside,
+    take_aside = take_aside,
+    run_of = run_of,
+    on_pane = on_pane,
+    screen_name = screen_name,
+    screen_has_keys = screen_has_keys,
+    show_run = show_run,
+    take_event = take_event,
+    use_context = use_context,
+)

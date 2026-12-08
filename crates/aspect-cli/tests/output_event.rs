@@ -9,12 +9,20 @@
 //!   long each held line took from basil's write to the CLI's output, say the
 //!   drain happened.
 //! * A cancelled build still forwards what Bazel prints while it winds down.
+//! * A console nothing shows gives Bazel a PTY only where there is a size
+//!   for it.
+//! * A test that finds no test target (Bazel's exit 4) closes on a line that
+//!   says so, under every preset, and its history says so too; a command
+//!   line Bazel refuses after its stream started (exit 2) names the
+//!   command line.
+//! * What a build exports to telemetry holds none of the secrets an rc file
+//!   gives Bazel.
 
 #![cfg(unix)]
 
 mod common;
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -85,7 +93,7 @@ fn workspace(file: &str, source: impl FnOnce(&Path) -> String) -> tempfile::Temp
 
 /// `aspect <task>` in `root`, with basil as Bazel.
 fn aspect(root: &Path, task: &str) -> Command {
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.arg(task)
         .current_dir(root)
         .env_clear()
@@ -345,7 +353,7 @@ fn the_console_feature_makes_the_build_console_easier_to_read() {
         .lines()
         .find(|l| l.contains(" · Bazel's raw log: "))
         .unwrap_or_else(|| panic!("no summary:\n{stderr}"));
-    let pointer = "INFO: Full logs and results: aspect history show ";
+    let pointer = "INFO: Full logs and results: aspect history info ";
     assert_eq!(
         stderr.matches(pointer).count(),
         1,
@@ -498,8 +506,8 @@ fn tips_and_drops_follow_their_settings() {
 /// A layout that leaves out Aspect's own lines still shows the end of Bazel's
 /// console: the summary and the tips are Bazel's console, not Aspect's lines.
 #[test]
-fn a_silent_layout_keeps_the_end_of_bazels_console() {
-    let (_dir, stderr) = noisy_build(&["--console:template-preset=silent"], &[]);
+fn a_bare_layout_keeps_the_end_of_bazels_console() {
+    let (_dir, stderr) = noisy_build(&["--console:template-preset=bare"], &[]);
     assert!(!stderr.contains("Running"), "no header: {stderr}");
     assert!(!stderr.contains("Passed"), "no verdict: {stderr}");
     assert!(
@@ -516,10 +524,7 @@ fn a_silent_layout_keeps_the_end_of_bazels_console() {
 #[test]
 fn a_disabled_console_feature_takes_the_full_layout() {
     let (_dir, stderr) = noisy_build(
-        &[
-            "--console:enabled=false",
-            "--console:template-preset=silent",
-        ],
+        &["--console:enabled=false", "--console:template-preset=bare"],
         &[],
     );
     assert!(stderr.contains("Running"), "the full header: {stderr}");
@@ -788,7 +793,7 @@ unwaited = task(implementation = _impl, summary = "x", keep_history = False)
 /// A task that keeps a history whose build folder cannot be made (a file
 /// where the history's `bazel` folder goes) writes its raw log to a temp
 /// folder, says so, names it, and leaves it there, with its record's
-/// `aspect history show`.
+/// `aspect history info`.
 #[test]
 fn an_unwritable_history_keeps_and_names_its_temp_console() {
     const BLOCKED: &str = r#"
@@ -811,7 +816,7 @@ blocked = task(implementation = _impl, summary = "x")
     assert_eq!(left.len(), 1, "kept: {stderr}");
     let named = format!("Bazel's raw log: {}", left[0].join("console.log").display());
     assert!(stderr.contains(&named), "names {named}: {stderr}");
-    assert!(stderr.contains("aspect history show "), "{stderr}");
+    assert!(stderr.contains("aspect history info "), "{stderr}");
 }
 
 /// One build both captures its console and keeps its logs: the console's
@@ -905,7 +910,7 @@ def config(ctx: ConfigContext):
             .position(|l| l.starts_with(line))
             .unwrap_or_else(|| panic!("{line:?} in:\n{stderr}"))
     };
-    let setup = at("::group::Setup · ");
+    let setup = at("::group::Setup");
     let end = lines.iter().rposition(|l| *l == "::endgroup::").unwrap();
     assert!(setup < end, "{stderr}");
     assert!(at("▸ Build") > end, "{stderr}");
@@ -916,4 +921,314 @@ def config(ctx: ConfigContext):
         stderr.matches("::endgroup::").count(),
         "every group ends: {stderr}"
     );
+}
+
+/// A console nothing shows (`display = "none"`) with no terminal anywhere
+/// and no `COLUMNS` and `LINES`, as on CI, gives Bazel a pipe, not a PTY
+/// with no size; with `COLUMNS` and `LINES` (a full screen running the task
+/// as its child), a PTY of that size.
+#[test]
+fn a_hidden_console_with_no_terminal_is_piped() {
+    use std::os::unix::process::CommandExt;
+    let dir = workspace("hidden.axl", |root| {
+        let report = root.join("feed.txt");
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def _impl(ctx):
+    t = ctx.traits[BazelTrait]
+    t.output_display = "none"
+    seen = []
+    t.output_frame.append(lambda ctx, build: seen.extend(build.output_feed()["lines"]))
+    build = ctx.bazel.build(flags = ["--scenario=stderr_kind"])
+    build.wait()
+    ctx.std.fs.write("{report}", "\n".join(seen))
+    return 0
+
+hidden = task(implementation = _impl, summary = "x")
+"#,
+            report = report.display()
+        )
+    });
+    let feed = |sized: bool| {
+        let mut cmd = aspect(dir.path(), "hidden");
+        if sized {
+            cmd.env("COLUMNS", "91").env("LINES", "17");
+        }
+        // SAFETY: setsid in the child before exec: a session of its own,
+        // with no controlling terminal.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let out = cmd.output().expect("aspect hidden");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        std::fs::read_to_string(dir.path().join("feed.txt")).unwrap_or_default()
+    };
+    let plain = feed(false);
+    assert!(plain.contains("stderr: not a terminal"), "{plain}");
+    let sized = feed(true);
+    assert!(sized.contains("stderr: a terminal of 91x17"), "{sized}");
+}
+
+/// `aspect build` in a fresh workspace as the TUI's bridged child would run
+/// it, basil playing `scenario`, the TUI's screen 91x17: its stdout and
+/// stderr, what it sent on the bridge, and its `output.ansi`.
+fn bridged_build(scenario: &str) -> (String, String, String) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let dir = workspace("config.axl", |_| {
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario={scenario}")
+"#
+        )
+    });
+    let (mut read, write) = std::io::pipe().expect("pipe");
+    let fd = write.as_raw_fd();
+    let mut cmd = common::aspect_command();
+    cmd.args(["build", "//..."])
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("BAZEL_REAL", basil_bin())
+        .env(
+            "ASPECT_CREDENTIALS_FILE",
+            dir.path().join("credentials.json"),
+        )
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .env(
+            "ASPECT_BRIDGE",
+            format!(
+                r#"{{"pid": {}, "fd": 3, "cols": 91, "rows": 17}}"#,
+                std::process::id()
+            ),
+        )
+        .stdin(Stdio::null())
+        .process_group(0);
+    // SAFETY: only dup2 and fcntl, async-signal-safe, between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if fd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0);
+            } else {
+                libc::dup2(fd, 3);
+            }
+            Ok(())
+        });
+    }
+    let child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("aspect build");
+    drop(cmd);
+    drop(write);
+    let messages = std::thread::spawn(move || {
+        let mut got = String::new();
+        let _ = std::io::Read::read_to_string(&mut read, &mut got);
+        got
+    });
+    let output = child.wait_with_output().expect("wait");
+    let messages = messages.join().expect("bridge reader");
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{out}\n{messages}");
+    let ansi = common::history_entries(&dir.path().join("history"))
+        .into_iter()
+        .map(|e| e.join("output.ansi"))
+        .find(|p| p.exists())
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .expect("output.ansi");
+    (out, messages, ansi)
+}
+
+/// A build run as the TUI's bridged child keeps the same record as any run:
+/// its `output.ansi` has Bazel's console lines, and none of the bridge's
+/// messages, which go to the TUI alone, on the bridge, never its stdout.
+#[test]
+fn a_bridged_runs_record_has_its_console_and_no_bridge_messages() {
+    let (out, messages, ansi) = bridged_build("stderr_chatter");
+    let exit = messages
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .next_back()
+        .map(|mut m| {
+            // When it was sent, which no two runs share.
+            assert!(m["ms"].is_u64() && m["epoch_ms"].is_u64(), "{m}");
+            let fields = m.as_object_mut().expect("an object");
+            fields.remove("ms");
+            fields.remove("epoch_ms");
+            m
+        });
+    assert_eq!(
+        exit,
+        Some(
+            serde_json::json!({"t": "exit", "code": 0, "cancelled": false, "closing_line_printed": true})
+        ),
+        "{messages}"
+    );
+    assert!(!out.contains(r#""t":"#), "{out}");
+    assert!(ansi.contains("Analyzed 1 target"), "{ansi}");
+    assert!(!ansi.contains(r#""t":"#), "{ansi}");
+}
+
+/// A bridged child's Bazel has a PTY of the size its bridge names.
+#[test]
+fn a_bridged_childs_bazel_has_the_screens_size() {
+    let (_, _, ansi) = bridged_build("stderr_kind");
+    assert!(ansi.contains("stderr: a terminal of 91x17"), "{ansi}");
+}
+
+/// A fresh workspace whose Bazel, basil, plays `scenario`.
+fn scenario_workspace(scenario: &str) -> tempfile::TempDir {
+    workspace("config.axl", |_| {
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario={scenario}")
+"#
+        )
+    })
+}
+
+/// `aspect test` of patterns that hold no test: Bazel exits 4 having built
+/// them, and the task exits 4 too. Its closing line under each preset, and
+/// its history (`list` and `info`), say no test target was found, never
+/// that it failed to build, and its summary counts what it built.
+#[test]
+fn a_test_with_no_test_targets_says_so() {
+    let dir = scenario_workspace("no_test_targets");
+    for (preset, closing) in [
+        ("full", "✗ Failed test task (exit 4) in "),
+        ("emoji", "→ ❌ Failed test task (exit 4) in "),
+        ("compact", "→ ❌ Failed test task (exit 4) in "),
+        ("agent", "→ Failed test task (exit 4) in "),
+    ] {
+        let out = aspect(dir.path(), "test")
+            .args(["//pkg:lib", &format!("--console:template-preset={preset}")])
+            .output()
+            .expect("running aspect test");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{preset}: {stderr}");
+        let line = stderr
+            .lines()
+            .find(|l| l.starts_with(closing))
+            .unwrap_or_else(|| panic!("{preset}: no closing line in\n{stderr}"));
+        assert!(
+            line.ends_with(" · No test targets found"),
+            "{preset}: {line:?}"
+        );
+        assert!(!stderr.contains("Failed to build"), "{preset}: {stderr}");
+        if preset == "full" {
+            assert!(
+                stderr.contains("\n1 built, 0 failed · 0 tests passed, 0 failed · "),
+                "{stderr}"
+            );
+        }
+    }
+
+    let history = |args: &[&str]| {
+        let out = aspect(dir.path(), "history")
+            .args(args)
+            .output()
+            .expect("running aspect history");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout
+    };
+    let listed = history(&["list"]);
+    let rows: Vec<&str> = listed
+        .lines()
+        .filter(|l| l.contains("aspect test //pkg:lib"))
+        .collect();
+    assert_eq!(rows.len(), 4, "{listed}");
+    assert!(
+        rows.iter().all(|r| r.contains("  no tests · exit 4  ")),
+        "{listed}"
+    );
+    let id = rows[0].split_whitespace().next().expect("an ID");
+    let shown = history(&["info", id]);
+    assert!(
+        shown.contains(" · no tests · exit 4 · ")
+            && shown.contains("test //pkg:lib · no tests · exit 4\n")
+            && shown.contains("targets 1 built, 0 failed")
+            && !shown.contains("No test targets found"),
+        "{shown}"
+    );
+}
+
+/// Bazel 9 starts the event stream of a command line with an unknown flag,
+/// then refuses it and exits 2 with no BuildFinished: the closing line
+/// names the command line, not a disconnect.
+#[test]
+fn a_refused_command_line_says_so() {
+    let dir = scenario_workspace("unrecognized_option");
+    let out = aspect(dir.path(), "build")
+        .arg("//pkg:lib")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with("✗ Failed build task (exit 2) in "))
+        .unwrap_or_else(|| panic!("no closing line in\n{stderr}"));
+    assert!(line.ends_with(" · Command line error"), "{line:?}");
+}
+
+/// What a build exports to telemetry (spans, span events and log records,
+/// through the console exporters) holds none of the secrets an rc file
+/// gives Bazel: the build's span, the `bazel.flags` event and the spawn's
+/// log line show its flags redacted.
+#[test]
+fn rc_secrets_reach_no_telemetry_exporter() {
+    const SECRETS: [&str; 3] = ["otTok1234567", "otHdr7654321", "otUrl1234567"];
+    let ws = scenario_workspace("success");
+    let root = ws.path();
+    std::fs::write(
+        root.join(".bazelrc"),
+        "build --define=API_TOKEN=otTok1234567\n\
+         build --remote_header=x-api-key=otHdr7654321\n\
+         build --bes_results_url=https://r.example/i?token=otUrl1234567\n",
+    )
+    .unwrap();
+    let output = aspect(root, "build")
+        .args(["//x", "--telemetry:build-events=always"])
+        .env("BASIL_COMMAND_LINE", "1")
+        .env("BASIL_OUTPUT_BASE", root.join("base"))
+        .env("TMPDIR", root)
+        .env("ASPECT_DEBUG", "1")
+        .env("OTEL_TRACES_EXPORTER", "console")
+        .env("OTEL_LOGS_EXPORTER", "console")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("aspect build");
+    let exported = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(0), "{exported}");
+    for shown in ["span ctx.bazel.build", "API_TOKEN=<REDACTED>", "exec: "] {
+        assert!(exported.contains(shown), "{shown} in {exported}");
+    }
+    for secret in SECRETS {
+        assert!(!exported.contains(secret), "{secret} exported: {exported}");
+    }
 }

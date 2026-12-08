@@ -1,10 +1,12 @@
 //! `build --watch` and `test --watch` run the Bazel command again after each
 //! settled batch of workspace changes, each run concluded from its own
-//! results, until Ctrl-C ends the session with the last run's result. An
-//! edit to an rc file the session read warns that it takes a restart, and
-//! CI refuses a session. A long session's history record keeps only its
-//! newest builds. `gazelle --watch` and `run --watch` share the
-//! Ctrl-C-as-Bazel-starts endings and the CI refusal.
+//! results, until Ctrl-C ends the session with the last run's result. A
+//! change in a local repository outside the workspace runs it again too,
+//! though not `gazelle --watch`. An edit to an rc file the session read
+//! warns that it takes a restart, and CI refuses a session. A long
+//! session's history record keeps only its newest builds. `gazelle --watch`
+//! and `run --watch` share the Ctrl-C-as-Bazel-starts endings and the CI
+//! refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A
@@ -18,24 +20,32 @@
 #![cfg(unix)]
 
 mod common;
+mod session;
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{aspect_cli, base_env, basil_bin, describe};
+use common::{base_env, basil_bin};
+use session::Cli;
 
-/// How long one run, or the session's end after Ctrl-C, may take.
-const WITHIN: Duration = Duration::from_secs(120);
+/// How long `Session::settle` waits with no run starting, and a test with
+/// no run expected: on macOS, longer than the few seconds a busy fseventsd
+/// delays most reports it does deliver; elsewhere, longer than a batch
+/// takes to settle and a run takes to start.
+const QUIET: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 5 } else { 2 });
 
-/// A watch session: the CLI, its stderr so far, and the dirs it runs in.
+/// How long `Session::edit_until_next_run` waits for a run before writing
+/// again: well past `QUIET`, so that an edit whose report is only late is
+/// rarely written, and run, twice.
+const REWRITE_AFTER: Duration = Duration::from_secs(20);
+
+/// A watch session: the CLI and the dirs it runs in.
 struct Session {
+    /// First, so it is dropped first: a failed test kills the CLI and basil
+    /// before their folder is removed.
+    cli: Cli,
     dir: tempfile::TempDir,
-    child: Child,
-    lines: Receiver<String>,
-    stderr: String,
 }
 
 impl Session {
@@ -87,50 +97,34 @@ def config(ctx: ConfigContext):
         if held {
             std::fs::write(state.join("hold"), "").expect("hold");
         }
-        let mut child = Command::new(aspect_cli())
-            .args(
-                match verb {
-                    "gazelle" => vec![verb],
-                    "run" => vec![verb, "//:t"],
-                    _ => vec![verb, "//..."],
-                }
-                .into_iter()
-                .chain(watch.then_some("--watch")),
-            )
-            .current_dir(&ws)
-            .env_clear()
-            .envs(base_env())
-            .env("BAZEL_REAL", basil_bin())
-            .env("BASIL_ARGV_LOG", state.join("argv.log"))
-            .env("BASIL_FAILED_ONCE", state.join("failed"))
-            .env("BASIL_HOLD_INFO", state.join("hold"))
-            .env("ASPECT_HISTORY_DIR", state.join("history"))
-            .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
-            .env("HOME", state.join("home"))
-            .env("TMPDIR", state.join("tmp"))
-            .env("DO_NOT_TRACK", "1")
-            .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn aspect-cli");
-        let mut pipe = BufReader::new(child.stderr.take().expect("piped stderr"));
-        let (send, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while matches!(pipe.read_line(&mut line), Ok(n) if n > 0) {
-                if send.send(std::mem::take(&mut line)).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            dir,
-            child,
-            lines,
-            stderr: String::new(),
-        }
+        let cli = Cli::spawn(
+            common::aspect_command()
+                .args(
+                    match verb {
+                        "gazelle" => vec![verb],
+                        "run" => vec![verb, "//:t"],
+                        _ => vec![verb, "//..."],
+                    }
+                    .into_iter()
+                    .chain(watch.then_some("--watch")),
+                )
+                .current_dir(&ws)
+                .env_clear()
+                .envs(base_env())
+                .env("BAZEL_REAL", basil_bin())
+                .env("BASIL_ARGV_LOG", state.join("argv.log"))
+                .env("BASIL_FAILED_ONCE", state.join("failed"))
+                .env("BASIL_HOLD_INFO", state.join("hold"))
+                .env("ASPECT_HISTORY_DIR", state.join("history"))
+                .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
+                .env("HOME", state.join("home"))
+                .env("TMPDIR", state.join("tmp"))
+                .env("DO_NOT_TRACK", "1")
+                .envs(env.iter().copied())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null()),
+        );
+        Self { cli, dir }
     }
 
     fn state(&self) -> PathBuf {
@@ -144,23 +138,61 @@ def config(ctx: ConfigContext):
     /// Read stderr until `n` runs have concluded, returning what this call
     /// read.
     fn wait_for_runs(&mut self, n: usize) -> String {
-        let from = self.stderr.len();
-        let started = Instant::now();
-        while self.stderr.matches("concluded ").count() < n {
-            match self
-                .lines
-                .recv_timeout(WITHIN.saturating_sub(started.elapsed()))
-            {
-                Ok(line) => self.stderr.push_str(&line),
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.give_up(&format!("the session ended before run {n}"))
+        self.cli.wait_until(&format!("run {n}"), |stderr| {
+            stderr.matches("concluded ").count() >= n
+        })
+    }
+
+    /// Wait until every run has concluded and none has started for
+    /// [`QUIET`], a run starting with its `Rebuild`/`Retest` heading or its
+    /// basil invocation, whichever comes first. A busy fseventsd can report
+    /// a change seconds late, and report one edit twice, its file and its
+    /// directory seconds apart, and each report that comes alone runs the
+    /// command again; a test that counts runs settles before each edit it
+    /// counts them for.
+    fn settle(&mut self) {
+        let state = self.state();
+        let started = |stderr: &str| {
+            let headings =
+                stderr.matches("▸ Rebuild ").count() + stderr.matches("▸ Retest ").count();
+            (headings + 1).max(invocations(&state).len())
+        };
+        let mut seen = started(&self.cli.stderr);
+        let mut quiet_since = Instant::now();
+        self.cli
+            .wait_until("no run starting for a while", |stderr| {
+                let now = started(stderr);
+                if now != seen {
+                    seen = now;
+                    quiet_since = Instant::now();
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.give_up(&format!("run {n} did not end within {WITHIN:?}"))
+                quiet_since.elapsed() >= QUIET && stderr.matches("concluded ").count() >= now
+            });
+    }
+
+    /// Write `path` until one more run has concluded, writing it again every
+    /// [`REWRITE_AFTER`] while none comes, as a busy fseventsd can lose a report
+    /// or hold it back for minutes. Returns how many times it wrote `path`.
+    fn edit_until_next_run(&mut self, path: &Path) -> usize {
+        let n = self.cli.stderr.matches("concluded ").count() + 1;
+        let mut written: Option<Instant> = None;
+        let mut edits = 0;
+        self.cli
+            .wait_until(&format!("run {n} for {}", path.display()), |stderr| {
+                if stderr.matches("concluded ").count() >= n {
+                    return true;
                 }
-            }
+                if written.is_none_or(|t| t.elapsed() >= REWRITE_AFTER) {
+                    edits += 1;
+                    std::fs::write(path, edits.to_string()).expect("editing");
+                    written = Some(Instant::now());
+                }
+                false
+            });
+        if edits > 1 {
+            eprintln!("{} took {edits} writes to run again", path.display());
         }
-        self.stderr[from..].to_owned()
+        edits
     }
 
     /// Change a workspace source, as an editor save does.
@@ -181,99 +213,38 @@ def config(ctx: ConfigContext):
 
     /// Wait until basil has logged `n` build or test invocations.
     fn wait_for_bazel(&mut self, n: usize) {
-        let started = Instant::now();
-        while invocations(&self.state()).len() < n {
-            if started.elapsed() > WITHIN {
-                self.give_up(&format!("no Bazel build {n} within {WITHIN:?}"));
-            }
-            while let Ok(line) = self.lines.try_recv() {
-                self.stderr.push_str(&line);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let state = self.state();
+        self.cli.wait_until(&format!("Bazel build {n}"), |_| {
+            invocations(&state).len() >= n
+        });
     }
 
     /// Wait until a run is held in `bazel info` (see `hold_bazel_start`).
     fn wait_until_held(&mut self) {
         let held = self.state().join("hold.held");
-        let started = Instant::now();
-        while !held.exists() {
-            if started.elapsed() > WITHIN {
-                self.give_up(&format!("no run reached `bazel info` within {WITHIN:?}"));
-            }
-            while let Ok(line) = self.lines.try_recv() {
-                self.stderr.push_str(&line);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        self.cli
+            .wait_until("a run held in `bazel info`", |_| held.exists());
     }
 
     /// Ctrl-C, then the rest of stderr and the exit status.
-    fn interrupt(mut self) -> (ExitStatus, String, Vec<String>) {
-        self.signal_interrupt();
-        self.ended()
+    fn interrupt(self) -> (ExitStatus, String, Vec<String>) {
+        let (status, stderr, runs, _dir) = self.interrupt_keeping_state();
+        (status, stderr, runs)
     }
 
     /// `interrupt`, handing back the session's folder, which dropping the
     /// session removes, for a test that reads what it left (its history).
     fn interrupt_keeping_state(mut self) -> (ExitStatus, String, Vec<String>, tempfile::TempDir) {
-        self.signal_interrupt();
-        let (status, stderr, runs) = self.ended();
-        let dir = std::mem::replace(&mut self.dir, tempfile::tempdir().expect("tempdir"));
-        (status, stderr, runs, dir)
-    }
-
-    fn signal_interrupt(&self) {
-        let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) };
-        assert_eq!(rc, 0, "signalling aspect-cli");
+        self.cli.signal(libc::SIGINT);
+        let (status, stderr) = self.cli.finish();
+        let runs = invocations(&self.state());
+        (status, stderr, runs, self.dir)
     }
 
     /// The rest of stderr and the exit status, once the session ends.
     fn finish(mut self) -> (ExitStatus, String, Vec<String>) {
-        self.ended()
-    }
-
-    fn ended(&mut self) -> (ExitStatus, String, Vec<String>) {
-        let started = Instant::now();
-        loop {
-            match self
-                .lines
-                .recv_timeout(WITHIN.saturating_sub(started.elapsed()))
-            {
-                Ok(line) => self.stderr.push_str(&line),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.give_up(&format!("the session did not end within {WITHIN:?}"))
-                }
-            }
-        }
-        let status = self.child.wait().expect("reaping aspect-cli");
-        let runs = invocations(&self.state());
-        (status, std::mem::take(&mut self.stderr), runs)
-    }
-
-    /// Say what the CLI and its children were doing, kill them, and fail.
-    fn give_up(&mut self, why: &str) -> ! {
-        let doing = describe(self.child.id());
-        for p in common::descendants(self.child.id()).into_iter().rev() {
-            unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        panic!("{why}:\n{}\n{doing}", self.stderr);
-    }
-}
-
-impl Drop for Session {
-    /// Kill a session a failed assertion left running, and its children.
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            for p in common::descendants(self.child.id()).into_iter().rev() {
-                unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
-            }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        let (status, stderr) = self.cli.finish();
+        (status, stderr, invocations(&self.state()))
     }
 }
 
@@ -325,7 +296,7 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
             runs.iter().all(|l| l.split_whitespace().any(|a| a == verb)),
             "{verb}: every run is a `{verb}`:\n{runs:#?}"
         );
-        let pointer = "INFO: Full logs and results: aspect history show ";
+        let pointer = "INFO: Full logs and results: aspect history info ";
         assert_eq!(
             stderr.matches(pointer).count(),
             1,
@@ -337,6 +308,113 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
             "{verb}: as the session ends, after the last run:\n{stderr}"
         );
     }
+}
+
+/// Make a local repository `lib` in `outside`, holding a `data.txt`,
+/// linked as Bazel links one in an output base there,
+/// `user_root/output_base`. Returns the repository, the output base and its
+/// execroot, for `BASIL_LOCAL_EXEC_ROOT`.
+fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
+    let repository = outside.join("lib");
+    let output_base = outside.join("user_root").join("output_base");
+    std::fs::create_dir_all(&repository).expect("repository");
+    std::fs::write(repository.join("data.txt"), "0").expect("data.txt");
+    std::fs::create_dir_all(output_base.join("external")).expect("external");
+    std::os::unix::fs::symlink(&repository, output_base.join("external").join("lib+"))
+        .expect("link");
+    let exec_root = output_base.join("execroot").join("_main");
+    let exec_root = exec_root.to_str().expect("utf-8 path").to_owned();
+    (repository, output_base, exec_root)
+}
+
+/// A local repository outside the workspace, linked in the output base
+/// the first build reports as Bazel links one, is watched: an edit in it
+/// runs the command again, for both tasks. Once a build re-points the link
+/// at another directory, as a changed `local_path_override` path does, an
+/// edit there runs it again and one in the old directory does not.
+///
+/// The session settles before each edit (`Session::settle`), and each edit
+/// that should run it is written again until it does
+/// (`Session::edit_until_next_run`). Every edit rewrites a file that is
+/// there before its watch starts, so on APFS it is reported once, for the
+/// file alone, and the edit in the new directory makes at most one run per
+/// write. The edit in the old directory comes last, with nothing else
+/// pending: a report of it more than `QUIET` late goes unseen, and a report
+/// of an earlier edit that late fails the check.
+#[test]
+fn an_edit_in_a_local_repository_runs_the_command_again() {
+    for verb in ["build", "test"] {
+        let outside = tempfile::tempdir().expect("temp dir");
+        let (repository, output_base, exec_root) = link_local_repository(outside.path());
+        let mut session = Session::start_with(
+            verb,
+            "success",
+            &[("BASIL_LOCAL_EXEC_ROOT", &exec_root)],
+            false,
+            true,
+        );
+        session.wait_for_runs(1);
+        session.settle();
+        session.edit_until_next_run(&repository.join("data.txt"));
+        session.settle();
+
+        // The next build links it to another directory.
+        let moved = outside.path().join("lib2");
+        std::fs::create_dir_all(&moved).expect("moved repository");
+        std::fs::write(moved.join("data.txt"), "0").expect("data.txt");
+        let link = output_base.join("external").join("lib+");
+        std::fs::remove_file(&link).expect("unlink");
+        std::os::unix::fs::symlink(&moved, &link).expect("re-link");
+        session.edit_until_next_run(&session.workspace().join("src.txt"));
+        session.settle();
+        let runs = invocations(&session.state()).len();
+        let writes = session.edit_until_next_run(&moved.join("data.txt"));
+        session.settle();
+        let after_moved = invocations(&session.state()).len();
+        assert!(
+            after_moved - runs <= writes,
+            "{verb}: no more runs than writes to the new directory:\n{}",
+            session.cli.stderr
+        );
+        std::fs::write(repository.join("data.txt"), "left").expect("editing data.txt");
+        std::thread::sleep(QUIET);
+        let (status, stderr, all) = session.interrupt();
+        assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
+        assert_eq!(
+            all.len(),
+            after_moved,
+            "{verb}: no run for the directory the link left:\n{all:#?}\n{stderr}"
+        );
+    }
+}
+
+/// `gazelle --watch` writes BUILD files for the workspace alone, so an
+/// edit in a local repository its builds use does not run it again.
+#[test]
+fn gazelle_does_not_watch_local_repositories() {
+    let outside = tempfile::tempdir().expect("temp dir");
+    let (repository, _output_base, exec_root) = link_local_repository(outside.path());
+    let mut session = Session::start_with(
+        "gazelle",
+        "success",
+        &[("BASIL_LOCAL_EXEC_ROOT", &exec_root)],
+        false,
+        true,
+    );
+    session.wait_for_bazel(1);
+    // A second run means the first has ended, when a watch on the
+    // repository would have started.
+    session.edit("1");
+    session.wait_for_bazel(2);
+    std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
+    // Longer than a batch takes to settle and a run takes to start.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let (_status, stderr, runs) = session.interrupt();
+    assert_eq!(
+        runs.len(),
+        2,
+        "no run for the local repository edit:\n{runs:#?}\n{stderr}"
+    );
 }
 
 /// A long session's record keeps only its newest builds, the older ones
@@ -477,8 +555,9 @@ fn gazelle_and_run_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
 }
 
 /// Ctrl-C while the first run is still starting Bazel ends the task as it
-/// would without `--watch`: cancelled, not passed, with no traceback, for
-/// every `--watch` task, and so does one without `--watch`.
+/// would without `--watch`: cancelled, with the stop's code (130), not
+/// passed, with no traceback, for every `--watch` task, and so does one
+/// without `--watch`.
 #[test]
 fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
     for verb in ["build", "test", "run", "gazelle"] {
@@ -486,11 +565,11 @@ fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
             let mut session = Session::start_with(verb, "success", &[], true, watch);
             session.wait_until_held();
             let (status, stderr, runs) = session.interrupt();
-            assert_eq!(status.code(), Some(1), "{verb} watch={watch}: {stderr}");
+            assert_eq!(status.code(), Some(130), "{verb} watch={watch}: {stderr}");
             assert!(
                 stderr
                     .lines()
-                    .any(|l| l.starts_with(&format!("✗ Cancelled {verb} task"))),
+                    .any(|l| l.starts_with(&format!("■ Cancelled {verb} task"))),
                 "{verb} watch={watch}: the verdict:\n{stderr}"
             );
             assert!(
@@ -509,10 +588,10 @@ fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
     }
 }
 
-/// Ctrl-C after a failed run ends the session failed, read as cancelled,
-/// with the failed run's exit code, for both tasks.
+/// Ctrl-C after a failed run ends the session cancelled, `■ Cancelled`, with
+/// the failed run's exit code, for both tasks.
 #[test]
-fn ctrl_c_after_a_failed_run_ends_the_session_failed() {
+fn ctrl_c_after_a_failed_run_ends_the_session_cancelled_with_its_code() {
     for verb in ["build", "test"] {
         let mut session = Session::start(verb, "nonzero_exit");
         session.wait_for_runs(1);
@@ -521,7 +600,7 @@ fn ctrl_c_after_a_failed_run_ends_the_session_failed() {
         assert!(
             stderr
                 .lines()
-                .any(|l| l.starts_with(&format!("✗ Cancelled {verb} task (exit 2)"))),
+                .any(|l| l.starts_with(&format!("■ Cancelled {verb} task (exit 2)"))),
             "{verb}: the verdict:\n{stderr}"
         );
     }

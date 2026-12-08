@@ -11,8 +11,8 @@ cargo_build_script(
         "patches/*-grammar.json.diff",
     ]),
     deps = [
-        "@crates//:cc",
-        "@crates//:tree-sitter-generate",
+        "@crates//cc",
+        "@crates//tree-sitter-generate",
     ],
 )
 
@@ -22,7 +22,7 @@ rust_library(
     visibility = ["//crates/orion-extract:__pkg__"],
     deps = [
         ":build_rs",
-        "@crates//:tree-sitter-language",
+        "@crates//tree-sitter-language",
     ],
 )
 
@@ -30,5 +30,5 @@ rust_test(
     name = "tree-sitter-typescript-orion_test",
     size = "small",
     crate = ":tree-sitter-typescript-orion",
-    deps = ["@crates//:tree-sitter"],
+    deps = ["@crates//tree-sitter"],
 )

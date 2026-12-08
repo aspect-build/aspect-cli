@@ -13,7 +13,7 @@ use tokio::fs::{self, File};
 use tokio::io::AsyncWriteExt;
 
 use super::module::Mod;
-use super::{AxlArchiveDep, AxlLocalDep, Dep};
+use super::{AutoUse, AxlArchiveDep, AxlLocalDep, Dep};
 
 pub struct DiskStore {
     cache_root: PathBuf,
@@ -272,21 +272,24 @@ impl DiskStore {
         self.root().join("builtins")
     }
 
-    /// Bring every dep under `deps/` up to date with `store` and `builtins`.
+    /// Bring every dep under `deps/` up to date with `store` and `builtins`,
+    /// and return each one's name, path under `deps/` and [`AutoUse`]: the
+    /// builtins first, in the order given, then every declared dependency
+    /// in declaration order. A builtin takes everything its `MODULE.aspect`
+    /// declares. `aspect-cli` evaluates the modules in this order (see
+    /// `MultiPhaseEval::eval`), so a dependency's tasks and features always
+    /// follow the builtins', whatever it is called.
     ///
     /// Runs at every CLI start, so concurrent invocations run it side by side
     /// against the same directory. Each dep's state therefore only ever moves
-    /// by atomic renames — its marker, its symlink, its unpacked tree — and is
+    /// by atomic renames (its marker, its symlink, its unpacked tree) and is
     /// left alone when it is already current, so one process never removes a
     /// dep that another is loading from.
-    ///
-    /// Returns the name and root of each dep whose tasks are used: the
-    /// builtins, then `store`'s deps in declaration order.
     pub async fn expand_store(
         &self,
         store: &Mod,
         builtins: Vec<(String, PathBuf)>,
-    ) -> Result<Vec<(String, PathBuf)>, StoreError> {
+    ) -> Result<Vec<(String, PathBuf, AutoUse)>, StoreError> {
         let root = self.root();
         fs::create_dir_all(&root).await?;
         fs::create_dir_all(self.deps_path()).await?;
@@ -304,8 +307,7 @@ impl DiskStore {
                 Dep::Local(AxlLocalDep {
                     name,
                     path,
-                    // Builtins tasks are always auto used
-                    auto_use_tasks: true,
+                    auto_use: AutoUse::ALL,
                 })
             })
             .collect();
@@ -316,15 +318,7 @@ impl DiskStore {
             let dep_marker_path = self.dep_marker_path(&dep);
             let dep_path = self.dep_path(dep.name());
 
-            match dep {
-                Dep::Local(local) if local.auto_use_tasks => {
-                    module_roots.push((local.name.clone(), dep_path.clone()))
-                }
-                Dep::Remote(remote) if remote.auto_use_tasks => {
-                    module_roots.push((remote.name.clone(), dep_path.clone()))
-                }
-                _ => {}
-            };
+            module_roots.push((dep.name().clone(), dep_path.clone(), dep.auto_use()));
 
             let current_hash = match dep {
                 Dep::Local(dep) => sha256::digest(dep.path.to_str().unwrap()),
@@ -549,13 +543,86 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 roots,
-                vec![("aspect".to_string(), store.dep_path("aspect"))]
+                vec![("aspect".to_string(), store.dep_path("aspect"), AutoUse::ALL)]
             );
             assert_eq!(
                 std::fs::read_link(store.dep_path("aspect")).unwrap(),
                 source
             );
         }
+    }
+
+    /// The builtins come first, in the order given, and the dependencies
+    /// after them in declaration order, even one whose name sorts before a
+    /// builtin's.
+    #[tokio::test]
+    async fn returns_the_builtins_before_the_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = root_mod(&dir);
+        for name in ["zed", "abc", "lib", "acme"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            root.add_dep(Dep::Local(AxlLocalDep {
+                name: name.to_string(),
+                path,
+                auto_use: AutoUse::ALL,
+            }));
+        }
+        let builtins: Vec<(String, PathBuf)> = ["zz", "aspect"]
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(format!("builtin-{name}"));
+                std::fs::create_dir_all(&path).unwrap();
+                (name.to_string(), path)
+            })
+            .collect();
+        let store = store(&dir);
+        let roots = store.expand_store(&root, builtins).await.unwrap();
+        let names: Vec<&str> = roots.iter().map(|(name, _, _)| name.as_str()).collect();
+        assert_eq!(names, ["zz", "aspect", "zed", "abc", "lib", "acme"]);
+    }
+
+    /// Every dep comes back, in declaration order, with what its declaration
+    /// auto-uses, including one that auto-uses nothing: it is still a module
+    /// to load from.
+    #[tokio::test]
+    async fn returns_every_dep_with_what_it_auto_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            ("both", AutoUse::ALL),
+            (
+                "features",
+                AutoUse {
+                    tasks: false,
+                    features: true,
+                },
+            ),
+            ("neither", AutoUse::default()),
+            (
+                "tasks",
+                AutoUse {
+                    tasks: true,
+                    features: false,
+                },
+            ),
+        ];
+        let mut root = root_mod(&dir);
+        for (name, auto_use) in cases {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            root.add_dep(Dep::Local(AxlLocalDep {
+                name: name.to_string(),
+                path,
+                auto_use,
+            }));
+        }
+        let store = store(&dir);
+        let roots = store.expand_store(&root, vec![]).await.unwrap();
+        let want: Vec<_> = cases
+            .iter()
+            .map(|(name, auto_use)| (name.to_string(), store.dep_path(name), *auto_use))
+            .collect();
+        assert_eq!(roots, want);
     }
 
     /// A remote dep is downloaded, checked and unpacked once; the next start
@@ -581,11 +648,14 @@ mod tests {
             dev: false,
             name: "dep".to_string(),
             strip_prefix: "dep-1.0".to_string(),
-            auto_use_tasks: true,
+            auto_use: AutoUse::ALL,
         }));
         for store in [store(&dir), offline(store(&dir))] {
             let roots = store.expand_store(&root, vec![]).await.unwrap();
-            assert_eq!(roots, vec![("dep".to_string(), store.dep_path("dep"))]);
+            assert_eq!(
+                roots,
+                vec![("dep".to_string(), store.dep_path("dep"), AutoUse::ALL)]
+            );
             let tasks = store.dep_path("dep").join("tasks.axl");
             assert_eq!(std::fs::read_to_string(tasks).unwrap(), "x = 1\n");
         }
@@ -609,7 +679,7 @@ mod tests {
             dev: false,
             name: "dep".to_string(),
             strip_prefix: String::new(),
-            auto_use_tasks: false,
+            auto_use: AutoUse::default(),
         }));
         match store(&dir).expand_store(&root, vec![]).await {
             Err(StoreError::MissingIntegrity(name, integrity)) => {

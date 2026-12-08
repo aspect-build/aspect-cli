@@ -21,6 +21,9 @@
 //!
 //! Registering a pre-task hook once the body has started is an error, since
 //! it could never run.
+//!
+//! The CLI's internal tasks (the TUI) run none of the hooks config files
+//! registered: `MultiPhaseEval::drop_task_hooks` clears them first.
 
 use std::cell::{Cell, RefCell};
 
@@ -70,6 +73,13 @@ impl<'v> TaskHooks<'v> {
             in_idle: Cell::new(false),
             started: Cell::new(false),
         })
+    }
+
+    /// Drop every hook registered so far, pre-task, post-task and idle.
+    pub fn clear(&self) {
+        self.pre.borrow_mut().clear();
+        self.post.borrow_mut().clear();
+        self.idle.borrow_mut().clear();
     }
 
     /// Mark the task as started, just before the pre-task hooks run. Pre-task

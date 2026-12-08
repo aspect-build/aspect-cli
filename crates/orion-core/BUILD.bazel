@@ -12,11 +12,11 @@ rust_library(
         "//crates/orion-axl",
         "//crates/orion-extract",
         "//crates/starlark-cst",
-        "@crates//:anyhow",
-        "@crates//:blake3",
-        "@crates//:libc",
-        "@crates//:regex",
-        "@crates//:tracing",
+        "@crates//anyhow",
+        "@crates//blake3",
+        "@crates//libc",
+        "@crates//regex",
+        "@crates//tracing",
     ],
 )
 
@@ -36,7 +36,7 @@ rust_test(
         "//orion/extensions/python:files",
         "//orion/extensions/visibility:files",
     ],
-    deps = ["@crates//:tempfile"],
+    deps = ["@crates//tempfile"],
 )
 
 rust_test(
@@ -60,7 +60,7 @@ rust_test(
         ":orion-core",
         "//crates/orion-axl",
         "//crates/orion-extract",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -73,7 +73,7 @@ rust_test(
     deps = [
         ":orion-core",
         "//crates/orion-axl",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -90,6 +90,6 @@ rust_test(
     deps = [
         ":orion-core",
         "//crates/orion-axl",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )

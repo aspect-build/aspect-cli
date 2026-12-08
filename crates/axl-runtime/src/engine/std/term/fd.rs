@@ -1,6 +1,7 @@
 //! Raw descriptor helpers: copies closed on exec, waits for a descriptor to
-//! be readable or writable (`select`, which macOS's terminals need), and
-//! writes that never block or stall for good.
+//! be readable or writable (`select`, which macOS's terminals need), a
+//! bounded wait for a terminal's output to drain, and writes that never
+//! block or stall for good.
 
 use std::fs::File;
 use std::io::Write;
@@ -210,6 +211,25 @@ pub(super) fn dup2(from: RawFd, to: RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Wait until the terminal `fd` has sent all its output (`TIOCOUTQ` reads
+/// 0), at most `limit`: the bytes a mode change must not overtake (the
+/// mouse turned off) mostly gone, without hanging on a terminal whose
+/// output never drains (its window closed). Whether it drained.
+pub(super) fn drain_output(fd: RawFd, limit: Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        let mut queued: libc::c_int = 0;
+        // SAFETY: TIOCOUTQ writes one int into `queued`.
+        if unsafe { libc::ioctl(fd, libc::TIOCOUTQ as _, &mut queued) } != 0 || queued <= 0 {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Whether this process's group is the terminal `fd`'s foreground one.
 pub(super) fn in_foreground(fd: RawFd) -> bool {
     // SAFETY: tcgetpgrp and getpgrp take no pointers.
@@ -284,5 +304,36 @@ pub(super) mod tests {
             took >= STALL_LIMIT && took < STALL_LIMIT * 3,
             "took {took:?}"
         );
+    }
+
+    /// A terminal whose output nobody reads is waited for no longer than
+    /// the bound; what is no terminal drains at once.
+    #[test]
+    fn a_terminal_drain_is_bounded() {
+        let pty = private_pty();
+        let mut slave = File::from(pty.slave);
+        let master = File::from(pty.master);
+        // Nonblocking, so filling what the terminal queues never waits.
+        // SAFETY: flags of a descriptor this test owns.
+        unsafe {
+            let flags = libc::fcntl(slave.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(slave.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        while slave.write(&[b'x'; 512]).is_ok_and(|n| n > 0) {}
+        let limit = Duration::from_millis(100);
+        let started = std::time::Instant::now();
+        let drained = drain_output(slave.as_raw_fd(), limit);
+        let took = started.elapsed();
+        assert!(took < limit * 20, "took {took:?}");
+        // macOS keeps a pseudo-terminal's unread output queued on the
+        // terminal's side; Linux hands it to the other side at once, so
+        // nothing is left to wait for there.
+        if cfg!(target_os = "macos") {
+            assert!(!drained && took >= limit, "took {took:?}");
+        }
+        drop(master);
+        let (read, write) = private_pipe();
+        drop(read);
+        assert!(drain_output(write.as_raw_fd(), limit), "not a terminal");
     }
 }

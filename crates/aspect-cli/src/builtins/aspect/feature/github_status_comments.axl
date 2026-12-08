@@ -79,6 +79,22 @@ Body-template variables:
     entries        - per-task entry dicts, alphabetical by (job, kind, name).
                      `entry.kind` is the task kind (the command); `entry.name`
                      is the per-invocation name. Rows render as `<name> [<kind>]`.
+                     Delivery entries also carry `entry.delivery` (test
+                     `{% if entry.delivery %}`: entries from older releases
+                     have none): `prefix`, `mode`, `dry_run`, `track_state`,
+                     `counts` (every target, each outcome present, 0 when
+                     none), `deliveries` and `deliveries_dropped`.
+                     `deliveries` holds up to 10 per-target rows within
+                     4,096 characters of JSON, chosen failures first and
+                     listed in delivery order; `deliveries_dropped` counts
+                     the rows left out. A row has `label`, `outcome`,
+                     `message` (cut to 300 characters), `output_sha`,
+                     `is_forced`, `metadata` and, when the target was
+                     delivered, `delivered`. `metadata` holds only the keys
+                     named in `delivery_metadata_keys`, within 512
+                     characters of JSON; when keys are dropped to fit, the
+                     row also has `dropped_metadata_keys`. On a skip row,
+                     `metadata` and `delivered` are the earlier delivery's.
     sections       - `entries` bucketed by status (see `_bucket_entries`);
                      count one with `sections.failed|length`.
     build_snippets / test_snippets / repro_rows / fix_rows - selected items per section.
@@ -105,6 +121,7 @@ load(
 load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "snippet_budget_for")
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_host_link_label", "ci_identity", "detect_ci_host", "resolve_build_url")
+load("../private/lib/delivery_results.axl", "OUTCOME_ORDER")
 load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "github")
 load("../private/lib/lifecycle.axl", "Phases")
@@ -123,7 +140,7 @@ load(
 load("../private/lib/repro_commands.axl", "dedup_and_attribute", "rehydrate_commands")
 load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets")
-load("../private/lib/text.axl", "did_you_mean_then")
+load("../private/lib/text.axl", "did_you_mean_then", "truncate_for_title")
 load(
     "../private/lib/tips.axl",
     "SURFACE_GITHUB_PR_SUMMARY",
@@ -841,6 +858,99 @@ def _progress_dict(progress_styles):
         "short": progress_styles.short or "",
     }
 
+# Caps on `entry.delivery`. The entry rides in every contribution to the
+# Aspect API, in the server's size-limited per-PR state and in the comment's
+# base64 state block, which shares GitHub's 65,536-character comment limit
+# with every other task's entry, so it must stay small however many targets a
+# delivery has. A PR summary seldom lists targets one by one, so a few rows,
+# failures first, are enough.
+_DELIVERY_ROWS_MAX = 10
+_DELIVERY_ROWS_MAX_JSON_CHARS = 4096
+_DELIVERY_ROW_METADATA_MAX_JSON_CHARS = 512
+_DELIVERY_MESSAGE_MAX = 300
+
+# Rows are kept in `OUTCOME_ORDER`, the order the delivery check run lists its
+# sections in. An outcome a `delivery_target` hook cleared counts as pending,
+# as in the check run; one it rewrote to anything else comes last.
+
+def _delivery_row_metadata(metadata, keys):
+    """Return `(selected, dropped)`: a deep copy of `metadata` restricted to
+    `keys`, and the sorted names of selected keys dropped, largest value
+    first, until the rest encodes within `_DELIVERY_ROW_METADATA_MAX_JSON_CHARS`."""
+    selected = {k: metadata[k] for k in keys if k in metadata}
+    dropped = []
+    for k in sorted(selected.keys(), key = lambda name: (-len(json.encode(selected[name])), name)):
+        if len(json.encode(selected)) <= _DELIVERY_ROW_METADATA_MAX_JSON_CHARS:
+            break
+        selected.pop(k)
+        dropped.append(k)
+    return json.decode(json.encode(selected)), sorted(dropped)
+
+def _delivery_row(item, metadata_keys):
+    """One `entry.delivery.deliveries` row from a `delivery_results.add_result`
+    entry. See `_delivery_subset` for the shape. Fields are read with defaults
+    because `delivery_target` hooks receive the entry and may rewrite it."""
+    metadata, dropped = _delivery_row_metadata(item.get("metadata") or {}, metadata_keys)
+    row = {
+        "label": item.get("label") or "",
+        "outcome": item.get("outcome") or "pending",
+        "message": truncate_for_title(str(item.get("message") or ""), _DELIVERY_MESSAGE_MAX),
+        "output_sha": item.get("output_sha") or "",
+        "is_forced": bool(item.get("is_forced")),
+        "metadata": metadata,
+    }
+    if dropped:
+        row["dropped_metadata_keys"] = dropped
+    if type(item.get("delivered")) == "dict":
+        row["delivered"] = dict(item["delivered"])
+    return row
+
+def _delivery_subset(data, metadata_keys):
+    """Slice `data["delivery"]` to the bounded `entry.delivery` dict a
+    `body_template` reads, or None for a task that isn't a delivery.
+
+    `counts` covers every target and has every outcome in `OUTCOME_ORDER`,
+    0 when none. `deliveries` holds at most `_DELIVERY_ROWS_MAX` rows whose
+    JSON list fits `_DELIVERY_ROWS_MAX_JSON_CHARS` characters, chosen in
+    `OUTCOME_ORDER` (delivery order within an outcome) and listed in
+    delivery order; `deliveries_dropped` counts the rest. Each row has `label`, `outcome`, `message` (cut to `_DELIVERY_MESSAGE_MAX`),
+    `output_sha`, `is_forced`, `metadata`, and `delivered` when the target was
+    delivered. `metadata` holds only the top-level keys named in
+    `metadata_keys`, so nothing reaches the Aspect API or the state block
+    unless a repo selects it; keys that don't fit the per-row cap are listed
+    in `dropped_metadata_keys`. Runner-local paths and `custom` are left out."""
+    d = data.get("delivery")
+    if not d:
+        return None
+    items = d["deliveries"]
+    by_outcome = {o: [] for o in OUTCOME_ORDER}
+    other = []
+    for i, item in enumerate(items):
+        by_outcome.get(item.get("outcome") or "pending", other).append(i)
+    order = []
+    for o in OUTCOME_ORDER:
+        order.extend(by_outcome[o])
+    order.extend(other)
+    kept = {}
+
+    # The encoded list's length: `[`, then each row and its `,` or `]`.
+    used = 1
+    for i in order[:_DELIVERY_ROWS_MAX]:
+        row = _delivery_row(items[i], metadata_keys)
+        used += len(json.encode(row)) + 1
+        if used > _DELIVERY_ROWS_MAX_JSON_CHARS:
+            break
+        kept[i] = row
+    return {
+        "prefix": d["prefix"],
+        "mode": d["mode"],
+        "dry_run": d["dry_run"],
+        "track_state": d["track_state"],
+        "counts": {o: 0 for o in OUTCOME_ORDER} | d["counts"],
+        "deliveries": [kept[i] for i in sorted(kept.keys())],
+        "deliveries_dropped": len(items) - len(kept),
+    }
+
 def _results_subset(
         data,
         elapsed_ms,
@@ -852,7 +962,8 @@ def _results_subset(
         progress_styles,
         failed_in_phase,
         start_time_ms = 0,
-        failure_snippets = None):
+        failure_snippets = None,
+        delivery_metadata_keys = None):
     """Slice `init_data()` + live state to the fields the renderer needs.
     Kind-agnostic (counts ship via `progress.body`; repro/fix pass through,
     deduped at render). `data` is frozen on the final update so fields are
@@ -862,9 +973,12 @@ def _results_subset(
     only this job can read its log, stdout and stderr paths), extracted on the terminal
     update by the caller and shipped in the contribution, since other jobs
     can't re-derive them. The renderer dedupes them across tasks and
-    sticky-selects against the global budget."""
+    sticky-selects against the global budget.
+
+    A delivery task's subset also carries `delivery` (see `_delivery_subset`),
+    with per-target metadata limited to `delivery_metadata_keys`."""
     bz = data.get("bazel", {})
-    return {
+    subset = {
         "elapsed_ms": elapsed_ms,
         # Earliest producer start; render picks the min across siblings.
         "start_time_ms": start_time_ms or 0,
@@ -886,6 +1000,10 @@ def _results_subset(
         # detail text only, rendered when `aborted` is set.
         "abort_reason": bz.get("abort_reason", ""),
     }
+    delivery = _delivery_subset(data, delivery_metadata_keys or [])
+    if delivery != None:
+        subset["delivery"] = delivery
+    return subset
 
 # Global cap on inline failure snippets shown in the whole PR comment, across
 # all tasks. The per-task producer cap (SURFACE_PR_COMMENT) bounds what each job
@@ -1638,6 +1756,7 @@ def _github_status_comments(ctx: FeatureContext):
     ci_run_url = _ci_run_url(ctx.std.env) if host["marker"] == "GITHUB_ACTIONS" else ""
     min_poll_interval_seconds = max(1, ctx.args.min_poll_interval_seconds)
     coordinate = ctx.args.coordinate
+    delivery_metadata_keys = list(ctx.args.delivery_metadata_keys)
 
     _state = {}
 
@@ -2308,6 +2427,7 @@ def _github_status_comments(ctx: FeatureContext):
                 _state.get("_failed_in_phase", ""),
                 start_time_ms = data.get("start_time_ms", 0) or 0,
                 failure_snippets = failure_snippets,
+                delivery_metadata_keys = delivery_metadata_keys,
             )
 
         # Bypass throttle on `update.final` (all terminal verdicts) and the
@@ -2460,7 +2580,8 @@ def results_subset(
         current_phase_elapsed_ms = 0,
         progress_styles = None,
         failed_in_phase = "",
-        start_time_ms = 0):
+        start_time_ms = 0,
+        delivery_metadata_keys = None):
     """Public test hook; see `_results_subset`. Defaults match an empty
     payload so fixtures can omit live-state fields. repro/fix commands
     pass through from `data`, not a separate parameter."""
@@ -2475,6 +2596,7 @@ def results_subset(
         progress_styles,
         failed_in_phase,
         start_time_ms = start_time_ms,
+        delivery_metadata_keys = delivery_metadata_keys,
     )
 
 def _status_badge_errors(feature: str, overrides) -> list[str]:
@@ -2544,7 +2666,9 @@ GithubStatusComments = feature(
                           "_badge_key, _links_text, _elapsed_text, _result_text plus " +
                           "the raw {kind, name, job, run_attempt, status, elapsed_ms, " +
                           "ci_run_url, aspect_url, check_run_url, current_phase, progress, " +
-                          "failed_in_phase, repro_commands, fix_commands, …}), sections " +
+                          "failed_in_phase, repro_commands, fix_commands, …}, and on a delivery " +
+                          "entry `delivery`: counts and up to 10 per-target rows; test " +
+                          "`{% if entry.delivery %}`), sections " +
                           "(entries bucketed by status into running, failed (aborted included), failing, " +
                           "flagged (warning) and successful - count one with " +
                           "`sections.failed|length`), `repro_rows` / `fix_rows` (deduped across " +
@@ -2562,6 +2686,16 @@ GithubStatusComments = feature(
                           "still running but already failing takes the `failed` badge, and a " +
                           "cancelled run that failed the `cancelled` one. Any " +
                           "other key fails when the feature loads.",
+        ),
+        "delivery_metadata_keys": args.string_list(
+            default = [],
+            long = "github-status-comments:delivery-metadata-key",
+            description = "Top-level delivery metadata keys, by exact name, to include " +
+                          "in `entry.delivery.deliveries` rows for a custom `templates` body " +
+                          "(up to 512 characters of JSON per row). Empty by default, so no " +
+                          "delivery metadata is sent to the Aspect API or embedded in the comment. " +
+                          "For a per-target table with all metadata, use a delivery check-run or " +
+                          "annotation template instead.",
         ),
     } | template_presets.args(),
 )

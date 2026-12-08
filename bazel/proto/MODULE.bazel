@@ -1,17 +1,19 @@
-bazel_dep(name = "rules_cc", version = "0.2.13")
+bazel_dep(name = "rules_cc", version = "0.2.17")
 bazel_dep(name = "rules_proto", version = "7.1.0")
 bazel_dep(name = "bazel", version = "0.0.0")
-bazel_dep(name = "googleapis", version = "0.0.0-20250604-de157ca3")
+bazel_dep(name = "googleapis", version = "0.0.0-20251003-2193a2bf")
 
 archive_override(
     module_name = "bazel",
-    strip_prefix = "bazel-8.0.0",
-    urls = ["https://github.com/bazelbuild/bazel/archive/refs/tags/8.0.0.tar.gz"],
+    integrity = "sha256-tZrt7J3sYmx3eUiE9UCjosJ4lu2VfISBKonKWnZiYcg=",
+    strip_prefix = "bazel-9.3.3",
+    urls = ["https://github.com/bazelbuild/bazel/archive/refs/tags/9.3.3.tar.gz"],
 )
 
 bazel_dep(name = "remoteapis", version = "0.0.0")
 archive_override(
     module_name = "remoteapis",
-    strip_prefix = "bazel-8.0.0/third_party/remoteapis",
-    urls = ["https://github.com/bazelbuild/bazel/archive/refs/tags/8.0.0.tar.gz"],
+    integrity = "sha256-tZrt7J3sYmx3eUiE9UCjosJ4lu2VfISBKonKWnZiYcg=",
+    strip_prefix = "bazel-9.3.3/third_party/remoteapis",
+    urls = ["https://github.com/bazelbuild/bazel/archive/refs/tags/9.3.3.tar.gz"],
 )

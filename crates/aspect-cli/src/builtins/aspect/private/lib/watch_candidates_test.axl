@@ -1,0 +1,87 @@
+"""Unit tests for the update strategies `run --watch` offers a target."""
+
+load("./incremental_build_protocol_host.axl", "incremental_build_protocol_host")
+load("./watch_candidates.axl", "watch_candidates")
+
+_IBP = incremental_build_protocol_host.SUPPORT_TAG
+_IBAZEL = "ibazel_notify_changes"
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _host(err = None):
+    """A `try_new_host` stand-in recording how each host was requested."""
+    calls = []
+
+    def try_new(_ctx, _runfiles_baseline, _sources, connection_timeout_ms = None, fallback = None):
+        calls.append(struct(connection_timeout_ms = connection_timeout_ms, fallback = fallback))
+        if err != None:
+            return err, None
+        return None, struct(name = "incremental-build-protocol")
+
+    return struct(calls = calls, try_new = try_new)
+
+def _factory(ctx, tags, supported, host):
+    return watch_candidates.new(ctx, lambda: tags, None, None, supported = supported, try_new_host = host.try_new)
+
+def _names(candidates):
+    return [candidate.name for candidate in candidates]
+
+def _test_strategy_per_tags_and_platform(ctx):
+    default_ms = incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS
+    for tags, supported, want_names, want_timeout, want_fallback in [
+        ([_IBP, _IBAZEL], True, ["incremental-build-protocol"], default_ms, True),
+        ([_IBP], True, ["incremental-build-protocol"], default_ms, False),
+        ([_IBAZEL], True, ["ibazel"], None, None),
+        ([], True, ["incremental-build-protocol"], None, False),
+        ([_IBP, _IBAZEL], False, ["ibazel"], None, None),
+        ([_IBAZEL], False, ["ibazel"], None, None),
+    ]:
+        label = "%r, supported=%r" % (tags, supported)
+        host = _host()
+        _eq(label + " strategy", _names(_factory(ctx, tags, supported, host)()), want_names)
+        if want_fallback == None:
+            _eq(label + " requests no host", host.calls, [])
+            continue
+        _eq(label + " connection deadline", host.calls[0].connection_timeout_ms, want_timeout)
+        _eq(label + " ibazel fallback", host.calls[0].fallback != None, want_fallback)
+
+def _test_unsupported_platform_offers_nothing_to_other_targets(ctx):
+    unsupported = _host(err = "unsupported")
+    _eq("IBP-tagged target restarts", _factory(ctx, [_IBP], False, unsupported)(), [])
+    _eq("untagged target restarts", _factory(ctx, [], False, _host(err = "unsupported"))(), [])
+
+def _test_unavailable_host_falls_back_to_ibazel_for_the_watch(ctx):
+    host = _host(err = "failed to listen on /tmp/x/socket: address in use")
+    candidates = _factory(ctx, [_IBP, _IBAZEL], True, host)
+
+    _eq("first offer", _names(candidates()), ["ibazel"])
+    _eq("later offers", _names(candidates()), ["ibazel"])
+    _eq("host requested once", len(host.calls), 1)
+
+def _test_unavailable_host_fails_required_target(ctx):
+    candidates = _factory(ctx, [_IBP], True, _host(err = "failed to listen"))
+    err, _ = catch(candidates)
+    _eq("required host failure ends the watch", err != None and "failed to listen" in str(err), True)
+
+_UNIT_TESTS = [
+    _test_strategy_per_tags_and_platform,
+    _test_unsupported_platform_offers_nothing_to_other_targets,
+    _test_unavailable_host_falls_back_to_ibazel_for_the_watch,
+    _test_unavailable_host_fails_required_target,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("watch_candidates.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+watch_candidates_tests = task(
+    summary = "Run the run --watch strategy-selection AXL unit tests.",
+    kind = "test-watch-candidates",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

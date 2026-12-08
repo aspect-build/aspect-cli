@@ -12,10 +12,16 @@ mod std;
 mod template;
 mod wasm;
 
+pub use self::bazel::flush_build_events_each;
+pub use self::std::bridge;
 pub use self::std::process::finish_forwarders;
+#[cfg(unix)]
+pub use self::std::process::note_inherited_dispositions;
 pub use self::std::term::{
     reader_wait, release_all as release_terminal, restore_terminal_after_crash, route_cli_output,
+    set_tui_can_open, terminal_size,
 };
+pub use ::bazel::console::capture::set_screen_size;
 pub use axl_types::stream::{stderr_is_terminal, stdout_is_terminal};
 
 /// Re-exported for the credential helper: resolve the effective credentials
@@ -27,6 +33,7 @@ pub use aspect::auth::{
 
 pub mod error;
 pub mod feature;
+pub mod generated_vars;
 pub mod grpc;
 pub mod names;
 pub mod passthrough;
@@ -47,6 +54,7 @@ pub mod feature_map;
 pub mod frozen_handler;
 pub mod history;
 pub(crate) mod module_values;
+pub mod option_origins;
 pub mod store;
 pub mod task;
 pub mod task_context;
@@ -59,6 +67,23 @@ pub mod telemetry;
 pub mod temp_console;
 pub mod trait_map;
 
+/// Wind a run's children down once its task has ended:
+///
+/// 1. a process spawned on the default binding after the root was cancelled
+///    and still running, cleanup the task left behind, gets its stop
+///    sequence ([`cancellation::Signals::cancel_late_spawns`]);
+/// 2. after a stop, a Bazel client its cancel never reached gets its Ctrl+C
+///    sequence ([`cancellation::Signals::cancel_unstopped_bazel`]);
+/// 3. the stop sequences in flight get `timeout` to finish
+///    ([`cancellation::Signals::drain`]).
+///
+/// Whether they all finished.
+pub async fn wind_down(signals: &cancellation::Signals, timeout: ::std::time::Duration) -> bool {
+    signals.cancel_late_spawns();
+    signals.cancel_unstopped_bazel();
+    signals.drain(timeout).await
+}
+
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
     const ConfigContext: StarlarkValueAsType<config_context::ConfigContext> =
@@ -69,6 +94,7 @@ fn register_types(globals: &mut GlobalsBuilder) {
     const Http: StarlarkValueAsType<http::Http> = StarlarkValueAsType::new();
     const HttpResponse: StarlarkValueAsType<http::HttpResponse> = StarlarkValueAsType::new();
     const Task: StarlarkValueAsType<task::Task> = StarlarkValueAsType::new();
+    const PinnedPreset: StarlarkValueAsType<task::PinnedPreset> = StarlarkValueAsType::new();
     const TaskGroup: StarlarkValueAsType<task_group::TaskGroup> = StarlarkValueAsType::new();
     const Arg: StarlarkValueAsType<arg::Arg> = StarlarkValueAsType::new();
     const Arguments: StarlarkValueAsType<arguments::Arguments> = StarlarkValueAsType::new();

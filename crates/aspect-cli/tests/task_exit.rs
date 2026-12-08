@@ -14,8 +14,7 @@
 
 mod common;
 
-use common::aspect_cli;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// Run the CLI with `args` against an isolated credential store and a
 /// deployment name that cannot exist.
@@ -23,7 +22,7 @@ fn refuse(args: &[&str]) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
     let name = format!("no-such-deployment-{}", std::process::id());
     let args: Vec<String> = args.iter().map(|a| a.replace("{name}", &name)).collect();
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(&args)
         .env(
             "ASPECT_CREDENTIALS_FILE",
@@ -80,7 +79,7 @@ fn run_in_workspace(files: &[(&str, &str)], args: &[&str]) -> Output {
     for (name, contents) in files {
         std::fs::write(aspect.join(name), contents).expect("writing a fixture");
     }
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env(
@@ -140,7 +139,7 @@ fn a_spawned_clis_history_is_the_test_processs_own() {
         "def _impl(ctx):\n    return 0\n\nguarded = task(implementation = _impl, summary = \"x\")\n",
     )
     .expect("tasks.axl");
-    let status = Command::new(aspect_cli())
+    let status = common::aspect_command()
         .arg("guarded")
         .current_dir(dir.path())
         .status()
@@ -189,7 +188,7 @@ held = task(implementation = _impl, summary = "Test fixture.")
     )
     .expect("held.axl");
     let history = dir.path().join("history");
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .arg("held")
         .current_dir(dir.path())
         .env("ASPECT_HISTORY_DIR", &history)

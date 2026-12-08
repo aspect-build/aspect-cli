@@ -894,32 +894,130 @@ mod tests {
         use super::*;
         use std::process::{Child, Command};
 
-        /// Millisecond windows so a test runs in well under a second per rung.
+        /// Short windows for the tests. Every ladder that reaches a signal
+        /// sits out the graceful wait in full. A wait after a signal ends at
+        /// the first poll that finds the holder gone, so those are long enough
+        /// for a loaded machine to reap it; only a holder that outlives the
+        /// signal waits one out.
         const FAST: Timing = Timing {
             poll: Duration::from_millis(20),
             graceful: Duration::from_millis(150),
-            after_sigint: Duration::from_millis(300),
+            after_sigint: Duration::from_millis(1500),
             after_sigkill: Duration::from_millis(1500),
         };
 
-        /// A child standing in for a lock holder or a server. Scripts that
-        /// only sleep `exec` so the sleep is the signalled process: a shell
-        /// waiting on a foreground child defers a SIGINT sent to it alone.
-        fn spawn(script: &str) -> Child {
-            crate::process::signal::default_sigint(&mut Command::new("sh"))
+        /// A test's child, killed and reaped when it goes out of scope, so a
+        /// test that panics leaves no process behind.
+        struct KillOnDrop(Child);
+
+        impl std::ops::Deref for KillOnDrop {
+            type Target = Child;
+            fn deref(&self) -> &Child {
+                &self.0
+            }
+        }
+
+        impl std::ops::DerefMut for KillOnDrop {
+            fn deref_mut(&mut self) -> &mut Child {
+                &mut self.0
+            }
+        }
+
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        /// `sh -c script` with SIGINT at its default disposition, as a child
+        /// standing in for a lock holder or a server. Scripts `exec` their
+        /// sleep so the sleep is the signalled process: a shell waiting on a
+        /// foreground child defers a SIGINT sent to it alone, and a SIGKILL
+        /// to the shell orphans the sleep.
+        fn sh(script: &str) -> Command {
+            let mut cmd = Command::new("sh");
+            crate::process::signal::default_sigint(&mut cmd)
                 .arg("-c")
                 .arg(script)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn sh")
+                .stderr(Stdio::null());
+            cmd
+        }
+
+        fn spawn(script: &str) -> KillOnDrop {
+            KillOnDrop(sh(script).stdout(Stdio::null()).spawn().expect("spawn sh"))
+        }
+
+        /// Like [`spawn`], for a script that prints `ready` once its setup,
+        /// such as a `trap`, is done. Returns after reading that line, so the
+        /// ladder cannot signal the child before the setup, however late the
+        /// shell gets to run.
+        fn spawn_ready(script: &str) -> KillOnDrop {
+            use std::io::BufRead;
+            let mut child =
+                KillOnDrop(sh(script).stdout(Stdio::piped()).spawn().expect("spawn sh"));
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.as_mut().expect("piped stdout"))
+                .read_line(&mut line)
+                .expect("read the ready line");
+            assert_eq!(line, "ready\n");
+            child
         }
 
         /// `try_wait` reaps the child so a killed holder stops looking alive;
         /// `kill(pid, 0)` succeeds on a zombie.
         fn alive(child: &mut Child) -> bool {
             child.try_wait().expect("try_wait").is_none()
+        }
+
+        /// A holder that finishes its command during the graceful wait. It is
+        /// a `cat` blocked on its stdin pipe, so it exits when the fake bazel
+        /// says, never on a timer that a loaded machine can push to either
+        /// side of the ladder's first probe or its graceful window. SIGINT is
+        /// at its default disposition, so a stray one kills it and fails
+        /// [`Self::exited_cleanly`] even when the test runner ignores SIGINT.
+        struct HolderReleasedOnFirstPoll {
+            child: KillOnDrop,
+            probes: u32,
+        }
+
+        impl HolderReleasedOnFirstPoll {
+            fn spawn() -> Self {
+                let child = crate::process::signal::default_sigint(&mut Command::new("cat"))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("spawn cat");
+                HolderReleasedOnFirstPoll {
+                    child: KillOnDrop(child),
+                    probes: 0,
+                }
+            }
+
+            fn id(&self) -> u32 {
+                self.child.id()
+            }
+
+            /// One probe's view of the lock: whether the holder still has it.
+            /// The ladder's first probe finds it held. Its first poll, the
+            /// second call, closes the holder's stdin and waits for it to
+            /// exit before answering, so finds the lock free.
+            fn still_holds_lock(&mut self) -> bool {
+                self.probes += 1;
+                if self.probes == 2 {
+                    drop(self.child.stdin.take());
+                    self.child.wait().expect("wait for cat");
+                }
+                alive(&mut self.child)
+            }
+
+            /// Whether the client ran until it was released: `cat` exits 0 on
+            /// EOF, and any signal the ladder sent it would show instead.
+            fn exited_cleanly(&mut self) -> bool {
+                self.child.wait().expect("wait for cat").success()
+            }
         }
 
         /// Drive the ladder against a fake bazel that reports the client lock
@@ -963,29 +1061,45 @@ mod tests {
 
         #[test]
         fn holder_that_exits_on_its_own_is_left_alone() {
-            let mut holder = spawn("exec sleep 0.05");
-            let (result, lines) = run_lock_ladder(&mut holder, true);
+            let mut holder = HolderReleasedOnFirstPoll::spawn();
+            let pid = holder.id();
+            let mut probe = || {
+                if holder.still_holds_lock() {
+                    failed(9, &client_lock_stderr(pid))
+                } else {
+                    ok()
+                }
+            };
+            let (result, lines) = run_ladder(&mut probe, None);
             assert_eq!(result.outcome, "healthy", "{}", joined(&lines));
             let log = joined(&lines);
             assert!(log.contains("waiting up to 150ms"), "{log}");
             assert!(log.contains("lock released"), "{log}");
             assert!(!log.contains("SIGINT"), "{log}");
+            assert!(holder.exited_cleanly());
         }
 
         #[test]
         fn holder_that_overstays_gets_sigint() {
             let mut holder = spawn("exec sleep 30");
+            let start = Instant::now();
             let (result, lines) = run_lock_ladder(&mut holder, true);
+            let took = start.elapsed();
             assert_eq!(result.outcome, "healthy", "{}", joined(&lines));
             let log = joined(&lines);
             assert!(log.contains("sending SIGINT"), "{log}");
             assert!(!log.contains("SIGKILL"), "{log}");
             assert!(!alive(&mut holder));
+            assert!(
+                took >= FAST.graceful,
+                "the ladder was done after {took:?}, inside the {:?} graceful window\n{log}",
+                FAST.graceful
+            );
         }
 
         #[test]
         fn holder_that_ignores_sigint_gets_sigkill() {
-            let mut holder = spawn("trap '' INT; sleep 30");
+            let mut holder = spawn_ready("trap '' INT; echo ready; exec sleep 30");
             let (result, lines) = run_lock_ladder(&mut holder, true);
             assert_eq!(result.outcome, "healthy", "{}", joined(&lines));
             let log = joined(&lines);
@@ -998,16 +1112,23 @@ mod tests {
         fn a_new_holder_gets_a_fresh_ladder() {
             // A exits during the graceful wait and B takes the lock. B must
             // get its own graceful window before any signal, and then the
-            // SIGINT that A never needed.
-            let mut a = spawn("exec sleep 0.05");
+            // SIGINT that A never needed. The first probe to see B comes
+            // before its ladder starts and the first to find it gone comes
+            // after the SIGINT, so the gap between them is at least the
+            // graceful window.
+            let mut a = HolderReleasedOnFirstPoll::spawn();
             let mut b = spawn("exec sleep 30");
             let (a_pid, b_pid) = (a.id(), b.id());
+            let mut b_first_held = None;
+            let mut b_first_gone = None;
             let mut probe = || {
-                if alive(&mut a) {
+                if a.still_holds_lock() {
                     failed(9, &client_lock_stderr(a_pid))
                 } else if alive(&mut b) {
+                    b_first_held.get_or_insert_with(Instant::now);
                     failed(9, &client_lock_stderr(b_pid))
                 } else {
+                    b_first_gone.get_or_insert_with(Instant::now);
                     ok()
                 }
             };
@@ -1021,7 +1142,14 @@ mod tests {
                 !log.contains(&format!("held by pid {a_pid} after")),
                 "{log}"
             );
+            assert!(a.exited_cleanly());
             assert!(!alive(&mut b));
+            let b_held_for = b_first_gone.unwrap() - b_first_held.unwrap();
+            assert!(
+                b_held_for >= FAST.graceful,
+                "B was gone {b_held_for:?} after taking the lock, inside its {:?} graceful window\n{log}",
+                FAST.graceful
+            );
         }
 
         #[test]
@@ -1034,7 +1162,6 @@ mod tests {
             let log = joined(&lines);
             assert!(!log.contains("SIGINT"), "{log}");
             assert!(alive(&mut holder), "must not guess at a pid to kill");
-            let _ = holder.kill();
         }
 
         #[test]
@@ -1051,11 +1178,11 @@ mod tests {
                 server.id().to_string(),
             )
             .unwrap();
-            let mut client = spawn("exec sleep 0.05");
+            let mut client = HolderReleasedOnFirstPoll::spawn();
             let client_pid = client.id();
             let mut server_busy_reported = false;
             let mut probe = || {
-                if alive(&mut client) {
+                if client.still_holds_lock() {
                     failed(9, &client_lock_stderr(client_pid))
                 } else if !server_busy_reported {
                     server_busy_reported = true;
@@ -1073,6 +1200,7 @@ mod tests {
                 "{log}"
             );
             assert!(!log.contains("sending SIGINT"), "{log}");
+            assert!(client.exited_cleanly());
             let status = server.wait().unwrap();
             assert!(!status.success());
         }

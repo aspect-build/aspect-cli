@@ -31,6 +31,13 @@ pub struct ErrorValueGen<V: ValueLifetimeless> {
     #[freeze(identity)]
     #[allocative(skip)]
     pub(super) stack: CallStack,
+    /// The task exit the Rust error it was built from carried, which a
+    /// raised error that has it as its `cause` ends the task with
+    /// ([`ErrorValueRef::carried_exit`]).
+    #[trace(static)]
+    #[freeze(identity)]
+    #[allocative(skip)]
+    pub(super) exit: Option<crate::eval::TaskExit>,
 }
 
 pub type ErrorValue<'v> = ErrorValueGen<Value<'v>>;
@@ -103,6 +110,23 @@ impl<'v> ErrorValueRef<'v> {
     pub(super) fn traceback(self) -> bool {
         self.meta().traceback
     }
+
+    /// The exit this error or one of its causes carries
+    /// ([`ErrorValueGen::exit`]): the first, outermost.
+    pub(super) fn carried_exit(self) -> Option<crate::eval::TaskExit> {
+        let mut at = Some(self);
+        while let Some(e) = at {
+            let exit = match e {
+                Self::Live(v) => v.exit.clone(),
+                Self::Frozen(v) => v.exit.clone(),
+            };
+            if exit.is_some() {
+                return exit;
+            }
+            at = ErrorValueRef::of(e.cause());
+        }
+        None
+    }
 }
 
 /// An error value of type `typ`, built from Rust: `values` are its fields in
@@ -119,6 +143,7 @@ pub(super) fn error_value<'v>(
         cause: Value::new_none(),
         values: values.into_boxed_slice(),
         stack: eval.call_stack(),
+        exit: None,
     })
 }
 

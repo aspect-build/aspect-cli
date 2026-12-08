@@ -1,0 +1,116 @@
+"""Where each option of a Bazel invocation came from, as its history folder
+keeps it (the JSON a `ctx.std.history` record's build names as its
+`option_origins_file`) and the TUI's bridge `build` message carries it,
+under `option_origins` (`OptionOrigins` in the runtime's
+`option_origins.rs`): `read` takes it from either, checked, and `describe`
+words one option's origin for the run view's Details tab.
+
+`option_origins` is `{"options": [...], "requests": [...], "omitted": N,
+"rc_read_by_bazel": B}`. Each option is `{"option": "--jobs=8", "kind": ...,
+"requested_by": [0, 1]}`, its origin's fields beside `kind` as
+`Bazelrc.unexpandable_configs` names them (`path`, `line`, `section`,
+`field`, `arg`, `typed_as`), and, for a config's option, the `--config`
+requests that expanded it, innermost first, as indexes into `requests`,
+each with its `flag`, `config` and its own origin's fields.
+"""
+
+load("./text.axl", "printable")
+
+# What an origin with nothing to name reads as.
+_UNKNOWN = "origin not known"
+
+def _string(fields: dict, key: str) -> str:
+    """`fields[key]` where it is a string, else `""`."""
+    value = fields.get(key)
+    return value if type(value) == "string" else ""
+
+def _read(fields) -> dict | None:
+    """What `fields` (a build's kept file read back, or a `build` message)
+    says of its options under `option_origins`: `{"options": [...],
+    "omitted": N, "rc_read_by_bazel": B, "drawn": {}}`. Each option is a dict
+    with an `option` string (any other is left out), its `requested_by` the
+    request dicts its indexes name (one out of range left out); `omitted`
+    how many were left out past those; `rc_read_by_bazel` whether Bazel read
+    its rc files itself, no rc being rendered, so only the call's own
+    `flags =` are listed; `drawn` empty, for the Details tab to keep the
+    rows it drew of them. None where it has no `option_origins`, as a
+    build that kept none."""
+    if type(fields) != "dict":
+        return None
+    origins = fields.get("option_origins")
+    if type(origins) != "dict":
+        return None
+    requests = origins.get("requests")
+    requests = [r if type(r) == "dict" else {} for r in requests] if type(requests) == "list" else []
+    listed = origins.get("options")
+    options = []
+    for o in listed if type(listed) == "list" else []:
+        if type(o) != "dict" or type(o.get("option")) != "string":
+            continue
+        at = o.get("requested_by")
+        chain = [requests[i] for i in at if type(i) == "int" and 0 <= i and i < len(requests)] if type(at) == "list" else []
+        options.append(dict(o, requested_by = chain))
+    omitted = origins.get("omitted")
+    return {
+        "options": options,
+        "omitted": omitted if type(omitted) == "int" and omitted > 0 else 0,
+        "rc_read_by_bazel": origins.get("rc_read_by_bazel") == True,
+        "drawn": {},
+    }
+
+def _where(origin: dict) -> str:
+    """An origin in a few words: an rc file's line and section
+    (`.bazelrc:12 build:ci`), `typed` (`typed with --bazel-flag` for a task
+    arg), the trait field that set it (`BazelTrait.extra_flags`), its hook
+    or transform, a task arg's value in `config.axl`, the task's default
+    for its arg, `added by the task` for a call's own `flags =` and the
+    extras it layers on its rc, and `origin not known` for none."""
+    kind = _string(origin, "kind")
+    if kind == "rc_file":
+        line = origin.get("line")
+        return "%s:%s %s" % (_string(origin, "path"), str(line) if type(line) == "int" else "?", _string(origin, "section"))
+    if kind == "command_line":
+        typed_as = _string(origin, "typed_as")
+        return ("typed with " + typed_as) if typed_as else "typed"
+    if kind == "trait":
+        return _string(origin, "field")
+    if kind in ("hook", "transform"):
+        return _string(origin, "field") + " " + kind
+    if kind == "configured_arg":
+        return _string(origin, "arg") + " in config.axl"
+    if kind == "task_default":
+        return "the task's default for " + _string(origin, "arg")
+    if kind == "call_flags":
+        return "added by the task"
+    return _UNKNOWN
+
+# What goes before a request's origin, by its kind: `from` for a trait
+# field, its hook or transform, a `config.axl` value or a task's default.
+_REQUEST_PREFIXES = {"rc_file": "at ", "command_line": "", "call_flags": "", "trait": "from ", "hook": "from ", "transform": "from ", "configured_arg": "from ", "task_default": "from "}
+
+def _request(request: dict) -> str:
+    """One `--config` request that expanded an option: `via --config=ci`,
+    then where that flag was (`at .bazelrc:7 build:all`, `typed`, `from
+    BazelTrait.extra_flags`, `added by the task`, or `(origin not known)`);
+    the platform config's as the setting that turned it on and the config
+    (`via --enable_platform_specific_config (config linux)`)."""
+    flag = _string(request, "flag")
+    if not flag.startswith("--config"):
+        flag = "%s (config %s)" % (flag, _string(request, "config"))
+    where = _where(request)
+    if where == _UNKNOWN:
+        return "via %s (%s)" % (flag, _UNKNOWN)
+    return "via %s %s%s" % (flag, _REQUEST_PREFIXES.get(_string(request, "kind"), "from "), where)
+
+def _describe(option: dict) -> str:
+    """Where `option` (one of `read`'s) came from, then each request that
+    expanded it, innermost first, `·` between them
+    (`.bazelrc:12 build:ci · via --config=ci typed`), escaped where it holds
+    a character a terminal would act on."""
+    words = [_where(option)] + [_request(r) for r in option.get("requested_by") or []]
+    return printable(" · ".join(words), keep = "")
+
+option_origins = namespace(
+    read = _read,
+    describe = _describe,
+)

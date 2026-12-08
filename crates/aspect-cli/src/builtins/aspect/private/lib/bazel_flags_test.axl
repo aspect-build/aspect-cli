@@ -5,7 +5,8 @@ Run with:
   aspect dev test-bazel-flags
 """
 
-load("@aspect//bazel/flags.axl", "requested_config_names", "testonly_apply_plan", "testonly_flags_delta", "testonly_plan_sections", "testonly_unscoped_injected")
+load("@aspect//bazel/flags.axl", "testonly_apply_plan", "testonly_flags_delta", "testonly_label_by_value", "testonly_plan_sections", "testonly_requested_config_names", "testonly_unscoped_injected")
+load("@aspect//bazel/rc.axl", "RC_FLAGS_HOOK", "flags_and_origins")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_flags", "bazel_rc")
 load("./aspect_flags.axl", "flag_text", "omit_flags")
 load("./auth_fakes.axl", "fake_auth")
@@ -38,10 +39,12 @@ def _trait(
         base = [],
         flags = None,
         startup_flags = None,
-        filters = []):
+        filters = [],
+        undefined_configs = "error"):
     """A real `BazelTrait` with just the startup/command-flag fields the helpers
     read."""
     return BazelTrait(
+        undefined_configs = undefined_configs,
         injected_flag_filters = filters,
         extra_startup_flags = extra_startup,
         extra_flags = extra,
@@ -59,7 +62,8 @@ def _fake_ctx(bazel_startup_flags = [], bazel_flags = [], trait = None):
     """Stand-in for `TaskContext` with the CLI args and trait map the helpers
     read. `ctx.traits[BazelTrait]` resolves against a plain dict — trait types
     are hashable, so a dict keyed by `BazelTrait` mimics the real trait map.
-    `hasattr` returns True for declared args, satisfying `require_arg`.
+    `hasattr` returns True for declared args, satisfying `require_arg`, and
+    every arg reads as typed on the command line.
 
     Deliberately declares no passthrough buckets: a task may take the flag args
     without them, and the resolve helpers must tolerate that — so `claim` answers
@@ -69,6 +73,8 @@ def _fake_ctx(bazel_startup_flags = [], bazel_flags = [], trait = None):
             bazel_startup_flags = bazel_startup_flags,
             bazel_flags = bazel_flags,
             claim = lambda name: [],
+            is_explicit = lambda name: True,
+            configured = lambda name: None,
         ),
         traits = {BazelTrait: trait if trait != None else _trait()},
     )
@@ -98,6 +104,8 @@ def _passthrough_ctx(startup = [], flags = [], passthrough_startup = [], passthr
             bazel_passthrough_startup_flags = passthrough_startup,
             bazel_passthrough_flags = passthrough,
             claim = _claim,
+            is_explicit = lambda name: True,
+            configured = lambda name: None,
         ),
         claimed = claimed,
         traits = {BazelTrait: _trait()},
@@ -602,8 +610,9 @@ def _test_rc_setup_trait_base_flags(ctx):
         fail("bazel_rc.setup — trait base_flags must precede caller base_flags: %r" % expanded)
 
 def _test_rc_setup_skips_empty_fields(ctx):
-    """`bazel_rc.setup` is the only caller that filters `base_flags`, and it skips
-    an empty one: with nothing injected anywhere, no filter runs.
+    """`resolve_rc` (behind `bazel_rc.setup`, `sibling` and `cache diff`) is
+    the only caller that filters `base_flags`, and it skips an empty one: with
+    nothing injected anywhere, no filter runs.
 
     Asserted through the real `bazel_rc.setup` rather than a helper, because the
     `base_flags` and `extra_startup_flags` call sites are reachable no other way
@@ -617,6 +626,85 @@ def _test_rc_setup_skips_empty_fields(ctx):
     ctx.traits[BazelTrait] = _trait(filters = [add_one])
     bazel_rc.setup(ctx, "build")
     _eq("nothing injected, no filter call", calls, [])
+
+def _test_expand_config_keeps_its_contract(ctx):
+    """`bazel_flags.expand_config` returns only the options its flags add:
+    the platform config's when they turn it on, with no `--config` among
+    them, and nothing for a config no rc file defines, which it drops
+    silently."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-expand-config")
+    rc = root + "/test.bazelrc"
+    ctx.std.fs.write(rc, "build:macos --copt=-DFROM_PLATFORM\nbuild:linux --copt=-DFROM_PLATFORM\nbuild:rel --jobs=5\n")
+    ctx.traits[BazelTrait] = _trait(extra_startup = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc])
+
+    got = bazel_flags.expand_config(ctx, ["--enable_platform_specific_config"])
+    _eq("the platform config expands", "--copt=-DFROM_PLATFORM" in got, True)
+    _eq("no --config left", [f for f in got if f.startswith("--config")], [])
+    got = bazel_flags.expand_config(ctx, ["--config=rel", "--config=nope"])
+    _eq("a defined config expands, an undefined one drops", got, ["--jobs=5"])
+
+    # An rc line's config the task dropped under "warn" is dropped here too.
+    ctx.std.fs.write(rc, "build --config=rcnope\nbuild:rel --jobs=5\n")
+    ctx.traits[BazelTrait] = _trait(extra_startup = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc], undefined_configs = "warn")
+    _eq("an rc line's undefined config under warn", bazel_flags.expand_config(ctx, ["--config=rel"]), ["--jobs=5"])
+    ctx.traits[BazelTrait] = _trait(extra_startup = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc])
+    err, _ = catch(lambda: bazel_flags.expand_config(ctx, ["--config=rel"]))
+    _eq("an rc line's undefined config under error", err != None and "Config value 'rcnope'" in err.message, True)
+    ctx.std.fs.write(rc, "build:macos --copt=-DFROM_PLATFORM\nbuild:linux --copt=-DFROM_PLATFORM\nbuild:rel --jobs=5\n")
+
+    # `Bazelrc.defines_config` on the same rc: in an exact section, or in any.
+    parsed = ctx.bazel.parse_rc(startup_flags = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc], flags = [])
+    _eq("in its section", parsed.defines_config("rel", section = "build"), True)
+    _eq("not in another", parsed.defines_config("rel", section = "run"), False)
+    _eq("defined anywhere", parsed.defines_config("rel"), True)
+
+    # `unexpandable_configs` records, and the origins they carry.
+    ctx.std.fs.write(rc, "build:all --config=ci\n")
+    parsed = ctx.bazel.parse_rc(
+        startup_flags = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc],
+        flags = ["--config=all"],
+        flag_origins = ["trait:BazelTrait.extra_flags"],
+    )
+    problems = parsed.unexpandable_configs(command = "build")
+    _eq("one problem", len(problems), 1)
+    problem = problems[0]
+    _eq("its name", problem.name, "ci")
+    _eq("no command defines it", problem.defined_for, [])
+    _eq("the rc line", [problem.requested_by[0].kind, problem.requested_by[0].line, problem.requested_by[0].section, problem.requested_by[0].flag, problem.requested_by[0].config], ["rc_file", 1, "build:all", "--config=ci", "ci"])
+    _eq("its absolute file", problem.requested_by[0].file.endswith("/test.bazelrc") and problem.requested_by[0].file.startswith("/"), True)
+    _eq("the trait field", [problem.requested_by[1].kind, problem.requested_by[1].field, problem.requested_by[1].path, problem.requested_by[1].file], ["trait", "BazelTrait.extra_flags", None, None])
+    typed = ctx.bazel.parse_rc(
+        startup_flags = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc],
+        flags = ["--config=nope"],
+        flag_origins = ["command_line:bazel_flags:--bazel-flag"],
+    ).unexpandable_configs(command = "build")[0].requested_by[0]
+    _eq("the task arg and its spelling", [typed.kind, typed.arg, typed.typed_as], ["command_line", "bazel_flags", "--bazel-flag"])
+    for (label, kind, key, value) in [
+        ("hook:BazelTrait.task_flags", "hook", "field", "BazelTrait.task_flags"),
+        ("transform:BazelTrait.flags", "transform", "field", "BazelTrait.flags"),
+        ("configured_arg:bazel_flags", "configured_arg", "arg", "bazel_flags"),
+    ]:
+        record = ctx.bazel.parse_rc(
+            startup_flags = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc],
+            flags = ["--config=nope"],
+            flag_origins = [label],
+        ).unexpandable_configs(command = "build")[0]
+        request = record.requested_by[0]
+        _eq("the %s origin" % kind, [record.command, request.kind, getattr(request, key)], ["build", kind, value])
+    ctx.std.fs.write(rc, "build:all --config=ci\nbuild:ci --jobs=1\n")
+    defined = ctx.bazel.parse_rc(
+        startup_flags = ["--nosystem_rc", "--nohome_rc", "--noworkspace_rc", "--bazelrc=" + rc],
+        flags = ["--config=all", "--config=ci"],
+    )
+    _eq("the configs a command expands, once each", defined.expanded_configs(command = "build"), ["all", "ci"])
+    err, _ = catch(lambda: ctx.bazel.parse_rc(flags = ["--x"], flag_origins = ["command_line:"]))
+    _eq("an empty origin arg is refused", err != None and "names no arg" in err.message, True)
+    err, _ = catch(lambda: ctx.bazel.parse_rc(flags = ["--x"], flag_origins = ["command_line:bazel_flags"]))
+    _eq("an origin arg without its spelling is refused", err != None and "names no spelling" in err.message, True)
+    _eq("unspecified is no origin", len(ctx.bazel.parse_rc(flags = ["--x"], flag_origins = ["unspecified"]).unexpandable_configs(command = "build")), 0)
+    err, _ = catch(lambda: ctx.bazel.parse_rc(flags = ["--x"], flag_origins = ["bogus"]))
+    _eq("an unknown origin label is refused", err != None and "unknown origin label" in err.message, True)
+    ctx.std.fs.remove_dir_all(root)
 
 def _test_rc_sibling_transforms_startup(ctx):
     """`bazel_rc.sibling` mirrors `bazel_rc.setup`'s flags but runs the startup
@@ -670,6 +758,20 @@ def _test_rc_with_flags_layers_last(ctx):
         fail("bazel_rc.with_flags — merged expansion lost a flag: %r" % expanded)
     if expanded.index("--from-rc") > expanded.index("--extra"):
         fail("bazel_rc.with_flags — extras must expand after the rc: %r" % expanded)
+
+    # `flags` are labelled as the task's own and `hook_flags` as the
+    # `rc_flags` hooks'. Each requests a config no rc defines, so the
+    # unexpandable configs show each one's label.
+    labelled = bazel_rc.with_flags(ctx, None, flags = ["--config=own"], hook_flags = ["--config=hooked"])
+    named = {p.name: (p.requested_by[0].kind, p.requested_by[0].field) for p in labelled.unexpandable_configs(command = "build")}
+    _eq("with_flags labels its flags as the task's and its hook_flags as the hook's", named, {"hooked": ("hook", "BazelTrait.rc_flags"), "own": ("call_flags", None)})
+    _eq("with_flags puts the hook's flags before the task's", list(bazel_rc.with_flags(ctx, None, ["--own"], hook_flags = ["--hooked"]).expand(command = "build")), ["--hooked", "--own"])
+
+def _test_flags_and_origins(ctx):
+    """`flags_and_origins` puts `own_before`, then `hook_flags`, then
+    `own_flags` into one list, each flag with its `flag_origins` label."""
+    _eq("own_before, hook_flags and own_flags, in that order, each labelled", flags_and_origins(own_before = ["--a"], hook_flags = ["--b", ("--c", ">=8")], own_flags = ["--d"]), (["--a", "--b", ("--c", ">=8"), "--d"], ["call_flags", RC_FLAGS_HOOK, RC_FLAGS_HOOK, "call_flags"]))
+    _eq("no flags, no labels", flags_and_origins(), ([], []))
 
 # A test option: accepted by `build` and every command that inherits it, and
 # rejected outright by `query`, so it is the sharp edge of the scoping contract.
@@ -1147,7 +1249,7 @@ def _test_injected_flag_filters_skip_the_empty_startup_field(ctx):
     parsed before the command name, so a command flag added there is a hard
     error rather than a misplaced option — and a filter that ADDS is exactly
     what finds an unguarded call site. `_test_rc_setup_skips_empty_fields`
-    covers the `base_flags` slot, which only `bazel_rc.setup` filters."""
+    covers the `base_flags` slot, which only `resolve_rc` filters."""
     calls = []
 
     def add_one(flags):
@@ -1169,23 +1271,35 @@ def _test_injected_flag_filters_skip_the_empty_startup_field(ctx):
     _eq("one call for the one non-empty field", calls, [["--host_jvm_debug"]])
 
 def _test_config_names(ctx):
-    """`requested_config_names` extracts `--config=NAME` names from plain and
+    """`testonly_requested_config_names` extracts `--config=NAME` names from plain and
     version-gated flags, ignoring everything else."""
-    _eq("no configs", requested_config_names(["--keep_going", "--show_result=20"]), [])
-    _eq("plain config", requested_config_names(["--config=release", "--keep_going"]), ["release"])
-    _eq("tuple config", requested_config_names([("--config=ci", ">=8.0.0")]), ["ci"])
+    _eq("no configs", testonly_requested_config_names(["--keep_going", "--show_result=20"]), [])
+    _eq("plain config", testonly_requested_config_names(["--config=release", "--keep_going"]), ["release"])
+    _eq("tuple config", testonly_requested_config_names([("--config=ci", ">=8.0.0")]), ["ci"])
     _eq(
         "mixed",
-        requested_config_names(["--config=a", "--foo", ("--config=b", "<7"), "--config=c"]),
+        testonly_requested_config_names(["--config=a", "--foo", ("--config=b", "<7"), "--config=c"]),
         ["a", "b", "c"],
     )
 
     # Bazel accepts `--config NAME` too, and a flag forwarded verbatim from the
     # command line arrives in exactly that shape.
-    _eq("space form", requested_config_names(["--config", "ci"]), ["ci"])
-    _eq("space form mid-list", requested_config_names(["--keep_going", "--config", "ci", "--jobs=8"]), ["ci"])
-    _eq("space form, no value", requested_config_names(["--config"]), [])
-    _eq("space form, flag follows", requested_config_names(["--config", "--keep_going"]), [])
+    _eq("space form", testonly_requested_config_names(["--config", "ci"]), ["ci"])
+    _eq("space form mid-list", testonly_requested_config_names(["--keep_going", "--config", "ci", "--jobs=8"]), ["ci"])
+    _eq("space form, no value", testonly_requested_config_names(["--config"]), [])
+    _eq("space form, flag follows", testonly_requested_config_names(["--config", "--keep_going"]), [])
+
+def _test_label_by_value(ctx):
+    """`testonly_label_by_value` keeps each label when the list came back as
+    it was, matches by value otherwise (a `--config NAME` pair as one unit),
+    gives no origin to a value held under two labels, and the fallback to an
+    entry nothing held."""
+    labelled = [("--config", "A"), ("x", "A"), ("--jobs=2", "B")]
+    _eq("unchanged", testonly_label_by_value(["--config", "x", "--jobs=2"], labelled, "F"), ["A", "A", "B"])
+    _eq("reordered, a pair as one", testonly_label_by_value(["--jobs=2", "--config", "x"], labelled, "F"), ["B", "A", "A"])
+    _eq("invented", testonly_label_by_value(["--jobs=2", "--new"], labelled, "F"), ["B", "F"])
+    two = [("--config=x", "A"), ("--config=x", "B")]
+    _eq("ambiguous", testonly_label_by_value(["--config=x"], two, "F"), [""])
 
 def _test_flags_delta(ctx):
     """`testonly_flags_delta` returns the multiset difference full − base in
@@ -1432,6 +1546,7 @@ def _test_impl(ctx):
     _test_announce_explicit_overrides_ci(ctx)
     _test_announce_args_shape(ctx)
     _test_config_names(ctx)
+    _test_label_by_value(ctx)
     _test_flags_delta(ctx)
     _test_auth_flags(ctx)
     _test_rc_hook_flags_concatenates_hooks(ctx)
@@ -1443,7 +1558,9 @@ def _test_impl(ctx):
     _test_rc_setup_trait_base_flags(ctx)
     _test_rc_setup_skips_empty_fields(ctx)
     _test_rc_sibling_transforms_startup(ctx)
+    _test_expand_config_keeps_its_contract(ctx)
     _test_rc_with_flags_layers_last(ctx)
+    _test_flags_and_origins(ctx)
     _test_injected_flags_never_reach_a_query(ctx)
     _test_per_command_fields_reach_exactly_their_command(ctx)
     _test_build_rejected_flags_have_a_home(ctx)
@@ -1453,7 +1570,7 @@ def _test_impl(ctx):
     _test_injected_config_expands_per_command(ctx)
     _test_injected_config_expands_at_the_unscoped_rank(ctx)
 
-    print("bazel_flags_test.axl: OK (48 sections)")
+    print("bazel_flags_test.axl: OK (50 sections)")
     return 0
 
 bazel_flags_tests = task(

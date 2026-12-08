@@ -24,6 +24,6 @@ rust_test(
     ],
     deps = [
         ":bazel-starlark",
-        "@crates//:serde_json",
+        "@crates//serde_json",
     ],
 )

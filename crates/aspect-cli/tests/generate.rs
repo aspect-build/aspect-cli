@@ -1491,7 +1491,7 @@ fn two_modules_with_a_task_of_one_name_are_an_error_naming_both() {
     assert_ne!(output.status.code(), Some(0), "{err}");
     assert!(
         err.contains(
-            "task \"hello\" in group [] (defined in \"@a_two//tasks.axl\") conflicts with the task of that name defined in \"@z_one//tasks.axl\"; rename one of them"
+            "task \"hello\" in @a_two//tasks.axl conflicts with task \"hello\" in @z_one//tasks.axl"
         ),
         "{err}"
     );

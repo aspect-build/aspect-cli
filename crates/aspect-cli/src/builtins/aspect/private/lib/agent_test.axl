@@ -26,13 +26,13 @@ load(
     "session_filed",
     "session_project",
     "session_state",
-    "shell_quote",
     "testonly_binaries",
     "testonly_env_detectors",
     "testonly_harnesses",
     "testonly_hosts_sessions",
     "under_agent",
 )
+load("./shell.axl", "shell_quote")
 
 _AGENT_VARS = [
     "CODEX_THREAD_ID",
@@ -552,7 +552,7 @@ def _test_a_pasted_line_is_one_shell_word_per_value(ctx):
     _eq("a terminal-unsafe character, as its bytes", shell_quote("evil\u202egnp"), "$'evil\\xe2\\x80\\xaegnp'")
     _eq("quotes, bangs and backslashes too", shell_quote("a'b!\\c\u200b"), "$'a\\x27b\\x21\\\\c\\xe2\\x80\\x8b'")
     _eq("above U+FFFF", shell_quote("t\U000e0041"), "$'t\\xf3\\xa0\\x81\\x81'")
-    _eq("home still expands", shell_quote("~/My Projects/web"), "~/'My Projects/web'")
+    _eq("home still expands", shell_quote("~/My Projects/web", home = True), "~/'My Projects/web'")
     _eq("a command stays text", shell_quote("x; rm -rf ~"), "'x; rm -rf ~'")
     _eq("a quote inside", shell_quote("it's"), "'it'\\''s'")
     _eq("in the hint", resume_hint({"kind": "claude-code", "id": "a b"}), "claude --resume 'a b'")
@@ -608,10 +608,14 @@ def _test_no_resume_command_for_an_id_the_caller_chose(ctx):
     _eq("a real one", resume_hint({"kind": "claude-code", "id": "abc-123"}), "claude --resume abc-123")
 
 def _test_home_itself_is_not_quoted(ctx):
-    """`cd '~'` goes nowhere; `cd ~` goes home. A leading `=` is expanded by
-    zsh, so it is quoted."""
-    _eq("home", shell_quote("~"), "~")
-    _eq("under home", shell_quote("~/src/web"), "~/src/web")
+    """`cd '~'` goes nowhere; `cd ~` goes home: a path the CLI shortened
+    itself (`home`) keeps its `~` bare. A word that ran (a recorded
+    argument) quotes it, so pasted back it is that word, not one the shell
+    expands. A leading `=` is expanded by zsh, so it is quoted."""
+    _eq("home", shell_quote("~", home = True), "~")
+    _eq("under home", shell_quote("~/src/web", home = True), "~/src/web")
+    _eq("a word that ran", shell_quote("~/z"), "'~/z'")
+    _eq("a word that ran, alone", shell_quote("~"), "'~'")
     _eq("a leading =", shell_quote("=x"), "'=x'")
 
 def _test_a_bridge_is_told_apart_by_its_subcommand(ctx):

@@ -24,6 +24,7 @@ use crate::engine::error::{IoError, NativeError};
 use starlark::StarlarkResultExt;
 use starlark::values::ValueLike;
 
+pub mod bridge;
 mod env;
 pub(crate) mod fs;
 mod history;
@@ -106,9 +107,8 @@ pub(crate) fn std_methods(registry: &mut MethodsBuilder) {
     /// The terminal, for a feature that draws the whole screen: `take()`
     /// hands it out as a `std.term.Screen` (the alternate screen, keys read
     /// one at a time, the mouse when the screen takes it, the CLI's output
-    /// kept off it), `size()` and `taken` read it without taking it, and
-    /// `dump_output()` and `keep_output()` write the scrollback a screen
-    /// leaves. What needs no terminal is in the `std.term` namespace, which
+    /// kept off it), and `size()` and `taken` read it without taking it.
+    /// What needs no terminal is in the `std.term` namespace, which
     /// a module's top level reads too: `dump_lines`, the dump's size, and
     /// `width` and `fit`, which measure text in cells.
     #[starlark(attribute)]
@@ -126,6 +126,18 @@ pub(crate) fn std_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn theme<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<theme::Theme> {
         Ok(theme::Theme)
+    }
+
+    /// The bridge to the TUI that started this run, as its child
+    /// (`std.Bridge`): None in any other run.
+    #[starlark(attribute)]
+    fn bridge<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+    ) -> anyhow::Result<starlark::values::none::NoneOr<bridge::Bridge>> {
+        Ok(match bridge::accepted() {
+            Some(_) => starlark::values::none::NoneOr::Other(bridge::Bridge),
+            None => starlark::values::none::NoneOr::None,
+        })
     }
 
     /// The task history's records of past runs; see `std.History`.

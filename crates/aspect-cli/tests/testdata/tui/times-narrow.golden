@@ -1,0 +1,20 @@
+ ⠋ aspect build · 12s
+ ████████░░░░░░░░░░░░░░░ 3 of 9 actions
+┌─ Running (2) ────┐┌─ Results ────────┐
+│ Compilin…a.cc 3s ││ Targets          │
+│ Linking …:bin 1s ││  0 analyzed      │
+│                  ││ Actions          │
+│                  ││  3 of 9          │
+│                  ││  2 running       │
+│                  ││  4 pending       │
+└──────────────────┘└──────────────────┘
+┌─ Output  Metrics  Details ─ follow… ─┐
+│    +3s Building...                   │
+│ +1m15s INFO: From Linking //app:bin: ┃
+│          … +1 line (^O shows them)   ┃
+│ +1m15s ERROR: /ws/app/BUILD:3:1: Lin ┃
+│        king //app:bin failed: (Exit  ┃
+│        1) undefined symbol           ┃
+│ +1m15s INFO: Elapsed time: 75.1s     ┃
+└──────────────────────────────────────┘
+ Esc back · / find · ? keys

@@ -22,7 +22,7 @@ use crate::engine::feature::{Feature, FeatureLike, FrozenFeature};
 use crate::engine::feature_context::FeatureContext;
 use crate::engine::feature_map::FeatureMap;
 use crate::engine::passthrough;
-use crate::engine::task::{FrozenTask, Task, TaskLike};
+use crate::engine::task::{FrozenTask, Registration, Task, TaskLike};
 use crate::engine::task_context::TaskContext;
 use crate::engine::task_group::TaskGroupInfo;
 use crate::engine::task_hooks::{self, TaskHooks};
@@ -37,7 +37,19 @@ use crate::eval::exit::TaskExit;
 use crate::eval::load::AxlLoader;
 use crate::eval::outcome::{Ending, Outcome};
 use crate::eval::task::FrozenTaskModuleLike;
-use crate::module::{Mod, UseKind};
+use crate::module::{AXL_BUILTIN_MODULE_NAME, AXL_MODULE_FILE, Mod, UseKind};
+
+/// Where in the CLI's own module its internal tasks are defined: run by the
+/// CLI itself, never by name (`TaskMap::insert_internal`).
+const INTERNAL_TASKS_DIR: &str = "private/task/";
+
+/// Whether `label`, a `use_task` of `scope`, defines internal tasks: the
+/// builtin module's, under [`INTERNAL_TASKS_DIR`].
+fn internal_task_file(scope: &Mod, label: &str) -> bool {
+    !scope.is_root()
+        && scope.name == AXL_BUILTIN_MODULE_NAME
+        && label.starts_with(INTERNAL_TASKS_DIR)
+}
 
 /// `(open, reset)` for `role` of `palette` on a console line, both empty when
 /// color is off or the role has no styling. The opening "Running" line takes
@@ -242,6 +254,9 @@ pub struct MultiPhaseEval<'v, 'l, 'm> {
     /// The `task_group()` declarations Phases 1 and 2 discovered, in
     /// discovery order.
     task_groups: RefCell<Vec<TaskGroupInfo>>,
+    /// Whether phase 1 loads the CLI's internal task files
+    /// ([`Self::load_internal_tasks`]).
+    internal_tasks: bool,
 }
 
 impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
@@ -256,7 +271,23 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             telemetry_value: Telemetry::alloc(heap, loader.env.telemetry.clone()),
             hooks_value: TaskHooks::alloc(heap),
             task_groups: RefCell::new(Vec::new()),
+            internal_tasks: true,
         }
+    }
+
+    /// Whether phase 1 loads the CLI's internal task files (those under
+    /// [`INTERNAL_TASKS_DIR`] of the builtin module, [`internal_task_file`]):
+    /// loaded unless told otherwise, and best left out by a caller that knows
+    /// it will not run them, as their files (and all they load) cost the
+    /// start of every command. Set before [`Self::eval`].
+    pub fn load_internal_tasks(&mut self, load: bool) {
+        self.internal_tasks = load;
+    }
+
+    /// Whether `label`, a `use_task` of `scope`, is a file
+    /// [`Self::eval`] leaves out ([`Self::load_internal_tasks`]).
+    fn skips(&self, scope: &Mod, label: &str) -> bool {
+        !self.internal_tasks && internal_task_file(scope, label)
     }
 
     /// Drain exporter specs collected from `ctx.telemetry.exporters.add(...)`
@@ -279,11 +310,21 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         self.loader.eval_module(scope, abs_path)
     }
 
-    /// Phase 1: evaluate task and feature scripts plus module specs.
+    /// Phase 1: evaluate the modules' `use_task` and `use_feature` files,
+    /// then the workspace's discovered scripts and its own entries.
     ///
     /// Each file is loaded into its own frozen module (via `AxlLoader::eval_module`).
     /// `FrozenTask` and `FrozenFeature` values discovered in those modules are
     /// inserted into `self.tasks` and `self.features` on the shared heap.
+    ///
+    /// `modules`, in the order given (`aspect-cli` passes the builtin
+    /// `@aspect` module first, then the dependencies), load before the
+    /// workspace's own files: its discovered `scripts`, then the root
+    /// module's `use_task` and `use_feature` entries. So `ctx.tasks` lists
+    /// the builtin tasks first, a task that clashes with one of a module's
+    /// is the later definition, the workspace's, and a stop while a
+    /// workspace file loads finds every module's tasks already registered.
+    ///
     /// Files are read and parsed ahead of their evaluation on worker threads
     /// (see `eval::prefetch`); evaluation itself stays on this thread.
     /// Phase 2 does not do this: a config can write a file a later one
@@ -301,7 +342,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// An error that must end the run whatever the command comes back as
     /// [`PhaseFailures::ended`] — see [`Self::ends_the_run`]. It does not cut
     /// this phase short: every script is still loaded, so one pass reports
-    /// every typo and the output does not depend on `read_dir` order.
+    /// every typo, not just those in files that load before the ending one.
     ///
     /// A caller that needs the whole surface must treat a non-empty return as
     /// the failure it is — `aspect-cli`'s `main` holds the policy for which
@@ -316,43 +357,57 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     ) -> PhaseFailures {
         let mut out = PhaseFailures::default();
 
-        let roots = scripts
+        let this = &*self;
+        let prefetch_roots = |r#mod: &'m Mod| {
+            r#mod
+                .uses
+                .iter()
+                .filter(move |u| match u.kind {
+                    UseKind::Task => !this.skips(r#mod, &u.label),
+                    UseKind::Feature => true,
+                    UseKind::GenerateLanguage => false,
+                })
+                .map(move |u| (r#mod, u.path.clone()))
+        };
+        let roots = modules
             .iter()
-            .map(|path| (root_mod, path.clone()))
-            .chain(modules.iter().chain([root_mod]).flat_map(|r#mod| {
-                r#mod
-                    .uses
-                    .iter()
-                    .filter(|u| matches!(u.kind, UseKind::Task | UseKind::Feature))
-                    .map(move |u| (r#mod, u.path.clone()))
-            }))
+            .flat_map(prefetch_roots)
+            .chain(scripts.iter().map(|path| (root_mod, path.clone())))
+            .chain(prefetch_roots(root_mod))
             .collect();
         let loader = self.loader;
         loader.with_prefetch(roots, || {
-            // Evaluate auto-discovered AXL scripts (axl_sources in repo root)
+            for r#mod in modules {
+                self.eval_module_uses(r#mod, &mut out);
+            }
             for path in scripts {
                 if let Err(error) = self.eval_script_tasks(root_mod, path) {
                     self.record(&mut out, path, AxlFileRole::Tasks, error);
                 }
             }
-
-            // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
-            for mode in modules.iter().chain(vec![root_mod]) {
-                for u in mode.uses(UseKind::Task) {
-                    if let Err(error) = self.eval_used_tasks(mode, &u.path, &u.label, &u.symbols) {
-                        self.record(&mut out, &u.path, AxlFileRole::Tasks, error);
-                    }
-                }
-
-                for u in mode.uses(UseKind::Feature) {
-                    if let Err(error) = self.eval_used_feature(mode, &u.path, &u.symbols[0]) {
-                        self.record(&mut out, &u.path, AxlFileRole::Feature, error);
-                    }
-                }
-            }
+            self.eval_module_uses(root_mod, &mut out);
         });
 
         out
+    }
+
+    /// Register what `r#mod`'s `use_task` and `use_feature` entries name,
+    /// recording each file that fails into `out`. The `use_task` files load
+    /// in declaration order, then the `use_feature` files.
+    fn eval_module_uses(&self, r#mod: &'m Mod, out: &mut PhaseFailures) {
+        for u in r#mod.uses(UseKind::Task) {
+            if self.skips(r#mod, &u.label) {
+                continue;
+            }
+            if let Err(error) = self.eval_used_tasks(r#mod, &u.path, &u.label, &u.symbols) {
+                self.record(out, &u.path, AxlFileRole::Tasks, error);
+            }
+        }
+        for u in r#mod.uses(UseKind::Feature) {
+            if let Err(error) = self.eval_used_feature(r#mod, &u.path, &u.symbols[0]) {
+                self.record(out, &u.path, AxlFileRole::Feature, error);
+            }
+        }
     }
 
     /// Record one file's failure: an error that [`Self::ends_the_run`] goes to
@@ -369,12 +424,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Returns whether an ending error has now been seen, which is Phase 2's
     /// cue to stop. The two phases answer that differently on purpose. Phase 1
     /// keeps loading: the files it has yet to read may hold typos of their own,
-    /// reporting them all in one pass is the point of the tolerance, and
-    /// stopping early would make the output depend on directory order, since
-    /// scripts are discovered by `read_dir`. Phase 2 stops: a config body has
-    /// a `ctx` and can write files and send requests, and running more of them
-    /// after an author's `exit()` would be doing the work that exit exists to
-    /// prevent.
+    /// and reporting them all in one pass is the point of the tolerance.
+    /// Phase 2 stops: a config body has a `ctx` and can write files and send
+    /// requests, and running more of them after an author's `exit()` would be
+    /// doing the work that exit exists to prevent.
     fn record(
         &self,
         out: &mut PhaseFailures,
@@ -425,7 +478,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .into_iter()
             .chain(frozen.task_groups())
             .collect();
-        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
+        self.register_tasks(
+            scope,
+            Registration::Exported(path.to_path_buf()),
+            &frozen,
+            symbols.iter().map(String::as_str),
+        )
     }
 
     /// Register the tasks and `task_group()` declarations one
@@ -456,13 +514,26 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 )));
             }
         }
-        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
+        let internal = internal_task_file(scope, label);
+        let registration = if scope.is_root() {
+            Registration::Used(scope.root.join(AXL_MODULE_FILE))
+        } else {
+            Registration::Exported(abs_path.to_path_buf())
+        };
+        self.register_tasks_as(
+            scope,
+            registration,
+            &frozen,
+            symbols.iter().map(String::as_str),
+            internal,
+        )
     }
 
     /// Thaw `symbols` out of `frozen` and insert them into the shared
-    /// `TaskMap`, all of them or none. A symbol naming a `task_group()`
-    /// declaration is recorded in [`Self::task_groups`] instead, as `scope`'s,
-    /// under the same all-or-nothing rule.
+    /// `TaskMap`, all of them or none, each recorded as registered by
+    /// `registration`. A symbol naming a
+    /// `task_group()` declaration is recorded in [`Self::task_groups`]
+    /// instead, as `scope`'s, under the same all-or-nothing rule.
     ///
     /// Every task is thawed before the first is inserted, so a file whose
     /// later symbol is missing leaves no half of itself behind for `aspect
@@ -472,8 +543,23 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     fn register_tasks<'s>(
         &self,
         scope: &Mod,
+        registration: Registration,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
+    ) -> Result<(), EvalError> {
+        self.register_tasks_as(scope, registration, frozen, symbols, false)
+    }
+
+    /// [`Self::register_tasks`], `internal` ones apart
+    /// ([`TaskMap::insert_internal`]): the CLI's own under
+    /// [`INTERNAL_TASKS_DIR`].
+    fn register_tasks_as<'s>(
+        &self,
+        scope: &Mod,
+        registration: Registration,
+        frozen: &FrozenModule,
+        symbols: impl IntoIterator<Item = &'s str>,
+        internal: bool,
     ) -> Result<(), EvalError> {
         let heap = self.heap();
         let task_map = self
@@ -502,7 +588,13 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             thawed.push(Task::from_frozen(frozen_value, heap));
         }
         for live_task in thawed {
-            task_map.insert(heap.alloc(live_task));
+            live_task.set_registration(registration.clone());
+            if internal {
+                live_task.mark_internal();
+                task_map.insert_internal(heap.alloc(live_task));
+            } else {
+                task_map.insert(heap.alloc(live_task));
+            }
         }
         self.task_groups.borrow_mut().extend(groups);
         Ok(())
@@ -550,12 +642,17 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Snapshot of all tasks discovered in Phase 1 (plus any added during Phase 2 via
     /// `ctx.tasks.add(...)`), borrowed as `&dyn TaskLike` so callers don't have to
     /// downcast `Value`s themselves.
+    ///
+    /// Every task: those `ctx.tasks` holds, then the CLI's internal ones
+    /// ([`Self::internal_task_count`] of them, last).
     pub fn tasks(&self) -> Vec<&'v dyn TaskLike<'v>> {
-        self.tasks
+        let map = self
+            .tasks
             .downcast_ref::<TaskMap>()
-            .expect("self.tasks is a TaskMap")
-            .values()
+            .expect("self.tasks is a TaskMap");
+        map.values()
             .into_iter()
+            .chain(map.internal_values())
             .map(|v| -> &'v dyn TaskLike<'v> {
                 if let Some(t) = v.downcast_ref::<Task<'v>>() {
                     return t;
@@ -571,9 +668,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// The command path of every task in [`Self::tasks`], sorted: what a
     /// `task_presets` or `task_templates` key is checked against.
     pub fn task_paths(&self) -> Vec<String> {
+        let visible = self.tasks().len() - self.internal_task_count();
         let mut paths: Vec<String> = self
             .tasks()
             .into_iter()
+            .take(visible)
             .map(|t| task_command_path(t.group(), &t.kind()))
             .collect();
         paths.sort();
@@ -587,6 +686,15 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// the CLI's business.
     pub fn task_groups(&self) -> Vec<TaskGroupInfo> {
         self.task_groups.borrow().clone()
+    }
+
+    /// How many of [`Self::tasks`] are the CLI's internal ones, at its end.
+    pub fn internal_task_count(&self) -> usize {
+        self.tasks
+            .downcast_ref::<TaskMap>()
+            .expect("self.tasks is a TaskMap")
+            .internal_values()
+            .len()
     }
 
     /// Snapshot of all features discovered in Phase 1, borrowed as `&dyn FeatureLike`.
@@ -614,7 +722,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// (`ctx.traits`), which features and the task read. Config functions
     /// mutate `Task` and `Feature` values in-place via `set_attr`: the same `Value<'v>` objects
     /// discovered in Phase 1 are reused, so subsequent phases see the updated state.
-    /// `ctx.tasks.add(...)` may insert additional tasks into `self.tasks`.
+    /// `ctx.tasks.add(...)` may insert additional tasks into `self.tasks`,
+    /// each recorded as added by the config that was running
+    /// ([`Registration::Added`]), even when a file it loaded made the call.
     ///
     /// Each config is an absolute path paired with the module scope its `load()`
     /// statements resolve against. Files are evaluated in order, so a later
@@ -660,9 +770,22 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             self.loader.env.stream_color,
         ));
 
+        let task_map = self
+            .tasks
+            .downcast_ref::<TaskMap>()
+            .expect("self.tasks is a TaskMap");
         let mut out = PhaseFailures::default();
         for (config_path, scope) in configs {
-            if let Err(error) = self.run_config(scope, config_path, context_value) {
+            let before = task_map.values().len();
+            let result = self.run_config(scope, config_path, context_value);
+            // Whatever helper file called `ctx.tasks.add`, the config that
+            // ran it is the one a user edits.
+            for added in &task_map.values()[before..] {
+                if let Some(task) = added.downcast_ref::<Task>() {
+                    task.set_registration(Registration::Added(config_path.to_path_buf()));
+                }
+            }
+            if let Err(error) = result {
                 // Stop only once an ending error has been seen. An ordinary
                 // failure is recorded and the remaining configs still run.
                 if self.record(&mut out, config_path, AxlFileRole::Config, error) {
@@ -797,7 +920,28 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             name: task_name.to_owned(),
             path: task_command_path(task.group(), &task.kind()),
         };
+        let own = task.console_template_preset();
         let host = Host::of(&self.loader.env).map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
+        let internal = task_index >= self.tasks().len() - self.internal_task_count();
+        if internal {
+            // An internal task's own screen is all it shows, whatever the
+            // `Console` feature's config says, or whether it can be read;
+            // but what a link to a file opens is the user's, as for any task.
+            let editor = (self.loader.env.config_editor)();
+            match self
+                .features()
+                .into_iter()
+                .find(|f| f.name() == CONSOLE_FEATURE)
+            {
+                Some(feature) => {
+                    console_value::link_format_only(&args_builder(feature, self.heap()), editor)
+                }
+                None => crate::out::set_unconfigured_link_format(editor),
+            }
+            let console = Console::bare(identity, host).with_palette(&self.loader.env.theme.get());
+            diag::set_verbose(console.verbosity());
+            return Ok(Arc::new(console));
+        }
         let console = match self
             .features()
             .into_iter()
@@ -805,11 +949,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         {
             None => {
                 crate::out::set_unconfigured_link_format((self.loader.env.config_editor)());
-                Console::builtin(identity, host)
+                Console::builtin(identity, own, host)
             }
             Some(feature) => console_value::from_feature_args(
                 &args_builder(feature, self.heap()),
                 identity,
+                own,
                 host,
                 &self.task_paths(),
                 (self.loader.env.config_editor)(),
@@ -919,6 +1064,65 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         Ok(())
     }
 
+    /// Drop the hooks registered around the task so far (`ctx.hooks`, from
+    /// config files and features), so phase 4 runs only those the task body
+    /// registers itself. For an internal task (the TUI): a repository's
+    /// hooks are for the tasks it runs, which run them in their own
+    /// processes.
+    pub fn drop_task_hooks(&self) {
+        self.hooks_value
+            .downcast_ref::<TaskHooks>()
+            .expect("hooks_value is a TaskHooks")
+            .clear();
+    }
+
+    /// Record the task `task_index` as stopped before it started (ended,
+    /// cancelled, `exit_code`), without running anything of it: no hook, no
+    /// body, no Bazel. For a run a stop reached during the CLI's start-up,
+    /// with the start-up stage it came in (`stopped_in`), and for a bridged
+    /// run whose TUI was gone before it began, so nothing would watch it.
+    /// The record is written once, already ended
+    /// ([`History::keep_unstarted_run`](crate::engine::history::History::keep_unstarted_run)),
+    /// as started when this process did ([`crate::startup::process_start`])
+    /// and lasting until now.
+    /// Nothing for a task that keeps no history, nor for an explicit task ID
+    /// an earlier run used ([`clashing_run`]), which the task would have
+    /// been refused.
+    pub fn record_unstarted(
+        &mut self,
+        task_index: usize,
+        task_name: String,
+        task_id: Option<String>,
+        exit_code: u8,
+        stopped_in: Option<&str>,
+    ) -> Result<(), EvalError> {
+        let task = *self.tasks().get(task_index).ok_or_else(|| {
+            EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
+        })?;
+        let env = &self.loader.env;
+        if !task.keep_history() || clashing_run(env, task, task_id.as_deref()).is_some() {
+            return Ok(());
+        }
+        let ran = crate::startup::process_start().elapsed();
+        let now = std::time::SystemTime::now();
+        env.history.keep_unstarted_run(
+            &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            HistoryTaskStart {
+                name: task_name,
+                kind: task.kind(),
+                group: task.group().clone(),
+                cli_version: env.cli_version.clone(),
+                workspace: Some(env.bazel_root_dir.clone()),
+                git_root: env.git_root_dir.clone(),
+            },
+            now.checked_sub(ran).unwrap_or(now),
+            ran,
+            exit_code,
+            stopped_in,
+        );
+        Ok(())
+    }
+
     /// Phase 4: execute the task at the given index with pre-built args.
     ///
     /// The index refers to the position in `self.tasks()` (same Vec returned to
@@ -961,13 +1165,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         })?;
 
         let heap = self.heap();
-        // A task ID names one run in the history: one already there is
-        // refused to a task that keeps a history. A task that keeps none
-        // makes no entry for an ID to clash with, so its ID is not checked.
-        // A generated one is fresh by construction.
         if let Some(id) = &task_id
-            && task.keep_history()
-            && let Some(earlier) = self.loader.env.history.earlier_run(id)
+            && let Some(earlier) = clashing_run(&self.loader.env, task, Some(id))
         {
             return Err(EvalError::UnknownError(anyhow!(
                 "--task:id {id} was already used by an earlier run on this machine ({}); a \
@@ -994,6 +1193,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         } else {
             env.history.keep_none();
         }
+        crate::engine::bridge::send_task_start(
+            &task_id,
+            env.history.shown_command_line(),
+            env.history.shown_typed_command_line(),
+        );
         let task_args = args_builder(task, heap);
 
         let span = tracing::Span::current();
@@ -1165,13 +1369,35 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             }
             report_unclaimed_flags(&task_kind, &unclaimed, failed_on_its_own);
         }
+        // What the verdict line will render with, as it stands now, for
+        // `ctx.console.shows_verdict` in the post-task hooks.
+        {
+            let info = task_info_val
+                .downcast_ref::<TaskInfo>()
+                .expect("task_info_val downcasts to TaskInfo");
+            let held = crate::engine::reader_wait().saturating_sub(reader_before);
+            let elapsed = info.started_at.elapsed().saturating_sub(held);
+            let phases = info.phases.borrow().clone();
+            console.set_closing_context(
+                Closing {
+                    verdict: &verdict,
+                    cancelled,
+                    reset: &reset,
+                    label: &label,
+                    exit_code: outcome.exit_code,
+                    exit: &exit_suffix,
+                    conclusion: &outcome.text,
+                }
+                .context(elapsed, &phases, timing),
+            );
+        }
         let conclusion = heap.alloc(outcome.to_conclusion(root_cancelled));
         hooks.run_post(context, conclusion, &mut eval);
         run_deferred(context, &mut eval);
 
         // How long the task ran, for its record and its closing line alike:
         // to here, its post-task hooks and defers in, but for the time a
-        // screen waited for its reader (the Dashboard's finished screen).
+        // screen waited for its reader (a finished screen held until left).
         // Reads the phases off the heap-allocated TaskInfo too, any phase
         // still active when `_impl` returned closed so the breakdown is whole.
         let (elapsed, phases) = {
@@ -1216,28 +1442,16 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             tracing::error!(exit_code = code as i64, "task exited with non-zero status");
         }
 
-        let failed = matches!(exit_code, Some(code) if code != 0);
-        let plain_breakdown = render_phase_breakdown(&phases, timing, failed, false);
-        let context = minijinja::context! {
-            verdict => verdict.name,
-            cancelled => cancelled,
-            glyph => verdict.glyph,
-            shortcode => verdict.bk_shortcode,
-            verb => verdict.verb,
-            highlight_style => verdict.color,
-            highlight_reset => reset,
-            label => label,
-            exit_code => exit_code.unwrap_or(0),
-            exit => exit_suffix,
-            elapsed => format_duration(elapsed),
-            elapsed_ms => elapsed.as_millis() as u64,
-            timing => render_timing_segment(timing, elapsed),
-            conclusion => conclusion,
-            breakdown => render_phase_breakdown(&phases, timing, failed, true),
-            timings => dotted(&plain_breakdown),
-            plain_breakdown => plain_breakdown,
-            phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
-        };
+        let context = Closing {
+            verdict: &verdict,
+            cancelled,
+            reset: &reset,
+            label: &label,
+            exit_code,
+            exit: &exit_suffix,
+            conclusion: &conclusion,
+        }
+        .context(elapsed, &phases, timing);
         console.emit(Slot::Verdict, context);
 
         Ok(exit_code)
@@ -1258,9 +1472,37 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .set_command_line(argv, secret_flags, value_shorts);
     }
 
+    /// The task's secret values, its secret flags' and its typed
+    /// variables', once its command line and how it was typed are set
+    /// ([`History::secret_values`](crate::engine::history::History::secret_values)).
+    pub fn task_secret_values(&self) -> Vec<String> {
+        self.loader.env.history.secret_values()
+    }
+
+    /// How the task was typed with variables, for its history record
+    /// ([`History::set_typed`](crate::engine::history::History::set_typed)).
+    pub fn set_task_typed(&self, typed: crate::engine::task_record::TypedLine) {
+        self.loader.env.history.set_typed(typed);
+    }
+
     pub fn finish(self) -> FinishedEval {
         FinishedEval
     }
+}
+
+/// The entry of the earlier run an explicit `task_id` clashes with, which
+/// refuses it to `task`. A task ID names one run in the history, so one
+/// already there is refused to a task that keeps a history. A task that
+/// keeps none makes no entry for an ID to clash with, so its ID is not
+/// checked, and a generated one is fresh by construction.
+fn clashing_run(
+    env: &crate::engine::store::Env,
+    task: &dyn TaskLike<'_>,
+    task_id: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    task_id
+        .filter(|_| task.keep_history())
+        .and_then(|id| env.history.earlier_run(id))
 }
 
 /// Report the flags a task left unclaimed in its `args.passthrough()`
@@ -1307,7 +1549,7 @@ fn run_deferred<'v>(context: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) {
 ///
 ///   exit 0, !flagged       → Passed     (✓ in `full`, ✅ in `emoji`)
 ///   exit 0,  flagged       → Flagged    (✓ in `full`, ⚠️ in `emoji`)
-///   exit non-0, cancelled  → Cancelled  (✗ in `full`, ⛔ in `emoji`)
+///   exit non-0, cancelled  → Cancelled  (■ in `full`, ⛔ in `emoji`)
 ///   exit non-0             → Failed     (✗ in `full`, ❌ in `emoji`)
 ///
 /// A cancelled run keeps the `failed` name, so a template that branches on
@@ -1321,13 +1563,14 @@ struct Verdict<'a> {
     /// `passed` | `flagged` | `failed` (a cancelled run's too), the
     /// `verdict` key of the template context.
     name: &'a str,
-    /// BK emoji shortcode (e.g. `:white_check_mark:`); used in the outcome's
-    /// `+++ :<shortcode>: <verb>` BK section header.
+    /// Buildkite emoji shortcode (e.g. `:white_check_mark:`): the `shortcode`
+    /// key of the verdict and outcome context, for a user's template.
     bk_shortcode: &'a str,
-    /// Unicode glyph (e.g. `✅`); used on the verdict line. `⚠️` carries a
-    /// trailing space — it pre-dates the emoji standard and renders
-    /// 1-cell-wide in some terminals where ✅/❌ are reliably 2-cell.
-    /// The space keeps the line aligned across verdicts.
+    /// Unicode glyph (e.g. `✅`): the `glyph` key, which the `emoji` and
+    /// `compact` verdict lines show. `⚠️` carries a trailing space: it
+    /// pre-dates the emoji standard and renders 1-cell-wide in some
+    /// terminals where ✅/❌ are reliably 2-cell, so the space keeps the line
+    /// aligned across verdicts.
     glyph: &'a str,
     verb: &'a str,
     /// The escape opening the verdict's `label.*` role. Empty when the console's
@@ -1345,37 +1588,89 @@ impl<'a> Verdict<'a> {
         warning_style: &'a str,
         error_style: &'a str,
     ) -> Self {
+        let name = crate::engine::task_info::verdict_name(
+            matches!(exit_code, Some(code) if code != 0),
+            flagged,
+            cancelled,
+        );
         if cancelled {
             return Self {
-                name: "failed",
+                name,
                 bk_shortcode: ":no_entry:",
                 glyph: "⛔",
                 verb: "Cancelled",
                 color: warning_style,
             };
         }
-        match (exit_code, flagged) {
-            (Some(0) | None, false) => Self {
-                name: "passed",
+        match name {
+            "passed" => Self {
+                name,
                 bk_shortcode: ":white_check_mark:",
                 glyph: "✅",
                 verb: "Passed",
                 color: success_style,
             },
-            (Some(0) | None, true) => Self {
-                name: "flagged",
+            "flagged" => Self {
+                name,
                 bk_shortcode: ":warning:",
                 glyph: "⚠️ ",
                 verb: "Flagged",
                 color: warning_style,
             },
-            (Some(_), _) => Self {
-                name: "failed",
+            _ => Self {
+                name,
                 bk_shortcode: ":x:",
                 glyph: "❌",
                 verb: "Failed",
                 color: error_style,
             },
+        }
+    }
+}
+
+/// What the closing `verdict` line says of a run, before its timing: the
+/// one source of the slot's context, for the line itself and for
+/// `ctx.console.shows_verdict` in a post-task hook.
+struct Closing<'a> {
+    verdict: &'a Verdict<'a>,
+    cancelled: bool,
+    reset: &'a str,
+    label: &'a str,
+    exit_code: Option<u8>,
+    exit: &'a str,
+    conclusion: &'a str,
+}
+
+impl Closing<'_> {
+    /// The `verdict` slot's context, timed at `elapsed` with `phases`, as
+    /// [`Slot::Verdict`] documents it.
+    fn context(
+        &self,
+        elapsed: std::time::Duration,
+        phases: &[PhaseRecord],
+        timing: TimingMode,
+    ) -> minijinja::Value {
+        let failed = matches!(self.exit_code, Some(code) if code != 0);
+        let plain_breakdown = render_phase_breakdown(phases, timing, failed, self.cancelled, false);
+        minijinja::context! {
+            verdict => self.verdict.name,
+            cancelled => self.cancelled,
+            glyph => self.verdict.glyph,
+            shortcode => self.verdict.bk_shortcode,
+            verb => self.verdict.verb,
+            highlight_style => self.verdict.color,
+            highlight_reset => self.reset,
+            label => self.label,
+            exit_code => self.exit_code.unwrap_or(0),
+            exit => self.exit,
+            elapsed => format_duration(elapsed),
+            elapsed_ms => elapsed.as_millis() as u64,
+            timing => render_timing_segment(timing, elapsed),
+            conclusion => self.conclusion,
+            breakdown => render_phase_breakdown(phases, timing, failed, self.cancelled, true),
+            timings => dotted(&plain_breakdown),
+            plain_breakdown => plain_breakdown,
+            phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
         }
     }
 }
@@ -1438,7 +1733,7 @@ fn format_duration(d: std::time::Duration) -> String {
 const INIT_PHASE_HIDE_THRESHOLD_MS: u128 = 50;
 
 /// Verbosity for the timing summary trailing the runtime's
-/// "✓ Passed" / "✓ Flagged" / "✗ Failed" line. Driven by the
+/// "✓ Passed" / "✓ Flagged" / "✗ Failed" / "■ Cancelled" line. Driven by the
 /// top-level `--task:timing-summary` CLI flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingMode {
@@ -1519,6 +1814,8 @@ fn dotted(breakdown: &str) -> String {
 /// `close_active_phase()` on `_impl` return) renders with a
 /// `(failed after <duration>)` suffix instead of a bare duration —
 /// it's the phase that was active when the task hit a non-zero exit.
+/// With `cancelled` too (the verdict reads `Cancelled`), the suffix is
+/// `(cancelled after <duration>)`, and `(cancelled)` in `Detailed`.
 /// On success or a non-failed exit, `interrupted` is treated as a
 /// normal completed entry.
 ///
@@ -1528,6 +1825,7 @@ fn render_phase_breakdown(
     phases: &[PhaseRecord],
     mode: TimingMode,
     failed: bool,
+    cancelled: bool,
     emoji: bool,
 ) -> String {
     if phases.is_empty() || mode == TimingMode::None || mode == TimingMode::Total {
@@ -1555,11 +1853,12 @@ fn render_phase_breakdown(
             format!("{} {}", p.emoji, name)
         }
     };
+    let ended = if cancelled { "cancelled" } else { "failed" };
     let format_phase = |p: &PhaseRecord| -> String {
         let label = phase_label(p);
         let dur = format_duration(p.duration);
         if failed && p.interrupted {
-            format!("{} (failed after {})", label, dur)
+            format!("{} ({} after {})", label, ended, dur)
         } else {
             format!("{} {}", label, dur)
         }
@@ -1590,9 +1889,9 @@ fn render_phase_breakdown(
                     p.description.as_str()
                 };
                 let failure_marker = if failed && p.interrupted {
-                    " (failed)"
+                    format!(" ({ended})")
                 } else {
-                    ""
+                    String::new()
                 };
                 let pad = name_w.saturating_sub(display_width(label));
                 out.push_str(&format!(
@@ -1664,15 +1963,17 @@ fn display_width(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        ModuleEnv, MultiPhaseEval, TimingMode, display_width, format_duration,
-        render_phase_breakdown, render_timing_segment, task_label_for,
+        AXL_BUILTIN_MODULE_NAME, ModuleEnv, MultiPhaseEval, TimingMode, display_width,
+        format_duration, render_phase_breakdown, render_timing_segment, task_label_for,
     };
     use crate::engine::arguments::Arguments;
     use crate::engine::passthrough;
+    use crate::engine::task::Registration;
     use crate::engine::task_info::PhaseRecord;
     use crate::eval::Loader;
-    use crate::module::Mod;
+    use crate::module::{AXL_ROOT_MODULE_NAME, Mod, UseKind};
     use starlark::values::ValueLike;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -1893,11 +2194,11 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
     fn phase_breakdown_empty_for_none_and_total() {
         let phases = [phase("setup", "🔧", 2), phase("build", "🔨", 3)];
         assert_eq!(
-            render_phase_breakdown(&phases, TimingMode::None, false, true),
+            render_phase_breakdown(&phases, TimingMode::None, false, false, true),
             ""
         );
         assert_eq!(
-            render_phase_breakdown(&phases, TimingMode::Total, false, true),
+            render_phase_breakdown(&phases, TimingMode::Total, false, false, true),
             ""
         );
     }
@@ -1905,19 +2206,42 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
     #[test]
     fn phase_breakdown_without_emoji_keeps_bare_titles() {
         let phases = [phase("setup", "🔧", 2), phase("build", "🔨", 3)];
-        let short = render_phase_breakdown(&phases, TimingMode::Short, false, false);
+        let short = render_phase_breakdown(&phases, TimingMode::Short, false, false, false);
         assert!(short.starts_with(" — Setup "), "{short}");
         assert!(!short.contains('🔧') && !short.contains('🔨'), "{short}");
-        let detailed = render_phase_breakdown(&phases, TimingMode::Detailed, false, false);
+        let detailed = render_phase_breakdown(&phases, TimingMode::Detailed, false, false, false);
         let rows: Vec<&str> = detailed.lines().filter(|l| !l.is_empty()).collect();
         assert!(rows[0].trim_start().starts_with("Setup "), "{detailed}");
         assert!(rows[1].trim_start().starts_with("Build "), "{detailed}");
     }
 
+    /// The phase a task was in when it ended non-zero says how the task
+    /// ended: `failed`, or `cancelled` where the verdict reads `Cancelled`.
+    #[test]
+    fn phase_breakdown_names_how_the_interrupted_phase_ended() {
+        let build = PhaseRecord {
+            interrupted: true,
+            ..phase("build", "", 3)
+        };
+        let phases = [phase("setup", "", 2), build];
+        for (cancelled, ended) in [(false, "failed"), (true, "cancelled")] {
+            let short = render_phase_breakdown(&phases, TimingMode::Short, true, cancelled, false);
+            assert_eq!(short, format!(" — Setup 2.0s · Build ({ended} after 3.0s)"));
+            let detailed =
+                render_phase_breakdown(&phases, TimingMode::Detailed, true, cancelled, false);
+            let rows: Vec<&str> = detailed.lines().filter(|l| !l.is_empty()).collect();
+            assert!(rows[0].ends_with("setup desc"), "{detailed}");
+            assert!(
+                rows[1].ends_with(&format!("build desc ({ended})")),
+                "{detailed}"
+            );
+        }
+    }
+
     #[test]
     fn phase_breakdown_short_is_inline() {
         let phases = [phase("setup", "🔧", 2), phase("build", "🔨", 3)];
-        let out = render_phase_breakdown(&phases, TimingMode::Short, false, true);
+        let out = render_phase_breakdown(&phases, TimingMode::Short, false, false, true);
         assert!(out.starts_with(" — "), "Short form is inline; got: {out}");
         assert!(
             out.contains(" · "),
@@ -1963,6 +2287,7 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
         let out = render_phase_breakdown(
             &[phase("setup", "🔧", 2), phase("compute_digests", "", 1)],
             TimingMode::Detailed,
+            false,
             false,
             true,
         );
@@ -2077,6 +2402,269 @@ def config(ctx):
             Ok(())
         })
         .unwrap();
+    }
+
+    /// Phase 1 registers the modules' tasks, the builtin module's first,
+    /// before the workspace's own: its discovered scripts, then its
+    /// `use_task` files. `ctx.tasks` lists them in that order.
+    #[test]
+    fn modules_load_before_the_workspace_files() {
+        let task = |name: &str| {
+            format!(
+                "def _impl(ctx):\n    pass\n\n{name} = task(implementation = _impl, args = {{}})\n"
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let module = |name: &str, kind: &str| {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(format!("{kind}.axl")), task(kind)).unwrap();
+            let mut r#mod = Mod::new(root.clone(), name.to_string(), root.clone());
+            r#mod
+                .declare(UseKind::Task, format!("{kind}.axl"), vec![kind.to_string()])
+                .unwrap();
+            r#mod
+        };
+        let modules = vec![
+            module(AXL_BUILTIN_MODULE_NAME, "builtin"),
+            module("dep", "dep"),
+        ];
+        let root_mod = module("_root", "used");
+        let script = root_mod.root.join("script.axl");
+        std::fs::write(&script, task("script")).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                root_mod.root.clone(),
+                root_mod.root.clone(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(std::slice::from_ref(&script), &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let kinds: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
+            assert_eq!(kinds, ["builtin", "dep", "script", "used"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Each task records the file that registered it: in phase 1 the file
+    /// exporting it, its own or one that loaded it from elsewhere, or the
+    /// workspace's `MODULE.aspect` for its own `use_task`; in phase 2 the
+    /// config that ran `ctx.tasks.add`, even through a helper of the
+    /// workspace's or of a dependency, and even when the config then
+    /// failed.
+    #[test]
+    fn a_task_records_the_file_that_registered_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let builtin_root = dir.path().join("aspect");
+        std::fs::create_dir_all(&builtin_root).unwrap();
+        let defined = builtin_root.join("b.axl");
+        std::fs::write(
+            &defined,
+            "def _impl(ctx):\n    pass\n\nb = task(implementation = _impl, args = {})\n\
+             c = task(group = [\"g\"], implementation = _impl, args = {})\n\
+             d = task(group = [\"h\"], implementation = _impl, args = {})\n\
+             e = task(group = [\"i\"], implementation = _impl, args = {})\n",
+        )
+        .unwrap();
+        let mut aspect = Mod::new(
+            builtin_root.clone(),
+            AXL_BUILTIN_MODULE_NAME.to_string(),
+            builtin_root.clone(),
+        );
+        aspect
+            .declare(UseKind::Task, "b.axl".to_string(), vec!["b".to_string()])
+            .unwrap();
+        let dep_root = dir.path().join("dep");
+        std::fs::create_dir_all(&dep_root).unwrap();
+        std::fs::write(
+            dep_root.join("helper.axl"),
+            "def add_there(ctx, t):\n    ctx.tasks.add(t)\n",
+        )
+        .unwrap();
+        let dep = Mod::new(dep_root.clone(), "dep".to_string(), dep_root.clone());
+        let modules = vec![aspect, dep];
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join("lib")).unwrap();
+        std::fs::write(
+            proj.join("lib/helper.axl"),
+            "def add_here(ctx, t):\n    ctx.tasks.add(t)\n",
+        )
+        .unwrap();
+        let used = proj.join("tools/u.axl");
+        std::fs::create_dir_all(proj.join("tools")).unwrap();
+        std::fs::write(
+            &used,
+            "def _impl(ctx):\n    pass\n\nu = task(implementation = _impl, args = {})\n",
+        )
+        .unwrap();
+        let mut root_mod = Mod::new(proj.clone(), AXL_ROOT_MODULE_NAME.to_string(), proj.clone());
+        root_mod
+            .declare(
+                UseKind::Task,
+                "tools/u.axl".to_string(),
+                vec!["u".to_string()],
+            )
+            .unwrap();
+        let script = proj.join("again.axl");
+        std::fs::write(&script, "load(\"@aspect//b.axl\", _b = \"b\")\n\nb = _b\n").unwrap();
+        let config = proj.join("config.axl");
+        std::fs::write(
+            &config,
+            "load(\"@aspect//b.axl\", \"c\", \"d\")\n\
+             load(\"./lib/helper.axl\", \"add_here\")\n\
+             load(\"@dep//helper.axl\", \"add_there\")\n\n\
+             def config(ctx):\n    add_here(ctx, c)\n    add_there(ctx, d)\n",
+        )
+        .unwrap();
+        let failing = proj.join("failing/config.axl");
+        std::fs::create_dir_all(proj.join("failing")).unwrap();
+        std::fs::write(
+            &failing,
+            "load(\"@aspect//b.axl\", \"e\")\n\n\
+             def config(ctx):\n    ctx.tasks.add(e)\n    fail(\"after adding\")\n",
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                proj.clone(),
+                proj.clone(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(std::slice::from_ref(&script), &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let failures = mpe.execute_configs(&[
+                (config.as_path(), &root_mod),
+                (failing.as_path(), &root_mod),
+            ]);
+            let failed: Vec<&std::path::Path> =
+                failures.files.iter().map(|f| f.path.as_path()).collect();
+            assert_eq!(failed, [failing.as_path()], "{:?}", failures.files);
+            let seen: Vec<(PathBuf, Option<Registration>)> = mpe
+                .tasks()
+                .iter()
+                .map(|t| (t.path().clone(), t.registration()))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (
+                        defined.clone(),
+                        Some(Registration::Exported(defined.clone()))
+                    ),
+                    (
+                        defined.clone(),
+                        Some(Registration::Exported(script.clone()))
+                    ),
+                    (
+                        used.clone(),
+                        Some(Registration::Used(proj.join("MODULE.aspect")))
+                    ),
+                    (defined.clone(), Some(Registration::Added(config.clone()))),
+                    (defined.clone(), Some(Registration::Added(config.clone()))),
+                    (defined.clone(), Some(Registration::Added(failing.clone()))),
+                ]
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Phase 1 leaves the builtin module's internal task files unloaded when
+    /// told to, nothing of them evaluated (not even a load that would
+    /// fail), and loads them by default; a repository's own `private/task/`
+    /// file is no internal one and always loads.
+    #[test]
+    fn internal_task_files_load_only_when_wanted() {
+        let builtin = tempfile::tempdir().unwrap();
+        let task = "def _impl(ctx):\n    pass\n\nt = task(implementation = _impl, args = {})\n";
+        std::fs::create_dir_all(builtin.path().join("private/task")).unwrap();
+        std::fs::write(
+            builtin.path().join("private/task/t.axl"),
+            format!("load(\"./helper.axl\", \"HELPER\")\n{task}"),
+        )
+        .unwrap();
+        std::fs::write(
+            builtin.path().join("private/task/helper.axl"),
+            "HELPER = 1\n",
+        )
+        .unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("private/task")).unwrap();
+        std::fs::write(
+            proj.path().join("private/task/mine.axl"),
+            task.replace("t = task", "mine = task"),
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let mut aspect = Mod::new(
+            builtin.path().to_path_buf(),
+            AXL_BUILTIN_MODULE_NAME.to_string(),
+            builtin.path().to_path_buf(),
+        );
+        aspect
+            .declare(
+                UseKind::Task,
+                "private/task/t.axl".to_string(),
+                vec!["t".to_string()],
+            )
+            .unwrap();
+        let modules = vec![aspect];
+        let mut root_mod = Mod::new(
+            proj.path().to_path_buf(),
+            "_root".to_string(),
+            proj.path().to_path_buf(),
+        );
+        root_mod
+            .declare(
+                UseKind::Task,
+                "private/task/mine.axl".to_string(),
+                vec!["mine".to_string()],
+            )
+            .unwrap();
+        for load in [false, true] {
+            // Broken unless left out: what it loads is gone.
+            if !load {
+                std::fs::remove_file(builtin.path().join("private/task/helper.axl")).ok();
+            } else {
+                std::fs::write(
+                    builtin.path().join("private/task/helper.axl"),
+                    "HELPER = 1\n",
+                )
+                .unwrap();
+            }
+            ModuleEnv::with(|env| -> anyhow::Result<()> {
+                let loader = Loader::new(
+                    "test".to_string(),
+                    proj.path().to_path_buf(),
+                    proj.path().to_path_buf(),
+                    None,
+                    &modules,
+                );
+                let mut mpe = MultiPhaseEval::new(env, &loader);
+                mpe.load_internal_tasks(load);
+                let failures = mpe.eval(&[], &root_mod, &modules);
+                assert!(failures.is_empty(), "load {load}: {:?}", failures.files);
+                assert_eq!(mpe.internal_task_count(), usize::from(load), "load {load}");
+                assert_eq!(mpe.tasks().len(), 1 + usize::from(load), "load {load}");
+                Ok(())
+            })
+            .unwrap();
+        }
     }
 
     /// Runs a project config that loads `GREETING` through `facade.axl` and

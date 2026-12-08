@@ -26,7 +26,9 @@
 //! or `COLORFGBG` is a known background and gets the fixed colours; the
 //! system's light or dark preference ([`system_appearance`]) picks the
 //! variant but keeps the theme's `follow_terminal` roles on the terminal's
-//! own colours; with neither, the dark variant does the same.
+//! own colours; with neither, the dark variant does the same. What the
+//! terminal says of its background ([`learn_background`]) is known too; a
+//! TUI's bridged child takes what the TUI's terminal said.
 //!
 //! A stream that takes no colour ([`crate::color`], which a non-empty
 //! `NO_COLOR` turns off) gets plain text. When neither does, nothing is read:
@@ -127,9 +129,16 @@ impl Inputs {
         }
     }
 
-    /// The process's own. A unit test's process has none: no environment, no
-    /// home, no colour.
+    /// The process's own, with the background its terminal said it has
+    /// ([`learnt_background`]). A unit test's process has none: no
+    /// environment, no home, no colour.
     pub fn of_process() -> Inputs {
+        Inputs::of_process_with(learnt_background())
+    }
+
+    /// [`Inputs::of_process`] with `learnt` the background known, for a
+    /// caller that holds the lock [`learnt_background`] takes.
+    fn of_process_with(learnt: Option<Appearance>) -> Inputs {
         if cfg!(test) {
             let off = StreamColor {
                 stdout: false,
@@ -139,6 +148,7 @@ impl Inputs {
         }
         Inputs {
             process: true,
+            learnt,
             ..Inputs::snapshot(
                 StreamColor::of_process(),
                 |name| std::env::var_os(name),
@@ -218,14 +228,16 @@ pub fn of_process() -> Arc<Palette> {
     }
     PROCESS
         .get_or_init(|| {
-            let inputs = Inputs::of_process();
+            // Resolved under the lock `learn_background` takes, so a
+            // background is learnt before these inputs are made, or after
+            // they are kept, never between.
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let state = state.get_or_insert_with(State::default);
+            let inputs = Inputs::of_process_with(state.learnt);
             let (palette, warnings) =
                 crate::startup::time("theme", || resolve_with(&inputs, &AxlLayers::default()));
-            if let Ok(mut state) = STATE.lock() {
-                let state = state.get_or_insert_with(State::default);
-                state.inputs = Some(inputs);
-                state.pending = warnings;
-            }
+            state.inputs = Some(inputs);
+            state.pending = warnings;
             Arc::new(palette)
         })
         .clone()
@@ -234,11 +246,16 @@ pub fn of_process() -> Arc<Palette> {
 static REFRESHED: RwLock<Option<Arc<Palette>>> = RwLock::new(None);
 
 /// What a later resolution of the process's theme starts from: its inputs,
-/// what its configs set, the runs' slots to update (held weakly, so an
-/// ended run's goes), and the first resolution's warnings, not yet printed.
+/// the background its terminal said it has, what its configs set, the
+/// runs' slots to update (held weakly, so an ended run's goes), and the
+/// first resolution's warnings, not yet printed.
 #[derive(Default)]
 struct State {
     inputs: Option<Inputs>,
+    /// The background the terminal said it has ([`learn_background`]),
+    /// which the process's inputs take whenever they are made
+    /// ([`Inputs::of_process`]).
+    learnt: Option<Appearance>,
     axl: AxlLayers,
     slots: Vec<Weak<RwLock<Arc<Palette>>>>,
     pending: Vec<String>,
@@ -333,12 +350,14 @@ pub fn flush_warnings() {
 }
 
 /// The terminal's background, now the terminal has said it (the full-screen
-/// console's OSC 11 query): the process's theme is resolved again as if it
-/// had been known from the start, so a family's `follow_terminal` roles take
-/// their fixed values, and every run's theme (`ctx.std.theme`) follows. It
-/// changes nothing where something surer decided (an explicit `appearance`
-/// or variant, `COLORFGBG`, a CI host), or before the process has a theme.
-/// Idempotent, and safe from any thread.
+/// console's OSC 11 query, or the TUI's, in its bridged child): the
+/// process's theme is resolved again as if it had been known from the
+/// start, so a family's `follow_terminal` roles take their fixed values,
+/// and every run's theme (`ctx.std.theme`) follows; before the process has
+/// a theme, it is resolved with it when it first is, and the inputs made
+/// from then on ([`Inputs::of_process`], a run's) carry it. It changes nothing
+/// where something surer decided (an explicit `appearance` or variant,
+/// `COLORFGBG`, a CI host). Idempotent, and safe from any thread.
 ///
 /// Palettes already captured are not updated: a console that is running
 /// (its `Config::palette`) and output coloured on request ([`shown`]) keep
@@ -347,19 +366,29 @@ pub fn learn_background(bg: Appearance) {
     let Ok(mut state) = STATE.lock() else {
         return;
     };
-    let Some(state) = state.as_mut() else {
+    learn_into(state.get_or_insert_with(State::default), bg);
+}
+
+/// [`learn_background`] into `state`: `bg` recorded, and the theme
+/// resolved again and published where `state` has inputs already.
+fn learn_into(state: &mut State, bg: Appearance) {
+    if state.learnt == Some(bg) {
         return;
-    };
+    }
+    state.learnt = Some(bg);
     let Some(inputs) = state.inputs.as_mut() else {
         return;
     };
-    if inputs.learnt == Some(bg) {
-        return;
-    }
     *inputs = inputs.with_background(bg);
     let inputs = inputs.clone();
     let (palette, _) = resolve_with(&inputs, &state.axl);
     publish(state, &Arc::new(palette));
+}
+
+/// The background the process's terminal said it has
+/// ([`learn_background`]), if it said.
+pub fn learnt_background() -> Option<Appearance> {
+    STATE.lock().ok()?.as_ref()?.learnt
 }
 
 /// The palette for output the user asked to colour (`--color=yes`, so
@@ -962,11 +991,15 @@ mod background_tests {
         assert_eq!(p.theme().background, None, "chosen, not seen");
     }
 
-    /// No process theme in a unit test: nothing to learn into.
+    /// Learnt before the process has a theme, a background is recorded for
+    /// the inputs made later, and nothing is resolved yet. On a state of its
+    /// own, not the process's, which other tests read.
     #[test]
-    fn learning_before_the_process_has_a_theme_does_nothing() {
-        learn_background(Appearance::Light);
-        learn_background(Appearance::Light);
+    fn a_background_learnt_before_the_theme_waits_for_it() {
+        let mut state = State::default();
+        learn_into(&mut state, Appearance::Light);
+        assert_eq!(state.learnt, Some(Appearance::Light));
+        assert!(state.inputs.is_none());
     }
 
     #[test]

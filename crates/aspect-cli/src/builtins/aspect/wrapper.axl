@@ -242,6 +242,7 @@ tools_bazel_wrapper = task(
     group = ["setup"],
     summary = "Install (or, with --uninstall, remove) the tools/bazel Bazelisk wrapper in this workspace.",
     implementation = _impl,
+    display = "terminal",
     args = {
         "version": args.string(
             default = "latest",

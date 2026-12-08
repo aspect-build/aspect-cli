@@ -2,18 +2,25 @@
 `when`; a record's stamps are UTC), its command line in two parts
 (`command_parts`), a line of it for a list (`list_lines`), both from its
 row (`history_query.row`), and the whole of a record (`show_lines`), for
-`aspect history` and the Dashboard's History screen; and the one reader of
+`aspect history` and the TUI's History; and the one reader of
 a run's files (`kept_reader`). What a run is, how it ended and how long it
 took is history_query.axl's.
 """
 
 load("@std//time.axl", "local_offset_s")
 load("./history_query.axl", "history_query")
+load("./term_text.axl", "term_text")
 load("./text.axl", "display_width", "printable")
 
 _stamp_ms = history_query.stamp_ms
 
 _MAX_FAILURES_SHOWN = 20
+
+# The local weekday of day 0 (1970-01-01, a Thursday) onward, and the
+# months, as dates are written in lists and dividers.
+WEEKDAYS = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 def civil(day: int) -> tuple:
     """The `(year, month, day)` of a day counted from 1970-01-01 (Howard
@@ -63,7 +70,8 @@ def unlinked_under(fs, root: str, path: str) -> bool:
     a file there through plain names and no symbolic link below `root`
     (one planted in an entry could name a file outside it), looked at with
     `fs` (`std.fs`), which does not follow them; a path outside the history
-    is not this one's to judge."""
+    is not this one's to judge. A folder on the way that cannot be looked
+    in (no permission) names no file this reads: False."""
     root = root.rstrip("/")
     if not root or not path.startswith(root + "/"):
         return True
@@ -73,12 +81,57 @@ def unlinked_under(fs, root: str, path: str) -> bool:
     at = root
     for name in names:
         at += "/" + name
-        found = fs.try_metadata(at)
+        err, found = catch(fs.try_metadata, at)
+        if err != None:
+            return False
         if found == None or found.is_symlink:
             return found == None
         if not found.is_dir:
             break
     return True
+
+def read_error(message: str, entry: str) -> str:
+    """Why a run's file did not read, as short as says it: `message` (the
+    runtime's `cannot read <path>: <why> (os error N)`) with the file named
+    within its `entry`, and neither the `cannot read` the note already says
+    nor the error's number."""
+    if entry:
+        message = message.replace(entry + "/", "")
+    message = message.removeprefix("cannot read ")
+    if message.endswith(")") and " (os error " in message:
+        message = message[:message.rindex(" (os error ")]
+    return message
+
+def unread_why(fs, root: str, path: str) -> str | None:
+    """Why `path`, a file a run's record names inside the task history
+    (`root`), does not read though it may be there: a folder on its way
+    that cannot be looked in, or the file itself that cannot be opened (no
+    permission), the error's message naming what refused; None where it
+    reads, is not there, is outside the history, or is reached through a
+    symbolic link (`unlinked_under`), each of which reads as not there."""
+    root = root.rstrip("/")
+    if fs == None or not root or not path.startswith(root + "/"):
+        return None
+    names = path[len(root) + 1:].split("/")
+    if [name for name in names if name in ("", ".", "..")]:
+        return None
+    at = root
+    for name in names:
+        at += "/" + name
+        err, found = catch(fs.try_metadata, at)
+        if err != None:
+            return _named(at, err.message)
+        if found == None or found.is_symlink:
+            return None
+        if not found.is_dir:
+            break
+    err, _ = catch(fs.open, path)
+    return _named(path, err.message) if err != None else None
+
+def _named(path: str, message: str) -> str:
+    """An error's `message` naming `path`, `<path>: <message>` where it
+    does not already."""
+    return message if path in message else "%s: %s" % (path, message)
 
 def kept_reader(fs, root: str):
     """The one reader of a run's files in the task history (`root`):
@@ -86,15 +139,31 @@ def kept_reader(fs, root: str):
     a symbolic link (`unlinked_under`), as for one that does not read."""
     return lambda path, limit: fs.try_read_tail(path, limit) if unlinked_under(fs, root, path) else None
 
-def command_parts(row: dict) -> tuple:
+def _quoter(row: dict, home: str | None):
+    """How `command_parts` and `command_line` write each of `row`'s words:
+    as the TUI typed them where it did (`words_typed`), else as a shell
+    would echo them, a path under `home` as `~/…` where given."""
+    return lambda w: history_query.typed_word(w, home) if row.get("words_typed") else history_query.shown_word(w, home)
+
+def command_line(row: dict, home: str | None = None) -> str:
+    """A run's command line after `aspect`, redacted, its words in the
+    order they were typed, each written as `command_parts` writes it."""
+    quote = _quoter(row, home)
+    return " ".join([quote(w) for w in row["words"]])
+
+def command_parts(row: dict, home: str | None = None) -> tuple:
     """`(label, flags)`, a run's command line as typed after `aspect`,
     redacted, in two, from its row (`history_query.row`): the task as typed
     and the patterns its builds were given, each once, in order; then every
     other word, in order (its flags and their values). A run that started
-    no build is all label."""
+    no build is all label. Each word quoted as a shell would echo it
+    (`history_query.shown_word`), a path under `home` as `~/…` where given
+    (the TUI's); words as the TUI typed them (the row's `words_typed`) as
+    its prompt reads them back (`history_query.typed_word`)."""
+    quote = _quoter(row, home)
     words = row["words"]
     if not row["builds"]:
-        return (" ".join(words), [])
+        return (" ".join([quote(w) for w in words]), [])
     path = len([w for w in row["task"].split(" ") if w])
     label = words[:path]
     flags = []
@@ -105,7 +174,7 @@ def command_parts(row: dict) -> tuple:
             label.append(w)
         else:
             flags.append(w)
-    return (" ".join(label), flags)
+    return (" ".join([quote(w) for w in label]), [quote(w) for w in flags])
 
 def _pad(text: str, width: int) -> str:
     return text + " " * max(0, width - display_width(text))
@@ -219,14 +288,19 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     kept. Each build is shown by its number (`build_number`), the builds
     the task dropped, keeping only its newest `builds_kept` (its record's
     `dropped`), as one line before them (`dropped_line`); the builds' text
-    lines up after the widest number."""
+    lines up after the widest number. A run that found no tests
+    (`history_query.found_no_tests`), which its outcome says
+    (`no tests · exit 4`), leaves its conclusion, which says it again, off
+    its Started line; each build reads its exit as the outcome does
+    (`history_query.bazel_exit_text`)."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
         "ID        %s" % r["id"],
         "Command   %s" % r["command"],
     ]
-    ended = [p for p in [r["outcome_text"], r["took"], r["conclusion"], r["error"]] if p]
+    conclusion = "" if history_query.found_no_tests(record) else r["conclusion"]
+    ended = [p for p in [r["outcome_text"], history_query.failure_text(r["failure_pair"]), r["took"], conclusion, r["error"]] if p]
     lines.append("Started   %s · %s" % (when(r["started"], offset), " · ".join(ended)))
     where = r["cwd"]
     if r["commit"] != None:
@@ -235,14 +309,20 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     for link in r["links"]:
         lines.append("Link      %s: %s" % (link["label"], link["url"]))
     counts = r["counts"]
-    if counts["builds"] > 1:
-        lines.append("Builds    %d · targets %d built, %d failed · tests %d passed, %d failed" % (
-            counts["builds"],
-            counts["targets_built"],
-            counts["targets_failed"],
-            counts["tests_passed"],
-            counts["tests_failed"],
+    summaries = [b.get("summary") for b in record.get("bazel", []) if b.get("summary")]
+    if counts["builds"] > 1 and summaries:
+        # What failed and was blocked, the run's pair, is on its Started
+        # line, each label once; these are summed over the builds (a
+        # target built in two counted twice), which says so; each build's
+        # own counts follow.
+        lines.append("Builds    %s · summed: targets %s built, %s skipped · tests %s passed" % (
+            term_text.thousands(counts["builds"]),
+            term_text.thousands(counts["targets_built"]),
+            term_text.thousands(counts["targets_skipped"]),
+            term_text.thousands(counts["tests_passed"]),
         ))
+    elif counts["builds"] > 1:
+        lines.append("Builds    %d" % counts["builds"])
     dir = r["dir"]
     builds = record.get("bazel", []) or []
     dropped = r["dropped"]
@@ -255,7 +335,7 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         head = " ".join([build.get("command", "")] + build.get("patterns", []))
         code = build.get("exit_code")
         if code != None:
-            head += " · exit %d" % code
+            head += " · " + history_query.bazel_exit_text(code)
         elif build.get("error"):
             head += " · " + build["error"]
         elif build.get("ended"):
@@ -268,12 +348,15 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         summary = build.get("summary")
         if not summary:
             continue
-        lines.append(indent + "targets %d built, %d failed, %d skipped · tests %d passed, %d failed" % (
-            summary.get("targets_built", 0),
-            summary.get("targets_failed", 0),
-            summary.get("targets_skipped", 0),
-            summary.get("tests_passed", 0),
-            summary.get("tests_failed", 0),
+        own = history_query.targets_failed_own(summary)
+        n = term_text.thousands
+        lines.append(indent + "targets %s built, %s failed%s, %s skipped · tests %s passed, %s failed" % (
+            n(summary.get("targets_built", 0)),
+            n(own or 0),
+            ", %s blocked" % n(summary["targets_blocked"]) if summary.get("targets_blocked") else "",
+            n(summary.get("targets_skipped", 0)),
+            n(summary.get("tests_passed", 0)),
+            n(summary.get("tests_failed", 0)),
         ))
         failures = summary.get("failures", [])
 
@@ -282,7 +365,14 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         missing = None
         if indexed != None and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
             missing = _missing_reason(indexed(build))
-        for f in failures[:_MAX_FAILURES_SHOWN]:
+
+        # Each blocked target after the failures, `○` and what blocks it,
+        # as the run's view draws it.
+        shown = failures[:_MAX_FAILURES_SHOWN]
+        for f in [f for f in shown if not f.get("blocked_by")] + [f for f in shown if f.get("blocked_by")]:
+            if f.get("blocked_by"):
+                lines.append(indent + "○ %s  %s" % (f.get("label", ""), history_query.blocked_text(f.get("label", ""), f["blocked_by"])))
+                continue
             mark = "~" if _flaky(f) else "✗"
             lines.append(indent + "%s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
             logs = f.get("logs", [])

@@ -5,20 +5,43 @@
 //! process receives Ctrl+C or SIGTERM, and which AXL reaches as
 //! `ctx.cancellation.root`. Every process the runtime spawns is bound to a
 //! token at its spawn (`engine/children.rs`) and is stopped when that token
-//! is cancelled. The AXL body is left alone: its waits return as its children
+//! is cancelled. One spawned with no token of its own after the root was
+//! cancelled is bound under a second tree, the late spawns'
+//! ([`Signals::default_binding`]), which the run's wind-down cancels
+//! (`engine::wind_down`), so cleanup the task leaves running ends with the
+//! run. The AXL body is left alone: its waits return as its children
 //! stop, its loops read `root.cancelled`, and it ends the way it chooses. Only
 //! a deadline the binary's signal task sets ([`Signals::force`]), or a second
 //! signal, ends a body that has not returned: every blocking builtin runs
 //! under [`Signals::block`], so the body then ends at its next blocking call
 //! the way `ctx.std.process.exit(130, "interrupted")` would, and post-task
-//! hooks, `ctx.defer` callbacks and the bookend still run. Nothing in the
-//! runtime ever calls back into AXL on a signal.
+//! hooks, `ctx.defer` callbacks and the bookend still run; code that blocks
+//! on nothing ends at the evaluator's next check, and a file being loaded
+//! once its own code has run long past the force (`eval::load`). Nothing in
+//! the runtime ever calls back into AXL on a signal.
 //!
 //! The run's [`Signals`] travels with its context: `Env.signals` for every
 //! builtin that has an evaluator, the `ctx` values for the attribute getters,
 //! and the iterators and handles that hold it from construction. The binary's
 //! signal task records into [`Signals::global`], which is also what a fresh
 //! `Env` starts with; the test harness gives each run a `Signals` of its own.
+//!
+//! The signal handler itself notes a stop as it lands ([`note_stop`],
+//! [`stop_noted`], the first one's signal in [`first_stop_signal`]), before
+//! the watcher, on another thread, records it and cancels the root. What
+//! must not miss a stop the watcher has yet to record reads that note: a
+//! child spawned after it never got the terminal's signal, and a decision
+//! that turns on the root first waits for the watcher
+//! ([`settle_noted_stop`]): AXL's `Token.cancelled` and
+//! `Cancellation.exit_code`, the run's verdict
+//! (`TaskInfo::cancelled_reading`), `run_with_terminal()` before its
+//! program starts and after it ends, a bridged run's `exec()`, whose
+//! program's end is judged once the main thread has handled any stop sent
+//! with it ([`wait_for_main_thread_signal_handlers`]), a failed server or
+//! flag probe read as the stop, no client spawned after a stop, the Bazel
+//! version probe, the bridge's last message (`bridge::finish`), and the
+//! CLI's start-up after each of its steps before the task begins (a stop
+//! ends it there).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,6 +60,195 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::children::Stop;
 use crate::eval::TaskExit;
+
+/// Set as a stop (SIGINT, SIGTERM, a hangup) reaches this process, in the
+/// signal handler itself ([`note_stop`]), so what reads it later (whether a
+/// run was stopped, whether to ask a program to stop, whether a failed
+/// probe was a stop) never misses one the async watcher has yet to record.
+static STOP_NOTED: AtomicBool = AtomicBool::new(false);
+
+/// The signal the first stop came as ([`note_stop`]), 0 for none.
+static FIRST_STOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Note that a stop reached this process, as `signo`. Async-signal-safe:
+/// atomic stores alone.
+pub fn note_stop(signo: i32) {
+    let _ = FIRST_STOP.compare_exchange(0, signo, Ordering::SeqCst, Ordering::SeqCst);
+    STOP_NOTED.store(true, Ordering::SeqCst);
+}
+
+/// Whether a stop reached this process ([`note_stop`]).
+pub fn stop_noted() -> bool {
+    STOP_NOTED.load(Ordering::SeqCst)
+}
+
+/// The signal the first stop came as ([`note_stop`]), 0 for none.
+/// Async-signal-safe: an atomic load alone.
+pub fn first_stop_signal() -> i32 {
+    FIRST_STOP.load(Ordering::SeqCst)
+}
+
+/// Whether a stop (SIGINT, SIGTERM, a hangup) is pending while the
+/// calling thread blocks it (`sigpending`, which reports only blocked
+/// signals): a bridged run's SIGINT before the main thread takes it, once
+/// the handlers are installed. On Linux that is a stop pending for the
+/// calling thread or the process; on macOS only one pending on the
+/// calling thread, so it sees a stop held for the main thread from the
+/// main thread, and not from an evaluation thread. A stop no thread
+/// blocks is delivered at once, to a thread whose handler a loaded machine
+/// may not have run yet, and this does not see it; [`wait_for_stop_note`]
+/// waits for that handler instead.
+#[cfg(unix)]
+pub fn blocked_stop_pending() -> bool {
+    // SAFETY: a signal set filled by sigpending, then read.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        if libc::sigpending(&mut set) != 0 {
+            return false;
+        }
+        [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
+            .into_iter()
+            .any(|s| libc::sigismember(&set, s) == 1)
+    }
+}
+
+/// Whether a stop is pending while blocked: never, without Unix signals.
+#[cfg(not(unix))]
+pub fn blocked_stop_pending() -> bool {
+    false
+}
+
+/// How a thread waits for the main thread to run code of its own once more
+/// ([`wait_for_main_thread_signal_handlers`]), `bound` at most, and the main
+/// thread's id; set by the binary, whose main thread answers it
+/// ([`set_main_thread_signal_handlers_wait`]).
+type MainThreadSignalHandlersWait = (Box<dyn Fn(Duration) + Send + Sync>, std::thread::ThreadId);
+
+/// See [`MainThreadSignalHandlersWait`].
+static MAIN_THREAD_SIGNAL_HANDLERS_WAIT: OnceLock<MainThreadSignalHandlersWait> = OnceLock::new();
+
+/// Set, from the main thread, how another thread waits for it to run code
+/// of its own once more ([`wait_for_main_thread_signal_handlers`]): `wait`
+/// returns once the main thread ran some after `wait` was called, or after
+/// `bound`. Only the first call sets it.
+pub fn set_main_thread_signal_handlers_wait(wait: impl Fn(Duration) + Send + Sync + 'static) {
+    let _ = MAIN_THREAD_SIGNAL_HANDLERS_WAIT.set((Box::new(wait), std::thread::current().id()));
+}
+
+/// How long [`wait_for_main_thread_signal_handlers`] waits at most.
+const MAIN_THREAD_SIGNAL_HANDLERS_WAIT_BOUND: Duration = Duration::from_secs(2);
+
+/// Wait for the main thread to run code of its own once more,
+/// [`MAIN_THREAD_SIGNAL_HANDLERS_WAIT_BOUND`] at most; nothing where the
+/// binary set no way to ([`set_main_thread_signal_handlers_wait`]). Never
+/// called from the main thread, which would wait on itself.
+///
+/// A thread runs the handler of a signal pending for it before its own
+/// code, so a stop the main thread was sent before this call has been
+/// noted once it returns ([`stop_noted`]), however long a loaded machine
+/// kept that thread from running. Linux and macOS give a stop sent to the
+/// process to its main thread first, where that thread does not block it;
+/// in a bridged child the threads that start no program keep SIGINT
+/// blocked (`main.rs`'s `take_sigint_once_watched`): a caller whose child,
+/// in this process's group, ended as the run's stop reached both learns
+/// whether one did. Linux gives one to another thread where the main
+/// thread has a signal pending already, and on macOS a stop sent to the
+/// whole group may reach this process a moment after the child it ended:
+/// a caller that has reason to think one came waits for the handler too
+/// ([`wait_for_stop_note`]).
+pub fn wait_for_main_thread_signal_handlers() {
+    if let Some((wait, main)) = MAIN_THREAD_SIGNAL_HANDLERS_WAIT.get() {
+        debug_assert_ne!(
+            std::thread::current().id(),
+            *main,
+            "the main thread waits on itself"
+        );
+        wait(MAIN_THREAD_SIGNAL_HANDLERS_WAIT_BOUND);
+    }
+}
+
+/// `start()`, which starts threads that start no program, run with SIGINT
+/// blocked on the calling thread where this is a bridged child, then its
+/// mask as it was (a SIGINT pending meanwhile then delivered, where the
+/// mask takes it): those threads start with SIGINT blocked, as a thread
+/// inherits the mask of the thread that starts it, leaving it to the main
+/// thread, which a handed-over program's end waits for
+/// ([`wait_for_main_thread_signal_handlers`]). Just `start()` for any
+/// other process.
+pub fn with_sigint_blocked_for_new_threads<T>(start: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    if crate::engine::bridge::accepted().is_some() {
+        // SAFETY: a signal set made empty, then SIGINT added, for this
+        // thread's own mask, put back as it was after `start()`.
+        unsafe {
+            let mut int: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut int);
+            libc::sigaddset(&mut int, libc::SIGINT);
+            let mut was: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, &int, &mut was);
+            let started = start();
+            libc::pthread_sigmask(libc::SIG_SETMASK, &was, std::ptr::null_mut());
+            return started;
+        }
+    }
+    start()
+}
+
+/// How long [`wait_for_stop_note`] waits for the signal handler where a
+/// command `run_with_terminal()` ran ended as a stop to the run would end
+/// it. An end a stop would explain, with no stop behind it, waits all of
+/// it.
+pub(crate) const LENT_STOP_NOTE_WAIT: Duration = Duration::from_millis(100);
+
+/// How long [`wait_for_stop_note`] waits for the signal handler where a
+/// program a bridged run handed over to ended as a stop to the run would
+/// end it. An end a stop would explain, with no stop behind it, waits all
+/// of it.
+pub(crate) const HANDED_OVER_STOP_NOTE_WAIT: Duration = Duration::from_secs(1);
+
+/// Wait up to `bound` for the signal handler to note a stop
+/// ([`stop_noted`]): for a caller whose child just ended as a stop sent to
+/// the whole run ends one, which may have reached this process too and
+/// whose handler a loaded machine has yet to run. That is a SIGTERM, a
+/// hangup, or the exit code a shell gives one ([`LENT_STOP_NOTE_WAIT`]);
+/// and for a program a bridged run handed over to, a SIGINT or 130 too, as
+/// it has no terminal of its own for a Ctrl+C to come from (`process.rs`'s
+/// `handed_over_ended_by_a_stop`, [`HANDED_OVER_STOP_NOTE_WAIT`]). Returns
+/// at once where one is noted.
+pub fn wait_for_stop_note(bound: Duration) {
+    let until = std::time::Instant::now() + bound;
+    while !stop_noted() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// How long [`settle_noted_stop`] waits for the signal watcher.
+const STOP_SETTLE: Duration = Duration::from_secs(1);
+
+/// Where a stop has reached this process ([`stop_noted`], or pending while
+/// blocked, [`blocked_stop_pending`]) but the signal watcher, on another
+/// thread, has yet to cancel `signals`' root: wait for it, up to
+/// [`STOP_SETTLE`], so what is decided next sees the stop. The module docs
+/// list the callers. A Ctrl+C reaches a child in this process's group at
+/// the same moment as this process, and the child's end can beat the
+/// watcher. Returns at once otherwise.
+///
+/// Two gaps are left: a signal that arrives after the root was read and
+/// before the caller acts on it (a few microseconds) is not seen here, and
+/// the stop then reaches what the caller started through its token; and a
+/// signal delivered to a thread whose handler has yet to run is not seen
+/// either (a caller that knows a stop may have come waits for the handler
+/// first, [`wait_for_stop_note`]).
+pub fn settle_noted_stop(signals: &Signals) {
+    let until = std::time::Instant::now() + STOP_SETTLE;
+    while (stop_noted() || blocked_stop_pending())
+        && !signals.root().is_cancelled()
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 
 /// What the operating system asked for. AXL never sees the signal's name;
 /// the kind only picks the conventional exit code of the default ending.
@@ -82,7 +294,10 @@ pub enum Origin {
 }
 
 /// The run's cancellation state: the root token, what the OS asked for, and
-/// the children whose stop sequences are in flight.
+/// the children whose stop sequences are in flight. Spawns on the default
+/// binding after the root is cancelled hang off a token of their own,
+/// `late_spawns`, which the run's wind-down cancels
+/// ([`Signals::cancel_late_spawns`]).
 pub struct Signals {
     root: CancellationToken,
     /// Cancelled when the body is to be ended: the deadline passed, or a
@@ -101,7 +316,14 @@ pub struct Signals {
     /// Running on a recognized CI host, where a bazel client's stop sequence
     /// ends after its second SIGINT (see `children::BAZEL_SIGINT_TICK`).
     on_ci: bool,
+    /// The parent of every default binding handed out once the root is
+    /// cancelled ([`Signals::default_binding`]), cancelled as the run winds
+    /// down ([`Signals::cancel_late_spawns`]).
+    late_spawns: CancellationToken,
     stops: Mutex<Vec<Arc<Stop>>>,
+    /// A child spawned before the stop was let go after it
+    /// ([`Signals::forget`]).
+    child_let_go_since_stop: AtomicBool,
 }
 
 impl std::fmt::Debug for Signals {
@@ -131,7 +353,9 @@ impl Signals {
             group_signalled: AtomicBool::new(false),
             unwinding: AtomicBool::new(false),
             on_ci,
+            late_spawns: CancellationToken::new(),
             stops: Mutex::new(Vec::new()),
+            child_let_go_since_stop: AtomicBool::new(false),
         })
     }
 
@@ -150,13 +374,25 @@ impl Signals {
     /// What a spawn with no explicit `cancellation =` is bound to: the root,
     /// unless it is already cancelled. A process started after the cancel is
     /// cleanup, not part of what was cancelled: it gets a token of its own,
-    /// and the backstop still covers it.
+    /// which is not cancelled with the root but as the run winds down
+    /// ([`Signals::cancel_late_spawns`]), so one still running then never
+    /// outlives the CLI.
     pub fn default_binding(&self) -> CancellationToken {
         if self.root.is_cancelled() {
-            CancellationToken::new()
+            self.late_spawns.child_token()
         } else {
             self.root.clone()
         }
+    }
+
+    /// Start the stop sequence of every process spawned on the default
+    /// binding after the root was cancelled ([`Signals::default_binding`])
+    /// and still running: a cleanup step the task left behind, which
+    /// [`Signals::drain`] then waits on (`engine::wind_down`). One the task
+    /// waited for has ended by then. One bound to `ctx.cancellation.new()`
+    /// is left running: the task chose to keep it out of every cancel.
+    pub fn cancel_late_spawns(&self) {
+        self.late_spawns.cancel();
     }
 
     /// The OS asked the process to stop: cancel the root. Returns how many
@@ -178,10 +414,79 @@ impl Signals {
         self.force.cancel();
     }
 
-    /// Whether any child bound to the root is still alive: what decides how
-    /// long the body gets after a signal before it is ended.
+    /// Whether any child the run tracks is still alive, its exit not yet
+    /// seen.
     pub fn has_live_children(&self) -> bool {
         !self.alive().is_empty()
+    }
+
+    /// Whether the body may still be at work on a child: one alive now
+    /// ([`Signals::has_live_children`]), or one that may have been alive
+    /// when the stop came: spawned before the stop and still tracked, alive
+    /// or exited and not yet let go, or spawned before it and let go after
+    /// it. What decides how long the body gets after a signal before it is
+    /// ended. The stop reaches a child as it reaches this process (the
+    /// terminal's Ctrl+C to the group) or as the root is cancelled, and one
+    /// that ends at once on it can have exited by the time the signal
+    /// watcher looks, while the body is still at work on its end: a build
+    /// drains its events before its wait reaps the client, a task returns
+    /// its child's exit code. A child that exited before the stop and that
+    /// nothing waited on counts too, which only gives a body that ignores
+    /// the stop the longer grace; so does a group leader that exited while
+    /// the rest of its group ran, if bound to the root, which the stop
+    /// cancels, or let go between the stop being noted and the root
+    /// cancelled (one on a token nothing cancelled is otherwise left behind,
+    /// `Stop::left_behind`). Not counted: a child the terminal's Ctrl+C
+    /// ended that a wait reaped before this process's signal handler noted
+    /// the stop ([`stop_noted`]), a window only a loaded machine opens.
+    pub fn had_children_at_stop(&self) -> bool {
+        // The list before the flag: `forget` sets the flag before it takes
+        // the child off the list, so a child let go between the two reads
+        // is in the copy or already in the flag.
+        let stops = self.snapshot();
+        self.child_let_go_since_stop.load(Ordering::SeqCst)
+            || stops
+                .iter()
+                .any(|s| !s.left_behind() && (!s.spawned_after_stop() || s.alive()))
+    }
+
+    /// Whether a bridged child (`Command.bridge()`, a run the TUI shows)
+    /// is still alive, its whole group: one asked to stop runs its own
+    /// ladder, as long as this process's, which the backstop waits out
+    /// rather than cutting it short.
+    pub fn has_live_bridged(&self) -> bool {
+        !self.live_bridged().is_empty()
+    }
+
+    /// The bridged children still alive: picked out before asking whether
+    /// each is alive, which can read every process's `/proc` entry.
+    fn live_bridged(&self) -> Vec<Arc<Stop>> {
+        let bridged: Vec<Arc<Stop>> = self
+            .stops
+            .lock()
+            .map(|stops| stops.iter().filter(|s| s.is_bridged()).cloned().collect())
+            .unwrap_or_default();
+        bridged.into_iter().filter(|s| s.alive()).collect()
+    }
+
+    /// Pass `kind`, the second signal this process got, to each bridged
+    /// child still alive (to its group), before the backstop kills it: a
+    /// second stop ends a bridged run at once, its record ended as a
+    /// stopped run's on its way out (`history::end_forced` in it). How
+    /// many it was passed to.
+    pub fn stop_bridged_again(&self, kind: Kind) -> usize {
+        let bridged = self.live_bridged();
+        for stop in &bridged {
+            stop.stop_again(kind == Kind::Terminate);
+        }
+        bridged.len()
+    }
+
+    /// For each bridged child still alive, when the task first asked it to
+    /// stop (`Child.interrupt()`, `terminate()`), where its own ladder
+    /// starts; None for one not asked yet.
+    pub fn bridged_asked(&self) -> Vec<Option<std::time::Instant>> {
+        self.live_bridged().iter().map(|s| s.asked()).collect()
     }
 
     /// What the OS asked for, if it did.
@@ -245,27 +550,86 @@ impl Signals {
         }
     }
 
+    /// Let go of `stop`, a child that is gone, noting one spawned before the
+    /// stop that is let go after it ([`Signals::had_children_at_stop`]),
+    /// before it leaves the list.
     pub(crate) fn forget(&self, stop: &Arc<Stop>) {
+        self.forget_given_noted(stop, stop_noted());
+    }
+
+    /// [`Signals::forget`], `noted` whether the signal handler has noted a
+    /// stop ([`stop_noted`]). Once the root is cancelled, the child is
+    /// noted as the list's copy would count it: not when left behind
+    /// (`Stop::left_behind`). Before, a stop noted but not yet recorded
+    /// counts it whatever its token: whether it is left behind turns on a
+    /// cancel that has yet to come.
+    pub(crate) fn forget_given_noted(&self, stop: &Arc<Stop>, noted: bool) {
+        let counts = if self.root.is_cancelled() {
+            !stop.left_behind()
+        } else {
+            noted
+        };
+        if !stop.spawned_after_stop() && counts {
+            self.child_let_go_since_stop.store(true, Ordering::SeqCst);
+        }
         if let Ok(mut stops) = self.stops.lock() {
             stops.retain(|s| !Arc::ptr_eq(s, stop));
         }
     }
 
+    /// How many bound children it tracks.
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        self.stops.lock().map(|stops| stops.len()).unwrap_or(0)
+    }
+
     /// The bound children whose stop sequence has begun and not finished:
     /// what process exit waits for.
     pub(crate) fn stopping(&self) -> Vec<Arc<Stop>> {
+        self.snapshot()
+            .into_iter()
+            .filter(|s| s.stopping())
+            .collect()
+    }
+
+    /// The tracked children, copied so they are looked at with the list let
+    /// go: whether one is alive can read every process's `/proc` entry.
+    fn snapshot(&self) -> Vec<Arc<Stop>> {
         self.stops
             .lock()
-            .map(|stops| stops.iter().filter(|s| s.stopping()).cloned().collect())
+            .map(|stops| stops.clone())
             .unwrap_or_default()
     }
 
-    /// Every bound child still alive, for the backstop.
+    /// Every bound child still alive, for the backstop, but for what a
+    /// group leader that exited, reaped or not, left running on a token
+    /// nobody cancelled (see `Stop::left_behind`); a bridged child leading its own group, held
+    /// unreaped once it ended, is never spared so.
     pub(crate) fn alive(&self) -> Vec<Arc<Stop>> {
-        self.stops
-            .lock()
-            .map(|stops| stops.iter().filter(|s| s.alive()).cloned().collect())
-            .unwrap_or_default()
+        self.snapshot()
+            .into_iter()
+            .filter(|s| !s.left_behind() && s.alive())
+            .collect()
+    }
+
+    /// Start the stop sequence of every Bazel client still alive whose token
+    /// was never cancelled (one a task bound to `ctx.cancellation.new()`,
+    /// or that started as the stop came), so the exit's [`Signals::drain`]
+    /// waits on its Ctrl+C sequence rather than leaving the server to run
+    /// on. Only after a stop (`kind`). How many it started.
+    pub fn cancel_unstopped_bazel(&self) -> usize {
+        if self.kind().is_none() {
+            return 0;
+        }
+        let unstopped: Vec<Arc<Stop>> = self
+            .alive()
+            .into_iter()
+            .filter(|s| s.is_bazel() && !s.cancelled())
+            .collect();
+        for stop in &unstopped {
+            stop.cancel();
+        }
+        unstopped.len()
     }
 
     /// Wait until every stop sequence in flight has finished, or `timeout`
@@ -379,10 +743,16 @@ fn token_methods(registry: &mut MethodsBuilder) {
 
     /// Whether this token has been cancelled, by `cancel()` on it or on an
     /// ancestor, or by the operating system for the root. What a loop checks
-    /// on its tick.
+    /// on its tick. A stop the signal handler has noted is read as one: the
+    /// read first waits (up to a second) for the watcher to cancel the root
+    /// ([`settle_noted_stop`]), so a run whose child the same Ctrl+C or
+    /// SIGTERM ended never reads as not stopped.
     #[starlark(attribute)]
     fn cancelled<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
         let token = this.downcast_ref_err::<Token>().into_anyhow_result()?;
+        if !token.inner.is_cancelled() {
+            settle_noted_stop(&token.signals);
+        }
         Ok(token.inner.is_cancelled())
     }
 
@@ -481,12 +851,16 @@ fn cancellation_methods(registry: &mut MethodsBuilder) {
     /// by the shell's convention and the first signal's kind: 143 when that
     /// asked it to terminate (SIGTERM, a hangup), else 130 (Ctrl+C, SIGINT,
     /// or `root.cancel()` with no signal); None while the root is not
-    /// cancelled.
+    /// cancelled, a stop the signal handler noted read as one
+    /// ([`settle_noted_stop`]).
     #[starlark(attribute)]
     fn exit_code<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<i32>> {
         let this = this
             .downcast_ref_err::<Cancellation>()
             .into_anyhow_result()?;
+        if !this.signals.root().is_cancelled() {
+            settle_noted_stop(&this.signals);
+        }
         if !this.signals.root().is_cancelled() {
             return Ok(NoneOr::None);
         }
@@ -561,11 +935,17 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_after_the_cancel_gets_a_token_of_its_own() {
+    fn a_spawn_after_the_cancel_is_cancelled_only_at_exit() {
         let s = Signals::new();
         assert!(!s.default_binding().is_cancelled());
         s.record(Kind::Interrupt, Origin::Process);
-        assert!(!s.default_binding().is_cancelled());
+        let first = s.default_binding();
+        let second = s.default_binding();
+        assert!(!first.is_cancelled());
+        first.cancel();
+        assert!(!second.is_cancelled(), "a token of its own");
+        s.cancel_late_spawns();
+        assert!(second.is_cancelled());
     }
 
     #[cfg(unix)]
@@ -582,12 +962,10 @@ mod tests {
         }
 
         crate::test::default_sigint();
-        let dir = tempfile::tempdir().unwrap();
-        let count = dir.path().join("count");
-        let ready = dir.path().join("ready");
-        let mut child = sigint_client(false, &count, &ready, 1).spawn().unwrap();
+        let (mut cmd, report) = sigint_client(false, 1);
+        let mut child = cmd.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() {
+        while !report.ready() {
             if Instant::now() >= deadline {
                 give_up(&mut child, "the client never installed its SIGINT handler");
             }
@@ -636,21 +1014,40 @@ mod tests {
         }
     }
 
+    /// When [`run_signalled`] records its signal.
+    #[derive(Clone, Copy)]
+    enum When {
+        /// This long after the run starts.
+        After(Duration),
+        /// Once the body has a child alive, checked every 5 ms for up to
+        /// 60 s: for a test whose child must be spawned before the stop,
+        /// however slow the run is to reach it.
+        Spawned,
+    }
+
     /// Run `body` as a task with a post-task hook and a defer that each
     /// append a line, under a private `Signals`. Another thread records
-    /// `kind` after `after`, and forces the body after `force_after` when
+    /// `kind` at `when`, and forces the body after `force_after` when
     /// given, the way the binary's deadline would.
     fn run_signalled(
         body: &str,
         kind: Kind,
-        after: Duration,
+        when: When,
         force_after: Option<Duration>,
     ) -> (anyhow::Result<Option<u8>>, String, Arc<Signals>) {
         let trace = Trace::new();
         let signals = Signals::new();
         let raiser = signals.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(after);
+            match when {
+                When::After(after) => std::thread::sleep(after),
+                When::Spawned => {
+                    let until = std::time::Instant::now() + Duration::from_secs(60);
+                    while !raiser.has_live_children() && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
             raiser.record(kind, Origin::Process);
             if let Some(force_after) = force_after {
                 std::thread::sleep(force_after);
@@ -685,7 +1082,7 @@ t = task(implementation = _impl)
         (result, trace.read(), signals)
     }
 
-    const SOON: Duration = Duration::from_millis(200);
+    const SOON: When = When::After(Duration::from_millis(200));
     const DEADLINE: Option<Duration> = Some(Duration::from_millis(300));
 
     #[test]
@@ -734,7 +1131,7 @@ return 1"#,
 status = c.wait()
 return 3 if status.signal == 2 else 4"#,
             Kind::Interrupt,
-            SOON,
+            When::Spawned,
             None,
         );
         assert_eq!(
@@ -758,7 +1155,7 @@ return 0"#,
                 pidfile.path
             ),
             Kind::Interrupt,
-            SOON,
+            When::Spawned,
             None,
         );
         assert_eq!(result.expect("run_task"), Some(0));
@@ -796,6 +1193,39 @@ for _tick in sleep_iter(20):
         assert_eq!(result.expect("run_task"), Some(130));
         assert_eq!(trace, "post:130\ndefer\n");
         assert_eq!(out.read(), "cleanup:0:None\n");
+    }
+
+    /// A process spawned after the cancel and left running when the task
+    /// ends is stopped as the run winds down rather than outliving it.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_spawned_after_the_cancel_and_left_running_is_stopped_at_the_end() {
+        let pidfile = Trace::new();
+        let (result, _, _) = run_signalled(
+            &format!(
+                r#"for _tick in sleep_iter(10):
+    if ctx.cancellation.root.cancelled:
+        break
+c = ctx.std.process.command("sleep").arg("300").spawn()
+ctx.std.fs.try_append("{}", str(c.id))
+return 130"#,
+                pidfile.path
+            ),
+            Kind::Interrupt,
+            SOON,
+            None,
+        );
+        let pid: u32 = pidfile.read().trim().parse().expect("pid");
+        let exited = bazel::process::signal::has_exited(pid);
+        if !exited {
+            // SAFETY: a signal to the `sleep` this test's task started.
+            unsafe { nix::libc::kill(pid as i32, nix::libc::SIGKILL) };
+        }
+        assert!(
+            exited,
+            "the sleep spawned after the cancel outlived the run"
+        );
+        assert_eq!(result.expect("run_task"), Some(130));
     }
 
     /// After `wait()` the pid may belong to someone else: a signal goes nowhere.

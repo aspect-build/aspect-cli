@@ -1,0 +1,37 @@
+"""Words as a POSIX shell reads them: `shell_quote` writes one so a shell
+reads it back as it is; `is_name_char` tells what a variable's name holds."""
+
+load("./text.axl", "has_unsafe_chars", "is_unsafe_char", "utf8_bytes_escaped")
+
+def is_name_char(c: str, first: bool = False) -> bool:
+    """Whether `c` goes in a shell variable's name (`[A-Za-z_][A-Za-z0-9_]*`):
+    an ASCII letter or `_`, or, unless `first` (the name's first character),
+    a digit."""
+    return c == "_" or ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or (not first and "0" <= c and c <= "9")
+
+def shell_quote(s: str, home: bool = False) -> str:
+    """`s` as one shell word: as it is when it holds nothing a shell would
+    reinterpret, else single-quoted. A leading `~` is quoted too (`'~/z'`),
+    so a word pasted back is the word that ran, not one the shell expands;
+    with `home`, for a path the CLI shortened itself (`~/repo`), a leading
+    `~/` stays outside the quotes, so the shell expands it back.
+
+    A word with characters a terminal would act on or hide is written as
+    `$'…'` with each of them as its UTF-8 bytes (`\\xHH`): shown safely, and
+    read back by any shell as the word it is, where plain quotes around an
+    escape would name something else. A quote and `!` are bytes too, so
+    interactive history expansion has nothing to act on."""
+    if not s:
+        return "''"
+    if home and s == "~":
+        return s
+    tilde = "~/" if home and s.startswith("~/") else ""
+    rest = s[len(tilde):]
+    if has_unsafe_chars(rest):
+        return tilde + "$'" + "".join([
+            "\\\\" if ch == "\\" else utf8_bytes_escaped(ch) if is_unsafe_char(ch) or ch in "'!" else ch
+            for ch in rest.elems()
+        ]) + "'"
+    if not rest or (not rest.startswith("=") and all([ch.isalnum() or ch in "-_./:@%+=," for ch in rest.elems()])):
+        return s
+    return tilde + "'" + rest.replace("'", "'\\''") + "'"

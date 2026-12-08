@@ -14,6 +14,11 @@ _GO = "https://aspect.build/go/"
 
 INSTALL_URL = _GO + "install"
 INSTALL_LINK_MARKDOWN = "[aspect.build/go/install](" + INSTALL_URL + ")"
+
+# The CLI's docs and its source, as the TUI's welcome card links them.
+CLI_DOCS_URL = _GO + "cli"
+CLI_GITHUB_URL = "https://github.com/aspect-build/aspect-cli"
+
 CLI_LOGIN_URL = _GO + "cli-login"
 CLI_DELIVERY_STATE_URL = _GO + "cli-delivery-state"
 CLI_TIPS_SILENCE_URL = _GO + "cli-tips-silence"

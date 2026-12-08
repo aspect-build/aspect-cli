@@ -852,6 +852,28 @@ fn discovery_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// How long one request of a token refresh (the grant, or a tenant switch) may
+/// take. A refresh runs under the credential store's lock ([`renew_stored`]),
+/// so an unbounded request at a provider that stopped answering would hold
+/// every other caller on the machine for the OS connect timeout, minutes on
+/// macOS. With discovery's [`DISCOVERY_TIMEOUT`] before it, it stays inside
+/// Bazel's default `--credential_helper_timeout` of 10s, so a stalled provider
+/// fails with its own error rather than a killed helper. As much of that as
+/// allows a second to spare, for a token proxy in a busy deployment.
+const REFRESH_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(6)
+};
+
+/// A client for a token refresh's requests, bounded by [`REFRESH_TIMEOUT`].
+fn refresh_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(REFRESH_TIMEOUT)
+        .build()
+        .unwrap_or_default()
+}
+
 /// Path of the discovery document a deployment serves (RFC 9728, OAuth 2.0
 /// Protected Resource Metadata). Both the remote-cache and BES edges serve it.
 const PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
@@ -1675,14 +1697,16 @@ fn remove_deployment_at(
 /// Clear `deployment`'s stored credential in every profile: once it is no
 /// longer configured, no identity has anything left to say to it.
 fn forget_deployment_credentials(deployment: &str) -> anyhow::Result<()> {
-    let mut all = load_all_credentials()?;
+    let store = CredentialStore::resolve()?;
+    let _lock = lock_store(&store);
+    let mut all: AllCredentials = store.load_all()?;
     let mut changed = false;
     for entries in all.values_mut() {
         changed |= entries.remove(deployment).is_some();
     }
     if changed {
         all.retain(|_, entries| !entries.is_empty());
-        save_all_credentials(&all)?;
+        store.save_all(&all)?;
     }
     Ok(())
 }
@@ -1937,8 +1961,48 @@ fn load_all_credentials() -> anyhow::Result<AllCredentials> {
     CredentialStore::resolve()?.load_all()
 }
 
+/// Replace every stored credential with `map`, under the store's lock.
 fn save_all_credentials(map: &AllCredentials) -> anyhow::Result<()> {
-    CredentialStore::resolve()?.save_all(map)
+    let store = CredentialStore::resolve()?;
+    let _lock = lock_store(&store);
+    store.save_all(map)
+}
+
+/// The store's writers' lock, held until dropped: a process-wide mutex, then an
+/// exclusive `flock` beside the store ([`CredentialStore::lock_anchor`]) for
+/// every other process. Every read-modify-write of the store holds it, because
+/// each one rewrites the whole map: two unlocked writers lose one another's
+/// change, and a refresh that loses its rotated refresh token loses the session.
+///
+/// The mutex serializes this process's threads (an MCP server's parallel tool
+/// calls) where no `flock` can be taken (Windows; some NFS and FUSE homes),
+/// which, as for `~/.aspect/config.json`, go on without one rather than fail.
+/// Not re-entrant: a holder calls the `_in` functions, which take none.
+struct StoreLock {
+    _file: Option<crate::user_config::FileLock>,
+    _thread: std::sync::MutexGuard<'static, ()>,
+}
+
+fn lock_store(store: &CredentialStore) -> StoreLock {
+    static THREADS: Mutex<()> = Mutex::new(());
+    let thread = THREADS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = store
+        .lock_anchor()
+        .map_err(|e| e.to_string())
+        .and_then(|anchor| {
+            if let Some(dir) = anchor.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            crate::user_config::lock(&anchor)
+        })
+        .inspect_err(|e| crate::trace!("credential store used without a lock: {e}"))
+        .ok();
+    StoreLock {
+        _file: file,
+        _thread: thread,
+    }
 }
 
 /// The credentials filed under `profile`, empty when it holds none.
@@ -2039,18 +2103,44 @@ fn store_credential(
     deployment: &str,
     entry: CredentialsEntry,
 ) -> anyhow::Result<()> {
-    let mut all = load_all_credentials()?;
+    let store = CredentialStore::resolve()?;
+    let _lock = lock_store(&store);
+    store_credential_in(&store, profile, deployment, entry)
+}
+
+/// [`store_credential`] into `store`, whose lock the caller holds.
+fn store_credential_in(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+    entry: CredentialsEntry,
+) -> anyhow::Result<()> {
+    let mut all = store.load_all()?;
     insert_credential(&mut all, profile, deployment, entry);
-    save_all_credentials(&all)
+    store.save_all(&all)
+}
+
+/// `profile`'s credential for `deployment` in `store`.
+fn credential_in(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+) -> anyhow::Result<Option<CredentialsEntry>> {
+    let mut all: AllCredentials = store.load_all()?;
+    Ok(all
+        .get_mut(profile)
+        .and_then(|entries| entries.remove(deployment)))
 }
 
 /// Clear `profile`'s credential for `deployment`. Returns whether there was one.
 fn forget_credential(profile: &str, deployment: &str) -> anyhow::Result<bool> {
-    let mut all = load_all_credentials()?;
+    let store = CredentialStore::resolve()?;
+    let _lock = lock_store(&store);
+    let mut all = store.load_all()?;
     if !remove_credential(&mut all, profile, deployment) {
         return Ok(false);
     }
-    save_all_credentials(&all)?;
+    store.save_all(&all)?;
     Ok(true)
 }
 
@@ -2701,6 +2791,31 @@ struct HttpRefusal {
 }
 
 impl HttpRefusal {
+    /// The error the body names, and nothing else of it: an RFC 6749 §5.2
+    /// `error` with its `error_description`, or the `errors` list some issuers
+    /// send instead (`{"errors": ["Refresh token is not valid"]}`).
+    fn named_error(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Body {
+            error: Option<String>,
+            error_description: Option<String>,
+            #[serde(default)]
+            errors: Vec<serde_json::Value>,
+        }
+        let body = serde_json::from_str::<Body>(&self.body).ok()?;
+        let named = match (body.error, body.error_description) {
+            (Some(code), Some(description)) => format!("{code}: {description}"),
+            (Some(code), None) => code,
+            (None, _) => body
+                .errors
+                .iter()
+                .filter_map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        (!named.is_empty()).then_some(named)
+    }
+
     /// The OAuth error code of an RFC 6749 §5.2 error body, `{"error": "..."}`.
     fn oauth_error(&self) -> Option<String> {
         #[derive(Deserialize)]
@@ -3206,10 +3321,10 @@ enum RefreshFailure {
     /// CLI session never silently crosses into another organization.
     TenantChanged { was: String, now: String },
     /// The refresh itself failed: a revoked or expired refresh token, a network
-    /// error, a response with no usable bearer. The cause goes to the runtime
-    /// log (`ASPECT_DEBUG=1`) where it happened; the user is told to log in
-    /// again.
-    Failed,
+    /// error, a response with no usable bearer. Carries why, as the issuer or
+    /// the network put it, which the message shows beside the login that fixes
+    /// it.
+    Failed(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
     TokenEndpoint(String),
@@ -3223,7 +3338,10 @@ impl RefreshFailure {
             RefreshFailure::TenantChanged { was, now } => {
                 tenant_changed_message(deployment, was, now)
             }
-            RefreshFailure::Failed => session_expired_message(deployment),
+            RefreshFailure::Failed(why) => format!(
+                "session expired, and renewing it failed: {why}\n\nRun `{}` to re-authenticate.",
+                login_hint(deployment)
+            ),
             RefreshFailure::TokenEndpoint(why) => format!(
                 "the stored session cannot be refreshed: {why}\n\nRun `{}` to re-authenticate.",
                 login_hint(deployment)
@@ -3251,7 +3369,7 @@ async fn refresh_access_token(
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let failed = |cause: anyhow::Error| {
         crate::trace!("refreshing the stored credential failed: {cause:#}");
-        RefreshFailure::Failed
+        RefreshFailure::Failed(refresh_failure_reason(&cause))
     };
     let (auth_domain, client_id) = entry.refresh_target().map_err(failed)?;
     let recorded = entry
@@ -3275,6 +3393,102 @@ async fn refresh_access_token(
     }
     refreshed.issuer_kind = issuer_kind;
     Ok(refreshed)
+}
+
+/// Why a refresh failed, for its message, which reaches CI logs: for a refusal,
+/// its status and the error the issuer named, never the rest of its body,
+/// which some issuers fill with a page or account details; otherwise `cause`.
+/// One line, cut short.
+fn refresh_failure_reason(cause: &anyhow::Error) -> String {
+    const LIMIT: usize = 200;
+    let reason = match cause.downcast_ref::<HttpRefusal>() {
+        Some(refusal) => match refusal.named_error() {
+            Some(named) => format!("{} (HTTP {}): {named}", refusal.what, refusal.status),
+            None => format!("{} (HTTP {})", refusal.what, refusal.status),
+        },
+        None => format!("{cause:#}"),
+    };
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    match reason.char_indices().nth(LIMIT) {
+        Some((cut, _)) => format!("{}…", &reason[..cut]),
+        None => reason,
+    }
+}
+
+/// Refresh `entry`, filed under `deployment`, against the token endpoint that
+/// deployment vouches for ([`token_endpoint_owner`]). Worked out from the entry
+/// being refreshed, which under [`renew_stored`]'s lock may be a newer one than
+/// the caller first read.
+fn refresh_filed(
+    entry: &CredentialsEntry,
+    deployment: &str,
+) -> Result<CredentialsEntry, RefreshFailure> {
+    let owner = token_endpoint_owner(entry, deployment)
+        .map_err(|e| RefreshFailure::Failed(refresh_failure_reason(&e)))?;
+    block_on(refresh_access_token(entry, owner.as_ref()))
+}
+
+/// Renew `(profile, deployment)`'s expired credential in `store` once, however
+/// many callers find it expired together, with `refresh` ([`refresh_access_token`]).
+///
+/// Refresh tokens are commonly single-use: each grant rotates the token, and the
+/// issuer refuses the one it replaced. Callers that each found the credential
+/// expired and each spent the same refresh token would all but one fail, and
+/// report a session that is in fact fine as expired. That is the first build
+/// after expiry, whose credential helpers Bazel runs in parallel, and an MCP
+/// server's parallel tool calls. So this holds the store's lock
+/// ([`lock_store`]) and reads the credential again under it: when another caller
+/// renewed it meanwhile, that credential is the answer and nothing is sent.
+///
+/// A refused grant is checked against the store once more before it counts: a
+/// writer that takes no lock (an older CLI) may have spent the token, and stored
+/// its successor, first. A successor still current is used; one that has expired
+/// too is refreshed, once.
+///
+/// `None` when the credential is gone (logged out meanwhile).
+fn renew_stored(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+    refresh: impl Fn(&CredentialsEntry) -> Result<CredentialsEntry, RefreshFailure>,
+) -> anyhow::Result<Option<Result<CredentialsEntry, RefreshFailure>>> {
+    let _lock = lock_store(store);
+    let Some(current) = credential_in(store, profile, deployment)? else {
+        return Ok(None);
+    };
+    match classify_token(&current) {
+        TokenAction::Use => return Ok(Some(Ok(current))),
+        TokenAction::Expired => {
+            return Ok(Some(Err(RefreshFailure::Failed(
+                "this login holds no refresh token".to_string(),
+            ))));
+        }
+        TokenAction::Refresh => {}
+    }
+    let mut attempt = current;
+    for retried in [false, true] {
+        let failure = match refresh(&attempt) {
+            Ok(fresh) => {
+                store_credential_in(store, profile, deployment, fresh.clone())?;
+                return Ok(Some(Ok(fresh)));
+            }
+            Err(failure @ RefreshFailure::Failed(_)) if !retried => failure,
+            Err(failure) => return Ok(Some(Err(failure))),
+        };
+        let Some(now) = credential_in(store, profile, deployment)? else {
+            return Ok(None);
+        };
+        if now.refresh_token == attempt.refresh_token {
+            return Ok(Some(Err(failure)));
+        }
+        crate::trace!("the refresh token was spent outside this lock; using its successor");
+        match classify_token(&now) {
+            TokenAction::Use => return Ok(Some(Ok(now))),
+            TokenAction::Refresh => attempt = now,
+            TokenAction::Expired => return Ok(Some(Err(failure))),
+        }
+    }
+    unreachable!("the second attempt always returns")
 }
 
 /// How many times a refresh that landed in another tenant sets the default back
@@ -3339,13 +3553,13 @@ async fn refresh_with_grant(
     token_url: &str,
     client_id: &str,
 ) -> anyhow::Result<CredentialsEntry> {
-    let token_resp: TokenResponse = post_form(
-        token_url,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &entry.refresh_token),
-            ("client_id", client_id),
-        ],
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", entry.refresh_token.as_str()),
+        ("client_id", client_id),
+    ];
+    let token_resp: TokenResponse = send_json(
+        refresh_client().post(token_url).form(&form),
         "token refresh",
     )
     .await?;
@@ -3362,7 +3576,7 @@ async fn set_default_tenant(
     tenant_id: &str,
 ) -> anyhow::Result<()> {
     send_ok(
-        reqwest::Client::new()
+        refresh_client()
             .put(tenant_api_url(auth_domain, TENANT_API_SWITCH_PATH))
             .bearer_auth(bearer)
             .json(&serde_json::json!({ "tenantId": tenant_id })),
@@ -3573,11 +3787,14 @@ pub fn resolve_access_token(profile: &str, deployment: &str) -> anyhow::Result<O
         TokenAction::Use => Ok(Some(entry.access_token)),
         TokenAction::Expired => Err(anyhow::anyhow!(session_expired_message(deployment))),
         TokenAction::Refresh => {
-            let owner = token_endpoint_owner(&entry, deployment)?;
-            let refreshed = block_on(refresh_access_token(&entry, owner.as_ref()))
-                .map_err(|failure| anyhow::anyhow!(failure.message(deployment)))?;
-            store_credential(profile, deployment, refreshed.clone())?;
-            Ok(Some(refreshed.access_token))
+            let renewed = renew_stored(&CredentialStore::resolve()?, profile, deployment, |e| {
+                refresh_filed(e, deployment)
+            })?;
+            match renewed {
+                None => Ok(None),
+                Some(Ok(fresh)) => Ok(Some(fresh.access_token)),
+                Some(Err(failure)) => Err(anyhow::anyhow!(failure.message(deployment))),
+            }
         }
     }
 }
@@ -4942,23 +5159,29 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         // later 401s.
         let entry = match classify_token(&entry) {
             TokenAction::Use => entry,
-            TokenAction::Refresh => match block_on(refresh_access_token(
-                &entry,
-                token_endpoint_owner(&entry, &deployment)?.as_ref(),
-            )) {
-                Ok(refreshed) => {
-                    store_credential(&profile, &deployment, refreshed.clone())?;
-                    refreshed
+            TokenAction::Refresh => {
+                let renewed = best_effort(
+                    renew_stored(&CredentialStore::resolve()?, &profile, &deployment, |e| {
+                        refresh_filed(e, &deployment)
+                    }),
+                    required,
+                    || None,
+                )?;
+                match renewed {
+                    Some(Ok(fresh)) => fresh,
+                    None => return Ok(values::Value::new_none()),
+                    Some(Err(
+                        failure @ (RefreshFailure::TenantChanged { .. }
+                        | RefreshFailure::TokenEndpoint(_)),
+                    )) => {
+                        return Err(TaskExit::error(failure.message(&deployment)).into());
+                    }
+                    Some(Err(_)) if !required => return Ok(values::Value::new_none()),
+                    Some(Err(failure)) => {
+                        return Err(anyhow::anyhow!(failure.message(&deployment)));
+                    }
                 }
-                Err(
-                    failure @ (RefreshFailure::TenantChanged { .. }
-                    | RefreshFailure::TokenEndpoint(_)),
-                ) => {
-                    return Err(TaskExit::error(failure.message(&deployment)).into());
-                }
-                Err(_) if !required => return Ok(values::Value::new_none()),
-                Err(_) => return Err(anyhow::anyhow!(session_expired_message(&deployment))),
-            },
+            }
             TokenAction::Expired if !required => return Ok(values::Value::new_none()),
             TokenAction::Expired => {
                 return Err(anyhow::anyhow!(session_expired_message(&deployment)));
@@ -8108,10 +8331,17 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("set ASPECT_API_TOKEN_ACME."), "{msg}");
-        // Any other failure keeps the plain expiry message.
-        assert_eq!(
-            RefreshFailure::Failed.message("acme"),
-            session_expired_message("acme")
+        // Any other failure says why beside the login that fixes it.
+        let msg = RefreshFailure::Failed("token refresh failed (HTTP 401)".into()).message("acme");
+        assert!(
+            msg.starts_with(
+                "session expired, and renewing it failed: token refresh failed (HTTP 401)"
+            ),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("`aspect auth login --deployment acme`"),
+            "{msg}"
         );
     }
 
@@ -8574,6 +8804,341 @@ mod tests {
         );
     }
 
+    /// An issuer whose refresh tokens are single-use, as Frontegg's are: a grant
+    /// for the current token mints `r<n>` and a bearer good for years; any other
+    /// token is refused with 401. Serves until dropped, one request per
+    /// connection, and counts the grants it received, refused or not.
+    struct RotatingIssuer {
+        address: std::net::SocketAddr,
+        grants: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        server: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl RotatingIssuer {
+        fn start(first_token: &str) -> Self {
+            use std::io::Write;
+            use std::sync::atomic::Ordering;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let grants = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server = std::thread::spawn({
+                let (grants, stop) = (grants.clone(), stop.clone());
+                let mut valid = first_token.to_string();
+                let mut minted = 0;
+                move || {
+                    for stream in listener.incoming() {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let mut stream = stream.unwrap();
+                        let request = MockIssuer::read_request(&mut stream);
+                        let (status, body) = match request.path.as_str() {
+                            "/oauth/token" => {
+                                grants.fetch_add(1, Ordering::SeqCst);
+                                let sent = request
+                                    .body
+                                    .split('&')
+                                    .find_map(|kv| kv.strip_prefix("refresh_token="))
+                                    .unwrap_or_default()
+                                    .to_string();
+                                if sent == valid {
+                                    minted += 1;
+                                    let n = minted;
+                                    valid = format!("r{n}");
+                                    let bearer = jwt_with_payload(&format!(
+                                        r#"{{"tenantId":"t1","exp":4102444800,"n":{n}}}"#
+                                    ));
+                                    (
+                                        200,
+                                        format!(
+                                            r#"{{"access_token":"{bearer}","refresh_token":"{valid}"}}"#
+                                        ),
+                                    )
+                                } else {
+                                    (401, r#"{"errors":["Refresh token is not valid"]}"#.into())
+                                }
+                            }
+                            _ => (404, String::new()),
+                        };
+                        let reason = if status == 200 { "OK" } else { "Other" };
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                }
+            });
+            RotatingIssuer {
+                address,
+                grants,
+                stop,
+                server: Some(server),
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}", self.address)
+        }
+
+        fn grants(&self) -> usize {
+            self.grants.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for RotatingIssuer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.address);
+            if let Some(server) = self.server.take() {
+                let _ = server.join();
+            }
+        }
+    }
+
+    /// A file store in a temp dir holding `entries` as the `default` profile.
+    fn file_store(
+        dir: &tempfile::TempDir,
+        entries: &[(&str, CredentialsEntry)],
+    ) -> CredentialStore {
+        let store = CredentialStore::File(dir.path().join("credentials.json"));
+        let mut all = AllCredentials::new();
+        for (deployment, entry) in entries {
+            insert_credential(&mut all, "default", deployment, entry.clone());
+        }
+        store.save_all(&all).unwrap();
+        store
+    }
+
+    /// What `callers` threads renewing `deployment` together get back.
+    fn renew_together(
+        store: &CredentialStore,
+        callers: usize,
+        deployment: &str,
+    ) -> Vec<Result<CredentialsEntry, RefreshFailure>> {
+        let barrier = std::sync::Barrier::new(callers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..callers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        renew_stored(store, "default", deployment, |e| {
+                            current_thread_runtime().block_on(refresh_access_token(e, None))
+                        })
+                        .unwrap()
+                        .expect("the credential is still stored")
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    }
+
+    #[test]
+    fn callers_that_find_the_token_expired_together_renew_it_once() {
+        // The first build after expiry: Bazel runs the credential helper for many
+        // requests at once, each finding the same expired token. With single-use
+        // refresh tokens, every caller but the first used to be refused and
+        // report the session expired.
+        let issuer = RotatingIssuer::start("refresh-token");
+        let dir = tempfile::tempdir().unwrap();
+        let stored = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stored)]);
+
+        let results = renew_together(&store, 8, "acme");
+
+        let tokens: std::collections::BTreeSet<_> = results
+            .into_iter()
+            .map(|r| r.expect("every caller gets a credential").access_token)
+            .collect();
+        assert_eq!(tokens.len(), 1, "every caller gets the one renewed token");
+        assert_eq!(issuer.grants(), 1, "one grant is sent, so none is refused");
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "r1");
+        assert!(!is_expired_jwt(&kept));
+    }
+
+    #[test]
+    fn renewals_of_two_deployments_keep_both_rotated_tokens() {
+        // Each renewal rewrites the whole store. Unlocked, one deployment's write
+        // could put back the other's spent refresh token, losing that session.
+        let (a, b) = (
+            RotatingIssuer::start("refresh-token"),
+            RotatingIssuer::start("refresh-token"),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(
+            &dir,
+            &[
+                ("a", stored_entry(&a.url(), "t1", IssuerKind::Oidc)),
+                ("b", stored_entry(&b.url(), "t1", IssuerKind::Oidc)),
+            ],
+        );
+
+        std::thread::scope(|scope| {
+            for deployment in ["a", "b"] {
+                let store = &store;
+                scope.spawn(move || {
+                    for r in renew_together(store, 4, deployment) {
+                        r.unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!((a.grants(), b.grants()), (1, 1));
+        for deployment in ["a", "b"] {
+            let kept = credential_in(&store, "default", deployment)
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.refresh_token, "r1", "{deployment}");
+        }
+    }
+
+    #[test]
+    fn a_refused_grant_uses_a_successor_stored_outside_the_lock() {
+        // An older CLI, which takes no lock, spent the refresh token and stored
+        // what it got: the refusal is the race, not a dead session.
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale.clone())]);
+        let mut successor = stale.clone();
+        successor.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
+        successor.refresh_token = "r1".into();
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let renewed = renew_stored(&store, "default", "acme", |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            store_credential_in(&store, "default", "acme", successor.clone()).unwrap();
+            Err(RefreshFailure::Failed("refused".into()))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(renewed.access_token, successor.access_token);
+        assert_eq!(calls.into_inner(), 1, "a current successor needs no grant");
+    }
+
+    #[test]
+    fn a_refused_grant_with_nothing_newer_stored_fails_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale)]);
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let renewed = renew_stored(&store, "default", "acme", |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(RefreshFailure::Failed("refused".into()))
+        })
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(
+            renewed.unwrap_err(),
+            RefreshFailure::Failed("refused".into())
+        );
+        assert_eq!(calls.into_inner(), 1, "the same token is not sent twice");
+    }
+
+    #[test]
+    fn a_credential_renewed_or_removed_meanwhile_sends_no_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut current = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        current.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
+        let store = file_store(&dir, &[("acme", current.clone())]);
+        let never = |_: &CredentialsEntry| -> Result<CredentialsEntry, RefreshFailure> {
+            panic!("no grant should be sent")
+        };
+
+        let renewed = renew_stored(&store, "default", "acme", never)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(renewed.access_token, current.access_token);
+
+        // Logged out meanwhile: nothing to renew, and nothing written back.
+        assert!(
+            renew_stored(&store, "default", "gone", never)
+                .unwrap()
+                .is_none()
+        );
+        assert!(credential_in(&store, "default", "gone").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_refresh_failure_reason_is_one_bounded_line() {
+        let cause = anyhow::anyhow!("token refresh failed (HTTP 401):\n  {}", "x".repeat(1000));
+        let reason = refresh_failure_reason(&cause);
+        assert!(!reason.contains('\n'));
+        assert!(reason.starts_with("token refresh failed (HTTP 401): xxx"));
+        assert!(reason.chars().count() <= 201, "{}", reason.len());
+    }
+
+    #[test]
+    fn a_refusal_is_reported_by_status_and_named_error_alone() {
+        let refusal = |status: u16, body: &str| -> anyhow::Error {
+            HttpRefusal {
+                what: "token refresh".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                body: body.into(),
+            }
+            .into()
+        };
+        assert_eq!(
+            refresh_failure_reason(&refusal(
+                400,
+                r#"{"error":"invalid_grant","error_description":"The refresh token is invalid or expired.","user":"someone@example.com"}"#
+            )),
+            "token refresh (HTTP 400 Bad Request): invalid_grant: The refresh token is invalid or expired."
+        );
+        assert_eq!(
+            refresh_failure_reason(&refusal(
+                401,
+                r#"{"errors":["Refresh token is not valid"]}"#
+            )),
+            "token refresh (HTTP 401 Unauthorized): Refresh token is not valid"
+        );
+        // A page, or JSON naming no error: the status alone, none of the body.
+        let page = refresh_failure_reason(&refusal(
+            502,
+            "<html>gateway for someone@example.com</html>",
+        ));
+        assert_eq!(page, "token refresh (HTTP 502 Bad Gateway)");
+        assert_eq!(
+            refresh_failure_reason(&refusal(403, r#"{"tenant":"t1"}"#)),
+            "token refresh (HTTP 403 Forbidden)"
+        );
+    }
+
+    #[test]
+    fn a_provider_that_stops_answering_fails_the_refresh_in_bounded_time() {
+        // The refresh runs under the store's lock: an unbounded request would hold
+        // every other caller on the machine until the OS gave up on it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().take(2) {
+                held.push(stream);
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let entry = stored_entry(&format!("http://{address}"), "t1", IssuerKind::Oidc);
+
+        let started = Instant::now();
+        let failure = current_thread_runtime()
+            .block_on(refresh_access_token(&entry, None))
+            .unwrap_err();
+
+        assert!(matches!(failure, RefreshFailure::Failed(_)), "{failure:?}");
+        let bound = DISCOVERY_TIMEOUT + REFRESH_TIMEOUT + Duration::from_secs(2);
+        assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
+    }
+
     #[test]
     fn a_failed_grant_is_reported_as_a_plain_failure() {
         let issuer = MockIssuer::start(2, |request| match request.path.as_str() {
@@ -8585,7 +9150,13 @@ mod tests {
         let failure = current_thread_runtime()
             .block_on(refresh_access_token(&entry, None))
             .unwrap_err();
-        assert_eq!(failure, RefreshFailure::Failed);
+        let RefreshFailure::Failed(why) = failure else {
+            panic!("expected a plain failure, got {failure:?}");
+        };
+        assert!(
+            why.contains("HTTP 401") && why.contains("invalid_grant"),
+            "{why}"
+        );
         issuer.finish();
     }
 

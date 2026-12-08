@@ -192,9 +192,9 @@ Multiple handlers chain in registration order — handler N sees handler N-1's p
 | **`TipsTrait`**              | [private/lib/tips.axl](private/lib/tips.axl)                                              | `tip_suggestion`, `rules`                                                                                   | ✅ Clean. A hook list and a registration list of `tip_rule(...)` values that config and features append to, like `output_stages`: it registers values rather than setting a knob. Tip state lives on the private `_TipsTrait`, reached through the `tips` wrapper. |
 | **`Worktrees`**              | [private/lib/worktrees_trait.axl](private/lib/worktrees_trait.axl)                        | `score_slot`                                                                                                | ✅ Clean. Hook list only. |
 | **`_WorktreePoolSettings`**  | [private/lib/worktrees_trait.axl](private/lib/worktrees_trait.axl)                        | `max_slots`, `abandoned_grace_hours`, `max_idle_days`                                                       | ✅ Clean. Private settings written only by the `WorktreePool` feature from its options; the worktree tasks read it through `worktree_pool`. |
-| **`_ConsoleSettings`**      | [private/lib/console_settings.axl](private/lib/console_settings.axl)                    | `recap_max`                                                                                                 | ✅ Clean. Private settings written only by the `Console` feature from `--console:recap-max`; the failure summary's callers (the console's and the `Dashboard`'s) read it through `console_settings`. |
+| **`_ConsoleSettings`**      | [private/lib/console_settings.axl](private/lib/console_settings.axl)                    | `recap_max`                                                                                                 | ✅ Clean. Private settings written only by the `Console` feature from `--console:recap-max`; the failure summary's callers (the console's and the TUI's) read it through `console_settings`. |
 | **`_BuildEventsSettings`**  | [private/lib/build_events_settings.axl](private/lib/build_events_settings.axl)            | `max_retries`, `retry_min_delay`, `retry_max_buffer_bytes`, `timeout`, `max_event_bytes`                    | ✅ Clean. Private settings written only by the `BuildEvents` feature from its options, read through `build_events_settings` by `grpc_sink` ([bazel/build_events.axl](bazel/build_events.axl)), so every gRPC sink a task streams to carries them. |
-| **`_HistorySettings`**      | [private/lib/history_settings.axl](private/lib/history_settings.axl)                      | `default_tasks`                                                                                             | ✅ Clean. Private settings written only by the `History` feature from its options, read through `history_settings.default_filter` by `aspect history list`, so the default listing follows `ctx.std.history.default_filter`'s rule. |
+| **`_HistorySettings`**      | [private/lib/history_settings.axl](private/lib/history_settings.axl)                      | `main_tasks`                                                                                                | ✅ Clean. Private settings written only by the `History` feature from its options, read through `history_settings.default_filter` by `aspect history list`, so the default listing follows `ctx.std.history.default_filter`'s rule. |
 | **`LintTrait`**              | [lint.axl](lint.axl)                                                      | `lint_start`, `lint_report`, `lint_patch`, `lint_end` | ✅ Clean. Hook lists. The change set reaches `lint_start` as a `LintStartInfo` argument, and `lint_end` hooks return a `LintEndResult` (suggestion records, comment URLs) that the task merges into `data["lint"]`. |
 
 > **Note:** All public traits are re-exported from [`traits.axl`](traits.axl) for user `config.axl` ergonomics (`load("@aspect//:traits.axl", ...)`). Internal modules load from the owning module directly — the facade is a user-facing convenience, not the source of truth.
@@ -564,6 +564,10 @@ data = {
   │                                    # each entry has {attempt,      │
   │                                    # exit_code, sink_invocation_id,│
   │                                    # bazel: <full bazel sub-dict>} │
+  │ "bazel_exit_code":           0,    # Bazel client's exit code once │
+  │                                    # it exited; names a failed     │
+  │                                    # run's cause                   │
+  │                                    # (`_EXIT_CODE_LABELS`)         │
   └────────────────────────────────────────────────────────────────────┘
 
   ┌─ Bazel state (BES-derived) ────────────────────────────────────────┐
@@ -751,7 +755,7 @@ def config(ctx: ConfigContext):
     ))
 ```
 
-**Name your kinds.** A log carries one entry per spawn *plus* one per file, directory, input set and runfiles tree: 10k-50k entries on a medium build, where only a few hundred are spawns. `ExecLogHook.kinds` becomes the `kinds` of the hooks' handle (`bazel.execution_log._hook_iterator(kinds = ...)`, `iterator`'s private twin, which beside the caller's own execution log ends without the warning a task's own iterator gets), which filters by payload tag **in Rust**, before an entry is turned into a Starlark value. `kinds = []` means every kind and should be rare. `ExecLogHook.file_paths` narrows the `file` entries the same way, to those whose path contains one of its strings (the Dashboard asks for `/testlogs/`). When several hooks are registered the runtime is given the union, and dispatch re-checks each entry's kind in AXL only when the hooks disagree.
+**Name your kinds.** A log carries one entry per spawn *plus* one per file, directory, input set and runfiles tree: 10k-50k entries on a medium build, where only a few hundred are spawns. `ExecLogHook.kinds` becomes the `kinds` of the hooks' handle (`bazel.execution_log._hook_iterator(kinds = ...)`, `iterator`'s private twin, which beside the caller's own execution log ends without the warning a task's own iterator gets), which filters by payload tag **in Rust**, before an entry is turned into a Starlark value. `kinds = []` means every kind and should be rare. `ExecLogHook.file_paths` narrows the `file` entries the same way, to those whose path contains one of its strings (the TUI's `Bridge` asks for `/testlogs/`). When several hooks are registered the runtime is given the union, and dispatch re-checks each entry's kind in AXL only when the hooks disagree.
 
 **A raw entry is not usable on its own.** Entries reference each other by id: a spawn says `input_set_id = 42`, and only a `file` entry carries a digest. [private/lib/execlog.axl](private/lib/execlog.axl) has the resolver that turns ids back into paths, digests, spawn keys and action-key fingerprints. Resolution needs the id-carrying kinds, so a hook that resolves must ask for `execlog.RESOLVER_KINDS`, not just `["spawn"]`.
 
@@ -972,6 +976,27 @@ If your task's data shape doesn't fit any existing kind:
 Both `GithubStatusChecks` and `BuildkiteAnnotations` will dispatch to your new renderer automatically — no per-feature changes.
 
 ---
+
+## The Aspect terminal UI
+
+The TUI is the internal task `__tui` ([private/task/tui.axl](private/task/tui.axl)); `main.rs` runs it for a bare `aspect`, and for `aspect <task> … --tui` with that command. The app is under [private/tui/](private/tui):
+
+| Module | What it holds |
+|---|---|
+| `app.axl` | The loop, exit codes, the pane's keys, leaving (the recap to the scrollback), a task that needs the terminal run with it (`_hand_over`) |
+| `pane.axl` | The main pane: its blocks (a command's input line, a small task's output, a recap for a run with its run view), scrolling, selection, the exit recap |
+| `prompt.axl`, `line_edit.axl` | The prompt under the pane: editing, recall and search of earlier commands, the disabled prompt while a run goes |
+| `earlier_runs.axl` | The pane's first blocks: what the workspace ran before |
+| `runs_list.axl` | The runs list (History), and a run read back from the history's files (`past_run`) |
+| `workspaces.axl` | The Workspaces screen: every workspace the history keeps runs of, and switching into one |
+| `child.axl` | A run as a child `aspect-cli`: spawning it with a bridge, its messages (`take_message`), how it ended (`finish_run`), a run read back from its `ui.jsonl` (`replay_run`) |
+| `runs.axl` | The state: the UI's keys and a run's, a build's start and end |
+| `render.axl`, `keys.axl`, `run_view.axl`, `log.axl`, `actions.axl`, `pointer.axl` | The run view: frames, keys, tabs (Output among them), Actions rows, mouse and links |
+| `testing.axl` | Helpers the TUI's test suites share |
+
+Every run the TUI shows is a child. The child reports over a pipe of its own (fd 3), named by `ASPECT_BRIDGE`; `ctx.std.bridge` is set only in such a child, and the internal `Bridge` feature ([private/feature/bridge.axl](private/feature/bridge.axl)) sends one JSON object a line through `bridge.send`, which also keeps it in the run's `ui.jsonl`; the runtime stamps each with when it was sent (`ms` since the child took its bridge, and on the first, the `task` and the `exit`, `epoch_ms`, the wall clock then; the `exit` of a run that handed over to a program with `exec()` is timed when the program ended), and its lines carry when each ended (`times`, runs of `[ms, count]`), which time the builds and the Output's lines. Its docstring lists the messages. A run reopened from the list goes through the same `take_message` and `finish_run` as it did live, so a field added to the run view comes from a message, never from the TUI's own process.
+
+Tests: `aspect dev test-tui` (the run view, golden frames in `crates/aspect-cli/tests/testdata/tui`), `test-tui-actions`, `test-tui-runs` (the runs list, the bridge's messages, a run read back equal to it live), `test-tui-prompt`; and `cargo test -p aspect-cli --test tui` on a pseudo-terminal.
 
 ## Testing
 

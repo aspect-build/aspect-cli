@@ -1,5 +1,6 @@
 """Resolve cache-diff test scope through Bazel's test loading phase."""
 
+load("@aspect//bazel/rc.axl", "flags_and_origins")
 load("@aspect//bazel/trait.axl", "exit_code_of")
 load("./ansi.axl", "ansi")
 load("./runnable.axl", "normalize_label")
@@ -49,22 +50,26 @@ def select_tests(ctx: TaskContext, patterns: list[str], rc, directory: str | Non
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(work) if ctx.std.fs.exists(work) else None)
     event_path = work + "/events.json"
     error_path = work + "/stderr"
+
+    # --build overrides a user's --nobuild (which changes test's exit code).
+    # --noanalyze still prevents analysis and all build/test actions.
+    own_flags = [
+        "--bes_backend=",
+        "--build",
+        "--noanalyze",
+        "--build_tests_only",
+        "--nokeep_going",
+        "--build_event_json_file=" + event_path,
+        # Keep this private log local; uploading its referenced files would
+        # contact the cache even for an empty selection.
+        "--nobuild_event_json_file_path_conversion",
+    ]
+    (test_flags, test_flag_origins) = flags_and_origins(hook_flags = endpoint_auth_flags, own_flags = own_flags)
     status = ctx.bazel.test(
         rc = rc,
         directory = directory,
-        # --build overrides a user's --nobuild (which changes test's exit
-        # code). --noanalyze still prevents analysis and all build/test actions.
-        flags = endpoint_auth_flags + [
-            "--bes_backend=",
-            "--build",
-            "--noanalyze",
-            "--build_tests_only",
-            "--nokeep_going",
-            "--build_event_json_file=" + event_path,
-            # Keep this private log local; uploading its referenced files would
-            # contact the cache even for an empty selection.
-            "--nobuild_event_json_file_path_conversion",
-        ],
+        flags = test_flags,
+        flag_origins = test_flag_origins,
         build_events = False,
         stdout = None,
         stderr = ctx.std.fs.create(error_path),
@@ -102,7 +107,13 @@ def select_tests(ctx: TaskContext, patterns: list[str], rc, directory: str | Non
 _NEGATIVE_FILTER_FLAGS = ["--test_tag_filters", "--test_size_filters", "--test_timeout_filters", "--test_lang_filters", "--test_filter"]
 
 def testonly_attribution_flags(flags: list) -> list:
-    """Let Bazel ignore command-inapplicable flags through its common section."""
+    """Let Bazel ignore command-inapplicable flags through its common section.
+
+    Each flag becomes a `--default_override=0:common=` token. A long two-token
+    flag (`--flag value`) folds into one `--flag=value` payload; a short option
+    and its value (`-c opt`) stay one override per token, which Bazel pairs,
+    since Bazel has no `-c=opt` form.
+    """
     values = [flag[0] if type(flag) == "tuple" else flag for flag in flags]
     result = []
     consumed = False
@@ -113,7 +124,7 @@ def testonly_attribution_flags(flags: list) -> list:
         if value.startswith("--default_override="):
             result.append(value)
             continue
-        if value.startswith("-") and "=" not in value and i + 1 < len(values):
+        if value.startswith("--") and "=" not in value and i + 1 < len(values):
             following = values[i + 1]
             if not following.startswith("-") or (value in _NEGATIVE_FILTER_FLAGS and not following.startswith("--")):
                 value += "=" + following

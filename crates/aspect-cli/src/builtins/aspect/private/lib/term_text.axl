@@ -1,6 +1,6 @@
 """Text for a terminal: the cells it takes (`text_width`, `fit`), the rows
 it wraps to (`wrap_line`, `wrap_words`), escape sequences, links, colours by
-role, and counts as the Dashboard and the failure summary write them."""
+role, and counts as the TUI and the failure summary write them."""
 
 load("@std//theme.axl", "theme")
 
@@ -43,6 +43,10 @@ def text_width(text: str) -> int:
     """How many cells a terminal draws `text` in: a wide character (`✅`,
     `⚠️`) two, a combining mark none (`std.term.width`)."""
     return std.term.width(text)
+
+# The fewest cells a path cut from the left keeps (`…/ws1`) before what
+# sits beside it on its row gives way.
+PATH_MIN_CELLS = 8
 
 def fit(text: str, width: int) -> str:
     """`text` cut (with `…`) or padded with spaces to `width` cells, a tab
@@ -328,9 +332,22 @@ def _row_of(name: str, value) -> str:
     """A `name  value` row of a tab, the names in a column."""
     return "  " + name + " " * max(1, _VALUE_COLUMN - len(name)) + str(value)
 
+def chosen_row(drawn: str, plain: str) -> str:
+    """The chosen row of a list: `drawn` (as an unchosen row is drawn, its
+    colours, padded to the list's width) on the `chosen` role's background,
+    its text keeping its own colours; where the role has no background (16
+    colours, `mono`), `plain` (the row's text, as wide) in the role's
+    styling, reverse video."""
+    bg = theme.bg("chosen", stream = True)
+    if not bg:
+        return _c("chosen") + plain + _RESET
+    return mark_cells(drawn, [(0, text_width(plain), bg, "\x1b[49m", bg)])
+
 term_text = namespace(
+    PATH_MIN_CELLS = PATH_MIN_CELLS,
     ANSI = ANSI,
     c = _c,
+    chosen_row = chosen_row,
     cell_slice = _cell_slice,
     cells = _cells,
     CONTROLS = CONTROLS,

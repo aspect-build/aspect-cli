@@ -13,16 +13,15 @@
 
 mod common;
 
-use common::aspect_cli;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Rust's exit code for a panic.
 const PANIC_EXIT: i32 = 101;
 
 #[test]
 fn closed_stdout_does_not_panic() {
-    let mut child = Command::new(aspect_cli())
+    let mut child = common::aspect_command()
         // `describe` serializes the whole CLI surface through our own stdout
         // path (`cmd.rs`), unlike `--help`, which clap writes and error-checks
         // itself.
@@ -47,7 +46,7 @@ fn closed_stdout_does_not_panic() {
 /// `out!` covers; a partial migration would leave this path panicking.
 #[test]
 fn closed_stdout_does_not_panic_listing_features() {
-    let mut child = Command::new(aspect_cli())
+    let mut child = common::aspect_command()
         .arg("feature")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -69,7 +68,7 @@ fn closed_stdout_does_not_panic_listing_features() {
 /// place `out!`/`outln!` would be the wrong tool.
 #[test]
 fn credential_helper_reports_a_failed_response_write() {
-    let mut child = Command::new(aspect_cli())
+    let mut child = common::aspect_command()
         .arg("get")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -99,7 +98,7 @@ fn credential_helper_reports_a_failed_response_write() {
 /// result. `dev test-bazel-results` prints heavily and needs no network.
 #[test]
 fn closed_stderr_does_not_panic_during_an_axl_task() {
-    let mut child = Command::new(aspect_cli())
+    let mut child = common::aspect_command()
         .args(["dev", "test-bazel-results"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

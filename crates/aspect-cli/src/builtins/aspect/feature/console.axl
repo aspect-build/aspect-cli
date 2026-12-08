@@ -7,7 +7,8 @@ stderr to the CLI (`aspect build`, `aspect test`, `aspect lint`, ...).
 `--console=false` (or `--console:enabled=false`, or
 `ctx.features[Console].enabled = False`) sets
 both aside: Aspect's lines take the `full` layout, whatever the four layout
-args say; Bazel's stderr is left inherited, as `bazel` itself shows it, unless
+args say, a `--console:template-preset` typed with it included (a pinned
+task keeps its own preset); Bazel's stderr is left inherited, as `bazel` itself shows it, unless
 another feature adds stages of its own; and the tip rules are off, built-in
 and yours.
 
@@ -28,7 +29,7 @@ do the same for one task, keyed by task kind ("lint") or command path
     def config(ctx):
         ctx.features[Console].args.template_preset = "compact"
         ctx.features[Console].args.templates = {"header": "== {{ label }}"}
-        ctx.features[Console].args.task_presets = {"worktree add": "silent"}
+        ctx.features[Console].args.task_presets = {"worktree add": "bare"}
         ctx.features[Console].args.task_templates = {
             "lint": {"verdict": "{{ glyph }} lint {{ verb }}{{ timing }}"},
         }
@@ -60,19 +61,88 @@ post-task hooks' lines such as tips, a hard error, the verdict) follows every
 phase's group, in view: on Buildkite in an expanded group headed by the
 outcome (the `outcome` template), on GitHub Actions outside any group.
 
-On Buildkite each phase opens a log group, its heading and first update on
-the group's line: expanded (`+++`) where it shows expanded, else collapsed
-(`---`). A failed task (a hard error or a non-zero exit) re-expands the group
-it ended in, its last phase's or one it opened itself after it (a Workflows
-runner health check's), before the outcome's opens
-(`expand_last_phase_group_on_failure`, on by default here):
+On CI a line prints exactly what its template renders. A non-blank
+`header`, `phase`, `outcome` or `section` line also opens the log group,
+with that text as its title; a blank one prints nothing and opens nothing.
+A phase's updates, its first included, print in its group as `progress`
+lines. A phase whose title renders blank opens no group: on Buildkite its
+lines land in the section still open, the previous phase's; on GitHub
+Actions the open group ends first. A template tells a title from a terminal
+line by `buildkite` (Buildkite sections open) and `group_title` (this line
+titles a log group, on Buildkite or GitHub Actions), as the built-in
+presets do.
+
+`full`, `compact` and `agent` title their log groups alike, whatever their
+terminal lines: the header `:aspect: Running <task>`, a phase's title
+alone, a task's own section's title, and the outcome, `✓ Passed` or
+`✗ Failed`. `emoji` takes the same header, and the same titles on GitHub
+Actions, which shows no shortcodes; on Buildkite its other sections lead
+with an emoji (`--- 🔨 Build`, `--- :aspect: Setup` for a phase without
+one, `--- :rocket: Runner metadata`, `+++ :white_check_mark: Passed`). A
+phase's first update is no part of its title: it is the phase's first
+progress line, inside the group. On a terminal too, no built-in preset puts
+it in a phase's heading: it is a line of its own under it, as every later
+update is. `compact` and `agent` open these groups on CI though they print
+no header or phases elsewhere, and print no progress lines, so a phase's
+updates show nowhere under them. `bare` opens none; `answer` opens only
+the outcome's, when the run doesn't pass.
+
+A template can put a phase's first update in its title too:
+
+    ctx.features[Console].args.templates = {
+        "phase": "{{ title }}{% if text %} · {{ text }}{% endif %}",
+    }
+
+The update then shows in the title and again as the group's first line
+(`--- Setup · Running setup`, then `▹ Running setup`), and as a template
+applies wherever its slot renders, a terminal's phase lines take the same
+form (`Setup · Running setup`, with no heading glyph or blank line before
+it).
+
+`CONSOLE_TEMPLATE_PRESETS`, loaded from this file, holds every built-in
+preset's templates, preset name to slot to template, read-only. Copy one
+slot of a preset into `templates` to take that part of its layout alone, as
+here `emoji`'s phase titles on Buildkite, with every other line `full`'s:
+
+    load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
+
+    def config(ctx):
+        if ctx.std.env.var("BUILDKITE"):
+            ctx.features[Console].args.templates = {
+                "phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"],
+            }
+
+The recipe assumes Buildkite's sections are on: with `buildkite_groups =
+False`, phase lines take `emoji`'s arrow form while progress lines stay
+`▹`. For all of `emoji` on Buildkite, its section icons, outcome
+shortcodes and `→` lines too, set the preset instead:
+
+    def config(ctx):
+        if ctx.std.env.var("BUILDKITE"):
+            ctx.features[Console].args.template_preset = "emoji"
+
+Neither reaches a task with its own `task_presets` entry, nor a pinned one.
+`templates` also skip a task whose preset is the one it declares
+(`aspect auth status`'s `answer`), where `template_preset` replaces that
+preset.
+
+On Buildkite each phase opens a log group, expanded (`+++`) where it shows
+expanded, else collapsed (`---`). A failed task (a hard error or a non-zero
+exit) re-expands the group it ended in, its last phase's or one it opened
+itself after it (a Workflows runner health check's), before the outcome's
+opens (`expand_last_phase_group_on_failure`, on by default here):
 
     --- :aspect: Running format task
-    --- Setup · Running setup
-    +++ Build · Building formatter (//tools/format)
-    --- Detect · Detecting changed files
-    --- Format · Formatting 3 files in scope
-    +++ Diff · Computing format diff
+    --- Setup
+    ▹ Running setup
+    +++ Build
+    ▹ Building formatter (//tools/format)
+    --- Detect
+    ▹ Detecting changed files
+    --- Format
+    ▹ Formatting 3 files in scope
+    +++ Diff
+    ▹ Computing format diff
     3 files were modified:
     ^^^ +++
     +++ ✗ Failed
@@ -83,9 +153,9 @@ runner health check's), before the outcome's opens
 anywhere else.
 
 On GitHub Actions, with `github_groups`, a phase that shows collapsed opens a
-log group, titled `<Title> · <first update>` as its Buildkite group is (the
-`phase` template does not change it), under every preset. GitHub shows every
-group collapsed and has no way to open one, so a phase that shows expanded
+log group titled by its `phase` line rendered with `group_title` true, its ANSI
+escapes dropped, and a task's own section one titled by its `section` line.
+GitHub shows every group collapsed and has no way to open one, so a phase that shows expanded
 opens none and prints in view. A Bazel task opens its Setup group before it
 resolves the bazelrc, so that folds into it. The last phase's group ends as
 the task's own code returns, so what prints after it is in view and nothing
@@ -106,14 +176,17 @@ around an `aspect` command ends at Aspect's first, as GitHub's groups do not
 nest.
 
     ▸ Running format task
-    ::group::Setup · Running setup
+    ::group::Setup
+    ▹ Running setup
     ::endgroup::
 
     ▸ Build
     ▹ Building formatter (//tools/format)
-    ::group::Detect · Detecting changed files
+    ::group::Detect
+    ▹ Detecting changed files
     ::endgroup::
-    ::group::Format · Formatting 3 files in scope
+    ::group::Format
+    ▹ Formatting 3 files in scope
     ::endgroup::
 
     ▸ Diff
@@ -124,20 +197,51 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` keeps the lines Aspect printed before, with an emoji on each and
-Buildkite emoji shortcodes.
+`emoji` on a terminal is the arrow layout, with an emoji on the header,
+phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`), and
+a phase's updates, its first included, as `→ …` lines under its heading
+(`→ Building`); on Buildkite its sections but the header lead with an
+emoji, and on GitHub Actions its groups take the titles every preset
+shares.
 
-A task with its own preset starts from it alone, without `templates`;
-`task_templates` beat everything else, a command path's over its kind's. A
-`template_preset` typed on the command line applies to every task, over
-`task_presets`.
+`answer` is for a small task whose output is its answer (`aspect auth
+status`, `aspect history list`): `full`'s banner, no header, phase or
+progress lines, and `full`'s verdict and end-of-run tips only when the run
+doesn't pass. The lines before the verdict print before the outcome is
+known, so they are left out whatever it is; so is a section of the task's
+own (its `section` slot is blank), which would fold its passing output.
+
+A task may declare the preset its runs default to, one for everyone or one
+per audience, an audience left out taking its default:
+
+    status = task(..., console_template_preset = "answer")
+    report = task(..., console_template_preset = {"human": "answer", "agent": "bare"})
+
+The preset a task renders with is the first of these that applies:
+
+1. `template_preset` typed on the command line, for every task;
+2. the task's `task_presets` entry;
+3. `template_preset` set in a `config.axl`;
+4. the preset the task declares for the audience;
+5. `agent` under a coding agent, else `full`.
+
+`templates` apply on top unless the preset came from 2 or 4; `task_templates`
+always do, a command path's over its kind's. A task that pins its preset
+(`console_template_preset = pinned("bare")`) skips 2 and 3, takes neither
+`templates`, `task_templates` nor a `config.axl`'s `verbose`, prints no
+warning about a config's near-miss task key, and keeps its preset with this
+feature disabled: only a `--console:template-preset` typed on its own
+command line changes it (and a typed `--console:verbose` or
+`ASPECT_VERBOSE` its detail lines). A task pins its preset when another program, not a person, runs it and copies
+its stderr into its own output, as Bazel does for `aspect setup
+workspace-data` (`bare`, pinned).
 
 The runtime does the rendering: it reads these args after `config.axl` runs
 and before the header prints. Bazel's own output, warnings and errors, and
 stdout are never templated, and nor is the end of Bazel's console (the
 failure summary and what was hidden): it prints under every preset, `compact`
 and `agent` included. A tip's first
-line is the `tip` slot, `TIP[id] suggestion: title`; `emoji` and `silent`
+line is the `tip` slot, `TIP[id] suggestion: title`; `emoji` and `bare`
 add the severity's emoji (`TIP[id] 💡 suggestion: title`), and a template
 that renders blank hides the tip:
 
@@ -153,7 +257,7 @@ rather than `full`. Setting `template_preset` on the command line or in any
 The preset also decides whether detail lines print: the `INFO:` asides a
 reader can do without, which `detail` in `lib/environment.axl` prints (timings,
 filter counts, uploaded-artifact notes). `full` and `emoji` show them,
-`compact`, `agent` and `silent` hide them, and `verbose` forces them on or off
+`compact`, `agent`, `answer` and `bare` hide them, and `verbose` forces them on or off
 whatever the preset. `verbose = "debug"` also prints the `DEBUG:` lines of
 `debug` in `lib/environment.axl`, the internals a bug report needs. The level
 comes from the first of: `--console:verbose` on the command line, the
@@ -186,11 +290,11 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   `── Other errors from Bazel ──`, on a passing build too. Every build
   then ends with one line of counts (`193 built, 1 failed · 47 tests
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
-  kept: `build.output_log_kept`). Under the Dashboard the summary goes to
-  the scrollback only, when the screen is left. A task that ran a build
-  and keeps a history ends, once, however many builds it ran (a retry, a
-  `--watch` session), with `INFO: Full logs and results: aspect history
-  show <id>`, after everything else it printed;
+  kept: `build.output_log_kept`). Under the TUI the run's view shows the
+  failures in its own tab instead. A task that ran a build and keeps a
+  history ends, once, however many builds it ran (a retry, a `--watch`
+  session), with `INFO: Full logs and results: aspect history open <id>`
+  (`info` off a terminal), after everything else it printed;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -303,13 +407,20 @@ load("../private/lib/failures.axl", "failures")
 load("../private/lib/task_template_args.axl", "TASK_PRESET_PRECEDENCE", "task_template_args")
 load("../private/lib/term_text.axl", "term_text")
 
+# Every built-in preset's templates, preset name to slot to template:
+# `CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"]`. Read-only; copy a slot into
+# `templates` to use it (see the module docs).
+CONSOLE_TEMPLATE_PRESETS = __builtins__.console_template_presets()
+
 def _history_pointer(task_ctx):
     """Print where the task's whole run is kept, `INFO: Full logs and
-    results: aspect history show <id>`, for a task the history keeps an
-    entry of (`failures.history_id`); nothing for one it keeps none of."""
+    results: aspect history open <id>` on a terminal, `aspect history info
+    <id>` where no TUI opens (`failures.history_command`), for a task the
+    history keeps an entry of (`failures.history_id`); nothing for one it
+    keeps none of."""
     task_id = failures.history_id(task_ctx)
     if task_id:
-        info(task_ctx.std, "Full logs and results: aspect history show " + task_id)
+        info(task_ctx.std, "Full logs and results: %s %s" % (failures.history_command(task_ctx.std), task_id))
 
 def _console_impl(ctx: FeatureContext):
     if ctx.args.recap_max < 1:
@@ -363,8 +474,8 @@ def _console_impl(ctx: FeatureContext):
 
     # The failure summary at the end of each build's console: every failure
     # once with what Bazel said of it, the counts, Bazel's raw log and where
-    # the rest is. Not under the Dashboard (`output_display` `none`), which
-    # shows failures in its own tab and puts the summary in the scrollback.
+    # the rest is. Not under the TUI (`output_display` `none`), which
+    # shows failures in its own tab.
     summary = [None]
 
     def _fresh(task_ctx):
@@ -376,7 +487,7 @@ def _console_impl(ctx: FeatureContext):
         failure_records.collect_event(summary[0], event)
 
     # The summary lists as many failures as the recap would repeat errors,
-    # with or without the Dashboard.
+    # with or without the TUI.
     console_settings.set_recap_max(ctx, ctx.args.recap_max)
 
     def _summarize(task_ctx, build):
@@ -388,15 +499,15 @@ def _console_impl(ctx: FeatureContext):
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept):
+        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std)):
             err.write(line + "\n")
         summary[0] = None
 
     trait.build_event.append(_collect)
 
     # Where the whole run is kept, said once as the task ends: deferred from
-    # its first build's end, so it follows the post-task hooks (the
-    # Dashboard's scrollback) and the defers registered before it (the BES
+    # its first build's end, so it follows the post-task hooks and the
+    # defers registered before it (the BES
     # drain), whatever the display.
     pointed = [False]
 
@@ -427,19 +538,28 @@ Console = feature(
             default = "full",
             description = "Built-in terminal layout: 'full' (the banner, the header, each phase's " +
                           "heading and its updates, and the verdict with its phase breakdown, " +
-                          "without emojis; default), 'emoji' (the lines Aspect printed " +
-                          "before, with emojis and Buildkite emoji shortcodes), 'compact' (the verdict alone, " +
+                          "without emojis; default), 'emoji' (the arrow layout, with an emoji " +
+                          "on the header, phase and verdict lines), 'compact' (the verdict alone, " +
                           "on one line with no phase breakdown), 'agent' (compact without " +
                           "emojis; the default under a coding agent unless this is set on the " +
-                          "command line or in config.axl), or 'silent' (nothing; the exit " +
+                          "command line or in config.axl), 'answer' (the banner, and the verdict and " +
+                          "end-of-run tips only when the run doesn't pass: for a small task whose " +
+                          "output is its answer), or 'bare' (nothing; the exit " +
                           "code, the task's own output and Bazel's console carry the result). 'compact', " +
-                          "'agent' and 'silent' also hide detail lines; see `verbose`. On Buildkite, unless " +
-                          "`buildkite_groups` is False, the " +
-                          "header, phase and outcome lines, and groups a task opens itself, " +
-                          "start log groups, so they print under every preset; a phase that " +
-                          "shows expanded and the outcome open expanded (+++). On GitHub Actions with " +
-                          "`github_groups`, the phases' log groups likewise print under every " +
-                          "preset. " + TASK_PRESET_PRECEDENCE,
+                          "'agent', 'answer' and 'bare' also hide detail lines; see `verbose`. On CI " +
+                          "a non-blank header, phase, outcome or section line also opens the log group " +
+                          "it titles (on Buildkite unless `buildkite_groups` is False; a folded phase " +
+                          "and a section on GitHub Actions with `github_groups`), and a blank one " +
+                          "prints nothing and opens nothing: 'full', 'compact' and 'agent' title " +
+                          "their groups alike (the titles of 'full'; a phase's first update is no part " +
+                          "of its title), as 'emoji' does on GitHub Actions and for its header, its " +
+                          "other Buildkite sections leading with an emoji; 'bare' opens none, and " +
+                          "'answer' only the outcome's, when " +
+                          "the run doesn't pass. A phase that " +
+                          "shows expanded and the outcome open expanded (+++) on Buildkite. " +
+                          TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
+                          "preset a task declares (`task(console_template_preset = ...)`), unless " +
+                          "the task pins it.",
         ),
         "templates": args.custom(
             dict,
@@ -447,30 +567,38 @@ Console = feature(
             description = "Jinja2 overrides on top of `template_preset`, keyed by slot: \"banner\" " +
                           "(`line`, `version`, `debug_build`, `docs_url`), \"header\" (`label`), " +
                           "\"phase\" (`text`, `title`, `emoji`, `continued`: an update to the phase " +
-                          "already shown) and \"progress\" (`text`, `title`, `emoji`), \"verdict\" " +
+                          "already shown; the built-in presets print `text` as a line of its own " +
+                          "under the phase's heading) and \"progress\" (`text`, `title`, `emoji`; no `title` or " +
+                          "`emoji` for an update inside its phase's own group), \"verdict\" " +
                           "(`verdict`, `cancelled` (a run cancelled before it concluded that exited " +
                           "non-zero, whose `verb` reads `Cancelled`), `glyph`, `shortcode`, `verb`, `label`, `exit_code`, `exit`, " +
                           "`elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`, " +
                           "`plain_breakdown`, `timings`, `phases`; `timing` and the breakdowns follow " +
                           "--task:timing-summary), \"outcome\" (the verdict's but its timing and " +
                           "breakdowns), on Buildkite the heading of the group after the phases', " +
-                          "\"section\" (`icon`, `title`), the Buildkite title of " +
-                          "a group a task opens itself, such as the Workflows runner metadata " +
-                          "(GitHub Actions titles it `title`), and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
-                          "`id_style`), a tip's first line, its body printed under it; a blank " +
+                          "\"section\" (`icon`, `title`), the title of a group a task opens itself on " +
+                          "CI, such as the Workflows runner metadata, and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
+                          "`id_style`, `show`: how its id shows, `each`, `first` or `end`, empty for the " +
+                          "line on silencing a tip, `verdict`: the run's for a line printed once the " +
+                          "task's code has ended, empty while it runs), a tip's first line, " +
+                          "its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
-                          "under `buildkite_groups = False`) and `task` (`kind`, `group`, " +
+                          "under `buildkite_groups = False`), `group_title` (whether the line titles a log " +
+                          "group, on Buildkite or GitHub Actions) and `task` (`kind`, `group`, " +
                           "`name`, `path`); all but \"section\", and a \"progress\" update that " +
-                          "names no phase, get `highlight_style` and `highlight_reset`, the ANSI " +
+                          "names no phase or prints inside its phase's own group, get " +
+                          "`highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +
                           "the escape of each of the theme's `task`, `task.label`, `phase`, `phase.title`, " +
                           "`phase.update`, `phase.text` and `verdict.*` roles as `<role>_style`, a `.` read as " +
                           "`_` (`phase_title_style`), and `reset`, which closes them. They apply to every task that renders with " +
                           "`template_preset` (not one with its own `task_presets` entry); one task's own go in " +
-                          "`task_templates`. An empty template prints nothing, except where Buildkite " +
-                          "groups open, where a line that opens a log group takes the preset's text (or " +
-                          "`emoji`'s, or `full`'s for a preset without emojis). A template that " +
-                          "fails to render falls back to the preset's template for that slot.",
+                          "`task_templates`. An empty template prints nothing, and where Buildkite " +
+                          "groups open, opens no log group. A template that " +
+                          "fails to render falls back to the preset's template for that slot. " +
+                          "`CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl`, " +
+                          "holds each built-in preset's templates by slot, to copy one in: " +
+                          "`{\"phase\": CONSOLE_TEMPLATE_PRESETS[\"emoji\"][\"phase\"]}`.",
         ),
         "verbose": args.string(
             default = "auto",
@@ -479,7 +607,7 @@ Console = feature(
             description = "Whether detail lines print: the INFO asides a reader can do without, " +
                           "such as timings and filter counts. 'auto' (default) leaves it to the " +
                           "task's preset: shown under 'full' and 'emoji', hidden under 'compact', " +
-                          "'agent' and 'silent'. 'true' (or a bare --console:verbose) and 'false' " +
+                          "'agent' and 'bare'. 'true' (or a bare --console:verbose) and 'false' " +
                           "force them on or off, and 'debug' also prints DEBUG lines; config.axl " +
                           "may also assign True or False. ASPECT_VERBOSE takes the same values and " +
                           "beats config.axl but not the command line; ASPECT_DEBUG=1 means " +
@@ -551,6 +679,8 @@ Console = feature(
             description = "Buildkite and GitHub Actions only: whether a failed task (a hard error " +
                           "or a non-zero exit) shows the log group of the last phase it ran expanded. " +
                           "On Buildkite, `^^^ +++` re-opens that group before the outcome's opens; " +
+                          "a layout that opens no header or phase group ('answer', 'bare') still " +
+                          "prints it, re-opening whatever section is open, which holds the run's output; " +
                           "on GitHub Actions (with `github_groups`) it is left unclosed, which " +
                           "GitHub shows expanded as the step fails, with what prints after the " +
                           "task's code in it; the task must end its step and its failure fail " +
@@ -570,7 +700,7 @@ Console = feature(
         ),
         "recap_max": args.int(
             default = RECAP_MAX,
-            description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history show` has all, for a task that keeps a history).",
+            description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history info` has all, for a task that keeps a history).",
         ),
         "collapse_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches collapse into the first of them, whatever their severity. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several. To collapse a phase's log group on CI, see `collapse_groups`.",
@@ -578,5 +708,5 @@ Console = feature(
         "drop_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches are hidden, with the indented lines under them. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",
         ),
-    } | task_template_args("silent", "verdict"),
+    } | task_template_args("bare", "verdict"),
 )
