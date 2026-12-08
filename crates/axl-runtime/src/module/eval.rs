@@ -66,8 +66,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 
     /// Declares a dependency on an AXL module fetched as a `.tar.gz` archive
     /// from `urls`, checked against `integrity` and unpacked with its
-    /// leading `strip_prefix` directory removed. Files load from it as `@<name>//path.axl`. `dev` must
-    /// be `True`: only the workspace's own dependencies are supported.
+    /// leading `strip_prefix` directory removed. Files load from it as
+    /// `@<name>//path.axl`. `dev` must be `True`: only the workspace's own
+    /// dependencies are supported.
     ///
     /// The dependency's own `MODULE.aspect` takes effect only as far as the
     /// workspace opts in: `auto_use_tasks = True` registers the tasks its
@@ -357,9 +358,8 @@ impl ModEvaluator {
     /// keeps the `use_task` entries only when `auto_use.tasks` is set and
     /// the `use_feature` entries only when `auto_use.features` is set. A
     /// dependency with neither set is only a module to `load()` from, so
-    /// its `MODULE.aspect` is not read. Features it leaves out are named in a
-    /// debug line, since a dependency's features are otherwise dropped
-    /// without a word.
+    /// its `MODULE.aspect` is not read. The features it reads but leaves out
+    /// are named in a debug line.
     pub fn evaluate_dep(
         &self,
         name: String,

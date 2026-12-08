@@ -156,7 +156,7 @@ def fetch_latest_release(ctx: TaskContext, owner: str, repo: str) -> dict:
 
 def fetch_release_by_tag(ctx: TaskContext, owner: str, repo: str, tag: str) -> dict:
     """Fetch a specific release by tag from GitHub API."""
-    url = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + tag
+    url = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + url_path(tag)
     response = ctx.http().get(url = url, headers = get_github_headers()).block()
 
     if response.status == 404:
@@ -176,7 +176,7 @@ def fetch_tag_as_release(ctx: TaskContext, owner: str, repo: str, tag: str) -> d
     """Fetch tag info and create a synthetic release object for tags without releases."""
 
     # Check if the tag exists by trying to fetch it
-    url = "https://api.github.com/repos/" + owner + "/" + repo + "/git/refs/tags/" + tag
+    url = "https://api.github.com/repos/" + owner + "/" + repo + "/git/refs/tags/" + url_path(tag)
     response = ctx.http().get(url = url, headers = get_github_headers()).block()
 
     if response.status == 404:
