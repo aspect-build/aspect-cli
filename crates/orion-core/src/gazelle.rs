@@ -633,15 +633,9 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
     let Ok(l) = Label::parse_unchecked(bin) else {
         return other("is not a label");
     };
-    let mut main_names = None;
-    let l = l.abs("", pkg);
-    let target = if in_main_repo(root, &l, &mut main_names)? {
-        follow(root, l, &mut main_names, |r| {
-            is_native(r, "alias").then(|| r.strings.get("actual"))
-        })?
-    } else {
-        Target::OtherRepository(l)
-    };
+    let target = follow(root, l.abs("", pkg), &mut None, |r| {
+        is_native(r, "alias").then(|| r.strings.get("actual"))
+    })?;
     match target {
         Target::Rule(r) if is_gazelle_binary(&r) => Ok(Binary::Built {
             what: format!("{bin} (a gazelle_binary)"),
@@ -830,11 +824,7 @@ fn add_label_file(
     let l = Label::parse_unchecked(label)
         .map_err(|e| anyhow::anyhow!("{from} {written}: {e}"))?
         .abs("", pkg);
-    let file = if in_main_repo(root, &l, main_names)? {
-        label_file(root, l, main_names)?
-    } else {
-        Target::OtherRepository(l)
-    };
+    let file = label_file(root, l, main_names)?;
     if !matches!(file, Target::File(_)) {
         m.incomplete = true;
     }
@@ -879,15 +869,16 @@ enum Target {
     Unknown,
 }
 
-/// What the main-repository label `l` names, through the rules `next` steps
-/// over: for each rule, None when it is the target, else the label it
-/// stands for, None when setup cannot read it. A rule of that name in its
+/// What the absolute label `l` names, through the rules `next` steps over:
+/// for each rule, None when it is the target, else the label it stands for,
+/// None when setup cannot read it. A label of another repository (see
+/// [`in_main_repo`]) is followed no further. A rule of that name in its
 /// package's BUILD file (`BUILD.bazel`, else `BUILD`, as Bazel reads them;
 /// see [`named_call`]) comes before a file of that name, as in Bazel; with
 /// no such rule, the label names the source file at its package's path
 /// joined with its name, whether or not it exists. `main_names` is as
-/// [`in_main_repo`] caches it.
-/// Fails when a BUILD file it reads does not parse.
+/// [`in_main_repo`] caches it. Fails when a BUILD file it reads, or the
+/// `MODULE.bazel` that names this repository, does not parse.
 fn follow(
     root: &Path,
     mut l: Label,
@@ -896,6 +887,9 @@ fn follow(
 ) -> Result<Target> {
     let mut seen = Vec::new();
     loop {
+        if !in_main_repo(root, &l, main_names)? {
+            return Ok(Target::OtherRepository(l));
+        }
         let rule = read_package(root, &l.pkg)?.and_then(|(_, f)| {
             let loads = Loads::of(&f.file);
             named_call(&f.file, &loads, &l.name).map(|c| literal_rule(c, &loads))
@@ -917,14 +911,11 @@ fn follow(
             return Ok(Target::Unknown);
         }
         let step = step.abs("", &l.pkg);
-        if !in_main_repo(root, &step, main_names)? {
-            return Ok(Target::OtherRepository(step));
-        }
         seen.push(std::mem::replace(&mut l, step));
     }
 }
 
-/// What the main-repository label `l` of an extension names, as the
+/// What the absolute label `l` of an extension names, as the
 /// runner's `$(rootpath)` reads it: [`follow`]ed through a native `alias`,
 /// or a native `filegroup` of one source, to its file; any other rule, a
 /// macro of either name among them, is one setup cannot follow to one file.
