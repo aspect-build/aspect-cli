@@ -315,6 +315,9 @@ fn watch_updates_build_files_after_each_change_until_ctrl_c() {
     assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", stderr());
 }
 
+/// The session rescans every second: a busy `fseventsd` can hold up an
+/// FSEvents report for minutes, or drop one of a change made just after the
+/// stream started without saying so, and only a rescan then finds it.
 #[test]
 fn watch_ends_with_the_last_cycles_result() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -326,7 +329,7 @@ fn watch_ends_with_the_last_cycles_result() {
     let mut session = start_session(
         &root,
         &files,
-        &["configure", "--mode=diff", "--watch=no-rescan"],
+        &["configure", "--mode=diff", "--watch=1"],
         &stderr_path,
     );
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
@@ -994,6 +997,7 @@ fn gitignore_files_leave_out_what_they_match_unless_turned_off() {
     );
 }
 
+/// Rescans every second, as `watch_ends_with_the_last_cycles_result` does.
 #[test]
 fn watch_follows_an_edited_gitignore_file() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1002,12 +1006,7 @@ fn watch_follows_an_edited_gitignore_file() {
     let stderr_path = base.join("stderr.txt");
     let mut files = with_example(SOURCES);
     files.push((".gitignore", "*.log\n"));
-    let _session = start_session(
-        &root,
-        &files,
-        &["configure", "--watch=no-rescan"],
-        &stderr_path,
-    );
+    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
     let build = root.join("lib/strings/BUILD.bazel");
     wait_for("the first cycle", &stderr_path, || {
