@@ -2,7 +2,7 @@
 Exercise axl
 """
 
-load("@aspect//axl_add.axl", "archive_url", "generate_axl_archive_dep", "module_aspect_url", "module_auto_use")
+load("@aspect//axl_add.axl", "archive_strip_prefix", "archive_url", "generate_axl_archive_dep", "module_aspect_url", "module_auto_use")
 load(
     "@aspect//bazel/build_metadata.axl",
     "detect_vcs_from_host",
@@ -1756,6 +1756,41 @@ rename to new.txt
     tc = test_case(tc, files_sh[0]["lines"] == [0] and files_sh[0]["additions"] == 1, "parse_local_diff: section heading doesn't break range parse")
 
     _clear_pr_env(env)
+    return tc
+
+# axl_add.axl
+
+def test_archive_strip_prefix(tc: int) -> int:
+    """Coverage for axl_add.archive_strip_prefix.
+
+    Each expected value is the top-level directory of the real github.com
+    archive of that repository's tag.
+    """
+    cases = [
+        ("aspect-cli", "v2026.47.2", "aspect-cli-2026.47.2", "v and a digit"),
+        ("checkout", "v4", "checkout-4", "v and a single digit"),
+        ("FreeRTOS-Kernel", "V10.0.0", "FreeRTOS-Kernel-10.0.0", "uppercase V and a digit"),
+        ("aspect-cli", "v.505.4", "aspect-cli-v.505.4", "v and a dot keeps the v"),
+        ("sqlite", "version-1.0", "sqlite-version-1.0", "v and a letter keeps the v"),
+        ("bazel", "7.0.0", "bazel-7.0.0", "no v"),
+        ("FreeRTOS-Kernel", "PartialReleases", "FreeRTOS-Kernel-PartialReleases", "no version"),
+        ("go", "go1.21.0", "go-go1.21.0", "prefix before the version"),
+        ("tools", "gopls/v0.16.0", "tools-gopls-v0.16.0", "slash, v after it kept"),
+        ("TypeScript", "vscode-typescript/v1.0.0", "TypeScript-vscode-typescript-v1.0.0", "slash, v and a letter"),
+        ("pytorch", "viable/strict/1759343184", "pytorch-viable-strict-1759343184", "two slashes"),
+        ("k3s", "v1.29.0+k3s1", "k3s-1.29.0-k3s1", "plus"),
+        ("jquery", "1.8.3+1", "jquery-1.8.3-1", "plus, no v"),
+        ("jquery", "3.0.0-alpha1+compat", "jquery-3.0.0-alpha1-compat", "dash and plus"),
+        ("ruby", "v1_8_5_55@13008", "ruby-1_8_5_55-13008", "underscore kept, at sign"),
+        ("svelte", "svelte@4.0.0", "svelte-svelte-4.0.0", "at sign"),
+        ("changesets", "@changesets/cli@2.27.1", "changesets--changesets-cli-2.27.1", "leading at sign"),
+        ("gcc", "prereleases/libstdc++-3.0.95", "gcc-prereleases-libstdc-3.0.95", "run of plus and dash"),
+        ("kotlin", "build-1.4.30--224", "kotlin-build-1.4.30-224", "double dash"),
+        ("kotlin", "1.0.3-eap-13-IJ143-2-143.\u200b2167.\u200b2", "kotlin-1.0.3-eap-13-IJ143-2-143.-2167.-2", "non-ASCII"),
+    ]
+    for (repo, tag, expected, desc) in cases:
+        got = archive_strip_prefix(repo, tag)
+        tc = test_case(tc, got == expected, "archive_strip_prefix: %s: %r -> %r (got %r)" % (desc, tag, expected, got))
     return tc
 
 # lib/environment.axl
@@ -4471,6 +4506,7 @@ def impl(ctx: TaskContext) -> int:
     tc = test_resolve_aspect_url(tc)
     tc = test_compute_repro(tc)
     tc = test_repro_commands_lib(tc)
+    tc = test_archive_strip_prefix(tc)
     tc = test_parse_git_url_name(tc)
     tc = test_sanitize_filename(tc)
     tc = test_delivery_should_upload_grpc_log(tc)

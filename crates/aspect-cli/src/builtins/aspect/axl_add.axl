@@ -274,6 +274,41 @@ def auto_use_flags(auto_use: dict) -> list:
     """The `auto_use_*` flag names `auto_use` (from `module_auto_use`) sets."""
     return [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
 
+_ARCHIVE_NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._"
+
+def archive_strip_prefix(repo: str, tag: str) -> str:
+    """Return the top-level directory of GitHub's source archive of `tag`.
+
+    GitHub names it `<repo>-<ref>`. `<ref>` is the tag with a leading `v` or
+    `V` dropped when a digit follows it, and with each run of characters
+    other than ASCII letters, digits, `.` and `_` replaced by one `-`; the
+    run includes any `-` it touches. Observed on github.com, as repo, tag
+    and directory:
+
+        aspect-cli  v2026.47.2              aspect-cli-2026.47.2
+        aspect-cli  v.505.4                 aspect-cli-v.505.4
+        tools       gopls/v0.16.0           tools-gopls-v0.16.0
+        k3s         v1.29.0+k3s1            k3s-1.29.0-k3s1
+        kotlin      build-1.4.30--224       kotlin-build-1.4.30-224
+        changesets  @changesets/cli@2.27.1  changesets--changesets-cli-2.27.1
+
+    `repo` must be the repository's name as GitHub spells it, since the
+    archive uses that spelling whatever case the request URL has.
+    """
+    ref = tag
+    if len(ref) > 1 and ref[0] in "vV" and ref[1] in "0123456789":
+        ref = ref[1:]
+    out = ""
+    in_run = False
+    for c in ref.elems():
+        if c in _ARCHIVE_NAME_CHARS:
+            out += c
+            in_run = False
+        elif not in_run:
+            out += "-"
+            in_run = True
+    return repo + "-" + out
+
 def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
     """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets
     `auto_use_tasks = True` when `auto_use["tasks"]` and
@@ -364,13 +399,7 @@ def _impl(ctx: TaskContext) -> int:
     auto_use = module_auto_use(fetch_module_aspect(ctx, owner, repo, tag_name))
 
     tarball_url = archive_url(owner, repo, tag_name)
-
-    # The strip_prefix is: repo-tag (without the 'v' prefix if present)
-    # GitHub's tarball extracts to: {repo}-{tag_without_v}/
-    tag_for_prefix = tag_name
-    if tag_for_prefix.startswith("v"):
-        tag_for_prefix = tag_for_prefix[1:]
-    strip_prefix = repo + "-" + tag_for_prefix
+    strip_prefix = archive_strip_prefix(repo, tag_name)
 
     # Phase 2: Compute integrity hash
     show_phase(ctx, phases, 1)
