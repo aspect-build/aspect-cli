@@ -642,7 +642,11 @@ A flag given twice keeps its last value, as in Gazelle, except `-exclude` and
 command line too, so `-index=false -index=lazy` leaves `--index` at its
 default. A flag with no equivalent set to Gazelle's default, such as `-print0=false`,
 `-version=false` or `-patch=`, does nothing in Gazelle, and setup leaves it out;
-`-h`, `-help` and `-known_import` have no default. `-proto=default` becomes no directive: unlike a `proto` directive, the flag leaves the mode to be inferred in each directory, as
+`-h`, `-help` and `-known_import` have no default. `-repo_config=` is no default
+after a repository configuration the runner passes ahead of the rule's arguments
+(an aspect-gazelle rule's `repo_config`, or under Bzlmod the one bazel-gazelle's
+runner passes, though aspect-gazelle's prebuilt runner does not): it sets that back
+to the WORKSPACE file, and setup stops. `-proto=default` becomes no directive: unlike a `proto` directive, the flag leaves the mode to be inferred in each directory, as
 no flag does. An empty value is a value: `-go_prefix=` becomes
 `# aspect:go_prefix`, so no prefix is read from `go.mod`.
 

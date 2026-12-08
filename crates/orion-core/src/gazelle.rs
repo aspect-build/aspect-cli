@@ -164,9 +164,11 @@ pub const GAZELLE_ONLY_FLAGS: &[(&str, Arity)] = &[
 
 /// Gazelle's default value of each flag `aspect generate` has no equivalent
 /// for that has one, the same in v0.54.0 and v2.0.0-beta.2. Set to it, the
-/// flag does nothing in Gazelle, so [`migrate`] leaves it out. None of
-/// `-known_import`, which adds a value each time, `-h` and `-help`, for which
-/// Go's flag package prints the usage whatever their value, has one.
+/// flag does nothing in Gazelle, so [`migrate`] leaves it out, but for a
+/// `-repo_config=` after one the runner passes (see [`runner_repo_config`]).
+/// None of `-known_import`, which adds a value each time, `-h` and `-help`,
+/// for which Go's flag package prints the usage whatever their value, has
+/// one.
 const NO_EQUIVALENT_DEFAULTS: &[(&str, &str)] = &[
     ("repo_root", ""),
     ("repo_config", ""),
@@ -326,7 +328,11 @@ const GAZELLE_DEF: [&str; 2] = ["@gazelle//:def.bzl", "@bazel_gazelle//:def.bzl"
 /// The files that define aspect-gazelle's `aspect_gazelle` macro and its
 /// `DEFAULT_LANGUAGES`: the prebuilt module's, and the runner module's it is
 /// generated from.
-const ASPECT_GAZELLE_DEF: [&str; 2] = ["@aspect_gazelle_prebuilt//:def.bzl", RUNNER_DEF];
+const ASPECT_GAZELLE_DEF: [&str; 2] = [PREBUILT_DEF, RUNNER_DEF];
+
+/// The file of aspect-gazelle's prebuilt module that defines its
+/// `aspect_gazelle` macro.
+const PREBUILT_DEF: &str = "@aspect_gazelle_prebuilt//:def.bzl";
 
 /// The file of aspect-gazelle's source runner module that defines its
 /// `aspect_gazelle` macro, whose rule never loads its `extensions`: it
@@ -1377,7 +1383,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
             "the {other} command: aspect generate only updates BUILD files"
         )),
     }
-    translate(root, rest, &mut m);
+    translate(root, rest, runner_repo_config(root, &rule), &mut m);
     for (key, value) in &m.directives {
         if !reads_back(key, value) {
             m.unsupported.push(format!(
@@ -1409,8 +1415,10 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
 /// directories: `aspect generate`'s default, `auto`, recurses when none
 /// are given. A flag `aspect generate` has no equivalent for is named once,
 /// and not at all when its last value is Gazelle's default (see
-/// [`NO_EQUIVALENT_DEFAULTS`]).
-fn translate(root: &Path, args: &[String], m: &mut Migration) {
+/// [`NO_EQUIVALENT_DEFAULTS`]), but for `-repo_config=` when `repo_config`
+/// says the runner passes a repository configuration ahead of `args` (see
+/// [`runner_repo_config`]), which that sets back to the WORKSPACE file.
+fn translate(root: &Path, args: &[String], repo_config: bool, m: &mut Migration) {
     let mut i = 0;
     let mut bzlmod = None;
     while i < args.len() {
@@ -1505,7 +1513,8 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             _ => {
                 let said = format!("-{name}: ");
                 m.unsupported.retain(|u| !u.starts_with(&said));
-                if !is_default(name, arity, &value) {
+                let resets = name == "repo_config" && repo_config;
+                if resets || !is_default(name, arity, &value) {
                     m.unsupported.push(if name == "repo_config" {
                         format!("{said}{REPO_CONFIG_DERIVED}; remove it")
                     } else {
@@ -1527,6 +1536,25 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
         m.flags.retain(|f| f != "--recursive=true");
     }
     m.flags.extend(dirs.iter().cloned());
+}
+
+/// Whether the runner of `rule`, of the repository at `root`, passes Gazelle
+/// a repository configuration ahead of the rule's arguments, which a
+/// `-repo_config=` among them sets back to Gazelle's default, the WORKSPACE
+/// file: an aspect-gazelle rule passes its `repo_config`, and under Bzlmod
+/// bazel-gazelle's runner script passes the one its `go_deps` extension
+/// writes, as for aspect-gazelle's source runner module, whose rule wraps
+/// bazel-gazelle's `gazelle`, though not for its prebuilt module's.
+fn runner_repo_config(root: &Path, rule: &GazelleRule) -> bool {
+    let prebuilt = rule
+        .loaded_from
+        .as_deref()
+        .is_some_and(|m| [PREBUILT_DEF, PREBUILT_RULES].contains(&m));
+    let attr = rule
+        .strings
+        .get("repo_config")
+        .is_some_and(|c| !c.is_empty());
+    (is_aspect_gazelle(rule) && attr) || (!prebuilt && root.join("MODULE.bazel").is_file())
 }
 
 /// Whether the line [`with_directives`] writes for the root directive `key
@@ -2848,6 +2876,39 @@ gazelle(name = "expanded", args = ["-exclude=$(location //:x)"])
         );
     }
 
+    /// `-repo_config=` sets Gazelle's repository configuration back to the
+    /// WORKSPACE file, so after one the runner passes, it changes how
+    /// imports resolve: an aspect-gazelle rule's `repo_config`, or under
+    /// Bzlmod the one bazel-gazelle's runner script passes, which
+    /// aspect-gazelle's prebuilt runner does not.
+    #[test]
+    fn an_empty_repository_configuration_after_the_runners_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("@aspect_gazelle_prebuilt//:def.bzl", "aspect_gazelle")
+load("@aspect_gazelle_runner//:def.bzl", source = "aspect_gazelle")
+gazelle(name = "gazelle", args = ["-repo_config="])
+source(name = "source", languages = ["go"], repo_config = None, extra_args = ["-repo_config="])
+aspect_gazelle(name = "prebuilt", languages = ["go"], repo_config = None, extra_args = ["-repo_config="])
+aspect_gazelle(name = "configured", languages = ["go"], repo_config = "@bazel_gazelle_go_repository_config//:WORKSPACE", extra_args = ["-repo_config="])
+"#,
+        );
+        let reset = [format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it")];
+        let unsupported = |target: &str| migrate(root, target).unwrap().unsupported;
+        for target in ["//:gazelle", "//:source", "//:prebuilt"] {
+            assert!(unsupported(target).is_empty(), "{target}");
+        }
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        for target in ["//:gazelle", "//:source", "//:configured"] {
+            assert_eq!(unsupported(target), reset, "{target}");
+        }
+        assert!(unsupported("//:prebuilt").is_empty());
+    }
+
     /// `ORION_EXTENSIONS_DIR` makes aspect-gazelle's runner run every `.axl`
     /// file of a directory, which setup does not list: in the `env` of a rule
     /// that runs the runner, or of an `aspect_gazelle` macro, which passes
@@ -3105,7 +3166,9 @@ gazelle(name = "gazelle", args = [
     /// when its last value is Gazelle's default, so setup leaves it out;
     /// given again, it is named once, where it was last given. `-h`,
     /// `-help` and `-known_import` have no default, and a boolean's value
-    /// Gazelle cannot parse is named as that.
+    /// Gazelle cannot parse is named as that. Without a `MODULE.bazel`,
+    /// bazel-gazelle's runner passes no repository configuration, so
+    /// `-repo_config=` sets none back.
     #[test]
     fn a_flag_with_no_equivalent_set_to_its_default_is_left_out() {
         let tmp = tempfile::tempdir().unwrap();
