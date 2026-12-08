@@ -547,10 +547,11 @@ fn eval_list(x: &Expr, named: Option<(&str, &[&str])>) -> Option<Vec<String>> {
 /// in its `env`, unless the binary that runs it ignores that (see
 /// [`binary`]); else the languages its binary is built with. Fails when the
 /// attribute they come from is not written out literally (see
-/// [`unread_languages`]), when the rule sets `ENABLE_LANGUAGES` for a binary
-/// that ignores it, or when setup cannot tell what binary runs it and the
-/// rule sets no `ENABLE_LANGUAGES`, or sets it empty, which runs the same
-/// defaults.
+/// [`unread_languages`]), when the rule sets `ENABLE_LANGUAGES` or
+/// `ORION_EXTENSIONS` for a binary that ignores both, so the target runs
+/// neither the languages nor the extension files they name, or when setup
+/// cannot tell what binary runs it and the rule sets no `ENABLE_LANGUAGES`,
+/// or sets it empty, which runs the same defaults.
 pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<String>> {
     if let Some(attr) = unread_languages(rule) {
         bail!("{}", unread_message(rule, attr).expect("setup reads it"));
@@ -563,7 +564,20 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
             .unwrap_or_else(|| ASPECT_DEFAULT_LANGUAGES.map(String::from).to_vec());
         return names.iter().map(|n| from_aspect_name(n)).collect();
     }
-    let labels = match (binary(root, pkg, rule)?, env(rule, "ENABLE_LANGUAGES")) {
+    let bin = binary(root, pkg, rule)?;
+    if let Binary::Built { what, .. } = &bin {
+        for (key, names) in [
+            ("ENABLE_LANGUAGES", "languages"),
+            ("ORION_EXTENSIONS", "extension files"),
+        ] {
+            if env(rule, key).is_some() {
+                bail!(
+                    "env {key}: {what} runs the languages it is built with and ignores {key}, so setup cannot tell which {names} the rule is meant to run; remove {key}, or name aspect-gazelle's runner in the rule's gazelle"
+                );
+            }
+        }
+    }
+    let labels = match (bin, env(rule, "ENABLE_LANGUAGES")) {
         (Binary::Other(_), Some(langs)) if langs.is_empty() => bail!(
             "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
         ),
@@ -573,10 +587,7 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
                 .map(|n| from_aspect_name(n).map_err(|e| anyhow::anyhow!("env ENABLE_LANGUAGES: {e}")))
                 .collect();
         }
-        (Binary::Built { what, .. }, Some(_)) => bail!(
-            "env ENABLE_LANGUAGES: {what} runs the languages it is built with and ignores ENABLE_LANGUAGES, so setup cannot tell which languages the rule is meant to run; remove ENABLE_LANGUAGES, or name aspect-gazelle's runner in the rule's gazelle"
-        ),
-        (Binary::Built { what, languages }, None) => languages.with_context(|| {
+        (Binary::Built { what, languages }, _) => languages.with_context(|| {
             format!("{what}: languages is not written out literally, so setup cannot tell which languages the rule runs; write the labels out (bazel-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)")
         })?,
         (Binary::Other(why), None) if rule.kind == "aspect_gazelle_runner" => bail!(
@@ -1923,11 +1934,12 @@ gazelle(name = "kwargs", **COMMON)
 
     /// A binary built with its languages, a `gazelle_binary` of this
     /// repository (followed through aliases into other packages) or
-    /// bazel-gazelle's own, ignores `ENABLE_LANGUAGES`, so setting it beside
-    /// one stops the setup; beside another binary, or one setup cannot
-    /// tell, `ENABLE_LANGUAGES` gives the languages.
+    /// bazel-gazelle's own, ignores `ENABLE_LANGUAGES` and
+    /// `ORION_EXTENSIONS`, so setting either beside one stops the setup;
+    /// beside another binary, or one setup cannot tell, `ENABLE_LANGUAGES`
+    /// gives the languages and `ORION_EXTENSIONS` the extension files.
     #[test]
-    fn enable_languages_beside_a_binary_built_with_its_languages_stops() {
+    fn runner_env_beside_a_binary_built_with_its_languages_stops() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write(
@@ -1963,6 +1975,9 @@ gazelle(name = "unknown", gazelle = "@multitool//tools/gazelle")
 gazelle(name = "empty", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": ""})
 gazelle(name = "spaced", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go, js"})
 gazelle(name = "macro", gazelle = "//aspect:gazelle")
+gazelle(name = "built_extensions", gazelle = ":bin", env = {"ORION_EXTENSIONS": "ext/a.axl"})
+gazelle(name = "default_extensions", env = {"ORION_EXTENSIONS": ""})
+gazelle(name = "prebuilt_extensions", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go", "ORION_EXTENSIONS": "ext/a.axl"})
 aspect_gazelle_runner(name = "runner_defaults")
 "#,
         );
@@ -1986,6 +2001,24 @@ aspect_gazelle_runner(name = "runner_defaults")
                 "{target}"
             );
         }
+        for (target, what) in [
+            ("//:built_extensions", ":bin (a gazelle_binary)"),
+            ("//:default_extensions", "bazel-gazelle's own binary"),
+        ] {
+            assert_eq!(
+                migrate(root, target).unwrap_err().to_string(),
+                format!(
+                    "env ORION_EXTENSIONS: {what} runs the languages it is built with and ignores ORION_EXTENSIONS, so setup cannot tell which extension files the rule is meant to run; remove ORION_EXTENSIONS, or name aspect-gazelle's runner in the rule's gazelle"
+                ),
+                "{target}"
+            );
+        }
+        assert_eq!(
+            migrate(root, "//:prebuilt_extensions")
+                .unwrap()
+                .extension_files,
+            ["ext/a.axl"]
+        );
         assert_eq!(migrate(root, "//:built").unwrap().languages, ["proto"]);
         for target in ["//:prebuilt", "//:go_binary", "//:opaque"] {
             let m = migrate(root, target).unwrap();

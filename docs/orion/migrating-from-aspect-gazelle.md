@@ -642,9 +642,9 @@ rule exactly as Bazel and the generator do:
   `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
-- `ENABLE_LANGUAGES` in the `env` of a rule whose `gazelle` is a `gazelle_binary`
-  (loaded from any file of bazel-gazelle) or bazel-gazelle's own binary, which
-  runs the languages it is built with and ignores `ENABLE_LANGUAGES`;
+- `ENABLE_LANGUAGES` or `ORION_EXTENSIONS` in the `env` of a rule whose `gazelle`
+  is a `gazelle_binary` (loaded from any file of bazel-gazelle) or bazel-gazelle's
+  own binary, which runs the languages it is built with and ignores both;
 - a `gazelle_binary` language other than bazel-gazelle's `language/go`,
   `language/proto` and `language/bazel/visibility` (or `language/defaults`),
   `@gazelle_cc//language/cc`, `@bazel_skylib_gazelle_plugin//bzl` and

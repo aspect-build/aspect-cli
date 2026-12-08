@@ -208,39 +208,39 @@ so `aspect generate` on a checkout needs no input a Bazel build would supply:
 attributes. A repository moves them once with `aspect setup generate <target>`
 (`orion_core::gazelle`): it reads the target's rule as the harness does (a `gazelle`
 or `gazelle_test` rule of bazel-gazelle, an `aspect_gazelle` macro of aspect-gazelle
-or the `aspect_gazelle_runner` it creates, known by the file each is loaded from, through a local `alias`), builds its
-arguments as bazel-gazelle's runner does (a rule's `args` are its `extra_args`), and writes the root `# aspect:` directive
-each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
+or the `aspect_gazelle_runner` it creates, known by the file each is loaded from,
+through a local `alias`), builds its arguments as bazel-gazelle's runner does (a
+rule's `args` are its `extra_args`), and writes the root `# aspect:` directive each
+language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table
 `orion_core::gazelle::FLAGS` the harness also translates with), then prints the
-`aspect generate` flags that stay on the command line (`--fix` for a `fix`
-command, `--index`, `--recursive`, `--strict`, directories). It also writes the
-root `MODULE.aspect`'s `generate_language_order` in the rule's language order
+`aspect generate` flags that stay on the command line (`--fix` for a `fix` command,
+`--index`, `--recursive`, `--strict`, directories). It also writes the root
+`MODULE.aspect`'s `generate_language_order` in the rule's language order
 (`aspect_gazelle`'s `languages` with the languages ported in place from its
 `extensions` at the place of its `orion` language, or after the rest when it lists
 none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES` for a binary that
 reads it), the languages the rule does not run keeping their places, so a migrated
 repository states its order in one place. It writes nothing and exits 1 when an
 argument has no equivalent (`-repo_root`, `-known_import`, `-repo_config` or an
-aspect-gazelle `repo_config` other than the one `go_deps` writes, environment
-other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)`
-Bazel expands, an attribute it reads that is not written out literally, which it
-never reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
+aspect-gazelle `repo_config` other than the one `go_deps` writes, environment other
+than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)` Bazel
+expands, an attribute it reads that is not written out literally, which it never
+reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
 `DEFAULT_LANGUAGES` where each is the default, the `extensions` of an
 `aspect_gazelle` of aspect-gazelle's source runner module, which passes them on
-unexpanded and so never loads them, ...), when `ENABLE_LANGUAGES` sits beside a
-binary built with its languages (bazel-gazelle's own, or a `gazelle_binary`
-loaded from any of its files), which ignores it, when a `gazelle_binary`
-language is not one setup knows by its repository and package, when a language
-the rule runs is not declared, or when
-an extension file the rule runs is not declared in place (a port at another path
-does not count), which would otherwise quietly drop the file's languages from the
-order written, and from the run when the file was never ported. A separate setup task,
-rather than a flag of `aspect generate`, keeps every flag of the run meaningful on
-its own. A flag directive is
-the root value of the same directive, except that it is not in `ctx.directives`;
-the Go language reads its naming-convention and compiler flags only where no
-directive sets them, which at the root makes the two the same.
+unexpanded and so never loads them, ...), when `ENABLE_LANGUAGES` or
+`ORION_EXTENSIONS` sits beside a binary built with its languages (bazel-gazelle's
+own, or a `gazelle_binary` loaded from any of its files), which ignores both, when a
+`gazelle_binary` language is not one setup knows by its repository and package, when
+a language the rule runs is not declared, or when an extension file the rule runs is
+not declared in place (a port at another path does not count), which would otherwise
+quietly drop the file's languages from the order written, and from the run when the
+file was never ported. A separate setup task, rather than a flag of
+`aspect generate`, keeps every flag of the run meaningful on its own. A flag
+directive is the root value of the same directive, except that it is not in
+`ctx.directives`; the Go language reads its naming-convention and compiler flags
+only where no directive sets them, which at the root makes the two the same.
 
 ## Rust core
 
