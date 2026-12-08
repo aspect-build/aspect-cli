@@ -1085,13 +1085,16 @@ _TERMINAL_EMOJI = {
     TIP_NOTE: "💬",
 }
 
-def _tip_head(id, severity, title, color_on, console = None):
+def _tip_head(id, severity, title, color_on, console = None, verdict = "", show = ""):
     """`TIP[id] <emoji> severity: title` as `console`'s `tip` slot renders it
     (`emoji` carries the emoji, `full` does not), or, with no console, as
     `emoji` does: `TIP` in `tip.label`, the id in `tip.id`, the severity's
     emoji, then its word lowercase in its role (`_TERMINAL_TIP_ROLE`), the
     title plain. Every style is empty unless `color_on`. An unknown severity
-    reads as a note."""
+    reads as a note. `verdict` (the run's, for a line printed once the
+    task's own code has ended) and `show` (the tip id's `TIP_SHOW_*`, empty
+    for the silencing hint) go to the slot's context, so a layout can leave
+    out a passing run's end-of-run tips."""
     if severity not in _TERMINAL_TIP_ROLE:
         severity = TIP_NOTE
     style = lambda role: ansi.code(role, color_on)
@@ -1104,6 +1107,8 @@ def _tip_head(id, severity, title, color_on, console = None):
         "id_style": style(_TERMINAL_TIP_ID_ROLE),
         "highlight_style": style(_TERMINAL_TIP_ROLE[severity]),
         "highlight_reset": ansi.RESET if color_on else "",
+        "verdict": verdict,
+        "show": show,
     }
     if console != None:
         return console.render("tip", **context)
@@ -1121,11 +1126,11 @@ def _tip_head(id, severity, title, color_on, console = None):
         title,
     )
 
-def terminal_tip_lines(id, severity, title, body, color_on = False, console = None):
-    """A tip as the terminal shows it: its head (`_tip_head`), then its body
-    indented two spaces, code fences stripped; nothing when the head renders
-    blank."""
-    head = _tip_head(id, severity, title, color_on, console)
+def terminal_tip_lines(id, severity, title, body, color_on = False, console = None, verdict = "", show = ""):
+    """A tip as the terminal shows it: its head (`_tip_head`, with `verdict`
+    and `show`), then its body indented two spaces, code fences stripped;
+    nothing when the head renders blank."""
+    head = _tip_head(id, severity, title, color_on, console, verdict, show)
     if not head:
         return []
     lines = [head]
@@ -1135,17 +1140,18 @@ def terminal_tip_lines(id, severity, title, body, color_on = False, console = No
             lines.append("  " + line if line else "")
     return lines
 
-def terminal_more_line(id, severity, title, more, color_on = False, console = None):
+def terminal_more_line(id, severity, title, more, color_on = False, console = None, verdict = "", show = ""):
     """The end-of-task line for an id's `more` occurrences or tips not
-    printed, and the title of the last of them, when there is one to name."""
+    printed, and the title of the last of them, when there is one to name;
+    `verdict` and `show` (the id's) as for `_tip_head`."""
     if title == None:
-        return _tip_head(id, severity, "%d more" % more, color_on, console)
-    return _tip_head(id, severity, "%d more; the last: %s" % (more, title), color_on, console)
+        return _tip_head(id, severity, "%d more" % more, color_on, console, verdict, show)
+    return _tip_head(id, severity, "%d more; the last: %s" % (more, title), color_on, console, verdict, show)
 
-def terminal_now_line(id, severity, title, color_on = False, console = None):
+def terminal_now_line(id, severity, title, color_on = False, console = None, verdict = ""):
     """The end-of-task line for a `TIP_SHOW_FIRST` tip that changed after it
-    printed: its title now."""
-    return _tip_head(id, severity, "now: " + title, color_on, console)
+    printed: its title now; `verdict` as for `_tip_head`."""
+    return _tip_head(id, severity, "now: " + title, color_on, console, verdict, TIP_SHOW_FIRST)
 
 # The id of the end-of-task tip saying how to open a link the macOS
 # Terminal shows written out.
@@ -1171,7 +1177,7 @@ def terminal_app_links_tip(ctx, written: int):
 # The id of the end-of-task line saying how to silence a tip.
 TIPS_HINT_ID = "tips-hint"
 
-def terminal_hint_lines(color_on = False, console = None):
+def terminal_hint_lines(color_on = False, console = None, verdict = ""):
     """The end-of-task `tips-hint` tip, on one line: how to silence a tip, by
     flag (its own id the example), in `.aspect/config.axl` or for this user
     in `~/.aspect/config.json`, files named to edit and so `unlinked`, and
@@ -1182,7 +1188,7 @@ def terminal_hint_lines(color_on = False, console = None):
         ansi.unlinked("~/.aspect/config.json"),
         CLI_TIPS_SILENCE_URL,
     )
-    return terminal_tip_lines(TIPS_HINT_ID, TIP_NOTE, title, "", color_on, console)
+    return terminal_tip_lines(TIPS_HINT_ID, TIP_NOTE, title, "", color_on, console, verdict)
 
 def _console(ctx):
     """`ctx`'s console, through whose `tip` slot a tip renders, or None for a
@@ -1403,6 +1409,9 @@ def _tips_impl(ctx):
     last = {}
     held_last = {}
     finished = [False]
+
+    # The run's verdict once `_finish` ran, for a tip emitted after it.
+    ended_verdict = [""]
     warned = {}
 
     # The link URLs the task's builds' consoles wrote out, for the macOS
@@ -1498,13 +1507,21 @@ def _tips_impl(ctx):
             more[id] += 1
             held_last[id] = stored
 
-    def _visible(ctx, stored):
-        """Whether `stored` would print: its template does not hide it."""
-        return _tip_head(stored["id"], stored["severity"], stored["title"], False, _console(ctx)) != ""
+    def _visible(ctx, stored, verdict = ""):
+        """Whether `stored` would print: its template does not hide it, with
+        `verdict` (else `ended_verdict`) and its id's `show` as `_tip_head`
+        takes them."""
+        return _tip_head(stored["id"], stored["severity"], stored["title"], False, _console(ctx), verdict or ended_verdict[0], _show_of(stored)) != ""
 
-    def _print_stored(call_ctx, stored, color_on):
+    def _show_of(stored):
+        """How `stored`'s id shows (`TIP_SHOW_*`), as its first tip said."""
+        return shows[stored["id"]][0] if stored["id"] in shows else stored.get("show", TIP_SHOW_EACH)
+
+    def _print_stored(call_ctx, stored, color_on, verdict = ""):
+        """Print `stored`, with `verdict` (the run's once its code has ended,
+        `ended_verdict` for a tip emitted after `_finish`)."""
         id = stored["id"]
-        lines = terminal_tip_lines(id, stored["severity"], stored["title"], stored["body"], color_on, _console(call_ctx))
+        lines = terminal_tip_lines(id, stored["severity"], stored["title"], stored["body"], color_on, _console(call_ctx), verdict or ended_verdict[0], _show_of(stored))
         if call_ctx.std.bridge != None and not tip_shows_on(stored, SURFACE_TUI):
             # The terminal's alone: a run the TUI shows has no use for it.
             lines = []
@@ -1517,16 +1534,19 @@ def _tips_impl(ctx):
         # counted as more only if it is visible at the end.
         printed[id][stored.get("key", "")] = (stored["title"], stored["body"]) if lines else None
 
-    def _finish(task_ctx):
+    def _finish(task_ctx, verdict = ""):
         """The end of the task's terminal output, once: each `TIP_SHOW_END`
         id's tips in their final state, a line per id with what it did not
         print (`terminal_more_line`: for `TIP_SHOW_EACH` the occurrences, for
         the others the tips) or, for `TIP_SHOW_FIRST`, how its printed tip
         changed (`terminal_now_line`), then, when any tip was printed, how to
-        silence a tip (`terminal_hint_lines`). A tip emitted after it prints at
-        once."""
+        silence a tip (`terminal_hint_lines`). Each line renders with the
+        run's `verdict` (`TaskConclusion.verdict`) and its id's `show`, so the
+        layout decides whether a passing run's end-of-run tips show. A tip
+        emitted after it prints at once, with that verdict too."""
         if not auto_print[0] or finished[0]:
             return
+        ended_verdict[0] = verdict
 
         # Only on a task with the Tips trait: one without it (`history
         # list`) still ends here, and a tip hook reads the task's context.
@@ -1546,15 +1566,15 @@ def _tips_impl(ctx):
                 for t in tips_for:
                     if cap != 0 and shown[id] >= cap:
                         break
-                    _print_stored(task_ctx, t, color_on)
+                    _print_stored(task_ctx, t, color_on, verdict)
 
             # Not printed, or hidden when it was and since made visible.
-            unprinted = [t for t in tips_for if printed[id].get(t.get("key", "")) == None and _visible(task_ctx, t)]
+            unprinted = [t for t in tips_for if printed[id].get(t.get("key", "")) == None and _visible(task_ctx, t, verdict)]
             occurrences, lost = dropped.get(id, 0), dropped_tips.get(id, 0)
 
             # What was never emitted counts only for an id something of
             # which its template shows.
-            if not [t for t in tips_for if _visible(task_ctx, t)]:
+            if not [t for t in tips_for if _visible(task_ctx, t, verdict)]:
                 occurrences, lost = 0, 0
             if show == TIP_SHOW_EACH:
                 # Occurrences: a dropped group's matches are among `dropped`
@@ -1563,7 +1583,7 @@ def _tips_impl(ctx):
                 # is still on the terminal.
                 held = more[id] + occurrences + (0 if occurrences else lost)
                 key = held_last[id].get("key", "") if id in held_last else None
-                now = [t for t in tips_for if t.get("key", "") == key and _visible(task_ctx, t)]
+                now = [t for t in tips_for if t.get("key", "") == key and _visible(task_ctx, t, verdict)]
                 latest = now[0] if now else None
             else:
                 held = len(unprinted) + lost
@@ -1572,19 +1592,19 @@ def _tips_impl(ctx):
                 # The severity of what is counted: the tip named, else the
                 # occurrence held as it was emitted, else the id's last
                 # visible tip.
-                visible = [t for t in tips_for if _visible(task_ctx, t)]
+                visible = [t for t in tips_for if _visible(task_ctx, t, verdict)]
                 counted = latest or (held_last.get(id) if show == TIP_SHOW_EACH else None) or (visible[-1] if visible else last[id])
-                line = terminal_more_line(id, counted["severity"], latest["title"] if latest else None, held, color_on, _console(task_ctx))
+                line = terminal_more_line(id, counted["severity"], latest["title"] if latest else None, held, color_on, _console(task_ctx), verdict, show)
                 if line:
                     _print([line])
             elif show == TIP_SHOW_FIRST:
-                now = [t for t in tips_for if printed[id].get(t.get("key", "")) not in [None, (t["title"], t["body"])] and _visible(task_ctx, t)]
+                now = [t for t in tips_for if printed[id].get(t.get("key", "")) not in [None, (t["title"], t["body"])] and _visible(task_ctx, t, verdict)]
                 if now:
-                    line = terminal_now_line(id, now[-1]["severity"], now[-1]["title"], color_on, _console(task_ctx))
+                    line = terminal_now_line(id, now[-1]["severity"], now[-1]["title"], color_on, _console(task_ctx), verdict)
                     if line:
                         _print([line])
         if any([shown[id] for id in order]) and TIPS_HINT_ID not in silenced:
-            _print(terminal_hint_lines(color_on, _console(task_ctx)))
+            _print(terminal_hint_lines(color_on, _console(task_ctx), verdict))
 
     def _add(call_ctx, tip):
         if tip["id"] in silenced:
@@ -1720,7 +1740,7 @@ def _tips_impl(ctx):
     ctx.traits[_TipsTrait]._set_auto_print = _set_auto_print
     ctx.traits[_TipsTrait]._set_sink = _set_sink
     ctx.traits[_TipsTrait]._finish = _finish
-    ctx.hooks.post_task(lambda task_ctx, _conclusion: _finish(task_ctx))
+    ctx.hooks.post_task(lambda task_ctx, conclusion: _finish(task_ctx, conclusion.verdict))
 
 Tips = feature(
     display_name = "Tips",

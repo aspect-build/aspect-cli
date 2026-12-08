@@ -12,15 +12,30 @@
 //! built-in [`Preset`], `templates` overrides single slots on top of it for
 //! every task, and `task_presets` and `task_templates` do the same for one
 //! task, keyed by task kind (`lint`) or command path (`worktree add`), the
-//! command path winning. A task with its own preset starts from it alone,
-//! without `templates`, unless `template_preset` was typed on the command
-//! line, which applies it to every task. Layers resolve in order, so a preset
-//! never outranks the config that selected it:
+//! command path winning. A task may also declare its own preset
+//! (`task(console_template_preset = ...)`, a [`DeclaredPreset`]), per audience. The preset
+//! a task renders with is the first of these that applies:
+//!
+//! 1. `template_preset` typed on the command line, for every task;
+//! 2. the task's `task_presets` entry;
+//! 3. `template_preset` set in a `config.axl`;
+//! 4. the preset the task declares for the audience ([`Host::coding_agent`]);
+//! 5. [`AGENT_PRESET`] for a coding agent, else [`DEFAULT_PRESET`].
+//!
+//! `templates` apply on top unless the preset came from 2 or 4, and
+//! `task_templates` always do, the command path's over the kind's:
 //!
 //! ```text
-//! task_presets[<task>], else template_preset + templates
-//!   <  task_templates[<task kind>]  <  task_templates[<command path>]
+//! preset (+ templates)  <  task_templates[<task kind>]  <  task_templates[<command path>]
 //! ```
+//!
+//! A task that pins its preset (`console_template_preset = pinned(...)`) skips 2 and 3
+//! and takes neither `templates` nor `task_templates`, nor a `config.axl`'s
+//! `verbose`, prints no warning about a config's near-miss task key, and
+//! keeps its preset with the `Console` feature disabled: only a preset typed
+//! on its own command line changes it (and a typed `--console:verbose` or the
+//! environment's level its detail lines). A task pins its preset when another
+//! program, not a person, runs it and copies its stderr into its own output.
 //!
 //! A key that names no task here is inert, so a user-level `config.axl` can
 //! name tasks only some repos have; one that is a near miss of a task here
@@ -35,17 +50,14 @@
 //!   template for that slot, with one warning per slot.
 //! - Where Buildkite sections open ([`Console::buildkite_groups`]: on
 //!   Buildkite, unless the `Console` feature turned them off), `header`,
-//!   `phase`, `outcome` and `section` open log sections. The section marker is printed for them, leading whitespace is
-//!   dropped so it is never untitled, and a blank render is replaced by the
-//!   preset's text (or `emoji`'s for a preset with emojis, `full`'s for one
-//!   without), so collapsing and the failing-phase expansion survive every
-//!   layout.
+//!   `phase`, `outcome` and `section` open log sections, their rendered text
+//!   the section's title with its leading whitespace dropped. A slot that
+//!   renders blank prints no line and opens no section, under every preset,
+//!   so a layout that leaves the header out (`answer`, `bare`) leaves the
+//!   log as the task's own output alone.
 //!
-//! The base preset is the first of these that applies: `template_preset` typed
-//! on the command line, `template_preset` set in a `config.axl`, [`AGENT_PRESET`]
-//! when [`Host::coding_agent`] says a coding agent runs the process, and
-//! [`DEFAULT_PRESET`]. An agent that wants another layout sets
-//! `template_preset` either way; even `full` set in config keeps detection out.
+//! An agent that wants another layout sets `template_preset` either way; even
+//! `full` set in config keeps detection out.
 //!
 //! The preset a task renders with also decides whether detail lines (the
 //! `INFO:` asides AXL's `detail()` prints) show (see [`crate::diag::verbose`]),
@@ -78,7 +90,16 @@ use crate::suggest;
 ///
 /// Every slot's context also carries `buildkite` (bool: whether Buildkite
 /// sections open, [`Console::buildkite_groups`], so false under
-/// `buildkite_groups = False`) and `task` (`kind`, `group`, `name`, `path`). Where a slot has `highlight_style`, it
+/// `buildkite_groups = False`), `group_title` (bool: whether this line titles
+/// a log group: every `header`, `phase`, `outcome` and `section` line where
+/// Buildkite sections open, and the `phase` or `section` line that opens a
+/// GitHub Actions group) and `task` (`kind`, `group`, `name`, `path`).
+///
+/// On CI a slot prints exactly what its template renders: a non-blank
+/// `header`, `phase`, `outcome` or `section` line also opens the log group,
+/// with that text as its title (on Buildkite; a folded `phase` and a
+/// `section` on GitHub Actions); a blank one prints nothing and opens
+/// nothing. Where a slot has `highlight_style`, it
 /// is the ANSI escape that opens the line's highlight and `highlight_reset`
 /// the one that closes it; both are empty when color is off. Every slot also
 /// gets a `<role>_style` key for each of [`LAYOUT_ROLES`], a `.` in the role
@@ -93,14 +114,18 @@ pub enum Slot {
     Banner,
     /// Opening line. Context: `label`, `highlight_style`, `highlight_reset`.
     Header,
-    /// A phase entry, or a phase's section where Buildkite sections open
-    /// ([`Console::buildkite_groups`]).
+    /// A phase entry, or the title of a phase's log group where groups open:
+    /// a Buildkite section ([`Console::buildkite_groups`]) or a GitHub
+    /// Actions group (`group_title`). As a title, the phase's first update
+    /// (`text`) prints after it as a `progress` line in the group, without
+    /// the phase's `title` and `emoji`.
     /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
     /// `text`, `continued` (an update to the phase already shown, rather
     /// than its start).
     Phase,
     /// A mid-phase update. Context: `text`; `title`, `emoji`,
-    /// `highlight_style`, `highlight_reset` when the update names its phase.
+    /// `highlight_style`, `highlight_reset` when the update names its phase,
+    /// but not for an update inside its phase's own group.
     Progress,
     /// Closing line, styled in the verdict's color. Context: `verdict`
     /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
@@ -126,15 +151,19 @@ pub enum Slot {
     Outcome,
     /// The title of a log group a task or feature opens itself
     /// (`ctx.console.open_group("section", ...)`), such as the Workflows
-    /// runner metadata's; rendered only where Buildkite sections open, as a
-    /// GitHub Actions group takes `title` as it is. Context: `icon` (a
-    /// Buildkite emoji shortcode, or empty), `title`.
+    /// runner metadata's; rendered only where log groups open, Buildkite's
+    /// or GitHub Actions' (`group_title`). Context: `icon` (a Buildkite emoji
+    /// shortcode, or empty), `title`.
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
     /// render prints neither. Context: `id`, `severity` (`warning`,
     /// `important`, `suggestion` or `note`), `emoji`, `title`, `tip_style`
     /// and `id_style` (the escapes that open `TIP` and the id),
-    /// `highlight_style` (the severity's) and `highlight_reset`.
+    /// `highlight_style` (the severity's), `highlight_reset`, `show` (how
+    /// the tip's id shows: `each`, `first` or `end`, an end-of-run tip; empty
+    /// for the line saying how to silence a tip) and `verdict` (the run's, as
+    /// the verdict's context has it, for a line printed once the task's own
+    /// code has ended; empty for one printed while it runs).
     Tip,
 }
 
@@ -193,9 +222,6 @@ impl Slot {
 /// `template_preset` arg lists the same names and describes each.
 pub struct Preset {
     pub name: &'static str,
-    /// Its lines carry emojis and Buildkite emoji shortcodes, so a blank
-    /// Buildkite section falls back to `emoji`'s text rather than `full`'s.
-    emoji: bool,
     /// Detail lines print under it unless the `verbose` arg says otherwise.
     verbose: bool,
     banner: &'static str,
@@ -254,14 +280,6 @@ macro_rules! header_text {
     };
 }
 
-/// The verdict's icon: its glyph, or its emoji shortcode in a Buildkite
-/// section title (the `outcome` slot), where Buildkite draws it.
-macro_rules! verdict_icon {
-    () => {
-        "{{ shortcode if buildkite else glyph }} "
-    };
-}
-
 /// The `full` layout's verdict glyph and verb, `✓ Passed`, in the verdict's
 /// roles: the verdict line's start and the whole `outcome` heading.
 macro_rules! full_verdict_head {
@@ -275,6 +293,18 @@ macro_rules! full_verdict_head {
             styled!("verdict_success_style", success_glyph!()),
             "{% endif %} ",
             styled!("verdict_verb_style", "{{ verb }}"),
+        )
+    };
+}
+
+/// The `full` layout's verdict line, set off by a blank line above it.
+macro_rules! full_verdict {
+    () => {
+        concat!(
+            "\n",
+            full_verdict_head!(),
+            " {{ label }}{% if exit_code %} (exit {{ exit_code }}){% endif %}{{ timing }}",
+            "{% if conclusion %} · {{ conclusion }}{% endif %}{{ timings }}",
         )
     };
 }
@@ -361,33 +391,75 @@ macro_rules! update_line {
     };
 }
 
-/// The default layout, without emojis, and a blank Buildkite section's last
-/// fallback for a preset without them. The same text on a terminal and in a
+/// The one title each kind of log group takes under `full`, `compact` and
+/// `agent`, so they never drift apart, and under `emoji` for its header and
+/// on GitHub Actions (its other Buildkite sections lead with an emoji): the
+/// task's header line, `:aspect: Running <label>`. A preset uses it where
+/// `group_title` holds (a Buildkite section, unless `buildkite_groups` is
+/// off, or a GitHub Actions group) and keeps its own form elsewhere.
+macro_rules! group_header {
+    () => {
+        concat!(
+            ":aspect: ",
+            styled!("task_style", "Running"),
+            " ",
+            styled!("task_label_style", "{{ label }}"),
+        )
+    };
+}
+
+/// A phase's group title (see [`group_header`]): its title alone. A phase's first
+/// update is no part of it: it is the phase's first progress line, inside
+/// the group, rather than its name.
+macro_rules! group_phase {
+    () => {
+        styled!("phase_title_style", "{{ title }}")
+    };
+}
+
+/// A task's own section's group title (see [`group_header`]): its title
+/// alone.
+macro_rules! group_section {
+    () => {
+        "{{ title }}"
+    };
+}
+
+/// The outcome's group title (see [`group_header`]): `✓ Passed`,
+/// `✓ Flagged`, `✗ Failed` or `■ Cancelled`.
+macro_rules! group_outcome {
+    () => {
+        full_verdict_head!()
+    };
+}
+
+/// The default layout, without emojis. The same text on a terminal and in a
 /// plain CI log.
 ///
-/// Off Buildkite a phase starts with its heading, `▸ Title`, set off by a
-/// blank line; its text and every later update are `▹ …` lines. They are not
+/// Off CI a phase starts with its heading, `▸ Title`, set off by a blank
+/// line; its text and every later update are `▹ …` lines. They are not
 /// indented: indented lines after a progress row are taken for Bazel's
-/// progress area. On Buildkite the heading and its first update share the
-/// section title, `Title · text`, with no glyph; only the task's line
-/// carries `:aspect:`.
+/// progress area. On CI the log groups take the shared titles
+/// ([`group_header`], [`group_phase`], [`group_section`], [`group_outcome`]), and a
+/// phase's updates are `▹ …` lines in its group.
 const FULL: Preset = Preset {
     name: "full",
-    emoji: false,
     verbose: true,
     banner: "{{ line }}\n\n",
     header: concat!(
-        "{% if buildkite %}:aspect: {% else %}",
+        "{% if group_title %}",
+        group_header!(),
+        "{% else %}",
         styled!("task_style", heading_glyph!()),
-        " {% endif %}",
+        " ",
         styled!("task_style", "Running"),
         " ",
         styled!("task_label_style", "{{ label }}"),
+        "{% endif %}",
     ),
     phase: concat!(
-        "{% if buildkite %}",
-        styled!("phase_title_style", "{{ title }}"),
-        "{% if text %} · {{ text }}{% endif %}",
+        "{% if group_title %}",
+        group_phase!(),
         "{% else %}",
         "{% if not continued %}\n",
         styled!("phase_style", heading_glyph!()),
@@ -400,86 +472,107 @@ const FULL: Preset = Preset {
         "{% endif %}",
     ),
     progress: update_line!(),
-    verdict: concat!(
-        "\n",
-        full_verdict_head!(),
-        " {{ label }}{% if exit_code %} (exit {{ exit_code }}){% endif %}{{ timing }}",
-        "{% if conclusion %} · {{ conclusion }}{% endif %}{{ timings }}",
-    ),
-    outcome: full_verdict_head!(),
-    section: "{{ title }}",
+    verdict: full_verdict!(),
+    outcome: group_outcome!(),
+    section: group_section!(),
     tip: tip_line!(""),
 };
 
-/// The lines Aspect printed before `full` dropped its emojis, and a blank
-/// Buildkite section's last fallback for a preset with them. On Buildkite,
-/// as under every preset, a phase that runs Bazel and the outcome now open
-/// expanded (`+++`); the markers are the runtime's, not the templates'.
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`).
+/// A phase's heading is set off by a blank line with its emoji inside the
+/// highlight; its first update and every later one are `→ …` lines under
+/// it.
 ///
-/// Off Buildkite a phase line is set off by a blank line and its emoji sits
-/// inside the highlight; on Buildkite the line is a section title, so the
-/// emoji leads it and a phase without one shows `:aspect:`.
+/// On Buildkite its header is the shared one ([`group_header`]) and its
+/// other sections lead with an emoji: a phase's (`🔨 Build`, or
+/// `:aspect: Setup` for a phase without one), a task's own section's icon
+/// (`:rocket: Runner metadata`) and the outcome's shortcode
+/// (`:white_check_mark: Passed`, `:x: Failed`, `:warning: Flagged`,
+/// `:no_entry: Cancelled`). A GitHub Actions group, which shows no
+/// shortcode, takes the shared titles. As under every preset, a phase that
+/// runs Bazel and the outcome open expanded (`+++`); the markers are the
+/// runtime's, not the templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
-    emoji: true,
     verbose: true,
     // Jinja drops one trailing newline, so two keep the blank line under it.
     banner: "{{ line }}\n\n",
-    header: concat!("{{ ':aspect:' if buildkite else '→ 🎬' }} ", header_text!()),
+    header: concat!(
+        "{% if group_title %}",
+        group_header!(),
+        "{% else %}→ 🎬 ",
+        header_text!(),
+        "{% endif %}"
+    ),
     phase: concat!(
-        "{% if not buildkite %}\n→ {{ highlight_style }}{% endif %}",
-        "{% if emoji or buildkite %}{{ emoji or ':aspect:' }} {% endif %}",
-        "{% if buildkite %}{{ highlight_style }}{% endif %}",
-        "{{ title }}{{ highlight_reset }}{% if text %} · {{ text }}{% endif %}",
+        "{% if group_title %}",
+        "{% if buildkite and title %}{{ emoji or ':aspect:' }} {% endif %}",
+        group_phase!(),
+        "{% else %}",
+        "{% if not continued %}",
+        "\n→ {{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}",
+        "{{ title }}{{ highlight_reset }}",
+        "{% if text %}\n{% endif %}{% endif %}",
+        "{% if text %}→ {{ text }}{% endif %}",
+        "{% endif %}",
     ),
     progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
     verdict: concat!("\n→ {{ glyph }} ", verdict_text!(), "{{ breakdown }}"),
     outcome: concat!(
-        verdict_icon!(),
-        "{{ highlight_style }}{{ verb }}{{ highlight_reset }}"
+        "{% if buildkite %}{{ shortcode }} ",
+        styled!("verdict_verb_style", "{{ verb }}"),
+        "{% else %}",
+        group_outcome!(),
+        "{% endif %}",
     ),
-    section: "{% if icon %}{{ icon }} {% endif %}{{ title }}",
+    section: concat!(
+        "{% if buildkite and icon and title %}{{ icon }} {% endif %}",
+        group_section!()
+    ),
     tip: tip_line!("{{ emoji }} "),
 };
 
+/// The verdict alone on a terminal, on one line. On CI it titles its log
+/// groups as `full` does, so its sections and the failing phase's expansion
+/// stay; none of those lines print elsewhere.
 const COMPACT: Preset = Preset {
     name: "compact",
-    emoji: true,
     verbose: false,
     banner: "",
-    header: "",
-    phase: "",
+    header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
+    phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ {{ glyph }} ", verdict_text!()),
-    outcome: EMOJI.outcome,
-    section: "",
+    outcome: group_outcome!(),
+    section: group_section!(),
     tip: FULL.tip,
 };
 
-/// `compact` without emojis or Buildkite emoji shortcodes, for a coding agent
-/// reading the output. Its own preset so it can change without changing
-/// `compact`. On Buildkite its sections carry their bare titles, with no
-/// glyph or `:aspect:`.
+/// `compact` without emojis, for a coding agent reading the output. Its own
+/// preset so it can change without changing `compact`. On CI its log groups
+/// take `full`'s titles, as `compact`'s do.
 const AGENT: Preset = Preset {
     name: "agent",
-    emoji: false,
     verbose: false,
     banner: "",
-    header: concat!("{% if buildkite %}", header_text!(), "{% endif %}"),
-    phase: concat!(
-        "{% if buildkite %}{{ highlight_style }}{{ title }}{{ highlight_reset }}",
-        "{% if text %} · {{ text }}{% endif %}{% endif %}",
-    ),
+    header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
+    phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ ", verdict_text!()),
-    outcome: "{{ highlight_style }}{{ verb }}{{ highlight_reset }}",
-    section: "{{ title }}",
+    outcome: group_outcome!(),
+    section: group_section!(),
     tip: FULL.tip,
 };
 
-const SILENT: Preset = Preset {
-    name: "silent",
-    emoji: true,
+/// No line of Aspect's own around a task: no banner, header, phase,
+/// progress, verdict, outcome or section, and detail lines hidden. A tip
+/// still prints, with its severity's emoji. The exit code, the task's own
+/// output and Bazel's console carry the result. On Buildkite it opens no
+/// section; a failure still re-opens the one left open (`^^^ +++`), which
+/// is the runtime's, not a template's.
+const BARE: Preset = Preset {
+    name: "bare",
     verbose: false,
     banner: "",
     header: "",
@@ -491,8 +584,53 @@ const SILENT: Preset = Preset {
     tip: EMOJI.tip,
 };
 
+/// For a small task whose output is its answer (`aspect auth status`): the
+/// task's own lines alone when it passes. `full`'s banner; no header, phase
+/// or progress lines, which print before the outcome is known, and no
+/// section of its own, so its output never folds under one; `full`'s
+/// verdict, outcome and end-of-run tips only when the run did not pass.
+/// Detail lines hidden, as under `compact`.
+const ANSWER: Preset = Preset {
+    name: "answer",
+    verbose: false,
+    banner: FULL.banner,
+    header: "",
+    phase: "",
+    progress: "",
+    verdict: concat!(
+        "{% if verdict != 'passed' %}",
+        full_verdict!(),
+        "{% endif %}"
+    ),
+    outcome: concat!(
+        "{% if verdict != 'passed' %}",
+        full_verdict_head!(),
+        "{% endif %}"
+    ),
+    section: "",
+    tip: concat!(
+        "{% if not (show == 'end' and verdict == 'passed') %}",
+        tip_line!(""),
+        "{% endif %}",
+    ),
+};
+
 /// Built-in presets, in the order `--help` lists them.
-pub const PRESETS: [&Preset; 5] = [&FULL, &EMOJI, &COMPACT, &AGENT, &SILENT];
+pub const PRESETS: [&Preset; 6] = [&FULL, &EMOJI, &COMPACT, &AGENT, &ANSWER, &BARE];
+
+/// Every built-in preset's template for each slot, in [`PRESETS`] and
+/// [`Slot::ALL`] order: what the `Console` feature's `CONSOLE_TEMPLATE_PRESETS`
+/// holds, so a config can copy one slot of a preset into `templates`.
+pub fn preset_templates() -> impl Iterator<
+    Item = (
+        &'static str,
+        [(&'static str, &'static str); Slot::ALL.len()],
+    ),
+> {
+    PRESETS
+        .into_iter()
+        .map(|p| (p.name, Slot::ALL.map(|s| (s.name(), p.template(s)))))
+}
 
 /// A preset that is gone, and what to say in its place.
 const REMOVED_PRESETS: [(&str, &str); 1] = [(
@@ -516,8 +654,11 @@ pub struct Overrides {
     task_templates: BTreeMap<String, BTreeMap<Slot, String>>,
     task_presets: BTreeMap<String, String>,
     /// The feature's preset came from the command line, so it beats
-    /// `task_presets`.
+    /// `task_presets` and the task's own.
     preset_from_cli: bool,
+    /// The feature's preset was set in a `config.axl`, so it beats the
+    /// task's own unless the task pins it.
+    preset_from_config: bool,
     /// The verbose level, when the command line, the environment or a
     /// `config.axl` overrides the preset's.
     verbose: Option<Verbose>,
@@ -559,6 +700,12 @@ impl Overrides {
         self.preset_from_cli = true;
     }
 
+    /// Apply the feature's preset over the task's own unless the task pins
+    /// it: a `config.axl` set it.
+    pub fn preset_from_config(&mut self) {
+        self.preset_from_config = true;
+    }
+
     /// Set the verbose level whatever the preset.
     pub fn set_verbose(&mut self, level: Verbose) {
         self.verbose = Some(level);
@@ -581,11 +728,30 @@ impl Overrides {
         flat.chain(scoped)
     }
 
-    /// `task`'s own preset, if any, and the overrides it renders with:
-    /// `templates` unless it has its own preset, then its kind's
-    /// `task_templates`, then its command path's.
-    fn for_task(&self, task: &TaskIdentity) -> (Option<&str>, BTreeMap<Slot, String>) {
-        let preset = self.preset_for(task);
+    /// The preset `task` renders with when it is not the feature's (its
+    /// `task_presets` entry or the preset it declares for `host`'s audience),
+    /// and the overrides it renders with, by the precedence the module docs
+    /// give: `templates` unless the preset is one of those two, then its
+    /// kind's `task_templates`, then its command path's; neither for a task
+    /// that pins its preset.
+    fn for_task<'a>(
+        &'a self,
+        task: &TaskIdentity,
+        own: &'a DeclaredPreset,
+        host: &Host,
+    ) -> (Option<&'a str>, BTreeMap<Slot, String>) {
+        let declared = own.for_audience(host.coding_agent);
+        if own.pinned {
+            let preset = if self.preset_from_cli { None } else { declared };
+            return (preset, BTreeMap::new());
+        }
+        let preset = self
+            .preset_for(task)
+            .or(if self.preset_from_cli || self.preset_from_config {
+                None
+            } else {
+                declared
+            });
         let mut resolved = match preset {
             Some(_) => BTreeMap::new(),
             None => self.templates.clone(),
@@ -650,6 +816,38 @@ pub struct TaskIdentity {
     pub name: String,
     /// `<group…> <kind>`, as typed on the command line.
     pub path: String,
+}
+
+/// The console preset a task declares, `task(console_template_preset = ...)` or
+/// `pinned(...)` of it: one for people and one for coding agents,
+/// either left to the default ([`DEFAULT_PRESET`], [`AGENT_PRESET`]), and
+/// whether it is pinned, so that only a preset typed on the task's command
+/// line changes it (see the module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, allocative::Allocative)]
+pub struct DeclaredPreset {
+    pub human: Option<String>,
+    pub agent: Option<String>,
+    pub pinned: bool,
+}
+
+/// The audiences a task's preset may name, as `console_template_preset`'s dict keys.
+pub const AUDIENCES: [&str; 2] = ["human", "agent"];
+
+impl DeclaredPreset {
+    /// The preset declared for a coding agent (`agent`) or a person.
+    pub fn for_audience(&self, agent: bool) -> Option<&str> {
+        if agent {
+            self.agent.as_deref()
+        } else {
+            self.human.as_deref()
+        }
+    }
+}
+
+/// Fail unless `name` is a built-in preset, the error starting with `what`
+/// (where it was named, `task console_template_preset`) and naming the near miss.
+pub fn check_preset_name(name: &str, what: &str) -> Result<(), String> {
+    preset_named(name, what).map(|_| ())
 }
 
 impl TaskIdentity {
@@ -727,6 +925,9 @@ pub struct Console {
     /// The `Console` feature's `expand_last_phase_group_on_failure`: `None` for
     /// `auto`; see [`Console::expand_last_phase_group_on_failure`].
     expand_last_phase_group_on_failure: Option<bool>,
+    /// The `verdict` slot's context as the task's own code ended; see
+    /// [`Console::set_closing_context`].
+    closing: Mutex<Option<JinjaValue>>,
 }
 
 /// The log groups a task has opened so far.
@@ -760,19 +961,32 @@ impl std::fmt::Debug for Preset {
 
 impl Console {
     /// The `full` layout with no overrides, on `host`: what a run without the
-    /// `Console` feature (or with it disabled) prints.
-    pub fn builtin(task: TaskIdentity, host: Host) -> Console {
-        Console::new(&FULL, BTreeMap::new(), host.verbose, task, host)
+    /// `Console` feature (or with it disabled) prints; a task that pins its
+    /// preset (`own`) keeps that one.
+    pub fn builtin(task: TaskIdentity, own: &DeclaredPreset, host: Host) -> Console {
+        let pinned = own
+            .pinned
+            .then(|| own.for_audience(host.coding_agent))
+            .flatten()
+            .and_then(|name| preset_named(name, "task console_template_preset").ok());
+        Console::new(
+            pinned.unwrap_or(&FULL),
+            BTreeMap::new(),
+            host.verbose,
+            task,
+            host,
+        )
     }
 
-    /// The `silent` layout, no header or verdict, whatever the config says:
+    /// The `bare` layout, no header or verdict, whatever the config says:
     /// for one of the CLI's internal tasks, whose own screen is all it
     /// shows.
-    pub fn silent(task: TaskIdentity, host: Host) -> Console {
-        Console::new(&SILENT, BTreeMap::new(), host.verbose, task, host)
+    pub fn bare(task: TaskIdentity, host: Host) -> Console {
+        Console::new(&BARE, BTreeMap::new(), host.verbose, task, host)
     }
 
-    /// Resolve `preset_name` plus `overrides` for `task`, on `host`.
+    /// Resolve `preset_name` plus `overrides` for `task`, which declares
+    /// `own`, on `host`, by the precedence the module docs give.
     ///
     /// Fails on an unknown preset or an override that does not compile,
     /// wherever it is scoped. An entry for a task this repo lacks is checked but
@@ -783,13 +997,17 @@ impl Console {
         preset_name: &str,
         overrides: &Overrides,
         task: TaskIdentity,
+        own: &DeclaredPreset,
         host: Host,
     ) -> Result<Console, String> {
         for (key, name) in &overrides.task_presets {
-            preset_named(name, &format!("task_presets[{key:?}]"))?;
+            preset_named(name, &format!("Console task_presets[{key:?}]"))?;
         }
-        let (own_preset, resolved) = overrides.for_task(&task);
-        let preset = preset_named(own_preset.unwrap_or(preset_name), "template_preset")?;
+        let (own_preset, resolved) = overrides.for_task(&task, own, &host);
+        let preset = match own_preset {
+            Some(name) => preset_named(name, "task console_template_preset")?,
+            None => preset_named(preset_name, "Console template_preset")?,
+        };
         let env = Environment::new();
         for (at, template) in overrides.iter() {
             env.template_from_str(template)
@@ -832,6 +1050,7 @@ impl Console {
             expand_groups: BTreeSet::new(),
             collapse_groups: BTreeSet::new(),
             expand_last_phase_group_on_failure: None,
+            closing: Mutex::new(None),
         }
     }
 
@@ -978,20 +1197,26 @@ impl Console {
     }
 
     /// Open a log group, folded or shown, titled by `slot` (`phase` or
-    /// `section`) rendered with `context`, and return whether a title printed
-    /// for it, so the caller does not print the same text again. One group is
-    /// open at a time, as GitHub's do not nest; it runs to the next. A group
-    /// of the same `id` (a phase's name) and the same `title` and `text` still
-    /// open is kept, so a phase continues the one opened for it ahead of time
-    /// (`ph.open_setup_group()`); another phase, or a layout that renders
-    /// every phase alike, still opens its own.
+    /// `section`) rendered with `context`, and return whether it opened (or
+    /// continues), so the caller prints what follows as lines in it. The title
+    /// is exactly what the template renders; one that renders blank opens
+    /// nothing. One group is open at a time, as GitHub's do not nest; it runs
+    /// to the next. A group of the same `id` (a phase's name) and the same
+    /// plain `title` and `text` still open is kept, whatever the layout
+    /// renders around them ([`group_key`]), so a phase continues the one
+    /// opened for it ahead of time (`ph.open_setup_group()`); another phase,
+    /// or a layout that renders every phase alike, still opens its own.
     ///
     /// - Where Buildkite sections open ([`Console::buildkite_groups`]): a
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
     /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
-    ///   open group ends; a folded one opens `::group::<title> · <text>`
-    ///   from the context's `title` and `text`, a shown one prints nothing,
-    ///   GitHub showing what is not in a group.
+    ///   open group ends; a folded one opens `::group::<title>`, the slot
+    ///   rendered with `group_title` true and its ANSI escapes dropped (GitHub
+    ///   prints them as they are in a title); a shown one, or one whose title
+    ///   renders blank, opens none, GitHub showing what is not in a group.
+    ///
+    /// A phase whose title renders blank on Buildkite opens no section, so
+    /// its lines land in the section still open, the previous phase's.
     ///
     /// Nothing opens elsewhere, or once the task's own code has ended
     /// ([`Console::open_outcome_group`]).
@@ -1000,12 +1225,15 @@ impl Console {
         if groups.ended {
             return false;
         }
-        let title = github_group_title(&context);
-        let key = format!("{id}\n{title}");
+        let key = group_key(id, &context);
         if self.buildkite_groups() {
+            let title = self.render(slot, context);
+            if is_blank_title(&title) {
+                return false;
+            }
             if groups.open.as_deref() != Some(key.as_str()) {
                 let marker = if folded { "---" } else { "+++" };
-                crate::errln!("{marker} {}", self.render(slot, context));
+                crate::errln!("{marker} {title}");
                 groups.open = Some(key);
             }
             return true;
@@ -1014,6 +1242,19 @@ impl Console {
             return false;
         }
         if !folded {
+            end_github_group(&mut groups);
+            return false;
+        }
+        let rendered = self.render(
+            slot,
+            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }]),
+        );
+        // GitHub prints a group title's escapes as they are.
+        let title =
+            String::from_utf8_lossy(&bazel::console::ansi::strip(rendered.trim().as_bytes()))
+                .into_owned();
+        if is_blank_title(&title) {
+            // Its lines would land in the open group otherwise.
             end_github_group(&mut groups);
             return false;
         }
@@ -1044,8 +1285,10 @@ impl Console {
     /// `expand_last`), that group is shown first.
     ///
     /// - On Buildkite: `^^^ +++` re-opens the section the task ended in when
-    ///   `expand_last`, as it applies to the current section; then a `+++`
-    ///   section titled by the `outcome` slot, `✓ Passed`.
+    ///   `expand_last`, as it applies to the current section (whatever section
+    ///   is open holds the task's output, one it opened or not); then a `+++`
+    ///   section titled by the `outcome` slot, `✓ Passed`, unless it renders
+    ///   blank.
     /// - On GitHub Actions: the last group ends, so what follows is in view,
     ///   unless `expand_last` leaves it open to the step's end, which GitHub
     ///   shows expanded as the step fails; what follows then prints in it.
@@ -1059,7 +1302,10 @@ impl Console {
             if expand_last {
                 crate::errln!("^^^ +++");
             }
-            crate::errln!("+++ {}", self.render(Slot::Outcome, context));
+            let title = self.render(Slot::Outcome, context);
+            if !is_blank_title(&title) {
+                crate::errln!("+++ {title}");
+            }
             groups.open = None;
         } else if !expand_last {
             end_github_group(&mut groups);
@@ -1085,10 +1331,22 @@ impl Console {
     /// Render `slot` with `context`, plus the shared `buildkite` and `task`
     /// keys; `buildkite` is whether the section slots open Buildkite sections
     /// ([`Console::buildkite_groups`]), which is what picks their layout.
-    /// Returns `""` for a slot the layout leaves blank, except where Buildkite
-    /// needs the line to open a section.
+    /// Returns `""` for a slot the layout leaves blank; where Buildkite
+    /// sections open, a section slot's leading whitespace is dropped, as its
+    /// text titles the section.
     pub fn render(&self, slot: Slot, context: JinjaValue) -> String {
+        self.render_warning(slot, context, true)
+    }
+
+    /// [`Console::render`], a template that fails to render warning about it
+    /// once when `warn`, silently falling back to the preset's when not.
+    fn render_warning(&self, slot: Slot, context: JinjaValue, warn: bool) -> String {
+        // `merge_maps` takes a key from the last map that has it, so a
+        // context's own `group_title` beats the default.
         let context = minijinja::value::merge_maps([
+            minijinja::context! {
+                group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
+            },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
                 task => JinjaValue::from_serialize(&self.task),
@@ -1099,32 +1357,47 @@ impl Console {
         let rendered = match self.overrides.get(&slot) {
             None => render_builtin(self.preset, slot, &context),
             Some(template) => render_str(template, &context).unwrap_or_else(|e| {
-                self.warn_once(slot, &e);
+                if warn {
+                    self.warn_once(slot, &e);
+                }
                 render_builtin(self.preset, slot, &context)
             }),
         };
         if self.buildkite_groups() && slot.opens_buildkite_section() {
-            return self.section_title(slot, &rendered, &context);
+            // The text after a section marker: leading whitespace, such as the
+            // line break a terminal layout sets a line off with, would leave
+            // the marker untitled.
+            return rendered.trim_start().to_owned();
         }
         rendered
     }
 
-    /// `rendered` as the text after a Buildkite section marker. Leading
-    /// whitespace, such as the line break a terminal layout uses to set a line
-    /// off, would leave the marker untitled, so it goes; a title still blank
-    /// after that comes from the preset, or where the preset leaves the slot
-    /// blank from `emoji` for a preset with emojis, `full` for one without.
-    fn section_title(&self, slot: Slot, rendered: &str, context: &JinjaValue) -> String {
-        let title = rendered.trim_start();
-        if !title.is_empty() {
-            return title.to_owned();
-        }
-        let fallback = if self.preset.emoji { &EMOJI } else { &FULL };
-        [self.preset, fallback]
-            .into_iter()
-            .map(|preset| render_builtin(preset, slot, context))
-            .find(|text| !text.trim().is_empty())
-            .unwrap_or_default()
+    /// Record the `verdict` slot's context as the runtime will render it,
+    /// timed as the task's own code ended, for [`Console::shows_verdict`] in
+    /// the post-task hooks.
+    pub fn set_closing_context(&self, context: JinjaValue) {
+        *self.closing.lock().expect("closing context") = Some(context);
+    }
+
+    /// Whether a run that ended with `verdict` (`passed`, `flagged` or
+    /// `failed`), `cancelled` and `exit_code` gets a closing verdict line:
+    /// whether the `verdict` slot renders anything for it, with the rest of
+    /// the context the runtime renders it with ([`Console::set_closing_context`];
+    /// nothing more before the task's own code ends). For a post-task hook
+    /// that prints around every task and should stay as quiet as the layout.
+    /// A template that fails to render is not warned about here: the verdict
+    /// line itself warns.
+    pub fn shows_verdict(&self, verdict: &str, cancelled: bool, exit_code: i32) -> bool {
+        let closing = self.closing.lock().expect("closing context").clone();
+        // `merge_maps` takes a key from the last map that has it.
+        let context = minijinja::value::merge_maps([
+            closing.unwrap_or_default(),
+            minijinja::context! { verdict => verdict, cancelled => cancelled, exit_code => exit_code },
+        ]);
+        !self
+            .render_warning(Slot::Verdict, context, false)
+            .trim()
+            .is_empty()
     }
 
     fn warn_once(&self, slot: Slot, error: &minijinja::Error) {
@@ -1145,12 +1418,15 @@ impl Console {
     /// Print `slot` to stderr, unless it renders blank, its URLs and paths
     /// linked as `print()`'s are (the banner's docs URL). Where Buildkite
     /// sections open ([`Console::buildkite_groups`]) a section slot, the
-    /// header, opens a collapsed (`---`) section.
+    /// header, opens a collapsed (`---`) section, unless it renders blank.
     pub fn emit(&self, slot: Slot, context: JinjaValue) {
         let text = self.render(slot, context);
+        if text.is_empty() {
+            return;
+        }
         if self.buildkite_groups() && slot.opens_buildkite_section() {
             crate::errln!("--- {text}");
-        } else if !text.is_empty() {
+        } else {
             crate::errln!("{}", crate::out::linked(&text));
             Self::said(slot, &text);
         }
@@ -1172,10 +1448,18 @@ fn end_github_group(groups: &mut Groups) {
     }
 }
 
-/// A GitHub Actions group's title from a `phase` or `section` context:
-/// `<title> · <text>`, or the title alone without text, the text without its
-/// ANSI escapes, which GitHub prints as they are in a group title.
-fn github_group_title(context: &JinjaValue) -> String {
+/// Whether a rendered group title says nothing: empty once its ANSI escapes
+/// are dropped and it is trimmed, as a styled empty title is. Such a title
+/// opens no group.
+fn is_blank_title(title: &str) -> bool {
+    bazel::console::ansi::strip(title.as_bytes())
+        .trim_ascii()
+        .is_empty()
+}
+
+/// What tells one log group from another, whatever the layout renders around
+/// it: `id` (a phase's name) and the context's plain `title` and `text`.
+fn group_key(id: &str, context: &JinjaValue) -> String {
     let field = |key: &str| {
         context
             .get_attr(key)
@@ -1183,14 +1467,7 @@ fn github_group_title(context: &JinjaValue) -> String {
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default()
     };
-    let title = field("title");
-    let text = field("text");
-    let text = String::from_utf8_lossy(&bazel::console::ansi::strip(text.as_bytes())).into_owned();
-    if text.is_empty() {
-        title
-    } else {
-        format!("{title} · {text}")
-    }
+    format!("{id}\n{}\n{}", field("title"), field("text"))
 }
 
 /// Write the GitHub Actions workflow command `command` to stderr on a line of
@@ -1250,14 +1527,15 @@ fn closest_task_key(key: &str, task_paths: &[String]) -> Option<String> {
     suggest::closest(key, known).map(str::to_owned)
 }
 
-/// The built-in preset `name`, or an error naming where it was asked for.
-fn preset_named(name: &str, at: &str) -> Result<&'static Preset, String> {
+/// The built-in preset `name`, or an error starting with `what`, where it was
+/// asked for (`Console template_preset`).
+fn preset_named(name: &str, what: &str) -> Result<&'static Preset, String> {
     if let Some((_, why)) = REMOVED_PRESETS.iter().find(|(gone, _)| *gone == name) {
-        return Err(format!("Console {at}: template preset {name:?} {why}"));
+        return Err(format!("{what}: template preset {name:?} {why}"));
     }
     PRESETS.into_iter().find(|p| p.name == name).ok_or_else(|| {
         format!(
-            "Console {at}: unknown template preset {name:?}{}",
+            "{what}: unknown template preset {name:?}{}",
             suggest::did_you_mean_then(
                 name,
                 PRESETS.map(|p| p.name),
@@ -1381,7 +1659,7 @@ mod tests {
             buildkite,
             ..Host::default()
         };
-        Console::resolve(preset, overrides, task(), host).unwrap()
+        Console::resolve(preset, overrides, task(), &DeclaredPreset::default(), host).unwrap()
     }
 
     fn verdict(failed: bool) -> JinjaValue {
@@ -1432,11 +1710,12 @@ mod tests {
         minijinja::context! { text => t }
     }
 
-    /// `emoji` renders the lines `full` did before it dropped its emojis;
-    /// only the Buildkite section markers around them changed, which the
-    /// runtime prints.
+    /// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+    /// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`);
+    /// a phase's updates, its first included, are `→ …` lines under its
+    /// heading.
     #[test]
-    fn emoji_renders_the_historical_lines() {
+    fn emoji_renders_its_terminal_lines() {
         let c = console("emoji", &Overrides::default(), false);
         assert_eq!(
             c.render(
@@ -1450,11 +1729,17 @@ mod tests {
             "→ 🎬 <c>Running<r> test task"
         );
         assert_eq!(
-            c.render(
-                Slot::Phase,
-                minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" }
-            ),
-            "\n→ <s>🔨 Build<r> · Building"
+            c.render(Slot::Phase, phase("Building", false)),
+            "\n→ <s>🔨 Build<r>\n→ Building"
+        );
+        assert_eq!(
+            c.render(Slot::Phase, phase("", false)),
+            "\n→ <s>🔨 Build<r>"
+        );
+        assert_eq!(
+            c.render(Slot::Phase, phase("12 of 40", true)),
+            "→ 12 of 40",
+            "an update to the phase shown is its own line"
         );
         assert_eq!(c.render(Slot::Progress, text("12 of 40")), "→ 12 of 40");
         assert_eq!(
@@ -1470,59 +1755,231 @@ mod tests {
         );
     }
 
+    /// `context` as a slot renders for a GitHub Actions group title when
+    /// `github`, `group_title` set as the runtime sets it there; as is for a
+    /// Buildkite render, which takes `group_title` from the console.
+    fn with_group_title(context: JinjaValue, github: bool) -> JinjaValue {
+        if github {
+            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }])
+        } else {
+            context
+        }
+    }
+
+    /// A phase's render context, with an emoji, passed through
+    /// [`with_group_title`].
+    fn phase_title_context(github: bool) -> JinjaValue {
+        with_group_title(
+            minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" },
+            github,
+        )
+    }
+
+    /// A task's own section's render context, with an icon, passed through
+    /// [`with_group_title`].
+    fn section_title_context(github: bool) -> JinjaValue {
+        with_group_title(
+            minijinja::context! { icon => ":rocket:", title => "Runner metadata" },
+            github,
+        )
+    }
+
+    /// `full`, `compact` and `agent` title their log groups alike, with
+    /// `full`'s titles from the shared fragments: the header, a phase's title
+    /// alone (no emoji, `:aspect:` or first update), a task's own section's
+    /// title alone (no icon) and the outcome; on Buildkite, and for a line
+    /// that titles a GitHub Actions group, where `emoji`'s are the same. On a
+    /// terminal `compact` and `agent` print no header or phase line; `answer`
+    /// and `bare` title no group anywhere.
     #[test]
-    fn emoji_renders_the_historical_buildkite_sections() {
+    fn group_opening_presets_share_fulls_ci_titles() {
+        let bk_titles = |preset: &str| {
+            let bk = console(preset, &Overrides::default(), true);
+            [
+                bk.render(Slot::Header, header()),
+                bk.render(Slot::Phase, phase_title_context(false)),
+                bk.render(Slot::Section, section_title_context(false)),
+                bk.render(Slot::Outcome, verdict(false)),
+                bk.render(Slot::Outcome, verdict(true)),
+            ]
+        };
+        let gh_titles = |preset: &str| {
+            let gh = console(preset, &Overrides::default(), false);
+            [
+                gh.render(Slot::Phase, phase_title_context(true)),
+                gh.render(Slot::Section, section_title_context(true)),
+            ]
+        };
+        let full = bk_titles("full");
+        assert_eq!(
+            full,
+            [
+                ":aspect: Running test task",
+                "Build",
+                "Runner metadata",
+                "✓ Passed",
+                "✗ Failed",
+            ]
+        );
+        assert_eq!(gh_titles("full"), ["Build", "Runner metadata"]);
+        for preset in ["compact", "agent"] {
+            assert_eq!(bk_titles(preset), full, "{preset}");
+        }
+        for preset in ["emoji", "compact", "agent"] {
+            assert_eq!(gh_titles(preset), gh_titles("full"), "{preset}");
+        }
+        for preset in ["compact", "agent"] {
+            let plain = console(preset, &Overrides::default(), false);
+            assert_eq!(plain.render(Slot::Header, header()), "", "{preset}");
+            assert_eq!(
+                plain.render(Slot::Phase, phase_title_context(false)),
+                "",
+                "{preset}"
+            );
+        }
+        for preset in ["answer", "bare"] {
+            for buildkite in [false, true] {
+                let c = console(preset, &Overrides::default(), buildkite);
+                for github in [false, true] {
+                    assert_eq!(
+                        c.render(Slot::Phase, phase_title_context(github)),
+                        "",
+                        "{preset}"
+                    );
+                    assert_eq!(
+                        c.render(Slot::Section, section_title_context(github)),
+                        "",
+                        "{preset}"
+                    );
+                }
+                assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
+            }
+        }
+    }
+
+    /// `emoji` on Buildkite: the shared header, then sections that lead with
+    /// an emoji: a phase's own (`:aspect:` for one without), a task's own
+    /// section's icon, and the outcome's shortcode for each verdict.
+    #[test]
+    fn emoji_leads_its_buildkite_sections_with_an_emoji() {
         let c = console("emoji", &Overrides::default(), true);
         assert_eq!(
             c.render(Slot::Header, header()),
-            ":aspect: <c>Running<r> test task"
+            ":aspect: Running test task"
+        );
+        assert_eq!(
+            c.render(Slot::Phase, phase_title_context(false)),
+            "🔨 Build"
         );
         assert_eq!(
             c.render(
                 Slot::Phase,
-                minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "" }
+                minijinja::context! { title => "Setup", emoji => "", text => "Running setup" }
             ),
-            ":aspect: Build"
+            ":aspect: Setup"
+        );
+        assert_eq!(
+            c.render(Slot::Section, section_title_context(false)),
+            ":rocket: Runner metadata"
         );
         assert_eq!(
             c.render(
-                Slot::Phase,
-                minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" }
-            ),
-            "🔨 <s>Build<r> · Building"
-        );
-        assert_eq!(
-            c.render(Slot::Outcome, verdict(false)),
-            ":white_check_mark: Passed"
-        );
-        assert_eq!(
-            c.render(Slot::Verdict, verdict(false)),
-            "\n→ ✅ Passed test task in 1.2s · 4 tests — 🔨 Build 1.0s",
-            "the verdict is a plain line under the outcome's section"
-        );
-    }
-
-    #[test]
-    fn a_task_section_keeps_its_icon_only_with_emojis() {
-        let section = || minijinja::context! { icon => ":rocket:", title => "Runner metadata" };
-        let rendered = |preset: &str| {
-            console(preset, &Overrides::default(), true).render(Slot::Section, section())
-        };
-        assert_eq!(rendered("emoji"), ":rocket: Runner metadata");
-        assert_eq!(rendered("full"), "Runner metadata");
-        assert_eq!(rendered("agent"), "Runner metadata");
-        assert_eq!(
-            rendered("silent"),
-            ":rocket: Runner metadata",
-            "a section is never blank"
-        );
-        assert_eq!(
-            console("emoji", &Overrides::default(), true).render(
                 Slot::Section,
                 minijinja::context! { icon => "", title => "Runner metadata" }
             ),
             "Runner metadata"
         );
+        let outcome = |verdict: &str, shortcode: &str, verb: &str| {
+            c.render(
+                Slot::Outcome,
+                minijinja::context! {
+                    verdict, shortcode, verb, cancelled => verb == "Cancelled",
+                    label => "test task", exit_code => 0,
+                },
+            )
+        };
+        assert_eq!(
+            outcome("passed", ":white_check_mark:", "Passed"),
+            ":white_check_mark: Passed"
+        );
+        assert_eq!(outcome("failed", ":x:", "Failed"), ":x: Failed");
+        assert_eq!(
+            outcome("flagged", ":warning:", "Flagged"),
+            ":warning: Flagged"
+        );
+        assert_eq!(
+            outcome("failed", ":no_entry:", "Cancelled"),
+            ":no_entry: Cancelled"
+        );
+    }
+
+    /// No built-in preset's phase heading carries the phase's first update,
+    /// on a terminal, on Buildkite or in a GitHub Actions group title: the
+    /// update is a line of its own, if the preset prints one.
+    #[test]
+    fn no_preset_puts_the_first_update_in_a_phase_heading() {
+        for preset in PRESETS {
+            for (buildkite, github) in [(false, false), (true, false), (false, true)] {
+                let c = console(preset.name, &Overrides::default(), buildkite);
+                let line = c.render(
+                    Slot::Phase,
+                    with_group_title(phase("Uploading results", false), github),
+                );
+                let headings: Vec<&str> = line.lines().filter(|l| l.contains("Build")).collect();
+                if matches!(preset.name, "full" | "emoji") {
+                    assert_eq!(
+                        headings.len(),
+                        1,
+                        "{} (buildkite {buildkite}, github {github}) heads the phase: {line:?}",
+                        preset.name
+                    );
+                }
+                for heading in headings {
+                    assert!(
+                        !heading.contains("Uploading"),
+                        "{} (buildkite {buildkite}, github {github}): {line:?}",
+                        preset.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// A Buildkite title that renders blank opens no section, styling or an
+    /// emoji's prefix around it notwithstanding: a section with an icon but
+    /// no title, a phase with an emoji but no title.
+    #[test]
+    fn a_blank_buildkite_title_opens_no_section() {
+        let mut styled = Overrides::default();
+        styled
+            .set("phase", "{{ '\x1b[1m' }}{{ title }}{{ '\x1b[0m' }}".into())
+            .unwrap();
+        for (preset, overrides) in [
+            ("full", Overrides::default()),
+            ("emoji", Overrides::default()),
+            ("full", styled),
+        ] {
+            let c = console(preset, &overrides, true);
+            assert!(
+                !c.open_group(
+                    Slot::Section,
+                    true,
+                    "metadata",
+                    minijinja::context! { icon => ":rocket:", title => "" },
+                ),
+                "{preset}: a blank section"
+            );
+            assert!(
+                !c.open_group(
+                    Slot::Phase,
+                    true,
+                    "build",
+                    minijinja::context! { title => "", emoji => "🔨", text => "Building" },
+                ),
+                "{preset}: a blank phase"
+            );
+            assert!(c.groups.lock().unwrap().open.is_none(), "{preset}");
+        }
     }
 
     #[test]
@@ -1600,8 +2057,8 @@ mod tests {
     }
 
     /// `full` on Buildkite: the task's section alone carries `:aspect:`, a
-    /// phase's heading and first update share its section's line with no
-    /// glyph, and later updates are `▹` lines inside it.
+    /// phase's section is titled by its heading alone with no glyph, and its
+    /// updates are `▹` lines inside it.
     #[test]
     fn full_on_buildkite_titles_its_sections() {
         let c = console("full", &Overrides::default(), true);
@@ -1611,7 +2068,7 @@ mod tests {
         );
         assert_eq!(
             c.render(Slot::Phase, phase("Running setup", false)),
-            "Build · Running setup"
+            "Build"
         );
         assert_eq!(c.render(Slot::Phase, phase("", false)), "Build");
         assert_eq!(
@@ -1646,12 +2103,12 @@ mod tests {
             (
                 "compact",
                 "→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests",
-                ":no_entry: Cancelled",
+                "■ Cancelled",
             ),
             (
                 "agent",
                 "→ Cancelled test task (exit 8) in 1.2s · 4 tests",
-                "Cancelled",
+                "■ Cancelled",
             ),
         ] {
             for buildkite in [false, true] {
@@ -1680,9 +2137,15 @@ mod tests {
             color: true,
             ..Host::default()
         };
-        let c = Console::resolve("full", &Overrides::default(), task(), host)
-            .unwrap()
-            .with_palette(&dark);
+        let c = Console::resolve(
+            "full",
+            &Overrides::default(),
+            task(),
+            &DeclaredPreset::default(),
+            host,
+        )
+        .unwrap()
+        .with_palette(&dark);
         let styled = |role: &str, text: &str| {
             let sgr = dark.sgr(role);
             if sgr.is_empty() {
@@ -1735,10 +2198,16 @@ mod tests {
             ..Host::default()
         };
         assert_eq!(
-            Console::resolve("full", &Overrides::default(), task(), buildkite)
-                .unwrap()
-                .with_palette(&dark)
-                .render(Slot::Outcome, cancelled_verdict()),
+            Console::resolve(
+                "full",
+                &Overrides::default(),
+                task(),
+                &DeclaredPreset::default(),
+                buildkite
+            )
+            .unwrap()
+            .with_palette(&dark)
+            .render(Slot::Outcome, cancelled_verdict()),
             format!(
                 "{} {}",
                 styled("verdict.cancelled", "■"),
@@ -1758,15 +2227,27 @@ mod tests {
     #[test]
     fn plain_is_refused_naming_full_and_emoji() {
         let removed = r#"template preset "plain" was removed: "full" is the layout without emojis, and "emoji" the one with them"#;
-        let err = Console::resolve("plain", &Overrides::default(), task(), Host::default())
-            .map(|_| ())
-            .unwrap_err();
+        let err = Console::resolve(
+            "plain",
+            &Overrides::default(),
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert_eq!(err, format!("Console template_preset: {removed}"));
         let mut o = Overrides::default();
         o.set_preset_for_task("lint", "plain".into()).unwrap();
-        let err = Console::resolve("full", &o, task(), Host::default())
-            .map(|_| ())
-            .unwrap_err();
+        let err = Console::resolve(
+            "full",
+            &o,
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert_eq!(err, format!(r#"Console task_presets["lint"]: {removed}"#));
     }
 
@@ -1785,10 +2266,7 @@ mod tests {
             bk.render(Slot::Verdict, verdict(false)),
             "→ ✅ Passed test task in 1.2s · 4 tests"
         );
-        assert_eq!(
-            bk.render(Slot::Outcome, verdict(false)),
-            ":white_check_mark: Passed"
-        );
+        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
     }
 
     #[test]
@@ -1806,15 +2284,14 @@ mod tests {
             bk.render(Slot::Verdict, verdict(false)),
             "→ Passed test task in 1.2s · 4 tests"
         );
-        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "Passed");
+        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
         assert_eq!(
             bk.render(Slot::Header, header()),
-            "<c>Running<r> test task",
-            "no `:aspect:`"
+            ":aspect: Running test task"
         );
         assert_eq!(
             bk.render(Slot::Phase, phase("Running setup", false)),
-            "<s>Build<r> · Running setup"
+            "Build"
         );
         assert_eq!(
             bk.render(
@@ -1832,7 +2309,7 @@ mod tests {
             ("emoji", true),
             ("compact", false),
             ("agent", false),
-            ("silent", false),
+            ("bare", false),
         ] {
             let c = console(preset, &Overrides::default(), false);
             assert_eq!(c.verbose(), shown, "{preset}");
@@ -1850,57 +2327,170 @@ mod tests {
             !console("full", &o, false).verbose(),
             "the task's own preset decides"
         );
-        assert!(Console::builtin(task(), Host::default()).verbose());
+        assert!(Console::builtin(task(), &DeclaredPreset::default(), Host::default()).verbose());
         let host = Host {
             verbose: Some(Verbose::Debug),
             ..Host::default()
         };
         assert_eq!(
-            Console::builtin(task(), host).verbosity(),
+            Console::builtin(task(), &DeclaredPreset::default(), host).verbosity(),
             Verbose::Debug,
             "a disabled feature keeps the environment's level"
         );
     }
 
+    /// `group_title` is true for the `header` and `phase` lines where
+    /// Buildkite sections open, as each titles one, and false on a terminal,
+    /// so a user's template can tell a title from a terminal line.
     #[test]
-    fn buildkite_sections_never_render_blank() {
-        let mut blank_header = Overrides::default();
-        blank_header.set("header", "{# blank #}".into()).unwrap();
-        for (preset, overrides, want) in [
-            (
-                "silent",
-                Overrides::default(),
-                ":aspect: <c>Running<r> test task",
-            ),
-            (
-                "emoji",
-                blank_header.clone(),
-                ":aspect: <c>Running<r> test task",
-            ),
-            ("full", blank_header, ":aspect: Running test task"),
-        ] {
-            let c = console(preset, &overrides, true);
-            assert_eq!(c.render(Slot::Header, header()), want, "{preset}");
-        }
-        let silent = console("silent", &Overrides::default(), true);
-        assert_eq!(
-            silent.render(Slot::Progress, text("x")),
-            "",
-            "progress opens no section"
-        );
-        let off_bk = console("silent", &Overrides::default(), false);
-        assert_eq!(off_bk.render(Slot::Verdict, verdict(true)), "");
+    fn group_title_is_true_for_a_buildkite_title() {
+        let mut o = Overrides::default();
+        o.set("header", "{% if group_title %}T{% endif %}".into())
+            .unwrap();
+        o.set("phase", "{% if group_title %}T{% endif %}".into())
+            .unwrap();
+        let phase = minijinja::context! { title => "Build", text => "x" };
+        let bk = console("full", &o, true);
+        assert_eq!(bk.render(Slot::Header, header()), "T");
+        assert_eq!(bk.render(Slot::Phase, phase.clone()), "T");
+        let terminal = console("full", &o, false);
+        assert_eq!(terminal.render(Slot::Header, header()), "");
+        assert_eq!(terminal.render(Slot::Phase, phase), "");
     }
 
+    /// A slot that renders blank on Buildkite stays blank, a user's blank
+    /// override included: no title from another layout fills it, so the
+    /// runtime opens no section for it; and `open_group` returns false for
+    /// a blank phase, which the lifecycle reads to tell that no group opened.
     #[test]
-    fn a_blank_buildkite_section_keeps_the_presets_text() {
+    fn a_blank_buildkite_section_stays_blank() {
         let mut blank_header = Overrides::default();
-        blank_header.set("header", "".into()).unwrap();
-        let c = console("full", &blank_header, true);
-        assert_eq!(
-            c.render(Slot::Header, header()),
-            ":aspect: Running test task"
+        blank_header.set("header", "{# blank #}".into()).unwrap();
+        for preset in ["compact", "emoji", "full"] {
+            let c = console(preset, &blank_header, true);
+            assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
+        }
+        let bare = console("bare", &Overrides::default(), true);
+        assert!(
+            !bare.open_group(
+                Slot::Phase,
+                true,
+                "work",
+                minijinja::context! { title => "Work" }
+            ),
+            "a blank phase opens no section"
         );
+    }
+
+    /// `answer` leaves out the header, phases and progress, and the verdict
+    /// and outcome of a run that passed; a run that did not pass gets
+    /// `full`'s. On Buildkite its passing outcome is blank, so no section
+    /// opens; its failing one titles one.
+    #[test]
+    fn answer_shows_the_verdict_only_when_the_run_did_not_pass() {
+        for buildkite in [false, true] {
+            let c = console("answer", &Overrides::default(), buildkite);
+            let full = console("full", &Overrides::default(), buildkite);
+            for slot in [Slot::Header, Slot::Phase, Slot::Progress] {
+                assert_eq!(c.render(slot, header()), "", "{slot:?}");
+            }
+            assert_eq!(c.render(Slot::Verdict, verdict(false)), "");
+            assert_eq!(c.render(Slot::Outcome, verdict(false)), "");
+            for context in [
+                minijinja::context! { verdict => "failed", verb => "Failed", label => "t" },
+                minijinja::context! { verdict => "flagged", verb => "Flagged", label => "t" },
+                minijinja::context! { verdict => "failed", cancelled => true, verb => "Cancelled", label => "t" },
+            ] {
+                for slot in [Slot::Verdict, Slot::Outcome] {
+                    let shown = c.render(slot, context.clone());
+                    assert!(!shown.is_empty(), "{slot:?} {buildkite}");
+                    assert_eq!(shown, full.render(slot, context.clone()), "{slot:?}");
+                }
+            }
+            assert!(!c.verbose(), "detail lines hidden");
+        }
+    }
+
+    /// A tip renders under `answer` unless it is an end-of-run tip of a run
+    /// that passed; `verdict` is empty for one printed mid-run.
+    #[test]
+    fn answer_leaves_out_end_of_run_tips_of_a_pass() {
+        let c = console("answer", &Overrides::default(), false);
+        let tip = |show: &str, verdict: &str| {
+            c.render(
+                Slot::Tip,
+                minijinja::context! { id => "x", severity => "note", title => "T", show => show, verdict => verdict },
+            )
+        };
+        assert_eq!(tip("end", "passed"), "");
+        for (show, verdict) in [
+            ("each", ""),
+            ("each", "passed"),
+            ("first", "passed"),
+            ("", "passed"),
+            ("end", ""),
+            ("end", "failed"),
+            ("end", "flagged"),
+        ] {
+            assert!(tip(show, verdict).contains("TIP[x]"), "{show} {verdict}");
+        }
+    }
+
+    /// `shows_verdict` says whether the layout prints a closing line for a
+    /// run that ended so.
+    #[test]
+    fn shows_verdict_follows_the_layout() {
+        for (preset, passed, failed) in [
+            ("full", true, true),
+            ("compact", true, true),
+            ("answer", false, true),
+            ("bare", false, false),
+        ] {
+            let c = console(preset, &Overrides::default(), false);
+            assert_eq!(c.shows_verdict("passed", false, 0), passed, "{preset}");
+            assert_eq!(c.shows_verdict("failed", false, 3), failed, "{preset}");
+            assert_eq!(c.shows_verdict("failed", true, 130), failed, "{preset}");
+        }
+    }
+
+    /// `shows_verdict` renders with the run's closing context, the
+    /// conclusion's `verdict`, `cancelled` and `exit_code` over it: a template
+    /// reading `exit_code` or `phases` answers as the verdict line would, and
+    /// one that fails to render is never warned about by the check.
+    #[test]
+    fn shows_verdict_renders_with_the_runs_closing_context() {
+        let mut o = Overrides::default();
+        o.set("verdict", "{% if exit_code == 3 %}three{% endif %}".into())
+            .unwrap();
+        let c = console("full", &o, false);
+        c.set_closing_context(verdict(true));
+        assert!(c.shows_verdict("failed", false, 3));
+        assert!(
+            !c.shows_verdict("failed", false, 1),
+            "the conclusion's exit code wins"
+        );
+
+        let mut o = Overrides::default();
+        o.set(
+            "verdict",
+            "{% if phases | map(attribute='name') | join(',') %}phased{% endif %}".into(),
+        )
+        .unwrap();
+        let c = console("full", &o, false);
+        let mut closing: BTreeMap<String, JinjaValue> = BTreeMap::new();
+        closing.insert(
+            "phases".into(),
+            JinjaValue::from_serialize(vec![BTreeMap::from([("name", "work")])]),
+        );
+        c.set_closing_context(JinjaValue::from_serialize(&closing));
+        assert!(c.shows_verdict("passed", false, 0));
+        assert!(c.warned.lock().unwrap().is_empty());
+
+        let mut o = Overrides::default();
+        o.set("verdict", "{{ no_such_function() }}".into()).unwrap();
+        let c = console("bare", &o, false);
+        assert!(!c.shows_verdict("passed", false, 0), "the preset's, blank");
+        assert!(c.warned.lock().unwrap().is_empty(), "the check never warns");
     }
 
     #[test]
@@ -1936,7 +2526,7 @@ mod tests {
         o.set_for_task("test", "progress", "test {{ text }}".into())
             .unwrap();
         o.set_for_task("lint", "header", "lint".into()).unwrap();
-        let c = console("silent", &o, false);
+        let c = console("bare", &o, false);
         assert_eq!(c.render(Slot::Progress, text("x")), "test x");
         assert_eq!(c.render(Slot::Header, header()), "flat test");
         assert_eq!(
@@ -1956,7 +2546,7 @@ mod tests {
     }
 
     fn resolved(preset: &str, o: &Overrides, task: TaskIdentity) -> Console {
-        Console::resolve(preset, o, task, Host::default()).unwrap()
+        Console::resolve(preset, o, task, &DeclaredPreset::default(), Host::default()).unwrap()
     }
 
     #[test]
@@ -1974,7 +2564,7 @@ mod tests {
     #[test]
     fn a_task_can_pick_its_own_preset() {
         let mut o = Overrides::default();
-        o.set_preset_for_task("add", "silent".into()).unwrap();
+        o.set_preset_for_task("add", "bare".into()).unwrap();
         o.set_preset_for_task("worktree add", "compact".into())
             .unwrap();
         o.set("progress", "everyone".into()).unwrap();
@@ -1999,7 +2589,7 @@ mod tests {
 
         assert_eq!(
             resolved("full", &o, grouped("add", "auth add")).preset(),
-            "silent"
+            "bare"
         );
         let other = resolved("full", &o, task());
         assert_eq!(other.preset(), "full");
@@ -2009,7 +2599,7 @@ mod tests {
     #[test]
     fn a_command_line_preset_beats_task_presets() {
         let mut o = Overrides::default();
-        o.set_preset_for_task("check", "silent".into()).unwrap();
+        o.set_preset_for_task("check", "bare".into()).unwrap();
         o.set("progress", "everyone".into()).unwrap();
         o.preset_from_cli();
         let c = resolved("full", &o, task());
@@ -2020,7 +2610,7 @@ mod tests {
     #[test]
     fn a_slot_name_is_no_task_key() {
         let err = Overrides::default()
-            .set_preset_for_task("verdict", "silent".into())
+            .set_preset_for_task("verdict", "bare".into())
             .unwrap_err();
         assert!(
             err.contains(r#"task_presets["verdict"] names a slot"#),
@@ -2039,9 +2629,15 @@ mod tests {
     fn an_unknown_task_preset_is_refused_for_every_task() {
         let mut o = Overrides::default();
         o.set_preset_for_task("lint", "loud".into()).unwrap();
-        let err = Console::resolve("full", &o, task(), Host::default())
-            .map(|_| ())
-            .unwrap_err();
+        let err = Console::resolve(
+            "full",
+            &o,
+            task(),
+            &DeclaredPreset::default(),
+            Host::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert!(
             err.contains(r#"task_presets["lint"]: unknown template preset "loud""#),
             "{err}"
@@ -2057,7 +2653,7 @@ mod tests {
             "▹ x"
         );
         assert_eq!(
-            console("silent", &o, false).render(Slot::Progress, text("x")),
+            console("bare", &o, false).render(Slot::Progress, text("x")),
             ""
         );
     }
@@ -2079,9 +2675,15 @@ mod tests {
     #[test]
     fn resolve_refuses_what_could_never_render() {
         let resolve = |preset: &str, o: &Overrides| {
-            Console::resolve(preset, o, task(), Host::default())
-                .map(|_| ())
-                .unwrap_err()
+            Console::resolve(
+                preset,
+                o,
+                task(),
+                &DeclaredPreset::default(),
+                Host::default(),
+            )
+            .map(|_| ())
+            .unwrap_err()
         };
         assert!(
             resolve("loud", &Overrides::default()).contains("unknown template preset \"loud\"")
@@ -2136,9 +2738,15 @@ mod tests {
         assert!(!slot("ph").contains("did you mean"));
 
         let preset = |name: &str| {
-            Console::resolve(name, &Overrides::default(), task(), Host::default())
-                .map(|_| ())
-                .unwrap_err()
+            Console::resolve(
+                name,
+                &Overrides::default(),
+                task(),
+                &DeclaredPreset::default(),
+                Host::default(),
+            )
+            .map(|_| ())
+            .unwrap_err()
         };
         assert!(preset("emoij").contains(r#""emoij"; did you mean "emoji"? Expected one of "#));
         assert!(!preset("loud").contains("did you mean"));
@@ -2146,7 +2754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tip_carries_its_emoji_under_emoji_and_silent_only() {
+    fn a_tip_carries_its_emoji_under_emoji_and_bare_only() {
         let tip = || {
             minijinja::context! {
                 id => "x", severity => "suggestion", emoji => "💡", title => "T",
@@ -2157,7 +2765,7 @@ mod tests {
         let plain = "<t>TIP<r><i>[x]<r> <s>suggestion<r>: T";
         for (preset, want) in [
             ("emoji", emoji),
-            ("silent", emoji),
+            ("bare", emoji),
             ("full", plain),
             ("compact", plain),
             ("agent", plain),
@@ -2233,7 +2841,7 @@ mod tests {
     #[test]
     fn a_near_miss_is_warned_about_once_per_key() {
         let mut o = Overrides::default();
-        o.set_preset_for_task("tset", "silent".into()).unwrap();
+        o.set_preset_for_task("tset", "bare".into()).unwrap();
         o.set_for_task("tset", "header", "a".into()).unwrap();
         o.set_for_task("tset", "verdict", "b".into()).unwrap();
         o.set_for_task("worktree ad", "header", "c".into()).unwrap();

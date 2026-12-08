@@ -897,7 +897,7 @@ def _test_terminal_colour_and_console(ctx):
         _eq("console, colour %s: the line" % color_on, _plain_tip(via[0]), "TIP[x] warning: T")
         _eq("console, colour %s: the body under it" % color_on, via[1:], ["  B"])
     emoji = "🟡" in terminal_tip_lines("x", TIP_WARNING, "T", "", False, ctx.console)[0]
-    _eq("emoji as the preset says", emoji, ctx.console.template_preset in ["emoji", "silent"])
+    _eq("emoji as the preset says", emoji, ctx.console.template_preset in ["emoji", "bare"])
 
 def _test_printer_keeps_a_bodys_blank_lines(ctx):
     """The printer prints a body's blank lines, so its paragraphs stay apart."""

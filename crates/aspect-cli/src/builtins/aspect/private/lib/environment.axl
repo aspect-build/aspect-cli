@@ -178,9 +178,10 @@ def error(std, msg):
 
 def log_section(ctx: TaskContext, icon: str, title: str) -> None:
     """Open a folded log group of the task's own (`ctx.console.open_group`),
-    titled on Buildkite by the console's `section` slot so a layout can drop
-    the `icon` shortcode, on GitHub Actions by `title`. Prints nothing where
-    groups are off: its callers print a heading of their own under it."""
+    titled by the console's `section` slot, so a layout decides whether it
+    shows the `icon` shortcode or opens at all. Prints nothing where groups
+    are off or the slot renders blank: its callers print a heading of their
+    own under it."""
     ctx.console.open_group("section", icon = icon, title = title)
 
 def feature_logger(feature):

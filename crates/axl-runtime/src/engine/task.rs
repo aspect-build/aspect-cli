@@ -27,6 +27,8 @@ use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
 use starlark::values::typing::StarlarkCallableParamSpec;
 
+use crate::console::{AUDIENCES, DeclaredPreset, check_preset_name};
+
 use super::arg::Arg;
 use super::arguments::Arguments;
 use super::category;
@@ -106,6 +108,9 @@ pub trait TaskLike<'v> {
     /// their run view from their start, or with the terminal to
     /// themselves ([`TaskDisplay`]).
     fn display(&self) -> TaskDisplay;
+    /// The console preset it declares, per audience, and whether it is
+    /// pinned (the `console_template_preset=` kwarg, `pinned(...)` for a pin).
+    fn console_template_preset(&self) -> &DeclaredPreset;
     /// Whether it is one of the CLI's internal tasks, as registered
     /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
     fn internal(&self) -> bool {
@@ -235,6 +240,8 @@ pub struct Task<'v> {
     pub(super) keep_history: bool,
     #[trace(static)]
     pub(super) display: TaskDisplay,
+    #[trace(static)]
+    pub(super) console_template_preset: DeclaredPreset,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
@@ -309,6 +316,7 @@ impl<'v> Task<'v> {
             show_task_options: frozen.show_task_options,
             keep_history: frozen.keep_history,
             display: frozen.display,
+            console_template_preset: frozen.console_template_preset.clone(),
             group: frozen.group.clone(),
             kind: RefCell::new(frozen.kind.clone()),
             path: frozen.path.clone(),
@@ -349,6 +357,9 @@ impl<'v> TaskLike<'v> for Task<'v> {
     }
     fn display(&self) -> TaskDisplay {
         self.display
+    }
+    fn console_template_preset(&self) -> &DeclaredPreset {
+        &self.console_template_preset
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -432,6 +443,7 @@ impl<'v> values::Freeze for Task<'v> {
             show_task_options: self.show_task_options,
             keep_history: self.keep_history,
             display: self.display,
+            console_template_preset: self.console_template_preset,
             group: self.group,
             kind: self.kind.into_inner(),
             path: self.path,
@@ -454,6 +466,8 @@ pub struct FrozenTask {
     pub(super) keep_history: bool,
     #[trace(static)]
     pub(super) display: TaskDisplay,
+    #[trace(static)]
+    pub(super) console_template_preset: DeclaredPreset,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -511,6 +525,9 @@ impl<'v> TaskLike<'v> for FrozenTask {
     }
     fn display(&self) -> TaskDisplay {
         self.display
+    }
+    fn console_template_preset(&self) -> &DeclaredPreset {
+        &self.console_template_preset
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -590,9 +607,93 @@ fn resolve_task_metadata(
     Ok((friendly_kind, category))
 }
 
+/// What `pinned(preset)` returns: a [`DeclaredPreset`] that is pinned, for
+/// `task(console_template_preset = pinned(...))`, shown as the call that made it
+/// (`pinned("bare")`).
+#[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative, Display)]
+#[display("pinned({repr})")]
+pub struct PinnedPreset {
+    preset: DeclaredPreset,
+    /// `repr` of the argument `pinned` was called with.
+    repr: String,
+}
+
+starlark_simple_value!(PinnedPreset);
+
+#[starlark_value(type = "PinnedPreset")]
+impl<'v> StarlarkValue<'v> for PinnedPreset {}
+
+/// The [`DeclaredPreset`] `task(console_template_preset = ...)` declares: a preset
+/// name for both audiences, a dict naming one per audience (`human`,
+/// `agent`), each a built-in preset, or `pinned(...)` of either. Fails on
+/// another shape and on an unknown audience or preset, naming the near miss.
+fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
+    match value {
+        None => Ok(DeclaredPreset::default()),
+        Some(v) if v.is_none() => Ok(DeclaredPreset::default()),
+        Some(v) => match v.downcast_ref::<PinnedPreset>() {
+            Some(pinned) => Ok(pinned.preset.clone()),
+            None => preset_names(
+                v,
+                "task console_template_preset",
+                "must be a preset name, a dict of audience to preset name or pinned(...) of either",
+            ),
+        },
+    }
+}
+
+/// The presets `value`, a preset name or a dict of audience to preset name,
+/// declares, as [`task_preset`] and `pinned` read them; an error starts with
+/// `what`, where it was given (`task console_template_preset`, `pinned()`), and one
+/// for another shape states its `requirement` (`must be ...`, `takes ...`).
+fn preset_names(value: Value<'_>, what: &str, requirement: &str) -> anyhow::Result<DeclaredPreset> {
+    let mut preset = DeclaredPreset::default();
+    if let Some(name) = value.unpack_str() {
+        check_preset_name(name, what).map_err(|e| anyhow::anyhow!(e))?;
+        preset.human = Some(name.to_owned());
+        preset.agent = Some(name.to_owned());
+        return Ok(preset);
+    }
+    let Some(dict) = starlark::values::dict::DictRef::from_value(value) else {
+        anyhow::bail!("{what} {requirement}, got {}", value.get_type());
+    };
+    for (audience, name) in dict.iter() {
+        let audience = audience.unpack_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{what}: an audience must be a string, got {}",
+                audience.get_type()
+            )
+        })?;
+        let name = name.unpack_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{what}[{audience:?}] must be a preset name, got {}",
+                name.get_type()
+            )
+        })?;
+        let slot = match audience {
+            "human" => &mut preset.human,
+            "agent" => &mut preset.agent,
+            _ => anyhow::bail!(
+                "{what}: {audience:?} is not an audience{}",
+                crate::suggest::did_you_mean_then(
+                    audience,
+                    AUDIENCES,
+                    "; ",
+                    &format!("expected {}", AUDIENCES.join(" or ")),
+                )
+            ),
+        };
+        check_preset_name(name, &format!("{what}[{audience:?}]"))
+            .map_err(|e| anyhow::anyhow!(e))?;
+        *slot = Some(name.to_owned());
+    }
+    Ok(preset)
+}
+
 /// Build a fresh `Task<'v>` that aliases `base`. The alias shares the base's
-/// `implementation` callable and its `show_task_options`, `keep_history` and
-/// `display` settings (all properties of the shared implementation), and its
+/// `implementation` callable and its `show_task_options`, `keep_history`,
+/// `display` and console preset settings (all properties of the shared
+/// implementation), and its
 /// `category` unless `category` is given (`Some("")` makes it
 /// uncategorised). It inherits nothing else: `kind`, `group`, `summary`,
 /// `description` and `friendly_kind` come from the alias's own kwargs. An
@@ -652,6 +753,7 @@ fn build_alias<'v>(
         show_task_options: base.show_task_options(),
         keep_history: base.keep_history(),
         display: base.display(),
+        console_template_preset: base.console_template_preset().clone(),
         group,
         kind: RefCell::new(kind),
         path: Env::current_script_path(eval)?,
@@ -743,6 +845,40 @@ pub(crate) const TRAITS_REMOVED: &str = "task(traits = ...) was removed: ctx.tra
 
 #[starlark_module]
 pub fn register_globals(globals: &mut GlobalsBuilder) {
+    /// Pin a task's console preset: `task(console_template_preset = pinned("bare"))`
+    /// or `pinned({"human": "answer", "agent": "bare"})`. `preset` takes
+    /// what `console_template_preset` takes, a preset name or a dict of audience to
+    /// preset name, and a pinned dict names both audiences. A pinned preset
+    /// holds against the `Console` feature's `template_preset`, `templates`,
+    /// `task_presets`, `task_templates` and `verbose` set in a `config.axl`,
+    /// and with the feature disabled; only `--console:template-preset` typed on
+    /// the task's own command line changes it. Pin a preset when another
+    /// program, not a person, runs the task and copies its stderr into its own
+    /// output, as Bazel does for `aspect setup workspace-data`.
+    fn pinned<'v>(#[starlark(require = pos)] preset: Value<'v>) -> anyhow::Result<PinnedPreset> {
+        if preset.downcast_ref::<PinnedPreset>().is_some() {
+            anyhow::bail!("pinned() takes a preset name or a dict, not another pinned(...)");
+        }
+        let mut declared = preset_names(
+            preset,
+            "pinned()",
+            "takes a preset name or a dict of audience to preset name",
+        )?;
+        for (audience, name) in AUDIENCES.iter().zip([&declared.human, &declared.agent]) {
+            if name.is_none() {
+                anyhow::bail!(
+                    "pinned({}) leaves out {audience:?}; a pinned preset names both",
+                    preset.to_repr()
+                );
+            }
+        }
+        declared.pinned = true;
+        Ok(PinnedPreset {
+            preset: declared,
+            repr: preset.to_repr(),
+        })
+    }
+
     /// Declares a task — a named CLI command with an implementation function.
     ///
     /// ## Naming
@@ -794,6 +930,23 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   the terminal to a program it runs (`aspect run`). Such a task never runs as a
     ///   child of a screen that holds the terminal (the TUI): the TUI gives it the
     ///   terminal instead. Any other value fails at load.
+    /// - `console_template_preset`: the `Console` preset the task's runs render with by
+    ///   default, one name for everyone (`"answer"`) or a dict per audience (`{"human":
+    ///   "answer", "agent": "bare"}`), an audience left out taking its default (`full` for people,
+    ///   `agent` for coding agents). A `template_preset` typed on the command line, the
+    ///   user's `task_presets` entry for the task and a `template_preset` set in a
+    ///   `config.axl` beat it, and the `templates` arg does not apply over it. `"answer"`
+    ///   suits a small task whose output is its answer (`aspect auth status`): its own lines
+    ///   alone when it passes, its verdict when it does not. An unknown name fails at load,
+    ///   naming the near miss. `pinned(...)` of either form pins it: only a
+    ///   `template_preset` typed on the task's own command line changes it; the `Console`
+    ///   feature's `template_preset`, `templates`, `task_presets`, `task_templates` and
+    ///   `verbose` set in a `config.axl` do not apply, its warnings about a config's
+    ///   near-miss task key are not printed, and it holds with the feature disabled (a
+    ///   typed `--console:verbose` and `ASPECT_VERBOSE` still set the level). A pinned dict
+    ///   names both audiences. Pin a preset when another program, not a person, runs the
+    ///   task and copies its stderr into its own output, as Bazel does for `aspect setup
+    ///   workspace-data` (`console_template_preset = pinned("bare")`).
     ///
     /// ## Traits
     ///
@@ -844,11 +997,13 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] show_task_options: bool,
         #[starlark(require = named, default = true)] keep_history: bool,
         #[starlark(require = named, default = "pane")] display: &str,
+        #[starlark(require = named)] console_template_preset: Option<Value<'v>>,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let (friendly_kind, category) =
             resolve_task_metadata("task", &kind, &group.items, &category, friendly_kind)?;
         let display = TaskDisplay::parse(display)?;
+        let console_template_preset = task_preset(console_template_preset)?;
 
         // Parse and validate args.
         let mut args_ = SmallMap::new();
@@ -909,6 +1064,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             show_task_options,
             keep_history,
             display,
+            console_template_preset,
             group: group.items,
             kind: RefCell::new(kind),
             path: Env::current_script_path(eval)?,
@@ -1065,6 +1221,119 @@ prompts_alias = prompts.alias()
             ("prompts_alias", Terminal),
         ] {
             assert_eq!(display(symbol), want, "{symbol}");
+        }
+    }
+
+    /// `console_template_preset` is one name for both audiences or a dict per
+    /// audience; the pin and the preset are inherited by aliases.
+    #[test]
+    fn console_template_preset_is_per_audience_and_inherited_by_aliases() {
+        let preset = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+answer = task(implementation = _impl, console_template_preset = "answer")
+split = task(implementation = _impl, console_template_preset = {"human": "answer", "agent": "bare"})
+human_only = task(implementation = _impl, console_template_preset = {"human": "compact"})
+pinned_one = task(implementation = _impl, console_template_preset = pinned("bare"))
+pinned_split = task(implementation = _impl, console_template_preset = pinned({"human": "answer", "agent": "bare"}))
+pinned_alias = pinned_one.alias()
+split_alias = split.alias()
+"#,
+            )
+            .with_value(symbol, |v| {
+                super::try_as_task(v)
+                    .expect("a task")
+                    .console_template_preset()
+                    .clone()
+            })
+        };
+        let p = |human: Option<&str>, agent: Option<&str>, pinned| super::DeclaredPreset {
+            human: human.map(str::to_owned),
+            agent: agent.map(str::to_owned),
+            pinned,
+        };
+        assert_eq!(preset("plain"), p(None, None, false));
+        assert_eq!(preset("answer"), p(Some("answer"), Some("answer"), false));
+        assert_eq!(preset("split"), p(Some("answer"), Some("bare"), false));
+        assert_eq!(preset("human_only"), p(Some("compact"), None, false));
+        assert_eq!(preset("pinned_one"), p(Some("bare"), Some("bare"), true));
+        assert_eq!(
+            preset("pinned_split"),
+            p(Some("answer"), Some("bare"), true)
+        );
+        assert_eq!(preset("pinned_alias"), preset("pinned_one"));
+        assert_eq!(preset("split_alias"), preset("split"));
+    }
+
+    /// `pinned(...)` shows as the call that made it, outside `task()` too.
+    #[test]
+    fn pinned_shows_as_its_call() {
+        for (code, want) in [
+            (r#"v = pinned("bare")"#, r#"pinned("bare")"#),
+            (
+                r#"v = pinned({"human": "answer", "agent": "bare"})"#,
+                r#"pinned({"human": "answer", "agent": "bare"})"#,
+            ),
+        ] {
+            let shown = crate::test::eval(code).with_value("v", |v| (v.to_repr(), v.to_str()));
+            assert_eq!(shown, (want.to_owned(), want.to_owned()), "{code}");
+        }
+        assert_eval_err_contains(r#"v = pinned("brae")"#, "pinned(): unknown template preset");
+    }
+
+    #[test]
+    fn a_bad_console_template_preset_fails_at_load() {
+        for (declaration, want) in [
+            (
+                r#"console_template_preset = "anser""#,
+                r#"task console_template_preset: unknown template preset "anser"; did you mean "answer"?"#,
+            ),
+            (
+                r#"console_template_preset = {"humans": "answer"}"#,
+                r#""humans" is not an audience; did you mean "human"?"#,
+            ),
+            (
+                r#"console_template_preset = {"agent": "brae"}"#,
+                r#"task console_template_preset["agent"]: unknown template preset "brae"; did you mean "bare"?"#,
+            ),
+            (
+                "console_template_preset = 3",
+                "task console_template_preset must be a preset name, a dict of audience to preset name or pinned(...) of either, got int",
+            ),
+            (
+                "console_template_preset = pinned(3)",
+                "pinned() takes a preset name or a dict of audience to preset name, got int",
+            ),
+            (
+                r#"console_template_preset = pinned({"human": "answer"})"#,
+                r#"pinned({"human": "answer"}) leaves out "agent"; a pinned preset names both"#,
+            ),
+            (
+                r#"console_template_preset = pinned({"agent": "bare"})"#,
+                r#"pinned({"agent": "bare"}) leaves out "human""#,
+            ),
+            (
+                r#"console_template_preset = pinned("brae")"#,
+                r#"pinned(): unknown template preset "brae"; did you mean "bare"?"#,
+            ),
+            (
+                r#"console_template_preset = pinned({"human": "anser", "agent": "bare"})"#,
+                r#"pinned()["human"]: unknown template preset "anser"; did you mean "answer"?"#,
+            ),
+            (
+                r#"console_template_preset = pinned(pinned("bare"))"#,
+                "pinned() takes a preset name or a dict, not another pinned(...)",
+            ),
+            (
+                "pin_console_template_preset = True",
+                "pin_console_template_preset",
+            ),
+        ] {
+            assert_eval_err_contains(
+                &format!("t = task(implementation = _impl, {declaration})"),
+                want,
+            );
         }
     }
 

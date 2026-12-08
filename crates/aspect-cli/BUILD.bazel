@@ -167,8 +167,8 @@ rust_test(
     ],
 )
 
-# Some ninety runs of the unoptimized CLI, each a CPU-second of
-# evaluating the builtins: up to 455s on a loaded CI runner, past the medium
+# Some hundred and forty runs of the unoptimized CLI, each a CPU-second of
+# evaluating the builtins: minutes on a loaded CI runner, past the medium
 # size's 300s timeout.
 rust_test(
     name = "console_test",
@@ -180,6 +180,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
     deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
         "@crates//tempfile",
     ],
 )
