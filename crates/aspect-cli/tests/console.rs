@@ -2242,6 +2242,25 @@ fn an_answer_failure_reopens_the_section_its_output_landed_in() {
     assert!(!err.contains("--- "), "{err}");
 }
 
+/// On GitHub Actions with groups, every update inside a phase's group, the
+/// first and a later one, is a `progress` line without the phase's `title`.
+#[test]
+fn every_update_in_a_github_group_is_a_progress_line() {
+    let config = r#"ctx.features[Console].args.templates = {"progress": "PROGRESS[{{ title }}] {{ text }}"}"#;
+    let github = [("GITHUB_ACTIONS", "true")];
+    let output = run_with_env(
+        config,
+        &["twice", "--console:github-groups"],
+        false,
+        &github,
+    );
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("::group::Work\nPROGRESS[] phase progress\nPROGRESS[] more progress\n"),
+        "{err}"
+    );
+}
+
 /// Under `emoji` on Buildkite a phase's updates, inside the section its
 /// title opens, do not name the phase again, the first or a later one. A
 /// phase whose title renders blank opens no section, so its updates land
