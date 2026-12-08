@@ -219,10 +219,11 @@ fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
 /// against what is actually on disk. Only a definitive NotFound downgrades to
 /// Removed; a permission or transient I/O error keeps the reported kind.
 ///
-/// With `cutoff`, a report of a path it predates ([`Cutoff::predates`]) is
-/// dropped, as a late one. A removal is still reported, having no path to
-/// read. A report of the watched `root` reads it through the symlink it may
-/// be, since its target's entries are what change.
+/// With `cutoff`, a report of a path unchanged since it
+/// ([`Cutoff::unchanged_since`]) is dropped, as a late one. A removal is
+/// still reported, having no path to read. A report of the watched `root`
+/// reads it through the symlink it may be, since its target's entries are
+/// what change.
 fn reconcile(mut batch: ChangeBatch, root: &Path, cutoff: Option<Cutoff>) -> ChangeBatch {
     batch.changes.retain_mut(|change| {
         match std::fs::symlink_metadata(&change.path) {
@@ -233,7 +234,7 @@ fn reconcile(mut batch: ChangeBatch, root: &Path, cutoff: Option<Cutoff>) -> Cha
                     } else {
                         Some(metadata)
                     };
-                    if status.is_some_and(|status| cutoff.predates(&status)) {
+                    if status.is_some_and(|status| cutoff.unchanged_since(&status)) {
                         return false;
                     }
                 }
@@ -274,7 +275,7 @@ struct Cutoff {
 impl Cutoff {
     /// Whether `metadata` is of a path on `device` last changed before
     /// `since`; false where there is no status-change time to read.
-    fn predates(&self, metadata: &std::fs::Metadata) -> bool {
+    fn unchanged_since(&self, metadata: &std::fs::Metadata) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -472,9 +473,10 @@ mod tests {
     }
 
     /// With a `Cutoff`, a report of a path whose status has not changed since
-    /// is dropped, and one of a path written after it, of an old file or
-    /// directory renamed in after it, of a directory given a new entry after
-    /// it, or of a removal is kept; without, all are.
+    /// is dropped, and one of a path created after it, of a file there before
+    /// it and rewritten after it, of an old file or directory renamed in
+    /// after it, of a directory given a new entry after it, or of a removal
+    /// is kept; without, all are.
     #[cfg(unix)]
     #[test]
     fn reconcile_drops_a_path_unchanged_since() {
@@ -482,12 +484,14 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let elsewhere = tempfile::tempdir_in(&root).unwrap();
         fs::write(root.join("before.txt"), "x").unwrap();
+        fs::write(root.join("edited.txt"), "x").unwrap();
         fs::write(elsewhere.path().join("old.txt"), "x").unwrap();
         fs::create_dir(elsewhere.path().join("old")).unwrap();
         std::thread::sleep(TICK);
         let cutoff = cutoff_now(&root);
         std::thread::sleep(TICK);
         fs::write(root.join("after.txt"), "x").unwrap();
+        fs::write(root.join("edited.txt"), "y").unwrap();
         fs::rename(elsewhere.path().join("old.txt"), root.join("moved.txt")).unwrap();
         fs::rename(elsewhere.path().join("old"), root.join("moved")).unwrap();
         let batch = || ChangeBatch {
@@ -495,6 +499,7 @@ mod tests {
                 change(root.clone(), ChangeKind::Modified),
                 change(root.join("after.txt"), ChangeKind::Created),
                 change(root.join("before.txt"), ChangeKind::Modified),
+                change(root.join("edited.txt"), ChangeKind::Modified),
                 change(root.join("gone.txt"), ChangeKind::Created),
                 change(root.join("moved"), ChangeKind::Created),
                 change(root.join("moved.txt"), ChangeKind::Created),
@@ -513,17 +518,18 @@ mod tests {
             [
                 (root.clone(), ChangeKind::Modified),
                 (root.join("after.txt"), ChangeKind::Created),
+                (root.join("edited.txt"), ChangeKind::Modified),
                 (root.join("gone.txt"), ChangeKind::Removed),
                 (root.join("moved"), ChangeKind::Created),
                 (root.join("moved.txt"), ChangeKind::Created),
             ]
         );
-        assert_eq!(kept(None).len(), 6);
+        assert_eq!(kept(None).len(), 7);
         let elsewhere_device = Cutoff {
             device: cutoff.device.wrapping_add(1),
             ..cutoff
         };
-        assert_eq!(kept(Some(elsewhere_device)).len(), 6);
+        assert_eq!(kept(Some(elsewhere_device)).len(), 7);
     }
 
     /// A symlinked root is read through the link: a report of it is kept

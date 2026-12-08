@@ -64,6 +64,7 @@ macro_rules! backend_tests {
 
 backend_tests!(
     reports_created_file,
+    reports_rewritten_file,
     reports_removed_file,
     ignores_configured_prefixes,
     ignore_prefixes_match_whole_components,
@@ -79,6 +80,26 @@ fn reports_created_file(backend: Backend) {
     let batch = recv_batch(&mut sub);
     assert!(
         batch.changes.iter().any(|c| c.path == root.join("a.txt")),
+        "missing a.txt in {batch:?}"
+    );
+}
+
+/// A file there before the watch started, rewritten after it, is
+/// reported: on APFS the rewrite moves its status-change time past the
+/// FSEvents cutoff.
+fn reports_rewritten_file(backend: Backend) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "hello").unwrap();
+    let mut sub = watch(backend, quick_config(root.clone())).unwrap();
+    settle(&mut sub);
+    fs::write(root.join("a.txt"), "edited").unwrap();
+    let batch = recv_batch(&mut sub);
+    assert!(
+        batch
+            .changes
+            .iter()
+            .any(|c| c.path == root.join("a.txt") && c.kind != ChangeKind::Removed),
         "missing a.txt in {batch:?}"
     );
 }
