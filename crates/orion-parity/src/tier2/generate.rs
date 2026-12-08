@@ -322,7 +322,14 @@ impl Check<'_> {
             orion_core::config::FORMAT_PROFILE.to_owned(),
             profile.name.clone(),
         )];
-        let default = bazel_starlark::profiles::default_profile();
+        // The profile setup formatted the root BUILD file with, read before
+        // any run below rewrites it.
+        let setup_profile = orion_core::config::pinned_profile(
+            root,
+            &[root_build.to_owned()],
+            &bazel_starlark::profiles::default_profile(),
+        )
+        .map_err(anyhow::Error::msg)?;
         // The BUILD files as set up: `pristine`'s, or `patched` by the
         // baseline, with the setup's directives and, when `pinned`, the pin.
         let set_up = |patched: bool, pinned: bool| -> Result<Files> {
@@ -337,11 +344,15 @@ impl Check<'_> {
                 root_build,
                 &text,
                 &migration.directives,
-                &default,
+                &setup_profile,
             )?;
-            let mut text =
-                orion_core::gazelle::with_directives(root_build, &text, &directives, &default)?
-                    .unwrap_or(text);
+            let mut text = orion_core::gazelle::with_directives(
+                root_build,
+                &text,
+                &directives,
+                &setup_profile,
+            )?
+            .unwrap_or(text);
             if pinned {
                 text = orion_core::gazelle::with_directives(root_build, &text, &pin, &profile)?
                     .unwrap_or(text);
