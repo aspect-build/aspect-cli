@@ -358,8 +358,8 @@ impl ModEvaluator {
     /// keeps the `use_task` entries only when `auto_use.tasks` is set and
     /// the `use_feature` entries only when `auto_use.features` is set. A
     /// dependency with neither set is only a module to `load()` from, so
-    /// its `MODULE.aspect` is not read. The features it reads but leaves out
-    /// are named in a debug line.
+    /// its `MODULE.aspect` is not read. The tasks and features it reads but
+    /// leaves out are named in a debug line each.
     pub fn evaluate_dep(
         &self,
         name: String,
@@ -371,18 +371,33 @@ impl ModEvaluator {
         }
         let mut r#mod = self.evaluate(name, root)?;
         if !auto_use.tasks {
+            let mut symbols: Vec<&str> = r#mod
+                .tasks
+                .values()
+                .flat_map(|(_, symbols)| symbols.iter().map(String::as_str))
+                .collect();
+            symbols.sort_unstable();
+            trace_unused(&r#mod.name, "tasks", "auto_use_tasks", &symbols);
             r#mod.tasks.clear();
         }
-        if !auto_use.features && !r#mod.features.is_empty() {
+        if !auto_use.features {
             let symbols: Vec<&str> = r#mod.features.iter().map(|(_, s)| s.as_str()).collect();
-            crate::trace!(
-                "module @{}: not using its features {} (set auto_use_features = True to use them)",
-                r#mod.name,
-                symbols.join(", ")
-            );
+            trace_unused(&r#mod.name, "features", "auto_use_features", &symbols);
             r#mod.features.clear();
         }
         Ok(r#mod)
+    }
+}
+
+/// Name in a debug line the `symbols` of kind `what` that the dependency
+/// `name` declares but the workspace leaves out, and the `flag` that takes
+/// them; nothing when there are none.
+fn trace_unused(name: &str, what: &str, flag: &str, symbols: &[&str]) {
+    if !symbols.is_empty() {
+        crate::trace!(
+            "module @{name}: not using its {what} {} (set {flag} = True to use them)",
+            symbols.join(", ")
+        );
     }
 }
 

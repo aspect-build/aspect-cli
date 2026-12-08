@@ -156,7 +156,7 @@ def fetch_latest_release(ctx: TaskContext, owner: str, repo: str) -> dict:
 
 def fetch_release_by_tag(ctx: TaskContext, owner: str, repo: str, tag: str) -> dict:
     """Fetch a specific release by tag from GitHub API."""
-    url = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + url_path(tag)
+    url = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + escape_tag(tag)
     response = ctx.http().get(url = url, headers = get_github_headers()).block()
 
     if response.status == 404:
@@ -176,7 +176,7 @@ def fetch_tag_as_release(ctx: TaskContext, owner: str, repo: str, tag: str) -> d
     """Fetch tag info and create a synthetic release object for tags without releases."""
 
     # Check if the tag exists by trying to fetch it
-    url = "https://api.github.com/repos/" + owner + "/" + repo + "/git/refs/tags/" + url_path(tag)
+    url = "https://api.github.com/repos/" + owner + "/" + repo + "/git/refs/tags/" + escape_tag(tag)
     response = ctx.http().get(url = url, headers = get_github_headers()).block()
 
     if response.status == 404:
@@ -214,17 +214,22 @@ def sanitize_module_name(name: str) -> str:
     # Replace hyphens with underscores and ensure it's a valid identifier
     return name.replace("-", "_").lower()
 
-def url_path(tag: str) -> str:
+def escape_tag(tag: str) -> str:
     """`tag` for a GitHub URL path, with the `%`, `#` and `"` a git tag may
     hold escaped. Its `/` stays, as GitHub's ref URLs expect."""
     for char, escaped in [("%", "%25"), ("#", "%23"), ("\"", "%22")]:
         tag = tag.replace(char, escaped)
     return tag
 
+def archive_url(owner: str, repo: str, tag: str) -> str:
+    """The `.tar.gz` archive GitHub serves of `owner/repo` at the tag `tag`,
+    at its direct URL, which is more reliable than the API's."""
+    return "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + escape_tag(tag) + ".tar.gz"
+
 def module_aspect_url(owner: str, repo: str, tag: str) -> str:
     """Where GitHub serves the `MODULE.aspect` of `owner/repo` at the tag
     `tag`, named as a tag so that a branch of the same name is not read."""
-    return "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + url_path(tag) + "/MODULE.aspect"
+    return "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + escape_tag(tag) + "/MODULE.aspect"
 
 def fetch_module_aspect(ctx: TaskContext, owner: str, repo: str, tag: str) -> str:
     """The module's `MODULE.aspect` at `tag`, or "" when it has none."""
@@ -358,8 +363,7 @@ def _impl(ctx: TaskContext) -> int:
     tag_name = release["tag_name"]
     auto_use = module_auto_use(fetch_module_aspect(ctx, owner, repo, tag_name))
 
-    # Use the direct GitHub archive URL format (more reliable than API URL)
-    tarball_url = "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + url_path(tag_name) + ".tar.gz"
+    tarball_url = archive_url(owner, repo, tag_name)
 
     # The strip_prefix is: repo-tag (without the 'v' prefix if present)
     # GitHub's tarball extracts to: {repo}-{tag_without_v}/
@@ -411,7 +415,7 @@ def _impl(ctx: TaskContext) -> int:
     # Clear progress and show success
     clear_progress(ctx, len(phases) + 1)
     flags = auto_use_flags(auto_use)
-    uses = " with " + " and ".join(flags) if flags else ", which declares no tasks or features to auto-use"
+    uses = " with " + " and ".join(flags) if flags else "; it declares no tasks or features to auto-use"
     print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
     return 0
 

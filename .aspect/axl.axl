@@ -2,7 +2,7 @@
 Exercise axl
 """
 
-load("@aspect//axl_add.axl", "generate_axl_archive_dep", "module_aspect_url", "module_auto_use")
+load("@aspect//axl_add.axl", "archive_url", "generate_axl_archive_dep", "module_aspect_url", "module_auto_use")
 load(
     "@aspect//bazel/build_metadata.axl",
     "detect_vcs_from_host",
@@ -4501,7 +4501,8 @@ def test_axl_add_auto_use(tc: int) -> int:
     """`aspect axl add` sets `auto_use_tasks` and `auto_use_features` from
     the `use_task` and `use_feature` calls in the module's MODULE.aspect,
     erring towards a flag, writes each flag only when it is set, escapes
-    what it writes, and reads MODULE.aspect at the tag's own ref."""
+    what it writes, escapes the tag in the URLs it builds, and reads
+    MODULE.aspect at the tag's own ref."""
     for module_aspect, want in [
         ("", {"tasks": False, "features": False}),
         ('use_task("tasks.axl", "t")\n', {"tasks": True, "features": False}),
@@ -4522,6 +4523,10 @@ def test_axl_add_auto_use(tc: int) -> int:
     ]:
         got = module_aspect_url("o", "r", tag)
         tc = test_case(tc, got == want, "module_aspect_url for tag %r: got %r" % (tag, got))
+
+    got = archive_url("o", "r", 'a#b%c"d')
+    want = "https://github.com/o/r/archive/refs/tags/a%23b%25c%22d.tar.gz"
+    tc = test_case(tc, got == want, "archive_url escapes the tag: got %r" % got)
 
     dep = generate_axl_archive_dep("m", "https://x/m.tar.gz", "sha512-x", 'm-1",x="', {"tasks": False, "features": False})
     tc = test_case(tc, '    strip_prefix = "m-1\\",x=\\"",' in dep, "generate_axl_archive_dep escapes a quote in a string: %r" % dep)
