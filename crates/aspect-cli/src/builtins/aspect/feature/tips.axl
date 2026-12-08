@@ -24,11 +24,11 @@ every silenced id with where each silence comes from (`user_json`,
 `repo_json`, `config_axl` or `flag`). The terminal's last tip, `tips-hint`,
 gives that command for the first tip the run printed that is still
 unsilenced, ready to copy; on CI, which reads no developer's
-`~/.aspect/config.json`, it gives the `config.axl` line above for that id
-and the `--tips:silence` flag instead. The file is rewritten as JSON with
-two-space indents, its keys kept in order. A repository's
-`.aspect/config.json` may hold a `tips.silence` list too. A tip is
-silenced by the union of every list: `--tips:silence` (repeated for
+`~/.aspect/config.json`, it says to add that id to the `config.axl`
+`silence` list above, and gives the `--tips:silence` flag, instead. The
+file is rewritten as JSON with two-space indents, its keys kept in order.
+A repository's `.aspect/config.json` may hold a `tips.silence` list too. A
+tip is silenced by the union of every list: `--tips:silence` (repeated for
 several ids, a comma being no separator; it joins `config.axl`'s rather
 than replacing it), `config.axl`, and both `config.json` files. The
 `config.axl` files are the exception: they run in turn and each assigns

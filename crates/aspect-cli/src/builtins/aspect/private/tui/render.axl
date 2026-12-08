@@ -761,7 +761,8 @@ def tips_role(state: dict) -> str:
 def tips_lines(state: dict, width: int) -> list:
     """The Tips tab: each tip as `TIP[id] severity: title`, the chosen one
     lit with its body under it, a silenced one muted saying so (or why it
-    could not be), then how to silence a tip."""
+    could not be), then how to silence a tip (`_tips_footer`), within
+    `width`."""
     rows = _shown_tips(state)
     if not rows:
         return [_c("muted") + "No tips" + _RESET]
@@ -782,8 +783,19 @@ def tips_lines(state: dict, width: int) -> list:
             for body in (tip.get("body") or "").split("\n"):
                 if body:
                     out.append("    " + _c("muted") + body + _RESET)
-    out += ["", _c("muted") + "s silences a tip for you · for everyone: .aspect/config.axl · " + CLI_TIPS_SILENCE_URL.removeprefix("https://") + _RESET]
+    out += ["", _c("muted") + _tips_footer(width) + _RESET]
     return out
+
+def _tips_footer(width: int) -> str:
+    """The Tips tab's last line, how to silence a tip: `s` for you, then
+    `.aspect/config.axl` for everyone, then the docs, the last part dropped
+    while the line is wider than `width`, so it is never cut mid-word."""
+    parts = ["s silences a tip for you", "for everyone: .aspect/config.axl", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
+    for n in range(len(parts), 1, -1):
+        line = " · ".join(parts[:n])
+        if term_text.text_width(line) <= width:
+            return line
+    return parts[0]
 
 def output_height(state: dict, cols: int, rows: int) -> int:
     """How many lines the console shows at `cols` by `rows`: a page, for the

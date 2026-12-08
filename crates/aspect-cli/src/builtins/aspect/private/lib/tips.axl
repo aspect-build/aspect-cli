@@ -44,8 +44,9 @@ ends, a line per id counts what was not printed, and a last tip,
 `tips-hint` (itself silenceable), gives the command that silences the
 first tip the run showed for yourself (`aspect tips silence <id>`), names
 `.aspect/config.axl` for silencing one for everyone, and links the docs.
-On CI, where no developer's `~/.aspect/config.json` is read, it leads with
-the `config.axl` line instead, then `--tips:silence` for one run.
+On CI, where no developer's `~/.aspect/config.json` is read, it says to add
+the id to `config.axl`'s `silence` list instead, then gives `--tips:silence`
+for one run.
 
 # Silencing
 
@@ -1205,13 +1206,14 @@ def terminal_hint_lines(color_on = False, console = None, verdict = "", id = TIP
     the docs, which name the rest. Off CI it leads with the command that
     silences `id` for this user (`tips_command`) and names
     `.aspect/config.axl` for everyone. With `on_ci`, where no developer's
-    `~/.aspect/config.json` is read, it leads with the `config.axl` line
-    that silences `id` for everyone, then the flag for one run."""
+    `~/.aspect/config.json` is read, it says to add `id` to the `silence`
+    list in `.aspect/config.axl`, for everyone, then gives the flag for one
+    run."""
     if on_ci:
-        title = "Silence tip `%s` for everyone in `%s` (`ctx.features[Tips].args.silence = [%s]`), or for one run with `%s`; see %s" % (
+        title = "Silence tip `%s` for everyone: add `%s` to `ctx.features[Tips].args.silence` in `%s`, or for one run pass `%s`; see %s" % (
             id,
-            ansi.unlinked(".aspect/config.axl"),
             json.encode(id),
+            ansi.unlinked(".aspect/config.axl"),
             shell_quote("--tips:silence=" + id),
             CLI_TIPS_SILENCE_URL,
         )

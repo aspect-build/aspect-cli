@@ -128,10 +128,11 @@ def _list_impl(ctx: TaskContext) -> int:
         return 0
     if not enabled:
         print("Tips are off for this task (`ctx.features[Tips].enabled = False` in a config.axl, or `--tips=false`), so none shows.")
-        if sources:
-            print("Once they are back on, the config.json files keep these silenced (a config.axl's and --tips:silence's are not read while off):")
-            print("")
-    if not sources:
+        if not sources:
+            return 0
+        print("Once they are back on, the config.json files keep these silenced (a config.axl's and --tips:silence's are not read while off):")
+        print("")
+    elif not sources:
         print("No tips are silenced. Silence one with `aspect tips silence <id>`.")
         return 0
     width = max([len(id) for id in sources])
@@ -145,7 +146,7 @@ def _list_impl(ctx: TaskContext) -> int:
         SILENCED_BY_CONFIG,
         SILENCED_BY_FLAG,
     ))
-    print("Undo a %s silence with `aspect tips unsilence <id>`." % SILENCED_BY_USER)
+    print("Undo one of yours (%s) with `aspect tips unsilence <id>`." % SILENCED_BY_USER)
     return 0
 
 _ID = args.positional(minimum = 1, maximum = 64, description = "Tip ids, as a tip prints its own: `TIP[<id>]`. Put `--` before an id that starts with `-`.")

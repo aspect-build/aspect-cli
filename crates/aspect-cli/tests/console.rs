@@ -1914,9 +1914,9 @@ fn answer_keeps_a_passing_runs_mid_run_tips() {
     assert!(!err.contains("Passed"), "{err}");
 }
 
-/// On CI no developer's `~/.aspect/config.json` is read, so the hint leads
-/// with the repository's way to silence the tip it names, then the flag for
-/// one run, and names no `aspect tips silence`.
+/// On CI no developer's `~/.aspect/config.json` is read, so the hint says
+/// to add the tip it names to `config.axl`'s `silence` list, then gives the
+/// flag for one run, and names no `aspect tips silence`.
 #[test]
 fn the_hint_on_ci_names_the_repositorys_ways() {
     let output = run_with_env("", &["reply", "--mid-tip"], false, &[("CI", "true")]);
@@ -1924,7 +1924,7 @@ fn the_hint_on_ci_names_the_repositorys_ways() {
     let err = without_colour(&stderr(&output));
     assert!(
         err.contains(
-            "TIP[tips-hint] note: Silence tip `reply-mid` for everyone in `.aspect/config.axl` (`ctx.features[Tips].args.silence = [\"reply-mid\"]`), or for one run with `--tips:silence=reply-mid`; see https://aspect.build/go/cli-tips-silence"
+            "TIP[tips-hint] note: Silence tip `reply-mid` for everyone: add `\"reply-mid\"` to `ctx.features[Tips].args.silence` in `.aspect/config.axl`, or for one run pass `--tips:silence=reply-mid`; see https://aspect.build/go/cli-tips-silence"
         ),
         "{err}"
     );

@@ -66,7 +66,7 @@ fn update_warning(
         refuse(&target, &meta, None)?;
     }
     let mut object = crate::config_json::object(&target)
-        .map_err(|e| unreadable(&target, &e))?
+        .map_err(|e| anyhow::anyhow!("{e}; not writing it"))?
         .unwrap_or_default();
     if !change(&mut object)? {
         return Ok(false);
@@ -237,20 +237,6 @@ pub(crate) fn read_silence(path: &Path) -> Result<(Vec<String>, Vec<String>), St
 #[cfg(test)]
 pub(crate) fn tips_silence(path: &Path) -> Result<Vec<String>, String> {
     read_silence(path).map(|(ids, _)| ids)
-}
-
-/// Why `target` is not written when it cannot be read (`e`): the reader's
-/// error, or, once [`config_silence`] has warned of that same error in this
-/// process, only that it is not written, so the error shows once.
-fn unreadable(target: &Path, e: &str) -> anyhow::Error {
-    if crate::config_json::shown(&format!("{e}; ignoring it")) {
-        anyhow::anyhow!(
-            "not writing {}: fix the error above first",
-            target.display()
-        )
-    } else {
-        anyhow::anyhow!("{e}; not writing it")
-    }
 }
 
 /// The tips silenced by the `config.json` files: `tips.silence` of `user`

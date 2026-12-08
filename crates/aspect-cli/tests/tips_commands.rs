@@ -185,6 +185,10 @@ fn the_commands_say_what_they_did() {
     let output = run(dir.path(), "cache", &["tips", "list"]);
     let err = ok(&output, "tips list");
     assert!(err.contains("x    user_json\na$b  user_json\n"), "{err}");
+    assert!(
+        err.contains("Undo one of yours (user_json) with `aspect tips unsilence <id>`."),
+        "{err}"
+    );
     assert!(output.stdout.is_empty(), "text goes to stderr");
 
     let output = run(dir.path(), "cache", &["tips", "silence", "--", "-dash"]);
@@ -295,7 +299,8 @@ fn list_with_tips_off_says_so_and_reads_the_config_json_files() {
 }
 
 /// With tips off, `list` is the one reader of the `config.json` files, so
-/// it warns of a broken one itself, once.
+/// it warns of a broken one itself, once; with nothing silenced it says
+/// tips are off and nothing more.
 #[test]
 fn list_with_tips_off_warns_of_a_broken_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -308,12 +313,14 @@ fn list_with_tips_off_warns_of_a_broken_file() {
         .collect();
     assert_eq!(warnings.len(), 1, "warned once:\n{err}");
     assert!(warnings[0].contains("failed to parse"), "{err}");
+    assert!(err.contains("Tips are off for this task"), "{err}");
+    assert!(!err.contains("No tips are silenced"), "said once:\n{err}");
 }
 
-/// Writing to a file that is not JSON fails, and the parse error shows
-/// once: the warning names it, the error points at it.
+/// Writing to a file that is not JSON fails and writes nothing, the error
+/// giving the whole reason, as the TUI's `s` shows it with no warning above.
 #[test]
-fn silencing_into_a_broken_file_says_why_once() {
+fn silencing_into_a_broken_file_fails_with_the_parse_error() {
     let dir = tempfile::tempdir().unwrap();
     repo(dir.path(), "", None);
     std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
@@ -321,22 +328,38 @@ fn silencing_into_a_broken_file_says_why_once() {
     let output = run(dir.path(), "cache", &["tips", "silence", "x"]);
     assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(err.matches("failed to parse").count(), 1, "{err}");
-    assert!(err.contains("fix the error above first"), "{err}");
+    let error = err
+        .lines()
+        .find(|l| l.starts_with("ERROR:"))
+        .unwrap_or_else(|| panic!("no error:\n{err}"));
+    assert!(
+        error.contains("failed to parse") && error.contains("home/.aspect/config.json"),
+        "{error}"
+    );
+    assert!(error.ends_with("; not writing it"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("home/.aspect/config.json")).unwrap(),
+        "{",
+        "nothing written"
+    );
 }
 
-/// A comma in an id says how to give several.
+/// A comma in an id says how to give several, naming the command typed.
 #[test]
 fn a_comma_id_says_to_give_each_as_its_own_argument() {
     let dir = tempfile::tempdir().unwrap();
     repo(dir.path(), "", None);
-    let output = run(dir.path(), "cache", &["tips", "silence", "a,b"]);
-    assert_eq!(output.status.code(), Some(1));
-    let err = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        err.contains("give each id as its own argument (`aspect tips silence a b`)"),
-        "{err}"
-    );
+    for verb in ["silence", "unsilence"] {
+        let output = run(dir.path(), "cache", &["tips", verb, "a,b"]);
+        assert_eq!(output.status.code(), Some(1), "{verb}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains(&format!(
+                "give each id as its own argument (`aspect tips {verb} a b`)"
+            )),
+            "{verb}: {err}"
+        );
+    }
 }
 
 /// A file that is not JSON is one warning, though both its `editor` and its

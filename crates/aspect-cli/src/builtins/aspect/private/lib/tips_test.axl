@@ -878,7 +878,7 @@ def _test_terminal_format(_):
     _eq("hint, an id quoted to paste", "`aspect tips silence 'a$b'`" in terminal_hint_lines(id = "a$b")[0], True)
     _eq("its path a word to type", ansi.unlinked(".aspect/config.axl") in terminal_hint_lines()[0], True)
     _eq("hint on CI: the repository's ways, for everyone", [ansi.strip(l) for l in terminal_hint_lines(id = "m1", on_ci = True)], [
-        "TIP[tips-hint] 💬 note: Silence tip `m1` for everyone in `.aspect/config.axl` (`ctx.features[Tips].args.silence = [\"m1\"]`), or for one run with `--tips:silence=m1`; see https://aspect.build/go/cli-tips-silence",
+        "TIP[tips-hint] 💬 note: Silence tip `m1` for everyone: add `\"m1\"` to `ctx.features[Tips].args.silence` in `.aspect/config.axl`, or for one run pass `--tips:silence=m1`; see https://aspect.build/go/cli-tips-silence",
     ])
     _eq("hint on CI names no user's command", "aspect tips silence" in terminal_hint_lines(id = "m1", on_ci = True)[0], False)
     _eq("hint on CI, the flag quoted to paste", "`'--tips:silence=a$b'`" in terminal_hint_lines(id = "a$b", on_ci = True)[0], True)
