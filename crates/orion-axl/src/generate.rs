@@ -1150,7 +1150,8 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// such as `package`. A name may be emitted more than once, as a Gazelle
     /// language may generate two rules of one name: each matches an existing
     /// rule on its own (by name, kind or `match_attrs`), and those that match
-    /// none are all appended. Attribute values are bools, ints, strings, lists,
+    /// none are all appended, which fails the run with `duplicate-rule` at
+    /// severity failing once it has written the file. Attribute values are bools, ints, strings, lists,
     /// string-keyed dicts, `orion.Import` placeholders, `orion.Expr`
     /// expressions and `orion.Select` and `orion.Glob` values; an attribute
     /// set to None is left out. `insert_at` places

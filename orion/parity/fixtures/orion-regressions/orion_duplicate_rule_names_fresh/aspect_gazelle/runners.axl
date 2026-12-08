@@ -1,0 +1,26 @@
+# A `tool_runner` per .tool file of a package, named after the file. Two files of one
+# base name in different subdirectories give two rules of one name, each providing
+# its file's path.
+
+aspect.gazelle_rule_kind("tool_runner", {
+    "From": "@acme_tools//:runner.bzl",
+    "MatchAttrs": ["srcs"],
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+def declare(ctx):
+    for src in ctx.sources:
+        name = src.path.split("/")[-1].removesuffix(".tool")
+        ctx.targets.add(
+            name = name,
+            kind = "tool_runner",
+            attrs = {"srcs": [src.path]},
+            symbols = [aspect.Symbol(id = src.path, provider = "tool")],
+        )
+
+aspect.orion_extension(
+    id = "tool_runners",
+    prepare = lambda _: aspect.PrepareResult(sources = [aspect.SourceExtensions(".tool")]),
+    declare = declare,
+)

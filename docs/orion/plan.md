@@ -2094,7 +2094,7 @@ the reference's messages by cause (see Gates).
 | `core/unmergeable-expression`, `core/duplicate-label` | diagnostics only, never failures: an attribute value the merge leaves as it is, a second rule of a label the index holds |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
-| `proto/duplicate-rule` | two proto packages of a directory (in file mode, two files) would generate one rule name (see [Known differences](#known-differences)) |
+| `<lang>/duplicate-rule` | the merge appended a rule of the language beside another rule of its name, which Bazel rejects, at severity failing; for proto, two proto packages of a directory (in file mode, two files) would generate one rule name, a critical error (see [Known differences](#known-differences)) |
 | `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
@@ -3181,6 +3181,30 @@ finding that shows one of the differences below.
   `atoms.splitter.private` would both generate `private_proto`, and
   `atoms-co-splitter/fuzz/s7103-1133`, where the empty `core0.proto` and
   `atoms.splitter` would both generate `splitter_proto`.
+- **Two generated rules of one name that the merge appends fail the run after it
+  writes.** A language may generate two rules of one name in a directory, as
+  rules_python does for two test files of one base name in different subdirectories
+  of a package under `generation_mode update_only`. The merge matches each with an
+  existing rule on its own, as Gazelle's does, so where each matches a rule of its
+  own (rules renamed by hand and marked `# keep`, found by `match_attrs`) the BUILD
+  file is right and nothing is reported. Where neither matches, Gazelle appends both:
+  the package then holds two rules of one name, which Bazel rejects, and the
+  reference exits 0, its index only logging `multiple rules found with label
+  //fresh:run`. Orion writes the same file and reports
+  `<lang>/duplicate-rule` at severity failing, from the language that appended the
+  rule, so every file is written and the run exits 1:
+
+  ```
+  //fresh: 2 rules are named run (tool_runner, tool_runner), which Bazel rejects; give all but one of them another name
+  ```
+
+  Only a name the merge appends counts: two rules of one name a BUILD file already
+  holds, which no generated rule joins, are the user's. The case is
+  `orion-regressions/orion_duplicate_rule_names_fresh`; the boundary, settled by the
+  reference, is `orion-regressions/orion_duplicate_rule_names`, where each rule merges
+  into a renamed one and both leave the file as it is. The reference behaviour is
+  Gazelle's merge, which rules_python's generation reaches; nothing is filed upstream
+  before launch. Upstream: none filed yet.
 - **A generated rule is indexed and resolved by the language that generated it.**
   Gazelle v2's meta-resolver hands a generated rule to the language that generated
   it, with the kind one `map_kind` step before the rule's, and Orion's core does the

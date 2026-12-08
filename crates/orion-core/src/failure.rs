@@ -73,6 +73,9 @@ pub const CALLBACK_ERROR: &str = "callback-error";
 /// The name, under a language, of an error a callback reported without a
 /// code.
 pub const REPORT_ERROR: &str = "report-error";
+/// A language's rule that the merge appended beside another rule of its
+/// name, a package Bazel rejects: `<lang>/duplicate-rule`.
+pub const DUPLICATE_RULE: &str = "duplicate-rule";
 
 /// `name`, a code an extension gave, under `owner`, the language that gave
 /// it (`driver` for the driver).

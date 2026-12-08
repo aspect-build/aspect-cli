@@ -4363,6 +4363,7 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
             f
         }
     };
+    events.extend(duplicate_rules(run, &v.rel, &file, &rules_gen));
     (
         Visited {
             rel: v.rel.clone(),
@@ -4378,6 +4379,60 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
         },
         events,
     )
+}
+
+/// An error of severity failing for each name that, once a directory's
+/// generated rules are merged into `file`, more than one rule has, one of
+/// them a rule the merge appended (`rules_gen`, as [`GenRule::Inserted`]):
+/// Gazelle appends two generated rules of one name that match no existing
+/// rule, as a language may generate them, and Bazel rejects the package. The
+/// file is written all the same, as the reference writes it, and the run
+/// exits 1. The error is the appending language's
+/// ([`failure::DUPLICATE_RULE`]) and names the package, the name and the
+/// rules' kinds. Rules that matched existing ones of other names are not
+/// counted, nor a file's own rules of one name that no generated rule joins.
+fn duplicate_rules(run: &Run, rel: &str, file: &File, rules_gen: &[GenRule]) -> Vec<Event> {
+    let inserted: HashSet<u64> = rules_gen
+        .iter()
+        .filter_map(|g| match g {
+            GenRule::Inserted(id) => Some(*id),
+            GenRule::Generated(_) => None,
+        })
+        .collect();
+    let mut by_name: BTreeMap<String, Vec<&Rule>> = BTreeMap::new();
+    for r in &file.rules {
+        let name = r.name();
+        if !name.is_empty() {
+            by_name.entry(name).or_default().push(r);
+        }
+    }
+    let mut events = Vec::new();
+    for (name, rules) in by_name {
+        if rules.len() < 2 {
+            continue;
+        }
+        let Some(appended) = rules.iter().find(|r| inserted.contains(&r.id())) else {
+            continue;
+        };
+        let lang = appended
+            .private
+            .lang
+            .map(|li| run.langs.langs[li].spec.name.clone())
+            .unwrap_or_default();
+        let kinds: Vec<&str> = rules.iter().map(|r| r.kind()).collect();
+        events.push(Event::Error {
+            severity: Severity::Failing,
+            lang: Some(lang.clone()),
+            text: format!(
+                "//{rel}: {} rules are named {name} ({}), which Bazel rejects; give all but one of them another name",
+                rules.len(),
+                kinds.join(", ")
+            ),
+            codes: vec![failure::qualified(&lang, failure::DUPLICATE_RULE)],
+            subject: Some(rel.to_owned()),
+        });
+    }
+    events
 }
 
 /// The kind info merging uses for a rule: its language's, when generated,
