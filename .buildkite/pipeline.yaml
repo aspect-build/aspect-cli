@@ -4,7 +4,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     command: |
       aspect --version
       aspect version
@@ -66,7 +66,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 40
     retry:
       automatic:
@@ -173,7 +173,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -218,7 +218,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -234,7 +234,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -252,7 +252,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -268,7 +268,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -293,7 +293,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -309,7 +309,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -335,7 +335,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -379,7 +379,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -429,7 +429,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
