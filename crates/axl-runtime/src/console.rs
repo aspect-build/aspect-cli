@@ -117,13 +117,15 @@ pub enum Slot {
     /// A phase entry, or the title of a phase's log group where groups open:
     /// a Buildkite section ([`Console::buildkite_groups`]) or a GitHub
     /// Actions group (`group_title`). As a title, the phase's first update
-    /// (`text`) prints after it as a `progress` line in the group.
+    /// (`text`) prints after it as a `progress` line in the group, without
+    /// the phase's `title` and `emoji`.
     /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
     /// `text`, `continued` (an update to the phase already shown, rather
     /// than its start).
     Phase,
     /// A mid-phase update. Context: `text`; `title`, `emoji`,
-    /// `highlight_style`, `highlight_reset` when the update names its phase.
+    /// `highlight_style`, `highlight_reset` when the update names its phase,
+    /// but not for the first update under its phase's group title.
     Progress,
     /// Closing line, styled in the verdict's color. Context: `verdict`
     /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
@@ -2103,6 +2105,25 @@ mod tests {
             Verbose::Debug,
             "a disabled feature keeps the environment's level"
         );
+    }
+
+    /// `group_title` is true for the `header` and `phase` lines where
+    /// Buildkite sections open, as each titles one, and false on a terminal,
+    /// so a user's template can tell a title from a terminal line.
+    #[test]
+    fn group_title_is_true_for_a_buildkite_title() {
+        let mut o = Overrides::default();
+        o.set("header", "{% if group_title %}T{% endif %}".into())
+            .unwrap();
+        o.set("phase", "{% if group_title %}T{% endif %}".into())
+            .unwrap();
+        let phase = minijinja::context! { title => "Build", text => "x" };
+        let bk = console("full", &o, true);
+        assert_eq!(bk.render(Slot::Header, header()), "T");
+        assert_eq!(bk.render(Slot::Phase, phase.clone()), "T");
+        let terminal = console("full", &o, false);
+        assert_eq!(terminal.render(Slot::Header, header()), "");
+        assert_eq!(terminal.render(Slot::Phase, phase), "");
     }
 
     /// `compact` and `agent` title their log groups on CI and print none of

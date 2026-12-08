@@ -2147,8 +2147,10 @@ fn each_preset_opens_the_groups_its_templates_title() {
 
 /// A phase's group title is exactly what its `phase` template renders, its
 /// first update a `progress` line under it: a user's own template titles
-/// it, the recipe for the old `Title · update` titles brings those back, and
+/// it, the documented template puts the first update in the title too, and
 /// a blank template opens nothing, no title from another layout filling it.
+/// On GitHub Actions a phase whose title renders blank ends the open group,
+/// so its lines do not land in the previous phase's.
 #[test]
 fn a_phase_title_is_its_rendered_template() {
     let own = r#"ctx.features[Console].args.templates = {"phase": "PHASE {{ title }}"}"#;
@@ -2180,6 +2182,25 @@ fn a_phase_title_is_its_rendered_template() {
     assert!(
         err.contains("::group::PHASE Work\n▹ phase progress\n"),
         "{err}"
+    );
+
+    let untitled = r#"ctx.features[Console].args.templates = {"phase": "{% if group_title and title == \"Finish\" %}{% else %}{{ title }}{% endif %}"}"#;
+    let output = run_with_env(
+        untitled,
+        &["check", "--console:github-groups"],
+        false,
+        &github,
+    );
+    let err = without_colour(&stderr(&output));
+    let finish = err.find("\nFinish\n").expect("Finish's line in view");
+    let work = err.find("::group::Work\n").expect("Work's group");
+    let ended = err[work..finish].contains("::endgroup::");
+    assert!(ended, "Work's group ends before Finish's lines: {err}");
+    assert!(!err.contains("::group::Finish"), "{err}");
+    assert_eq!(
+        err.matches("::group::").count(),
+        err.matches("::endgroup::").count(),
+        "every group ends: {err}"
     );
 }
 

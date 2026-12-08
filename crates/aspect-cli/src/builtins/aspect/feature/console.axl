@@ -514,7 +514,8 @@ Console = feature(
             description = "Jinja2 overrides on top of `template_preset`, keyed by slot: \"banner\" " +
                           "(`line`, `version`, `debug_build`, `docs_url`), \"header\" (`label`), " +
                           "\"phase\" (`text`, `title`, `emoji`, `continued`: an update to the phase " +
-                          "already shown) and \"progress\" (`text`, `title`, `emoji`), \"verdict\" " +
+                          "already shown) and \"progress\" (`text`, `title`, `emoji`; no `title` or " +
+                          "`emoji` for the first update under its phase's group title), \"verdict\" " +
                           "(`verdict`, `cancelled` (a run cancelled before it concluded that exited " +
                           "non-zero, whose `verb` reads `Cancelled`), `glyph`, `shortcode`, `verb`, `label`, `exit_code`, `exit`, " +
                           "`elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`, " +
@@ -620,6 +621,8 @@ Console = feature(
             description = "Buildkite and GitHub Actions only: whether a failed task (a hard error " +
                           "or a non-zero exit) shows the log group of the last phase it ran expanded. " +
                           "On Buildkite, `^^^ +++` re-opens that group before the outcome's opens; " +
+                          "a layout that opens no group of its own ('answer', 'silent') still prints " +
+                          "it, re-opening whatever section is open, which holds the run's output; " +
                           "on GitHub Actions (with `github_groups`) it is left unclosed, which " +
                           "GitHub shows expanded as the step fails, with what prints after the " +
                           "task's code in it; the task must end its step and its failure fail " +

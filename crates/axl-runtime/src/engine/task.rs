@@ -633,15 +633,20 @@ fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
         Some(v) if v.is_none() => Ok(DeclaredPreset::default()),
         Some(v) => match v.downcast_ref::<PinnedPreset>() {
             Some(pinned) => Ok(pinned.preset.clone()),
-            None => preset_names(v, "task console_preset"),
+            None => preset_names(
+                v,
+                "task console_preset",
+                "a preset name, a dict of audience to preset name or pinned(...) of either",
+            ),
         },
     }
 }
 
 /// The presets `value`, a preset name or a dict of audience to preset name,
 /// declares, as [`task_preset`] and `pinned` read them; an error starts with
-/// `what`, where it was given (`task console_preset`, `pinned()`).
-fn preset_names(value: Value<'_>, what: &str) -> anyhow::Result<DeclaredPreset> {
+/// `what`, where it was given (`task console_preset`, `pinned()`), and one
+/// for another shape names what `what` takes (`shapes`).
+fn preset_names(value: Value<'_>, what: &str, shapes: &str) -> anyhow::Result<DeclaredPreset> {
     let mut preset = DeclaredPreset::default();
     if let Some(name) = value.unpack_str() {
         check_preset_name(name, what).map_err(|e| anyhow::anyhow!(e))?;
@@ -650,10 +655,7 @@ fn preset_names(value: Value<'_>, what: &str) -> anyhow::Result<DeclaredPreset> 
         return Ok(preset);
     }
     let Some(dict) = starlark::values::dict::DictRef::from_value(value) else {
-        anyhow::bail!(
-            "{what} must be a preset name, a dict of audience to preset name or pinned(...) of either, got {}",
-            value.get_type()
-        );
+        anyhow::bail!("{what} must be {shapes}, got {}", value.get_type());
     };
     for (audience, name) in dict.iter() {
         let audience = audience.unpack_str().ok_or_else(|| {
@@ -857,7 +859,11 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         if preset.downcast_ref::<PinnedPreset>().is_some() {
             anyhow::bail!("pinned() takes a preset name or a dict, not another pinned(...)");
         }
-        let mut declared = preset_names(preset, "pinned()")?;
+        let mut declared = preset_names(
+            preset,
+            "pinned()",
+            "a preset name or a dict of audience to preset name",
+        )?;
         for (audience, name) in AUDIENCES.iter().zip([&declared.human, &declared.agent]) {
             if name.is_none() {
                 anyhow::bail!(
@@ -1297,7 +1303,14 @@ split_alias = split.alias()
                 r#"console_preset = {"agent": "sielnt"}"#,
                 r#"task console_preset["agent"]: unknown template preset "sielnt"; did you mean "silent"?"#,
             ),
-            ("console_preset = 3", "must be a preset name, a dict"),
+            (
+                "console_preset = 3",
+                "task console_preset must be a preset name, a dict of audience to preset name or pinned(...) of either, got int",
+            ),
+            (
+                "console_preset = pinned(3)",
+                "pinned() must be a preset name or a dict of audience to preset name, got int",
+            ),
             (
                 r#"console_preset = pinned({"human": "answer"})"#,
                 r#"pinned({"human": "answer"}) leaves out "agent"; a pinned preset names both"#,
