@@ -1028,32 +1028,21 @@ fn silent_prints_nothing_of_aspects_own() {
     );
 }
 
-/// On Buildkite `agent` and `compact` title their header and phases, so a
-/// failure re-opens the last and heads the outcome's; `silent`, every line
-/// blank, opens none but still re-opens whatever section is open.
+/// On Buildkite `agent` and `compact` title their header and phases as
+/// `full` does, so a failure re-opens the last and heads the outcome's;
+/// `silent`, every line blank, opens none but still re-opens whatever
+/// section is open.
 #[test]
 fn buildkite_sections_open_only_where_a_preset_renders_them() {
     for (preset, want) in [
         (
             "compact",
-            &[
-                "--- :aspect: ",
-                "--- :aspect: ",
-                "--- :aspect: ",
-                "^^^ +++",
-                "+++ :x: ",
-            ][..],
+            &["--- :aspect: ", "--- ", "--- ", "^^^ +++", "+++ "][..],
         ),
         ("silent", &["^^^ +++"][..]),
         (
             "agent",
-            &[
-                "--- ",
-                "--- ",
-                "--- ",
-                "^^^ +++",
-                "+++ \u{1b}[1;38;5;203mFailed",
-            ][..],
+            &["--- :aspect: ", "--- ", "--- ", "^^^ +++", "+++ "][..],
         ),
     ] {
         let flag = format!("--console:template-preset={preset}");
@@ -1071,9 +1060,6 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
         assert!(!err.contains("heartbeat progress"), "{preset}: {err}");
         if preset != "silent" {
             assert!(sections[0].contains("Running"), "{err}");
-        }
-        if preset == "agent" {
-            assert!(!err.contains(":aspect:"), "{err}");
         }
     }
 }
@@ -1304,14 +1290,15 @@ ctx.features[Console].args.template_preset = "silent""#,
 }
 
 /// The Workflows runner sections open through `log_section`: a folded group on
-/// Buildkite, titled by the preset (one without emojis reaches them too), and
-/// on GitHub Actions with groups on; elsewhere, or with groups off, they print
-/// nothing, as their callers head them already.
+/// Buildkite, titled alike under every preset that opens one, and on GitHub
+/// Actions with groups on; elsewhere, or with groups off, they print nothing,
+/// as their callers head them already.
 #[test]
 fn a_task_owned_log_section_follows_the_preset() {
     for (preset, title) in [
-        ("emoji", "--- :rocket: Runner metadata"),
+        ("emoji", "--- Runner metadata"),
         ("full", "--- Runner metadata"),
+        ("compact", "--- Runner metadata"),
     ] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["section", &flag], true);
@@ -2075,27 +2062,32 @@ fn each_preset_opens_the_groups_its_templates_title() {
             "compact",
             &[
                 "--- :aspect: Running",
-                "--- :aspect: Work",
-                "--- :aspect: Finish",
-                "+++ :white_check_mark: Passed",
+                "--- Work",
+                "--- Finish",
+                "+++ ✓ Passed",
             ],
             &[
                 "--- :aspect: Running",
-                "--- :aspect: Work",
-                "--- :aspect: Finish",
+                "--- Work",
+                "--- Finish",
                 "^^^ +++",
-                "+++ :x: Failed",
+                "+++ ✗ Failed",
             ],
         ),
         (
             "agent",
-            &["--- Running", "--- Work", "--- Finish", "+++ Passed"],
             &[
-                "--- Running",
+                "--- :aspect: Running",
+                "--- Work",
+                "--- Finish",
+                "+++ ✓ Passed",
+            ],
+            &[
+                "--- :aspect: Running",
                 "--- Work",
                 "--- Finish",
                 "^^^ +++",
-                "+++ Failed",
+                "+++ ✗ Failed",
             ],
         ),
         ("answer", &[], &["^^^ +++", "+++ ✗ Failed"]),
@@ -2226,9 +2218,145 @@ fn an_answer_failure_reopens_the_section_its_output_landed_in() {
 fn emoji_names_the_phase_once_under_its_section() {
     let output = run("", &["check", "--console:template-preset=emoji"], true);
     let err = without_colour(&stderr(&output));
-    assert!(
-        err.contains("--- :aspect: Work\n→ phase progress\n"),
-        "{err}"
-    );
+    assert!(err.contains("--- Work\n→ phase progress\n"), "{err}");
     assert!(!err.contains("→ Work · phase progress"), "{err}");
+}
+
+/// Every preset that opens CI log groups (`full`, `emoji`, `compact`,
+/// `agent`) titles them alike, `full`'s titles, on Buildkite and on GitHub
+/// Actions, on a pass and on a failure: a phase's title is its title alone,
+/// its first update a progress line in it.
+#[test]
+fn every_preset_titles_its_ci_groups_alike() {
+    let github = [("GITHUB_ACTIONS", "true")];
+    for code in ["0", "3"] {
+        let titles = |preset: &str, buildkite: bool| {
+            let flag = format!("--console:template-preset={preset}");
+            let mut args = vec!["check", flag.as_str(), "--code", code];
+            let env: &[(&str, &str)] = if buildkite {
+                &[]
+            } else {
+                args.push("--console:github-groups");
+                &github
+            };
+            group_lines(&stderr(&run_with_env("", &args, buildkite, env)))
+        };
+        for buildkite in [true, false] {
+            let full = titles("full", buildkite);
+            let want: &[&str] = match (buildkite, code) {
+                (true, "0") => &[
+                    "--- :aspect: Running",
+                    "--- Work",
+                    "--- Finish",
+                    "+++ ✓ Passed",
+                ],
+                (true, _) => &[
+                    "--- :aspect: Running",
+                    "--- Work",
+                    "--- Finish",
+                    "^^^ +++",
+                    "+++ ✗ Failed",
+                ],
+                (false, _) => &[
+                    "::group::Work",
+                    "::endgroup::",
+                    "::group::Finish",
+                    "::endgroup::",
+                ],
+            };
+            assert_eq!(full, want, "full {buildkite} {code}");
+            for preset in ["emoji", "compact", "agent"] {
+                assert_eq!(
+                    titles(preset, buildkite),
+                    full,
+                    "{preset} {buildkite} {code}"
+                );
+            }
+        }
+    }
+}
+
+/// What a run printed on a terminal, colour, timings and the phase
+/// breakdown dropped, a generated task label read as `check`.
+fn terminal_lines(err: &str) -> String {
+    without_colour(err)
+        .lines()
+        .filter(|l| !(l.starts_with("    ") && l.contains("ms")))
+        .map(|l| {
+            let mut l = l.to_owned();
+            if let (Some(at), Some(end)) = (l.find("check-"), l.find("[check]")) {
+                l.replace_range(at..end + "[check]".len(), "check");
+            }
+            if let Some(at) = l.find(" in ") {
+                let end = l[at..].find(" ·").map_or(l.len(), |e| at + e);
+                l.replace_range(at..end, "");
+            }
+            l
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The terminal layout of each preset that titles CI groups is its own,
+/// whatever its CI titles: the lines each printed before they shared them.
+#[test]
+fn each_presets_terminal_layout_is_its_own() {
+    let lead = "WARNING: task warning\nINFO: task detail\nINFO: task info\n";
+    let quiet_lead = "WARNING: task warning\nINFO: task info\n";
+    let full_body =
+        "\n▸ Work\n▹ phase progress\n▹ heartbeat progress\n\n▸ Finish\n▹ final progress\n\n";
+    let emoji_body =
+        "\n→ Work · phase progress\n→ heartbeat progress\n\n→ Finish · final progress\n\n";
+    for (preset, code, want) in [
+        (
+            "full",
+            "0",
+            format!("▸ Running check task\n{lead}{full_body}✓ Passed check task · task conclusion"),
+        ),
+        (
+            "full",
+            "3",
+            format!(
+                "▸ Running check task\n{lead}{full_body}✗ Failed check task (exit 3) · task conclusion"
+            ),
+        ),
+        (
+            "emoji",
+            "0",
+            format!(
+                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✅ Passed check task · task conclusion"
+            ),
+        ),
+        (
+            "emoji",
+            "3",
+            format!(
+                "→ 🎬 Running check task\n{lead}{emoji_body}→ ❌ Failed check task (exit 3) · task conclusion"
+            ),
+        ),
+        (
+            "compact",
+            "0",
+            format!("{quiet_lead}→ ✅ Passed check task · task conclusion"),
+        ),
+        (
+            "compact",
+            "3",
+            format!("{quiet_lead}→ ❌ Failed check task (exit 3) · task conclusion"),
+        ),
+        (
+            "agent",
+            "0",
+            format!("{quiet_lead}→ Passed check task · task conclusion"),
+        ),
+        (
+            "agent",
+            "3",
+            format!("{quiet_lead}→ Failed check task (exit 3) · task conclusion"),
+        ),
+    ] {
+        let flag = format!("--console:template-preset={preset}");
+        let output = run("", &["check", &flag, "--code", code], false);
+        assert_eq!(terminal_lines(&stderr(&output)), want, "{preset} {code}");
+    }
 }

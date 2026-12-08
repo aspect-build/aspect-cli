@@ -70,8 +70,15 @@ lines land in the section still open, the previous phase's; on GitHub
 Actions the open group ends first. A template tells a title from a terminal
 line by `buildkite` (Buildkite sections open) and `group_title` (this line
 titles a log group, on Buildkite or GitHub Actions), as the built-in
-presets do: `compact` and `agent` title their groups on CI though they
-print no header or phases elsewhere, and `answer` and `silent` open none.
+presets do.
+
+The built-in presets that open log groups, `full`, `emoji`, `compact` and
+`agent`, title them alike, whatever their terminal lines: the header
+`:aspect: Running <task>`, a phase's title alone, a task's own section's
+title, and the outcome, `✓ Passed` or `✗ Failed`. A phase's first update is
+no part of its title: it is the phase's first progress line, inside the
+group. `compact` and `agent` open these groups on CI though they print no
+header or phases elsewhere; `answer` and `silent` open none.
 
 A template can put a phase's first update in its title too, as the lines
 Aspect printed before did:
@@ -157,8 +164,8 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` keeps the lines Aspect printed before, with an emoji on each and
-Buildkite emoji shortcodes.
+`emoji` keeps the lines Aspect printed before on a terminal, with an emoji
+on each; on CI its groups take the titles every preset shares.
 
 `answer` is for a small task whose output is its answer (`aspect auth
 status`, `aspect history list`): `full`'s banner, no header, phase or
@@ -491,7 +498,7 @@ Console = feature(
             description = "Built-in terminal layout: 'full' (the banner, the header, each phase's " +
                           "heading and its updates, and the verdict with its phase breakdown, " +
                           "without emojis; default), 'emoji' (the lines Aspect printed " +
-                          "before, with emojis and Buildkite emoji shortcodes), 'compact' (the verdict alone, " +
+                          "before on a terminal, with emojis), 'compact' (the verdict alone, " +
                           "on one line with no phase breakdown), 'agent' (compact without " +
                           "emojis; the default under a coding agent unless this is set on the " +
                           "command line or in config.axl), 'answer' (the banner, and the verdict and " +
@@ -502,8 +509,9 @@ Console = feature(
                           "a non-blank header, phase, outcome or section line also opens the log group " +
                           "it titles (on Buildkite unless `buildkite_groups` is False; a folded phase " +
                           "and a section on GitHub Actions with `github_groups`), and a blank one " +
-                          "prints nothing and opens nothing: 'compact' and 'agent' title their groups " +
-                          "on CI, 'answer' and 'silent' open none. A phase that " +
+                          "prints nothing and opens nothing: 'full', 'emoji', 'compact' and 'agent' " +
+                          "title their groups alike (the titles of 'full'; a phase's first update is no part " +
+                          "of its title), and 'answer' and 'silent' open none. A phase that " +
                           "shows expanded and the outcome open expanded (+++) on Buildkite. " +
                           TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
                           "preset a task declares (`task(console_preset = ...)`), unless the task pins it.",

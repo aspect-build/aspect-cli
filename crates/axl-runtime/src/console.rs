@@ -280,14 +280,6 @@ macro_rules! header_text {
     };
 }
 
-/// The verdict's icon: its glyph, or its emoji shortcode in a Buildkite
-/// section title (the `outcome` slot), where Buildkite draws it.
-macro_rules! verdict_icon {
-    () => {
-        "{{ shortcode if buildkite else glyph }} "
-    };
-}
-
 /// The `full` layout's verdict glyph and verb, `✓ Passed`, in the verdict's
 /// roles: the verdict line's start and the whole `outcome` heading.
 macro_rules! full_verdict_head {
@@ -399,32 +391,71 @@ macro_rules! update_line {
     };
 }
 
+/// The one title each kind of CI log group takes under every preset that
+/// opens them (`full`, `emoji`, `compact`, `agent`), so they never drift
+/// apart: the task's header line, `:aspect: Running <label>`. A preset uses
+/// it where `group_title` holds and keeps its own form for a terminal.
+macro_rules! ci_header {
+    () => {
+        concat!(
+            ":aspect: ",
+            styled!("task_style", "Running"),
+            " ",
+            styled!("task_label_style", "{{ label }}"),
+        )
+    };
+}
+
+/// A phase's CI title (see [`ci_header`]): its title alone. A phase's first
+/// update is no part of it: it is the phase's first progress line, inside
+/// the group, rather than its name.
+macro_rules! ci_phase {
+    () => {
+        styled!("phase_title_style", "{{ title }}")
+    };
+}
+
+/// A task's own section's CI title (see [`ci_header`]): its title alone.
+macro_rules! ci_section {
+    () => {
+        "{{ title }}"
+    };
+}
+
+/// The outcome's CI title (see [`ci_header`]): `✓ Passed`, `✗ Failed`.
+macro_rules! ci_outcome {
+    () => {
+        full_verdict_head!()
+    };
+}
+
 /// The default layout, without emojis. The same text on a terminal and in a
 /// plain CI log.
 ///
-/// Off Buildkite a phase starts with its heading, `▸ Title`, set off by a
-/// blank line; its text and every later update are `▹ …` lines. They are not
+/// Off CI a phase starts with its heading, `▸ Title`, set off by a blank
+/// line; its text and every later update are `▹ …` lines. They are not
 /// indented: indented lines after a progress row are taken for Bazel's
-/// progress area. On Buildkite a phase's section title is its title alone,
-/// with no glyph (only the task's line carries `:aspect:`), and its updates
-/// are `▹ …` lines in the section; a GitHub Actions group is titled the
-/// same, plain.
+/// progress area. On CI the log groups take the shared titles
+/// ([`ci_header`], [`ci_phase`], [`ci_section`], [`ci_outcome`]), and a
+/// phase's updates are `▹ …` lines in its group.
 const FULL: Preset = Preset {
     name: "full",
     verbose: true,
     banner: "{{ line }}\n\n",
     header: concat!(
-        "{% if buildkite %}:aspect: {% else %}",
+        "{% if group_title %}",
+        ci_header!(),
+        "{% else %}",
         styled!("task_style", heading_glyph!()),
-        " {% endif %}",
+        " ",
         styled!("task_style", "Running"),
         " ",
         styled!("task_label_style", "{{ label }}"),
+        "{% endif %}",
     ),
     phase: concat!(
-        "{% if buildkite %}",
-        styled!("phase_title_style", "{{ title }}"),
-        "{% elif group_title %}{{ title }}",
+        "{% if group_title %}",
+        ci_phase!(),
         "{% else %}",
         "{% if not continued %}\n",
         styled!("phase_style", heading_glyph!()),
@@ -438,105 +469,71 @@ const FULL: Preset = Preset {
     ),
     progress: update_line!(),
     verdict: full_verdict!(),
-    outcome: full_verdict_head!(),
-    section: "{{ title }}",
+    outcome: ci_outcome!(),
+    section: ci_section!(),
     tip: tip_line!(""),
 };
 
-/// A phase's Buildkite section title as `emoji` and `compact` give it: its
-/// emoji, or `:aspect:`, then its title in the highlight.
-macro_rules! emoji_section_phase {
-    () => {
-        "{{ emoji or ':aspect:' }} {{ highlight_style }}{{ title }}{{ highlight_reset }}"
-    };
-}
-
-/// A task's own Buildkite section title as `emoji` and `compact` give it: its
-/// icon's shortcode, then its title.
-macro_rules! emoji_section_title {
-    () => {
-        "{% if icon %}{{ icon }} {% endif %}{{ title }}"
-    };
-}
-
-/// The lines Aspect printed before `full` dropped its emojis. On Buildkite,
-/// as under every preset, a phase that runs Bazel and the outcome open
-/// expanded (`+++`); the markers are the runtime's, not the templates'.
-///
-/// Off CI a phase line is set off by a blank line and its emoji sits inside
-/// the highlight; on Buildkite the line is a section title, so the emoji
-/// leads it and a phase without one shows `:aspect:`; a GitHub Actions group
-/// takes the bare title.
+/// The lines Aspect printed before `full` dropped its emojis, off CI: a
+/// phase line set off by a blank line, its emoji inside the highlight. On
+/// CI its log groups take `full`'s titles, as every preset's do. On
+/// Buildkite, as under every preset, a phase that runs Bazel and the outcome
+/// open expanded (`+++`); the markers are the runtime's, not the templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
     // Jinja drops one trailing newline, so two keep the blank line under it.
     banner: "{{ line }}\n\n",
-    header: concat!("{{ ':aspect:' if buildkite else '→ 🎬' }} ", header_text!()),
+    header: concat!(
+        "{% if group_title %}",
+        ci_header!(),
+        "{% else %}→ 🎬 ",
+        header_text!(),
+        "{% endif %}"
+    ),
     phase: concat!(
-        "{% if buildkite %}",
-        emoji_section_phase!(),
-        "{% elif group_title %}{{ title }}",
+        "{% if group_title %}",
+        ci_phase!(),
         "{% else %}\n→ {{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}",
         "{{ title }}{{ highlight_reset }}{% if text %} · {{ text }}{% endif %}",
         "{% endif %}",
     ),
     progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
     verdict: concat!("\n→ {{ glyph }} ", verdict_text!(), "{{ breakdown }}"),
-    outcome: concat!(
-        verdict_icon!(),
-        "{{ highlight_style }}{{ verb }}{{ highlight_reset }}"
-    ),
-    section: concat!(
-        "{% if buildkite %}",
-        emoji_section_title!(),
-        "{% else %}{{ title }}{% endif %}"
-    ),
+    outcome: ci_outcome!(),
+    section: ci_section!(),
     tip: tip_line!("{{ emoji }} "),
 };
 
 /// The verdict alone on a terminal, on one line. On CI it titles its log
-/// groups as `emoji` does, so its sections and the failing phase's expansion
-/// stay: the header, phases and a task's own sections on Buildkite, the
-/// phases and sections on GitHub Actions; none of those print elsewhere.
+/// groups as `full` does, so its sections and the failing phase's expansion
+/// stay; none of those lines print elsewhere.
 const COMPACT: Preset = Preset {
     name: "compact",
     verbose: false,
     banner: "",
-    header: concat!("{% if buildkite %}:aspect: ", header_text!(), "{% endif %}"),
-    phase: concat!(
-        "{% if buildkite %}",
-        emoji_section_phase!(),
-        "{% elif group_title %}{{ title }}{% endif %}"
-    ),
+    header: concat!("{% if group_title %}", ci_header!(), "{% endif %}"),
+    phase: concat!("{% if group_title %}", ci_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ {{ glyph }} ", verdict_text!()),
-    outcome: EMOJI.outcome,
-    section: concat!(
-        "{% if buildkite %}",
-        emoji_section_title!(),
-        "{% elif group_title %}{{ title }}{% endif %}"
-    ),
+    outcome: ci_outcome!(),
+    section: ci_section!(),
     tip: FULL.tip,
 };
 
-/// `compact` without emojis or Buildkite emoji shortcodes, for a coding agent
-/// reading the output. Its own preset so it can change without changing
-/// `compact`. On CI its log groups carry their bare titles, with no glyph or
-/// `:aspect:`, as `compact`'s do.
+/// `compact` without emojis, for a coding agent reading the output. Its own
+/// preset so it can change without changing `compact`. On CI its log groups
+/// take `full`'s titles, as `compact`'s do.
 const AGENT: Preset = Preset {
     name: "agent",
     verbose: false,
     banner: "",
-    header: concat!("{% if buildkite %}", header_text!(), "{% endif %}"),
-    phase: concat!(
-        "{% if buildkite %}{{ highlight_style }}{{ title }}{{ highlight_reset }}",
-        "{% elif group_title %}{{ title }}{% endif %}",
-    ),
+    header: concat!("{% if group_title %}", ci_header!(), "{% endif %}"),
+    phase: concat!("{% if group_title %}", ci_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ ", verdict_text!()),
-    outcome: "{{ highlight_style }}{{ verb }}{{ highlight_reset }}",
-    section: "{{ title }}",
+    outcome: ci_outcome!(),
+    section: ci_section!(),
     tip: FULL.tip,
 };
 
@@ -1694,56 +1691,63 @@ mod tests {
         );
     }
 
+    /// On CI `full`, `emoji`, `compact` and `agent` title their log groups
+    /// alike, with `full`'s titles from the shared fragments: the header,
+    /// a phase's title alone (no emoji, `:aspect:` or first update), a task's
+    /// own section's title alone (no icon) and the outcome; on Buildkite,
+    /// and for a line that titles a GitHub Actions group (`group_title`).
     #[test]
-    fn emoji_renders_the_historical_buildkite_sections() {
-        let c = console("emoji", &Overrides::default(), true);
-        assert_eq!(
-            c.render(Slot::Header, header()),
-            ":aspect: <c>Running<r> test task"
-        );
-        assert_eq!(
-            c.render(
-                Slot::Phase,
-                minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "" }
-            ),
-            ":aspect: Build"
-        );
-        assert_eq!(
-            c.render(
-                Slot::Phase,
-                minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" }
-            ),
-            "🔨 <s>Build<r>",
-            "the title alone; the update is a line in the section"
-        );
-        assert_eq!(
-            c.render(Slot::Outcome, verdict(false)),
-            ":white_check_mark: Passed"
-        );
-        assert_eq!(
-            c.render(Slot::Verdict, verdict(false)),
-            "\n→ ✅ Passed test task in 1.2s · 4 tests — 🔨 Build 1.0s",
-            "the verdict is a plain line under the outcome's section"
-        );
-    }
-
-    #[test]
-    fn a_task_section_keeps_its_icon_only_with_emojis() {
-        let section = || minijinja::context! { icon => ":rocket:", title => "Runner metadata" };
-        let rendered = |preset: &str| {
-            console(preset, &Overrides::default(), true).render(Slot::Section, section())
+    fn every_preset_titles_its_ci_groups_with_fulls_titles() {
+        // A GitHub Actions title render sets `group_title`; a Buildkite one
+        // takes it from the console.
+        let with_title = |context: JinjaValue, github: bool| {
+            if github {
+                minijinja::value::merge_maps([context, minijinja::context! { group_title => true }])
+            } else {
+                context
+            }
         };
-        assert_eq!(rendered("emoji"), ":rocket: Runner metadata");
-        assert_eq!(rendered("full"), "Runner metadata");
-        assert_eq!(rendered("agent"), "Runner metadata");
-        assert_eq!(rendered("silent"), "", "a blank section opens none");
+        let phase = |github: bool| {
+            with_title(
+                minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" },
+                github,
+            )
+        };
+        let section = |github: bool| {
+            with_title(
+                minijinja::context! { icon => ":rocket:", title => "Runner metadata" },
+                github,
+            )
+        };
+        let titles = |preset: &str| {
+            let bk = console(preset, &Overrides::default(), true);
+            let gh = console(preset, &Overrides::default(), false);
+            [
+                bk.render(Slot::Header, header()),
+                bk.render(Slot::Phase, phase(false)),
+                bk.render(Slot::Section, section(false)),
+                bk.render(Slot::Outcome, verdict(false)),
+                bk.render(Slot::Outcome, verdict(true)),
+                gh.render(Slot::Phase, phase(true)),
+                gh.render(Slot::Section, section(true)),
+            ]
+        };
+        let full = titles("full");
         assert_eq!(
-            console("emoji", &Overrides::default(), true).render(
-                Slot::Section,
-                minijinja::context! { icon => "", title => "Runner metadata" }
-            ),
-            "Runner metadata"
+            full,
+            [
+                ":aspect: Running test task",
+                "Build",
+                "Runner metadata",
+                "✓ Passed",
+                "✗ Failed",
+                "Build",
+                "Runner metadata",
+            ]
         );
+        for preset in ["emoji", "compact", "agent"] {
+            assert_eq!(titles(preset), full, "{preset}");
+        }
     }
 
     #[test]
@@ -1862,17 +1866,17 @@ mod tests {
             (
                 "emoji",
                 "\n→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
-                ":no_entry: Cancelled",
+                "■ Cancelled",
             ),
             (
                 "compact",
                 "→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests",
-                ":no_entry: Cancelled",
+                "■ Cancelled",
             ),
             (
                 "agent",
                 "→ Cancelled test task (exit 8) in 1.2s · 4 tests",
-                "Cancelled",
+                "■ Cancelled",
             ),
         ] {
             for buildkite in [false, true] {
@@ -2030,10 +2034,7 @@ mod tests {
             bk.render(Slot::Verdict, verdict(false)),
             "→ ✅ Passed test task in 1.2s · 4 tests"
         );
-        assert_eq!(
-            bk.render(Slot::Outcome, verdict(false)),
-            ":white_check_mark: Passed"
-        );
+        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
     }
 
     #[test]
@@ -2051,15 +2052,14 @@ mod tests {
             bk.render(Slot::Verdict, verdict(false)),
             "→ Passed test task in 1.2s · 4 tests"
         );
-        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "Passed");
+        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
         assert_eq!(
             bk.render(Slot::Header, header()),
-            "<c>Running<r> test task",
-            "no `:aspect:`"
+            ":aspect: Running test task"
         );
         assert_eq!(
             bk.render(Slot::Phase, phase("Running setup", false)),
-            "<s>Build<r>"
+            "Build"
         );
         assert_eq!(
             bk.render(
@@ -2132,18 +2132,28 @@ mod tests {
     /// `answer` and `silent` leave every one blank.
     #[test]
     fn compact_and_agent_title_their_groups_on_ci_only() {
-        let phase = |github: bool| {
-            minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "x", group_title => github }
+        let with_title = |context: JinjaValue, github: bool| {
+            if github {
+                minijinja::value::merge_maps([context, minijinja::context! { group_title => true }])
+            } else {
+                context
+            }
         };
-        let section = |github: bool| minijinja::context! { icon => ":rocket:", title => "Meta", group_title => github };
+        let phase = |github: bool| {
+            with_title(
+                minijinja::context! { title => "Build", emoji => "", highlight_style => "", highlight_reset => "", text => "x" },
+                github,
+            )
+        };
+        let section = |github: bool| {
+            with_title(
+                minijinja::context! { icon => ":rocket:", title => "Meta" },
+                github,
+            )
+        };
         for (preset, bk_header, bk_phase, bk_section) in [
-            (
-                "compact",
-                ":aspect: <c>Running<r> test task",
-                ":aspect: Build",
-                ":rocket: Meta",
-            ),
-            ("agent", "<c>Running<r> test task", "Build", "Meta"),
+            ("compact", ":aspect: Running test task", "Build", "Meta"),
+            ("agent", ":aspect: Running test task", "Build", "Meta"),
         ] {
             let bk = console(preset, &Overrides::default(), true);
             let plain = console(preset, &Overrides::default(), false);
