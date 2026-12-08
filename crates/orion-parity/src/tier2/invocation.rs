@@ -255,7 +255,7 @@ alias(name = "g", actual = ":gazelle")
         write(
             root,
             "BUILD",
-            "gazelle(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \",\".join([\"go\", \"python\"])})\n",
+            "gazelle(name = \"gazelle\", gazelle = \"@multitool//tools/gazelle\", env = {\"ENABLE_LANGUAGES\": \",\".join([\"go\", \"python\"])})\n",
         );
         let inv = derive(root, &rec("//tools/gazelle:gazelle.check", &[])).unwrap();
         assert_eq!(inv.languages, ["bzl", "js"]);

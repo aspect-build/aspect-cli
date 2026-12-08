@@ -747,7 +747,7 @@ fn setup_generate_refuses_a_port_at_another_path() {
 }
 
 /// When setup cannot tell all that the target runs (its languages are not
-/// written out, such as aspect-gazelle's `DEFAULT_LANGUAGES`, or an
+/// written out, such as a constant of the repository's own, or an
 /// extension is a file of another repository or a rule setup cannot
 /// follow), it writes nothing and does not note a configured language as
 /// one the target does not run, since it may be.
@@ -757,8 +757,8 @@ fn setup_generate_notes_no_language_the_target_may_run() {
     let module = format!("{USE_VISIBILITY}use_generate_language(\"tools/other.axl\", \"other\")\n");
     for (rule, problem) in [
         (
-            "aspect_gazelle(name = \"gazelle\", languages = DEFAULT_LANGUAGES)",
-            "ERROR: languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES is \"visibility_extension\", \"proto\", \"starlark\", \"python\", \"js\")\n",
+            "aspect_gazelle(name = \"gazelle\", languages = LANGUAGES)",
+            "ERROR: languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)\n",
         ),
         (
             "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"@far//:x.axl\"])",
@@ -770,7 +770,7 @@ fn setup_generate_notes_no_language_the_target_may_run() {
         ),
     ] {
         let build = format!(
-            "load(\"@aspect_gazelle_runner//:def.bzl\", \"DEFAULT_LANGUAGES\", \"aspect_gazelle\")\n\n{rule}\n"
+            "load(\"@aspect_gazelle_runner//:def.bzl\", \"aspect_gazelle\")\nload(\"//tools:languages.bzl\", \"LANGUAGES\")\n\n{rule}\n"
         );
         let (output, out, read) = setup_gazelle(&[
             ("MODULE.aspect", module.as_str()),
@@ -790,7 +790,7 @@ fn setup_generate_notes_no_language_the_target_may_run() {
 /// that entry; ported in place, they run after the rule's languages.
 #[test]
 fn setup_generate_reads_the_extension_files_of_orion_extensions() {
-    let build = "gazelle(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \"visibility_extension\", \"ORION_EXTENSIONS\": \"tools/ported.axl\"})\n";
+    let build = "gazelle(name = \"gazelle\", gazelle = \"@multitool//tools/gazelle\", env = {\"ENABLE_LANGUAGES\": \"visibility_extension\", \"ORION_EXTENSIONS\": \"tools/ported.axl\"})\n";
     let (output, out, read) =
         setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
     assert_eq!(output.status.code(), Some(1), "{out}");
@@ -814,6 +814,25 @@ fn setup_generate_reads_the_extension_files_of_orion_extensions() {
         Some(format!(
             "{module}\ngenerate_language_order([\n    \"visibility\",\n    \"ported\",\n])\n"
         ))
+    );
+}
+
+/// A `gazelle_binary` runs the languages it is built with and ignores
+/// `ENABLE_LANGUAGES`, so a rule that sets it beside one stops the setup,
+/// which writes nothing.
+#[test]
+fn setup_generate_refuses_enable_languages_beside_a_gazelle_binary() {
+    let build = "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/bazel/visibility\"])\n\ngazelle(\n    name = \"gazelle\",\n    env = {\"ENABLE_LANGUAGES\": \"visibility_extension\"},\n    gazelle = \":bin\",\n)\n";
+    let (output, out, read) =
+        setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("env ENABLE_LANGUAGES: :bin (a gazelle_binary) runs the languages it is built with and ignores ENABLE_LANGUAGES"),
+        "{out}"
+    );
+    assert_eq!(
+        read,
+        [Some(USE_VISIBILITY.to_owned()), Some(build.to_owned())]
     );
 }
 

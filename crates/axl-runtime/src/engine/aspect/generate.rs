@@ -412,9 +412,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// language names of the call), `order_written` (`MODULE.aspect`, or
     /// None when it had that call already) and `flags` (the `aspect
     /// generate` flags and directories that replace the rest). Fails, and
-    /// writes nothing, when the target's rule cannot be read, an extension
-    /// does not load, or the root BUILD file or `MODULE.aspect` does not
-    /// parse.
+    /// writes nothing, when the target is no Gazelle rule setup reads, its
+    /// rule or the languages it runs cannot be read (see
+    /// [`orion_core::gazelle::migrate`]), an extension does not load, or the
+    /// root BUILD file or `MODULE.aspect` does not parse.
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
