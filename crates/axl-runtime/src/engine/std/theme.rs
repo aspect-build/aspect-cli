@@ -389,8 +389,8 @@ def _impl(ctx):
         );
     }
 
-    /// `theme.mark` is the glyph `ctx.console.mark` draws, for each verdict,
-    /// and an unknown verdict fails, naming the near miss.
+    /// `theme.mark` is the glyph `ctx.console.mark` draws (in its role), for
+    /// each verdict, and an unknown verdict fails, naming the near miss.
     #[test]
     fn mark_is_the_consoles_glyph() {
         check(
@@ -399,8 +399,8 @@ load("@std//theme.axl", "theme")
 
 def _impl(ctx):
     verdicts = ["passed", "flagged", "failed", "cancelled"]
-    got = [theme.mark(v) for v in verdicts] + [ctx.console.mark(v) for v in verdicts]
-    want = ["✓", "✓", "✗", "■", "✓", "✓", "✗", "■"]"#,
+    got = [theme.mark(v) for v in verdicts] + [theme.mark(v) in ctx.console.mark(v) for v in verdicts]
+    want = ["✓", "✓", "✗", "■", True, True, True, True]"#,
             false,
             DARK_CI,
         );
