@@ -1581,11 +1581,11 @@ fn signal_handler_test_delay() -> Option<Duration> {
     test_delay("ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS")
 }
 
-/// A pause in the handler of a stop (SIGINT or SIGTERM) after tokio's part
-/// of it has woken the signal watcher and before the hook that notes the
-/// stop and its sender runs, from `ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS` (at
-/// most 1 s): for tests, as a loaded machine can preempt the thread the stop
-/// is delivered to between the two.
+/// A pause at the start of the hook that notes a stop (SIGINT or SIGTERM)
+/// and its sender, which runs after tokio's part of the handler has woken
+/// the signal watcher, from `ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS` (at most
+/// 1 s): for tests, as a loaded machine can preempt the thread the stop is
+/// delivered to between the two.
 #[cfg(unix)]
 fn signal_origin_test_delay() -> Option<Duration> {
     test_delay("ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS")
@@ -2361,13 +2361,13 @@ async fn take_signal(
 /// Per stop signal, SIGINT's and SIGTERM's: the pid of its last sender (0
 /// when the kernel sent it) as the origin hook in [`next_signal`] noted
 /// it, how many of it the hook has noted, and how many of those the
-/// watcher had when it last read the sender. Kept apart per signal, so one
+/// watcher had seen when it last read the sender. Kept apart per signal, so one
 /// arriving with the other neither takes its sender nor waits on its count.
 #[cfg(unix)]
 struct Senders {
     last: [std::sync::atomic::AtomicI32; 2],
     noted: [std::sync::atomic::AtomicU32; 2],
-    read: [std::sync::atomic::AtomicU32; 2],
+    seen: [std::sync::atomic::AtomicU32; 2],
 }
 
 #[cfg(unix)]
@@ -2377,7 +2377,7 @@ impl Senders {
         Self {
             last: [AtomicI32::new(0), AtomicI32::new(0)],
             noted: [AtomicU32::new(0), AtomicU32::new(0)],
-            read: [AtomicU32::new(0), AtomicU32::new(0)],
+            seen: [AtomicU32::new(0), AtomicU32::new(0)],
         }
     }
 
@@ -2395,15 +2395,19 @@ impl Senders {
     }
 
     /// `signo`'s last sender, once the hook has noted one the watcher has
-    /// not read, or once `until` has passed (polled every 1 ms).
+    /// not seen, or once `until` has passed (polled every 1 ms). Every note
+    /// so far counts as seen then, so deliveries tokio merged into one wake
+    /// read as the latest. One merged delivery whose note lands only after
+    /// that read counts toward the next wake instead, which then reads at
+    /// once, possibly that delivery's sender.
     async fn read(&self, signo: libc::c_int, until: tokio::time::Instant) -> i32 {
         let i = Self::slot(signo);
-        while self.noted[i].load(Ordering::SeqCst) == self.read[i].load(Ordering::SeqCst)
+        while self.noted[i].load(Ordering::SeqCst) == self.seen[i].load(Ordering::SeqCst)
             && tokio::time::Instant::now() < until
         {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        self.read[i].store(self.noted[i].load(Ordering::SeqCst), Ordering::SeqCst);
+        self.seen[i].store(self.noted[i].load(Ordering::SeqCst), Ordering::SeqCst);
         self.last[i].load(Ordering::SeqCst)
     }
 }
@@ -3139,6 +3143,19 @@ mod signal_origin_tests {
         assert!(Instant::now() >= until);
         senders.note(libc::SIGINT, 0);
         assert_eq!(senders.read(libc::SIGINT, Instant::now()).await, 0);
+    }
+
+    /// Two of a signal tokio merged into one wake read as the later one's
+    /// sender, and the next wake waits for a note of its own.
+    #[tokio::test]
+    async fn merged_signals_read_as_the_latest_sender() {
+        let senders = Senders::new();
+        senders.note(libc::SIGINT, 7);
+        senders.note(libc::SIGINT, 0);
+        assert_eq!(senders.read(libc::SIGINT, Instant::now()).await, 0);
+        let until = Instant::now() + Duration::from_millis(20);
+        assert_eq!(senders.read(libc::SIGINT, until).await, 0);
+        assert!(Instant::now() >= until, "the merged note was read again");
     }
 
     /// A wait on the hook dropped part way (a `select!` whose other branch
