@@ -19,8 +19,8 @@ modules its sources import (`_gazelle_imports`, each a dict with `name`,
 already resolved (`_gazelle_python_resolved_deps`).
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 load("@aspect//generate/resolve.axl", "resolution")
 load(

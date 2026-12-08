@@ -3,8 +3,8 @@
 Beyond the reference, a source group may map to a kind of its own: `# aspect:map_kind ts_project:<group> <kind> <load>` (`_apply_group_map_kind`). The core applies the directive as any `map_kind`, keyed by the qualified kind; this file decides which group a key names and records it on the group (`kind_map`), and `js.axl` emits the group's rules with the key (`map_kind_key`).
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 
 DIRNAME = "{dirname}"

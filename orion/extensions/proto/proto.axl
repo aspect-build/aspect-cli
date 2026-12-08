@@ -1,7 +1,7 @@
 """Generates `proto_library` rules from `.proto` files and resolves their imports: a port of Gazelle v2's proto language (Apache 2.0), with its fix of deprecated `rules_proto` loads, the lazy indexing `proto_search` asks for, and the Go packages of well-known protos for Go's resolution."""
 
-load("@aspect//generate/naming.axl", "naming")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/naming.axl", "naming")
 load("@aspect//generate/paths.axl", "paths")
 load("./known_imports.axl", "KNOWN_GO_IMPORTS", "KNOWN_IMPORTS")
 

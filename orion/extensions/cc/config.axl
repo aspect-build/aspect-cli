@@ -8,8 +8,8 @@ The `proto` directive is read too, for the proto mode gazelle_cc reads
 through the proto language's configuration.
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 load("./platforms.axl", "ARCH_ALIASES", "KNOWN_ARCH", "KNOWN_OS", "KNOWN_PLATFORM_MACROS", "OS_ALIASES")
 

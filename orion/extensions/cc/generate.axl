@@ -10,8 +10,8 @@ for `resolve`: `_imports` (`hdr` and `src` include lists), `_existing_deps`
 library with `main` a unit test links) and `_repo_name`.
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 load("./config.axl", "config")
 load("./fileinfo.axl", "fileinfo")

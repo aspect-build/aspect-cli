@@ -11,8 +11,8 @@ sources, to `implementation_deps`; an include only some configured platforms
 reach goes to a `select()` on their constraints.
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 load("./bzldep_index.axl", "BZLMOD_INDEX")
 load("./generate.axl", "generation")

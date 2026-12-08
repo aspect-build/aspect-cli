@@ -22,8 +22,8 @@ in each generated rule's private data (`_kotlin`: the imports to resolve,
 each with the file it came from, and the repository name).
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 load("./jvm.axl", "jvm")
 load("./maven.axl", "maven")

@@ -47,8 +47,8 @@ pnpm workspace references, `package.json` subpath and self-reference targets
 and tsconfig `paths`.
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 load("@aspect//generate/resolve.axl", _chain = "resolution")
 load(

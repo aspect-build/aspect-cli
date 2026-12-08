@@ -38,9 +38,9 @@ the nearest config (`@buf_deps_<path>//<dir>:<dir>_proto`), unless a
 `aspect generate` does not edit WORKSPACE files; the `buf_dependencies` kind is declared for its
 merge and load."""
 
+load("@aspect//generate/api.axl", "generate")
 load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/naming.axl", "naming")
-load("@aspect//generate/api.axl", "generate")
 load("@aspect//generate/paths.axl", "paths")
 
 LINT = "buf_lint_test"

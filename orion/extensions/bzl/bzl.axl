@@ -13,8 +13,8 @@ off, where the plugin guesses every load's label as it does for another
 repository's.
 """
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 
 LANG = "starlark"
 KIND = "bzl_library"

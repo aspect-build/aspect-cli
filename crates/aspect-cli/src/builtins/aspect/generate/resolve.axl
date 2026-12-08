@@ -6,8 +6,8 @@ What the chain does with an import nothing resolves (`unresolved`, which also ap
 
 Labels are written as in the rule's package, as Gazelle's `Label.Rel` writes them: one of another repository stays absolute, and so does one written without a repository, such as a `resolve` directive's, when the rule's repository has a name. `main_repo = True` reads a label without a repository as one of the rule's own, as aspect-gazelle's languages do, so it is written relative too."""
 
-load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
 load("@aspect//generate/paths.axl", "paths")
 
 def _skip(ctx: generate.RuleContext, imp: generate.Import) -> bool:
