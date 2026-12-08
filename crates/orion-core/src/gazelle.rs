@@ -1427,14 +1427,14 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         )),
     }
     let bin = binary(root, &pkg, &rule)?;
-    let (rest, options) = runner_options(&rule, &bin, target, rest, &mut m);
-    translate(
-        root,
-        &rest,
-        runner_repo_config(root, &rule),
-        &options,
-        &mut m,
-    );
+    let repo_config = runner_repo_config(root, &rule);
+    let read = |args: &[String]| {
+        let mut read = Migration::default();
+        translate(root, args, repo_config, &RunnerOptions::Reported, &mut read);
+        read
+    };
+    let (rest, options) = runner_options(&rule, &bin, target, rest, read, &mut m);
+    translate(root, &rest, repo_config, &options, &mut m);
     for (key, value) in &m.directives {
         if !reads_back(key, value) {
             m.unsupported.push(format!(
@@ -1647,20 +1647,14 @@ const RUNNER_OPTIONS: [&str; 2] = ["progress", "cache"];
 /// on which the runner fails, is [`Migration::unsupported`]. The runner
 /// passes any other on to Gazelle, which does not define them (see
 /// [`translate`]). Unless `mode_passed`, when the rule's script passes a
-/// `-mode` ahead of `args` (which [`runner_args`] leaves out), the first
-/// `-mode` or `--mode` of `args` goes too, with its value after `=` or in
-/// the next argument, which the runner reads as the mode; one without a
-/// value stays, for `translate` to report.
+/// `-mode` ahead of `args` (which [`runner_args`] leaves out), the runner's
+/// `-mode` goes too (see [`without_runners_mode`]).
 fn without_runner_options(args: &[String], mode_passed: bool, m: &mut Migration) -> Vec<String> {
-    let mut args = args.to_vec();
-    if !mode_passed && let Some(i) = args.iter().position(|a| is_flag(a, "mode")) {
-        let inline = args[i].contains('=');
-        if inline {
-            args.remove(i);
-        } else if i + 1 < args.len() {
-            args.drain(i..i + 2);
-        }
-    }
+    let mut args = if mode_passed {
+        args.to_vec()
+    } else {
+        without_runners_mode(args)
+    };
     if let Some(i) = ["--progress", "-progress"]
         .iter()
         .find_map(|f| args.iter().position(|a| a == f))
@@ -1677,6 +1671,36 @@ fn without_runner_options(args: &[String], mode_passed: bool, m: &mut Migration)
         }
     }
     args
+}
+
+/// `args` without the `-mode` aspect-gazelle's runner reads as its own when
+/// the rule's script passes it none: the first `-mode` or `--mode`, wherever
+/// it stands, with its value after `=` or in the next argument. One without
+/// a value stays, for [`translate`] to report.
+fn without_runners_mode(args: &[String]) -> Vec<String> {
+    let mut args = args.to_vec();
+    if let Some(i) = args.iter().position(|a| is_flag(a, "mode")) {
+        if args[i].contains('=') {
+            args.remove(i);
+        } else if i + 1 < args.len() {
+            args.drain(i..i + 2);
+        }
+    }
+    args
+}
+
+/// Whether the script of `rule` passes its binary a `-mode` ahead of the
+/// arguments (see [`runner_args`]): bazel-gazelle's `gazelle` passes one
+/// only when its `mode` is set, which aspect-gazelle's rules and
+/// `gazelle_test` always do. None when `mode` is not written out literally.
+fn passes_mode(rule: &GazelleRule) -> Option<bool> {
+    if !is_kind(rule, "gazelle", &GAZELLE_DEF) {
+        return Some(true);
+    }
+    if rule.opaque.contains("mode") {
+        return None;
+    }
+    Some(rule.strings.get("mode").is_some_and(|v| !v.is_empty()))
 }
 
 /// Whether the argument `arg` is the flag `name` after one or two dashes,
@@ -1702,7 +1726,8 @@ enum RunnerOptions {
     Read,
     /// The target runs a binary that reads none, as the string says.
     Unread(String),
-    /// None is among the arguments, or each is reported already.
+    /// Nothing to say: each is reported already, or only what `translate`
+    /// makes of the arguments counts.
     Reported,
 }
 
@@ -1727,45 +1752,40 @@ impl RunnerOptions {
 
 /// `args`, the arguments after the command of the target `target`, whose
 /// rule `rule` runs the binary `bin`, as Gazelle receives them, with what
-/// [`translate`] says of a [`RUNNER_OPTIONS`] flag among them.
-/// aspect-gazelle's runner reads them (see [`without_runner_options`]),
-/// and its `-mode` where the rule's script passes none: bazel-gazelle's
-/// `gazelle` passes one only when its `mode` is set, which aspect-gazelle's
-/// rules and `gazelle_test` always do; when that `mode` is not written out
-/// literally, a `-mode` among `args` is [`Migration::unsupported`], since
-/// setup cannot tell which reads it. A binary built with its languages
-/// (see [`Binary`]) does not read them, so Gazelle reads one as a flag, or
-/// as another flag's value; of another binary setup cannot tell whether it
-/// reads them, so each argument that may be one is
-/// [`Migration::unsupported`], wherever it stands.
+/// [`translate`] says of a [`RUNNER_OPTIONS`] flag among them; `read` is
+/// what `translate` makes of arguments. aspect-gazelle's runner reads them
+/// (see [`without_runner_options`]), and its `-mode` where the rule's script
+/// passes none (see [`passes_mode`]); when the rule's `mode` is not written
+/// out literally, a `-mode` among `args` is [`Migration::unsupported`],
+/// since setup cannot tell which reads it. A binary built with its
+/// languages (see [`Binary`]) does not read them, so Gazelle reads one as a
+/// flag, or as another flag's value. Of another binary setup cannot tell
+/// whether it reads them, so each argument that may be one is
+/// [`Migration::unsupported`], wherever it stands, as is a `-mode` the
+/// runner may read as its own when `read` makes otherwise of the arguments
+/// without it than of the arguments as Gazelle receives them.
 fn runner_options(
     rule: &GazelleRule,
     bin: &Binary,
     target: &str,
     args: &[String],
+    read: impl Fn(&[String]) -> Migration,
     m: &mut Migration,
 ) -> (Vec<String>, RunnerOptions) {
     match bin {
         Binary::Runner => {
-            let own_mode = !is_kind(rule, "gazelle", &GAZELLE_DEF);
-            if !own_mode
-                && rule.opaque.contains("mode")
+            let passes = passes_mode(rule);
+            if passes.is_none()
                 && let Some(a) = args.iter().find(|a| is_flag(a, "mode"))
             {
                 m.unsupported.push(format!(
                     "{a}: mode is not written out literally, so setup cannot tell whether aspect-gazelle's runner reads this -mode as its own (as it does when the rule passes none) or passes it on to Gazelle; write mode out"
                 ));
             }
-            let mode_passed = own_mode
-                || rule.strings.get("mode").is_some_and(|v| !v.is_empty())
-                || rule.opaque.contains("mode");
             (
-                without_runner_options(args, mode_passed, m),
+                without_runner_options(args, passes != Some(false), m),
                 RunnerOptions::Read,
             )
-        }
-        _ if !args.iter().any(|a| names_runner_option(a)) => {
-            (args.to_vec(), RunnerOptions::Reported)
         }
         Binary::Built { what, .. } => (
             args.to_vec(),
@@ -1779,9 +1799,22 @@ fn runner_options(
                     "{a}: an aspect-gazelle runner option, but {why}, so setup cannot tell whether the binary {target} runs reads it; remove it"
                 ));
             }
+            if passes_mode(rule) != Some(true)
+                && let Some(a) = args.iter().find(|a| is_flag(a, "mode"))
+                && reading(&read(args)) != reading(&read(&without_runners_mode(args)))
+            {
+                m.unsupported.push(format!(
+                    "{a}: aspect-gazelle's runner reads the first -mode as its own wherever it stands when the rule passes none, and Gazelle reads the arguments otherwise, but {why}, so setup cannot tell how the binary {target} runs reads them; set the rule's mode, written out, instead"
+                ));
+            }
             (args.to_vec(), RunnerOptions::Reported)
         }
     }
+}
+
+/// What of a [`Migration`] [`translate`] makes of a rule's arguments.
+fn reading(m: &Migration) -> (&[(String, String)], &[String], &[String]) {
+    (&m.directives, &m.flags, &m.unsupported)
 }
 
 /// Whether the line [`with_directives`] writes for the root directive `key
@@ -3181,7 +3214,8 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
 
     /// aspect-gazelle's runner reads its options, and the first `-mode` when
     /// the rule passes it none, wherever they stand, and passes a second
-    /// `-progress` or `-cache` on to Gazelle; another binary reads none.
+    /// `-progress` or `-cache` on to Gazelle; another binary reads none, and
+    /// of one setup cannot tell, setup stops where the two readings differ.
     #[test]
     fn leaves_out_the_options_aspect_gazelles_runner_reads() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3220,6 +3254,12 @@ gazelle(name = "runner_binary_opaque_mode", mode = MODE, gazelle = "@aspect_gaze
 ])
 gazelle(name = "runner_binary_opaque_mode_unused", mode = MODE, gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = ["dir"])
 gazelle(name = "kwargs", args = ["--progress"], **KW)
+gazelle(name = "other_mode_after_dir", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = ["dir", "-mode=diff"])
+gazelle(name = "other_mode_as_value", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = [
+    "-exclude", "-mode", "diff", "dir",
+])
+gazelle(name = "other_mode_flag", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = ["-mode", "diff", "dir"])
+gazelle(name = "other_mode_set", mode = "fix", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = ["dir", "-mode=diff"])
 gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", args = ["--progress"], **KW)
 "#,
         );
@@ -3271,6 +3311,31 @@ gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle",
             m.unsupported,
             [unknown("-progress"), unknown("--cache=disk")]
         );
+
+        // Of a binary setup cannot tell, a -mode the runner would read as its
+        // own where Gazelle reads the arguments otherwise stops setup; one
+        // both read alike, or beside the rule's own mode, does not.
+        let unknown_mode = |a: &str, target: &str| {
+            format!(
+                "{a}: aspect-gazelle's runner reads the first -mode as its own wherever it stands when the rule passes none, and Gazelle reads the arguments otherwise, but gazelle @multitool//tools/gazelle is a binary of another repository, so setup cannot tell how the binary {target} runs reads them; set the rule's mode, written out, instead"
+            )
+        };
+        assert_eq!(
+            migrate(root, "//:other_mode_after_dir")
+                .unwrap()
+                .unsupported,
+            [unknown_mode("-mode=diff", "//:other_mode_after_dir")]
+        );
+        assert_eq!(
+            migrate(root, "//:other_mode_as_value").unwrap().unsupported,
+            [unknown_mode("-mode", "//:other_mode_as_value")]
+        );
+        let m = migrate(root, "//:other_mode_flag").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(m.flags, ["dir"]);
+        let m = migrate(root, "//:other_mode_set").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(m.flags, ["dir", "-mode=diff"]);
 
         // A gazelle that names aspect-gazelle's runner: the runner reads its
         // options wherever they stand, and the first -mode when the rule
