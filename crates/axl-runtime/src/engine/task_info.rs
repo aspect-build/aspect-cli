@@ -541,7 +541,7 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
 /// - `text`       — short, plain-text conclusion appended to the
 ///                  bookend as `· <text>`. Omitted when empty.
 /// - `flagged`    — when `True` and `exit_code == 0`, the bookend
-///                  reads `⚠️ Flagged` instead of `✅ Passed`. Ignored
+///                  reads `✓ Flagged` instead of `✓ Passed`. Ignored
 ///                  on non-zero exit (failure dominates).
 /// - `message`    — why the task ended, printed on its own line before
 ///                  the bookend: `ERROR:` on a non-zero exit, `WARNING:`
@@ -627,8 +627,8 @@ fn task_conclusion_methods(registry: &mut MethodsBuilder) {
         Ok(this.downcast_ref::<TaskConclusion>().unwrap().text.clone())
     }
 
-    /// `True` when this task should render as `⚠️ Flagged` instead of
-    /// `✅ Passed` (only when `exit_code == 0` — ignored otherwise).
+    /// `True` when this task should render as `✓ Flagged` instead of
+    /// `✓ Passed` (only when `exit_code == 0` — ignored otherwise).
     #[starlark(attribute)]
     fn flagged<'v>(this: Value<'v>) -> anyhow::Result<bool> {
         Ok(this.downcast_ref::<TaskConclusion>().unwrap().flagged)

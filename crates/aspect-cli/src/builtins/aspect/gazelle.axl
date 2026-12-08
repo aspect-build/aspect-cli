@@ -97,6 +97,11 @@ load("./private/lib/repro_commands.axl", "build_aspect_command", "build_bazel_co
 load("./private/lib/text.axl", "pluralize")
 load("./private/lib/watch.axl", "watch")
 
+def up_to_date_line(ctx):
+    """The line a clean run ends on, `✓ All BUILD files are up to date.`,
+    led by the passed verdict's mark (`ctx.console.mark`)."""
+    return ctx.console.mark("passed") + " All BUILD files are up to date."
+
 def _parse_diff_paths(diff_text):
     """Extract affected paths from a unified diff via `+++` lines
     (`+++ path\\t<timestamp>`, the post-fix side). Sorted unique paths;
@@ -410,7 +415,7 @@ def _emit_final(ph, exit_code):
         data = data,
         progress = _progress(status, data),
     ))
-    print_repro_and_fix(ctx.std, data, status)
+    print_repro_and_fix(ctx, data, status)
 
     return TaskConclusion(
         exit_code = exit_code,
@@ -642,7 +647,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
 
     if not diff_stdout.strip():
         # Clean, regardless of --severity / --check-only.
-        print("✅ All BUILD files are up to date.")
+        print(up_to_date_line(ctx))
         return 0
 
     affected = _parse_diff_paths(diff_stdout)

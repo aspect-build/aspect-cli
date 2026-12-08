@@ -30,6 +30,8 @@ load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_sec
 load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
 load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
 load("@aspect//feature/console.axl", "CONSOLE_TEMPLATE_PRESETS")
+load("@aspect//gazelle.axl", "up_to_date_line")
+load("@aspect//lint.axl", "finding_mark")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -91,6 +93,34 @@ def _twice(ctx):
     return 0
 
 twice = task(implementation = _twice, summary = "Send a phase two updates.")
+
+def _marks(ctx):
+    for name in ["lint", "release", "added", "fix", "reproduce"]:
+        print("icon:" + ctx.console.icon(name) + name)
+    for severity in ["error", "warning", "info", "other"]:
+        print("finding " + finding_mark(ctx, severity) + severity)
+    print(up_to_date_line(ctx))
+    if ctx.args.unknown:
+        ctx.console.icon(ctx.args.unknown)
+    return 0
+
+_MARKS_ARGS = {"unknown": args.string(default = "")}
+
+marks = task(implementation = _marks, summary = "Print lines led by each named icon and mark.", args = _MARKS_ARGS)
+
+emoji_marks = task(
+    implementation = _marks,
+    summary = "Print the marks, declaring the emoji preset.",
+    console_template_preset = "emoji",
+    args = _MARKS_ARGS,
+)
+
+pinned_emoji_marks = task(
+    implementation = _marks,
+    summary = "Print the marks, pinning the emoji preset.",
+    console_template_preset = pinned("emoji"),
+    args = _MARKS_ARGS,
+)
 
 def _presets(ctx):
     ctx.std.io.stdout.write(json.encode(CONSOLE_TEMPLATE_PRESETS))
@@ -886,9 +916,10 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
 
-/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
-/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`); a
-/// phase's updates, its first included, are `→ …` lines under its heading.
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header and
+/// phase lines (`→ 🎬 Running`, `→ 🔨 Build`) and `full`'s glyph on the
+/// verdict (`→ ✗ Failed`); a phase's updates, its first included, are
+/// `→ …` lines under its heading.
 #[test]
 fn emoji_lays_out_a_terminal_with_emojis() {
     let output = run(
@@ -902,7 +933,7 @@ fn emoji_lays_out_a_terminal_with_emojis() {
     for line in [
         "\n\n→ Work\n→ phase progress\n→ heartbeat progress\n",
         "\n\n→ Finish\n→ final progress\n",
-        "\n\n→ ❌ Failed check task (exit 3) in ",
+        "\n\n→ ✗ Failed check task (exit 3) in ",
     ] {
         assert!(err.contains(line), "{line:?} in\n{err}");
     }
@@ -1038,7 +1069,7 @@ fn compact_prints_the_verdict_alone() {
     let verdict: Vec<&str> = err.lines().filter(|l| l.contains("Failed")).collect();
     assert_eq!(verdict.len(), 1, "{err}");
     assert!(
-        verdict[0].starts_with("→ ❌ Failed check task (exit 3) in "),
+        verdict[0].starts_with("→ ✗ Failed check task (exit 3) in "),
         "{err}"
     );
     assert!(verdict[0].ends_with(" · task conclusion"), "{err}");
@@ -1131,7 +1162,7 @@ fn a_cli_preset_beats_the_config_preset() {
     );
     assert_task_behaviour(&output, "compact", 0);
     assert!(
-        stderr(&output).contains("→ ✅ Passed check task"),
+        stderr(&output).contains("→ ✓ Passed check task"),
         "{}",
         stderr(&output)
     );
@@ -1288,7 +1319,7 @@ fn a_flagged_task_renders_as_flagged() {
     );
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{err}");
-    assert_eq!(err.lines().last(), Some("flagged ⚠️  Flagged"), "{err}");
+    assert_eq!(err.lines().last(), Some("flagged ✓ Flagged"), "{err}");
 }
 
 #[test]
@@ -1428,7 +1459,7 @@ ctx.features[Console].args.task_presets = {"check": "bare", "fx check": "compact
     let grouped = run(config, &["fx", "check"], false);
     assert_task_behaviour(&grouped, "compact", 0);
     let err = stderr(&grouped);
-    assert!(err.contains("→ ✅ Passed fx check task in "), "{err}");
+    assert!(err.contains("→ ✓ Passed fx check task in "), "{err}");
     assert!(!err.contains("Running"), "{err}");
 }
 
@@ -2275,9 +2306,9 @@ fn raw_group_lines(err: &str) -> Vec<String> {
 /// header (no `:aspect:`), a task's own section (no icon), each phase's
 /// title alone (no emoji, `:aspect:` or first update) and the outcome; on
 /// GitHub Actions, where only sections and phases open groups, those two,
-/// and `emoji`'s are the same there. On Buildkite `emoji` leads its titles
-/// with an emoji: the header with `:aspect:`, a phase with its own or
-/// `:aspect:`, a section with its icon, the outcome with its shortcode.
+/// and `emoji`'s are the same there. On Buildkite `emoji` leads its header
+/// and sections with an emoji: the header with `:aspect:`, a phase with its
+/// own or `:aspect:`, a section with its icon; its outcome is `full`'s.
 #[test]
 fn group_opening_presets_share_ci_titles() {
     let github = [("GITHUB_ACTIONS", "true")];
@@ -2343,7 +2374,7 @@ fn group_opening_presets_share_ci_titles() {
                 "--- :rocket: Runner metadata",
                 "--- 🔨 Work",
                 "--- :aspect: Finish",
-                "+++ :white_check_mark: Passed",
+                "+++ ✓ Passed",
             ]
         } else {
             &[
@@ -2352,7 +2383,7 @@ fn group_opening_presets_share_ci_titles() {
                 "--- 🔨 Work",
                 "--- :aspect: Finish",
                 "^^^ +++",
-                "+++ :x: Failed",
+                "+++ ✗ Failed",
             ]
         };
         assert_eq!(emoji, want, "emoji buildkite {code}");
@@ -2465,30 +2496,17 @@ fn has_emoji_or_shortcode_tells_emoji_from_text() {
     }
 }
 
-/// On Buildkite no line Aspect prints for a run under `full`, `agent` or
-/// `answer`, its section titles and tips included, has an emoji or a
-/// shortcode, on a pass, a failure, a flag or a cancel, though the run's
-/// phase has an emoji and its own section an icon. `emoji` leads its
-/// sections with them, `compact` keeps the verdict glyph (`→ ✅ Passed`) on
-/// its one line, and `bare` the tips' severity emoji.
+/// On Buildkite no line Aspect prints for a run under `full`, `compact`,
+/// `agent` or `answer`, its section titles, tips and named icons included,
+/// has an emoji or a shortcode, on a pass, a failure, a flag or a cancel,
+/// though the run's phase has an emoji and its own section an icon. `emoji`
+/// leads its header and sections with them, and `bare` its tips with their
+/// severity's.
 #[test]
-fn full_agent_and_answer_print_no_emoji_on_buildkite() {
-    for preset in ["full", "agent", "answer"] {
+fn only_emoji_and_bare_print_emoji_on_buildkite() {
+    for preset in ["full", "compact", "agent", "answer"] {
         let flag = format!("--console:template-preset={preset}");
-        for args in [
-            &["titled", "--code", "0"][..],
-            &["titled", "--code", "3"][..],
-            &["groups", "--flag"][..],
-            &["groups", "--code", "3", "--cancel"][..],
-            &[
-                "plain-reply",
-                "--phase",
-                "--mid-tip",
-                "--tip",
-                "--code",
-                "3",
-            ][..],
-        ] {
+        for args in RUNS {
             let args = [args, &[flag.as_str()][..]].concat();
             let err = without_colour(&stderr(&run("", &args, true)));
             if preset != "answer" {
@@ -2510,15 +2528,151 @@ fn full_agent_and_answer_print_no_emoji_on_buildkite() {
     }
 }
 
-/// `emoji`'s outcome on Buildkite leads with the verdict's shortcode, for
-/// each verdict the runtime reaches.
+/// The lines `marks` prints: each named icon's, lint's finding marks and
+/// gazelle's clean line, with colour dropped.
+fn mark_lines(err: &str) -> Vec<String> {
+    without_colour(err)
+        .lines()
+        .filter(|l| l.starts_with("icon:") || l.starts_with("finding ") || l.contains("All BUILD"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `ctx.console.icon` leads a line with its icon under the `emoji` preset
+/// alone, wherever that preset comes from (typed, `task_presets`, declared,
+/// pinned), and with nothing under every other preset. Lint's finding
+/// marks (`✗` error, `!` warning, `i` info, `?` anything else) and
+/// gazelle's `✓` clean line are the same under every preset.
 #[test]
-fn emoji_titles_each_buildkite_outcome_with_its_shortcode() {
+fn console_icon_follows_the_preset_the_run_renders_with() {
+    let fixed = [
+        "finding ✗ error",
+        "finding ! warning",
+        "finding i info",
+        "finding ? other",
+        "✓ All BUILD files are up to date.",
+    ];
+    let emoji: Vec<&str> = [
+        "icon:🧹 lint",
+        "icon:📦 release",
+        "icon:📐 added",
+        "icon:🛠️ fix",
+        "icon:🔁 reproduce",
+    ]
+    .into_iter()
+    .chain(fixed)
+    .collect();
+    let plain: Vec<&str> = [
+        "icon:lint",
+        "icon:release",
+        "icon:added",
+        "icon:fix",
+        "icon:reproduce",
+    ]
+    .into_iter()
+    .chain(fixed)
+    .collect();
+    let task_presets = r#"ctx.features[Console].args.task_presets = {"marks": "emoji"}"#;
+    let config_full = r#"ctx.features[Console].args.template_preset = "full""#;
+    for (config, args, want) in [
+        ("", &["marks"][..], &plain),
+        (
+            "",
+            &["marks", "--console:template-preset=emoji"][..],
+            &emoji,
+        ),
+        (
+            "",
+            &["marks", "--console:template-preset=compact"][..],
+            &plain,
+        ),
+        (task_presets, &["marks"][..], &emoji),
+        ("", &["emoji-marks"][..], &emoji),
+        (
+            "",
+            &["emoji-marks", "--console:template-preset=full"][..],
+            &plain,
+        ),
+        (config_full, &["pinned-emoji-marks"][..], &emoji),
+    ] {
+        for buildkite in [false, true] {
+            let output = run(config, args, buildkite);
+            assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+            assert_eq!(
+                &mark_lines(&stderr(&output)),
+                want,
+                "{config} {args:?} buildkite={buildkite}"
+            );
+        }
+    }
+}
+
+/// `ctx.console.icon` with a name the table doesn't hold fails the task,
+/// naming the near miss, under every preset.
+#[test]
+fn an_unknown_console_icon_fails_the_task() {
+    for preset in ["full", "emoji"] {
+        let flag = format!("--console:template-preset={preset}");
+        let output = run("", &["marks", "--unknown=lnt", &flag], false);
+        assert_ne!(output.status.code(), Some(0), "{preset}");
+        let err = stderr(&output);
+        assert!(
+            err.contains(r#"console.icon: unknown icon "lnt"; did you mean "lint"?"#),
+            "{preset}: {err}"
+        );
+    }
+}
+
+/// Runs that cover a pass, a failure, a flag, a cancel, tips and the named
+/// icons and marks.
+const RUNS: [&[&str]; 6] = [
+    &["titled", "--code", "0"],
+    &["titled", "--code", "3"],
+    &["groups", "--flag"],
+    &["groups", "--code", "3", "--cancel"],
+    &[
+        "plain-reply",
+        "--phase",
+        "--mid-tip",
+        "--tip",
+        "--code",
+        "3",
+    ],
+    &["marks"],
+];
+
+/// No preset marks a pass or a failure with an emoji or a shortcode: no
+/// run prints `✅`, `❌`, `:white_check_mark:` or `:x:`, under any preset,
+/// on a terminal or on Buildkite, its verdict, outcome and task lines
+/// included.
+#[test]
+fn no_preset_prints_an_emoji_pass_or_fail_mark() {
+    for preset in PRESETS.iter().map(|p| p.name) {
+        let flag = format!("--console:template-preset={preset}");
+        for args in RUNS {
+            let args = [args, &[flag.as_str()][..]].concat();
+            for buildkite in [false, true] {
+                let err = stderr(&run("", &args, buildkite));
+                for mark in ["✅", "❌", ":white_check_mark:", ":x:"] {
+                    assert!(
+                        !err.contains(mark),
+                        "{args:?} buildkite={buildkite}: {mark} in\n{err}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `emoji`'s outcome on Buildkite is the shared title, `full`'s glyph and
+/// verb, for each verdict the runtime reaches.
+#[test]
+fn emoji_titles_each_buildkite_outcome_as_full_does() {
     for (args, want) in [
-        (&[][..], "+++ :white_check_mark: Passed"),
-        (&["--code", "3"][..], "+++ :x: Failed"),
-        (&["--flag"][..], "+++ :warning: Flagged"),
-        (&["--code", "3", "--cancel"][..], "+++ :no_entry: Cancelled"),
+        (&[][..], "+++ ✓ Passed"),
+        (&["--code", "3"][..], "+++ ✗ Failed"),
+        (&["--flag"][..], "+++ ✓ Flagged"),
+        (&["--code", "3", "--cancel"][..], "+++ ■ Cancelled"),
     ] {
         let args = [&["groups", "--console:template-preset=emoji"][..], args].concat();
         let err = without_colour(&stderr(&run("", &args, true)));
@@ -2662,25 +2816,25 @@ fn each_preset_keeps_its_terminal_layout() {
             "emoji",
             "0",
             format!(
-                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✅ Passed check task · task conclusion"
+                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✓ Passed check task · task conclusion"
             ),
         ),
         (
             "emoji",
             "3",
             format!(
-                "→ 🎬 Running check task\n{lead}{emoji_body}→ ❌ Failed check task (exit 3) · task conclusion"
+                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✗ Failed check task (exit 3) · task conclusion"
             ),
         ),
         (
             "compact",
             "0",
-            format!("{quiet_lead}→ ✅ Passed check task · task conclusion"),
+            format!("{quiet_lead}→ ✓ Passed check task · task conclusion"),
         ),
         (
             "compact",
             "3",
-            format!("{quiet_lead}→ ❌ Failed check task (exit 3) · task conclusion"),
+            format!("{quiet_lead}→ ✗ Failed check task (exit 3) · task conclusion"),
         ),
         (
             "agent",

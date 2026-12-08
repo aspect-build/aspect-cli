@@ -48,7 +48,7 @@ def show_phase(ctx: TaskContext, phases: list, current: int):
     lines = []
     for i, phase in enumerate(phases):
         if i < current:
-            lines.append(ansi.style("✓", ansi.SUCCESS, color) + " " + phase)
+            lines.append(ctx.console.mark("passed") + " " + phase)
         elif i == current:
             lines.append("  " + phase + "...")
         else:
@@ -447,7 +447,7 @@ def _impl(ctx: TaskContext) -> int:
     if version == "latest" and not ctx.args.yes:
         color = ctx.std.io.stderr.color
         print("")
-        print(ansi.style("📦 Release", ansi.HEADING, color))
+        print(ansi.style(ctx.console.icon("release") + "Release", ansi.HEADING, color))
         print(ansi.style("   ─────────────────────────────────────", ansi.MUTED, color))
         print(ansi.style("   Version   ", ansi.MUTED, color) + ansi.style(tag_name, ansi.STRONG, color))
         print(ansi.style("   Author    ", ansi.MUTED, color) + author_login + (ansi.style(" <" + author_url + ">", ansi.ACCENT, color) if author_url else ""))
@@ -472,7 +472,7 @@ def _impl(ctx: TaskContext) -> int:
     clear_progress(ctx, len(phases) + 1)
     flags = auto_use_flags(auto_use)
     uses = " with " + " and ".join(flags) if flags else "; it declares no tasks or features to auto-use"
-    print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
+    print(ctx.console.icon("added") + "Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
     return 0
 
 add = task(

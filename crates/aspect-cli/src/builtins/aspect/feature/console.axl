@@ -76,10 +76,12 @@ presets do.
 terminal lines, with no emoji or shortcode: the header `Running <task>`, a
 phase's title alone, a task's own section's title, and the outcome,
 `✓ Passed` or `✗ Failed`. `emoji` takes the same titles on GitHub Actions,
-which shows no shortcodes; on Buildkite its titles lead with an emoji
-(`--- :aspect: Running <task>`, `--- 🔨 Build`, `--- :aspect: Setup` for a
-phase without one, `--- :rocket: Runner metadata` for a section with an
-icon, `+++ :white_check_mark: Passed`). A phase's first update is no part
+which shows no shortcodes, and the same outcome on Buildkite; there its
+header and sections lead with an emoji (`--- :aspect: Running <task>`,
+`--- 🔨 Build`, `--- :aspect: Setup` for a phase without one,
+`--- :rocket: Runner metadata` for a section with an icon). No built-in
+preset marks a verdict with anything but `✓` (passed or flagged), `✗`
+(failed) or `■` (cancelled). A phase's first update is no part
 of its title: it is the phase's first progress line, inside the group. On
 a terminal too, no built-in preset puts it in a phase's heading: it is a
 line of its own under it, as every later update is. `compact` and `agent`
@@ -118,7 +120,7 @@ Buildkite title, `--- :aspect: Running <task>`. The recipes assume
 Buildkite's sections are on: with `buildkite_groups = False`, phase lines
 take `emoji`'s arrow form while progress lines stay `▹`, and the header is
 `→ 🎬 Running <task>`. For all of `emoji` on Buildkite, its header, section
-icons, outcome shortcodes and `→` lines too, set the preset instead:
+icons, task icons and `→` lines too, set the preset instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
@@ -200,12 +202,24 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` on a terminal is the arrow layout, with an emoji on the header,
-phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`), and
-a phase's updates, its first included, as `→ …` lines under its heading
-(`→ Building`); on Buildkite its titles lead with an emoji, the header
-with `:aspect:`, and on GitHub Actions its groups take the titles every
-preset shares.
+`emoji` on a terminal is the arrow layout, with an emoji on the header
+and phase lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s glyph on the
+verdict (`→ ✗ Failed`), and a phase's updates, its first included, as
+`→ …` lines under its heading (`→ Building`); on Buildkite its header and
+sections lead with an emoji, the header with `:aspect:`, and on GitHub
+Actions its groups take the titles every preset shares.
+
+A task's own lines follow the preset through `ctx.console`. Under `emoji`
+alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
+under every other preset: `lint` (🧹, the linters that ran), `release`
+(📦, a release's details), `added` (📐, a dependency added), `fix` (🛠️,
+commands that fix what failed), `reproduce` (🔁, commands that reproduce
+the run); an unknown name fails. `ctx.console.mark(verdict)` is the
+verdict's glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled`
+`■`) in its `verdict.*` role, the same under every preset:
+
+    print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
+    print(ctx.console.mark("passed") + " All BUILD files are up to date.")
 
 `answer` is for a small task whose output is its answer (`aspect auth
 status`, `aspect history list`): `full`'s banner, no header, phase or
@@ -542,8 +556,8 @@ Console = feature(
             description = "Built-in terminal layout: 'full' (the banner, the header, each phase's " +
                           "heading and its updates, and the verdict with its phase breakdown, " +
                           "without emojis; default), 'emoji' (the arrow layout, with an emoji " +
-                          "on the header, phase and verdict lines), 'compact' (the verdict alone, " +
-                          "on one line with no phase breakdown), 'agent' (compact without " +
+                          "on the header and phase lines and a task's `ctx.console.icon` icons), " +
+                          "'compact' (the verdict alone, on one line with no phase breakdown), 'agent' (compact without " +
                           "emojis; the default under a coding agent unless this is set on the " +
                           "command line or in config.axl), 'answer' (the banner, and the verdict and " +
                           "end-of-run tips only when the run doesn't pass: for a small task whose " +
@@ -575,7 +589,9 @@ Console = feature(
                           "under the phase's heading) and \"progress\" (`text`, `title`, `emoji`; no `title` or " +
                           "`emoji` for an update inside its phase's own group), \"verdict\" " +
                           "(`verdict`, `cancelled` (a run cancelled before it concluded that exited " +
-                          "non-zero, whose `verb` reads `Cancelled`), `glyph`, `shortcode`, `verb`, `label`, `exit_code`, `exit`, " +
+                          "non-zero, whose `verb` reads `Cancelled`), `glyph` (`✓`, `✗` or `■`), " +
+                          "`shortcode` (a Buildkite emoji for a user's template; no built-in preset " +
+                          "prints it), `verb`, `label`, `exit_code`, `exit`, " +
                           "`elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`, " +
                           "`plain_breakdown`, `timings`, `phases`; `timing` and the breakdowns follow " +
                           "--task:timing-summary), \"outcome\" (the verdict's but its timing and " +

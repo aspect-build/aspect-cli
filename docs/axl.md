@@ -739,3 +739,21 @@ def _post(ctx: TaskContext, outcome: TaskConclusion):
         return
     print("ended with " + str(outcome.exit_code))
 ```
+
+A task's own lines follow the preset the run renders with through two more
+`ctx.console` members. `ctx.console.icon(name)` is a named icon and a space
+under `emoji`, and `""` under every other preset, so a line reads the same
+less its icon. The names are `lint` (🧹, the linters that ran), `release`
+(📦, a release's details), `added` (📐, a dependency added), `fix` (🛠️,
+commands that fix what failed) and `reproduce` (🔁, commands that reproduce
+the run); an unknown name fails, naming the near miss.
+`ctx.console.mark(verdict)` is the glyph every preset marks a verdict with,
+`✓` (`passed`, `flagged`), `✗` (`failed`) or `■` (`cancelled`), in its
+`verdict.*` theme role. Use it, not a literal, for a line that reports a
+pass or a failure:
+
+```python
+def _impl(ctx: TaskContext):
+    print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
+    print(ctx.console.mark("passed") + " All BUILD files are up to date.")
+```

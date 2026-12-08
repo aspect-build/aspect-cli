@@ -423,7 +423,7 @@ def linter_error_message(failed_linters):
     else:
         head = "A linter process exited non-zero."
     return (
-        "%s See the linter output under the 🔬 Lint phase above for details. " % head +
+        "%s See the linters' own output above for details. " % head +
         "(Linters under the hard strategy fail on any linter error.)"
     )
 
@@ -436,11 +436,23 @@ def gating_linter_errors(failed_linters, strategy_for):
     """The subset of `failed_linters` whose strategy fails on a linter error."""
     return {tool: True for tool in failed_linters if strategy_for(tool).fail_on_linter_error}
 
-_SEV_CLI_ICON = {
-    "error": "🚨",
-    "warning": "⚠️",
-    "info": "ℹ️",
+# A non-error finding's severity mark on the terminal: a text glyph in a
+# theme role.
+_SEV_CLI_MARK = {
+    "warning": ("!", ansi.WARNING),
+    "info": ("i", ansi.ACCENT),
 }
+_SEV_CLI_MARK_UNKNOWN = ("?", ansi.MUTED)
+
+def finding_mark(ctx, severity):
+    """The lead mark of a finding row of `severity`, a space after it, the
+    same under every preset: an error takes the failed verdict's mark
+    (`ctx.console.mark("failed")`, `✗`), a warning `!`, info `i`, and
+    anything else `?`."""
+    if severity == "error":
+        return ctx.console.mark("failed") + " "
+    glyph, role = _SEV_CLI_MARK.get(severity, _SEV_CLI_MARK_UNKNOWN)
+    return ansi.style(glyph, role, ctx.std.io.stderr.color) + " "
 
 def _print_linters_run(ctx, tools_run):
     """Print a one-line summary of the linters that fired. No-op when none ran."""
@@ -450,7 +462,7 @@ def _print_linters_run(ctx, tools_run):
     bold = ansi.code(ansi.STRONG, color)
     reset = ansi.RESET if color else ""
     print("")
-    print("%s🧹 Linters%s (%d): %s" % (bold, reset, len(tools_run), ", ".join(tools_run)))
+    print("%s%sLinters%s (%d): %s" % (bold, ctx.console.icon("lint"), reset, len(tools_run), ", ".join(tools_run)))
 
 def _print_relevant_findings(ctx, relevant, strategy_label):
     """Print the strategy-filtered findings to stderr, one
@@ -475,12 +487,12 @@ def _print_relevant_findings(ctx, relevant, strategy_label):
     )
     print(label)
     for d in relevant:
-        icon = _SEV_CLI_ICON.get(d.get("severity", "") or "", "❓")
+        mark = finding_mark(ctx, d.get("severity", "") or "")
         tool = d.get("tool", "") or ""
         rule_id = d.get("rule_id", "") or ""
         message = d.get("message", "") or ""
         location = format_location(d.get("file", ""), d.get("line", 0), d.get("related_files"))
-        parts = ["%s %s" % (icon, location)]
+        parts = [mark + location]
         if tool:
             parts.append(tool)
         if rule_id:
@@ -1271,7 +1283,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         data = data,
         progress = _progress(final_status, data),
     ))
-    print_repro_and_fix(ctx.std, data, final_status)
+    print_repro_and_fix(ctx, data, final_status)
 
     return TaskConclusion(
         exit_code = exit_code,
@@ -1332,7 +1344,7 @@ lint = task(
             description = (
                 "Per-linter --strategy override as <linter>=<strategy>, " +
                 "e.g. ruff=hard. Repeat for more linters. <linter> is a " +
-                "rules_lint linter name as listed under 🧹 Linters " +
+                "rules_lint linter name as listed on the `Linters` line " +
                 "(ruff for AspectRulesLintRuff), matched case-insensitively; " +
                 "the override covers that linter's findings, patches, " +
                 "suggestions and process failures."
