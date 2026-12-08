@@ -567,11 +567,13 @@ mod tests {
 
     /// The builtins come first, in the order given, and the dependencies
     /// after them by name, even one whose name sorts before a builtin's.
+    /// Four dependencies, so that without the sort the test passes only once
+    /// in 24 runs, when the set happens to iterate in name order.
     #[tokio::test]
     async fn returns_the_builtins_before_the_dependencies() {
         let dir = tempfile::tempdir().unwrap();
         let mut root = root_mod(&dir);
-        for name in ["zed", "abc"] {
+        for name in ["zed", "abc", "lib", "acme"] {
             let path = dir.path().join(name);
             std::fs::create_dir_all(&path).unwrap();
             root.deps.insert(Dep::Local(AxlLocalDep {
@@ -591,7 +593,7 @@ mod tests {
         let store = store(&dir);
         let roots = store.expand_store(&root, builtins).await.unwrap();
         let names: Vec<&str> = roots.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["zz", "aspect", "abc", "zed"]);
+        assert_eq!(names, ["zz", "aspect", "abc", "acme", "lib", "zed"]);
     }
 
     /// A remote dep is downloaded, checked and unpacked once; the next start
