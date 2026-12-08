@@ -1,1 +1,1 @@
-use_orion_language("shapes.axl", "content_filter_empty_results_test")
+use_generate_language("shapes.axl", "content_filter_empty_results_test")

@@ -1,1 +1,1 @@
-use_orion_language("imports.axl", "content_filter_test")
+use_generate_language("imports.axl", "content_filter_test")

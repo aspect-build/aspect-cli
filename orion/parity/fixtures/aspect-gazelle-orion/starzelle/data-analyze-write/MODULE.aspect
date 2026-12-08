@@ -1,1 +1,1 @@
-use_orion_language("write.axl", "data_analyze_write")
+use_generate_language("write.axl", "data_analyze_write")

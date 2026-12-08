@@ -1,2 +1,2 @@
-use_orion_language("groups.axl", "fg_groups")
-use_orion_language("list.axl", "fg_list")
+use_generate_language("groups.axl", "fg_groups")
+use_generate_language("list.axl", "fg_list")

@@ -1,8 +1,7 @@
 use anyhow::Result;
 use ssri::Integrity;
-use std::collections::HashMap;
 use std::hash::Hash;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -13,6 +12,7 @@ use starlark::values::ProvidesStaticType;
 use starlark::values::StarlarkValue;
 use starlark::values::starlark_value;
 
+use crate::eval::join_confined;
 use crate::module::{AXL_ROOT_MODULE_NAME, AXL_USER_MODULE_NAME};
 
 #[derive(Debug, ProvidesStaticType, Default)]
@@ -22,27 +22,53 @@ pub struct Mod {
     pub root: PathBuf,
     /// The `axl_archive_dep` and `axl_local_dep` declarations, in
     /// declaration order, which is the order their tasks load in (and their
-    /// Orion languages' place in declaration order; see
-    /// [`Mod::orion_declarations`]).
+    /// generate languages' place in declaration order; see
+    /// [`Mod::generate_languages`]).
     pub deps: Vec<Dep>,
-    pub tasks: HashMap<PathBuf, (String, Vec<String>)>,
-    pub features: Vec<(PathBuf, String)>,
-    /// `use_orion_language` declarations, in declaration order.
-    pub orion_languages: Vec<OrionLanguages>,
-    /// The names an `orion_language_order` call lists, which only the root
+    /// The `use_task`, `use_feature` and `use_generate_language`
+    /// declarations, in declaration order ([`Mod::declare`]).
+    pub uses: Vec<Use>,
+    /// The names a `generate_language_order` call lists, which only the root
     /// module may make.
-    pub orion_language_order: Option<Vec<String>>,
+    pub generate_language_order: Option<Vec<String>>,
 }
 
-/// A `use_orion_language` declaration.
+/// What a `use_*` declaration of a MODULE.aspect makes available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseKind {
+    /// Tasks (and task groups), from `use_task`.
+    Task,
+    /// A feature, from `use_feature`.
+    Feature,
+    /// Languages `aspect generate` runs, from `use_generate_language`.
+    GenerateLanguage,
+}
+
+impl UseKind {
+    /// The MODULE.aspect function that makes the declaration.
+    pub fn function(self) -> &'static str {
+        match self {
+            UseKind::Task => "use_task",
+            UseKind::Feature => "use_feature",
+            UseKind::GenerateLanguage => "use_generate_language",
+        }
+    }
+}
+
+/// A `use_task`, `use_feature` or `use_generate_language` declaration: a
+/// file of the module and the symbols of it to use.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrionLanguages {
-    /// The file, relative to the module's `root`.
-    pub file: PathBuf,
-    /// The Orion languages it exports.
+pub struct Use {
+    pub kind: UseKind,
+    /// The file as the declaration names it, relative to the module's
+    /// `root`.
+    pub label: String,
+    /// The file, absolute: `label` joined onto the module's `root`.
+    pub path: PathBuf,
+    /// The symbols of the file it uses.
     pub symbols: Vec<String>,
     /// How many of the module's `deps` were declared before it, which places
-    /// it among them in the run order.
+    /// it among them in declaration order.
     pub after_deps: usize,
 }
 
@@ -53,10 +79,8 @@ impl Mod {
             name,
             root,
             deps: Vec::new(),
-            tasks: HashMap::new(),
-            features: Vec::new(),
-            orion_languages: Vec::new(),
-            orion_language_order: None,
+            uses: Vec::new(),
+            generate_language_order: None,
         }
     }
 
@@ -82,49 +106,94 @@ impl Mod {
         Self::new(dir.clone(), AXL_USER_MODULE_NAME.to_string(), dir)
     }
 
-    /// The Orion languages of the root module `root` and the dependency
+    /// Records a `use_*` declaration of `kind`: `symbols` of the file `label`
+    /// names, relative to the module's root, after the deps declared so far.
+    /// The one path every `use_*` function of a MODULE.aspect takes. Fails
+    /// when `label` leaves the module root, and for a generate language when
+    /// it names no symbol or no `.axl` file. `use_task` lines naming one file
+    /// add their symbols to its first declaration.
+    pub fn declare(&mut self, kind: UseKind, label: String, symbols: Vec<String>) -> Result<()> {
+        let function = kind.function();
+        if kind == UseKind::GenerateLanguage {
+            if symbols.is_empty() {
+                anyhow::bail!("{function}({label:?}) names no language to use");
+            }
+            if !label.ends_with(".axl") {
+                anyhow::bail!("{function}: {label:?} must name a .axl file");
+            }
+        }
+        let path = join_confined(&self.root, Path::new(&label))?;
+        if kind == UseKind::Task {
+            if let Some(u) = self
+                .uses
+                .iter_mut()
+                .find(|u| u.kind == kind && u.path == path)
+            {
+                u.symbols.extend(symbols);
+                return Ok(());
+            }
+        }
+        self.uses.push(Use {
+            kind,
+            label,
+            path,
+            symbols,
+            after_deps: self.deps.len(),
+        });
+        Ok(())
+    }
+
+    /// The module's declarations of `kind`, in declaration order.
+    pub fn uses(&self, kind: UseKind) -> impl Iterator<Item = &Use> {
+        self.uses.iter().filter(move |u| u.kind == kind)
+    }
+
+    /// The generate languages of the root module `root` and the dependency
     /// modules `modules`, as [`orion_axl::Declarations`]: the files in
-    /// declaration order, and the root's `orion_language_order`, which
+    /// declaration order, and the root's `generate_language_order`, which
     /// replaces that order when present.
     ///
     /// Declaration order follows the root `MODULE.aspect` from top to
-    /// bottom: each of its `use_orion_language` lines takes its place among
-    /// its `axl_local_dep` and `axl_archive_dep` lines, and each dependency
-    /// contributes its own `use_orion_language` lines, in its order, where it
-    /// is declared. A dependency's own dependencies are not loaded, so they
-    /// contribute nothing. Modules the root does not declare, the builtins,
-    /// come first; a declared dependency missing from `modules`, one whose
-    /// tasks are not used, contributes nothing.
-    pub fn orion_declarations(root: &Mod, modules: &[Mod]) -> orion_axl::Declarations {
+    /// bottom: each of its `use_generate_language` lines takes its place
+    /// among its `axl_local_dep` and `axl_archive_dep` lines, and each
+    /// dependency contributes its own `use_generate_language` lines, in its
+    /// order, where it is declared. A dependency's own dependencies are not
+    /// loaded, so they contribute nothing. Modules the root does not declare,
+    /// the builtins, come first; a declared dependency missing from
+    /// `modules`, one whose tasks are not used, contributes nothing.
+    pub fn generate_languages(root: &Mod, modules: &[Mod]) -> orion_axl::Declarations {
         let mut refs = Vec::new();
-        let mut push = |m: &Mod, l: &OrionLanguages| {
+        let mut push = |m: &Mod, u: &Use| {
             refs.push(orion_axl::ExtensionRef {
                 module: m.name.clone(),
                 root: m.root.clone(),
-                file: l.file.clone(),
-                symbols: l.symbols.clone(),
+                file: PathBuf::from(&u.label),
+                symbols: u.symbols.clone(),
             })
         };
         for m in modules
             .iter()
             .filter(|m| !root.deps.iter().any(|d| d.name() == &m.name))
         {
-            m.orion_languages.iter().for_each(|l| push(m, l));
+            m.uses(UseKind::GenerateLanguage).for_each(|u| push(m, u));
         }
         for slot in 0..=root.deps.len() {
-            for l in root.orion_languages.iter().filter(|l| l.after_deps == slot) {
-                push(root, l);
+            for u in root
+                .uses(UseKind::GenerateLanguage)
+                .filter(|u| u.after_deps == slot)
+            {
+                push(root, u);
             }
             let Some(dep) = root.deps.get(slot) else {
                 continue;
             };
             if let Some(m) = modules.iter().find(|m| &m.name == dep.name()) {
-                m.orion_languages.iter().for_each(|l| push(m, l));
+                m.uses(UseKind::GenerateLanguage).for_each(|u| push(m, u));
             }
         }
         orion_axl::Declarations {
             refs,
-            order: root.orion_language_order.clone(),
+            order: root.generate_language_order.clone(),
         }
     }
 
@@ -202,12 +271,20 @@ starlark_simple_value!(AxlArchiveDep);
 mod tests {
     use super::*;
 
+    /// Module `name`, rooted at `/<name>`, declaring language `<l>` of
+    /// `<l>.axl` after `after_deps` deps for each `(l, after_deps)`.
     fn module(name: &str, languages: &[(&str, usize)]) -> Mod {
-        let mut m = Mod::new(PathBuf::from("/ws"), name.to_owned(), PathBuf::from(name));
-        m.orion_languages = languages
+        let mut m = Mod::new(
+            PathBuf::from("/ws"),
+            name.to_owned(),
+            PathBuf::from("/").join(name),
+        );
+        m.uses = languages
             .iter()
-            .map(|(lang, after_deps)| OrionLanguages {
-                file: PathBuf::from(format!("{lang}.axl")),
+            .map(|(lang, after_deps)| Use {
+                kind: UseKind::GenerateLanguage,
+                label: format!("{lang}.axl"),
+                path: m.root.join(format!("{lang}.axl")),
                 symbols: vec![lang.to_string()],
                 after_deps: *after_deps,
             })
@@ -246,7 +323,7 @@ mod tests {
             module("two", &[("d", 0)]),
             module("one", &[("b1", 0), ("b2", 0)]),
         ];
-        let declarations = Mod::orion_declarations(&root, &modules);
+        let declarations = Mod::generate_languages(&root, &modules);
         assert_eq!(
             order(&declarations),
             [
@@ -265,9 +342,9 @@ mod tests {
     #[test]
     fn the_root_order_goes_with_the_declarations() {
         let mut root = module(AXL_ROOT_MODULE_NAME, &[("a", 0)]);
-        root.orion_language_order = Some(vec!["a".to_owned()]);
+        root.generate_language_order = Some(vec!["a".to_owned()]);
         assert_eq!(
-            Mod::orion_declarations(&root, &[]).order,
+            Mod::generate_languages(&root, &[]).order,
             Some(vec!["a".to_owned()])
         );
     }

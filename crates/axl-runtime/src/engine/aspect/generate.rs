@@ -1,9 +1,10 @@
 //! `ctx.aspect.generate`: the Rust entry point of the `aspect generate` task.
 //!
-//! It loads the Orion extensions the run's modules declare with
-//! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`]),
-//! in run order: the root `MODULE.aspect`'s `orion_language_order`, or
-//! declaration order without one ([`crate::module::Mod::orion_declarations`]),
+//! It loads the generate languages the run's modules declare with
+//! `use_generate_language` (see
+//! [`crate::engine::store::Env::generate_languages`]), in run order: the root
+//! `MODULE.aspect`'s `generate_language_order`, or declaration order without
+//! one ([`crate::module::Mod::generate_languages`]),
 //! and runs orion-core's pipeline with them over the repository, from the
 //! process's working directory: the AXL driver `fix_update` of
 //! `@aspect//generate/driver.axl`, or a driver of the repository's own. BUILD files
@@ -357,7 +358,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         )?;
         options.prefetch = Some(orion_core::Prefetch::start(&options));
         let loading = orion_axl::timing::stage("load");
-        let extensions = env.orion_extensions.load()?;
+        let extensions = env.generate_languages.load()?;
         drop(loading);
         let specs = select(extensions.languages, &lang.items)?;
         let out = orion_core::run(&specs, &options);
@@ -385,7 +386,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// `//:gazelle`) of the repository to `aspect generate`: the `# aspect:`
     /// directives that replace its arguments go into the root BUILD file
     /// (`BUILD.bazel` is created when there is none), formatted as the file
-    /// was, and an `orion_language_order` call that runs the languages in
+    /// was, and an `generate_language_order` call that runs the languages in
     /// the target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
     /// stands in the way: an argument with no equivalent, or languages the
@@ -416,7 +417,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             .iter()
             .map(|f| same_file(&root.join(f)))
             .collect();
-        let declared = &env.orion_extensions;
+        let declared = &env.generate_languages;
         let ported: Vec<(PathBuf, &str, &Path)> = declared
             .refs
             .iter()
@@ -558,7 +559,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// or those `lang` names. Returns a struct with `languages`, each a
     /// struct with the language's `name`, the `module` that declares it and
     /// the `file` it comes from, relative to that module's root; and
-    /// `explicit`, whether the root `MODULE.aspect`'s `orion_language_order`
+    /// `explicit`, whether the root `MODULE.aspect`'s `generate_language_order`
     /// gives the order, rather than declaration order. Fails as `run` fails
     /// before it runs.
     fn languages<'v>(
@@ -567,7 +568,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
         let env = Env::from_eval(eval)?;
-        let loaded = env.orion_extensions.load()?.languages;
+        let loaded = env.generate_languages.load()?.languages;
         select(loaded.clone(), &lang.items)?;
         let heap = eval.heap();
         let languages: Vec<values::Value<'v>> = loaded
@@ -583,7 +584,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             .collect();
         Ok(heap.alloc(AllocStruct([
             ("languages", heap.alloc(values::list::AllocList(languages))),
-            ("explicit", heap.alloc(env.orion_extensions.order.is_some())),
+            (
+                "explicit",
+                heap.alloc(env.generate_languages.order.is_some()),
+            ),
         ])))
     }
 
@@ -606,7 +610,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<GenerateWatch> {
         let env = Env::from_eval(eval)?;
-        let declared: orion_axl::Declarations = (*env.orion_extensions).clone();
+        let declared: orion_axl::Declarations = (*env.generate_languages).clone();
         let prints = Arc::new(Mutex::new(Vec::new()));
         let started = std::time::SystemTime::now();
         let mut first = Some(load_languages(&declared, &lang.items, &prints)?);
@@ -668,7 +672,7 @@ fn same_file(path: &Path) -> PathBuf {
 }
 
 /// The run order `aspect setup generate` writes: `now`, the order the
-/// languages run in now (the root's `orion_language_order` when it names
+/// languages run in now (the root's `generate_language_order` when it names
 /// each once, declaration order otherwise), with the places of the languages
 /// of `reference`, the Gazelle target's order, refilled in that order. The
 /// languages the target does not run keep their places.

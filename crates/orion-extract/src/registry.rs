@@ -297,7 +297,10 @@ mod tests {
     fn unknown_kinds_and_bad_arguments_are_refused() {
         let r = Registry::builtin();
         let err = r.compile(&spec("json", &[".a"])).unwrap_err();
-        assert!(err.contains("generate.extract.json is not available"), "{err}");
+        assert!(
+            err.contains("generate.extract.json is not available"),
+            "{err}"
+        );
         assert!(
             err.contains(
                 "ast, c_preprocess, go_file, js_module, json_document, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, toml_document, yaml_document"

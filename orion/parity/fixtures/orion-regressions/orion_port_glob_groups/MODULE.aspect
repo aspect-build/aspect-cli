@@ -1,1 +1,1 @@
-use_orion_language("groups.axl", "bundle_groups", "lock_members")
+use_generate_language("groups.axl", "bundle_groups", "lock_members")

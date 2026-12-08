@@ -8,7 +8,7 @@
 //! wherever they appear, later files in walk order winning, and are not part of the
 //! tree, as in Gazelle's runner. A `MODULE.aspect` at the case root is
 //! configuration too: the extensions a case of aspect-gazelle's orion carries,
-//! declared with `use_orion_language`, as the reference took them from
+//! declared with `use_generate_language`, as the reference took them from
 //! `ORION_EXTENSIONS_DIR` rather than from a file of the tree. So is a
 //! `gitTracked.txt` at the case root, which makes the tree a git work tree
 //! ([`Fixture::materialize`]): git tracks every file `.gitignore` files do not
@@ -296,13 +296,13 @@ mod tests {
         write(
             dir.path(),
             "MODULE.aspect",
-            "use_orion_language(\"x.axl\", \"x\")\n",
+            "use_generate_language(\"x.axl\", \"x\")\n",
         );
         write(dir.path(), "sub/MODULE.aspect", "");
         let f = Fixture::load(dir.path()).unwrap();
         assert_eq!(
             f.module.as_deref(),
-            Some("use_orion_language(\"x.axl\", \"x\")\n")
+            Some("use_generate_language(\"x.axl\", \"x\")\n")
         );
         assert_eq!(
             f.inputs.keys().collect::<Vec<_>>(),

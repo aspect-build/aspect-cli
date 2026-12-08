@@ -1,1 +1,1 @@
-use_orion_language("kinds.axl", "gen")
+use_generate_language("kinds.axl", "gen")

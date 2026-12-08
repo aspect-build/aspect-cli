@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -17,9 +17,9 @@ use starlark::values::list_or_tuple::UnpackListOrTuple;
 use crate::module::AxlLocalDep;
 use crate::module::Dep;
 
-use super::super::eval::{EvalError, join_confined, validate_module_name};
+use super::super::eval::{EvalError, validate_module_name};
 
-use super::module::{AxlArchiveDep, Mod, OrionLanguages};
+use super::module::{AxlArchiveDep, Mod, UseKind};
 
 #[starlark_module]
 pub fn register_globals(globals: &mut GlobalsBuilder) {
@@ -144,17 +144,20 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         Ok(values::none::NoneType)
     }
 
+    /// Declares tasks to load: `label` is a `.axl` file of this module,
+    /// relative to its root, and each symbol names a task or task group it
+    /// exports.
+    ///
+    /// Example:
+    /// ```
+    /// use_task("tools/deploy.axl", "deploy")
+    /// ```
     fn use_task<'v>(
         #[starlark(require = pos)] label: String,
         #[starlark(args)] symbols: UnpackListOrTuple<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        let store = Mod::from_eval(eval)?;
-        let absolute_path = join_confined(&store.root, Path::new(&label))?;
-
-        let entry = store.tasks.entry(absolute_path).or_insert((label, vec![]));
-        entry.1.extend(symbols);
-
+        Mod::from_eval(eval)?.declare(UseKind::Task, label, symbols.items)?;
         Ok(values::none::NoneType)
     }
 
@@ -172,69 +175,54 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = pos)] symbol: String,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        let r#mod = Mod::from_eval(eval)?;
-        let absolute_path = join_confined(&r#mod.root, Path::new(&label))?;
-        r#mod.features.push((absolute_path, symbol));
+        Mod::from_eval(eval)?.declare(UseKind::Feature, label, vec![symbol])?;
         Ok(values::none::NoneType)
     }
 
-    /// Declares Orion languages for `aspect generate`: `label` is a `.axl` file
-    /// of this module, relative to its root, and each symbol names an
+    /// Declares languages for `aspect generate`: `label` is a `.axl` file of
+    /// this module, relative to its root, and each symbol names a
     /// `generate.language(...)` value it exports.
     ///
     /// Example:
     /// ```
-    /// use_orion_language("orion/go.axl", "go", "proto")
+    /// use_generate_language("tools/go.axl", "go", "proto")
     /// ```
-    fn use_orion_language<'v>(
+    fn use_generate_language<'v>(
         #[starlark(require = pos)] label: String,
         #[starlark(args)] symbols: UnpackListOrTuple<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        if symbols.items.is_empty() {
-            anyhow::bail!("use_orion_language({label:?}) names no language to use");
-        }
-        if !label.ends_with(".axl") {
-            anyhow::bail!("use_orion_language: {label:?} must name a .axl file");
-        }
-        let r#mod = Mod::from_eval(eval)?;
-        join_confined(&r#mod.root, Path::new(&label))?;
-        let after_deps = r#mod.deps.len();
-        r#mod.orion_languages.push(OrionLanguages {
-            file: PathBuf::from(label),
-            symbols: symbols.items,
-            after_deps,
-        });
+        Mod::from_eval(eval)?.declare(UseKind::GenerateLanguage, label, symbols.items)?;
         Ok(values::none::NoneType)
     }
 
-    /// Sets the order Orion languages run in for `aspect generate`: every
-    /// language the modules declare with `use_orion_language`, the root's
+    /// Sets the order the languages of `aspect generate` run in: every
+    /// language the modules declare with `use_generate_language`, the root's
     /// and its dependencies', by language name, each exactly once. Without
     /// it, languages run in declaration order. Only the root `MODULE.aspect`
     /// may call it, at most once.
     ///
     /// Example:
     /// ```
-    /// orion_language_order(["proto", "go", "js"])
+    /// generate_language_order(["proto", "go", "js"])
     /// ```
-    fn orion_language_order<'v>(
+    fn generate_language_order<'v>(
         #[starlark(require = pos)] names: UnpackList<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
         let r#mod = Mod::from_eval(eval)?;
         if !r#mod.is_root() {
             anyhow::bail!(
-                "orion_language_order: only the root MODULE.aspect sets the order Orion languages run in; remove the call from the MODULE.aspect of module `{}`",
+                "generate_language_order: only the root MODULE.aspect sets the order generate languages run in; remove the call from the MODULE.aspect of module `{}`",
                 r#mod.name
             );
         }
-        if r#mod.orion_language_order.is_some() {
+        if r#mod.generate_language_order.is_some() {
             anyhow::bail!(
-                "orion_language_order is called more than once in the root MODULE.aspect; keep one call"
+                "generate_language_order is called more than once in the root MODULE.aspect; keep one call"
             );
         }
-        r#mod.orion_language_order = Some(names.items);
+        r#mod.generate_language_order = Some(names.items);
         Ok(values::none::NoneType)
     }
 }
@@ -339,6 +327,7 @@ impl ModEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::module::UseKind;
 
     /// Evaluate `module_aspect` as a workspace's MODULE.aspect.
     fn evaluate(module_aspect: &str) -> Result<Mod, EvalError> {
@@ -347,6 +336,106 @@ mod tests {
         std::fs::write(dir.path().join(AXL_MODULE_FILE), module_aspect).expect("MODULE.aspect");
         ModEvaluator::new(dir.path().to_path_buf())
             .evaluate(AXL_ROOT_MODULE_NAME.to_string(), dir.path().to_path_buf())
+    }
+
+    /// `use_task`, `use_feature` and `use_generate_language` take one path:
+    /// each is recorded in declaration order with the file joined onto the
+    /// module root and the deps declared before it, and `use_task` lines
+    /// naming one file share its first declaration.
+    #[test]
+    fn every_use_is_one_declaration_in_order() {
+        let m = evaluate(
+            "use_task(\"t.axl\", \"a\")\naxl_local_dep(name = \"mine\", path = \"dep\")\nuse_feature(\"f.axl\", \"F\")\nuse_generate_language(\"g.axl\", \"g\", \"h\")\nuse_task(\"./t.axl\", \"b\")\n",
+        )
+        .unwrap();
+        let uses: Vec<_> = m
+            .uses
+            .iter()
+            .map(|u| {
+                (
+                    u.kind,
+                    u.label.as_str(),
+                    u.path.strip_prefix(&m.root).unwrap().to_owned(),
+                    u.symbols.join(","),
+                    u.after_deps,
+                )
+            })
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                (
+                    UseKind::Task,
+                    "t.axl",
+                    PathBuf::from("t.axl"),
+                    "a,b".to_owned(),
+                    0
+                ),
+                (
+                    UseKind::Feature,
+                    "f.axl",
+                    PathBuf::from("f.axl"),
+                    "F".to_owned(),
+                    1
+                ),
+                (
+                    UseKind::GenerateLanguage,
+                    "g.axl",
+                    PathBuf::from("g.axl"),
+                    "g,h".to_owned(),
+                    1
+                ),
+            ]
+        );
+    }
+
+    /// No declaration may name a file outside its module, and a generate
+    /// language must name a `.axl` file and at least one language.
+    #[test]
+    fn a_use_outside_the_module_is_refused_for_every_kind() {
+        for call in [
+            "use_task(\"../x.axl\", \"a\")",
+            "use_feature(\"../x.axl\", \"F\")",
+            "use_generate_language(\"../x.axl\", \"g\")",
+        ] {
+            let err = format!("{:?}", evaluate(call).unwrap_err());
+            assert!(err.contains("is outside of"), "{call}: {err}");
+        }
+        let err = format!(
+            "{:?}",
+            evaluate("use_generate_language(\"g.axl\")").unwrap_err()
+        );
+        assert!(
+            err.contains("use_generate_language(\"g.axl\") names no language to use"),
+            "{err}"
+        );
+        let err = format!(
+            "{:?}",
+            evaluate("use_generate_language(\"g.star\", \"g\")").unwrap_err()
+        );
+        assert!(
+            err.contains("use_generate_language: \"g.star\" must name a .axl file"),
+            "{err}"
+        );
+    }
+
+    /// Only the root sets the run order of the generate languages, once.
+    #[test]
+    fn the_generate_language_order_is_the_roots_and_set_once() {
+        let m = evaluate("generate_language_order([\"b\", \"a\"])\n").unwrap();
+        assert_eq!(
+            m.generate_language_order,
+            Some(vec!["b".to_owned(), "a".to_owned()])
+        );
+        let err = format!(
+            "{:?}",
+            evaluate("generate_language_order([\"a\"])\ngenerate_language_order([\"a\"])\n")
+                .unwrap_err()
+        );
+        assert!(
+            err.contains("generate_language_order is called more than once"),
+            "{err}"
+        );
     }
 
     /// A dependency cannot take the name of the workspace or the builtins.

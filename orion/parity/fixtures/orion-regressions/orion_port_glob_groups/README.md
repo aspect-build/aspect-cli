@@ -21,5 +21,5 @@ where no group matches a file, keeps its stale rule.
 `groups.axl` is the port: the groups go to `ctx.data` in `configure`, from
 `ctx.directives`, and filter a static group that claims every file; a removal
 applies only where the BUILD file has the rule, as aspect-gazelle's did; the query is
-AXL over `generate.extract.yaml_document`; one `use_orion_language` line declares both
+AXL over `generate.extract.yaml_document`; one `use_generate_language` line declares both
 languages.

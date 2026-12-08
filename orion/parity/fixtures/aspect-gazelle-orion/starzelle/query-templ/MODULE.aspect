@@ -1,1 +1,1 @@
-use_orion_language("templ.axl", "templ_test")
+use_generate_language("templ.axl", "templ_test")

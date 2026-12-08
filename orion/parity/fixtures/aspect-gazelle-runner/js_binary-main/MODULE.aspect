@@ -1,1 +1,1 @@
-use_orion_language("main.axl", "main_bin", "main_js")
+use_generate_language("main.axl", "main_bin", "main_js")

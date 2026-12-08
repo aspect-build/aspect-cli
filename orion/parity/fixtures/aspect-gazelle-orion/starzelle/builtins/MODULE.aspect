@@ -1,2 +1,2 @@
-use_orion_language("copy-txt.axl", "copy_txt")
-use_orion_language("filegroup.axl", "fgs")
+use_generate_language("copy-txt.axl", "copy_txt")
+use_generate_language("filegroup.axl", "fgs")

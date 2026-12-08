@@ -1,1 +1,1 @@
-use_orion_language("suites.axl", "spec_suites")
+use_generate_language("suites.axl", "spec_suites")

@@ -693,9 +693,9 @@ pub fn with_directives(
 
 /// The name of the root `MODULE.aspect` call that sets the order Orion
 /// languages run in.
-pub const LANGUAGE_ORDER_CALL: &str = "orion_language_order";
+pub const LANGUAGE_ORDER_CALL: &str = "generate_language_order";
 
-/// `text`, a root `MODULE.aspect`, with its `orion_language_order` call
+/// `text`, a root `MODULE.aspect`, with its `generate_language_order` call
 /// listing `order`: the existing call replaced in place, or a call added at
 /// the end. None when the call lists `order` already. Fails when `text` does
 /// not parse.
@@ -947,13 +947,13 @@ aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=fals
     fn writes_the_language_order_call_once_replacing_one_that_differs() {
         let order = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let text =
-            "use_orion_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")";
+            "use_generate_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")";
         let got = with_language_order(text, &order(&["y", "x"]))
             .unwrap()
             .unwrap();
         assert_eq!(
             got,
-            "use_orion_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")\n\norion_language_order([\n    \"y\",\n    \"x\",\n])\n"
+            "use_generate_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")\n\ngenerate_language_order([\n    \"y\",\n    \"x\",\n])\n"
         );
         assert_eq!(
             with_language_order(&got, &order(&["y", "x"])).unwrap(),
@@ -964,11 +964,11 @@ aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=fals
             with_language_order(&edited, &order(&["x", "y"]))
                 .unwrap()
                 .unwrap(),
-            "use_orion_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")\n\norion_language_order([\n    \"x\",\n    \"y\",\n])\n# after\n"
+            "use_generate_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")\n\ngenerate_language_order([\n    \"x\",\n    \"y\",\n])\n# after\n"
         );
         assert_eq!(
             with_language_order("", &order(&["x"])).unwrap().unwrap(),
-            "orion_language_order([\n    \"x\",\n])\n"
+            "generate_language_order([\n    \"x\",\n])\n"
         );
     }
 }

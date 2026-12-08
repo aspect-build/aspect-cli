@@ -1,1 +1,1 @@
-use_orion_language("remover.axl", "rm_test")
+use_generate_language("remover.axl", "rm_test")

@@ -1,5 +1,5 @@
-//! `aspect generate` loads the Orion languages its modules declare with
-//! `use_orion_language` and generates BUILD files with them: it writes them,
+//! `aspect generate` loads the generate languages its modules declare with
+//! `use_generate_language` and generates BUILD files with them: it writes them,
 //! prints a diff and exits 1 when one would change, or prints them. With
 //! `--watch` it stays running and updates them after each change until
 //! Ctrl-C, which ends it with the last cycle's result. What `.gitignore` files
@@ -17,7 +17,7 @@
 //! `MODULE.aspect`, counting the languages a module declares from the orion
 //! extension files an `aspect_gazelle` rule lists as ones it runs, after its
 //! other languages. Languages run in the order the root `MODULE.aspect`'s
-//! `orion_language_order` lists, which must name each once and which only the
+//! `generate_language_order` lists, which must name each once and which only the
 //! root may set, or else in declaration order, the root's own languages among
 //! its dependencies'; `--lang` and a watch session keep that order, and
 //! `--mode=languages` prints it. Two modules defining a task of one name are
@@ -61,7 +61,7 @@ const VISIBILITY: &[(&str, &str)] = &[
 ];
 
 const USE_EXAMPLE: &str =
-    "axl_local_dep(name = \"orion_example\", path = \"ext/example\", auto_use_tasks = True)\n";
+    "axl_local_dep(name = \"generate_example\", path = \"ext/example\", auto_use_tasks = True)\n";
 
 /// Run `aspect <args>` in a scratch workspace holding `files`, under an empty
 /// `$HOME` so no user-level configuration applies.
@@ -360,7 +360,7 @@ fn the_root_module_declares_languages_too() {
     let files = [
         (
             "MODULE.aspect",
-            "use_orion_language(\"tools/local.axl\", \"local\")\n",
+            "use_generate_language(\"tools/local.axl\", \"local\")\n",
         ),
         ("MODULE.bazel", ""),
         ("tools/local.axl", lang),
@@ -418,7 +418,7 @@ fn a_newer_extension_api_is_refused() {
     let files = [
         (
             "MODULE.aspect",
-            "use_orion_language(\"next.axl\", \"next\")\n",
+            "use_generate_language(\"next.axl\", \"next\")\n",
         ),
         ("next.axl", lang),
     ];
@@ -525,7 +525,7 @@ fn setup_generate_moves_gazelle_arguments_to_root_directives() {
     let mut files = vec![
         (
             "MODULE.aspect",
-            "axl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+            "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
         ),
         ("MODULE.bazel", ""),
         ("BUILD.bazel", GAZELLE_BUILD),
@@ -586,7 +586,7 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     let mut files = vec![
         (
             "MODULE.aspect",
-            "use_orion_language(\"tools/ported.axl\", \"ported\")\nuse_orion_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\naxl_local_dep(name = \"own\", path = \"tools/own\", auto_use_tasks = True)\n",
+            "use_generate_language(\"tools/ported.axl\", \"ported\")\nuse_generate_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\naxl_local_dep(name = \"own\", path = \"tools/own\", auto_use_tasks = True)\n",
         ),
         ("MODULE.bazel", ""),
         (
@@ -597,7 +597,7 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
         ("tools/other.axl", other.as_str()),
         (
             "tools/own/MODULE.aspect",
-            "use_orion_language(\"in_module.axl\", \"in_module\")\n",
+            "use_generate_language(\"in_module.axl\", \"in_module\")\n",
         ),
         ("tools/own/in_module.axl", in_module.as_str()),
     ];
@@ -610,14 +610,14 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     assert_ok(&output);
     assert!(
         read[0].as_deref().is_some_and(|m| m.ends_with(
-            "auto_use_tasks = True)\n\norion_language_order([\n    \"visibility\",\n    \"other\",\n    \"ported\",\n    \"in_module\",\n])\n"
+            "auto_use_tasks = True)\n\ngenerate_language_order([\n    \"visibility\",\n    \"other\",\n    \"ported\",\n    \"in_module\",\n])\n"
         )),
         "{read:?}"
     );
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
     assert!(
-        out.contains("Wrote to MODULE.aspect: orion_language_order([\"visibility\", \"other\", \"ported\", \"in_module\"])"),
+        out.contains("Wrote to MODULE.aspect: generate_language_order([\"visibility\", \"other\", \"ported\", \"in_module\"])"),
         "{out}"
     );
     assert!(!out.contains("ported is configured"), "{out}");
@@ -660,12 +660,12 @@ fn interleaved(root_extra: &str, mid_extra: &str) -> Vec<(String, String)> {
         (
             "MODULE.aspect",
             format!(
-                "use_orion_language(\"tools/a.axl\", \"a\")\naxl_local_dep(name = \"mid\", path = \"mid\", auto_use_tasks = True)\nuse_orion_language(\"tools/c.axl\", \"c\")\n{root_extra}"
+                "use_generate_language(\"tools/a.axl\", \"a\")\naxl_local_dep(name = \"mid\", path = \"mid\", auto_use_tasks = True)\nuse_generate_language(\"tools/c.axl\", \"c\")\n{root_extra}"
             ),
         ),
         (
             "mid/MODULE.aspect",
-            format!("use_orion_language(\"b.axl\", \"b\")\n{mid_extra}"),
+            format!("use_generate_language(\"b.axl\", \"b\")\n{mid_extra}"),
         ),
         ("MODULE.bazel", String::new()),
         ("tools/a.axl", seeing("a")),
@@ -727,7 +727,7 @@ filegroup(
 )
 ";
 
-const REVERSED: &str = "orion_language_order([\"c\", \"b\", \"a\"])\n";
+const REVERSED: &str = "generate_language_order([\"c\", \"b\", \"a\"])\n";
 
 #[test]
 fn root_languages_take_their_place_among_the_dependencies() {
@@ -739,7 +739,7 @@ fn root_languages_take_their_place_among_the_dependencies() {
     assert_ok(&output);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "Run order, from declaration order (the root MODULE.aspect has no orion_language_order):\n  a  the root module, tools/a.axl\n  b  module mid, b.axl\n  c  the root module, tools/c.axl\n"
+        "Run order, from declaration order (the root MODULE.aspect has no generate_language_order):\n  a  the root module, tools/a.axl\n  b  module mid, b.axl\n  c  the root module, tools/c.axl\n"
     );
 }
 
@@ -753,7 +753,7 @@ fn an_explicit_order_replaces_declaration_order() {
     assert_ok(&output);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "Run order, from orion_language_order in the root MODULE.aspect:\n  c  the root module, tools/c.axl\n  b  module mid, b.axl\n  a  the root module, tools/a.axl\n"
+        "Run order, from generate_language_order in the root MODULE.aspect:\n  c  the root module, tools/c.axl\n  b  module mid, b.axl\n  a  the root module, tools/a.axl\n"
     );
 }
 
@@ -779,18 +779,18 @@ fn lang_selects_languages_that_keep_the_explicit_order() {
     assert_ok(&output);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "Run order, from orion_language_order in the root MODULE.aspect:\n  c  the root module, tools/c.axl\n  a  the root module, tools/a.axl\n"
+        "Run order, from generate_language_order in the root MODULE.aspect:\n  c  the root module, tools/c.axl\n  a  the root module, tools/a.axl\n"
     );
 }
 
 #[test]
 fn an_explicit_order_must_name_every_language_once() {
-    let files = interleaved("orion_language_order([\"c\", \"x\", \"c\"])\n", "");
+    let files = interleaved("generate_language_order([\"c\", \"x\", \"c\"])\n", "");
     let (output, read) = run_reading(&borrowed(&files), &["generate"], &["pkg/BUILD.bazel"]);
     assert_exit_1_with(
         &output,
         &[
-            "orion_language_order in the root MODULE.aspect must name every Orion language the modules declare, each once: it leaves out a (from tools/a.axl of module root), b (from b.axl of module mid); it names x, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect.",
+            "generate_language_order in the root MODULE.aspect must name every generate language the modules declare, each once: it leaves out a (from tools/a.axl of module root), b (from b.axl of module mid); it names x, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect.",
         ],
     );
     assert_eq!(read[0], None);
@@ -803,13 +803,13 @@ fn an_explicit_order_must_name_every_language_once() {
 #[test]
 fn only_the_root_module_sets_the_order_once() {
     let output = run(
-        &borrowed(&interleaved("", "orion_language_order([\"b\"])\n")),
+        &borrowed(&interleaved("", "generate_language_order([\"b\"])\n")),
         &["generate"],
     );
     let err = String::from_utf8_lossy(&output.stderr);
     assert_ne!(output.status.code(), Some(0), "{err}");
     assert!(
-        err.contains("orion_language_order: only the root MODULE.aspect sets the order Orion languages run in; remove the call from the MODULE.aspect of module `mid`"),
+        err.contains("generate_language_order: only the root MODULE.aspect sets the order generate languages run in; remove the call from the MODULE.aspect of module `mid`"),
         "{err}"
     );
     let output = run(
@@ -820,7 +820,7 @@ fn only_the_root_module_sets_the_order_once() {
     assert_ne!(output.status.code(), Some(0), "{err}");
     assert!(
         err.contains(
-            "orion_language_order is called more than once in the root MODULE.aspect; keep one call"
+            "generate_language_order is called more than once in the root MODULE.aspect; keep one call"
         ),
         "{err}"
     );

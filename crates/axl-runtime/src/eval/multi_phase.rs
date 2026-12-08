@@ -37,7 +37,7 @@ use crate::eval::exit::TaskExit;
 use crate::eval::load::AxlLoader;
 use crate::eval::outcome::{Ending, Outcome};
 use crate::eval::task::FrozenTaskModuleLike;
-use crate::module::Mod;
+use crate::module::{Mod, UseKind};
 
 /// `(open, reset)` for `role` of `palette` on a console line, both empty when
 /// color is off or the role has no styling. The opening "Running" line takes
@@ -320,12 +320,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .iter()
             .map(|path| (root_mod, path.clone()))
             .chain(modules.iter().chain([root_mod]).flat_map(|r#mod| {
-                let tasks = r#mod.tasks.keys().map(move |path| (r#mod, path.clone()));
-                let features = r#mod
-                    .features
+                r#mod
+                    .uses
                     .iter()
-                    .map(move |(path, _)| (r#mod, path.clone()));
-                tasks.chain(features)
+                    .filter(|u| matches!(u.kind, UseKind::Task | UseKind::Feature))
+                    .map(move |u| (r#mod, u.path.clone()))
             }))
             .collect();
         let loader = self.loader;
@@ -339,15 +338,15 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 
             // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
             for mode in modules.iter().chain(vec![root_mod]) {
-                for (abs_path, (label, symbols)) in mode.tasks.iter() {
-                    if let Err(error) = self.eval_used_tasks(mode, abs_path, label, symbols) {
-                        self.record(&mut out, abs_path, AxlFileRole::Tasks, error);
+                for u in mode.uses(UseKind::Task) {
+                    if let Err(error) = self.eval_used_tasks(mode, &u.path, &u.label, &u.symbols) {
+                        self.record(&mut out, &u.path, AxlFileRole::Tasks, error);
                     }
                 }
 
-                for (abs_path, symbol) in mode.features.iter() {
-                    if let Err(error) = self.eval_used_feature(mode, abs_path, symbol) {
-                        self.record(&mut out, abs_path, AxlFileRole::Feature, error);
+                for u in mode.uses(UseKind::Feature) {
+                    if let Err(error) = self.eval_used_feature(mode, &u.path, &u.symbols[0]) {
+                        self.record(&mut out, &u.path, AxlFileRole::Feature, error);
                     }
                 }
             }

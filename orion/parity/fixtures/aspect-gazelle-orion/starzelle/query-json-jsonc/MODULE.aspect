@@ -1,1 +1,1 @@
-use_orion_language("jsonc.axl", "jsonc")
+use_generate_language("jsonc.axl", "jsonc")

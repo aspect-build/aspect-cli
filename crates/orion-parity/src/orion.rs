@@ -20,7 +20,7 @@
 //!
 //! A case that enables `orion`, aspect-gazelle's host for extensions loaded
 //! from `ORION_EXTENSIONS_DIR`, runs after its other languages the ones its
-//! `MODULE.aspect` declares with `use_orion_language`, files relative to that
+//! `MODULE.aspect` declares with `use_generate_language`, files relative to that
 //! directory, as a repository's root module declares them for `aspect generate`.
 //!
 //! Arguments are read as Gazelle's flag parser reads them: an optional
@@ -216,7 +216,7 @@ impl OrionEngine {
 /// `ORION_EXTENSIONS_DIR`.
 const CASE_EXTENSIONS: &str = "orion";
 
-/// The extensions a case carries: the `use_orion_language` declarations of its
+/// The extensions a case carries: the `use_generate_language` declarations of its
 /// `MODULE.aspect` (see [`crate::fixture::MODULE`]), files relative to the
 /// directory its `ORION_EXTENSIONS_DIR` names, as a repository's root module
 /// declares its languages.
@@ -243,20 +243,20 @@ fn case_module(input: &EngineInput<'_>) -> anyhow::Result<Option<CaseModule>> {
         .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
     let mut refs = Vec::new();
     for call in parsed.file.calls() {
-        if call.function_name().as_deref() != Some("use_orion_language") {
+        if call.function_name().as_deref() != Some("use_generate_language") {
             continue;
         }
         let args: Vec<String> = call
             .positional()
             .map(|e| {
                 e.as_str().map(str::to_owned).ok_or_else(|| {
-                    anyhow::anyhow!("MODULE.aspect: use_orion_language takes string arguments")
+                    anyhow::anyhow!("MODULE.aspect: use_generate_language takes string arguments")
                 })
             })
             .collect::<anyhow::Result<_>>()?;
         let Some((file, symbols)) = args.split_first().filter(|(_, s)| !s.is_empty()) else {
             anyhow::bail!(
-                "MODULE.aspect: use_orion_language names a file and at least one language"
+                "MODULE.aspect: use_generate_language names a file and at least one language"
             );
         };
         refs.push(ExtensionRef {

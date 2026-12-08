@@ -1,2 +1,2 @@
-use_orion_language("js-imported.axl", "js_imports_test")
-use_orion_language("js-importing.axl", "vitest_test")
+use_generate_language("js-imported.axl", "js_imports_test")
+use_generate_language("js-importing.axl", "vitest_test")

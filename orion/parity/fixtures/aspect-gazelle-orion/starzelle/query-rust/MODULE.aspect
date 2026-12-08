@@ -1,1 +1,1 @@
-use_orion_language("rust.axl", "rust_test")
+use_generate_language("rust.axl", "rust_test")

@@ -1,1 +1,1 @@
-use_orion_language("consumer.axl", "outdirs_consumer")
+use_generate_language("consumer.axl", "outdirs_consumer")

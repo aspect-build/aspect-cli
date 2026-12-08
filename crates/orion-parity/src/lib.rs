@@ -55,7 +55,7 @@
 //!   `expectedStderr.txt` and `expectedExitCode.txt` (default 0) configure the run
 //!   and are not part of the tree.
 //! - A `MODULE.aspect` at the case root is configuration too: the
-//!   `use_orion_language` declarations of the extensions a case of
+//!   `use_generate_language` declarations of the extensions a case of
 //!   aspect-gazelle's orion or runner suites carries, which run as the case's
 //!   `orion` language.
 //! - A `gitTracked.txt` at the case root is configuration too: the case's copy

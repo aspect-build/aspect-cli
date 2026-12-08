@@ -1,1 +1,1 @@
-use_orion_language("file.axl", "has_file")
+use_generate_language("file.axl", "has_file")

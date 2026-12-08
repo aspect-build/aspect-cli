@@ -1,1 +1,1 @@
-use_orion_language("nonstring.axl", "yaml_nonstring_key_test")
+use_generate_language("nonstring.axl", "yaml_nonstring_key_test")

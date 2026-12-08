@@ -86,10 +86,10 @@ impl<'m> AxlLoader<'m> {
         }
     }
 
-    /// The loader, with `extensions` as the Orion languages the run's
-    /// modules declare.
-    pub fn with_orion_extensions(mut self, extensions: orion_axl::Declarations) -> Self {
-        self.env.orion_extensions = Arc::new(extensions);
+    /// The loader, with `languages` as the generate languages the run's
+    /// modules declare ([`Mod::generate_languages`]).
+    pub fn with_generate_languages(mut self, languages: orion_axl::Declarations) -> Self {
+        self.env.generate_languages = Arc::new(languages);
         self
     }
 

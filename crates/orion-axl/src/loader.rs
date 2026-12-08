@@ -29,7 +29,7 @@
 //!
 //! [`load`] returns the languages in the order of the files it is given,
 //! declaration order; [`Declarations::load`] puts them in the root module's
-//! `orion_language_order` when it has one ([`in_order`]), which is the run
+//! `generate_language_order` when it has one ([`in_order`]), which is the run
 //! order.
 
 use std::cell::RefCell;
@@ -53,7 +53,7 @@ pub const API_MODULE: &str = "@aspect//generate/api.axl";
 pub const LIBRARY_PREFIX: &str = "@aspect//generate/";
 
 /// One file of an extension module and the languages it exports, as a
-/// module's `MODULE.aspect` declares them with `use_orion_language`.
+/// module's `MODULE.aspect` declares them with `use_generate_language`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionRef {
     /// The name of the AXL module the file belongs to.
@@ -148,8 +148,8 @@ pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
     })
 }
 
-/// The Orion languages a run's modules declare: the files in declaration
-/// order, and the order the root module's `orion_language_order` gives, which
+/// The generate languages a run's modules declare: the files in declaration
+/// order, and the order the root module's `generate_language_order` gives, which
 /// replaces declaration order when present.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declarations {
@@ -170,10 +170,10 @@ impl Declarations {
 }
 
 /// `languages` in the order `order`, the root module's
-/// `orion_language_order`, names them. Fails, naming each culprit, when
+/// `generate_language_order`, names them. Fails, naming each culprit, when
 /// `order` leaves out one of `languages`, names a language none of them is,
 /// or names one more than once: the order must list every language exactly
-/// once, so Orion never has to guess where one runs.
+/// once, so the engine never has to guess where one runs.
 pub fn in_order(
     languages: Vec<LoadedLanguage>,
     order: &[String],
@@ -216,7 +216,7 @@ pub fn in_order(
     }
     if !problems.is_empty() {
         anyhow::bail!(
-            "orion_language_order in the root MODULE.aspect must name every Orion language the modules declare, each once: {}. Fix the call in the root MODULE.aspect.",
+            "generate_language_order in the root MODULE.aspect must name every generate language the modules declare, each once: {}. Fix the call in the root MODULE.aspect.",
             problems.join("; ")
         );
     }
@@ -846,7 +846,7 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "orion_language_order in the root MODULE.aspect must name every Orion language the modules declare, each once: it leaves out a (from abc.axl of module fixture), b (from abc.axl of module fixture); it names x, y, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect."
+            "generate_language_order in the root MODULE.aspect must name every generate language the modules declare, each once: it leaves out a (from abc.axl of module fixture), b (from abc.axl of module fixture); it names x, y, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect."
         );
     }
 

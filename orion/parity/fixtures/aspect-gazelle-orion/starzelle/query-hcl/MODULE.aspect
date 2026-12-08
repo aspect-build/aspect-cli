@@ -1,1 +1,1 @@
-use_orion_language("hcl.axl", "hcl_test")
+use_generate_language("hcl.axl", "hcl_test")

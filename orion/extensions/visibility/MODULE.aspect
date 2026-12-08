@@ -1,1 +1,1 @@
-use_orion_language("visibility.axl", "visibility")
+use_generate_language("visibility.axl", "visibility")

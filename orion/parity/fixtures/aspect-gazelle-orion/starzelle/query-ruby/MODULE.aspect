@@ -1,1 +1,1 @@
-use_orion_language("ruby.axl", "ruby_test")
+use_generate_language("ruby.axl", "ruby_test")

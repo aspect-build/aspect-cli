@@ -258,7 +258,7 @@ impl Check<'_> {
                 );
             }
             text.push_str(&format!(
-                "axl_local_dep(name = \"orion_{l}\", path = \"{}\", auto_use_tasks = True)\n",
+                "axl_local_dep(name = \"generate_{l}\", path = \"{}\", auto_use_tasks = True)\n",
                 dir.display()
             ));
         }
