@@ -388,9 +388,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// `//:gazelle`) of the repository to `aspect generate`: the `# aspect:`
     /// directives that replace its arguments go into the root BUILD file
     /// (`BUILD.bazel` is created when there is none), formatted as the file
-    /// was, but for those whose key the root sets already, as Gazelle lets
-    /// it (see [`orion_core::gazelle::not_overridden_by_root`]), and a `generate_language_order` call that runs the languages in
-    /// the target's order into the root `MODULE.aspect`, replacing one that
+    /// was, but for those of a key the root sets already, whose value wins
+    /// in Gazelle (see [`orion_core::gazelle::not_overridden_by_root`]); and
+    /// a `generate_language_order` call that runs the languages in the
+    /// target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
     /// stands in the way: an argument with no equivalent (an extension label
     /// setup cannot follow to a file of this repository among them),
@@ -409,8 +410,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// [`orion_core::gazelle::Migration::incomplete`]), since one of them may
     /// be what it runs, and where `aspect generate`
     /// behaves otherwise than the target's generator, and the directives
-    /// the root's own replace), `directives` (`key value` strings, those
-    /// the root BUILD file takes), `written` (the root BUILD file's path relative
+    /// left out for the root's own), `directives` (`key value` strings, but
+    /// for those left out), `written` (the root BUILD file's path relative
     /// to the root, or None when it had every directive), `order` (the
     /// language names of the call), `order_written` (`MODULE.aspect`, or
     /// None when it had that call already) and `flags` (the `aspect
@@ -420,9 +421,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
     /// root BUILD file, a `directive_file` it names or `MODULE.aspect` cannot
-    /// be read or does not parse, a directive's key is one setup cannot tell
-    /// the root's effect on,
-    /// or either cannot be opened for writing; fails too when writing one
+    /// be read or does not parse, a directive's key is not one of
+    /// [`orion_core::gazelle::ROOT_DIRECTIVES`], or either file cannot be
+    /// opened for writing; fails too when writing one
     /// fails, saying what was written (see [`write_all`]).
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
