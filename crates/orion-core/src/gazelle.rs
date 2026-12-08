@@ -217,7 +217,8 @@ fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark
 
 /// The rule named `name` in package `pkg` of the repository at `root`,
 /// following a local alias, or the `aspect_gazelle` macro whose `.check`
-/// sibling `name` is.
+/// sibling `name` is. An `aspect_gazelle` macro without a `name` is named
+/// `gazelle`, its default; a rule whose `name` is not literal is none.
 pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
     let Some((rel, f)) = read_package(root, pkg)? else {
         bail!("package //{pkg} has no BUILD file");
@@ -226,10 +227,9 @@ pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
     let literal_rule = |call| literal_rule(call, default_languages);
     let calls: Vec<&CallExpr> = f.file.calls().collect();
     let named = |n: &str| {
-        calls.iter().copied().find(|c| {
-            let fname = c.function_name().unwrap_or_default();
-            let default = (fname == "aspect_gazelle").then_some("gazelle");
-            c.kwarg("name").and_then(Expr::as_str).or(default) == Some(n)
+        calls.iter().copied().find(|c| match c.kwarg("name") {
+            Some(given) => given.as_str() == Some(n),
+            None => c.function_name().as_deref() == Some("aspect_gazelle") && n == "gazelle",
         })
     };
     if let Some(call) = named(name) {
@@ -501,7 +501,7 @@ fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
 ///
 /// Each label is read by [`label_file`]: one of another repository, or that
 /// names a rule setup cannot follow to one file, is
-/// [`Migration::unsupported`].
+/// [`Migration::unsupported`], as is an entry that makes other use of `$(`.
 /// Any of those, or a list not written out literally (which [`migrate`]
 /// reports), makes the migration [`Migration::incomplete`]. Fails when an
 /// extension is no label.
@@ -528,6 +528,12 @@ fn add_extension_files(
         for entry in v.split(',').map(str::trim).filter(|f| !f.is_empty()) {
             match location_label(entry) {
                 Some(label) => add_label_file(root, pkg, label, entry, m, &mut main_names)?,
+                None if entry.contains("$(") => {
+                    m.incomplete = true;
+                    m.unsupported.push(format!(
+                        "ORION_EXTENSIONS {entry}: setup expands only an entry that is all one $(rootpath <label>), $(execpath <label>) or $(location <label>); write the path, or one of those"
+                    ));
+                }
                 None => m.extension_files.push(entry.to_owned()),
             }
         }
@@ -619,7 +625,8 @@ enum LabelFile {
 /// followed to its target, as far as they are literal; any other rule, or a
 /// cycle, is [`LabelFile::Unknown`]. With no such rule, the label names the
 /// source file at its package's path joined with its name, whether or not
-/// it exists. `main_names` is as [`in_main_repo`] caches it.
+/// it exists. `main_names` is as [`in_main_repo`] caches it. Fails when a
+/// BUILD file it reads does not parse.
 fn label_file(
     root: &Path,
     mut l: Label,
@@ -627,15 +634,12 @@ fn label_file(
 ) -> Result<LabelFile> {
     let mut seen = Vec::new();
     loop {
-        let rule = read_package(root, &l.pkg)
-            .ok()
-            .flatten()
-            .and_then(|(_, f)| {
-                f.file
-                    .calls()
-                    .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
-                    .map(|c| literal_rule(c, None))
-            });
+        let rule = read_package(root, &l.pkg)?.and_then(|(_, f)| {
+            f.file
+                .calls()
+                .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
+                .map(|c| literal_rule(c, None))
+        });
         let Some(rule) = rule else {
             return Ok(LabelFile::Path(if l.pkg.is_empty() {
                 l.name
@@ -801,8 +805,8 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// when it is the one they come from ([`Migration::incomplete`]); so has an
 /// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`. Fails
 /// when the target's rule or its `gazelle_binary` cannot be read, an
-/// extension is no label, or the `MODULE.bazel` an extension's repository is
-/// looked up in does not parse.
+/// extension is no label, or a BUILD file an extension label is looked up
+/// in, or the `MODULE.bazel` its repository is, does not parse.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -1111,6 +1115,12 @@ alias(name = "g", actual = ":gazelle")
         );
         let rule = find_rule(root, "tools", "gazelle.check").unwrap();
         assert_eq!(languages(root, "tools", &rule).unwrap(), ["bzl", "js"]);
+        write(
+            root,
+            "named/BUILD.bazel",
+            "aspect_gazelle(name = NAME, languages = [\"js\"])\n",
+        );
+        assert!(find_rule(root, "named", "gazelle").is_err());
         assert_eq!(runner_args(&rule, &[]), ["fix"]);
         let rule = find_rule(root, "", "gazelle").unwrap();
         assert_eq!(languages(root, "", &rule).unwrap(), ["go", "python"]);
@@ -1456,13 +1466,16 @@ gazelle(name = "kwargs", **COMMON)
     }
 
     /// An extension label setup cannot follow to a file of this repository,
-    /// or an extension list it cannot read, leaves the migration incomplete.
+    /// or an `ORION_EXTENSIONS` entry it cannot expand, leaves the migration
+    /// incomplete; a BUILD file a label is looked up in that does not parse
+    /// fails it, rather than reading the label as a file.
     #[test]
     fn extension_files_out_of_reach_leave_the_migration_incomplete() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write(root, "MODULE.bazel", "module(name = \"m\")\n");
         write(root, "ext/BUILD.bazel", "genrule(name = \"gen\")\n");
+        write(root, "bad/BUILD.bazel", "filegroup(\n");
         write(
             root,
             "BUILD.bazel",
@@ -1471,6 +1484,8 @@ aspect_gazelle(name = "local", languages = ["js"], extensions = ["//ext:a.axl"])
 aspect_gazelle(name = "far", languages = ["js"], extensions = ["@other//:a.axl"])
 aspect_gazelle(name = "rule", languages = ["js"], extensions = ["//ext:gen"])
 aspect_gazelle(name = "opaque", languages = ["js"], extensions = EXTS)
+aspect_gazelle(name = "bad", languages = ["js"], extensions = ["//bad:a.axl"])
+gazelle(name = "runfiles", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS": "ext/a.axl,$(rlocationpath //ext:b.axl)"})
 gazelle(name = "opaque_env", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS": EXTS})
 "#,
         );
@@ -1480,6 +1495,17 @@ gazelle(name = "opaque_env", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS"
             let m = migrate(root, target).unwrap();
             assert!(m.incomplete && m.unsupported.len() == 1, "{target}: {m:?}");
         }
+        let m = migrate(root, "//:runfiles").unwrap();
+        assert_eq!(m.extension_files, ["ext/a.axl"]);
+        assert!(m.incomplete, "{m:?}");
+        assert_eq!(
+            m.unsupported,
+            [
+                "ORION_EXTENSIONS $(rlocationpath //ext:b.axl): setup expands only an entry that is all one $(rootpath <label>), $(execpath <label>) or $(location <label>); write the path, or one of those"
+            ]
+        );
+        let err = migrate(root, "//:bad").unwrap_err().to_string();
+        assert!(err.starts_with("bad/BUILD.bazel:"), "{err}");
     }
 
     #[test]
