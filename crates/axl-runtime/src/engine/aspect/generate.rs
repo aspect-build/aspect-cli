@@ -459,7 +459,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 extensions.join(", ")
             ));
         }
-        let mut ported_languages = Vec::new();
+        let mut ported_languages: Vec<String> = Vec::new();
         for f in &extension_files {
             for (_, module, file) in ported.iter().filter(|(p, _, _)| p == f) {
                 ported_languages.extend(
@@ -470,17 +470,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 );
             }
         }
-        let mut reference: Vec<String> = Vec::new();
-        for l in &m.languages {
-            if l == EXTENSION_HOST {
-                reference.append(&mut ported_languages);
-            } else if configured.contains(l) {
-                reference.push(l.clone());
-            }
-        }
-        reference.append(&mut ported_languages);
-        let mut seen = std::collections::HashSet::new();
-        reference.retain(|l| seen.insert(l.clone()));
+        let reference = target_order(&m.languages, &configured, ported_languages);
         let now = match &declared.order {
             Some(order) if orion_axl::in_order(loaded.clone(), order).is_ok() => order.clone(),
             _ => loaded.iter().map(|l| l.spec.name.clone()).collect(),
@@ -689,6 +679,27 @@ fn same_file(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
+/// The order a Gazelle target runs the generate languages in, as `aspect
+/// setup generate` reads it: of `languages`, the target's, those in
+/// `configured`, with `ported`, the languages ported in place from its
+/// aspect-gazelle orion extension files, at the first place of
+/// [`EXTENSION_HOST`], or after the rest when it lists none; each once.
+fn target_order(languages: &[String], configured: &[String], ported: Vec<String>) -> Vec<String> {
+    let mut ported = Some(ported);
+    let mut order: Vec<String> = Vec::new();
+    for l in languages {
+        if l == EXTENSION_HOST {
+            order.extend(ported.take().into_iter().flatten());
+        } else if configured.contains(l) {
+            order.push(l.clone());
+        }
+    }
+    order.extend(ported.into_iter().flatten());
+    let mut seen = std::collections::HashSet::new();
+    order.retain(|l| seen.insert(l.clone()));
+    order
+}
+
 /// The run order `aspect setup generate` writes: `now`, the order the
 /// languages run in now (the root's `generate_language_order` when it names
 /// each once, declaration order otherwise), with the places of the languages
@@ -715,6 +726,41 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// The ported extensions take the place of the first `orion` the
+    /// target lists, wherever it stands, or come last without one; a
+    /// language the target runs that no module declares is left out.
+    #[test]
+    fn the_ported_extensions_run_where_the_target_lists_orion() {
+        let configured = names(&["go", "proto"]);
+        let order =
+            |languages: &[&str]| target_order(&names(languages), &configured, names(&["p1", "p2"]));
+        assert_eq!(
+            order(&["orion", "proto", "go"]),
+            names(&["p1", "p2", "proto", "go"])
+        );
+        assert_eq!(
+            order(&["proto", "orion", "go"]),
+            names(&["proto", "p1", "p2", "go"])
+        );
+        assert_eq!(
+            order(&["proto", "go", "orion"]),
+            names(&["proto", "go", "p1", "p2"])
+        );
+        assert_eq!(
+            order(&["proto", "go", "js"]),
+            names(&["proto", "go", "p1", "p2"])
+        );
+        assert_eq!(
+            order(&["proto", "orion", "go", "orion", "proto"]),
+            names(&["proto", "p1", "p2", "go"])
+        );
+        assert_eq!(order(&[]), names(&["p1", "p2"]));
+        assert_eq!(
+            target_order(&names(&["orion", "go"]), &configured, Vec::new()),
+            names(&["go"])
+        );
     }
 
     #[test]
