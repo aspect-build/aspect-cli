@@ -6,9 +6,10 @@
 //! Every test that runs by default connects by address, never by name: on
 //! macOS the first name lookup opens a descriptor that stays open for the
 //! life of the process and is not closed on exec, so every child a later
-//! test spawns inherits it, often on fd 3, where `std.process`'s bridge test
-//! checks that a plain child has nothing. The TLS tests pass the
-//! certificate's name as `server_name`.
+//! test spawns inherits it, often on fd 3, which `std.process`'s
+//! `a_bridged_child_writes_on_fd_3` checks a plain child does not have. The
+//! TLS tests that reach a handshake pass the certificate's name as
+//! `server_name`.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
