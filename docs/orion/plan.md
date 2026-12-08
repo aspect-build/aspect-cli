@@ -318,8 +318,10 @@ gives.
   configuration or a directory to update sets the session up again; a change to a `MODULE.aspect`, a loaded
   extension file or a directory above one also loads the languages again, from the
   declarations and run order the CLI read from the `MODULE.aspect` files when the
-  session started: a new declaration or order takes a new session. A watcher
-  rescan sets up again too.
+  session started. Reloading the `MODULE.aspect` declarations or the run order
+  mid-session is out of scope by design, as too much added complexity for a rare
+  use case: after changing them, the user restarts `aspect configure --watch`. A
+  watcher rescan sets up again too.
 - **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
   drivers keep working, but each stage reuses a directory's previous result when
   what it was computed from is the same:
