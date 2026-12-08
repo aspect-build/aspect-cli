@@ -976,6 +976,20 @@ def _test_hint_names_a_shown_tip(ctx):
     _eq("only the hint's own id printed: the hint names it", [_plain_tip(l) for l in lines[1:]], [_plain_tip(l) for l in terminal_hint_lines()])
     _eq("which is its own id", "`aspect tips silence tips-hint`" in lines[-1], True)
     _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "tips-hint", severity = TIP_INFO, title = "H", body = "")
+    add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
+    tips._finish_for_test(ctx)
+    _eq("a tip of the hint's id first: the next is named", "`aspect tips silence a`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
+    add_tip(ctx, id = "b", severity = TIP_INFO, title = "B", body = "")
+    tips._set_silenced_from_for_test(ctx, "a", "user", True)
+    tips._set_silenced_from_for_test(ctx, "a", "user", False)
+    tips._finish_for_test(ctx)
+    _eq("silenced then unsilenced: named again", "`aspect tips silence a`" in lines[-1], True)
+    _reset(ctx)
 
 def _test_quiet_reemits_and_silenced_hint(ctx):
     """An unchanged re-emit neither prints nor counts; the hint is silenced

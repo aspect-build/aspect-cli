@@ -20,13 +20,14 @@ yourself alone, run `aspect tips silence <id>`. It adds the id to your
     {"tips": {"silence": ["remote-miss", "terminal-app-links"]}}
 
 `aspect tips unsilence <id>` takes it back, and `aspect tips list` shows
-every silenced id with where each silence comes from. The terminal's last tip, `tips-hint`,
-gives that command for the first tip the run printed, ready to copy. The
-file is rewritten as JSON with two-space indents, its keys kept in order.
-A repository's `.aspect/config.json` may hold a `tips.silence` list too. A tip is silenced
-by the union of every list: `--tips:silence` (repeated for several ids, a
-comma being no separator; it joins `config.axl`'s rather than replacing
-it), `config.axl`, and both `config.json` files. The `config.axl` files are
+every silenced id with where each silence comes from. The terminal's last
+tip, `tips-hint`, gives that command for the first tip the run printed
+that is still unsilenced, ready to copy. The file is rewritten as JSON
+with two-space indents, its keys kept in order. A repository's
+`.aspect/config.json` may hold a `tips.silence` list too. A tip is
+silenced by the union of every list: `--tips:silence` (repeated for
+several ids, a comma being no separator; it joins `config.axl`'s rather
+than replacing it), `config.axl`, and both `config.json` files. The `config.axl` files are
 the exception: they run in turn and each assigns `silence`, so a
 `~/.aspect/config.axl`'s list replaces the repository's `config.axl`'s
 rather than joining it. A `tips` value of the wrong shape is a warning and

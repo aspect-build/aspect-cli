@@ -323,9 +323,9 @@ rust_test(
 )
 
 rust_test(
-    name = "tips_silence_test",
-    srcs = ["tests/tips_silence.rs"] + INTEGRATION_TEST_COMMON_SRCS,
-    crate_root = "tests/tips_silence.rs",
+    name = "tips_commands_test",
+    srcs = ["tests/tips_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/tips_commands.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",

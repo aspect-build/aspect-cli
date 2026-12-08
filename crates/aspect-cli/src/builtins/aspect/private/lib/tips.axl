@@ -1546,14 +1546,13 @@ def _tips_impl(ctx):
         id's tips in their final state, a line per id with what it did not
         print (`terminal_more_line`: for `TIP_SHOW_EACH` the occurrences, for
         the others the tips) or, for `TIP_SHOW_FIRST`, how its printed tip
-        changed (`terminal_now_line`), then, when any tip was printed, how to
-        silence a tip (`terminal_hint_lines`), naming the first id printed
-        that is not silenced since, else its own (a tip of the hint's id).
-        Each line renders
-        with the run's `verdict` (`TaskConclusion.verdict`) and its id's
-        `show`, so the layout decides whether a passing run's end-of-run
-        tips show. A tip emitted after it prints at once, with that verdict
-        too."""
+        changed (`terminal_now_line`), then, while a tip it printed is not
+        silenced now, how to silence a tip (`terminal_hint_lines`), naming
+        the first such id printed, or its own when that is a tip of the
+        hint's id. Each line renders with the run's `verdict`
+        (`TaskConclusion.verdict`) and its id's `show`, so the layout
+        decides whether a passing run's end-of-run tips show. A tip emitted
+        after it prints at once, with that verdict too."""
         if not auto_print[0] or finished[0]:
             return
         ended_verdict[0] = verdict
@@ -1613,8 +1612,9 @@ def _tips_impl(ctx):
                     line = terminal_now_line(id, now[-1]["severity"], now[-1]["title"], color_on, _console(task_ctx), verdict)
                     if line:
                         _print([line])
-        if any([shown[id] for id in order]) and TIPS_HINT_ID not in silenced:
-            named = [id for id in printed_order if id in order and id != TIPS_HINT_ID]
+        live = [id for id in printed_order if id in order]
+        if live and TIPS_HINT_ID not in silenced:
+            named = [id for id in live if id != TIPS_HINT_ID]
             _print(terminal_hint_lines(color_on, _console(task_ctx), verdict, named[0] if named else TIPS_HINT_ID))
 
     def _add(call_ctx, tip):
