@@ -1791,17 +1791,70 @@ pub(crate) mod tests {
 
     const CLIENT_EXIT_AT: &str = "AXL_TEST_SIGINT_CLIENT_EXIT_AT";
 
-    /// What [`sigint_client_main`] writes to its report pipe: one byte once
-    /// its SIGINT handler is in place, then one per SIGINT it receives.
+    /// What [`sigint_client_main`] writes to its report pipe: a record once
+    /// its SIGINT handler is in place, then one per SIGINT it receives. A
+    /// record is its tag and the [`instant_clock_ns`] it was taken at, written
+    /// in one `write(2)` well under `PIPE_BUF`, so it lands whole.
     const CLIENT_READY: u8 = b'r';
     const CLIENT_SIGINT: u8 = b'i';
+    const CLIENT_RECORD_LEN: usize = 1 + size_of::<u64>();
+
+    /// How long after a SIGINT is sent the client's handler may run without
+    /// failing a timing check: a handler that runs late for one SIGINT
+    /// shortens the gap to the next, and the time from the last to the kill.
+    /// The checks compare the handler's timestamps, not the test's reads of
+    /// them, so only the client's own scheduling counts against this.
+    const HANDLER_SLACK: Duration = Duration::from_millis(75);
+
+    /// The least the tests accept between two of the ladder's SIGINTs, as
+    /// the client's handler times them: [`BAZEL_SIGINT_TICK`] less
+    /// [`HANDLER_SLACK`]. This and [`MIN_KILL_GRACE`] write the ladder's
+    /// timings out rather than read its constants, so shortening either by
+    /// more than [`HANDLER_SLACK`] fails the tests, as a rung that skips its
+    /// wait does.
+    const MIN_SIGINT_GAP: Duration = Duration::from_millis(150)
+        .checked_sub(HANDLER_SLACK)
+        .unwrap();
+
+    /// The least the tests accept between the ladder's last SIGINT, as the
+    /// client's handler times it, and its SIGKILL: [`BAZEL_SIGINT_GRACE`]
+    /// less [`HANDLER_SLACK`].
+    const MIN_KILL_GRACE: Duration = Duration::from_secs(3).checked_sub(HANDLER_SLACK).unwrap();
+
+    /// Nanoseconds on the system-wide clock [`Instant`] reads, and so the
+    /// clock the ladder's sleeps run on: `CLOCK_UPTIME_RAW` on macOS,
+    /// `CLOCK_MONOTONIC` elsewhere. A signal handler may read it, and,
+    /// unlike an [`Instant`], its value means the same in the client and the
+    /// test. Wrapping arithmetic keeps the handler free of panics.
+    fn instant_clock_ns() -> u64 {
+        #[cfg(target_vendor = "apple")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+        #[cfg(not(target_vendor = "apple"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime(2) is async-signal-safe and only writes `now`.
+        unsafe { libc::clock_gettime(CLOCK, &mut now) };
+        (now.tv_sec as u64)
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(now.tv_nsec as u64)
+    }
+
+    /// A report record (see [`CLIENT_READY`]) taken now; built on the stack,
+    /// so a signal handler may call it.
+    fn client_record(tag: u8) -> [u8; CLIENT_RECORD_LEN] {
+        let [a, b, c, d, e, f, g, h] = instant_clock_ns().to_ne_bytes();
+        [tag, a, b, c, d, e, f, g, h]
+    }
 
     /// A stand-in for a bazel client: this test binary running
     /// [`sigint_client_main`], directly or, with `wrapped`, behind a shell that
     /// runs it as its own child (`; true`, so the shell waits on it rather
     /// than exec it). It reports to the returned [`SigintReport`] over a pipe,
-    /// its stdin, once its SIGINT handler is in place and on each SIGINT, and
-    /// exits 0 on the `exit_at`th.
+    /// its stdin, once its SIGINT handler is in place and on each SIGINT,
+    /// with the time its handler ran, and exits 0 on the `exit_at`th.
     ///
     /// A signal handler counts every SIGINT delivered while one isn't already
     /// pending: two merge if the client isn't scheduled for more than one of
@@ -1841,8 +1894,9 @@ pub(crate) mod tests {
             .stderr(Stdio::null());
         let report = SigintReport {
             pipe: reader,
+            partial: RefCell::new(Vec::new()),
             ready: Cell::new(false),
-            received: Cell::new(0),
+            sigints: RefCell::new(Vec::new()),
         };
         (cmd, report)
     }
@@ -1850,8 +1904,12 @@ pub(crate) mod tests {
     /// The test's end of a [`sigint_client`]'s report pipe.
     pub(crate) struct SigintReport {
         pipe: std::io::PipeReader,
+        /// The start of a record a read split, completed by the next.
+        partial: RefCell<Vec<u8>>,
         ready: Cell<bool>,
-        received: Cell<u32>,
+        /// When the client's handler ran for each SIGINT, in
+        /// [`instant_clock_ns`], in the order the records arrived.
+        sigints: RefCell<Vec<u64>>,
     }
 
     impl SigintReport {
@@ -1862,9 +1920,24 @@ pub(crate) mod tests {
         }
 
         /// How many SIGINTs the client's handler has run for.
-        pub(crate) fn received(&self) -> u32 {
+        pub(crate) fn received(&self) -> usize {
             self.read();
-            self.received.get()
+            self.sigints.borrow().len()
+        }
+
+        /// When the client's handler ran for each SIGINT so far, earliest
+        /// first. The client's two threads can run handlers at once, and one
+        /// preempted between its clock read and its write reports after a
+        /// later one, so the records' order is not the SIGINTs'. Each time
+        /// falls between its SIGINT's send and [`HANDLER_SLACK`] after it, and
+        /// the k-th earliest time falls in the same window around the k-th
+        /// send, so the sorted gaps stay within that slack of the gaps between
+        /// sends.
+        fn sigints(&self) -> Vec<u64> {
+            self.read();
+            let mut sigints = self.sigints.borrow().clone();
+            sigints.sort_unstable();
+            sigints
         }
 
         /// Take what the client has written so far, without waiting.
@@ -1874,10 +1947,14 @@ pub(crate) mod tests {
                 match (&self.pipe).read(&mut buf) {
                     Ok(0) => return,
                     Ok(n) => {
-                        for &byte in &buf[..n] {
-                            match byte {
+                        let mut partial = self.partial.borrow_mut();
+                        partial.extend_from_slice(&buf[..n]);
+                        let whole = partial.len() / CLIENT_RECORD_LEN * CLIENT_RECORD_LEN;
+                        for record in partial.drain(..whole).as_slice().chunks(CLIENT_RECORD_LEN) {
+                            let at = u64::from_ne_bytes(record[1..].try_into().unwrap());
+                            match record[0] {
                                 CLIENT_READY => self.ready.set(true),
-                                CLIENT_SIGINT => self.received.set(self.received.get() + 1),
+                                CLIENT_SIGINT => self.sigints.borrow_mut().push(at),
                                 other => panic!("the client reported {other:#x}"),
                             }
                         }
@@ -1902,11 +1979,14 @@ pub(crate) mod tests {
         static EXIT_AT: AtomicU32 = AtomicU32::new(0);
         extern "C" fn on_sigint(_: libc::c_int) {
             let errno = Errno::last_raw();
+            let record = client_record(CLIENT_SIGINT);
             // SAFETY: write(2) and _exit(2) are async-signal-safe; stdin is
             // the report pipe's write end.
             unsafe {
-                libc::write(0, [CLIENT_SIGINT].as_ptr().cast(), 1);
-                if RECEIVED.fetch_add(1, Ordering::SeqCst) + 1 >= EXIT_AT.load(Ordering::SeqCst) {
+                libc::write(0, record.as_ptr().cast(), record.len());
+                if RECEIVED.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+                    >= EXIT_AT.load(Ordering::SeqCst)
+                {
                     libc::_exit(0);
                 }
             }
@@ -1925,64 +2005,108 @@ pub(crate) mod tests {
             SaFlags::SA_RESTART,
             SigSet::empty(),
         );
-        // SAFETY: the handler only writes to a pipe, bumps an atomic and
-        // exits, all async-signal-safe.
+        // SAFETY: the handler only reads the clock, writes to a pipe, bumps
+        // an atomic and exits, all async-signal-safe.
         unsafe { sigaction(Signal::SIGINT, &action) }.expect("install the SIGINT handler");
-        nix::unistd::write(std::io::stdin(), &[CLIENT_READY]).expect("report ready");
+        nix::unistd::write(std::io::stdin(), &client_record(CLIENT_READY)).expect("report ready");
         std::thread::sleep(Duration::from_secs(60));
         std::process::exit(1);
     }
 
-    /// Bound to a token as a bazel client, a [`sigint_client`] that exits on
-    /// its third SIGINT. Cancels the token once the client is ready and
-    /// checks the ladder: three SIGINTs and an exit, or on CI two SIGINTs and
-    /// a client left running. Returns the exit off CI. Every wait is bounded,
-    /// and a tree still running at the end is killed.
-    fn assert_ladder(on_ci: bool, wrapped: bool) -> Option<ExitStatus> {
-        with_runtime_on(on_ci, |signals| {
+    /// A [`sigint_client`] bound as a bazel client, its SIGINT handler in
+    /// place, and killed with what is left of its tree once dropped
+    /// ([`GuardedChild`]).
+    struct BoundClient {
+        /// The parent the client's own token is a child of, as a build's is.
+        token: CancellationToken,
+        child: GuardedChild,
+        report: SigintReport,
+    }
+
+    impl BoundClient {
+        /// Spawn the client and wait, at most 10 s, for its handler.
+        fn spawn_ready(signals: &Arc<Signals>, wrapped: bool, exit_at: u32) -> Self {
             let token = CancellationToken::new();
-            let (mut cmd, report) = sigint_client(wrapped, 3);
-            let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Bazel).unwrap();
-            let tree = bound.target();
-            let cell = RefCell::new(Some(child));
-            let cleanup = || {
-                if !bound.ended() {
-                    os::kill(tree);
-                    let _ = wait(&cell, &bound, Some(Duration::from_secs(5)));
-                }
+            let (mut cmd, report) = sigint_client(wrapped, exit_at);
+            let (child, bound) = spawn(&mut cmd, signals, &token, None, Kind::Bazel).unwrap();
+            let client = Self {
+                token,
+                child: GuardedChild {
+                    cell: RefCell::new(Some(child)),
+                    bound,
+                },
+                report,
             };
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !report.ready() {
-                if Instant::now() >= deadline {
-                    cleanup();
-                    panic!("the client never installed its SIGINT handler");
-                }
+            while !client.report.ready() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the client never installed its SIGINT handler"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
-            token.cancel();
+            client
+        }
+
+        /// Start the ladder: cancel the token the client was spawned under.
+        fn cancel(&self) {
+            self.token.cancel();
+        }
+
+        fn wait(&self, timeout: Duration) -> Option<ExitStatus> {
+            wait(&self.child.cell, &self.child.bound, Some(timeout)).unwrap()
+        }
+
+        /// The client's SIGINTs came at least [`MIN_SIGINT_GAP`] apart.
+        fn assert_sigint_gaps(&self) {
+            let sigints = self.report.sigints();
+            for (n, pair) in sigints.windows(2).enumerate() {
+                let gap = Duration::from_nanos(pair[1].saturating_sub(pair[0]));
+                assert!(
+                    gap >= MIN_SIGINT_GAP,
+                    "SIGINT {} came {gap:?} after SIGINT {}, under {MIN_SIGINT_GAP:?}",
+                    n + 2,
+                    n + 1,
+                );
+            }
+        }
+    }
+
+    /// A [`BoundClient`] that exits on its third SIGINT. Cancels its token
+    /// once the client is ready and checks the ladder: three SIGINTs a tick
+    /// apart and an exit, or on CI two SIGINTs a tick apart and a client left
+    /// running. Returns the exit off CI. Every wait is bounded, and a tree
+    /// still running at the end is killed.
+    fn assert_ladder(on_ci: bool, wrapped: bool) -> Option<ExitStatus> {
+        with_runtime_on(on_ci, |signals| {
+            let client = BoundClient::spawn_ready(&signals, wrapped, 3);
+            let report = &client.report;
+            client.cancel();
             if !on_ci {
-                let status = wait(&cell, &bound, Some(Duration::from_secs(10))).unwrap();
-                if status.is_none() || report.received() != 3 {
-                    let got = report.received();
-                    cleanup();
-                    panic!("the client got {got} of the 3 SIGINTs, exit {status:?}");
-                }
+                let status = client.wait(Duration::from_secs(10));
+                let got = report.received();
+                assert!(
+                    status.is_some() && got == 3,
+                    "the client got {got} of the 3 SIGINTs, exit {status:?}"
+                );
+                client.assert_sigint_gaps();
                 return status;
             }
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !(bound.stop.finished.load(Ordering::SeqCst) && report.received() >= 2) {
-                if Instant::now() >= deadline {
-                    let got = report.received();
-                    cleanup();
-                    panic!("the client got {got} of the 2 SIGINTs");
-                }
+            while !(client.child.bound.stop.finished.load(Ordering::SeqCst)
+                && report.received() >= 2)
+            {
+                let got = report.received();
+                assert!(
+                    Instant::now() < deadline,
+                    "the client got {got} of the 2 SIGINTs"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let status = wait(&cell, &bound, Some(Duration::from_millis(300))).unwrap();
-            let got = report.received();
-            cleanup();
-            assert_eq!(got, 2, "SIGINTs the client got on CI");
+            let status = client.wait(Duration::from_millis(300));
+            assert_eq!(report.received(), 2, "SIGINTs the client got on CI");
             assert!(status.is_none(), "the client is left to finish on CI");
+            client.assert_sigint_gaps();
             None
         })
     }
@@ -2066,6 +2190,38 @@ pub(crate) mod tests {
             assert_eq!(signals.kill_all(true), 0, "the client is spared");
         });
         assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
+    }
+
+    /// A bazel client still running after the third SIGINT is killed, and
+    /// no sooner than [`MIN_KILL_GRACE`] after it. The kill is timed when the
+    /// test's wait sees it, no earlier than the kill itself, so only a late
+    /// handler for the third SIGINT, within [`HANDLER_SLACK`], counts
+    /// against the grace.
+    #[test]
+    fn a_bazel_client_outliving_the_ladder_is_killed_after_the_grace() {
+        with_runtime_on(false, |signals| {
+            let client = BoundClient::spawn_ready(&signals, false, u32::MAX);
+            client.cancel();
+            let status = client.wait(BAZEL_SIGINT_GRACE + Duration::from_secs(10));
+            let killed = instant_clock_ns();
+            let got = client.report.received();
+            assert!(
+                status.is_some() && got == 3,
+                "the client got {got} of the 3 SIGINTs, exit {status:?}"
+            );
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(
+                status.unwrap().signal(),
+                Some(nix::sys::signal::Signal::SIGKILL as i32)
+            );
+            client.assert_sigint_gaps();
+            let third = client.report.sigints()[2];
+            let grace = Duration::from_nanos(killed.saturating_sub(third));
+            assert!(
+                grace >= MIN_KILL_GRACE,
+                "killed {grace:?} after the third SIGINT, under {MIN_KILL_GRACE:?}"
+            );
+        });
     }
 
     /// A binding stays known to the backstop for as long as its child is
