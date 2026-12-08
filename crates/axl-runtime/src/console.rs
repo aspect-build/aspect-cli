@@ -13,7 +13,7 @@
 //! every task, and `task_presets` and `task_templates` do the same for one
 //! task, keyed by task kind (`lint`) or command path (`worktree add`), the
 //! command path winning. A task may also declare its own preset
-//! (`task(console_preset = ...)`, a [`DeclaredPreset`]), per audience. The preset
+//! (`task(console_template_preset = ...)`, a [`DeclaredPreset`]), per audience. The preset
 //! a task renders with is the first of these that applies:
 //!
 //! 1. `template_preset` typed on the command line, for every task;
@@ -29,7 +29,7 @@
 //! preset (+ templates)  <  task_templates[<task kind>]  <  task_templates[<command path>]
 //! ```
 //!
-//! A task that pins its preset (`console_preset = pinned(...)`) skips 2 and 3
+//! A task that pins its preset (`console_template_preset = pinned(...)`) skips 2 and 3
 //! and takes neither `templates` nor `task_templates`, nor a `config.axl`'s
 //! `verbose`, prints no warning about a config's near-miss task key, and
 //! keeps its preset with the `Console` feature disabled: only a preset typed
@@ -53,7 +53,7 @@
 //!   `phase`, `outcome` and `section` open log sections, their rendered text
 //!   the section's title with its leading whitespace dropped. A slot that
 //!   renders blank prints no line and opens no section, under every preset,
-//!   so a layout that leaves the header out (`answer`, `silent`) leaves the
+//!   so a layout that leaves the header out (`answer`, `bare`) leaves the
 //!   log as the task's own output alone.
 //!
 //! An agent that wants another layout sets `template_preset` either way; even
@@ -565,8 +565,14 @@ const AGENT: Preset = Preset {
     tip: FULL.tip,
 };
 
-const SILENT: Preset = Preset {
-    name: "silent",
+/// No line of Aspect's own around a task: no banner, header, phase,
+/// progress, verdict, outcome or section, and detail lines hidden. A tip
+/// still prints, with its severity's emoji. The exit code, the task's own
+/// output and Bazel's console carry the result. On Buildkite it opens no
+/// section; a failure still re-opens the one left open (`^^^ +++`), which
+/// is the runtime's, not a template's.
+const BARE: Preset = Preset {
+    name: "bare",
     verbose: false,
     banner: "",
     header: "",
@@ -610,7 +616,7 @@ const ANSWER: Preset = Preset {
 };
 
 /// Built-in presets, in the order `--help` lists them.
-pub const PRESETS: [&Preset; 6] = [&FULL, &EMOJI, &COMPACT, &AGENT, &ANSWER, &SILENT];
+pub const PRESETS: [&Preset; 6] = [&FULL, &EMOJI, &COMPACT, &AGENT, &ANSWER, &BARE];
 
 /// Every built-in preset's template for each slot, in [`PRESETS`] and
 /// [`Slot::ALL`] order: what the `Console` feature's `CONSOLE_TEMPLATE_PRESETS`
@@ -812,7 +818,7 @@ pub struct TaskIdentity {
     pub path: String,
 }
 
-/// The console preset a task declares, `task(console_preset = ...)` or
+/// The console preset a task declares, `task(console_template_preset = ...)` or
 /// `pinned(...)` of it: one for people and one for coding agents,
 /// either left to the default ([`DEFAULT_PRESET`], [`AGENT_PRESET`]), and
 /// whether it is pinned, so that only a preset typed on the task's command
@@ -824,7 +830,7 @@ pub struct DeclaredPreset {
     pub pinned: bool,
 }
 
-/// The audiences a task's preset may name, as `console_preset`'s dict keys.
+/// The audiences a task's preset may name, as `console_template_preset`'s dict keys.
 pub const AUDIENCES: [&str; 2] = ["human", "agent"];
 
 impl DeclaredPreset {
@@ -839,7 +845,7 @@ impl DeclaredPreset {
 }
 
 /// Fail unless `name` is a built-in preset, the error starting with `what`
-/// (where it was named, `task console_preset`) and naming the near miss.
+/// (where it was named, `task console_template_preset`) and naming the near miss.
 pub fn check_preset_name(name: &str, what: &str) -> Result<(), String> {
     preset_named(name, what).map(|_| ())
 }
@@ -962,7 +968,7 @@ impl Console {
             .pinned
             .then(|| own.for_audience(host.coding_agent))
             .flatten()
-            .and_then(|name| preset_named(name, "task console_preset").ok());
+            .and_then(|name| preset_named(name, "task console_template_preset").ok());
         Console::new(
             pinned.unwrap_or(&FULL),
             BTreeMap::new(),
@@ -972,11 +978,11 @@ impl Console {
         )
     }
 
-    /// The `silent` layout, no header or verdict, whatever the config says:
+    /// The `bare` layout, no header or verdict, whatever the config says:
     /// for one of the CLI's internal tasks, whose own screen is all it
     /// shows.
-    pub fn silent(task: TaskIdentity, host: Host) -> Console {
-        Console::new(&SILENT, BTreeMap::new(), host.verbose, task, host)
+    pub fn bare(task: TaskIdentity, host: Host) -> Console {
+        Console::new(&BARE, BTreeMap::new(), host.verbose, task, host)
     }
 
     /// Resolve `preset_name` plus `overrides` for `task`, which declares
@@ -999,7 +1005,7 @@ impl Console {
         }
         let (own_preset, resolved) = overrides.for_task(&task, own, &host);
         let preset = match own_preset {
-            Some(name) => preset_named(name, "task console_preset")?,
+            Some(name) => preset_named(name, "task console_template_preset")?,
             None => preset_named(preset_name, "Console template_preset")?,
         };
         let env = Environment::new();
@@ -1784,7 +1790,7 @@ mod tests {
     /// title alone (no icon) and the outcome; on Buildkite, and for a line
     /// that titles a GitHub Actions group, where `emoji`'s are the same. On a
     /// terminal `compact` and `agent` print no header or phase line; `answer`
-    /// and `silent` title no group anywhere.
+    /// and `bare` title no group anywhere.
     #[test]
     fn group_opening_presets_share_fulls_ci_titles() {
         let bk_titles = |preset: &str| {
@@ -1831,7 +1837,7 @@ mod tests {
                 "{preset}"
             );
         }
-        for preset in ["answer", "silent"] {
+        for preset in ["answer", "bare"] {
             for buildkite in [false, true] {
                 let c = console(preset, &Overrides::default(), buildkite);
                 for github in [false, true] {
@@ -2303,7 +2309,7 @@ mod tests {
             ("emoji", true),
             ("compact", false),
             ("agent", false),
-            ("silent", false),
+            ("bare", false),
         ] {
             let c = console(preset, &Overrides::default(), false);
             assert_eq!(c.verbose(), shown, "{preset}");
@@ -2364,9 +2370,9 @@ mod tests {
             let c = console(preset, &blank_header, true);
             assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
         }
-        let silent = console("silent", &Overrides::default(), true);
+        let bare = console("bare", &Overrides::default(), true);
         assert!(
-            !silent.open_group(
+            !bare.open_group(
                 Slot::Phase,
                 true,
                 "work",
@@ -2438,7 +2444,7 @@ mod tests {
             ("full", true, true),
             ("compact", true, true),
             ("answer", false, true),
-            ("silent", false, false),
+            ("bare", false, false),
         ] {
             let c = console(preset, &Overrides::default(), false);
             assert_eq!(c.shows_verdict("passed", false, 0), passed, "{preset}");
@@ -2482,7 +2488,7 @@ mod tests {
 
         let mut o = Overrides::default();
         o.set("verdict", "{{ no_such_function() }}".into()).unwrap();
-        let c = console("silent", &o, false);
+        let c = console("bare", &o, false);
         assert!(!c.shows_verdict("passed", false, 0), "the preset's, blank");
         assert!(c.warned.lock().unwrap().is_empty(), "the check never warns");
     }
@@ -2520,7 +2526,7 @@ mod tests {
         o.set_for_task("test", "progress", "test {{ text }}".into())
             .unwrap();
         o.set_for_task("lint", "header", "lint".into()).unwrap();
-        let c = console("silent", &o, false);
+        let c = console("bare", &o, false);
         assert_eq!(c.render(Slot::Progress, text("x")), "test x");
         assert_eq!(c.render(Slot::Header, header()), "flat test");
         assert_eq!(
@@ -2558,7 +2564,7 @@ mod tests {
     #[test]
     fn a_task_can_pick_its_own_preset() {
         let mut o = Overrides::default();
-        o.set_preset_for_task("add", "silent".into()).unwrap();
+        o.set_preset_for_task("add", "bare".into()).unwrap();
         o.set_preset_for_task("worktree add", "compact".into())
             .unwrap();
         o.set("progress", "everyone".into()).unwrap();
@@ -2583,7 +2589,7 @@ mod tests {
 
         assert_eq!(
             resolved("full", &o, grouped("add", "auth add")).preset(),
-            "silent"
+            "bare"
         );
         let other = resolved("full", &o, task());
         assert_eq!(other.preset(), "full");
@@ -2593,7 +2599,7 @@ mod tests {
     #[test]
     fn a_command_line_preset_beats_task_presets() {
         let mut o = Overrides::default();
-        o.set_preset_for_task("check", "silent".into()).unwrap();
+        o.set_preset_for_task("check", "bare".into()).unwrap();
         o.set("progress", "everyone".into()).unwrap();
         o.preset_from_cli();
         let c = resolved("full", &o, task());
@@ -2604,7 +2610,7 @@ mod tests {
     #[test]
     fn a_slot_name_is_no_task_key() {
         let err = Overrides::default()
-            .set_preset_for_task("verdict", "silent".into())
+            .set_preset_for_task("verdict", "bare".into())
             .unwrap_err();
         assert!(
             err.contains(r#"task_presets["verdict"] names a slot"#),
@@ -2647,7 +2653,7 @@ mod tests {
             "▹ x"
         );
         assert_eq!(
-            console("silent", &o, false).render(Slot::Progress, text("x")),
+            console("bare", &o, false).render(Slot::Progress, text("x")),
             ""
         );
     }
@@ -2748,7 +2754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tip_carries_its_emoji_under_emoji_and_silent_only() {
+    fn a_tip_carries_its_emoji_under_emoji_and_bare_only() {
         let tip = || {
             minijinja::context! {
                 id => "x", severity => "suggestion", emoji => "💡", title => "T",
@@ -2759,7 +2765,7 @@ mod tests {
         let plain = "<t>TIP<r><i>[x]<r> <s>suggestion<r>: T";
         for (preset, want) in [
             ("emoji", emoji),
-            ("silent", emoji),
+            ("bare", emoji),
             ("full", plain),
             ("compact", plain),
             ("agent", plain),
@@ -2835,7 +2841,7 @@ mod tests {
     #[test]
     fn a_near_miss_is_warned_about_once_per_key() {
         let mut o = Overrides::default();
-        o.set_preset_for_task("tset", "silent".into()).unwrap();
+        o.set_preset_for_task("tset", "bare".into()).unwrap();
         o.set_for_task("tset", "header", "a".into()).unwrap();
         o.set_for_task("tset", "verdict", "b".into()).unwrap();
         o.set_for_task("worktree ad", "header", "c".into()).unwrap();

@@ -506,8 +506,8 @@ fn tips_and_drops_follow_their_settings() {
 /// A layout that leaves out Aspect's own lines still shows the end of Bazel's
 /// console: the summary and the tips are Bazel's console, not Aspect's lines.
 #[test]
-fn a_silent_layout_keeps_the_end_of_bazels_console() {
-    let (_dir, stderr) = noisy_build(&["--console:template-preset=silent"], &[]);
+fn a_bare_layout_keeps_the_end_of_bazels_console() {
+    let (_dir, stderr) = noisy_build(&["--console:template-preset=bare"], &[]);
     assert!(!stderr.contains("Running"), "no header: {stderr}");
     assert!(!stderr.contains("Passed"), "no verdict: {stderr}");
     assert!(
@@ -524,10 +524,7 @@ fn a_silent_layout_keeps_the_end_of_bazels_console() {
 #[test]
 fn a_disabled_console_feature_takes_the_full_layout() {
     let (_dir, stderr) = noisy_build(
-        &[
-            "--console:enabled=false",
-            "--console:template-preset=silent",
-        ],
+        &["--console:enabled=false", "--console:template-preset=bare"],
         &[],
     );
     assert!(stderr.contains("Running"), "the full header: {stderr}");

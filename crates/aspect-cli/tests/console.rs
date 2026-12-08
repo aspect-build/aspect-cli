@@ -13,7 +13,7 @@
 //! in the user's `~/.aspect/config.json` (a temp `$HOME`), the one in the
 //! repository's `.aspect/config.json`, or `config.axl`.
 //!
-//! A task's own preset (`task(console_preset = ...)`) takes its place in the
+//! A task's own preset (`task(console_template_preset = ...)`) takes its place in the
 //! precedence below a typed `template_preset`, the task's `task_presets`
 //! entry and a `config.axl`'s `template_preset`, unless the task pins it;
 //! `answer` prints a passing run's own lines alone and ends any other on its
@@ -215,19 +215,19 @@ _REPLY_ARGS = {
     "flag": args.boolean(default = False),
 }
 
-reply = task(implementation = _reply, summary = "Print an answer.", console_preset = "answer", args = _REPLY_ARGS)
+reply = task(implementation = _reply, summary = "Print an answer.", console_template_preset = "answer", args = _REPLY_ARGS)
 
 split_reply = task(
     implementation = _reply,
     summary = "Print an answer, per audience.",
-    console_preset = {"human": "answer", "agent": "silent"},
+    console_template_preset = {"human": "answer", "agent": "bare"},
     args = _REPLY_ARGS,
 )
 
 pinned_reply = task(
     implementation = _reply,
-    summary = "Print an answer, pinned silent.",
-    console_preset = pinned("silent"),
+    summary = "Print an answer, pinned bare.",
+    console_template_preset = pinned("bare"),
     args = _REPLY_ARGS,
 )
 
@@ -977,11 +977,11 @@ fn the_feature_offers_exactly_the_runtimes_presets() {
 
 /// On Buildkite every preset that renders an outcome opens it expanded, so
 /// it stays open after a phase that ran Bazel opened its own group
-/// expanded; `answer` and `silent`, which leave a passing run's outcome
+/// expanded; `answer` and `bare`, which leave a passing run's outcome
 /// blank, open no section at all.
 #[test]
 fn every_preset_opens_the_verdict_expanded_on_buildkite() {
-    for preset in ["full", "emoji", "compact", "agent", "answer", "silent"] {
+    for preset in ["full", "emoji", "compact", "agent", "answer", "bare"] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["check", &flag], true);
         assert_task_behaviour(&output, preset, 0);
@@ -991,7 +991,7 @@ fn every_preset_opens_the_verdict_expanded_on_buildkite() {
             .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
             .last();
         match preset {
-            "answer" | "silent" => assert_eq!(last, None, "{preset}: {err}"),
+            "answer" | "bare" => assert_eq!(last, None, "{preset}: {err}"),
             _ => assert!(
                 last.is_some_and(|l| l.starts_with("+++ ")),
                 "{preset}: {err}"
@@ -1048,10 +1048,10 @@ fn compact_prints_the_verdict_alone() {
 }
 
 #[test]
-fn silent_prints_nothing_of_aspects_own() {
+fn bare_prints_nothing_of_aspects_own() {
     let output = run(
         "",
-        &["check", "--console:template-preset=silent", "--code", "3"],
+        &["check", "--console:template-preset=bare", "--code", "3"],
         false,
     );
     let err = stderr(&output);
@@ -1064,7 +1064,7 @@ fn silent_prints_nothing_of_aspects_own() {
 
 /// On Buildkite `agent` and `compact` title their header and phases as
 /// `full` does, so a failure re-opens the last and heads the outcome's;
-/// `silent`, every line blank, opens none but still re-opens whatever
+/// `bare`, every line blank, opens none but still re-opens whatever
 /// section is open.
 #[test]
 fn buildkite_sections_open_only_where_a_preset_renders_them() {
@@ -1073,7 +1073,7 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
             "compact",
             &["--- :aspect: ", "--- ", "--- ", "^^^ +++", "+++ "][..],
         ),
-        ("silent", &["^^^ +++"][..]),
+        ("bare", &["^^^ +++"][..]),
         (
             "agent",
             &["--- :aspect: ", "--- ", "--- ", "^^^ +++", "+++ "][..],
@@ -1092,7 +1092,7 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
             assert!(line.starts_with(start), "{preset}: {line:?} in {err}");
         }
         assert!(!err.contains("heartbeat progress"), "{preset}: {err}");
-        if preset != "silent" {
+        if preset != "bare" {
             assert!(sections[0].contains("Running"), "{err}");
         }
     }
@@ -1101,7 +1101,7 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
 #[test]
 fn config_templates_override_the_preset_then_task_templates() {
     let output = run(
-        r#"ctx.features[Console].args.template_preset = "silent"
+        r#"ctx.features[Console].args.template_preset = "bare"
 ctx.features[Console].args.templates = {
     "header": "start {{ task.path }}",
     "progress": "· {{ text }}",
@@ -1112,7 +1112,7 @@ ctx.features[Console].args.task_templates = {
         &["check", "--code", "3"],
         false,
     );
-    assert_task_behaviour(&output, "silent", 3);
+    assert_task_behaviour(&output, "bare", 3);
     let err = stderr(&output);
     let lines: Vec<&str> = err.lines().collect();
     assert_eq!(
@@ -1131,7 +1131,7 @@ ctx.features[Console].args.task_templates = {
 #[test]
 fn a_cli_preset_beats_the_config_preset() {
     let output = run(
-        r#"ctx.features[Console].args.template_preset = "silent""#,
+        r#"ctx.features[Console].args.template_preset = "bare""#,
         &["check", "--console:template-preset=compact"],
         false,
     );
@@ -1148,7 +1148,7 @@ fn a_cli_preset_beats_the_config_preset() {
 #[test]
 fn a_cli_preset_beats_task_presets() {
     let output = run(
-        r#"ctx.features[Console].args.task_presets = {"check": "silent"}"#,
+        r#"ctx.features[Console].args.task_presets = {"check": "bare"}"#,
         &["check", "--console:template-preset=full"],
         false,
     );
@@ -1200,7 +1200,7 @@ fn a_misnamed_slot_is_refused() {
 fn an_entry_for_a_task_this_repo_lacks_is_ignored() {
     let output = run(
         r#"ctx.features[Console].args.task_templates = {"deploy": {"verdict": "deployed"}}
-ctx.features[Console].args.task_presets = {"deploy": "silent"}"#,
+ctx.features[Console].args.task_presets = {"deploy": "bare"}"#,
         &["check"],
         false,
     );
@@ -1218,7 +1218,7 @@ ctx.features[Console].args.task_presets = {"deploy": "silent"}"#,
 fn a_near_miss_task_key_is_warned_about_once() {
     let output = run(
         r#"ctx.features[Console].args.task_templates = {"chek": {"verdict": "x"}, "fx chek": {"verdict": "y"}}
-ctx.features[Console].args.task_presets = {"chek": "silent", "strict-chek": "silent"}
+ctx.features[Console].args.task_presets = {"chek": "bare", "strict-chek": "bare"}
 ctx.features[BuildkiteAnnotations].args.enabled = True
 ctx.features[BuildkiteAnnotations].args.task_presets = {"fx chekc": "full"}"#,
         &["check"],
@@ -1246,11 +1246,11 @@ ctx.features[BuildkiteAnnotations].args.task_presets = {"fx chekc": "full"}"#,
 fn a_near_miss_warning_prints_under_a_blank_header() {
     for buildkite in [false, true] {
         let output = run(
-            r#"ctx.features[Console].args.task_presets = {"chek": "silent"}"#,
-            &["check", "--console:template-preset=silent"],
+            r#"ctx.features[Console].args.task_presets = {"chek": "bare"}"#,
+            &["check", "--console:template-preset=bare"],
             buildkite,
         );
-        assert_task_behaviour(&output, "silent", 0);
+        assert_task_behaviour(&output, "bare", 0);
         let err = stderr(&output);
         let lines: Vec<&str> = err.lines().collect();
         let at = lines
@@ -1314,7 +1314,7 @@ fn a_phase_template_titles_its_buildkite_section() {
 fn disabling_the_feature_keeps_the_full_layout() {
     let output = run(
         r#"ctx.features[Console].enabled = False
-ctx.features[Console].args.template_preset = "silent""#,
+ctx.features[Console].args.template_preset = "bare""#,
         &["check"],
         false,
     );
@@ -1421,9 +1421,9 @@ fn unclaimed_flags_fail_a_run_after_its_own_message() {
 #[test]
 fn task_presets_pick_a_preset_by_kind_or_command_path() {
     let config = r#"ctx.features[Console].args.templates = {"progress": "everyone"}
-ctx.features[Console].args.task_presets = {"check": "silent", "fx check": "compact"}"#;
+ctx.features[Console].args.task_presets = {"check": "bare", "fx check": "compact"}"#;
     let top = run(config, &["check"], false);
-    assert_task_behaviour(&top, "silent", 0);
+    assert_task_behaviour(&top, "bare", 0);
     assert_eq!(
         stderr(&top).trim(),
         "WARNING: task warning\nINFO: task info",
@@ -1514,7 +1514,7 @@ fn verbose_overrides_the_preset() {
         "",
         &[
             "check",
-            "--console:template-preset=silent",
+            "--console:template-preset=bare",
             "--console:verbose"
         ]
     ));
@@ -1615,7 +1615,7 @@ fn an_invalid_aspect_verbose_names_the_closest_value() {
 /// A task's exit message is its answer, so no preset hides it.
 #[test]
 fn an_exit_message_prints_under_every_preset() {
-    for preset in ["full", "compact", "agent", "silent"] {
+    for preset in ["full", "compact", "agent", "bare"] {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["conclude", &flag], false);
         let err = stderr(&output);
@@ -1958,7 +1958,7 @@ fn a_task_preset_takes_its_place_in_the_precedence() {
     // Per audience: an agent's own, or its default where the task names none.
     let agent = [("CLAUDECODE", "1")];
     assert_eq!(preset("", &["split-reply"], &[]), "preset=answer\n");
-    assert_eq!(preset("", &["split-reply"], &agent), "preset=silent\n");
+    assert_eq!(preset("", &["split-reply"], &agent), "preset=bare\n");
     assert_eq!(preset("", &["reply"], &agent), "preset=answer\n");
     assert_eq!(preset("", &["plain-reply"], &agent), "preset=agent\n");
 }
@@ -1982,7 +1982,7 @@ ctx.features[Console].args.task_templates = {"pinned-reply": {"header": "TASK HE
         );
         assert_eq!(stderr(&output), "the answer\n", "{config}");
         assert!(
-            String::from_utf8_lossy(&output.stdout).starts_with("preset=silent\n"),
+            String::from_utf8_lossy(&output.stdout).starts_with("preset=bare\n"),
             "{config}"
         );
     }
@@ -1997,7 +1997,7 @@ ctx.features[Console].args.task_templates = {"pinned-reply": {"header": "TASK HE
     assert!(!err.contains("HEADER"), "{err}");
 }
 
-/// `aspect setup workspace-data`, pinned `silent`, prints nothing on stderr
+/// `aspect setup workspace-data`, pinned `bare`, prints nothing on stderr
 /// whatever a config lays out, on Buildkite too, and the same stdout: no
 /// `DEBUG:` lines from a config's `verbose` and no warning about a config's
 /// near-miss task key either.
@@ -2014,11 +2014,7 @@ ctx.features[Console].args.task_presets = {"chekc": "full"}"#;
     ] {
         let plain = run(
             "",
-            &[
-                "setup",
-                "workspace-data",
-                "--console:template-preset=silent",
-            ],
+            &["setup", "workspace-data", "--console:template-preset=bare"],
             buildkite,
         );
         assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
@@ -2068,7 +2064,7 @@ fn group_lines(err: &str) -> Vec<String> {
 /// On CI each preset opens exactly the groups its templates title: `full`,
 /// `compact` and `agent` the header and phases on Buildkite and the folded
 /// phases on GitHub Actions, the outcome on Buildkite, a failure re-opening
-/// the last section first; `answer` only a failure's outcome; `silent` none.
+/// the last section first; `answer` only a failure's outcome; `bare` none.
 #[test]
 fn each_preset_opens_the_groups_its_templates_title() {
     let buildkite: [(&str, &[&str], &[&str]); 5] = [
@@ -2121,7 +2117,7 @@ fn each_preset_opens_the_groups_its_templates_title() {
             ],
         ),
         ("answer", &[], &["^^^ +++", "+++ ✗ Failed"]),
-        ("silent", &[], &["^^^ +++"]),
+        ("bare", &[], &["^^^ +++"]),
     ];
     for (preset, pass, fail) in buildkite {
         for (code, want) in [("0", pass), ("3", fail)] {
@@ -2147,7 +2143,7 @@ fn each_preset_opens_the_groups_its_templates_title() {
         ("compact", grouped),
         ("agent", grouped),
         ("answer", &[][..]),
-        ("silent", &[][..]),
+        ("bare", &[][..]),
     ] {
         for code in ["0", "3"] {
             let flag = format!("--console:template-preset={preset}");

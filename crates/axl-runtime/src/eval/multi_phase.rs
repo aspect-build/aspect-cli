@@ -924,7 +924,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             name: task_name.to_owned(),
             path: task_command_path(task.group(), &task.kind()),
         };
-        let own = task.console_preset();
+        let own = task.console_template_preset();
         let host = Host::of(&self.loader.env).map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
         let internal = task_index >= self.tasks().len() - self.internal_task_count();
         if internal {
@@ -942,8 +942,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 }
                 None => crate::out::set_unconfigured_link_format(editor),
             }
-            let console =
-                Console::silent(identity, host).with_palette(&self.loader.env.theme.get());
+            let console = Console::bare(identity, host).with_palette(&self.loader.env.theme.get());
             diag::set_verbose(console.verbosity());
             return Ok(Arc::new(console));
         }

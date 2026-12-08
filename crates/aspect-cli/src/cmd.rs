@@ -2706,9 +2706,9 @@ fn select_feature(full: &serde_json::Value, name: &str) -> Option<serde_json::Va
 /// its own category is only a vote toward the group's. A task's `display`
 /// is how the TUI shows its runs: `pane`, `screen`, or `terminal` for one
 /// that has the terminal to itself, for which `--tui` is ignored. Its
-/// `console_preset` is the `Console` preset it declares for each audience
+/// `console_template_preset` is the `Console` preset it declares for each audience
 /// (`human`, `agent`; `null` for the default) and whether it is `pinned`
-/// (`task(console_preset = ...)`, `pinned(...)` for a pin). Each task
+/// (`task(console_template_preset = ...)`, `pinned(...)` for a pin). Each task
 /// and feature also lists, as `config_args`, the args only
 /// `.aspect/config.axl` can set (see [`describe_config_arg`]); they are
 /// kept out of `args` / `flags` so every entry there stays something a
@@ -2761,10 +2761,10 @@ fn describe_json(
                 "description": task.description(),
                 "category": json_category(&groups.fold(task.category())),
                 "display": task.display().as_str(),
-                "console_preset": {
-                    "human": task.console_preset().human,
-                    "agent": task.console_preset().agent,
-                    "pinned": task.console_preset().pinned,
+                "console_template_preset": {
+                    "human": task.console_template_preset().human,
+                    "agent": task.console_template_preset().agent,
+                    "pinned": task.console_template_preset().pinned,
                 },
                 "defined_in": defined_in_label(task.path(), aspect_root, modules),
                 "args": args,
@@ -4159,7 +4159,7 @@ mod tests {
         fn display(&self) -> TaskDisplay {
             TaskDisplay::Pane
         }
-        fn console_preset(&self) -> &axl_runtime::console::DeclaredPreset {
+        fn console_template_preset(&self) -> &axl_runtime::console::DeclaredPreset {
             static NONE: OnceLock<axl_runtime::console::DeclaredPreset> = OnceLock::new();
             NONE.get_or_init(Default::default)
         }
@@ -5454,7 +5454,7 @@ mod tests {
         assert_eq!(t["command"], "aspect auth login");
         assert_eq!(t["display"], "pane");
         assert_eq!(
-            t["console_preset"],
+            t["console_template_preset"],
             serde_json::json!({"human": null, "agent": null, "pinned": false})
         );
         assert_eq!(t["path"], serde_json::json!(["auth", "login"]));

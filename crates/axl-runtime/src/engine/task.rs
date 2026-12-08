@@ -109,8 +109,8 @@ pub trait TaskLike<'v> {
     /// themselves ([`TaskDisplay`]).
     fn display(&self) -> TaskDisplay;
     /// The console preset it declares, per audience, and whether it is
-    /// pinned (the `console_preset=` kwarg, `pinned(...)` for a pin).
-    fn console_preset(&self) -> &DeclaredPreset;
+    /// pinned (the `console_template_preset=` kwarg, `pinned(...)` for a pin).
+    fn console_template_preset(&self) -> &DeclaredPreset;
     /// Whether it is one of the CLI's internal tasks, as registered
     /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
     fn internal(&self) -> bool {
@@ -241,7 +241,7 @@ pub struct Task<'v> {
     #[trace(static)]
     pub(super) display: TaskDisplay,
     #[trace(static)]
-    pub(super) console_preset: DeclaredPreset,
+    pub(super) console_template_preset: DeclaredPreset,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
@@ -316,7 +316,7 @@ impl<'v> Task<'v> {
             show_task_options: frozen.show_task_options,
             keep_history: frozen.keep_history,
             display: frozen.display,
-            console_preset: frozen.console_preset.clone(),
+            console_template_preset: frozen.console_template_preset.clone(),
             group: frozen.group.clone(),
             kind: RefCell::new(frozen.kind.clone()),
             path: frozen.path.clone(),
@@ -358,8 +358,8 @@ impl<'v> TaskLike<'v> for Task<'v> {
     fn display(&self) -> TaskDisplay {
         self.display
     }
-    fn console_preset(&self) -> &DeclaredPreset {
-        &self.console_preset
+    fn console_template_preset(&self) -> &DeclaredPreset {
+        &self.console_template_preset
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -443,7 +443,7 @@ impl<'v> values::Freeze for Task<'v> {
             show_task_options: self.show_task_options,
             keep_history: self.keep_history,
             display: self.display,
-            console_preset: self.console_preset,
+            console_template_preset: self.console_template_preset,
             group: self.group,
             kind: self.kind.into_inner(),
             path: self.path,
@@ -467,7 +467,7 @@ pub struct FrozenTask {
     #[trace(static)]
     pub(super) display: TaskDisplay,
     #[trace(static)]
-    pub(super) console_preset: DeclaredPreset,
+    pub(super) console_template_preset: DeclaredPreset,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -526,8 +526,8 @@ impl<'v> TaskLike<'v> for FrozenTask {
     fn display(&self) -> TaskDisplay {
         self.display
     }
-    fn console_preset(&self) -> &DeclaredPreset {
-        &self.console_preset
+    fn console_template_preset(&self) -> &DeclaredPreset {
+        &self.console_template_preset
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -608,8 +608,8 @@ fn resolve_task_metadata(
 }
 
 /// What `pinned(preset)` returns: a [`DeclaredPreset`] that is pinned, for
-/// `task(console_preset = pinned(...))`, shown as the call that made it
-/// (`pinned("silent")`).
+/// `task(console_template_preset = pinned(...))`, shown as the call that made it
+/// (`pinned("bare")`).
 #[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative, Display)]
 #[display("pinned({repr})")]
 pub struct PinnedPreset {
@@ -623,7 +623,7 @@ starlark_simple_value!(PinnedPreset);
 #[starlark_value(type = "PinnedPreset")]
 impl<'v> StarlarkValue<'v> for PinnedPreset {}
 
-/// The [`DeclaredPreset`] `task(console_preset = ...)` declares: a preset
+/// The [`DeclaredPreset`] `task(console_template_preset = ...)` declares: a preset
 /// name for both audiences, a dict naming one per audience (`human`,
 /// `agent`), each a built-in preset, or `pinned(...)` of either. Fails on
 /// another shape and on an unknown audience or preset, naming the near miss.
@@ -635,7 +635,7 @@ fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
             Some(pinned) => Ok(pinned.preset.clone()),
             None => preset_names(
                 v,
-                "task console_preset",
+                "task console_template_preset",
                 "must be a preset name, a dict of audience to preset name or pinned(...) of either",
             ),
         },
@@ -644,7 +644,7 @@ fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
 
 /// The presets `value`, a preset name or a dict of audience to preset name,
 /// declares, as [`task_preset`] and `pinned` read them; an error starts with
-/// `what`, where it was given (`task console_preset`, `pinned()`), and one
+/// `what`, where it was given (`task console_template_preset`, `pinned()`), and one
 /// for another shape states its `requirement` (`must be ...`, `takes ...`).
 fn preset_names(value: Value<'_>, what: &str, requirement: &str) -> anyhow::Result<DeclaredPreset> {
     let mut preset = DeclaredPreset::default();
@@ -753,7 +753,7 @@ fn build_alias<'v>(
         show_task_options: base.show_task_options(),
         keep_history: base.keep_history(),
         display: base.display(),
-        console_preset: base.console_preset().clone(),
+        console_template_preset: base.console_template_preset().clone(),
         group,
         kind: RefCell::new(kind),
         path: Env::current_script_path(eval)?,
@@ -845,9 +845,9 @@ pub(crate) const TRAITS_REMOVED: &str = "task(traits = ...) was removed: ctx.tra
 
 #[starlark_module]
 pub fn register_globals(globals: &mut GlobalsBuilder) {
-    /// Pin a task's console preset: `task(console_preset = pinned("silent"))`
-    /// or `pinned({"human": "answer", "agent": "silent"})`. `preset` takes
-    /// what `console_preset` takes, a preset name or a dict of audience to
+    /// Pin a task's console preset: `task(console_template_preset = pinned("bare"))`
+    /// or `pinned({"human": "answer", "agent": "bare"})`. `preset` takes
+    /// what `console_template_preset` takes, a preset name or a dict of audience to
     /// preset name, and a pinned dict names both audiences. A pinned preset
     /// holds against the `Console` feature's `template_preset`, `templates`,
     /// `task_presets`, `task_templates` and `verbose` set in a `config.axl`,
@@ -930,9 +930,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   the terminal to a program it runs (`aspect run`). Such a task never runs as a
     ///   child of a screen that holds the terminal (the TUI): the TUI gives it the
     ///   terminal instead. Any other value fails at load.
-    /// - `console_preset`: the `Console` preset the task's runs render with by default, one
-    ///   name for everyone (`"answer"`) or a dict per audience (`{"human": "answer",
-    ///   "agent": "silent"}`), an audience left out taking its default (`full` for people,
+    /// - `console_template_preset`: the `Console` preset the task's runs render with by
+    ///   default, one name for everyone (`"answer"`) or a dict per audience (`{"human":
+    ///   "answer", "agent": "bare"}`), an audience left out taking its default (`full` for people,
     ///   `agent` for coding agents). A `template_preset` typed on the command line, the
     ///   user's `task_presets` entry for the task and a `template_preset` set in a
     ///   `config.axl` beat it, and the `templates` arg does not apply over it. `"answer"`
@@ -946,7 +946,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   typed `--console:verbose` and `ASPECT_VERBOSE` still set the level). A pinned dict
     ///   names both audiences. Pin a preset when another program, not a person, runs the
     ///   task and copies its stderr into its own output, as Bazel does for `aspect setup
-    ///   workspace-data` (`console_preset = pinned("silent")`).
+    ///   workspace-data` (`console_template_preset = pinned("bare")`).
     ///
     /// ## Traits
     ///
@@ -997,13 +997,13 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] show_task_options: bool,
         #[starlark(require = named, default = true)] keep_history: bool,
         #[starlark(require = named, default = "pane")] display: &str,
-        #[starlark(require = named)] console_preset: Option<Value<'v>>,
+        #[starlark(require = named)] console_template_preset: Option<Value<'v>>,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let (friendly_kind, category) =
             resolve_task_metadata("task", &kind, &group.items, &category, friendly_kind)?;
         let display = TaskDisplay::parse(display)?;
-        let console_preset = task_preset(console_preset)?;
+        let console_template_preset = task_preset(console_template_preset)?;
 
         // Parse and validate args.
         let mut args_ = SmallMap::new();
@@ -1064,7 +1064,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             show_task_options,
             keep_history,
             display,
-            console_preset,
+            console_template_preset,
             group: group.items,
             kind: RefCell::new(kind),
             path: Env::current_script_path(eval)?,
@@ -1224,19 +1224,19 @@ prompts_alias = prompts.alias()
         }
     }
 
-    /// `console_preset` is one name for both audiences or a dict per
+    /// `console_template_preset` is one name for both audiences or a dict per
     /// audience; the pin and the preset are inherited by aliases.
     #[test]
-    fn console_preset_is_per_audience_and_inherited_by_aliases() {
+    fn console_template_preset_is_per_audience_and_inherited_by_aliases() {
         let preset = |symbol: &str| {
             eval_snippet(
                 r#"
 plain = task(implementation = _impl)
-answer = task(implementation = _impl, console_preset = "answer")
-split = task(implementation = _impl, console_preset = {"human": "answer", "agent": "silent"})
-human_only = task(implementation = _impl, console_preset = {"human": "compact"})
-pinned_one = task(implementation = _impl, console_preset = pinned("silent"))
-pinned_split = task(implementation = _impl, console_preset = pinned({"human": "answer", "agent": "silent"}))
+answer = task(implementation = _impl, console_template_preset = "answer")
+split = task(implementation = _impl, console_template_preset = {"human": "answer", "agent": "bare"})
+human_only = task(implementation = _impl, console_template_preset = {"human": "compact"})
+pinned_one = task(implementation = _impl, console_template_preset = pinned("bare"))
+pinned_split = task(implementation = _impl, console_template_preset = pinned({"human": "answer", "agent": "bare"}))
 pinned_alias = pinned_one.alias()
 split_alias = split.alias()
 "#,
@@ -1244,7 +1244,7 @@ split_alias = split.alias()
             .with_value(symbol, |v| {
                 super::try_as_task(v)
                     .expect("a task")
-                    .console_preset()
+                    .console_template_preset()
                     .clone()
             })
         };
@@ -1255,15 +1255,12 @@ split_alias = split.alias()
         };
         assert_eq!(preset("plain"), p(None, None, false));
         assert_eq!(preset("answer"), p(Some("answer"), Some("answer"), false));
-        assert_eq!(preset("split"), p(Some("answer"), Some("silent"), false));
+        assert_eq!(preset("split"), p(Some("answer"), Some("bare"), false));
         assert_eq!(preset("human_only"), p(Some("compact"), None, false));
-        assert_eq!(
-            preset("pinned_one"),
-            p(Some("silent"), Some("silent"), true)
-        );
+        assert_eq!(preset("pinned_one"), p(Some("bare"), Some("bare"), true));
         assert_eq!(
             preset("pinned_split"),
-            p(Some("answer"), Some("silent"), true)
+            p(Some("answer"), Some("bare"), true)
         );
         assert_eq!(preset("pinned_alias"), preset("pinned_one"));
         assert_eq!(preset("split_alias"), preset("split"));
@@ -1273,65 +1270,65 @@ split_alias = split.alias()
     #[test]
     fn pinned_shows_as_its_call() {
         for (code, want) in [
-            (r#"v = pinned("silent")"#, r#"pinned("silent")"#),
+            (r#"v = pinned("bare")"#, r#"pinned("bare")"#),
             (
-                r#"v = pinned({"human": "answer", "agent": "silent"})"#,
-                r#"pinned({"human": "answer", "agent": "silent"})"#,
+                r#"v = pinned({"human": "answer", "agent": "bare"})"#,
+                r#"pinned({"human": "answer", "agent": "bare"})"#,
             ),
         ] {
             let shown = crate::test::eval(code).with_value("v", |v| (v.to_repr(), v.to_str()));
             assert_eq!(shown, (want.to_owned(), want.to_owned()), "{code}");
         }
-        assert_eval_err_contains(
-            r#"v = pinned("sielnt")"#,
-            "pinned(): unknown template preset",
-        );
+        assert_eval_err_contains(r#"v = pinned("brae")"#, "pinned(): unknown template preset");
     }
 
     #[test]
-    fn a_bad_console_preset_fails_at_load() {
+    fn a_bad_console_template_preset_fails_at_load() {
         for (declaration, want) in [
             (
-                r#"console_preset = "anser""#,
-                r#"task console_preset: unknown template preset "anser"; did you mean "answer"?"#,
+                r#"console_template_preset = "anser""#,
+                r#"task console_template_preset: unknown template preset "anser"; did you mean "answer"?"#,
             ),
             (
-                r#"console_preset = {"humans": "answer"}"#,
+                r#"console_template_preset = {"humans": "answer"}"#,
                 r#""humans" is not an audience; did you mean "human"?"#,
             ),
             (
-                r#"console_preset = {"agent": "sielnt"}"#,
-                r#"task console_preset["agent"]: unknown template preset "sielnt"; did you mean "silent"?"#,
+                r#"console_template_preset = {"agent": "brae"}"#,
+                r#"task console_template_preset["agent"]: unknown template preset "brae"; did you mean "bare"?"#,
             ),
             (
-                "console_preset = 3",
-                "task console_preset must be a preset name, a dict of audience to preset name or pinned(...) of either, got int",
+                "console_template_preset = 3",
+                "task console_template_preset must be a preset name, a dict of audience to preset name or pinned(...) of either, got int",
             ),
             (
-                "console_preset = pinned(3)",
+                "console_template_preset = pinned(3)",
                 "pinned() takes a preset name or a dict of audience to preset name, got int",
             ),
             (
-                r#"console_preset = pinned({"human": "answer"})"#,
+                r#"console_template_preset = pinned({"human": "answer"})"#,
                 r#"pinned({"human": "answer"}) leaves out "agent"; a pinned preset names both"#,
             ),
             (
-                r#"console_preset = pinned({"agent": "silent"})"#,
-                r#"pinned({"agent": "silent"}) leaves out "human""#,
+                r#"console_template_preset = pinned({"agent": "bare"})"#,
+                r#"pinned({"agent": "bare"}) leaves out "human""#,
             ),
             (
-                r#"console_preset = pinned("sielnt")"#,
-                r#"pinned(): unknown template preset "sielnt"; did you mean "silent"?"#,
+                r#"console_template_preset = pinned("brae")"#,
+                r#"pinned(): unknown template preset "brae"; did you mean "bare"?"#,
             ),
             (
-                r#"console_preset = pinned({"human": "anser", "agent": "silent"})"#,
+                r#"console_template_preset = pinned({"human": "anser", "agent": "bare"})"#,
                 r#"pinned()["human"]: unknown template preset "anser"; did you mean "answer"?"#,
             ),
             (
-                r#"console_preset = pinned(pinned("silent"))"#,
+                r#"console_template_preset = pinned(pinned("bare"))"#,
                 "pinned() takes a preset name or a dict, not another pinned(...)",
             ),
-            ("pin_console_preset = True", "pin_console_preset"),
+            (
+                "pin_console_template_preset = True",
+                "pin_console_template_preset",
+            ),
         ] {
             assert_eval_err_contains(
                 &format!("t = task(implementation = _impl, {declaration})"),

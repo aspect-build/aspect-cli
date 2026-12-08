@@ -3710,7 +3710,7 @@ nohist = task(implementation = _impl, summary = "x", keep_history = False)
     assert!(records(dir.path()).is_empty(), "no record");
 }
 
-/// A task declared `console_preset = "answer"` under the TUI: a run that
+/// A task declared `console_template_preset = "answer"` under the TUI: a run that
 /// passes shows its input line and its own output in the pane, with no
 /// header or verdict and no line of the TUI's own, as its output says
 /// nothing of how it ended but it ended ok; one that fails ends on its
@@ -3723,7 +3723,7 @@ fn an_answer_task_shows_only_its_output_in_the_pane() {
     print("the short answer")
     return ctx.args.code
 
-hushed = task(implementation = _impl, summary = "x", console_preset = "answer", args = {"code": args.int(default = 0)})
+hushed = task(implementation = _impl, summary = "x", console_template_preset = "answer", args = {"code": args.int(default = 0)})
 "#,
     );
     let mut s = Session::start(dir.path(), &["hushed", "--tui"], &[]);

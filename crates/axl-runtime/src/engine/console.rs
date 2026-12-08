@@ -258,7 +258,7 @@ fn expand_last_phase_group_on_failure(args: &Arguments<'_>) -> Result<Option<boo
 /// Set what links to files open for the process from the `Console`
 /// feature's merged `args`, as [`from_feature_args`] does, and nothing
 /// else: for a task whose console is not the feature's (an internal task's
-/// silent one). An arg or env value that cannot be used falls back to what
+/// `bare` one). An arg or env value that cannot be used falls back to what
 /// the environment and `config.json` say, quietly.
 pub fn link_format_only(
     args: &Arguments<'_>,
@@ -405,10 +405,10 @@ starlark_simple_value!(Console);
 #[starlark_module]
 fn console_methods(registry: &mut MethodsBuilder) {
     /// The preset this task renders with (`full`, `emoji`, `compact`,
-    /// `agent`, `answer` or `silent`), by the precedence the `Console`
+    /// `agent`, `answer` or `bare`), by the precedence the `Console`
     /// feature documents: `template_preset` typed on the command line, the
     /// task's `task_presets` entry, `template_preset` set in a `config.axl`,
-    /// the preset the task declares (`task(console_preset = ...)`), else
+    /// the preset the task declares (`task(console_template_preset = ...)`), else
     /// `agent` under a coding agent and `full` otherwise. For task output
     /// that should follow it.
     #[starlark(attribute)]
@@ -418,7 +418,7 @@ fn console_methods(registry: &mut MethodsBuilder) {
 
     /// Whether the layout prints a closing verdict for a run that ended with
     /// `conclusion`, a `TaskConclusion`: under `full` always, under `answer`
-    /// only when it did not pass, under `silent` never. For a post-task hook
+    /// only when it did not pass, under `bare` never. For a post-task hook
     /// that prints a line around every task and should leave it out where
     /// the layout leaves the verdict out.
     fn shows_verdict<'v>(
@@ -665,8 +665,8 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
     #[test]
     fn a_pinned_task_takes_no_config_verbose_or_near_miss_warning() {
         let pinned = DeclaredPreset {
-            human: Some("silent".into()),
-            agent: Some("silent".into()),
+            human: Some("bare".into()),
+            agent: Some("bare".into()),
             pinned: true,
         };
         let resolve = |own: &DeclaredPreset, typed_verbose: bool, host: Host| {
@@ -894,13 +894,13 @@ task_presets = {"status": "emoji"}"#,
             "full|▸ Running L"
         );
         // A pinned preset: none of the config's layout settings apply; a typed preset does.
-        let pinned = declared("silent", "silent", true);
+        let pinned = declared("bare", "bare", true);
         let config = r#"template_preset = "compact"
 templates = {"header": "T"}
 task_presets = {"status": "full"}
 task_templates = {"auth status": {"header": "K"}}"#;
-        assert_eq!(resolve(config, false, &pinned, false), "silent|");
-        assert_eq!(resolve(config, false, &pinned, true), "silent|");
+        assert_eq!(resolve(config, false, &pinned, false), "bare|");
+        assert_eq!(resolve(config, false, &pinned, true), "bare|");
         assert_eq!(
             resolve(r#"template_preset = "full""#, true, &pinned, false),
             "full|▸ Running L"
@@ -919,9 +919,9 @@ task_templates = {"check": {"progress": "check {{ text }}"}}"#;
     #[test]
     fn a_task_preset_leaves_out_templates() {
         let code = r#"templates = {"progress": "flat"}
-task_presets = {"check": "silent"}"#;
+task_presets = {"check": "bare"}"#;
         assert_eq!(render(code, Slot::Progress).unwrap(), "");
-        let code = r#"task_presets = {"check": "silent"}
+        let code = r#"task_presets = {"check": "bare"}
 task_templates = {"check": {"progress": "mine"}}"#;
         assert_eq!(render(code, Slot::Progress).unwrap(), "mine");
     }
@@ -959,7 +959,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
                 r#"templates["verdict"] must be a string, got dict"#,
             ),
             (
-                r#"task_presets = {"verdict": "silent"}"#,
+                r#"task_presets = {"verdict": "bare"}"#,
                 r#"task_presets["verdict"] names a slot"#,
             ),
             (
@@ -1201,7 +1201,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
         assert!(!shown("", "agent"));
         assert!(!shown(r#"verbose = "auto""#, "compact"));
         assert!(shown(r#"verbose = "true""#, "compact"));
-        assert!(shown("verbose = True", "silent"));
+        assert!(shown("verbose = True", "bare"));
         assert!(!shown(r#"verbose = "false""#, "full"));
         assert!(!shown("verbose = False", "emoji"));
         let err = resolve_with("full", "cli", "verbose = 1", false).unwrap_err();
@@ -1281,11 +1281,11 @@ task_templates = {"check": {"progress": "mine"}}"#;
         })
     }
 
-    /// An internal task's console is silent, but what a link to a file
+    /// An internal task's console is `bare`, but what a link to a file
     /// opens is still the `config.axl`'s (`link_format_only`), and one that
     /// cannot be used falls back to the environment's.
     #[test]
-    fn a_silent_console_still_takes_the_configs_link_format() {
+    fn a_bare_console_still_takes_the_configs_link_format() {
         let format = |name| Some(LinkFormat::parse(name).unwrap());
         let chosen = |value: &str, env| {
             crate::test::eval(&format!("value = {value:?}")).with_value("value", |bound| {
@@ -1358,7 +1358,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
 
     #[test]
     fn the_surface_carries_near_miss_warnings() {
-        crate::test::eval(r#"task_presets = {"chek": "silent", "release-notes": "silent"}"#)
+        crate::test::eval(r#"task_presets = {"chek": "bare", "release-notes": "bare"}"#)
             .with_value("task_presets", |task_presets| {
                 let args = Arguments::new();
                 args.insert("task_presets".into(), task_presets);

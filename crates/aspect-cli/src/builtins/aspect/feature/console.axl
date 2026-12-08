@@ -29,7 +29,7 @@ do the same for one task, keyed by task kind ("lint") or command path
     def config(ctx):
         ctx.features[Console].args.template_preset = "compact"
         ctx.features[Console].args.templates = {"header": "== {{ label }}"}
-        ctx.features[Console].args.task_presets = {"worktree add": "silent"}
+        ctx.features[Console].args.task_presets = {"worktree add": "bare"}
         ctx.features[Console].args.task_templates = {
             "lint": {"verdict": "{{ glyph }} lint {{ verb }}{{ timing }}"},
         }
@@ -84,7 +84,7 @@ progress line, inside the group. On a terminal too, no built-in preset puts
 it in a phase's heading: it is a line of its own under it, as every later
 update is. `compact` and `agent` open these groups on CI though they print
 no header or phases elsewhere, and print no progress lines, so a phase's
-updates show nowhere under them. `silent` opens none; `answer` opens only
+updates show nowhere under them. `bare` opens none; `answer` opens only
 the outcome's, when the run doesn't pass.
 
 A template can put a phase's first update in its title too:
@@ -214,8 +214,8 @@ own (its `section` slot is blank), which would fold its passing output.
 A task may declare the preset its runs default to, one for everyone or one
 per audience, an audience left out taking its default:
 
-    status = task(..., console_preset = "answer")
-    report = task(..., console_preset = {"human": "answer", "agent": "silent"})
+    status = task(..., console_template_preset = "answer")
+    report = task(..., console_template_preset = {"human": "answer", "agent": "bare"})
 
 The preset a task renders with is the first of these that applies:
 
@@ -227,22 +227,21 @@ The preset a task renders with is the first of these that applies:
 
 `templates` apply on top unless the preset came from 2 or 4; `task_templates`
 always do, a command path's over its kind's. A task that pins its preset
-(`console_preset = pinned("silent")`) skips 2 and 3, takes neither `templates`,
-`task_templates` nor a `config.axl`'s `verbose`, prints no warning about a
-config's near-miss task key, and keeps its preset with this feature
-disabled: only a `--console:template-preset` typed on its own command line
-changes it (and a typed `--console:verbose` or `ASPECT_VERBOSE` its detail
-lines). A
-task pins its preset when another program, not a person, runs it and copies
+(`console_template_preset = pinned("bare")`) skips 2 and 3, takes neither
+`templates`, `task_templates` nor a `config.axl`'s `verbose`, prints no
+warning about a config's near-miss task key, and keeps its preset with this
+feature disabled: only a `--console:template-preset` typed on its own
+command line changes it (and a typed `--console:verbose` or
+`ASPECT_VERBOSE` its detail lines). A task pins its preset when another program, not a person, runs it and copies
 its stderr into its own output, as Bazel does for `aspect setup
-workspace-data` (`silent`, pinned).
+workspace-data` (`bare`, pinned).
 
 The runtime does the rendering: it reads these args after `config.axl` runs
 and before the header prints. Bazel's own output, warnings and errors, and
 stdout are never templated, and nor is the end of Bazel's console (the
 failure summary and what was hidden): it prints under every preset, `compact`
 and `agent` included. A tip's first
-line is the `tip` slot, `TIP[id] suggestion: title`; `emoji` and `silent`
+line is the `tip` slot, `TIP[id] suggestion: title`; `emoji` and `bare`
 add the severity's emoji (`TIP[id] 💡 suggestion: title`), and a template
 that renders blank hides the tip:
 
@@ -258,7 +257,7 @@ rather than `full`. Setting `template_preset` on the command line or in any
 The preset also decides whether detail lines print: the `INFO:` asides a
 reader can do without, which `detail` in `lib/environment.axl` prints (timings,
 filter counts, uploaded-artifact notes). `full` and `emoji` show them,
-`compact`, `agent`, `answer` and `silent` hide them, and `verbose` forces them on or off
+`compact`, `agent`, `answer` and `bare` hide them, and `verbose` forces them on or off
 whatever the preset. `verbose = "debug"` also prints the `DEBUG:` lines of
 `debug` in `lib/environment.axl`, the internals a bug report needs. The level
 comes from the first of: `--console:verbose` on the command line, the
@@ -545,21 +544,22 @@ Console = feature(
                           "emojis; the default under a coding agent unless this is set on the " +
                           "command line or in config.axl), 'answer' (the banner, and the verdict and " +
                           "end-of-run tips only when the run doesn't pass: for a small task whose " +
-                          "output is its answer), or 'silent' (nothing; the exit " +
+                          "output is its answer), or 'bare' (nothing; the exit " +
                           "code, the task's own output and Bazel's console carry the result). 'compact', " +
-                          "'agent', 'answer' and 'silent' also hide detail lines; see `verbose`. On CI " +
+                          "'agent', 'answer' and 'bare' also hide detail lines; see `verbose`. On CI " +
                           "a non-blank header, phase, outcome or section line also opens the log group " +
                           "it titles (on Buildkite unless `buildkite_groups` is False; a folded phase " +
                           "and a section on GitHub Actions with `github_groups`), and a blank one " +
                           "prints nothing and opens nothing: 'full', 'compact' and 'agent' title " +
                           "their groups alike (the titles of 'full'; a phase's first update is no part " +
                           "of its title), as 'emoji' does on GitHub Actions and for its header, its " +
-                          "other Buildkite sections leading with an emoji; 'silent' opens none, and " +
+                          "other Buildkite sections leading with an emoji; 'bare' opens none, and " +
                           "'answer' only the outcome's, when " +
                           "the run doesn't pass. A phase that " +
                           "shows expanded and the outcome open expanded (+++) on Buildkite. " +
                           TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
-                          "preset a task declares (`task(console_preset = ...)`), unless the task pins it.",
+                          "preset a task declares (`task(console_template_preset = ...)`), unless " +
+                          "the task pins it.",
         ),
         "templates": args.custom(
             dict,
@@ -607,7 +607,7 @@ Console = feature(
             description = "Whether detail lines print: the INFO asides a reader can do without, " +
                           "such as timings and filter counts. 'auto' (default) leaves it to the " +
                           "task's preset: shown under 'full' and 'emoji', hidden under 'compact', " +
-                          "'agent' and 'silent'. 'true' (or a bare --console:verbose) and 'false' " +
+                          "'agent' and 'bare'. 'true' (or a bare --console:verbose) and 'false' " +
                           "force them on or off, and 'debug' also prints DEBUG lines; config.axl " +
                           "may also assign True or False. ASPECT_VERBOSE takes the same values and " +
                           "beats config.axl but not the command line; ASPECT_DEBUG=1 means " +
@@ -679,7 +679,7 @@ Console = feature(
             description = "Buildkite and GitHub Actions only: whether a failed task (a hard error " +
                           "or a non-zero exit) shows the log group of the last phase it ran expanded. " +
                           "On Buildkite, `^^^ +++` re-opens that group before the outcome's opens; " +
-                          "a layout that opens no header or phase group ('answer', 'silent') still " +
+                          "a layout that opens no header or phase group ('answer', 'bare') still " +
                           "prints it, re-opening whatever section is open, which holds the run's output; " +
                           "on GitHub Actions (with `github_groups`) it is left unclosed, which " +
                           "GitHub shows expanded as the step fails, with what prints after the " +
@@ -708,5 +708,5 @@ Console = feature(
         "drop_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches are hidden, with the indented lines under them. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",
         ),
-    } | task_template_args("silent", "verdict"),
+    } | task_template_args("bare", "verdict"),
 )
