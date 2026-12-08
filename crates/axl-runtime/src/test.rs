@@ -22,6 +22,11 @@
 //! Macros at the crate root cover the two most common one-liners:
 //! `axl_eval!(c)` (= `eval(c).with_loader().repr()`) and
 //! `axl_check!(c)` (= `eval(c).check()`).
+//!
+//! For tests that spawn and signal children: [`default_sigint`] before the
+//! spawn, [`wait_for_file`] for a child to say it is ready, and
+//! [`KillOnDrop`] for a child the test may stop (SIGSTOP) and must not leave
+//! behind. Tests that hand a run over to a program take [`hand_over_lock`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -87,6 +92,71 @@ pub(crate) fn default_sigint() {
 
 #[cfg(not(unix))]
 pub(crate) fn default_sigint() {}
+
+/// A child of this process, taken right after its spawn, which a test may
+/// stop with SIGSTOP as job control would ([`KillOnDrop::stop`]). It is
+/// SIGKILLed on drop unless the test reaped it ([`KillOnDrop::mark_reaped`]),
+/// so a failing test leaves nothing behind, stopped or not.
+#[cfg(unix)]
+pub(crate) struct KillOnDrop(Option<u32>);
+
+#[cfg(unix)]
+impl KillOnDrop {
+    /// Take `pid`, a child of this process not yet reaped.
+    pub(crate) fn new(pid: u32) -> KillOnDrop {
+        KillOnDrop(Some(pid))
+    }
+
+    /// SIGSTOP the child and wait until it has stopped, taking the stop's
+    /// report.
+    pub(crate) fn stop(&self) {
+        let pid = self.0.expect("a child not yet reaped") as libc::pid_t;
+        // SAFETY: a signal to, and a wait on, this process's own child.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGSTOP), 0, "SIGSTOP the child");
+            let mut status = 0;
+            assert_eq!(libc::waitpid(pid, &mut status, libc::WUNTRACED), pid);
+            assert!(libc::WIFSTOPPED(status), "the child stopped: {status:#x}");
+        }
+    }
+
+    /// The test reaped the child: its pid may be another process's now.
+    pub(crate) fn mark_reaped(mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: a signal to this process's own child, not yet reaped.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Held by a test for as long as it changes the one hand-over state
+/// (`engine::std::bridge`'s `HAND_OVER`), which every test in this binary
+/// shares, as tests run in parallel.
+pub(crate) fn hand_over_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Wait up to ten seconds for `path` to exist, which a child writes once
+/// it is ready (its traps set).
+pub(crate) fn wait_for_file(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} was never written",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 pub fn eval(code: &str) -> EvalBuilder {
     crate::trace::telemetry_tests::install_interest_floor();

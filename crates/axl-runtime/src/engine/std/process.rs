@@ -3530,6 +3530,7 @@ t = task(implementation = _impl)
     #[cfg(unix)]
     #[test]
     fn a_failed_hand_over_leaves_the_command_as_it_was() {
+        let _one = crate::test::hand_over_lock();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _entered = rt.enter();
         let dir = tempfile::tempdir().unwrap();

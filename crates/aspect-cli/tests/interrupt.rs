@@ -387,13 +387,12 @@ fn sigterm_stops_the_child_the_same_way() {
 }
 
 /// A child stopped by job control (SIGSTOP) has not ended: a Ctrl+C still
-/// runs its stop sequence, which ends it as it is. macOS ends a stopped
-/// process on the sequence's SIGINT, which it neither handles nor ignores;
-/// Linux holds SIGINT and SIGTERM for it until it resumes, so the
-/// sequence's SIGKILL, 3s on, ends it there. Either way the body's wait
-/// returns as the child ends, inside the 5s grace of a task with a child
-/// alive, and the body returns on its own with its own code, rather than
-/// being ended after the 1s grace of a task with none.
+/// runs its stop sequence, whose SIGINT ends it. Linux holds even a fatal
+/// SIGINT for a stopped process until it resumes, so it is the SIGCONT
+/// after the SIGINT that ends it there. The body's wait returns as the
+/// child ends, inside the 5s grace of a task with a child alive, and the
+/// body returns on its own with its own code, rather than being ended
+/// after the 1s grace of a task with none.
 #[test]
 fn a_stopped_child_still_gets_the_stop_sequence() {
     const STOPPED: &str = r#"
@@ -418,13 +417,8 @@ stopped = task(summary = "Test fixture.", implementation = _impl)
     run.signal(libc::SIGINT);
     let (status, stderr) = run.finish();
     assert_eq!(status.code(), Some(3), "{stderr}");
-    let ended_by = if cfg!(target_os = "macos") {
-        libc::SIGINT
-    } else {
-        libc::SIGKILL
-    };
     assert!(
-        stderr.contains(&format!("child ended with signal {ended_by}")),
+        stderr.contains(&format!("child ended with signal {}", libc::SIGINT)),
         "{stderr}"
     );
     assert!(!stderr.contains("ERROR: interrupted"), "{stderr}");
