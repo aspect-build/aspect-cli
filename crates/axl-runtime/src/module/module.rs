@@ -74,6 +74,38 @@ impl Dep {
             Dep::Remote(remote) => &remote.name,
         }
     }
+
+    pub fn auto_use(&self) -> AutoUse {
+        match self {
+            Dep::Local(local) => local.auto_use,
+            Dep::Remote(remote) => remote.auto_use,
+        }
+    }
+}
+
+/// Which declarations in a dependency's own `MODULE.aspect` the workspace
+/// takes, set by `auto_use_tasks` and `auto_use_features` on its
+/// `axl_local_dep` or `axl_archive_dep`. `tasks` registers the tasks its
+/// `use_task` calls name, and `features` the features its `use_feature`
+/// calls name. With neither, the dependency is only a module to `load()`
+/// from. The builtins take both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Allocative)]
+pub struct AutoUse {
+    pub tasks: bool,
+    pub features: bool,
+}
+
+impl AutoUse {
+    pub const ALL: AutoUse = AutoUse {
+        tasks: true,
+        features: true,
+    };
+
+    /// Whether the dependency's `MODULE.aspect` has anything the workspace
+    /// takes, and so needs reading.
+    pub fn any(self) -> bool {
+        self.tasks || self.features
+    }
 }
 
 impl Eq for Dep {}
@@ -95,7 +127,7 @@ impl Hash for Dep {
 pub struct AxlLocalDep {
     pub name: String,
     pub path: PathBuf,
-    pub auto_use_tasks: bool,
+    pub auto_use: AutoUse,
 }
 
 #[starlark_value(type = "AxlLocalDep")]
@@ -112,7 +144,7 @@ pub struct AxlArchiveDep {
     pub dev: bool,
     pub name: String,
     pub strip_prefix: String,
-    pub auto_use_tasks: bool,
+    pub auto_use: AutoUse,
 }
 
 #[starlark_value(type = "AxlArchiveDep")]

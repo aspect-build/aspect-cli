@@ -1,7 +1,8 @@
 //! `aspect --help` lists the commands by category, from the `category` each
 //! task declares and the `task_group()` declarations, builtin and the repo's
 //! own alike; `aspect describe` reports the same, and how the TUI shows
-//! each task (`display`).
+//! each task (`display`). The commands and features a dependency adds follow
+//! its `auto_use_tasks` and `auto_use_features`.
 //!
 //! Spawns the real CLI so the help reaches the user as it would in a repo.
 
@@ -251,6 +252,67 @@ fn a_repo_declaration_overrides_a_builtin_group() {
             "aspect {}: {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// A dependency's `use_task` entries register its tasks only under
+/// `auto_use_tasks`, and its `use_feature` entries its features only under
+/// `auto_use_features`. With neither, it is still a module the repo's own
+/// files load from.
+#[test]
+fn a_dependency_contributes_what_its_auto_use_flags_take() {
+    for (flags, tasks, features) in [
+        ("", false, false),
+        (", auto_use_tasks = True", true, false),
+        (", auto_use_features = True", false, true),
+        (
+            ", auto_use_tasks = True, auto_use_features = True",
+            true,
+            true,
+        ),
+    ] {
+        let module = format!("axl_local_dep(name = \"dep\", path = \"dep\"{flags})");
+        let files = repo_files(&[
+            ("MODULE.aspect", &module),
+            (
+                "dep/MODULE.aspect",
+                "use_task(\"tasks.axl\", \"deptask\")\nuse_feature(\"feature.axl\", \"Depfeature\")",
+            ),
+            (
+                "dep/tasks.axl",
+                "SUMMARY = \"From dep.\"\n\ndeptask = task(summary = SUMMARY, implementation = _impl)",
+            ),
+            (
+                "dep/feature.axl",
+                "Depfeature = feature(summary = \"From dep.\", implementation = _impl)",
+            ),
+            (
+                ".aspect/mine.axl",
+                "load(\"@dep//tasks.axl\", \"SUMMARY\")\n\nmine = task(summary = SUMMARY, implementation = _impl)",
+            ),
+        ]);
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_str()))
+            .collect();
+        let doc: serde_json::Value =
+            serde_json::from_str(&stdout(&run_in_repo(&files, &["describe"], "en_US.UTF-8")))
+                .expect("JSON");
+        let commands = doc["commands"].as_array().expect("commands");
+        let has_command = |name: &str| commands.iter().any(|c| c["command"] == name);
+        let has_feature = doc["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .any(|f| f == "depfeature");
+        assert_eq!(has_command("aspect deptask"), tasks, "{module}: {doc}");
+        assert_eq!(has_feature, features, "{module}: {doc}");
+        assert!(
+            commands
+                .iter()
+                .any(|c| c["command"] == "aspect mine" && c["summary"] == "From dep."),
+            "{module}: {doc}"
         );
     }
 }

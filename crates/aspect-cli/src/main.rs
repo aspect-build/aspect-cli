@@ -196,8 +196,8 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
 
     let modules = step("modules", || -> Result<Vec<Mod>, anyhow::Error> {
         let mut modules: Vec<Mod> = vec![];
-        for (name, root) in module_roots {
-            let r#mod = mode.evaluate(name, root)?;
+        for (name, root, auto_use) in module_roots {
+            let r#mod = mode.evaluate_dep(name, root, auto_use)?;
             axl_runtime::trace!("module @{} at {:?}", r#mod.name, r#mod.root);
             modules.push(r#mod)
         }
