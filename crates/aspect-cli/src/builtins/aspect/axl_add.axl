@@ -214,9 +214,16 @@ def sanitize_module_name(name: str) -> str:
     # Replace hyphens with underscores and ensure it's a valid identifier
     return name.replace("-", "_").lower()
 
+def url_path_segment(text: str) -> str:
+    """`text` with the characters that end or change a URL path escaped, so
+    a tag such as `a#b` stays one path segment."""
+    for char, escaped in [("%", "%25"), ("#", "%23"), ("?", "%3F"), (" ", "%20")]:
+        text = text.replace(char, escaped)
+    return text
+
 def fetch_module_aspect(ctx: TaskContext, owner: str, repo: str, tag: str) -> str:
     """The module's `MODULE.aspect` at `tag`, or "" when it has none."""
-    url = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + tag + "/MODULE.aspect"
+    url = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + url_path_segment(tag) + "/MODULE.aspect"
     response = ctx.http().get(url = url, headers = {"User-Agent": "AXL-CLI"}).block()
 
     if response.status == 404:
@@ -227,7 +234,7 @@ def fetch_module_aspect(ctx: TaskContext, owner: str, repo: str, tag: str) -> st
 
     return response.body or ""
 
-def _calls(code: str, function: str) -> bool:
+def _has_call(code: str, function: str) -> bool:
     """Whether `code` calls `function`: its name, not part of a longer
     identifier, followed by `(`."""
     pieces = code.split(function)
@@ -241,20 +248,23 @@ def module_auto_use(module_aspect: str) -> dict:
     """The `auto_use_*` flags a dependency's `MODULE.aspect` calls for:
     `tasks` when it calls `use_task`, `features` when it calls `use_feature`.
 
-    It reads the text, skipping `#` comments, rather than evaluating it, so a
-    call spelt inside a string literal counts too. The flags it picks are
-    written into the workspace's `MODULE.aspect`, where they can be edited.
+    It reads the text rather than evaluating it, skipping only lines that
+    are comments, so it errs towards setting a flag: a call spelt inside a
+    string or a trailing comment counts too, and an unneeded flag costs
+    nothing. The flags it picks are written into the workspace's
+    `MODULE.aspect`, where they can be edited.
     """
-    code = "\n".join([line.split("#")[0] for line in module_aspect.splitlines()])
+    code = "\n".join([line for line in module_aspect.splitlines() if not line.lstrip().startswith("#")])
     return {
-        "tasks": _calls(code, "use_task"),
-        "features": _calls(code, "use_feature"),
+        "tasks": _has_call(code, "use_task"),
+        "features": _has_call(code, "use_feature"),
     }
 
 def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
-    """Generate the axl_archive_dep() call to add to MODULE.aspect, with
-    `auto_use_tasks` and `auto_use_features` as `auto_use` (from
-    `module_auto_use`) asks."""
+    """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets
+    `auto_use_tasks = True` when `auto_use["tasks"]` and
+    `auto_use_features = True` when `auto_use["features"]`, as
+    `module_auto_use` returns them."""
     lines = [
         "",
         "axl_archive_dep(",
@@ -340,7 +350,7 @@ def _impl(ctx: TaskContext) -> int:
     auto_use = module_auto_use(fetch_module_aspect(ctx, owner, repo, tag_name))
 
     # Use the direct GitHub archive URL format (more reliable than API URL)
-    tarball_url = "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + tag_name + ".tar.gz"
+    tarball_url = "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + url_path_segment(tag_name) + ".tar.gz"
 
     # The strip_prefix is: repo-tag (without the 'v' prefix if present)
     # GitHub's tarball extracts to: {repo}-{tag_without_v}/
@@ -390,7 +400,9 @@ def _impl(ctx: TaskContext) -> int:
 
     # Clear progress and show success
     clear_progress(ctx, len(phases) + 1)
-    print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect")
+    flags = [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
+    uses = " with " + " and ".join(flags) if flags else ", which declares no tasks or features to auto-use"
+    print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
     return 0
 
 add = task(

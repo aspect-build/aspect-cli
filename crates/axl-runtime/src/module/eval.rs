@@ -43,9 +43,6 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)]
         auto_use_tasks: bool,
         #[allow(unused)]
-        #[starlark(require = named, default = false)]
-        auto_use_features: bool,
-        #[allow(unused)]
         #[starlark(require = named, default = String::new())]
         strip_prefix: String,
     ) -> anyhow::Result<values::none::NoneType> {
@@ -70,7 +67,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// Declares a dependency on an AXL module fetched as a `.tar.gz` archive
     /// from `urls`, checked against `integrity` and unpacked below
     /// `strip_prefix`. Files load from it as `@<name>//path.axl`. `dev` must
-    /// be `True`: a dependency cannot declare dependencies of its own yet.
+    /// be `True`: only the workspace's own dependencies are supported.
     ///
     /// The dependency's own `MODULE.aspect` takes effect only as far as the
     /// workspace opts in: `auto_use_tasks = True` registers the tasks its
@@ -141,7 +138,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 
     /// Declares a dependency on an AXL module in a directory on disk, such as
     /// a checkout under development. A relative `path` resolves against the
-    /// directory holding this `MODULE.aspect`. Files load from it as
+    /// workspace root, the directory holding the workspace's
+    /// `MODULE.aspect`. Files load from it as
     /// `@<name>//path.axl`.
     ///
     /// `auto_use_tasks` and `auto_use_features` opt in to the dependency's
@@ -356,11 +354,11 @@ impl ModEvaluator {
         Ok(r#mod)
     }
 
-    /// Evaluate the dependency `name` at `root`, keeping only the
-    /// declarations `auto_use` takes from its `MODULE.aspect`: the
-    /// `use_task` entries under `tasks`, the `use_feature` entries under
-    /// `features`. A dependency that takes neither is only a module to
-    /// `load()` from, so its `MODULE.aspect` is not read.
+    /// Evaluate the dependency `name` at `root`. Of its `MODULE.aspect`, it
+    /// keeps the `use_task` entries only when `auto_use.tasks` is set and
+    /// the `use_feature` entries only when `auto_use.features` is set. A
+    /// dependency with neither set is only a module to `load()` from, so
+    /// its `MODULE.aspect` is not read.
     pub fn evaluate_dep(
         &self,
         name: String,

@@ -2,7 +2,7 @@
 Exercise axl
 """
 
-load("@aspect//axl_add.axl", "generate_axl_archive_dep", "module_auto_use")
+load("@aspect//axl_add.axl", "generate_axl_archive_dep", "module_auto_use", "url_path_segment")
 load(
     "@aspect//bazel/build_metadata.axl",
     "detect_vcs_from_host",
@@ -4500,17 +4500,23 @@ def impl(ctx: TaskContext) -> int:
 def test_axl_add_auto_use(tc: int) -> int:
     """`aspect axl add` sets `auto_use_tasks` and `auto_use_features` from
     the `use_task` and `use_feature` calls in the module's MODULE.aspect,
-    and writes each flag only when it is set."""
+    erring towards a flag, writes each flag only when it is set, and keeps
+    a tag one URL path segment."""
     for module_aspect, want in [
         ("", {"tasks": False, "features": False}),
         ('use_task("tasks.axl", "t")\n', {"tasks": True, "features": False}),
         ('use_feature("f.axl", "F")\n', {"tasks": False, "features": True}),
         ('use_task("t.axl", "t")\nuse_feature ("f.axl", "F")\n', {"tasks": True, "features": True}),
-        ('# use_task("t.axl", "t")\nx = 1  # use_feature("f.axl", "F")\n', {"tasks": False, "features": False}),
+        ('# use_task("t.axl", "t")\n  # use_feature("f.axl", "F")\n', {"tasks": False, "features": False}),
+        ('x = "#"; use_task("t.axl", "t")\n', {"tasks": True, "features": False}),
+        ('x = 1  # use_feature("f.axl", "F")\n', {"tasks": False, "features": True}),
         ('my_use_task("t.axl")\nuse_feature_x("f.axl")\nuse_task = 1\n', {"tasks": False, "features": False}),
         ('for f in ["a.axl"]:\n    use_feature(f, "F")\n', {"tasks": False, "features": True}),
     ]:
         tc = test_case(tc, module_auto_use(module_aspect) == want, "module_auto_use(%r) == %r" % (module_aspect, want))
+
+    tc = test_case(tc, url_path_segment("v1.0") == "v1.0", "url_path_segment keeps a plain tag")
+    tc = test_case(tc, url_path_segment("a#b?c d%") == "a%23b%3Fc%20d%25", "url_path_segment escapes # ? space and %")
 
     for auto_use in [
         {"tasks": False, "features": False},
