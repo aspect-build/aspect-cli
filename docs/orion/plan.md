@@ -10,7 +10,7 @@ Aspect CLI as `aspect generate`:
 - Language extensions written in AXL do the language-specific work.
 
 Extensions live with the ruleset they describe and load as Aspect CLI modules, so the
-AXL extension API is a public, versioned contract.
+generate language API is a public, versioned contract.
 
 The extension model follows the decomposed interface of Gazelle v2: a required name
 and optional configure, generate_rules, fix, index, resolve and find hooks. It adds:
@@ -44,7 +44,7 @@ and optional configure, generate_rules, fix, index, resolve and find hooks. It a
    ported release's own test suite is the source of truth until the binary is
    re-pinned.
 
-2. **A stable AXL extension API** that ships independently of the CLI and tolerates
+2. **A stable generate language API** that ships independently of the CLI and tolerates
    version skew between the CLI and the rulesets that carry extensions.
 
 3. **Faster than the references.** Extraction, generation, indexing and resolution run
@@ -69,12 +69,46 @@ and optional configure, generate_rules, fix, index, resolve and find hooks. It a
   Bazel means by a configuration. Released CLIs ran aspect-gazelle as
   `aspect configure`; that spelling is gone, with no alias.
 - **Decided: a language's rule callback is `generate_rules`**, Gazelle's own
-  `GenerateRules`, and its ctx is `orion.GenerateRulesContext`. Each ctx type is
+  `GenerateRules`, and its ctx is `generate.GenerateRulesContext`. Each ctx type is
   named after its callback: `ConfigureContext`, `FixContext`, and the shared
   `RuleContext` and `LifecycleContext`.
-- **Open:** the feature's name ("Orion") and the extension API's namespace
-  (`@orion//`, `orion.*`, `use_orion_language`, `orion_language_order`,
-  `ctx.aspect.orion.*`) stay until they are decided.
+- **Decided: no brand.** The feature is "generate": the command `aspect generate`,
+  the API `@aspect//generate/` with its namespace `generate`, the `MODULE.aspect`
+  calls `use_generate_language` and `generate_language_order`, and
+  `ctx.aspect.generate` for the task. Every other AXL feature is named for what it
+  does (`build`, `test`, `lint`, `format`, `delivery`), and "Orion" was coined
+  before AXL existed. Help, errors, warnings, `--mode=languages` output and the user
+  docs say "language `js`", "generate language" or "`aspect generate`", never
+  "Orion"; logged lines start with `generate: `, and the opt-in timings are
+  `ASPECT_GENERATE_TIMINGS`.
+- **Orion is the internal code name.** It stays for the crates (`orion-*`), the
+  repository directories (`orion/`, `docs/orion/`), internal Rust identifiers, the
+  parity harness and its developer-only environment variables (`ORION_PARITY_ENGINE`,
+  `ORION_UPDATE_PROFILES`, ...), and this design document. aspect-gazelle's own
+  names (its `orion` language and plugin host, `aspect.orion_extension`,
+  `ORION_EXTENSIONS`, `ORION_EXTENSIONS_DIR`) are aspect-gazelle's and keep them.
+- **Decided: one AXL, two evaluation contexts.** Users see one AXL: one dialect and
+  set of base globals (`axl_types::base`, which task files, `config.axl`,
+  `MODULE.aspect` files, generate languages and formatting profiles all start from),
+  one load syntax, the API under `@aspect//`, and one declaration path for
+  `use_task`, `use_feature` and `use_generate_language` (`Mod::declare`). The
+  generate engine keeps its own evaluation internally: the parallel loader,
+  reloading in watch mode, frozen modules called from worker threads, and callbacks
+  that reach only what their context offers, which keeps them pure.
+- **Decided: a language is a third kind of thing beside tasks and features**, with
+  its own context types, qualified by the namespace: `generate.ConfigureContext`,
+  `generate.GenerateRulesContext`, `generate.FixContext`, `generate.RuleContext`,
+  `generate.LifecycleContext`. Callback names are Gazelle v1/v2's: `configure`,
+  `generate_rules`, `fix`, `imports`, `resolve`, `find`, `on_start`, `on_finish`.
+- **Decided: the `MODULE.aspect` calls keep a prefix**, `use_generate_language` and
+  `generate_language_order`, because "language" alone is ambiguous across Bazel and
+  the CLI.
+- **Decided: the two contexts load apart.** A language loads only
+  `@aspect//generate/...` and its own module's files (see
+  [Registration](#registration)); task files and `config.axl` cannot load anything
+  under `@aspect//generate/`, and reach the engine through `ctx.aspect.generate`. No
+  task code needs a helper of the library today. A library area both may load is
+  open (item 14 of [Before freezing version 1](#before-freezing-version-1)).
 
 ## Repository layout
 
@@ -93,10 +127,12 @@ crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/
                           native extractors (go, c preprocessor, js), content cache
 crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
                           map_kind/alias_kind, load fixing, modes (fix/print/diff)
-crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callback
-                          invocation on worker threads, drivers; axl/ holds the
-                          @orion// library (paths, labels, naming, resolve,
-                          driver)
+crates/orion-axl/         AXL bindings: the `generate` namespace, ctx types,
+                          callback invocation on worker threads, drivers; embeds
+                          the @aspect//generate/ library
+crates/aspect-cli/src/builtins/aspect/generate/   the @aspect//generate/ library
+                          (paths, labels, naming, resolve, driver), at the path a
+                          language loads it by
 orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
 orion/parity/             harness, corpus manifest, imported fixtures, baselines,
                           reference toolchain, loop driver and agent briefs
@@ -161,7 +197,7 @@ so `aspect generate` on a checkout needs no input a Bazel build would supply:
   `go.work` files they name (`orion_core::go_deps`); without a `MODULE.bazel`, the
   WORKSPACE file. Its files join the watch session's setup inputs.
 - Languages run in the run order (see [Registration](#registration)): the root
-  `MODULE.aspect`'s `orion_language_order` when it has one, and declaration order
+  `MODULE.aspect`'s `generate_language_order` when it has one, and declaration order
   otherwise. `aspect generate --mode=languages` prints it.
 - `Options::bzlmod` and `Options::repo_config` override both; the parity harness sets
   them to Gazelle's defaults (no Bzlmod without `-bzlmod`, the WORKSPACE file without
@@ -178,7 +214,7 @@ each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `orion_core::gazelle::FLAGS` the harness also translates with), then prints the
 `aspect generate` flags that stay on the command line (`--fix` for a `fix`
 command, `--index`, `--recursive`, `--strict`, directories). It also writes the
-root `MODULE.aspect`'s `orion_language_order` in the rule's language order
+root `MODULE.aspect`'s `generate_language_order` in the rule's language order
 (`aspect_gazelle`'s `languages` then its `extensions`, a `gazelle_binary`'s
 `languages`, or `ENABLE_LANGUAGES`), the languages the rule does not run keeping
 their places, so a migrated repository states its order in one place. It writes
@@ -203,18 +239,18 @@ AXL holds policy:
 
 - **Languages**, as extensions.
 - **The pipeline driver.** Rust exposes each stage below as a primitive of an
-  `orion.Run` (walk, configure, extract, generate, merge, index, lazy visits,
+  `generate.Run` (walk, configure, extract, generate, merge, index, lazy visits,
   resolve, emit, and the lifecycle callbacks), each parallel inside. One AXL
-  function composes them: `fix_update` of `@orion//driver.axl`, so the whole flow
+  function composes them: `fix_update` of `@aspect//generate/driver.axl`, so the whole flow
   reads in one file. `orion_core::run` evaluates it with orion-axl's own evaluator,
   so the parity harness and `aspect generate` run the same driver. A driver of one's
-  own (`ctx.aspect.orion.run(driver = "<file>.axl:<function>")`) can add stages,
+  own (`ctx.aspect.generate.run(driver = "<file>.axl:<function>")`) can add stages,
   such as post-processing or custom reports, without Rust.
-- **The default resolution chain**, as an AXL library, `@orion//resolve.axl`.
+- **The default resolution chain**, as an AXL library, `@aspect//generate/resolve.axl`.
   Languages call it and replace any step.
 - **Shared language helpers** (label construction, import-path mapping, naming
-  conventions), as an AXL standard library under `@orion//`, not Rust builtins:
-  `@orion//paths.axl`, `@orion//labels.axl` and `@orion//naming.axl`.
+  conventions), as an AXL standard library under `@aspect//generate/`, not Rust builtins:
+  `@aspect//generate/paths.axl`, `@aspect//generate/labels.axl` and `@aspect//generate/naming.axl`.
 - **Formatting policy**, as AXL formatting profiles (see
   [`starlark-cst` and `bazel-starlark`](#starlark-cst-and-bazel-starlark)): Rust keeps
   the formatter's mechanism, and the `aspect generate` task passes the profile it formats
@@ -222,13 +258,13 @@ AXL holds policy:
 
 ### Pipeline
 
-Each step is a stage of `orion.Run`, the run the driver gets; the default driver
+Each step is a stage of `generate.Run`, the run the driver gets; the default driver
 calls them in this order.
 
 | Stage | Steps |
 | --- | --- |
 | `run.on_start()` | every language's `on_start` |
-| `run.walk()` | 1 to 4, the core's directives; returns the directories visited, in post-order, as `orion.Dir`s (`.rel`, `.update`) |
+| `run.walk()` | 1 to 4, the core's directives; returns the directories visited, in post-order, as `generate.Dir`s (`.rel`, `.update`) |
 | `run.configure(dirs)` | 4, the languages' directives and `configure` |
 | `run.extract(dirs)` | 5 |
 | `run.generate(dirs)` | 6 and `map_kind`; returns the directories languages asked to index |
@@ -550,7 +586,7 @@ Decisions, each taken where the reference and the right result part:
 
 An extension may generate a `glob()` as an attribute value, which no reference
 generator does (aspect-gazelle's Go orion attempted it in aspect-gazelle#471; this
-design is the one agreed there): `orion.Glob(include, exclude = [], allow_empty =
+design is the one agreed there): `generate.Glob(include, exclude = [], allow_empty =
 False)`, a whole attribute value, written with its patterns sorted and
 `allow_empty = True` only when set, so a new rule and a merged one look the same.
 `include` must have a pattern, every pattern must be one Bazel accepts (an
@@ -632,9 +668,9 @@ only, `# aspect:` only, `generator` its only value, an error elsewhere.
 
 Decisions, taken without a reference to follow:
 
-- **A language declares that it generates globs** (`orion.language(...,
+- **A language declares that it generates globs** (`generate.language(...,
   generates_globs = True)`), and only such a language may set an attribute its kind
-  merges to an `orion.Glob`; the run fails otherwise. The declaration, not what one
+  merges to a `generate.Glob`; the run fails otherwise. The declaration, not what one
   run happens to generate, triggers the migration, so whether a run migrates is
   known before any merge, whatever the driver's stage order and in watch mode.
   Gazelle's Go `data = glob(["testdata/**"])` is in an attribute `go_test` does not
@@ -696,7 +732,7 @@ Decisions, taken without a reference to follow:
   `map_kind` the run cannot see in a skipped directory may give the rule to a
   language later. A mark the generator never needed is harmless.
 - **`?` follows Bazel**: an `include` pattern holding it is an error (the reader
-  takes such a glob as one whose expansion is unknown, and `orion.Glob` fails),
+  takes such a glob as one whose expansion is unknown, and `generate.Glob` fails),
   while in an `exclude` pattern it matches one byte, as Bazel's `removeExcludes`
   reads it.
 - **A generated glob replaces an owned list in every mode**, keeping the list's
@@ -734,7 +770,7 @@ group's rule:
 ```
 
 **The core** knows no groups. A `map_kind` key may qualify a kind, `<kind>:<qualifier>`,
-when the kind's language declares it with `orion.kind(..., qualified_map_kind = True)`,
+when the kind's language declares it with `generate.kind(..., qualified_map_kind = True)`,
 as JS declares `ts_project`. The core stores the key as written, with the kind before
 the `:` as the replacement's from-kind, so a rule of the replacement kind in a
 directory only indexed is read as that kind by the meta-resolver (and so indexed by
@@ -884,7 +920,7 @@ sources its generator chose, kept in the rule's private data, so a rule whose
 importer depends on a target without the file. Orion's core holds a generated
 rule's `provides` to the same standard (`orion_core::provides`):
 
-- A symbol may name the file it comes from, `orion.Symbol(lang, imp, file = ...)`,
+- A symbol may name the file it comes from, `generate.Symbol(lang, imp, file = ...)`,
   a path relative to the package. Before the merge, the core records the attributes
   of the generated rule that list each such file. After it, the symbol is indexed
   only while one of those attributes of the merged rule may hold the file.
@@ -955,7 +991,7 @@ JS names the file of each import path, `declare module` name, `ts_config` source
   indexed has no generated rules.
 
 **Default resolution chain** for an import placeholder: `resolution` of
-`@orion//resolve.axl`, AXL over Rust's index lookup. Each step is a function a
+`@aspect//generate/resolve.axl`, AXL over Rust's index lookup. Each step is a function a
 language may call or replace; a step returns absolute labels, `[]` when the rule
 itself provides the import, or None when it does not know the import and the chain
 goes on:
@@ -979,7 +1015,7 @@ takes one, and when that step gives several, `ambiguous` decides: `"first"` (the
 default chain's choice) takes the first, a severity reports them and resolves to
 nothing. An `ancestor` placeholder tries `<package>/<imp>` for the rule's package
 and each of its ancestors, nearest first, then `<imp>` alone, and resolves as the
-first candidate a step resolves to a label; `orion.Import` refuses `ancestor`
+first candidate a step resolves to a label; `generate.Import` refuses `ancestor`
 together with `multiple`. `resolve_value` replaces the placeholders of an attribute
 value (inside a list by every label, elsewhere by its one label, a `multiple`
 placeholder there resolving to several labels being ambiguous);
@@ -1199,7 +1235,7 @@ changed mechanism only: `ellipsis_values`, `cast_isinstance`,
 ### `orion-extract`
 
 **Registry.** Every kind of extraction has an id and a result schema version, and
-`orion.extract.*` names it. A native extractor takes no arguments; a query kind takes
+`generate.extract.*` names it. A native extractor takes no arguments; a query kind takes
 its query (`ast` also its grammar). Adding one is a `Kind` implementation and a line in `Registry::builtin`; the
 engine, the cache and the AXL bindings need no change. An extension that declares a
 kind this CLI lacks fails to load, naming the kinds it has.
@@ -1275,7 +1311,7 @@ change to the file runs again exactly the directories that read it.
 **Grammars: one per language, shared by AST queries.**
 
 - The AXL API sees an extraction's result schema and nothing of how it parses. What
-  extensions parse with directly is `orion.extract.ast`, tree-sitter queries over a
+  extensions parse with directly is `generate.extract.ast`, tree-sitter queries over a
   registry of grammars in orion-extract (Go, Python, Kotlin, Java, TypeScript, TSX,
   JavaScript, C, C++, Ruby, Rust, Starlark, JSON and HCL), the same grammars for
   built-in extensions and users' extensions. A file is parsed at most once per
@@ -1334,7 +1370,7 @@ change to the file runs again exactly the directories that read it.
   (Kotlin 5.4 MB, C++ 3.5 MB, TypeScript and TSX 2.9 MB, Ruby about 2.1 MB, Rust
   1.1 MB, the rest under 1 MB each, the runtime 0.2 MB).
 
-## AXL extension API, version 0
+## Generate language API, version 0
 
 API version 0 is unstable and may change in any commit on the branch. Version 1 is
 frozen by Greg before extensions move to their rulesets; that is the one human
@@ -1357,18 +1393,18 @@ fixed before the freeze, since version 1 is add-only:
    `ctx.data` handoff.
 6. `ctx.has_file` takes a repository-relative path while `ctx.files` is
    directory-relative.
-7. There is no number directive; `orion.directive.bool` is strict and
-   `orion.directive.list` splits on whitespace.
+7. There is no number directive; `generate.directive.bool` is strict and
+   `generate.directive.list` splits on whitespace.
 8. Reading extraction results is awkward: a filtered-out extraction is `None`, AST
    captures need `[0].text`, and `yaml_document` returns scalars as strings.
 9. `ctx.targets.add` takes the kind first, unlike the old API; easy to get wrong.
 10. `ctx.targets.provide` is documented for files but works for any name. Done: it is
     documented for names of files and targets, labels and deferred imports (item 12).
-11. `orion.extract.json`, `yaml` and `toml` constructors exist without registered kinds.
+11. `generate.extract.json`, `yaml` and `toml` constructors exist without registered kinds.
 12. Symbols with a concrete label in another package, and deferred symbols resolved in
     the declaring directory's scope, as aspect-gazelle's `add_symbol` with a label or
     an `aspect.Import`. Done: `ctx.targets.provide(provider, symbols)` takes, besides a
-    file or target name of the directory, an absolute label or an `orion.Import`, and
+    file or target name of the directory, an absolute label or a `generate.Import`, and
     `ctx.find` resolves the deferred providers it meets, so it keeps returning labels
     (see `ctx.find` below; `crates/orion-core/src/lookup.rs`). Decided: a deferred
     provider resolves through the core's fixed chain (a `resolve` directive in the
@@ -1384,7 +1420,7 @@ fixed before the freeze, since version 1 is add-only:
       all share one Gazelle language, Orion's are languages of their own, so a
       deferred provider of one never sees another's providers, and an import cycle
       never spans two languages. This stays: an Orion lookup reads the index of one
-      language, the caller's or the `provider` it names, and an `orion.Import` names
+      language, the caller's or the `provider` it names, and a `generate.Import` names
       no provider language, so the declaring language's index is the one it means.
       The migration guide stops on an extension whose deferred import another
       extension provides.
@@ -1402,6 +1438,11 @@ fixed before the freeze, since version 1 is add-only:
     deleted attributes whatever their `# keep`, so each language reconciled the rule
     itself. Done: `ctx.targets.add` takes `change_kind` and `lacks`, and the core
     reconciles the rule (see [Kind change](#kind-change)).
+14. A library area both evaluation contexts may load. Task code cannot load
+    `@aspect//generate/` and a language can load nothing else of `@aspect//`, so a
+    helper both want (label and path handling, say) has no shared home. Settle,
+    before the freeze, whether to mark an area of pure files (no `ctx`, no state)
+    that both resolvers accept, and what checks it to stay pure.
 
 ### Stability rules from version 1
 
@@ -1411,8 +1452,8 @@ fixed before the freeze, since version 1 is add-only:
   - nothing is removed or changes meaning.
 - An extension declares `api = N`. The CLI runs the current and previous API versions,
   and refuses newer ones with a clear message.
-- `orion.has(feature)` lets an extension probe for optional capabilities.
-- `orion.experimental.*` is outside the contract.
+- `generate.has(feature)` lets an extension probe for optional capabilities.
+- `generate.experimental.*` is outside the contract.
 
 ### Registration
 
@@ -1420,7 +1461,7 @@ A module declares its languages in its `MODULE.aspect`, and `aspect generate` ru
 those of the root module and of every module the CLI loads:
 
 ```python
-use_orion_language("orion/go.axl", "go", "proto")
+use_generate_language("orion/go.axl", "go", "proto")
 ```
 
 They run in the **run order**, which decides where new rules land in a BUILD file,
@@ -1428,11 +1469,11 @@ what each language sees as `ctx.other_gen` and `ctx.other_empty`, which
 `ctx.set_other_config` values reach it, the order of `fix`, of `ctx.finders` and of
 the reports, as Gazelle's language order does:
 
-- **`orion_language_order([...])`** in the root `MODULE.aspect` sets it, by language
+- **`generate_language_order([...])`** in the root `MODULE.aspect` sets it, by language
   name, and is the recommended single place to state it:
 
   ```python
-  orion_language_order([
+  generate_language_order([
       "visibility",
       "proto",
       "go",
@@ -1448,7 +1489,7 @@ the reports, as Gazelle's language order does:
   A dependency that adds a language therefore fails the run until the root lists it.
   `aspect setup generate` writes it in the Gazelle target's order.
 - **Declaration order**, without that call: the root `MODULE.aspect` from top to
-  bottom, each `use_orion_language` line where it stands among the `axl_local_dep`
+  bottom, each `use_generate_language` line where it stands among the `axl_local_dep`
   and `axl_archive_dep` lines, and each dependency module's languages, in its own
   declaration order, where the dependency is declared. The CLI loads only the root's
   dependencies, so a dependency's own dependencies add nothing. A dependency that
@@ -1457,23 +1498,37 @@ the reports, as Gazelle's language order does:
 - `--lang` and `# aspect:lang` choose which languages run; those chosen run in the
   run order.
 - `aspect generate --mode=languages` prints the run order, each language with the
-  module and file that declare it, and whether it comes from `orion_language_order`
+  module and file that declare it, and whether it comes from `generate_language_order`
   or from declaration order. A watch session loads the order with the languages;
   it reads `MODULE.aspect` files once, when it starts.
 
-Extension files are evaluated by Orion, not the task runtime: they get the
-Starlark standard library and AXL's value types, but no `ctx.std`, tasks,
-traits or features, and their loads reach only `@orion//orion.axl`, the rest of
-the `@orion//` library and files of their own module.
+`use_generate_language` is one of the three `use_*` declarations of a
+`MODULE.aspect`, beside `use_task` and `use_feature`, and takes the same path: each
+line is a `Use` of the module (`Mod::declare`), its file confined to the module
+root, with its place among the module's deps; `Mod::generate_languages` reads the
+language declarations from there in declaration order. A dependency's languages are
+used when its tasks are (`auto_use_tasks = True`). A flag of their own,
+`auto_use_generate_languages`, follows once main's #1856, which splits
+`auto_use_tasks` and adds `auto_use_features`, is merged into this branch.
+
+Language files are evaluated by the generate engine, not the task runtime: they
+get AXL's dialect and base globals, the ones task files start from
+(`axl_types::base`), with a `fail` that takes failure codes, but no `ctx.std`,
+tasks, traits or features. Their loads reach only `@aspect//generate/api.axl`, the
+rest of the `@aspect//generate/` library and files of their own module. Any other
+`@aspect//` path, `@std//` and `@bazel//` fail as task code, and another module's
+file fails naming the module. The task runtime refuses the other way: a task file
+or `config.axl` that loads anything under `@aspect//generate/` fails, saying to use
+`ctx.aspect.generate`.
 
 ```python
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-go = orion.language(
+go = generate.language(
     name = "go",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "go_library",
             loaded_from = "@rules_go//go:def.bzl",
             match_attrs = ["importpath"],
@@ -1485,15 +1540,15 @@ go = orion.language(
         ),
     ],
     directives = {
-        "go_prefix": orion.directive.string(gazelle_prefix = True),
-        "go_search": orion.directive.list(args = 2, repeated = True),
-        "go_naming_convention": orion.directive.enum(
+        "go_prefix": generate.directive.string(gazelle_prefix = True),
+        "go_search": generate.directive.list(args = 2, repeated = True),
+        "go_naming_convention": generate.directive.enum(
             ["import", "go_default_library", "import_alias"],
             gazelle_prefix = True,
         ),
     },
-    sources = {"go": orion.match.extensions(".go"), "c": orion.match.extensions(".c", ".h", ".s")},
-    extract = {"info": orion.extract.go_file(filter = "*.go")},
+    sources = {"go": generate.match.extensions(".go"), "c": generate.match.extensions(".c", ".h", ".s")},
+    extract = {"info": generate.extract.go_file(filter = "*.go")},
     configure = _configure,     # optional: derive values into ctx.data
     fix = _fix,                 # optional
     generate_rules = _generate_rules,  # optional
@@ -1503,7 +1558,7 @@ go = orion.language(
     find = _find,               # optional: cross-language or out-of-index lookup
     fallback = _fallback,       # optional: last resort before "unresolved"
     on_start = None, on_resolve = None, on_finish = None,
-    generates_globs = False,    # True: generate_rules may set merged attributes to orion.Glob
+    generates_globs = False,    # True: generate_rules may set merged attributes to generate.Glob
 )
 ```
 
@@ -1512,16 +1567,16 @@ modules provide, is a data file rather than a literal in AXL, so a run that neve
 consults it does not pay to parse and hold it:
 
 ```python
-_INDEX = orion.data_file("./bzldep_index.json")    # when the module loads
+_INDEX = generate.data_file("./bzldep_index.json")    # when the module loads
 
 def _resolve(ctx, rule):
     label = _INDEX.json().get(header)            # read and decoded on first call
 ```
 
-`orion.data_file(path)` is called when the module loads; the path resolves as a load
+`generate.data_file(path)` is called when the module loads; the path resolves as a load
 path does (`./x` and `../x` from the loading file's directory, anything else from the
 module root, never outside it), and the file must exist then, though nothing reads it.
-The returned `orion.DataFile` is frozen with the module and shared by every worker:
+The returned `generate.DataFile` is frozen with the module and shared by every worker:
 `json()` reads the file and decodes it as `json.decode` does on the first call, from
 whichever thread makes it, and every later call in the run returns that frozen value.
 The file is listed with the extension files, so watch mode loads the languages again
@@ -1538,8 +1593,8 @@ when it changes.
   - ancestor contributions, read by ancestors.
 
 - Every callback takes a `ctx`; `imports` and `resolve` take the rule too, `skip`
-  and `fallback` the `orion.Import`, and `find` the language asking and an
-  `orion.ImportSpec`.
+  and `fallback` the `generate.Import`, and `find` the language asking and an
+  `generate.ImportSpec`.
 - A callback that fails is a critical error: the run fails and writes nothing.
 
 **`configure(ctx)`**
@@ -1554,7 +1609,7 @@ when it changes.
   repository rules of the repository configuration: Gazelle's `-repo_config` file,
   under Bzlmod by default the `go_deps` configuration rebuilt from `MODULE.bazel`,
   else the WORKSPACE file, with its `# gazelle:repository` directives and the repositories
-  of the macros its `# gazelle:repository_macro` directives name, as `orion.Rule`s),
+  of the macros its `# gazelle:repository_macro` directives name, as `generate.Rule`s),
   `ctx.build_file_names` (the names
   a BUILD file may have in the directory, the first naming new ones), `ctx.index`
   (`all`, `lazy` or `none`) and `ctx.repo_root` (the root's absolute path).
@@ -1581,17 +1636,17 @@ when it changes.
 
 **Views of BUILD files**
 
-- `ctx.build_file` is an `orion.BuildFile`: `.path`, `.rules` (in file order),
+- `ctx.build_file` is a `generate.BuildFile`: `.path`, `.rules` (in file order),
   `.stmt_count` and `.loads` (each `load` with `.name` and `.symbols`).
-- An `orion.Rule` has `.kind`, `.name` (empty for a rule without one), `.index` (its
+- A `generate.Rule` has `.kind`, `.name` (empty for a rule without one), `.index` (its
   statement index), `.keep` (whether the rule is marked `# keep`), `.args` (its
-  positional arguments, each a plain value or an `orion.Expr` as `rule.attr` gives
+  positional arguments, each a plain value or a `generate.Expr` as `rule.attr` gives
   them, such as `go_prefix("example.com/m")`'s) and `.attrs` (attribute names).
   - `rule.attr(key, default = None)` is the plain value of a literal attribute (a
     string, int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
-    literals), and an `orion.Expr` otherwise.
-  - `rule.expr(key)` is the attribute's expression verbatim, an `orion.Expr`. Used as an
-    attribute value of a generated rule, an `orion.Expr` is copied into the BUILD file
+    literals), and a `generate.Expr` otherwise.
+  - `rule.expr(key)` is the attribute's expression verbatim, a `generate.Expr`. Used as an
+    attribute value of a generated rule, a `generate.Expr` is copied into the BUILD file
     unchanged, comments included.
   - `rule.private(key, default = None)` is the rule's private data (see below).
   - `rule.ownership(key, phase = "generate")` is the ownership query (see below), or
@@ -1632,7 +1687,7 @@ A rule whose kind no declared kind merges as has every attribute unmanaged. In
   `select_merge = "any"`, anything but a list plus at most one `select()`, such as a
   name or a list plus a name. `None` otherwise.
 - `kept_entries`: the entries marked `# keep` of the value's list and of its
-  `select()` branches, in file order, each a plain value or an `orion.Expr` (a label,
+  `select()` branches, in file order, each a plain value or a `generate.Expr` (a label,
   a name or an index expression counts as an entry), whatever the state.
 
 The state is what the merge does when the generated rule has the attribute. Without a
@@ -1657,7 +1712,7 @@ marks:
 | `"a",  # keep`, `"a",  # keep: <reason>`, `# keep` on the line above an entry | that entry |
 | `srcs =`, then `# keep` on a line of its own, then the value | the value itself, which the merge does not honour: the attribute is owned and the merge drops it; for a `mergeable` attribute the generated value comes back without the mark after resolution, and a `resolve` attribute stays out even when a value is generated |
 
-`# keeper` or `# keep it` is no mark. An `orion.Expr`'s `.keep` is whether the
+`# keeper` or `# keep it` is no mark. A `generate.Expr`'s `.keep` is whether the
 expression itself is marked, Gazelle's `rule.ShouldKeep` on it: Gazelle's Go fix
 `migrateLibraryEmbed` reads `rule.expr("library").keep`, the mark on the value, and
 moves `library = ":x",  # keep` to `embed` all the same.
@@ -1690,7 +1745,7 @@ moves `library = ":x",  # keep` to `embed` all the same.
   code and what it is about. What a callback prints and reports keeps its order.
 - In `configure` and `generate_rules`, `ctx.list_dir(rel)` (a directory's `files` and
   `dirs`, sorted, a symbolic link counting as a file, or `None`) and
-  `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
+  `ctx.read_build_file(path)` (a BUILD file as a `generate.BuildFile`, or `None`) read
   the file system as it is, without the walk's exclusions, for references that read
   it that way. Unlike `ctx.dir`, they see what `exclude` leaves out: Gazelle's Go
   language embeds an excluded directory's files that `//go:embed` patterns match,
@@ -1698,10 +1753,10 @@ moves `library = ":x",  # keep` to `embed` all the same.
   rules_python's `os.Stat` checks for `.pyi`, `__init__.py` and `conftest.py`
   files see them however the walk fares.
 
-**Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
-doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
+**Helpers.** `generate.glob.matches(pattern, path)` and `generate.glob.valid(pattern)` match
+doublestar globs as Gazelle does. A `generate.Expr` has `.source`, `.literal` (its plain
 value when it is a literal), `.list` (the entries of a list expression, each a plain
-value or an `orion.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entries),
+value or a `generate.Expr`, as Gazelle reads a `*bzl.ListExpr` whatever its entries),
 `.glob` (`patterns` and `excludes` of a `glob(...)` call, as Gazelle's
 `rule.ParseGlobExpr` reads them), `.concat` (the operands of a `+`), `.paren` (the
 expression inside parentheses) and `.keep`
@@ -1724,7 +1779,7 @@ expression inside parentheses) and `.keep`
     when first read (see `orion-extract`);
   - `ctx.build_file` (read-only);
   - `ctx.other_gen` and `ctx.other_empty`: the rules languages earlier in the run
-    generated and marked empty in this directory, as `orion.Rule`s with their private
+    generated and marked empty in this directory, as `generate.Rule`s with their private
     data;
   - `ctx.match(kind, name, attrs = {})`: the rule of `ctx.build_file` a generated rule
     would merge into, as the merge matches (name and kind, then `match_attrs`, then
@@ -1779,11 +1834,11 @@ expression inside parentheses) and `.keep`
       `imports` hook of the language that declares its kind, as Gazelle indexes a
       rule by its kind.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
-      `orion.Expr` values, `orion.Import(...)` placeholders, `orion.Select(branches)`
+      `generate.Expr` values, `generate.Import(...)` placeholders, `generate.Select(branches)`
       (a `select`; `+` concatenates it with lists and other selects, written as
       Gazelle writes its platform-specific values: keys sorted, `//conditions:default`
       last, a leading list one entry per line) and
-      `orion.Glob(include, exclude = [], allow_empty = False)`, a whole attribute
+      `generate.Glob(include, exclude = [], allow_empty = False)`, a whole attribute
       value only, for an attribute the kind merges only from a language declared with
       `generates_globs = True` (see [Glob values](#glob-values)).
       `None` leaves the attribute out.
@@ -1817,7 +1872,7 @@ expression inside parentheses) and `.keep`
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
     target of the directory (a name starting with `@` but holding no `//`, such as
     `@icons/logo.svg`, is a file), an absolute label (`//pkg:name`,
-    `@repo//pkg:name`) of a target in any package, or an `orion.Import`: a deferred
+    `@repo//pkg:name`) of a target in any package, or a `generate.Import`: a deferred
     provider, which provides whatever that import resolves to, resolved once in the
     declaring directory's scope and the same for every importer (see `ctx.find`). An
     import of one rule takes the rules that provide it before any provider declared
@@ -1849,7 +1904,7 @@ expression inside parentheses) and `.keep`
     `rule.squash_into(dst)` (`SquashRules`: the rule merged into `dst`, another rule
     of the file, and deleted; when a value cannot be squashed the run logs it and
     neither rule changes);
-  - its loads, each an `orion.Load` (`.name`, `.symbols`, `.index`):
+  - its loads, each a `generate.Load` (`.name`, `.symbols`, `.index`):
     `load.delete()`, `load.add(symbol)` and `load.remove(symbol)`;
   - `ctx.build_file.add_load(name, symbols, index = ...)` inserts a load before
     statement `index`.
@@ -1859,7 +1914,7 @@ expression inside parentheses) and `.keep`
 
 **`imports(ctx, rule)`**
 
-- Returns `orion.Indexed(imports = [orion.ImportSpec(lang, imp)], embeds = [...],
+- Returns `generate.Indexed(imports = [generate.ImportSpec(lang, imp)], embeds = [...],
   importable = ...)` for a rule of one of the language's kinds, or `None` when the rule
   cannot be imported.
 - `ctx` has `.rel`, `.config`, `.data`, `.label` (the rule's label) and `.files` (the
@@ -1875,7 +1930,7 @@ expression inside parentheses) and `.keep`
   holds the attributes `generate_rules` gave it, placeholders included, and its private
   data. Without the callback, the default chain replaces the rule's placeholders.
   Setting an attribute to `None` or `[]` removes it.
-- `ctx` is an `orion.RuleContext`: `.rel`, `.config`, `.data`, `.label`, `.files`,
+- `ctx` is a `generate.RuleContext`: `.rel`, `.config`, `.data`, `.label`, `.files`,
   `ctx.dir(rel)` and `.language` (the language's `.name` and its `.skip` and
   `.fallback` callbacks, or None), with the primitives the chain's steps are built
   on as methods, so a
@@ -1885,7 +1940,7 @@ expression inside parentheses) and `.keep`
     effect gives the import, or `None`;
   - `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")`:
     the indexed rules of this language, or of language `provider`, that provide it, as
-    `orion.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
+    `generate.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
     resolved, or one embedding it). JS finds `proto_library` rules with
     `provider = "proto"`. A deferred provider it meets is replaced by the rules its
     import resolves to, resolved by the core's fixed chain in the declaring
@@ -1910,13 +1965,13 @@ expression inside parentheses) and `.keep`
     `"ignore"` for an optional import;
   - `ctx.find_lacking(lang, imp, provider = None)`: the generated rules of this
     language, or of `provider`, declared to provide the import through a file
-    (`orion.Symbol(..., file = ...)`) that the rule, as merged, lacks in every
+    (`generate.Symbol(..., file = ...)`) that the rule, as merged, lacks in every
     attribute the generated rule lists it in (see
-    [Index and resolve](#index-and-resolve)), as `orion.FindResult`s with `.lacks`,
+    [Index and resolve](#index-and-resolve)), as `generate.FindResult`s with `.lacks`,
     the file, and `.lacks_in`, those attributes, each a struct of `attr`, `kept_by`
     (`"attr"`, `"rule"` or `"value"`, as `rule.ownership` says, or None when the
     kind does not merge the attribute) and `value`, the merged value as an
-    `orion.Expr`. JS reports an import of such a file, saying why the rule lacks
+    `generate.Expr`. JS reports an import of such a file, saying why the rule lacks
     it, rather than resolving it to the raw file;
   - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the
     languages enabled in the directory report, in run order, with `.self_import` set
@@ -1933,7 +1988,7 @@ expression inside parentheses) and `.keep`
 **`skip(ctx, imp)`** and **`fallback(ctx, imp)`**
 
 - Steps 1 and 6 of the default chain, called by `resolution.skip` and
-  `resolution.fallback` with the `resolve` ctx and the `orion.Import`. `skip`
+  `resolution.fallback` with the `resolve` ctx and the `generate.Import`. `skip`
   returns whether the import needs no label; `fallback` returns a label, a list of
   labels, or None.
 
@@ -1941,7 +1996,7 @@ expression inside parentheses) and `.keep`
 
 - Run once per run, every language's in run order: before the walk, before
   resolution, and after the files are emitted (not when the run failed). `ctx` is an
-  `orion.LifecycleContext` with `.config`, the language's root directive values, and
+  `generate.LifecycleContext` with `.config`, the language's root directive values, and
   `.failing`, the messages of the errors of severity `failing` the language has
   reported so far, in run order (see [Errors](#errors)).
 
@@ -1953,7 +2008,7 @@ Python and C++ read it to generate their `*_proto_library` rules. In Orion:
   attributes. It never reaches the BUILD file and is not indexed.
 - Within a directory, languages run in run order, and each later language sees the
   rules (with their private data) as `ctx.other_gen` and `ctx.other_empty`. Run order
-  is the one [Registration](#registration) describes, `orion_language_order` or
+  is the one [Registration](#registration) describes, `generate_language_order` or
   declaration order, so proto goes before the languages that read it.
 - The generating language's own `resolve` reads it from `rule.private(key)`; that is
   where Gazelle's `GenerateResult.Imports` goes, under `_gazelle_imports`.
@@ -1968,17 +2023,17 @@ Python and C++ read it to generate their `*_proto_library` rules. In Orion:
 its apparent name in `MODULE.bazel`. Where `MODULE.bazel` gives the module no apparent
 name, the kind's `workspace_repo` names the repository instead, as aspect-gazelle's
 Kotlin `ApparentLoads` falls back to `io_bazel_rules_kotlin`
-(`orion.kind(..., loaded_from = "@rules_kotlin//kotlin:jvm.bzl", workspace_repo =
+(`generate.kind(..., loaded_from = "@rules_kotlin//kotlin:jvm.bzl", workspace_repo =
 "io_bazel_rules_kotlin")`); without one, Gazelle's own WORKSPACE names for `gazelle`,
 `protobuf` and `rules_go` apply, and any other module keeps its name. The symbol loaded
 is the kind's name up to its first `.`, so `selects.config_setting_group` loads
 `selects`.
 
-**Selects.** `orion.kind(..., select_merge = "any")` merges the kind's resolved
+**Selects.** `generate.kind(..., select_merge = "any")` merges the kind's resolved
 `select()` values as gazelle_cc does, on any constraint labels; the default,
 `"platforms"`, merges them as Gazelle's platform strings (see Merge).
 
-**Directives.** Every `orion.directive.*` constructor takes `gazelle_prefix` (default
+**Directives.** Every `generate.directive.*` constructor takes `gazelle_prefix` (default
 `False`). Set it to `True` only for a directive a reference generator defines, with that
 generator's name and meaning: the directive is then read under `# gazelle:` as well as
 `# aspect:`. Without it the directive is Orion-only, and `# gazelle:` spelling it is an
@@ -2000,37 +2055,39 @@ into `go_proto_compilers` and `go_grpc_compilers`; the table is
 
 **`find(ctx, lang, imp)`**
 
-- Gazelle's `Finder`: `lang` is the language resolving, `imp` an `orion.ImportSpec`.
-  Returns a list of `orion.FindResult(label, embeds = [...])`, labels absolute.
-- `ctx` is an `orion.RuleContext` of the rule being resolved, with the finding
+- Gazelle's `Finder`: `lang` is the language resolving, `imp` a `generate.ImportSpec`.
+  Returns a list of `generate.FindResult(label, embeds = [...])`, labels absolute.
+- `ctx` is a `generate.RuleContext` of the rule being resolved, with the finding
   language's own `.config` and `.data` in its directory; its `ctx.override` looks up
   directives for the finding language's rules.
 - Called through `ctx.finders`, never by the core directly. Proto's finds the Go
   packages of the well-known protos for Go; buf's maps a proto import nothing indexes
   to the `buf_dependencies` repository of the nearest `buf.yaml`.
 
-### The `@orion//` library
+### The `@aspect//generate/` library
 
-AXL, compiled into the CLI, and loaded by extensions and drivers alike:
+AXL, compiled into the CLI, and loaded by languages and drivers alike. The sources
+live in the builtin `@aspect//` tree (`crates/aspect-cli/src/builtins/aspect/generate/`),
+at the path a language loads them by:
 
 | File | Exports |
 | --- | --- |
-| `@orion//paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
-| `@orion//labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
-| `@orion//naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
-| `@orion//resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
-| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect generate` runs |
+| `@aspect//generate/paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
+| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
+| `@aspect//generate/naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
+| `@aspect//generate/resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
+| `@aspect//generate/driver.axl` | `fix_update(run)`: the pipeline `aspect generate` runs |
 
 ### Drivers
 
-A driver is an AXL function of an `orion.Run`, evaluated with the globals and load
-rules of extension files. `fix_update` of `@orion//driver.axl` is the default; a task
-runs another with `ctx.aspect.orion.run(..., driver = "<file>.axl:<function>")`, the
+A driver is an AXL function of a `generate.Run`, evaluated with the globals and load
+rules of extension files. `fix_update` of `@aspect//generate/driver.axl` is the default; a task
+runs another with `ctx.aspect.generate.run(..., driver = "<file>.axl:<function>")`, the
 file relative to the repository root. The stages are in Pipeline.
 
 ### Placeholders
 
-`orion.Import(lang, imp, optional = False, multiple = False, ancestor = False, src = None)`
+`generate.Import(lang, imp, optional = False, multiple = False, ancestor = False, src = None)`
 
 - Used in attribute values. The default chain replaces it with labels as written in
   the rule's package.
@@ -2040,7 +2097,7 @@ file relative to the repository root. The stages are in Pipeline.
   package and its ancestors (see Index and resolve); `multiple` and `ancestor`
   exclude each other.
 
-`orion.Symbol(lang, imp, file = None)`
+`generate.Symbol(lang, imp, file = None)`
 
 - Used in `provides`.
 - `file`, a path relative to the package, is the file `imp` names the rule by: the
@@ -2149,7 +2206,7 @@ the reference's messages by cause (see Gates).
 | `core/map-kind` | a `map_kind` or `alias_kind` chain cannot be followed |
 | `core/extract` | an extraction fails on a file |
 | `core/fix-edit` | a `fix` callback's edit cannot be applied |
-| `core/undeclared-glob` | an `orion.Glob` value from a language not declared with `generates_globs` |
+| `core/undeclared-glob` | a `generate.Glob` value from a language not declared with `generates_globs` |
 | `core/invalid-label` | a callback names an invalid label |
 | `core/kind-change-refused` | an existing rule cannot take a generated rule's kind (see Kind change) |
 | `core/emit` | a file cannot be written |
@@ -2159,7 +2216,7 @@ the reference's messages by cause (see Gates).
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
 | `<lang>/duplicate-rule` | the merge appended a rule of the language beside another rule of its name, which Bazel rejects, at severity failing; for proto, two proto packages of a directory (in file mode, two files) would generate one rule name, a critical error (see [Known differences](#known-differences)) |
-| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@orion//resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
+| `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@aspect//generate/resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |
 | `js/unknown-dependency` | an import resolves to nothing (`js_validate_import_statements error`) |
 | `js/provider-lacks-file` | an import's provider, as merged, lacks the imported file |
@@ -3509,7 +3566,7 @@ runs over a fixed set of tier-2 repositories:
   translated as the harness translates them.
 - Wall time, user and system time, peak RSS and the load average per run, and
   whether the run wrote the expected BUILD files; only identical runs count.
-- `ORION_TIMINGS=1` makes a run report each stage's wall time, each language's
+- `ASPECT_GENERATE_TIMINGS=1` makes a run report each stage's wall time, each language's
   callback time per hook and its `ctx.data` handling time, and the extraction
   cache's counts (`tier2 bench --timings` records it per run).
 

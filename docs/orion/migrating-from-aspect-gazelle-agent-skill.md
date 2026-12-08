@@ -5,7 +5,7 @@ the procedure of the guide "Migrating from aspect-gazelle to `aspect generate`" 
 a form an agent can follow without judgement calls, and it says when to stop and
 hand the work back to a person.
 
-It tracks Orion's AXL extension API **version 0**, which may still change until
+It tracks the generate language API **version 0**, which may still change until
 version 1 is frozen.
 
 ## Setting it up
@@ -23,8 +23,9 @@ Pick one:
   name: aspect-generate-migrate
   description: >
     Migrate a repository's BUILD file generation from Gazelle or aspect-gazelle
-    to `aspect generate` on Orion, rewriting aspect-gazelle Starlark orion
-    extensions (`aspect.orion_extension`) to Orion's AXL API. Trigger when the
+    to `aspect generate`, rewriting aspect-gazelle Starlark orion extensions
+    (`aspect.orion_extension`) to generate languages in AXL
+    (`generate.language`). Trigger when the
     user asks to move off Gazelle or aspect-gazelle, or to port an orion
     extension.
   ---
@@ -35,7 +36,7 @@ Pick one:
 ## Migrating to `aspect generate`
 
 You are moving a repository's BUILD file generation to `aspect generate`, which runs
-Orion and the language extensions its `MODULE.aspect` declares. Work in small,
+the generate languages its `MODULE.aspect` files declare. Work in small,
 reviewable commits. Never edit a generated BUILD file by hand to make a check pass.
 
 ### Preconditions
@@ -60,10 +61,10 @@ Check each one. If any fails, stop and report which.
 2. **Rewrite each extension file** in place, keeping its path, with the table below.
    For each file:
    1. Replace `aspect.orion_extension(id = "<id>", ...)` with an exported
-      `<name> = orion.language(name = "<name>", api = 0, ...)`, where `<name>` is
+      `<name> = generate.language(name = "<name>", api = 0, ...)`, where `<name>` is
       `<id>` with every `-` turned into `_` and that matches `[a-z][a-z0-9_]*`.
-   2. Add `load("@orion//orion.axl", "orion")` at the top, plus
-      `load("@orion//resolve.axl", "resolution")` and `load("@orion//paths.axl",
+   2. Add `load("@aspect//generate/api.axl", "generate")` at the top, plus
+      `load("@aspect//generate/resolve.axl", "resolution")` and `load("@aspect//generate/paths.axl",
       "paths")` when used.
    3. Move every `aspect.gazelle_rule_kind` into `kinds = [...]`. Give a kind
       declared without `NonEmptyAttrs` `non_empty = []`.
@@ -71,7 +72,7 @@ Check each one. If any fails, stop and report which.
       `ctx.data` writes and `ctx.properties.is_local` checks into a `configure`
       callback. Move every other per-directory choice into `generate_rules`: where
       `prepare` built globs from `ctx.rel` or a directive, declare one group that
-      claims every candidate and keep the files `orion.glob.matches` accepts.
+      claims every candidate and keep the files `generate.glob.matches` accepts.
    5. Rename `declare` to a `generate_rules` callback; fold `analyze` into it.
    6. If the extension emits any `aspect.Import`, add a `resolve` callback whose body
       is exactly
@@ -87,7 +88,7 @@ Check each one. If any fails, stop and report which.
 
 4. **Declare the extensions.** In the root `MODULE.aspect`, after the dependencies
    of step 3, add one line per rewritten file:
-   `use_orion_language("<path from the repository root>", "<exported name>", ...)`,
+   `use_generate_language("<path from the repository root>", "<exported name>", ...)`,
    naming every language the file exports. Do not declare a file that is only
    loaded by others. aspect-gazelle ran its orion extensions after its other
    languages, and the run order decides where new rules land in a BUILD file, so
@@ -95,7 +96,7 @@ Check each one. If any fails, stop and report which.
 
    Then run `aspect setup generate <the generator target CI runs>`. It writes the
    `# aspect:` directives that replace the rule's arguments into the root BUILD
-   file, and an `orion_language_order([...])` call that lists every language in
+   file, and an `generate_language_order([...])` call that lists every language in
    the old generator's order, extensions last, into the root `MODULE.aspect`; it
    prints the `aspect generate` command to use from then on (with `--fix` for a
    `fix` command). Keep the call: it is the one place the run order is stated, and
@@ -123,43 +124,43 @@ Check each one. If any fails, stop and report which.
 
 ### Mapping
 
-| aspect-gazelle | AXL API |
+| aspect-gazelle | Generate language API |
 | --- | --- |
-| `aspect.orion_extension(id = "a-b", prepare, analyze, declare, properties)` | `a_b = orion.language(name = "a_b", api = 0, configure, generate_rules, resolve, directives, ...)` |
-| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = ...)` | `use_orion_language("<file>", "<name>")` in `MODULE.aspect` |
-| `aspect.gazelle_rule_kind(k, {From, NonEmptyAttrs, MergeableAttrs, ResolveAttrs})` | `orion.kind(name = k, loaded_from, non_empty, mergeable, resolve)` |
-| a kind without `NonEmptyAttrs` | `orion.kind(..., non_empty = [])` |
-| `aspect.gazelle_rule_kind("filegroup", ...)` | `orion.kind(name = "filegroup", ...)` |
-| an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `orion.kind` |
+| `aspect.orion_extension(id = "a-b", prepare, analyze, declare, properties)` | `a_b = generate.language(name = "a_b", api = 0, configure, generate_rules, resolve, directives, ...)` |
+| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = ...)` | `use_generate_language("<file>", "<name>")` in `MODULE.aspect` |
+| `aspect.gazelle_rule_kind(k, {From, NonEmptyAttrs, MergeableAttrs, ResolveAttrs})` | `generate.kind(name = k, loaded_from, non_empty, mergeable, resolve)` |
+| a kind without `NonEmptyAttrs` | `generate.kind(..., non_empty = [])` |
+| `aspect.gazelle_rule_kind("filegroup", ...)` | `generate.kind(name = "filegroup", ...)` |
+| an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind` |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
-| `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `orion.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
-| `SourceFiles("a")` matching only the package's own `a` | `orion.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
-| sources chosen per directory in `prepare` (globs from `ctx.rel` or a directive) | one group claiming every candidate, filtered in `generate_rules` with `orion.glob.matches(glob, src.path)` |
+| `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
+| `SourceFiles("a")` matching only the package's own `a` | `generate.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
+| sources chosen per directory in `prepare` (globs from `ctx.rel` or a directive) | one group claiming every candidate, filtered in `generate_rules` with `generate.glob.matches(glob, src.path)` |
 | `dir(ctx.sources)`, `getattr(ctx.sources, g)`, `len(ctx.sources)` over named groups | the group names `configure` kept in `ctx.data`, the files each matched; `len` counted every group's sources together |
 | unnamed sources, `for f in ctx.sources` | a named group, `for f in ctx.sources.<group>` |
-| `aspect.RegexQuery(expression, filter, content_filter)` | `orion.extract.regex(pattern, filter =, prefilter =)`; `.captures[n]` becomes `.named[n]` |
-| `aspect.AstQuery(query, grammar, filter)` | `orion.extract.ast(grammar, query, filter =)`; `.captures[n]` becomes `.captures[n][0].text` |
-| `aspect.RawQuery()` | `orion.extract.raw()` |
-| `aspect.JsonQuery(q)` / `YamlQuery(q)` | `orion.extract.jsonc()` / `yaml_document()` plus the query written in AXL over `.value` |
+| `aspect.RegexQuery(expression, filter, content_filter)` | `generate.extract.regex(pattern, filter =, prefilter =)`; `.captures[n]` becomes `.named[n]` |
+| `aspect.AstQuery(query, grammar, filter)` | `generate.extract.ast(grammar, query, filter =)`; `.captures[n]` becomes `.captures[n][0].text` |
+| `aspect.RawQuery()` | `generate.extract.raw()` |
+| `aspect.JsonQuery(q)` / `YamlQuery(q)` | `generate.extract.jsonc()` / `yaml_document()` plus the query written in AXL over `.value` |
 | plain-text `content_filter` | `prefilter` |
 | `file.query_results[q]` | `src.extracted.<q> or []` |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
 | `ctx.targets.remove(n)` / `remove(n, kind)` | `ctx.targets.empty(kind or <kind of rule n>, n)`, only when `ctx.build_file.rules` has a rule named `n` |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
-| `aspect.Symbol(id = i, provider = p)` | `orion.Symbol(p, i)` |
-| `aspect.Import(id = i, provider = p, ...)` | `orion.Import(p, i, ...)` |
-| `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [orion.Symbol(p, i)])` |
-| `ctx.add_symbol(i, p, aspect.Label(pkg = other, name = n))` | `ctx.targets.provide("//other:n", [orion.Symbol(p, i)])` |
-| `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(orion.Import(...), [orion.Symbol(p, i)])` |
-| `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@orion//labels.axl` |
-| `aspect.Property(type, default)`, `ctx.properties.p` | `directives = {"p": orion.directive.string(gazelle_prefix = True)}` (or `bool`, `list`, `enum`), `ctx.config.p` |
-| `aspect.Property(type = "[]string")` | `orion.directive.string(gazelle_prefix = True)`; in `configure`, `[d.value for d in ctx.directives if d.key == "p"]` into `ctx.data` when not empty |
+| `aspect.Symbol(id = i, provider = p)` | `generate.Symbol(p, i)` |
+| `aspect.Import(id = i, provider = p, ...)` | `generate.Import(p, i, ...)` |
+| `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [generate.Symbol(p, i)])` |
+| `ctx.add_symbol(i, p, aspect.Label(pkg = other, name = n))` | `ctx.targets.provide("//other:n", [generate.Symbol(p, i)])` |
+| `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(generate.Import(...), [generate.Symbol(p, i)])` |
+| `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@aspect//generate/labels.axl` |
+| `aspect.Property(type, default)`, `ctx.properties.p` | `directives = {"p": generate.directive.string(gazelle_prefix = True)}` (or `bool`, `list`, `enum`), `ctx.config.p` |
+| `aspect.Property(type = "[]string")` | `generate.directive.string(gazelle_prefix = True)`; in `configure`, `[d.value for d in ctx.directives if d.key == "p"]` into `ctx.data` when not empty |
 | `ctx.properties.is_local(p)` | in `configure`: `[d for d in ctx.directives if d.key == "p"]`, kept in `ctx.data` |
 | `ctx.data[k] = v` in `prepare` | `ctx.data[k] = v` in `configure` only |
 | `ctx.has_file(name)` | `ctx.has_file(paths.join(ctx.rel, name))` |
-| `path.join`, `path.base` | `paths.join`, `paths.base` from `@orion//paths.axl` |
+| `path.join`, `path.base` | `paths.join`, `paths.base` from `@aspect//generate/paths.axl` |
 | `load("./x.star")`, `load("dir/x.star")` | `load("./x.axl")`, `load("dir/x.axl")` |
-| packages not updated, indexed implicitly | an `imports(ctx, rule)` callback returning `orion.Indexed(...)` |
+| packages not updated, indexed implicitly | an `imports(ctx, rule)` callback returning `generate.Indexed(...)` |
 | lazy indexing of import ids | `ctx.index_dirs([...])` in `generate_rules` |
 | `# gazelle:<p> <value>` for an extension property | unchanged, because the directive has `gazelle_prefix = True` |
 
@@ -183,14 +184,16 @@ When the first command prints a diff, classify every hunk:
 
 When `aspect generate` exits 1 without a diff, read the error:
 
-- `orion.language: name ... must start with a lower-case letter`: rename per step 2.1.
+- `generate.language: name ... must start with a lower-case letter`: rename per step 2.1.
 - `kind ... is declared by no language of the run`: declare the kind, or add the
   module of the language that owns it.
 - `no rule provides import ...` or `resolves to several rules`: the old generator
   reported the same import; check the import id and provider against the mapping.
-- `gazelle:<directive>` refused as Orion-only: the directive is an extension's;
-  set `gazelle_prefix = True` on its declaration.
-- `needs Orion extension API`: stop.
+- ``gazelle:<directive> is a directive of `aspect generate`, which Gazelle does not define``:
+  the directive is an extension's; set `gazelle_prefix = True` on its declaration.
+- ``a generate language can load only `@aspect//generate/...` and its own module's files``:
+  a load reaches another module; see Stop conditions.
+- `needs generate language API`: stop.
 
 ### Stop conditions
 
@@ -201,12 +204,12 @@ file, the construct and the command output when:
   another extension provides: a deferred provider resolves through its own
   language's index only;
 - an extension uses `aspect.TomlQuery`, or an `aspect.AstQuery` over a language whose
-  grammar `orion.extract.ast` refuses (`no grammar "<name>"`);
-- an extension loads a file through `@<module>//`;
+  grammar `generate.extract.ast` refuses (`no grammar "<name>"`);
+- an extension loads a file through `@<module>//` other than `@aspect//generate/`;
 - a language the repository needs has no AXL module (for example Java);
 - a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;
-- `aspect generate` reports `needs Orion extension API` or any error the table above
+- `aspect generate` reports `needs generate language API` or any error the table above
   does not name;
 - making a check pass would need a hand edit of a generated BUILD file, or of the
   expected output of a test.
