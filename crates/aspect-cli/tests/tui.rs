@@ -1446,13 +1446,29 @@ fn a_task_run_is_traced_as_execute_task() {
 
 /// Tasks for driving the TUI itself, no Bazel among them: `lines` prints
 /// three lines and exits with `--code`; `waits` waits until stopped (a
-/// `sleep` child of its own it reports the pid of), then exits 1;
-/// `slow_stop` takes 7s to stop once asked; `many` prints 60 lines;
+/// shell child of its own whose SIGINT trap writes `int.mark`), then exits
+/// 1; `slow_stop` takes 7s to stop once asked; `many` prints 60 lines;
 /// `gated` waits for a `gate` file in its folder, removes it, then prints
 /// 30 lines; `term` needs the terminal, takes a `--note` it ignores, and
 /// prints what it ran with.
+///
+/// `waits` and `slow_stop` print `waiting for a stop` only once their
+/// child has set its traps and written its pid (`waits.pid`, `slow.pid`)
+/// through a temp file and a rename: a stop sent sooner could end the
+/// child before its traps are set.
 const DRIVEN: &str = r#"
 load("@std//time.axl", "sleep")
+
+# A shell's pid, written to the file "$0" names through a rename; goes
+# after the shell's traps.
+_WRITE_PID = "echo $$ > \"$0.tmp\"; mv \"$0.tmp\" \"$0\"; "
+
+def _await_file(ctx, path):
+    for _ in range(3000):
+        if ctx.std.fs.exists(path):
+            return
+        sleep(20)
+    fail("%s never written" % path)
 
 def _lines(ctx):
     for i in range(3):
@@ -1463,9 +1479,9 @@ lines = task(implementation = _lines, summary = "x", args = {"code": args.string
 
 def _waits(ctx):
     here = ctx.std.env.current_dir()
-    script = 'trap "echo trapped > %s/int.mark; exit 0" INT; while :; do sleep 0.1; done' % here
-    child = ctx.std.process.command("sh").args(["-c", script]).spawn()
-    ctx.std.fs.write(here + "/sleep.pid", str(child.id()))
+    script = 'trap "echo trapped > %s/int.mark; exit 0" INT; ' % here + _WRITE_PID + "while :; do sleep 0.1; done"
+    child = ctx.std.process.command("sh").args(["-c", script, here + "/waits.pid"]).spawn()
+    _await_file(ctx, here + "/waits.pid")
     print("waiting for a stop")
     child.wait()
     return 1
@@ -1476,7 +1492,10 @@ def _slow_stop(ctx):
     # Asked to stop, it goes on until its body is ended (5s, with a child
     # alive that stops for no signal), then its defer takes 2s more: 7s.
     ctx.defer(sleep, 2000)
-    ctx.std.process.command("sh").args(["-c", "trap '' INT TERM; exec sleep 8"]).spawn(cancellation = ctx.cancellation.new())
+    pid_file = ctx.std.env.current_dir() + "/slow.pid"
+    script = "trap '' INT TERM; " + _WRITE_PID + "exec sleep 8"
+    ctx.std.process.command("sh").args(["-c", script, pid_file]).spawn(cancellation = ctx.cancellation.new())
+    _await_file(ctx, pid_file)
     print("waiting for a stop")
     for _ in range(600):
         sleep(100)
@@ -2079,8 +2098,8 @@ fn ctrl_c_stops_the_run_going() {
         let dir = with_task(DRIVEN);
         let mut s = Session::start(dir.path(), &["waits", "--tui"], &[]);
         s.wait_for("waiting for a stop", 30);
-        let pid: i32 = std::fs::read_to_string(dir.path().join("sleep.pid"))
-            .expect("sleep.pid")
+        let pid: i32 = std::fs::read_to_string(dir.path().join("waits.pid"))
+            .expect("waits.pid")
             .trim()
             .parse()
             .expect("pid");
@@ -2176,8 +2195,8 @@ fn tui_told_to_stop_stops_its_run() {
         &[("TMPDIR", tmp.to_str().expect("utf-8"))],
     );
     s.wait_for("waiting for a stop", 30);
-    let pid: i32 = std::fs::read_to_string(dir.path().join("sleep.pid"))
-        .expect("sleep.pid")
+    let pid: i32 = std::fs::read_to_string(dir.path().join("waits.pid"))
+        .expect("waits.pid")
         .trim()
         .parse()
         .expect("pid");
@@ -2222,6 +2241,14 @@ fn tui_waits_for_a_run_slow_to_stop() {
     s.wait_for("│ ⬢ aspect", 30);
     s.keys("slow-stop\r");
     s.wait_for("waiting for a stop", 30);
+    let _cleanup = common::KillIfRunning {
+        pid: std::fs::read_to_string(dir.path().join("slow.pid"))
+            .expect("slow.pid")
+            .trim()
+            .parse()
+            .expect("pid"),
+        command: "sleep 8",
+    };
     let asked = Instant::now();
     s.signal(libc::SIGTERM);
     let (code, written) = s.exit(30);
@@ -2904,8 +2931,8 @@ fn tui_whose_terminal_closes_stops_its_run() {
     s.wait_for("│ ⬢ aspect", 30);
     s.keys("waits\r");
     s.wait_for("waiting for a stop", 30);
-    let pid: i32 = std::fs::read_to_string(dir.path().join("sleep.pid"))
-        .expect("sleep.pid")
+    let pid: i32 = std::fs::read_to_string(dir.path().join("waits.pid"))
+        .expect("waits.pid")
         .trim()
         .parse()
         .expect("pid");
@@ -4776,8 +4803,8 @@ fn a_run_opened_from_history_goes_back_to_it() {
     s.keys("q");
     s.wait_for("All tasks ·", 10);
     // Its end quits nothing either.
-    let pid: i32 = std::fs::read_to_string(dir.path().join("sleep.pid"))
-        .expect("sleep.pid")
+    let pid: i32 = std::fs::read_to_string(dir.path().join("waits.pid"))
+        .expect("waits.pid")
         .trim()
         .parse()
         .expect("pid");
