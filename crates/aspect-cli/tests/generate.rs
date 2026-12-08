@@ -15,8 +15,8 @@
 //! `aspect setup generate` moves a Gazelle target's arguments to root
 //! directives once and writes its language order to the root
 //! `MODULE.aspect`, counting the languages a module declares from the orion
-//! extension files an `aspect_gazelle` rule lists as ones it runs, after its
-//! other languages. Languages run in the order the root `MODULE.aspect`'s
+//! extension files an `aspect_gazelle` rule lists as ones it runs, where it
+//! lists `orion` or else after its other languages. Languages run in the order the root `MODULE.aspect`'s
 //! `generate_language_order` lists, which must name each once and which only the
 //! root may set, or else in declaration order, the root's own languages among
 //! its dependencies'; `--lang` and a watch session keep that order, and
@@ -625,6 +625,39 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     assert!(
         out.contains("other is configured but //:gazelle does not run it"),
         "{out}"
+    );
+}
+
+/// A target that lists aspect-gazelle's extension host `orion` among its
+/// languages runs its extensions there, so the ported language takes that
+/// place, and `orion` itself is no language a module must declare.
+#[test]
+fn setup_generate_puts_the_ported_extensions_where_the_rule_lists_orion() {
+    let ported = "load(\"@aspect//generate/api.axl\", \"generate\")\nported = generate.language(name = \"ported\", api = 0)\n";
+    let mut files = vec![
+        (
+            "MODULE.aspect",
+            "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\nuse_generate_language(\"tools/ported.axl\", \"ported\")\n",
+        ),
+        ("MODULE.bazel", ""),
+        (
+            "BUILD.bazel",
+            "aspect_gazelle(name = \"gazelle\", languages = [\"orion\", \"visibility_extension\"], extensions = [\"//tools:ported.axl\"])\n",
+        ),
+        ("tools/ported.axl", ported),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "generate", "//:gazelle"],
+        &["MODULE.aspect"],
+    );
+    assert_ok(&output);
+    assert!(
+        read[0].as_deref().is_some_and(|m| m.ends_with(
+            "\n\ngenerate_language_order([\n    \"ported\",\n    \"visibility\",\n])\n"
+        )),
+        "{read:?}"
     );
 }
 

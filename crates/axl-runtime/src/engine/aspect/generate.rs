@@ -393,8 +393,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// target runs that no module declares. A language a module declares
     /// from one of the target's aspect-gazelle orion extension files
     /// (`extensions`, or `ORION_EXTENSIONS` in its `env`), as its port in
-    /// place, counts as one the target runs, after its other languages, in
-    /// the order of those files, as aspect-gazelle runs them. Returns a
+    /// place, counts as one the target runs, in the order of those files, at
+    /// the place of aspect-gazelle's extension host `orion` among the
+    /// target's languages, or after them when it does not list it, as
+    /// aspect-gazelle runs them. Returns a
     /// struct with `problems` (what stood in the way), `notes` (configured
     /// languages the target does not run, and where `aspect generate`
     /// behaves otherwise than the target's generator), `directives`
@@ -440,25 +442,26 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         let missing: Vec<&str> = m
             .languages
             .iter()
-            .filter(|l| !configured.contains(l))
+            .filter(|l| *l != EXTENSION_HOST && !configured.contains(l))
             .map(String::as_str)
             .collect();
         if !missing.is_empty() {
+            let extensions: Vec<&str> = m
+                .extensions
+                .iter()
+                .map(String::as_str)
+                .filter(|e| *e != EXTENSION_HOST)
+                .collect();
             problems.push(format!(
                 "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
                 missing.join(", "),
-                m.extensions.join(", ")
+                extensions.join(", ")
             ));
         }
-        let mut reference: Vec<String> = m
-            .languages
-            .iter()
-            .filter(|l| configured.contains(l))
-            .cloned()
-            .collect();
+        let mut ported_languages = Vec::new();
         for f in &extension_files {
             for (_, module, file) in ported.iter().filter(|(p, _, _)| p == f) {
-                reference.extend(
+                ported_languages.extend(
                     loaded
                         .iter()
                         .filter(|l| l.module == *module && l.file == *file)
@@ -466,6 +469,15 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 );
             }
         }
+        let mut reference: Vec<String> = Vec::new();
+        for l in &m.languages {
+            if l == EXTENSION_HOST {
+                reference.append(&mut ported_languages);
+            } else if configured.contains(l) {
+                reference.push(l.clone());
+            }
+        }
+        reference.append(&mut ported_languages);
         let mut seen = std::collections::HashSet::new();
         reference.retain(|l| seen.insert(l.clone()));
         let now = match &declared.order {
@@ -664,6 +676,11 @@ fn register_types(globals: &mut GlobalsBuilder) {
 pub fn register_globals(globals: &mut GlobalsBuilder) {
     register_types(globals);
 }
+
+/// aspect-gazelle's language that runs its orion extension files: a target
+/// that lists it runs them at its place, one that does not after its other
+/// languages. It is no generate language; the ports of the files replace it.
+const EXTENSION_HOST: &str = "orion";
 
 /// `path` with symbolic links resolved, or as written when it does not
 /// resolve, so two paths of one file compare equal.

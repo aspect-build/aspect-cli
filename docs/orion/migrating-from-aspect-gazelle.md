@@ -518,7 +518,8 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    rule runs is not declared, or when an argument has no equivalent. A language a
    module declares from a file an `aspect_gazelle` rule's `extensions` lists (or
    its `env`'s `ORION_EXTENSIONS`), rewritten in place, counts as one the rule
-   runs, after its other languages, as aspect-gazelle runs it.
+   runs, where the rule lists aspect-gazelle's `orion` language or else after its
+   other languages, as aspect-gazelle runs it.
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
