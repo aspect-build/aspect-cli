@@ -1082,8 +1082,8 @@ fn setup_generate_refuses_enable_languages_beside_a_gazelle_binary() {
 
 /// aspect-gazelle's runner reads its `--progress` and `--cache` options,
 /// which change nothing it generates, so setup leaves them out of an
-/// aspect-gazelle rule, and stops on them for a `gazelle_binary`, which
-/// does not read them.
+/// aspect-gazelle rule, or a `gazelle` that names the runner binary, and
+/// stops on them for a `gazelle_binary`, which does not read them.
 #[test]
 fn setup_generate_leaves_out_only_the_runner_options_the_runner_reads() {
     let build = "aspect_gazelle(\n    name = \"gazelle\",\n    extra_args = [\n        \"--progress\",\n        \"--cache=watchman\",\n        \"-exclude=gen\",\n    ],\n    languages = [\"visibility_extension\"],\n)\n";
@@ -1105,6 +1105,13 @@ fn setup_generate_leaves_out_only_the_runner_options_the_runner_reads() {
     );
     assert!(!out.contains("not a flag Gazelle"), "{out}");
     assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), Some(build)]);
+
+    let build = "gazelle(\n    name = \"gazelle\",\n    args = [\n        \"--progress\",\n        \"-exclude=gen\",\n    ],\n    env = {\"ENABLE_LANGUAGES\": \"visibility_extension\"},\n    gazelle = \"@aspect_gazelle_runner//bin/gazelle\",\n)\n";
+    let (output, out, read) =
+        setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert_eq!(read[1], Some(format!("# aspect:exclude gen\n\n{build}")));
+    assert!(!out.contains(".gitignore"), "{out}");
 }
 
 /// A failure after the run order is worked out, here a root

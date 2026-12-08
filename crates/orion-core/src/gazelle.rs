@@ -18,9 +18,10 @@
 //!   equivalent rather than read it as its default.
 //! - [`languages`] are the Orion languages it runs: an `aspect_gazelle` rule's
 //!   `languages`, an `ENABLE_LANGUAGES` entry in the rule's `env` for a
-//!   binary that reads it, or the `languages` of the `gazelle_binary` of this
-//!   repository its `gazelle` attribute names (bazel-gazelle's
-//!   `DEFAULT_LANGUAGES` when it names none), and
+//!   binary that reads it (aspect-gazelle's runner, which its `gazelle`
+//!   attribute may name too, or one setup cannot tell), or the `languages`
+//!   of the `gazelle_binary` of this repository its `gazelle` attribute
+//!   names (bazel-gazelle's `DEFAULT_LANGUAGES` when it names none), and
 //!   [`Migration::extension_files`] the aspect-gazelle orion extension files
 //!   it runs, which the languages ported in place replace.
 //! - [`runner_args`] are its arguments as bazel-gazelle's runner script
@@ -703,9 +704,9 @@ fn eval_list(x: &Expr, named: Option<(&str, &[&str])>) -> Option<Vec<String>> {
 /// [`unread_languages`]), when the rule sets `ENABLE_LANGUAGES`,
 /// `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` for a binary that ignores
 /// them, so the target runs neither the languages nor the extension files
-/// they name, or when setup cannot tell what binary runs it and the rule
-/// sets no `ENABLE_LANGUAGES`, or sets it empty, which runs the same
-/// defaults.
+/// they name, or when aspect-gazelle's runner, or a binary setup cannot
+/// tell, runs it and the rule sets no `ENABLE_LANGUAGES`, or sets it empty,
+/// on which the runner runs the defaults of its version.
 pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<String>> {
     if let Some(attr) = unread_languages(rule) {
         bail!("{}", unread_message(rule, attr).expect("setup reads it"));
@@ -733,10 +734,10 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
         }
     }
     let labels = match (bin, env(rule, "ENABLE_LANGUAGES")) {
-        (Binary::Other(_), Some(langs)) if langs.is_empty() => bail!(
+        (Binary::Runner | Binary::Other(_), Some(langs)) if langs.is_empty() => bail!(
             "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
         ),
-        (Binary::Other(_), Some(langs)) => {
+        (Binary::Runner | Binary::Other(_), Some(langs)) => {
             return langs
                 .split(',')
                 .map(|n| from_aspect_name(n).map_err(|e| anyhow::anyhow!("env ENABLE_LANGUAGES: {e}")))
@@ -745,9 +746,17 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
         (Binary::Built { what, languages }, _) => languages.with_context(|| {
             format!("{what}: languages is not written out literally, so setup cannot tell which languages the rule runs; write the labels out (bazel-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)")
         })?,
-        (Binary::Other(why), None) if rule.kind == "aspect_gazelle_runner" => bail!(
-            "{why}, so setup cannot tell which languages the rule runs; set ENABLE_LANGUAGES in its env"
-        ),
+        (Binary::Runner, None) => {
+            let runs = match rule.strings.get("gazelle") {
+                Some(bin) if !is_aspect_gazelle(rule) => {
+                    format!("gazelle {bin} is aspect-gazelle's runner, which runs")
+                }
+                _ => "aspect-gazelle's runner runs".to_owned(),
+            };
+            bail!(
+                "{runs} defaults of its version without ENABLE_LANGUAGES, so setup cannot tell which languages the rule runs; set ENABLE_LANGUAGES in its env"
+            )
+        }
         (Binary::Other(why), None) => bail!(
             "{why}, so setup cannot tell which languages the rule runs; name a gazelle_binary of this repository, or set ENABLE_LANGUAGES in the rule's env for aspect-gazelle's runner"
         ),
@@ -771,28 +780,49 @@ enum Binary {
         what: String,
         languages: Option<Vec<String>>,
     },
-    /// Another binary, such as aspect-gazelle's runner, or one setup cannot
-    /// tell; the string says what setup knows of it.
+    /// aspect-gazelle's runner, which reads `ENABLE_LANGUAGES`,
+    /// `ORION_EXTENSIONS` and its own options (see [`RUNNER_OPTIONS`]): what
+    /// an aspect-gazelle rule runs, or one of [`RUNNER_BINARIES`].
+    Runner,
+    /// A binary setup cannot tell; the string says what setup knows of it.
     Other(String),
 }
 
-/// What runs the languages of the rule `rule` of package `pkg`: the target
-/// its `gazelle` attribute names, followed through native aliases of this
+/// The repository of aspect-gazelle's source runner module.
+const RUNNER_REPO: &str = "aspect_gazelle_runner";
+
+/// The targets of [`RUNNER_REPO`] that are aspect-gazelle's runner binary,
+/// by package and name: its `go_binary` `//bin/gazelle`, and the alias
+/// `//:gazelle_prebuilt_bin` of it that the module's `aspect_gazelle_runner`
+/// runs. aspect-gazelle's prebuilt module has none: its
+/// `//:gazelle_prebuilt_bin` is an `aspect_gazelle_runner`, a script that
+/// passes the runner a command and `-mode` of its own ahead of its
+/// arguments.
+const RUNNER_BINARIES: [(&str, &str); 2] =
+    [("bin/gazelle", "gazelle"), ("", "gazelle_prebuilt_bin")];
+
+/// Whether the label `l` is one of [`RUNNER_BINARIES`], by the apparent name
+/// [`RUNNER_REPO`].
+fn is_runner_binary(l: &Label) -> bool {
+    !l.canonical
+        && l.repo == RUNNER_REPO
+        && RUNNER_BINARIES.contains(&(l.pkg.as_str(), l.name.as_str()))
+}
+
+/// What runs the languages of the rule `rule` of package `pkg`: for an
+/// aspect-gazelle rule, aspect-gazelle's runner; else the target its
+/// `gazelle` attribute names, followed through native aliases of this
 /// repository as far as they are literal, or without one, bazel-gazelle's
-/// own binary, the default of its `gazelle` and `gazelle_test` (an
-/// `aspect_gazelle_runner` runs aspect-gazelle's runner). Fails when a
-/// BUILD file it reads, or the `MODULE.bazel` that names this repository,
+/// own binary, the default of its `gazelle` and `gazelle_test`. Fails when
+/// a BUILD file it reads, or the `MODULE.bazel` that names this repository,
 /// cannot be read or does not parse.
 fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
     let default = || Binary::Built {
         what: "bazel-gazelle's own binary".to_owned(),
         languages: Some(DEFAULT_LANGUAGES.map(String::from).to_vec()),
     };
-    if rule.kind == "aspect_gazelle_runner" {
-        return Ok(Binary::Other(
-            "aspect-gazelle's runner runs defaults of its version without ENABLE_LANGUAGES"
-                .to_owned(),
-        ));
+    if is_aspect_gazelle(rule) {
+        return Ok(Binary::Runner);
     }
     if rule.opaque.contains("gazelle") {
         return Ok(Binary::Other(
@@ -824,6 +854,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
         {
             Ok(default())
         }
+        Target::OtherRepository(l) if is_runner_binary(&l) => Ok(Binary::Runner),
         Target::OtherRepository(_) => other("is a binary of another repository"),
         Target::Unknown => other("is an alias setup cannot follow"),
     }
@@ -897,7 +928,7 @@ fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
         "extensions" if aspect => "extensions: not a literal list of labels, so setup cannot tell which files the rule runs; write the labels out".to_owned(),
         "languages" if aspect => "languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)".to_owned(),
         "repo_config" if is_aspect_gazelle(rule) => "repo_config: not written out literally, so setup cannot read it; write it out".to_owned(),
-        "gazelle" if !aspect && !enabled => "gazelle: not written out literally, so setup cannot tell which languages the rule runs; write the gazelle_binary's label out".to_owned(),
+        "gazelle" if !aspect && !enabled => "gazelle: not written out literally, so setup cannot tell which languages the rule runs; write the label out".to_owned(),
         a if RUNNER_ATTRIBUTES.contains(&a) => {
             format!("{a}: not written out literally, so setup cannot read it; write it out")
         }
@@ -1293,32 +1324,31 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// The migration of the Gazelle target `target` (an absolute label) of the
 /// repository at `root`: what [`runner_args`] gives for its rule, as
 /// directives, flags and what has no equivalent, and, for a rule that runs
-/// Gazelle rather than aspect-gazelle (which honours `.gitignore` files by
-/// default too), [`GITIGNORE_NOTE`] unless its arguments turn `-gitignore`
-/// off. An attribute setup reads that is not written out literally has no
-/// equivalent (see [`unread_message`]), which leaves the languages unread
-/// when it is the one they come from ([`Migration::incomplete`]); so has an
-/// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an
-/// argument with a `$(...)` Bazel expands, an `args` element of the prebuilt
-/// module's `aspect_gazelle_runner`, a rule whose `args` Bazel splits into
-/// words, that may not be one word as written (see [`reads_as_written`];
-/// bazel-gazelle's `gazelle` passes its `args` as `extra_args`, which Bazel
-/// passes as written), a directive value no line holds
-/// (see [`reads_back`]), an aspect-gazelle rule's `repo_config` other than
-/// [`GO_REPOSITORY_CONFIG`] under Bzlmod, a `-build_file_name` under which
-/// the target reads another root BUILD file than `aspect generate` (see
-/// [`root_build_file_problem`]), a root BUILD file the file system opens by
-/// a name the root does not hold (see [`root_build_file_alias`]), and a
-/// root BUILD file setup would create in place of the one Bazel reads (see
-/// [`root_build_file_shadow`]). The options aspect-gazelle's runner reads
-/// are left out for a rule that runs it, as `-mode` is, and have no
-/// equivalent for another (see [`runner_options`]). Fails
-/// when the target is not one of [`GAZELLE_RULES`], when its rule or the
-/// languages it runs cannot be read (see [`languages`]), when an extension
-/// is no label, when a BUILD file an extension label, or the `gazelle` of a
-/// rule with an aspect-gazelle runner option, is looked up in, or the
-/// `MODULE.bazel` its repository is, cannot be read or does not parse, or
-/// when the root cannot be listed.
+/// Gazelle rather than aspect-gazelle's runner (which honours `.gitignore`
+/// files by default too; see [`binary`]), [`GITIGNORE_NOTE`] unless its
+/// arguments turn `-gitignore` off. An attribute setup reads that is not
+/// written out literally has no equivalent (see [`unread_message`]), which
+/// leaves the languages unread when it is the one they come from
+/// ([`Migration::incomplete`]); so has an `env` entry other than
+/// `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)` Bazel
+/// expands, an `args` element of the prebuilt module's `aspect_gazelle_runner`,
+/// a rule whose `args` Bazel splits into words, that may not be one word as
+/// written (see [`reads_as_written`]; bazel-gazelle's `gazelle` passes its
+/// `args` as `extra_args`, which Bazel passes as written), a directive value no
+/// line holds (see [`reads_back`]), an aspect-gazelle rule's `repo_config`
+/// other than [`GO_REPOSITORY_CONFIG`] under Bzlmod, a `-build_file_name` under
+/// which the target reads another root BUILD file than `aspect generate` (see
+/// [`root_build_file_problem`]), a root BUILD file the file system opens by a
+/// name the root does not hold (see [`root_build_file_alias`]), and a root
+/// BUILD file setup would create in place of the one Bazel reads (see
+/// [`root_build_file_shadow`]). The options aspect-gazelle's runner reads are
+/// left out for a rule that runs it, as `-mode` is, and have no equivalent for
+/// another (see [`runner_options`]). Fails when the target is not one of
+/// [`GAZELLE_RULES`], when its rule or the languages it runs cannot be read
+/// (see [`languages`]), when an extension is no label, when a BUILD file an
+/// extension label or the rule's `gazelle` is looked up in, or the
+/// `MODULE.bazel` its repository is, cannot be read or does not parse, or when
+/// the root cannot be listed.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(root, target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -1389,7 +1419,8 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
             "the {other} command: aspect generate only updates BUILD files"
         )),
     }
-    let (rest, options) = runner_options(root, &pkg, &rule, target, rest, &mut m)?;
+    let bin = binary(root, &pkg, &rule)?;
+    let (rest, options) = runner_options(&rule, &bin, target, rest, &mut m);
     translate(
         root,
         &rest,
@@ -1412,7 +1443,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         m.unsupported
             .extend(root_build_file_shadow(root, &m.directives)?);
     }
-    if !aspect && !m.flags.iter().any(|f| f == "--gitignore=false") {
+    if !matches!(bin, Binary::Runner) && !m.flags.iter().any(|f| f == "--gitignore=false") {
         m.notes.push(GITIGNORE_NOTE.to_owned());
     }
     Ok(m)
@@ -1597,9 +1628,8 @@ fn reads_as_written(arg: &str) -> bool {
 
 /// The options of aspect-gazelle's runner it reads from its arguments, as
 /// `parseArgs` of its `runner/bin/gazelle/args.go` does, and removes before
-/// Gazelle parses the rest, besides the `-mode` [`runner_args`] leaves out:
-/// `-progress` and `-cache`, each with one or two dashes. Neither changes
-/// what the runner generates.
+/// Gazelle parses the rest, besides `-mode`: `-progress` and `-cache`, each
+/// with one or two dashes. Neither changes what the runner generates.
 const RUNNER_OPTIONS: [&str; 2] = ["progress", "cache"];
 
 /// `args`, the arguments after the command that aspect-gazelle's runner
@@ -1609,22 +1639,34 @@ const RUNNER_OPTIONS: [&str; 2] = ["progress", "cache"];
 /// `-cache` value other than `disk` or `watchman` (an empty one is `disk`),
 /// on which the runner fails, is [`Migration::unsupported`]. The runner
 /// passes any other on to Gazelle, which does not define them (see
-/// [`translate`]).
-fn without_runner_options(args: &[String], m: &mut Migration) -> Vec<String> {
+/// [`translate`]). Unless `mode_passed`, when the rule's script passes a
+/// `-mode` ahead of `args` (which [`runner_args`] leaves out), the first
+/// `-mode` or `--mode` of `args` goes too, with its value after `=` or in
+/// the next argument, which the runner reads as the mode; one without a
+/// value stays, for `translate` to report.
+fn without_runner_options(args: &[String], mode_passed: bool, m: &mut Migration) -> Vec<String> {
     let mut args = args.to_vec();
+    let is_option = |a: &str, name: &str| {
+        a.strip_prefix("--")
+            .or_else(|| a.strip_prefix('-'))
+            .and_then(|f| f.strip_prefix(name))
+            .is_some_and(|v| v.is_empty() || v.starts_with('='))
+    };
+    if !mode_passed && let Some(i) = args.iter().position(|a| is_option(a, "mode")) {
+        let inline = args[i].contains('=');
+        if inline {
+            args.remove(i);
+        } else if i + 1 < args.len() {
+            args.drain(i..i + 2);
+        }
+    }
     if let Some(i) = ["--progress", "-progress"]
         .iter()
         .find_map(|f| args.iter().position(|a| a == f))
     {
         args.remove(i);
     }
-    let cache = args.iter().position(|a| {
-        ["-cache", "--cache"].iter().any(|f| {
-            a.strip_prefix(f)
-                .is_some_and(|v| v.is_empty() || v.starts_with('='))
-        })
-    });
-    if let Some(i) = cache {
+    if let Some(i) = args.iter().position(|a| is_option(a, "cache")) {
         let a = args.remove(i);
         let value = a.split_once('=').map_or("", |(_, v)| v);
         if !["", "disk", "watchman"].contains(&value) {
@@ -1677,42 +1719,51 @@ impl RunnerOptions {
 }
 
 /// `args`, the arguments after the command of the target `target`, whose
-/// rule `rule` is of package `pkg` of the repository at `root`, as Gazelle
-/// receives them, with what [`translate`] says of a [`RUNNER_OPTIONS`] flag
-/// among them. aspect-gazelle's runner reads them (see
-/// [`without_runner_options`]); a binary built with its languages (see
-/// [`Binary`]) does not, so Gazelle reads one as a flag, or as another
-/// flag's value; of another binary setup cannot tell whether it reads them,
-/// so each argument that may be one is [`Migration::unsupported`], wherever
-/// it stands. Fails as [`binary`] does.
+/// rule `rule` runs the binary `bin`, as Gazelle receives them, with what
+/// [`translate`] says of a [`RUNNER_OPTIONS`] flag among them.
+/// aspect-gazelle's runner reads them (see [`without_runner_options`]),
+/// and its `-mode` where the rule's script passes none: bazel-gazelle's
+/// `gazelle` passes one only when its `mode` is set, which aspect-gazelle's
+/// rules and `gazelle_test` always do. A binary built with its languages
+/// (see [`Binary`]) does not read them, so Gazelle reads one as a flag, or
+/// as another flag's value; of another binary setup cannot tell whether it
+/// reads them, so each argument that may be one is
+/// [`Migration::unsupported`], wherever it stands.
 fn runner_options(
-    root: &Path,
-    pkg: &str,
     rule: &GazelleRule,
+    bin: &Binary,
     target: &str,
     args: &[String],
     m: &mut Migration,
-) -> Result<(Vec<String>, RunnerOptions)> {
-    if is_aspect_gazelle(rule) {
-        return Ok((without_runner_options(args, m), RunnerOptions::Read));
-    }
-    if !args.iter().any(|a| names_runner_option(a)) {
-        return Ok((args.to_vec(), RunnerOptions::Reported));
-    }
-    let options = match binary(root, pkg, rule)? {
-        Binary::Built { what, .. } => RunnerOptions::Unread(format!(
-            "an aspect-gazelle runner option, but {target} runs {what}, which does not read it; remove it"
-        )),
+) -> (Vec<String>, RunnerOptions) {
+    match bin {
+        Binary::Runner => {
+            let mode_passed = !is_kind(rule, "gazelle", &GAZELLE_DEF)
+                || rule.strings.get("mode").is_some_and(|v| !v.is_empty())
+                || rule.opaque.contains("mode");
+            (
+                without_runner_options(args, mode_passed, m),
+                RunnerOptions::Read,
+            )
+        }
+        _ if !args.iter().any(|a| names_runner_option(a)) => {
+            (args.to_vec(), RunnerOptions::Reported)
+        }
+        Binary::Built { what, .. } => (
+            args.to_vec(),
+            RunnerOptions::Unread(format!(
+                "an aspect-gazelle runner option, but {target} runs {what}, which does not read it; remove it"
+            )),
+        ),
         Binary::Other(why) => {
             for a in args.iter().filter(|a| names_runner_option(a)) {
                 m.unsupported.push(format!(
                     "{a}: an aspect-gazelle runner option, but {why}, so setup cannot tell whether the binary {target} runs reads it; remove it"
                 ));
             }
-            RunnerOptions::Reported
+            (args.to_vec(), RunnerOptions::Reported)
         }
-    };
-    Ok((args.to_vec(), options))
+    }
 }
 
 /// Whether the line [`with_directives`] writes for the root directive `key
@@ -2716,7 +2767,7 @@ gazelle(name = "kwargs", **COMMON)
         assert_eq!(
             m.unsupported,
             [
-                "gazelle: not written out literally, so setup cannot tell which languages the rule runs; write the gazelle_binary's label out"
+                "gazelle: not written out literally, so setup cannot tell which languages the rule runs; write the label out"
             ]
         );
         assert!(m.languages.is_empty() && m.incomplete, "{m:?}");
@@ -3135,9 +3186,19 @@ aspect_gazelle_runner(name = "twice", env = {"ENABLE_LANGUAGES": "go"}, extra_ar
 ])
 aspect_gazelle_runner(name = "bad_cache", env = {"ENABLE_LANGUAGES": "go"}, extra_args = ["--cache=nope"])
 gazelle(name = "plain", args = ["-progress", "-go_prefix", "-cache"])
-gazelle(name = "other", gazelle = "@aspect_gazelle_runner//:gazelle_prebuilt_bin", env = {"ENABLE_LANGUAGES": "go"}, args = [
+gazelle(name = "other", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = [
     "-go_prefix", "-progress", "x", "--cache=disk",
 ])
+gazelle(name = "runner_binary", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = [
+    "-go_prefix", "-progress", "x", "dir", "--cache=disk", "--mode=diff", "-mode", "print",
+])
+gazelle(name = "runner_binary_mode", mode = "fix", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = [
+    "dir", "--mode=diff",
+])
+gazelle(name = "runner_binary_next", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = [
+    "dir", "-mode", "diff",
+])
+gazelle(name = "runner_binary_last", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = ["-mode"])
 "#,
         );
         let directives = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -3181,13 +3242,97 @@ gazelle(name = "other", gazelle = "@aspect_gazelle_runner//:gazelle_prebuilt_bin
         let m = migrate(root, "//:other").unwrap();
         let unknown = |a: &str| {
             format!(
-                "{a}: an aspect-gazelle runner option, but gazelle @aspect_gazelle_runner//:gazelle_prebuilt_bin is a binary of another repository, so setup cannot tell whether the binary //:other runs reads it; remove it"
+                "{a}: an aspect-gazelle runner option, but gazelle @multitool//tools/gazelle is a binary of another repository, so setup cannot tell whether the binary //:other runs reads it; remove it"
             )
         };
         assert_eq!(
             m.unsupported,
             [unknown("-progress"), unknown("--cache=disk")]
         );
+
+        // A gazelle that names aspect-gazelle's runner: the runner reads its
+        // options wherever they stand, and the first -mode when the rule
+        // passes none, its value after = or in the next argument.
+        let m = migrate(root, "//:runner_binary").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(m.directives, directives(&[("go_prefix", "x")]));
+        assert_eq!(m.flags, ["dir", "-mode", "print"]);
+        let m = migrate(root, "//:runner_binary_mode").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(m.flags, ["dir", "--mode=diff"]);
+        let m = migrate(root, "//:runner_binary_next").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(m.flags, ["dir"]);
+        assert_eq!(
+            migrate(root, "//:runner_binary_last").unwrap().unsupported,
+            ["-mode: needs a value"]
+        );
+    }
+
+    /// A `gazelle` rule whose `gazelle` is aspect-gazelle's runner binary,
+    /// named directly or through a local alias, runs as an aspect-gazelle
+    /// rule does: its `ENABLE_LANGUAGES` and `ORION_EXTENSIONS` are read, it
+    /// stops without `ENABLE_LANGUAGES`, and it honours `.gitignore` files.
+    /// bazel-gazelle's rule passes its `env` as written, so a `$(rootpath)`
+    /// there names no file. Other targets of aspect-gazelle's modules are
+    /// binaries setup cannot tell, as before.
+    #[test]
+    fn a_gazelle_that_names_aspect_gazelles_runner_runs_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("@gazelle//:def.bzl", "gazelle")
+alias(name = "rb", actual = "@aspect_gazelle_runner//:gazelle_prebuilt_bin")
+gazelle(name = "direct", gazelle = "@aspect_gazelle_runner//bin/gazelle:gazelle", env = {"ENABLE_LANGUAGES": "go,orion", "ORION_EXTENSIONS": "ext/a.axl"})
+gazelle(name = "aliased", gazelle = ":rb", env = {"ENABLE_LANGUAGES": "js"})
+gazelle(name = "defaults", gazelle = "@aspect_gazelle_runner//bin/gazelle")
+gazelle(name = "empty", gazelle = ":rb", env = {"ENABLE_LANGUAGES": ""})
+gazelle(name = "rootpath", gazelle = ":rb", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS": "$(rootpath //ext:a.axl)"})
+gazelle(name = "prebuilt_script", gazelle = "@aspect_gazelle_prebuilt//:gazelle_prebuilt_bin")
+gazelle(name = "wrapper", gazelle = "@aspect_gazelle_runner//:gazelle")
+"#,
+        );
+        let m = migrate(root, "//:direct").unwrap();
+        assert_eq!(m.languages, ["go", "orion"]);
+        assert_eq!(m.extension_files, ["ext/a.axl"]);
+        assert!(m.unsupported.is_empty() && m.notes.is_empty(), "{m:?}");
+        let m = migrate(root, "//:aliased").unwrap();
+        assert_eq!(m.languages, ["js"]);
+        assert!(m.notes.is_empty(), "{m:?}");
+        assert_eq!(
+            migrate(root, "//:defaults").unwrap_err().to_string(),
+            "gazelle @aspect_gazelle_runner//bin/gazelle is aspect-gazelle's runner, which runs defaults of its version without ENABLE_LANGUAGES, so setup cannot tell which languages the rule runs; set ENABLE_LANGUAGES in its env"
+        );
+        assert_eq!(
+            migrate(root, "//:empty").unwrap_err().to_string(),
+            "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
+        );
+        let m = migrate(root, "//:rootpath").unwrap();
+        assert!(m.incomplete);
+        assert_eq!(
+            m.unsupported,
+            [
+                "ORION_EXTENSIONS $(rootpath //ext:a.axl): a gazelle loaded from @gazelle//:def.bzl passes its env as written, without expanding $(...), so the runner reads no such file; write the path"
+            ]
+        );
+        for (target, bin) in [
+            (
+                "//:prebuilt_script",
+                "@aspect_gazelle_prebuilt//:gazelle_prebuilt_bin",
+            ),
+            ("//:wrapper", "@aspect_gazelle_runner//:gazelle"),
+        ] {
+            let err = migrate(root, target).unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!(
+                    "gazelle {bin} is a binary of another repository, so setup cannot tell"
+                )),
+                "{target}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -3991,6 +4136,7 @@ gazelle(name = "gazelle")
 gazelle(name = "off", args = ["-gitignore=false"])
 aspect_gazelle(name = "aspect", languages = ["js"])
 aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=false"])
+gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "js"})
 "#,
         );
         let m = migrate(root, "//:gazelle").unwrap();
@@ -4004,6 +4150,8 @@ aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=fals
         let m = migrate(root, "//:aspect_off").unwrap();
         assert_eq!(m.flags, ["--gitignore=false"]);
         assert!(m.unsupported.is_empty(), "{m:?}");
+        let m = migrate(root, "//:runner").unwrap();
+        assert!(m.notes.is_empty() && m.flags.is_empty(), "{m:?}");
     }
 
     #[test]

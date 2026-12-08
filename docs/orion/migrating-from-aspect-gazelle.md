@@ -635,7 +635,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-r` beside directories | `--recursive=true` (the default, `auto`, recurses only when no directories are given) |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
-| aspect-gazelle's `-progress`, `-cache` | nothing in an aspect-gazelle rule: its runner reads them, and neither changes what it generates |
+| aspect-gazelle's `-progress`, `-cache` | nothing in a rule that runs aspect-gazelle's runner: the runner reads them, and neither changes what it generates |
 | `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `-version`, `-experimental_read_build_files_dir`, `-experimental_write_build_files_dir`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
 
 A flag given twice keeps its last value, as in Gazelle, except `-exclude` and
@@ -684,10 +684,10 @@ rule exactly as Bazel and the generator do:
   in `extra_args`, which it passes as written, as bazel-gazelle's `gazelle`
   passes its `args`;
 - aspect-gazelle's runner options, `-progress` and `-cache`, in a rule that runs
-  another binary, which does not read them, or one setup cannot tell; and in an
-  aspect-gazelle rule, a second of either, or `-progress` with a value, which
-  its runner passes on to Gazelle, or a `-cache` value other than `disk` or
-  `watchman`, on which its runner fails;
+  another binary, which does not read them, or one setup cannot tell; and in a
+  rule that runs aspect-gazelle's runner, a second of either, or `-progress`
+  with a value, which the runner passes on to Gazelle, or a `-cache` value
+  other than `disk` or `watchman`, on which the runner fails;
 - a flag value Gazelle fails on, such as `-r=auto`, `-strict=yes` or `-index=1`:
   a boolean flag takes the spellings of Go's `strconv.ParseBool` (`true`, `True`,
   `TRUE`, `t`, `T`, `1` and their `false` counterparts), and `-index` only `true`,
@@ -714,6 +714,17 @@ rule exactly as Bazel and the generator do:
   a rule whose `gazelle` is a `gazelle_binary` (loaded from any file of
   bazel-gazelle) or bazel-gazelle's own binary, which runs the languages it is
   built with and ignores them;
+- no `ENABLE_LANGUAGES` in the `env` of a rule that runs aspect-gazelle's
+  runner, or an empty one, on which the runner runs the defaults of its
+  version: an `aspect_gazelle_runner`, or a `gazelle` whose `gazelle` is the
+  runner binary, `@aspect_gazelle_runner//bin/gazelle` or
+  `@aspect_gazelle_runner//:gazelle_prebuilt_bin` (the prebuilt module's
+  `:gazelle_prebuilt_bin` is an `aspect_gazelle_runner`, not the binary).
+  Setup reads such a `gazelle` as an aspect-gazelle rule: its
+  `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, and the runner's options, though
+  bazel-gazelle's `gazelle` passes its `env` without expanding `$(...)`. Of
+  another binary it cannot tell, setup reads `ENABLE_LANGUAGES` as the
+  runner does, and stops without it;
 - a `gazelle_binary` language other than bazel-gazelle's `language/go`,
   `language/proto` and `language/bazel/visibility` (or `language/defaults`),
   `@gazelle_cc//language/cc`, `@bazel_skylib_gazelle_plugin//bzl` and
@@ -765,7 +776,7 @@ the `.gitignore` files above the workspace root. With `--watch`, a `git add -f` 
 `git rm --cached` of an ignored file, in the repository or a submodule, takes effect
 at the next cycle or rescan, as the file watcher does not watch `.git`. To generate for ignored files too, as Gazelle
 does, pass `--gitignore=false` on every run (CI included). `aspect setup generate` prints a note saying so for a Gazelle target,
-and keeps an aspect-gazelle target's `-gitignore=false` as `--gitignore=false`.
+and keeps the `-gitignore=false` of a target that runs aspect-gazelle's runner as `--gitignore=false`.
 
 `.bazelignore` and the `ignore_directories` of `REPO.bazel` always leave out what
 they name, with or without `--gitignore`, as in Gazelle.

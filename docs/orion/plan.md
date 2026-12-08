@@ -220,7 +220,9 @@ language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 (`aspect_gazelle`'s `languages` with the languages ported in place from its
 `extensions` at the place of its `orion` language, or after the rest when it lists
 none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES` for a binary that
-reads it), the languages the rule does not run keeping their places, so a migrated
+reads it: aspect-gazelle's runner, which a `gazelle` rule may name as
+`@aspect_gazelle_runner//bin/gazelle` or `//:gazelle_prebuilt_bin`, or one setup
+cannot tell), the languages the rule does not run keeping their places, so a migrated
 repository states its order in one place. It writes nothing and exits 1 when:
 
 - an argument has no equivalent:
@@ -230,8 +232,8 @@ repository states its order in one place. It writes nothing and exits 1 when:
     no such default);
   - a value Gazelle fails on, such as `-r=auto` or `-index=1`;
   - aspect-gazelle's runner options `-progress` and `-cache` for a binary that may
-    not read them (an aspect-gazelle rule's runner reads one of each, which setup
-    leaves out, as it leaves out `-mode`), or a `-cache` value that runner fails on;
+    not read them (aspect-gazelle's runner reads one of each, which setup leaves
+    out, as it leaves out `-mode`), or a `-cache` value that runner fails on;
   - an aspect-gazelle `repo_config` other than the one `go_deps` writes;
   - environment other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`;
   - an argument with a `$(...)` Bazel expands, or an `args` element of the prebuilt
@@ -246,6 +248,9 @@ repository states its order in one place. It writes nothing and exits 1 when:
 - `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a
   binary built with its languages (bazel-gazelle's own, or a `gazelle_binary`
   loaded from any of its files), which ignores them;
+- aspect-gazelle's runner, or a binary setup cannot tell, runs the rule without
+  `ENABLE_LANGUAGES`, or with it empty, which runs the defaults of the runner's
+  version;
 - a `gazelle_binary` language is not one setup knows by its repository and package;
 - a language the rule runs is not declared;
 - an extension file the rule runs is not declared in place (a port at another
@@ -349,8 +354,8 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
      listed); the option's own default stays off, Gazelle's. The harness sets it
      per reference, so parity is unchanged: on for aspect-gazelle's cases (unless
      `-gitignore=false`), off for Gazelle's. `aspect setup generate` notes the
-     difference for a Gazelle target and turns it off for an aspect-gazelle target
-     whose arguments pass `-gitignore=false`. In a watch session a change to a
+     difference for a Gazelle target and turns it off for a target that runs
+     aspect-gazelle's runner whose arguments pass `-gitignore=false`. In a watch session a change to a
      `.gitignore` lists its directory again, and the directories below it when the
      patterns in effect changed; a rescan finds a new one (`crates/orion-core/tests/watch.rs`).
    - **Decided: `.gitignore` applies only to files git does not track**, as git
