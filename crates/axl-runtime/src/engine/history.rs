@@ -435,10 +435,58 @@ static FORCED_EXIT: AtomicBool = AtomicBool::new(false);
 /// The exit code a forced exit ends the record with, set before [`FORCED_EXIT`].
 static FORCED_CODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// How long `begin_task` and `keep_unstarted_run` stall before they make
-/// their records, in unit tests of a forced exit that comes meanwhile.
+/// For unit tests of a forced exit that comes while a record is being
+/// begun: when set, `begin_task` and `keep_unstarted_run`, once past their
+/// check for a forced exit, say so ([`BEGIN_AWAITING_FORCED_EXIT`]), wait
+/// for one to begin ([`FORCED_EXIT`]) and then hold as its [`Hold`] says
+/// before they make their records ([`hold_begin`]).
 #[cfg(test)]
-static BEGIN_STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BEGIN_HOLD: Mutex<Option<Hold>> = Mutex::new(None);
+
+/// How long [`BEGIN_HOLD`] holds a record once the forced exit began.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum Hold {
+    For(Duration),
+    /// Until the test lets it go ([`BEGIN_RELEASED`]).
+    UntilReleased,
+}
+
+/// Set by [`hold_begin`]: a record is being begun, past its check for a
+/// forced exit, and waits for one.
+#[cfg(test)]
+static BEGIN_AWAITING_FORCED_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// Set by a unit test to let go of a record [`Hold::UntilReleased`] holds.
+#[cfg(test)]
+static BEGIN_RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// [`BEGIN_HOLD`]'s handshake, when it is set:
+/// [`BEGIN_AWAITING_FORCED_EXIT`] set, then [`FORCED_EXIT`] waited for,
+/// then the hold.
+#[cfg(test)]
+fn hold_begin() {
+    let Some(hold) = *BEGIN_HOLD.lock().unwrap() else {
+        return;
+    };
+    BEGIN_AWAITING_FORCED_EXIT.store(true, Ordering::SeqCst);
+    await_set(&FORCED_EXIT, "the forced exit");
+    match hold {
+        Hold::For(hold) => std::thread::sleep(hold),
+        Hold::UntilReleased => await_set(&BEGIN_RELEASED, "the release"),
+    }
+}
+
+/// Wait for `flag` in a unit test's handshake, failing the test if `what`,
+/// which sets it, never comes.
+#[cfg(test)]
+fn await_set(flag: &AtomicBool, what: &str) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !flag.load(Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < until, "{what} never came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
 
 /// [`BEGINNING`] cleared when dropped, however `begin_task` or
 /// `keep_unstarted_run` returns.
@@ -465,7 +513,12 @@ impl Drop for Beginning {
 /// running (none kept, or the task's end already written,
 /// [`write_forced_end`]).
 pub fn end_forced(exit_code: u8) {
-    let until = std::time::Instant::now() + FORCED_WRITE_WAIT;
+    end_forced_within(exit_code, FORCED_WRITE_WAIT);
+}
+
+/// [`end_forced`], all of it within `within`.
+fn end_forced_within(exit_code: u8, within: Duration) {
+    let until = std::time::Instant::now() + within;
     FORCED_CODE.store(exit_code, Ordering::SeqCst);
     FORCED_EXIT.store(true, Ordering::SeqCst);
     while BEGINNING.load(Ordering::SeqCst) && std::time::Instant::now() < until {
@@ -1194,7 +1247,7 @@ impl History {
             return;
         }
         #[cfg(test)]
-        std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
+        hold_begin();
         let started = SystemTime::now();
         self.begin_at(task_id, started);
         let dir = match self.current.lock().unwrap().as_ref() {
@@ -1254,7 +1307,7 @@ impl History {
                 return;
             }
             #[cfg(test)]
-            std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
+            hold_begin();
             self.begin_at(task_id, started);
             let dir = match self.current.lock().unwrap().as_ref() {
                 Some(invocation) => invocation.dir.clone(),
@@ -4073,39 +4126,103 @@ mod tests {
         assert_eq!(fs::read_dir(root.path()).map(|d| d.count()).unwrap_or(0), 0);
     }
 
-    /// A record begun so slowly that a forced exit stopped waiting for it
-    /// ([`FORCED_WRITE_WAIT`]) is ended by `begin_task` as it is published,
-    /// as the forced exit would have: never left `running`. Run in a process
-    /// of its own (this test binary again), as the forced exit's state is
-    /// the process's.
-    #[test]
-    fn a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped() {
+    /// Run the test `name` again in a process of its own (this test binary
+    /// again, told so by an environment variable), for a test of a forced
+    /// exit, whose state is the process's: true in that process, where the
+    /// test goes on; false in this one, once it passed there.
+    fn in_own_process(name: &str) -> bool {
         const CHILD: &str = "ASPECT_HISTORY_FORCED_EXIT_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::history::tests::a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("engine::history::tests::{name}"),
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
+    /// A forced exit that comes while `begin_task` makes its record waits
+    /// for it, which `begin_task` then ends as a stopped run, before the
+    /// forced exit returns. The record is held after the forced exit came
+    /// ([`BEGIN_HOLD`]) so that one that did not wait would find none. Run
+    /// in a process of its own ([`in_own_process`]).
+    #[test]
+    fn a_forced_exit_waits_for_a_record_being_begun() {
+        if !in_own_process("a_forced_exit_waits_for_a_record_being_begun") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
-        BEGIN_STALL_MS.store(FORCED_WRITE_WAIT.as_millis() as u64 + 300, Ordering::SeqCst);
+        *BEGIN_HOLD.lock().unwrap() = Some(Hold::For(Duration::from_millis(100)));
+        let seen_by_forced_exit = std::thread::scope(|scope| {
+            let forced = scope.spawn(|| {
+                await_set(&BEGIN_AWAITING_FORCED_EXIT, "the record");
+                end_forced_within(130, Duration::from_secs(60));
+                h.record(&id(1))
+                    .map(|(_, r)| (r.status, r.exit_code, r.cancelled))
+            });
+            h.begin_task(&id(1), TaskStart::default());
+            forced.join().unwrap()
+        });
+        assert_eq!(
+            seen_by_forced_exit,
+            Some(("ended".to_owned(), Some(130), true)),
+            "the forced exit did not wait for it"
+        );
+    }
+
+    /// A forced exit ends the record of the task still running as a stopped
+    /// run, with its exit code, before it returns. Run in a process of its
+    /// own ([`in_own_process`]).
+    #[test]
+    fn a_forced_exit_ends_the_running_record() {
+        if !in_own_process("a_forced_exit_ends_the_running_record") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.begin_task(&id(1), TaskStart::default());
+        end_forced_within(130, Duration::from_secs(60));
+        let record = h.record(&id(1)).unwrap().1;
+        assert_eq!(
+            (record.status.as_str(), record.exit_code, record.cancelled),
+            ("ended", Some(130), true),
+            "{record:?}"
+        );
+    }
+
+    /// A record begun so slowly that a forced exit stopped waiting for it
+    /// ([`FORCED_WRITE_WAIT`]) is ended by `begin_task` as it is published,
+    /// as the forced exit would have: never left `running`. The record is
+    /// held from when the forced exit came until it returned
+    /// ([`Hold::UntilReleased`]), so a forced exit that waited with no
+    /// limit fails the test when the hold times out. Run in a process of
+    /// its own ([`in_own_process`]).
+    #[test]
+    fn a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped() {
+        if !in_own_process("a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        *BEGIN_HOLD.lock().unwrap() = Some(Hold::UntilReleased);
         let forced = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
+            await_set(&BEGIN_AWAITING_FORCED_EXIT, "the record");
             end_forced(130);
+            BEGIN_RELEASED.store(true, Ordering::SeqCst);
         });
         h.begin_task(&id(1), TaskStart::default());
         forced.join().unwrap();
@@ -4156,28 +4273,14 @@ mod tests {
 
     /// A forced exit that comes while an unstarted run's record is being
     /// written waits for it, which is then whole; one that came first
-    /// leaves the next unwritten. Run in a process of its own (this test
-    /// binary again), as the forced exit's state is the process's.
+    /// leaves the next unwritten. The record is held after the forced exit
+    /// came ([`BEGIN_HOLD`]) so that one that did not wait would find none,
+    /// and the forced exit is given a minute rather than
+    /// [`FORCED_WRITE_WAIT`], so a slow disk does not fail the test. Run in
+    /// a process of its own ([`in_own_process`]).
     #[test]
     fn a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it() {
-        const CHILD: &str = "ASPECT_HISTORY_UNSTARTED_FORCED_EXIT_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::history::tests::a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
+        if !in_own_process("a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -4193,11 +4296,11 @@ mod tests {
             )
         };
         // Within the forced exit's wait: written whole before it returns.
-        BEGIN_STALL_MS.store(FORCED_WRITE_WAIT.as_millis() as u64 / 2, Ordering::SeqCst);
+        *BEGIN_HOLD.lock().unwrap() = Some(Hold::For(Duration::from_millis(100)));
         let seen_by_forced_exit = std::thread::scope(|scope| {
             let forced = scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
-                end_forced(130);
+                await_set(&BEGIN_AWAITING_FORCED_EXIT, "the record");
+                end_forced_within(130, Duration::from_secs(60));
                 h.record(&id(1)).is_some()
             });
             keep(1);
@@ -4211,7 +4314,6 @@ mod tests {
             "{record:?}"
         );
         // After it: nothing.
-        BEGIN_STALL_MS.store(0, Ordering::SeqCst);
         keep(2);
         assert!(h.record(&id(2)).is_none());
     }
