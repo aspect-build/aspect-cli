@@ -682,9 +682,10 @@ def config(ctx):
 
 The recipe assumes Buildkite's sections are on: with `buildkite_groups =
 False`, phase lines take `emoji`'s arrow form while progress lines stay
-`▹`. Copying `emoji`'s `header` slot the same way brings back its
-`--- :aspect: Running <task>`; every other preset's is `--- Running <task>`,
-and only `emoji` titles a Buildkite section with an emoji or a shortcode.
+`▹`, and a copied `header` slot (`--- :aspect: Running <task>`, `emoji`'s
+Buildkite header) prints `→ 🎬 Running <task>`. `full`'s, `compact`'s and
+`agent`'s header is `--- Running <task>`, and only `emoji` titles a
+Buildkite section with an emoji or a shortcode.
 `ctx.features[Console].args.template_preset = "emoji"` under the same
 condition takes all of `emoji` there instead. Neither reaches a task with
 its own `task_presets` entry, nor a pinned one; `templates` also skip a task

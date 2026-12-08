@@ -391,13 +391,15 @@ macro_rules! update_line {
     };
 }
 
-/// The one title each kind of log group takes under `full`, `compact` and
-/// `agent`, so they never drift apart, and under `emoji` on GitHub Actions,
-/// none with an emoji or a shortcode: here the task's header line,
-/// `Running <label>`, which `emoji` leads with `:aspect:` on Buildkite. A
-/// preset uses it where `group_title` holds (a Buildkite section, unless
-/// `buildkite_groups` is off, or a GitHub Actions group) and keeps its own
-/// form elsewhere.
+/// The task's header as a log group's title, `Running <label>`, with no
+/// emoji or shortcode. It and its siblings ([`group_phase`],
+/// [`group_section`], [`group_outcome`]) are the one title each kind of log
+/// group takes under `full`, `compact` and `agent`, so they never drift
+/// apart; `emoji` takes the siblings on GitHub Actions and leads this one
+/// with `:aspect:`. A preset uses them where `group_title` holds (a
+/// Buildkite section, unless `buildkite_groups` is off, or a GitHub Actions
+/// group; the header titles only the former) and keeps its own form
+/// elsewhere.
 macro_rules! group_header {
     () => {
         concat!(
@@ -484,11 +486,11 @@ const FULL: Preset = Preset {
 /// highlight; its first update and every later one are `→ …` lines under
 /// it.
 ///
-/// On Buildkite every section leads with an emoji: the header with
-/// `:aspect:` (`:aspect: Running <label>`), a phase with its own emoji
-/// (`🔨 Build`, or `:aspect: Setup` for a phase without one), a task's own
-/// section with its icon (`:rocket: Runner metadata`) and the outcome with
-/// its shortcode (`:white_check_mark: Passed`, `:x: Failed`,
+/// On Buildkite its titles lead with an emoji: the header with `:aspect:`
+/// (`:aspect: Running <label>`), a phase with its own (`🔨 Build`, or
+/// `:aspect: Setup` for a phase without one), a task's own section with
+/// its icon, if it has one (`:rocket: Runner metadata`), and the outcome
+/// with its shortcode (`:white_check_mark: Passed`, `:x: Failed`,
 /// `:warning: Flagged`, `:no_entry: Cancelled`). A GitHub Actions group, which shows no
 /// shortcode, takes the shared titles. As under every preset, a phase that
 /// runs Bazel and the outcome open expanded (`+++`); the markers are the
@@ -1788,10 +1790,10 @@ mod tests {
     /// `full`'s titles from the shared fragments: the header (no
     /// `:aspect:`), a phase's title alone (no emoji, `:aspect:` or first
     /// update), a task's own section's title alone (no icon) and the
-    /// outcome; on Buildkite, and for a line
-    /// that titles a GitHub Actions group, where `emoji`'s are the same. On a
-    /// terminal `compact` and `agent` print no header or phase line; `answer`
-    /// and `bare` title no group anywhere.
+    /// outcome. They are the same on Buildkite and for a line that titles a
+    /// GitHub Actions group, where `emoji`'s are the same too. On a terminal
+    /// `compact` and `agent` print no header or phase line; `answer` and
+    /// `bare` title no group anywhere.
     #[test]
     fn group_opening_presets_share_fulls_ci_titles() {
         let bk_titles = |preset: &str| {
@@ -1858,10 +1860,10 @@ mod tests {
         }
     }
 
-    /// `emoji` on Buildkite: every section leads with an emoji: the header
-    /// with `:aspect:`, a phase with its own (`:aspect:` for one without), a
-    /// task's own section with its icon, and the outcome with its shortcode
-    /// for each verdict.
+    /// `emoji` on Buildkite: its titles lead with an emoji: the header with
+    /// `:aspect:`, a phase with its own (`:aspect:` for one without), a
+    /// task's own section with its icon (none without one), and the outcome
+    /// with its shortcode for each verdict.
     #[test]
     fn emoji_leads_its_buildkite_sections_with_an_emoji() {
         let c = console("emoji", &Overrides::default(), true);

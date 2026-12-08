@@ -1089,9 +1089,6 @@ fn buildkite_sections_open_only_where_a_preset_renders_them() {
             assert!(line.starts_with(start), "{preset}: {line:?} in {err}");
         }
         assert!(!err.contains("heartbeat progress"), "{preset}: {err}");
-        if preset != "bare" {
-            assert!(sections[0].contains("Running"), "{err}");
-        }
     }
 }
 
@@ -2278,10 +2275,9 @@ fn raw_group_lines(err: &str) -> Vec<String> {
 /// header (no `:aspect:`), a task's own section (no icon), each phase's
 /// title alone (no emoji, `:aspect:` or first update) and the outcome; on
 /// GitHub Actions, where only sections and phases open groups, those two,
-/// and `emoji`'s are the same there. On Buildkite `emoji` leads every
-/// section with an emoji: the header with `:aspect:`, a phase with its own
-/// or `:aspect:`, the section with its icon, the outcome with its
-/// shortcode.
+/// and `emoji`'s are the same there. On Buildkite `emoji` leads its titles
+/// with an emoji: the header with `:aspect:`, a phase with its own or
+/// `:aspect:`, a section with its icon, the outcome with its shortcode.
 #[test]
 fn group_opening_presets_share_ci_titles() {
     let github = [("GITHUB_ACTIONS", "true")];
@@ -2363,15 +2359,16 @@ fn group_opening_presets_share_ci_titles() {
     }
 }
 
-/// The task's header on CI under each preset. On Buildkite it opens the
-/// run's first section, `Running <label>`, except under `emoji`, which
-/// leads it with `:aspect:`, and `answer` and `bare`, which print none. On
-/// GitHub Actions it titles no group, so each preset prints its terminal
-/// header, if it has one.
+/// The task's header on CI under each preset. Where Buildkite sections open
+/// it titles the run's first one, `Running <label>`, except under `emoji`,
+/// which leads it with `:aspect:`, and `answer` and `bare`, which print
+/// none. With `buildkite_groups = False`, and on GitHub Actions with or
+/// without `github_groups`, it titles no group, so each preset prints its
+/// terminal header, if it has one.
 #[test]
 fn each_preset_heads_a_ci_run() {
     let github = [("GITHUB_ACTIONS", "true")];
-    for (preset, on_buildkite, on_github) in [
+    for (preset, in_a_section, elsewhere) in [
         ("full", "--- Running ci [check]", "▸ Running ci [check]"),
         (
             "emoji",
@@ -2384,60 +2381,119 @@ fn each_preset_heads_a_ci_run() {
         ("bare", "", ""),
     ] {
         let flag = format!("--console:template-preset={preset}");
-        let args = ["check", "--task:name=ci", flag.as_str()];
-        for (buildkite, env, want) in [
-            (true, &[][..], on_buildkite),
-            (false, &github[..], on_github),
+        for (buildkite, env, host_flag, want) in [
+            (true, &[][..], "", in_a_section),
+            (true, &[][..], "--console:buildkite-groups=false", elsewhere),
+            (false, &github[..], "", elsewhere),
+            (false, &github[..], "--console:github-groups", elsewhere),
         ] {
+            let mut args = vec!["check", "--task:name=ci", flag.as_str()];
+            if !host_flag.is_empty() {
+                args.push(host_flag);
+            }
             let err = without_colour(&stderr(&run_with_env("", &args, buildkite, env)));
             let headers: Vec<&str> = err.lines().filter(|l| l.contains("Running ci")).collect();
             let want: Vec<&str> = [want].into_iter().filter(|w| !w.is_empty()).collect();
-            assert_eq!(headers, want, "{preset} buildkite={buildkite}: {err}");
+            assert_eq!(
+                headers, want,
+                "{preset} buildkite={buildkite} {host_flag}: {err}"
+            );
         }
     }
 }
 
 /// Whether `line` holds an emoji, or a Buildkite `:shortcode:`, which
-/// Buildkite draws as an image. `✓` and `✗` are text dingbats, not emoji.
+/// Buildkite draws as an image: a name of lowercase letters, digits, `_`,
+/// `+` and `-` between colons, not digits alone (a clock time's `:01:`).
+/// `✓`, `✗` and `→` are text symbols, not emoji.
 fn has_emoji_or_shortcode(line: &str) -> bool {
     let emoji = line.chars().any(|c| {
         c >= '\u{1F000}'
-            || c == '\u{FE0F}'
+            || matches!(
+                c,
+                '\u{FE0F}'
+                    | '\u{203C}'
+                    | '\u{2049}'
+                    | '\u{2139}'
+                    | '\u{231A}'..='\u{231B}'
+                    | '\u{23E9}'..='\u{23F3}'
+                    | '\u{23F8}'..='\u{23FA}'
+                    | '\u{2B05}'..='\u{2B07}'
+                    | '\u{2B1B}'..='\u{2B1C}'
+                    | '\u{2B50}'
+                    | '\u{2B55}'
+            )
             || (('\u{2600}'..='\u{27BF}').contains(&c) && !matches!(c, '✓' | '✗'))
     });
     let parts: Vec<&str> = line.split(':').collect();
     let shortcode = parts.len() > 2
         && parts[1..parts.len() - 1].iter().any(|p| {
-            p.chars().any(|c| c.is_ascii_lowercase())
+            !p.is_empty()
+                && !p.chars().all(|c| c.is_ascii_digit())
                 && p.chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_+-".contains(c))
         });
     emoji || shortcode
 }
 
-/// On Buildkite no line of a run under `full`, `agent`, `answer` or `bare`,
-/// its section titles included, has an emoji or a shortcode, on a pass, a
-/// failure, a flag or a cancel, though the run's phase has an emoji and its
-/// own section an icon. `emoji` leads its sections with them, and `compact`
-/// keeps the verdict glyph (`→ ✅ Passed`) on its one line.
+/// [`has_emoji_or_shortcode`] flags emoji and shortcodes, and not a clock
+/// time, a path or the console's own text symbols.
 #[test]
-fn full_agent_answer_and_bare_print_no_emoji_on_buildkite() {
-    for preset in PRESETS
-        .iter()
-        .map(|p| p.name)
-        .filter(|&p| !matches!(p, "emoji" | "compact"))
-    {
+fn has_emoji_or_shortcode_tells_emoji_from_text() {
+    for line in [
+        "--- :aspect: Running ci [titled]",
+        "--- 🔨 Work",
+        "+++ :white_check_mark: Passed",
+        "a :+1: thumb",
+        "⏱ 1.2s",
+        "⚡️ Compiling",
+    ] {
+        assert!(has_emoji_or_shortcode(line), "{line:?}");
+    }
+    for line in [
+        "(16:01:08) INFO: ✓ Passed in 1.2s",
+        "→ ✗ Failed //pkg:target",
+        "ERROR: /src/a.cc:12:3: error",
+        "▸ Running ci [check]",
+    ] {
+        assert!(!has_emoji_or_shortcode(line), "{line:?}");
+    }
+}
+
+/// On Buildkite no line Aspect prints for a run under `full`, `agent` or
+/// `answer`, its section titles and tips included, has an emoji or a
+/// shortcode, on a pass, a failure, a flag or a cancel, though the run's
+/// phase has an emoji and its own section an icon. `emoji` leads its
+/// sections with them, `compact` keeps the verdict glyph (`→ ✅ Passed`) on
+/// its one line, and `bare` the tips' severity emoji.
+#[test]
+fn full_agent_and_answer_print_no_emoji_on_buildkite() {
+    for preset in ["full", "agent", "answer"] {
         let flag = format!("--console:template-preset={preset}");
         for args in [
             &["titled", "--code", "0"][..],
             &["titled", "--code", "3"][..],
             &["groups", "--flag"][..],
             &["groups", "--code", "3", "--cancel"][..],
+            &[
+                "plain-reply",
+                "--phase",
+                "--mid-tip",
+                "--tip",
+                "--code",
+                "3",
+            ][..],
         ] {
             let args = [args, &[flag.as_str()][..]].concat();
             let err = without_colour(&stderr(&run("", &args, true)));
-            if preset == "full" {
-                assert!(err.contains("\n--- Running "), "{args:?}: {err}");
+            if preset != "answer" {
+                assert!(
+                    err.lines().any(|l| l.starts_with("--- Running ")),
+                    "{args:?}: {err}"
+                );
+            }
+            if args[0] == "plain-reply" {
+                assert!(err.contains("TIP[reply-mid]"), "{args:?}: {err}");
             }
             for line in err.lines() {
                 assert!(
@@ -2447,10 +2503,6 @@ fn full_agent_answer_and_bare_print_no_emoji_on_buildkite() {
             }
         }
     }
-    assert!(has_emoji_or_shortcode("--- :aspect: Running ci [titled]"));
-    assert!(has_emoji_or_shortcode("--- 🔨 Work"));
-    assert!(has_emoji_or_shortcode("+++ :white_check_mark: Passed"));
-    assert!(!has_emoji_or_shortcode("(16:01:08) INFO: ✓ Passed in 1.2s"));
 }
 
 /// `emoji`'s outcome on Buildkite leads with the verdict's shortcode, for
@@ -2521,10 +2573,10 @@ fn a_copied_emoji_phase_template_titles_buildkite_phases() {
     assert!(!err.contains("🔨"), "{err}");
 }
 
-/// Copying `emoji`'s header template on Buildkite brings back
-/// `:aspect: Running <task>` alone, every other title staying `full`'s.
+/// Copying `emoji`'s header template on Buildkite titles the header
+/// `:aspect: Running <task>`, every other title staying `full`'s.
 #[test]
-fn a_copied_emoji_header_template_restores_the_aspect_header() {
+fn a_copied_emoji_header_template_titles_the_buildkite_header() {
     let config = r#"if ctx.std.env.var("BUILDKITE"):
     ctx.features[Console].args.templates = {"header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"]}"#;
     let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], true)));
