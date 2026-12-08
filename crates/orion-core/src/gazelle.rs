@@ -422,8 +422,9 @@ fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark
 /// a rule whose `name` is not literal is none. Fails when the package's
 /// BUILD file, or the `MODULE.bazel` that names this repository, cannot be
 /// read or does not parse, when no rule has the name, when an alias's
-/// `actual` or a macro's `with_check` is not written out literally, and when
-/// an alias leads out of the package or back to itself.
+/// `actual` or a macro's `with_check` is not written out literally (or
+/// arguments not passed by keyword may set the latter), and when an alias
+/// leads out of the package or back to itself.
 pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
     let Some((rel, f)) = read_package(root, pkg)? else {
         bail!("package //{pkg} has no BUILD file");
@@ -466,7 +467,10 @@ pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
         match call.kwarg("with_check") {
             Some(Expr::Ident(i)) if i.name == "True" => return Ok(literal_rule(call, &loads)),
             Some(Expr::Ident(i)) if i.name == "False" || i.name == "None" => {}
-            None => {}
+            None if !literal_rule(call, &loads).opaque.contains(UNNAMED) => {}
+            None => bail!(
+                "{rel}: arguments of {base} not passed by keyword may set its with_check, so setup cannot tell whether {name} exists; pass with_check by keyword, written out"
+            ),
             Some(_) => bail!(
                 "{rel}: with_check of {base} is not written out literally, so setup cannot tell whether {name} exists; write it out"
             ),
@@ -2415,6 +2419,8 @@ aspect_gazelle(name = "on", languages = ["js"], with_check = True)
 aspect_gazelle(name = "off", languages = ["js"], with_check = False)
 aspect_gazelle(name = "unset", languages = ["js"])
 aspect_gazelle(name = "opaque", languages = ["js"], with_check = CHECK)
+aspect_gazelle(name = "kwargs", languages = ["js"], **KW)
+aspect_gazelle(name = "kwargs_unset", languages = ["js"], with_check = False, **KW)
 "#,
         );
         assert_eq!(
@@ -2432,6 +2438,16 @@ aspect_gazelle(name = "opaque", languages = ["js"], with_check = CHECK)
         assert_eq!(
             find_rule(root, "", "opaque.check").unwrap_err().to_string(),
             "BUILD.bazel: with_check of opaque is not written out literally, so setup cannot tell whether opaque.check exists; write it out"
+        );
+        assert_eq!(
+            find_rule(root, "", "kwargs.check").unwrap_err().to_string(),
+            "BUILD.bazel: arguments of kwargs not passed by keyword may set its with_check, so setup cannot tell whether kwargs.check exists; pass with_check by keyword, written out"
+        );
+        assert_eq!(
+            find_rule(root, "", "kwargs_unset.check")
+                .unwrap_err()
+                .to_string(),
+            "BUILD.bazel: no rule named \"kwargs_unset.check\""
         );
     }
 
