@@ -147,7 +147,8 @@ impl ChecksumProcessor {
 #[starlark_module]
 pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
     /// Downloads a file from a URL to a local path. A file already at
-    /// `output` is replaced: it is truncated before the body is written.
+    /// `output` is truncated before the body is written, and keeps its
+    /// permissions: `mode` applies only to a file the download creates.
     ///
     /// If both `integrity` and `sha256` are specified, `integrity` takes precedence.
     /// The checksum is verified in a streaming fashion during download.
