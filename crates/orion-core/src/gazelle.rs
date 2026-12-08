@@ -350,14 +350,25 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
     labels.iter().map(|l| from_language_label(l)).collect()
 }
 
+/// `label` with a main-repository `@//` or `@@//` written `//`, or None for
+/// a label of another repository.
+fn in_main_repo(label: &str) -> Option<&str> {
+    match label.strip_prefix("@@").or_else(|| label.strip_prefix('@')) {
+        Some(rest) => rest.starts_with("//").then_some(rest),
+        None => Some(label),
+    }
+}
+
 /// The aspect-gazelle orion extension files a rule of package `pkg` runs,
-/// by path from the repository root: the labels of an `aspect_gazelle`
-/// rule's `extensions` (`//pkg:file`, `:file` or `file`), or the
+/// by path from the repository root, with the name of the list they come
+/// from: the labels of an `aspect_gazelle` rule's `extensions`
+/// (`//pkg:file`, `:file` or `file`) in the main repository, or the
 /// comma-separated paths of an `ORION_EXTENSIONS` entry in its `env`.
-fn extension_files(pkg: &str, rule: &GazelleRule) -> Vec<String> {
+fn extension_files(pkg: &str, rule: &GazelleRule) -> (Vec<String>, &'static str) {
     if let Some(labels) = rule.lists.get("extensions") {
-        return labels
+        let files = labels
             .iter()
+            .filter_map(|l| in_main_repo(l))
             .map(|l| {
                 let (p, name) = match l.strip_prefix("//") {
                     Some(rest) => rest.split_once(':').unwrap_or((rest, "")),
@@ -370,17 +381,21 @@ fn extension_files(pkg: &str, rule: &GazelleRule) -> Vec<String> {
                 }
             })
             .collect();
+        return (files, "extensions");
     }
-    rule.dicts
+    let files = rule
+        .dicts
         .get("env")
         .and_then(|e| e.get("ORION_EXTENSIONS"))
         .map(|v| {
             v.split(',')
+                .map(str::trim)
                 .filter(|f| !f.is_empty())
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (files, "ORION_EXTENSIONS")
 }
 
 /// The Orion language of a Gazelle language package label.
@@ -479,8 +494,13 @@ pub struct Migration {
     pub languages: Vec<String>,
     /// The aspect-gazelle orion extension files the target runs, by path
     /// from the repository root: an `aspect_gazelle` rule's `extensions`
-    /// labels, or the files of an `ORION_EXTENSIONS` entry in its `env`.
+    /// labels in the main repository (another repository's are
+    /// [`Self::unsupported`]), or the files of an `ORION_EXTENSIONS` entry
+    /// in its `env`.
     pub extension_files: Vec<String>,
+    /// The name of the list [`Self::extension_files`] come from:
+    /// `extensions`, or `ORION_EXTENSIONS` (in the rule's `env`).
+    pub extension_files_from: &'static str,
     /// The root directives that replace its arguments, as `(key, value)`.
     pub directives: Vec<(String, String)>,
     /// The `aspect generate` flags and directories that replace the rest.
@@ -506,15 +526,24 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
     let extensions = languages(root, &pkg, &rule)?;
+    let (extension_files, extension_files_from) = extension_files(&pkg, &rule);
     let mut m = Migration {
         languages: extensions
             .iter()
             .map(|e| language_name(e).to_owned())
             .collect(),
         extensions,
-        extension_files: extension_files(&pkg, &rule),
+        extension_files,
+        extension_files_from,
         ..Migration::default()
     };
+    for label in rule.lists.get("extensions").into_iter().flatten() {
+        if in_main_repo(label).is_none() {
+            m.unsupported.push(format!(
+                "extensions {label}: a file of another repository, which no module can port in place; port it into this repository, declare its languages with use_generate_language in MODULE.aspect and list the port in extensions instead"
+            ));
+        }
+    }
     for key in rule.dicts.get("env").into_iter().flat_map(BTreeMap::keys) {
         if key != "ENABLE_LANGUAGES" && key != "ORION_EXTENSIONS" {
             m.unsupported
@@ -813,20 +842,35 @@ alias(name = "g", actual = ":gazelle")
         write(
             root,
             "tools/BUILD.bazel",
-            "aspect_gazelle(name = \"gazelle\", languages = [\"js\"], extensions = [\"//ext:a.axl\", \":b.axl\", \"c.axl\", \"//:d.axl\"])\n",
+            "aspect_gazelle(name = \"gazelle\", languages = [\"js\"], extensions = [\"//ext:a.axl\", \":b.axl\", \"c.axl\", \"//:d.axl\", \"@//ext:e.axl\", \"@@//ext:f.axl\", \"@other//:g.axl\"])\n",
         );
         write(
             root,
             "BUILD.bazel",
-            "gazelle(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \"js\", \"ORION_EXTENSIONS\": \"ext/a.axl,ext/b.axl\"})\n",
+            "gazelle(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \"js\", \"ORION_EXTENSIONS\": \"ext/a.axl, ext/b.axl,\"})\n",
         );
         let m = migrate(root, "//tools:gazelle").unwrap();
         assert_eq!(
             m.extension_files,
-            ["ext/a.axl", "tools/b.axl", "tools/c.axl", "d.axl"]
+            [
+                "ext/a.axl",
+                "tools/b.axl",
+                "tools/c.axl",
+                "d.axl",
+                "ext/e.axl",
+                "ext/f.axl"
+            ]
+        );
+        assert_eq!(m.extension_files_from, "extensions");
+        assert_eq!(m.unsupported.len(), 1, "{:?}", m.unsupported);
+        assert!(
+            m.unsupported[0].starts_with("extensions @other//:g.axl: a file of another repository"),
+            "{:?}",
+            m.unsupported
         );
         let m = migrate(root, "//:gazelle").unwrap();
         assert_eq!(m.extension_files, ["ext/a.axl", "ext/b.axl"]);
+        assert_eq!(m.extension_files_from, "ORION_EXTENSIONS");
         assert!(m.unsupported.is_empty(), "{:?}", m.unsupported);
     }
 

@@ -219,9 +219,12 @@ root `MODULE.aspect`'s `generate_language_order` in the rule's language order
 `extensions` at the place of its `orion` language, or after the rest when it lists
 none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES`), the languages the
 rule does not run keeping their places, so a migrated repository states its order
-in one place. It writes nothing when an argument has no equivalent (`-repo_root`,
-`-known_import`, environment other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`,
-...) or when a language the rule runs is not declared. A separate setup task,
+in one place. It writes nothing and exits 1 when an argument has no equivalent
+(`-repo_root`, `-known_import`, environment other than `ENABLE_LANGUAGES` and
+`ORION_EXTENSIONS`, ...), when a language the rule runs is not declared, or when
+an extension file the rule runs is not declared in place (a port at another path
+does not count), which would otherwise quietly drop the file's languages from the
+order written, and from the run when the file was never ported. A separate setup task,
 rather than a flag of `aspect generate`, keeps every flag of the run meaningful on
 its own. A flag directive is
 the root value of the same directive, except that it is not in `ctx.directives`;

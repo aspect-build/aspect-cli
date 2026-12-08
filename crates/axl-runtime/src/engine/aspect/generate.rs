@@ -390,16 +390,18 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// was, and a `generate_language_order` call that runs the languages in
     /// the target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
-    /// stands in the way: an argument with no equivalent, or languages the
-    /// target runs that no module declares. A language a module declares
-    /// from one of the target's aspect-gazelle orion extension files
-    /// (`extensions`, or `ORION_EXTENSIONS` in its `env`), as its port in
-    /// place, counts as one the target runs, in the order of those files, at
-    /// the place of aspect-gazelle's extension host `orion` among the
-    /// target's languages, or after them when it does not list it, as
-    /// aspect-gazelle runs them. Returns a
-    /// struct with `problems` (what stood in the way), `notes` (configured
-    /// languages the target does not run, and where `aspect generate`
+    /// stands in the way: an argument with no equivalent, languages the
+    /// target runs that no module declares, or aspect-gazelle orion
+    /// extension files it runs (`extensions`, or `ORION_EXTENSIONS` in its
+    /// `env`) that no module declares a language from. A language a module
+    /// declares from one of those files, as its port in place, counts as one
+    /// the target runs, in the order of those files, at the place of
+    /// aspect-gazelle's extension host `orion` among the target's languages,
+    /// or after them when it does not list it, as aspect-gazelle runs them;
+    /// a port at another path does not. Returns a struct with `problems`
+    /// (what stood in the way), `notes` (configured languages the target
+    /// does not run, left out while an extension file is undeclared since
+    /// one of them may port it at another path, and where `aspect generate`
     /// behaves otherwise than the target's generator), `directives`
     /// (`key value` strings), `written` (the root BUILD file's path relative
     /// to the root, or None when it had every directive), `order` (the
@@ -446,6 +448,12 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             .filter(|l| *l != EXTENSION_HOST && !configured.contains(l))
             .map(String::as_str)
             .collect();
+        let mut undeclared: Vec<&str> = Vec::new();
+        for (i, (f, path)) in m.extension_files.iter().zip(&extension_files).enumerate() {
+            if !extension_files[..i].contains(path) && !ported.iter().any(|(p, _, _)| p == path) {
+                undeclared.push(f);
+            }
+        }
         if !missing.is_empty() {
             let extensions: Vec<&str> = m
                 .extensions
@@ -457,6 +465,13 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
                 missing.join(", "),
                 extensions.join(", ")
+            ));
+        }
+        if !undeclared.is_empty() {
+            problems.push(undeclared_files_problem(
+                target,
+                &undeclared,
+                m.extension_files_from,
             ));
         }
         let mut ported_languages: Vec<String> = Vec::new();
@@ -478,7 +493,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         let order = language_order(now, &reference);
         let mut notes: Vec<String> = configured
             .iter()
-            .filter(|l| !m.languages.contains(l) && l.as_str() != "visibility")
+            .filter(|l| {
+                undeclared.is_empty() && !m.languages.contains(l) && l.as_str() != "visibility"
+            })
             .map(|l| {
                 format!("{l} is configured but {target} does not run it; aspect generate will")
             })
@@ -672,6 +689,23 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 /// that lists it runs them at its place, one that does not after its other
 /// languages. It is no generate language; the ports of the files replace it.
 const EXTENSION_HOST: &str = "orion";
+
+/// What stands in the way when the Gazelle target `target` runs the
+/// extension files `files`, from its list `from` (see
+/// [`orion_core::gazelle::Migration::extension_files_from`]), that no module
+/// declares, and how to fix it.
+fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String {
+    let rewrite = match files {
+        [file] => format!(
+            "rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to {file})"
+        ),
+        _ => "rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports)".to_owned(),
+    };
+    format!(
+        "{target} runs {}, which no module declares: {rewrite}, or remove it from the rule's {from}",
+        files.join(", ")
+    )
+}
 
 /// `path` with symbolic links resolved, or as written when it does not
 /// resolve, so two paths of one file compare equal.

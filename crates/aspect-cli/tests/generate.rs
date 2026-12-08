@@ -570,18 +570,26 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
     assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
 }
 
+/// An AXL file that declares the generate language `name`.
+fn language_file(name: &str) -> String {
+    format!(
+        "load(\"@aspect//generate/api.axl\", \"generate\")\n{name} = generate.language(name = \"{name}\", api = 0)\n"
+    )
+}
+
+const USE_VISIBILITY: &str = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n";
+
 /// aspect-gazelle runs its extensions after its languages, so the order
 /// written puts the ported ones after `visibility`, in the order of the
 /// rule's `extensions`, in the places the run order gave the languages the
 /// rule runs; `other`, which it does not run, keeps its place.
 #[test]
 fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
-    let lang = |name: &str| {
-        format!(
-            "load(\"@aspect//generate/api.axl\", \"generate\")\n{name} = generate.language(name = \"{name}\", api = 0)\n"
-        )
-    };
-    let (ported, in_module, other) = (lang("ported"), lang("in_module"), lang("other"));
+    let (ported, in_module, other) = (
+        language_file("ported"),
+        language_file("in_module"),
+        language_file("other"),
+    );
     let mut files = vec![
         (
             "MODULE.aspect",
@@ -632,7 +640,7 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
 /// place, and `orion` itself is no language a module must declare.
 #[test]
 fn setup_generate_puts_the_ported_extensions_where_the_rule_lists_orion() {
-    let ported = "load(\"@aspect//generate/api.axl\", \"generate\")\nported = generate.language(name = \"ported\", api = 0)\n";
+    let ported = language_file("ported");
     let mut files = vec![
         (
             "MODULE.aspect",
@@ -643,7 +651,7 @@ fn setup_generate_puts_the_ported_extensions_where_the_rule_lists_orion() {
             "BUILD.bazel",
             "aspect_gazelle(name = \"gazelle\", languages = [\"orion\", \"visibility_extension\"], extensions = [\"//tools:ported.axl\"])\n",
         ),
-        ("tools/ported.axl", ported),
+        ("tools/ported.axl", ported.as_str()),
     ];
     files.extend_from_slice(VISIBILITY);
     let (output, read) = run_reading(
@@ -657,6 +665,116 @@ fn setup_generate_puts_the_ported_extensions_where_the_rule_lists_orion() {
             "\n\ngenerate_language_order([\n    \"ported\",\n    \"visibility\",\n])\n"
         )),
         "{read:?}"
+    );
+}
+
+/// `aspect setup generate //:gazelle` in a workspace holding `files` and
+/// the visibility extension, with its stdout and stderr together and the
+/// root `MODULE.aspect` and `BUILD.bazel` after the run.
+fn setup_gazelle(files: &[(&str, &str)]) -> (Output, String, Vec<Option<String>>) {
+    let mut files = files.to_vec();
+    files.push(("MODULE.bazel", ""));
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "generate", "//:gazelle"],
+        &["MODULE.aspect", "BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    (output, out, read)
+}
+
+/// An extension file the target runs that no module declares a language
+/// from stops the setup, which names every such file once, with the
+/// languages no module declares, and writes nothing.
+#[test]
+fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
+    let ported = language_file("ported");
+    let module =
+        format!("{USE_VISIBILITY}use_generate_language(\"tools/ported.axl\", \"ported\")\n");
+    let build = "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:ported.axl\", \"//tools:old.axl\", \":root.axl\", \"//tools:old.axl\"])\n";
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", module.as_str()),
+        ("BUILD.bazel", build),
+        ("tools/ported.axl", ported.as_str()),
+        ("tools/old.axl", ""),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs tools/old.axl, root.axl, which no module declares: rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports), or remove it from the rule's extensions\n"),
+        "{out}"
+    );
+    assert!(!out.contains("which no module declares: declare"), "{out}");
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(read, [Some(module), Some(build.to_owned())]);
+
+    let build = "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:old.axl\"])\n";
+    let (output, out, read) = setup_gazelle(&[("MODULE.aspect", ""), ("BUILD.bazel", build)]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs visibility, which no module declares: declare the generate languages visibility in MODULE.aspect\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("ERROR: //:gazelle runs tools/old.axl, which no module declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/old.axl), or remove it from the rule's extensions\n"),
+        "{out}"
+    );
+    assert_eq!(read, [Some(String::new()), Some(build.to_owned())]);
+}
+
+/// A port of the target's extension file at another path is not the file
+/// the target runs: the setup says to move it, and does not note the
+/// ported language as one the target does not run.
+#[test]
+fn setup_generate_refuses_a_port_at_another_path() {
+    let port = language_file("moved");
+    let module =
+        format!("{USE_VISIBILITY}use_generate_language(\"tools/generate/moved.axl\", \"moved\")\n");
+    let build = "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:moved.axl\"])\n";
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", module.as_str()),
+        ("BUILD.bazel", build),
+        ("tools/generate/moved.axl", port.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("//:gazelle runs tools/moved.axl, which no module declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/moved.axl), or remove it from the rule's extensions\n"),
+        "{out}"
+    );
+    assert!(!out.contains("is configured but"), "{out}");
+    assert_eq!(read, [Some(module), Some(build.to_owned())]);
+}
+
+/// The files of an `ORION_EXTENSIONS` entry in the rule's `env` are the
+/// extension files it runs: undeclared, they stop the setup, which names
+/// that entry; ported in place, they run after the rule's languages.
+#[test]
+fn setup_generate_reads_the_extension_files_of_orion_extensions() {
+    let build = "gazelle(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \"visibility_extension\", \"ORION_EXTENSIONS\": \"tools/ported.axl\"})\n";
+    let (output, out, read) =
+        setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("//:gazelle runs tools/ported.axl, which no module declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/ported.axl), or remove it from the rule's ORION_EXTENSIONS\n"),
+        "{out}"
+    );
+    assert_eq!(read[0].as_deref(), Some(USE_VISIBILITY));
+
+    let ported = language_file("ported");
+    let module =
+        format!("{USE_VISIBILITY}use_generate_language(\"tools/ported.axl\", \"ported\")\n");
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", module.as_str()),
+        ("BUILD.bazel", build),
+        ("tools/ported.axl", ported.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert_eq!(
+        read[0],
+        Some(format!(
+            "{module}\ngenerate_language_order([\n    \"visibility\",\n    \"ported\",\n])\n"
+        ))
     );
 }
 

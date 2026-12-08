@@ -514,12 +514,16 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    into the root BUILD file, and a `generate_language_order` call that runs the
    languages in the rule's order into the root `MODULE.aspect`, then prints the
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
-   whose `command` is `fix`. It writes nothing and exits 1 when a language the
-   rule runs is not declared, or when an argument has no equivalent. A language a
-   module declares from a file an `aspect_gazelle` rule's `extensions` lists (or
-   its `env`'s `ORION_EXTENSIONS`), rewritten in place, counts as one the rule
-   runs, where the rule lists aspect-gazelle's `orion` language or else after its
-   other languages, as aspect-gazelle runs it.
+   whose `command` is `fix`. A language a module declares from a file an
+   `aspect_gazelle` rule's `extensions` lists (or its `env`'s
+   `ORION_EXTENSIONS`), rewritten in place, counts as one the rule runs, where
+   the rule lists aspect-gazelle's `orion` language or else after its other
+   languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
+   language the rule runs is not declared, when an argument has no equivalent,
+   or when no module declares a language from one of those files: rewrite each
+   at its own path (a port at another path does not count) and declare it with
+   `use_generate_language`, or remove it from the rule's `extensions` or
+   `ORION_EXTENSIONS`.
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
@@ -623,7 +627,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
-| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` | no equivalent |
+| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `extensions` file of another repository (`@repo//...`) | no equivalent (port a file of another repository into this one and list the port instead) |
 
 ### Ignored files
 

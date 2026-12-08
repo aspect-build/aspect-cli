@@ -59,6 +59,8 @@ Check each one. If any fails, stop and report which.
    your own changes later.
 
 2. **Rewrite each extension file** in place, keeping its path, with the table below.
+   `aspect setup generate` (step 4) exits 1 for an extension file the generator
+   runs that no module declares, so a port written to another path fails it.
    For each file:
    1. Replace `aspect.orion_extension(id = "<id>", ...)` with an exported
       `<name> = generate.language(name = "<name>", api = 0, ...)`, where `<name>` is
@@ -101,7 +103,10 @@ Check each one. If any fails, stop and report which.
    prints the `aspect generate` command to use from then on (with `--fix` for a
    `fix` command). Keep the call: it is the one place the run order is stated, and
    it must name every declared language once. If it exits 1, fix what it names: a
-   language not declared, or an argument with no equivalent (stop on the latter). It notes, for a Gazelle target, that `aspect generate` leaves out
+   language not declared, an extension file of the rule that no module declares
+   (rewrite it at its own path, as step 2 says, and declare it here; a port at
+   another path does not count), or an argument with no equivalent (stop on the
+   latter). It notes, for a Gazelle target, that `aspect generate` leaves out
    what `.gitignore` files match and git does not track, which Gazelle reads: if
    Verify then shows a hunk that drops only files `git check-ignore` lists, add
    `--gitignore=false` to the command wherever you use it, CI included. Without

@@ -206,7 +206,7 @@ generate_setup = task(
 
 It also writes a `generate_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or its `aspect_gazelle` languages with its extensions where it lists `orion`, or else after them), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places.
 
-It writes nothing and exits 1 when an argument has no equivalent, or when the languages the target runs are not all declared with `use_generate_language`. Running it again writes only what is missing.""",
+It writes nothing and exits 1 when an argument has no equivalent, when the languages the target runs are not all declared with `use_generate_language`, or when an aspect-gazelle extension file it runs (`extensions`, or `ORION_EXTENSIONS` in its `env`) is not rewritten in place and declared: a port at another path does not count. Running it again writes only what is missing.""",
     implementation = _setup_impl,
     args = {
         "target": args.positional(
