@@ -508,9 +508,10 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    aspect setup generate //:gazelle
    ```
 
-   Name the target your CI runs. It reads the rule (`gazelle`, `gazelle_test` or
-   `aspect_gazelle`) and writes the `# aspect:` directives that replace what the
-   rule passes Gazelle (see [Gazelle rule arguments](#gazelle-rule-arguments))
+   Name the target your CI runs. It reads the rule (`gazelle`, `gazelle_test`,
+   `aspect_gazelle`, or the `aspect_gazelle_runner` it creates) and writes the
+   `# aspect:` directives that replace what the rule passes Gazelle (see
+   [Gazelle rule arguments](#gazelle-rule-arguments))
    into the root BUILD file, and a `generate_language_order` call that runs the
    languages in the rule's order into the root `MODULE.aspect`, then prints the
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
@@ -642,9 +643,10 @@ rule exactly as Bazel and the generator do:
   `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
-- `ENABLE_LANGUAGES` or `ORION_EXTENSIONS` in the `env` of a rule whose `gazelle`
-  is a `gazelle_binary` (loaded from any file of bazel-gazelle) or bazel-gazelle's
-  own binary, which runs the languages it is built with and ignores both;
+- `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` in the `env` of
+  a rule whose `gazelle` is a `gazelle_binary` (loaded from any file of
+  bazel-gazelle) or bazel-gazelle's own binary, which runs the languages it is
+  built with and ignores them;
 - a `gazelle_binary` language other than bazel-gazelle's `language/go`,
   `language/proto` and `language/bazel/visibility` (or `language/defaults`),
   `@gazelle_cc//language/cc`, `@bazel_skylib_gazelle_plugin//bzl` and
@@ -669,12 +671,12 @@ rule exactly as Bazel and the generator do:
 Write each attribute out, list each extension file itself, and port a file of
 another repository into this one.
 
-### Ignored files
-
 Every stop before setup writes a file, these and a file it cannot read, parse or
 open for writing among them, ends with "Nothing was written". A failure while
 writing, such as a full disk, says instead which files were already written, and
 that the file it failed on may be cut short.
+
+### Ignored files
 
 `aspect generate` leaves out the files and directories that `.gitignore` files
 match and git does not track, as git itself ignores files. **This differs from
