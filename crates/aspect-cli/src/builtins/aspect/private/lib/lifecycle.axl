@@ -875,10 +875,11 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
     phase-tagged update outside such a group gets the phase's title
     context: on Buildkite a `progress` line (a phase whose title rendered
     blank opened no section, so its lines land in another's); elsewhere a
-    `phase` line, `continued` once its phase is shown. Only the group this
-    handle opened counts: a section opened mid-phase (`log_section`,
-    `ctx.console.open_group`) is not tracked, and no built-in task sends its
-    phase another update after opening one.
+    `phase` line, `continued` once its phase is shown. A section opened
+    mid-phase (`log_section`, `ctx.console.open_group`) does not end the
+    phase's group for this purpose: the phase's later updates print as
+    `progress` lines with no title, in that section. No built-in task
+    updates a phase after opening a section in it.
 
     Args:
         ctx:       The TaskContext; `Phases` handler list read from `ctx.traits`.
@@ -930,7 +931,7 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
             surface["grouped_phase"] = phase.name if grouped else ""
             phase_change = True
 
-    # Inside its phase's own group, a `progress` line naming nothing; see
+    # Inside its phase's own group, a `progress` line naming no phase; see
     # the docstring.
     cli_text = progress_styles.stream
     if cli_text:

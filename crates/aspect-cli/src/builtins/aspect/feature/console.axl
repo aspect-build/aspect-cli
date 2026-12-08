@@ -586,7 +586,8 @@ Console = feature(
                           "under `buildkite_groups = False`), `group_title` (whether the line titles a log " +
                           "group, on Buildkite or GitHub Actions) and `task` (`kind`, `group`, " +
                           "`name`, `path`); all but \"section\", and a \"progress\" update that " +
-                          "names no phase, get `highlight_style` and `highlight_reset`, the ANSI " +
+                          "names no phase or prints inside its phase's own group, get " +
+                          "`highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +
                           "the escape of each of the theme's `task`, `task.label`, `phase`, `phase.title`, " +
                           "`phase.update`, `phase.text` and `verdict.*` roles as `<role>_style`, a `.` read as " +
