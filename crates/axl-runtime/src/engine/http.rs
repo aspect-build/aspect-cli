@@ -146,7 +146,8 @@ impl ChecksumProcessor {
 
 #[starlark_module]
 pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
-    /// Downloads a file from a URL to a local path.
+    /// Downloads a file from a URL to a local path. A file already at
+    /// `output` is replaced: it is truncated before the body is written.
     ///
     /// If both `integrity` and `sha256` are specified, `integrity` takes precedence.
     /// The checksum is verified in a streaming fashion during download.
@@ -183,6 +184,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
             let mut file = OpenOptions::new()
                 .create(true)
                 .write(true)
+                .truncate(true)
                 .mode(mode)
                 .open(&output)
                 .await?;
@@ -261,11 +263,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("request failed: {}", e))?;
 
                     let status = res.status().as_u16();
-                    let resp_headers: Vec<(String, String)> = res
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-                        .collect();
+                    let resp_headers = header_pairs(res.headers());
                     let body: Bytes = res
                         .into_body()
                         .collect()
@@ -347,11 +345,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("request failed: {}", e))?;
 
                     let status = res.status().as_u16();
-                    let resp_headers: Vec<(String, String)> = res
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-                        .collect();
+                    let resp_headers = header_pairs(res.headers());
                     let body: Bytes = res
                         .into_body()
                         .collect()
@@ -434,11 +428,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("request failed: {}", e))?;
 
                     let status = res.status().as_u16();
-                    let resp_headers: Vec<(String, String)> = res
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-                        .collect();
+                    let resp_headers = header_pairs(res.headers());
                     let body: Bytes = res
                         .into_body()
                         .collect()
@@ -521,11 +511,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("request failed: {}", e))?;
 
                     let status = res.status().as_u16();
-                    let resp_headers: Vec<(String, String)> = res
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-                        .collect();
+                    let resp_headers = header_pairs(res.headers());
                     let body: Bytes = res
                         .into_body()
                         .collect()
@@ -608,11 +594,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("request failed: {}", e))?;
 
                     let status = res.status().as_u16();
-                    let resp_headers: Vec<(String, String)> = res
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-                        .collect();
+                    let resp_headers = header_pairs(res.headers());
                     let body: Bytes = res
                         .into_body()
                         .collect()
@@ -703,11 +685,7 @@ pub(crate) fn http_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("request failed: {}", e))?;
 
                     let status = res.status().as_u16();
-                    let resp_headers: Vec<(String, String)> = res
-                        .headers()
-                        .iter()
-                        .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-                        .collect();
+                    let resp_headers = header_pairs(res.headers());
                     let body: Bytes = res
                         .into_body()
                         .collect()
@@ -832,6 +810,22 @@ async fn apply_body_kind(
     Ok(req)
 }
 
+/// A response's headers as the `(name, value)` pairs `HttpResponse.headers`
+/// holds. A header value is bytes, and one that is not UTF-8 is decoded
+/// lossily, each invalid sequence becoming U+FFFD, so an odd header from a
+/// server neither fails the request nor goes missing.
+fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative, Display)]
 #[display("<HttpResponse {status}>")]
 pub struct HttpResponse {
@@ -845,11 +839,7 @@ impl HttpResponse {
     /// and reading the body.
     pub async fn from_response(response: reqwest::Response) -> Result<Self, reqwest::Error> {
         let status = response.status().as_u16();
-        let headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_string()))
-            .collect();
+        let headers = header_pairs(response.headers());
         let body = response.text().await?;
 
         Ok(Self {
@@ -864,11 +854,7 @@ impl From<&reqwest::Response> for HttpResponse {
     fn from(value: &reqwest::Response) -> Self {
         Self {
             status: value.status().as_u16(),
-            headers: value
-                .headers()
-                .iter()
-                .map(|(n, v)| (n.to_string(), v.to_str().unwrap().to_string()))
-                .collect(),
+            headers: header_pairs(value.headers()),
             body: String::new(),
         }
     }
@@ -904,6 +890,9 @@ pub(crate) fn http_response_methods(registry: &mut MethodsBuilder) {
             .as_str())
     }
 
+    /// The response's headers as `(name, value)` pairs in the order received,
+    /// names in lower case. A value that is not valid UTF-8 is decoded
+    /// lossily: each invalid byte sequence reads as U+FFFD.
     #[starlark(attribute)]
     fn headers<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<(String, String)>> {
         Ok(this
@@ -1021,5 +1010,94 @@ t = task(implementation = _impl)
             request.ends_with("{\"host\":\"gh\",\"digest\":\"abc\"}"),
             "{request}"
         );
+    }
+
+    /// Answer one HTTP request on a local TCP port with `head` (the status
+    /// line and headers, without the blank line) and `body`, and return the
+    /// URL.
+    fn serve_once(head: &'static [u8], body: &'static [u8]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept request");
+            let mut request = Vec::new();
+            while find_header_end(&request).is_none() {
+                let mut chunk = [0_u8; 4096];
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let mut response = head.to_vec();
+            response.extend_from_slice(
+                format!(
+                    "\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            response.extend_from_slice(body);
+            stream.write_all(&response).expect("write response");
+        });
+        format!("http://{addr}/file")
+    }
+
+    /// A download over a longer file left at `output` replaces it whole,
+    /// rather than leaving the old file's tail after the new body.
+    #[test]
+    fn download_replaces_a_longer_file_at_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output = dir.path().join("out");
+        std::fs::write(&output, "an older and much longer file").expect("old file");
+        let url = serve_once(b"HTTP/1.1 200 OK", b"new");
+        let code = format!(
+            r#"
+def _impl(ctx):
+    ctx.http().download(url = {url:?}, output = {output:?}, mode = 0o644).block()
+    return 0
+
+t = task(implementation = _impl)
+"#,
+            output = output.to_string_lossy(),
+        );
+        crate::test::eval(&code)
+            .run_task(0)
+            .expect("download succeeds");
+        assert_eq!(std::fs::read_to_string(&output).expect("output"), "new");
+    }
+
+    /// A response header whose value is not UTF-8 reaches AXL decoded
+    /// lossily, from `download` and `get` alike, rather than failing the
+    /// request or the process.
+    #[test]
+    fn non_utf8_header_values_are_decoded_lossily() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for call in ["download", "get"] {
+            let url = serve_once(b"HTTP/1.1 200 OK\r\nX-Name: caf\xe9", b"ok");
+            let args = if call == "download" {
+                format!(
+                    "url = {url:?}, output = {:?}, mode = 0o644",
+                    dir.path().join("out").to_string_lossy()
+                )
+            } else {
+                format!("url = {url:?}")
+            };
+            let code = format!(
+                r#"
+def _impl(ctx):
+    response = ctx.http().{call}({args}).block()
+    name = [v for (k, v) in response.headers if k == "x-name"]
+    if name != ["{want}"]:
+        fail("x-name: %r" % name)
+    return 0
+
+t = task(implementation = _impl)
+"#,
+                want = "caf\u{fffd}",
+            );
+            crate::test::eval(&code)
+                .run_task(0)
+                .unwrap_or_else(|e| panic!("{call}: {e:?}"));
+        }
     }
 }
