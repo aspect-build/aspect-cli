@@ -770,7 +770,7 @@ fn setup_generate_notes_no_language_the_target_may_run() {
         ),
     ] {
         let build = format!(
-            "load(\"@aspect_gazelle_runner//:def.bzl\", \"aspect_gazelle\")\nload(\"//tools:languages.bzl\", \"LANGUAGES\")\n\n{rule}\n"
+            "load(\"@aspect_gazelle_prebuilt//:def.bzl\", \"aspect_gazelle\")\nload(\"//tools:languages.bzl\", \"LANGUAGES\")\n\n{rule}\n"
         );
         let (output, out, read) = setup_gazelle(&[
             ("MODULE.aspect", module.as_str()),
@@ -783,6 +783,29 @@ fn setup_generate_notes_no_language_the_target_may_run() {
         assert!(!out.contains("is configured but"), "{out}");
         assert_eq!(read, [Some(module.clone()), Some(build)]);
     }
+}
+
+/// An `aspect_gazelle` loaded from aspect-gazelle's source runner module
+/// never loads its `extensions`, so setup says so and writes nothing, even
+/// with a port of each declared in place.
+#[test]
+fn setup_generate_refuses_extensions_of_the_source_runner_module() {
+    let ported = language_file("ported");
+    let module =
+        format!("{USE_VISIBILITY}use_generate_language(\"tools/ported.axl\", \"ported\")\n");
+    let build = "load(\"@aspect_gazelle_runner//:def.bzl\", \"aspect_gazelle\")\n\naspect_gazelle(\n    languages = [\"visibility_extension\"],\n    extensions = [\"//tools:ported.axl\"],\n)\n";
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", module.as_str()),
+        ("BUILD.bazel", build),
+        ("tools/ported.axl", ported.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: extensions: an aspect_gazelle loaded from @aspect_gazelle_runner//:def.bzl never loads its extensions, a limitation of aspect-gazelle's source runner module (it passes ORION_EXTENSIONS on as unexpanded $(rootpath ...) text) that its prebuilt module does not have; remove extensions, or load aspect_gazelle from @aspect_gazelle_prebuilt//:def.bzl\n"),
+        "{out}"
+    );
+    assert!(!out.contains("which no module declares"), "{out}");
+    assert_eq!(read, [Some(module), Some(build.to_owned())]);
 }
 
 /// The files of an `ORION_EXTENSIONS` entry in the rule's `env` are the

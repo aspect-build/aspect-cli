@@ -168,18 +168,25 @@ pub fn parse_bool(value: &str) -> Option<bool> {
 /// The commands bazel-gazelle's runner recognizes as a first argument.
 pub const COMMANDS: &[&str] = &["fix", "update", "help", "update-repos"];
 
-/// The files that define bazel-gazelle's `gazelle`, `gazelle_test`,
-/// `gazelle_binary` and `DEFAULT_LANGUAGES`, by the names its module and its
-/// WORKSPACE setup give its repository.
+/// The names bazel-gazelle's module and its WORKSPACE setup give its
+/// repository.
+const GAZELLE_REPOS: [&str; 2] = ["gazelle", "bazel_gazelle"];
+
+/// The files that define bazel-gazelle's `gazelle`, `gazelle_test` and
+/// `DEFAULT_LANGUAGES`, and export its `gazelle_binary`, by the names of
+/// [`GAZELLE_REPOS`].
 const GAZELLE_DEF: [&str; 2] = ["@gazelle//:def.bzl", "@bazel_gazelle//:def.bzl"];
 
 /// The files that define aspect-gazelle's `aspect_gazelle` macro and its
 /// `DEFAULT_LANGUAGES`: the prebuilt module's, and the runner module's it is
 /// generated from.
-const ASPECT_GAZELLE_DEF: [&str; 2] = [
-    "@aspect_gazelle_prebuilt//:def.bzl",
-    "@aspect_gazelle_runner//:def.bzl",
-];
+const ASPECT_GAZELLE_DEF: [&str; 2] = ["@aspect_gazelle_prebuilt//:def.bzl", RUNNER_DEF];
+
+/// The file of aspect-gazelle's source runner module that defines its
+/// `aspect_gazelle` macro, whose rule never loads its `extensions`: it
+/// passes the `$(rootpath ...)` it sets `ORION_EXTENSIONS` to on to the
+/// runner unexpanded, which the prebuilt module expands.
+const RUNNER_DEF: &str = "@aspect_gazelle_runner//:def.bzl";
 
 /// The file that defines the prebuilt module's `aspect_gazelle_runner`, the
 /// one that expands `$(...)` in its `env`.
@@ -384,6 +391,24 @@ fn is_kind(rule: &GazelleRule, kind: &str, defs: &[&str]) -> bool {
             .is_none_or(|m| defs.contains(&m))
 }
 
+/// Whether `rule` is bazel-gazelle's `gazelle_binary`: loaded from any file
+/// of its repository, under either of [`GAZELLE_REPOS`], such as its
+/// `def.bzl` or the `internal/gazelle_binary.bzl` that defines it, or not
+/// loaded.
+fn is_gazelle_binary(rule: &GazelleRule) -> bool {
+    rule.kind == "gazelle_binary"
+        && rule
+            .loaded_from
+            .as_deref()
+            .is_none_or(|m| Label::parse_unchecked(m).is_ok_and(|l| of_gazelle(&l)))
+}
+
+/// Whether the label `l` is of bazel-gazelle's repository, by an apparent
+/// name of [`GAZELLE_REPOS`].
+fn of_gazelle(l: &Label) -> bool {
+    !l.canonical && GAZELLE_REPOS.contains(&l.repo.as_str())
+}
+
 /// Whether `rule` is Bazel's native rule `kind`, which a BUILD file calls
 /// without loading it, rather than a macro of that name it loads.
 fn is_native(rule: &GazelleRule, kind: &str) -> bool {
@@ -415,7 +440,7 @@ fn kind_of(call: &CallExpr, loads: &Loads) -> GazelleRule {
 /// `gazelle_binary`, aspect-gazelle's in an `aspect_gazelle` macro.
 fn literal_rule(call: &CallExpr, loads: &Loads) -> GazelleRule {
     let mut rule = kind_of(call, loads);
-    let defaults: Option<(&[&str], &[&str])> = if is_kind(&rule, "gazelle_binary", &GAZELLE_DEF) {
+    let defaults: Option<(&[&str], &[&str])> = if is_gazelle_binary(&rule) {
         Some((&GAZELLE_DEF, &DEFAULT_LANGUAGES))
     } else if is_kind(&rule, "aspect_gazelle", &ASPECT_GAZELLE_DEF) {
         Some((&ASPECT_GAZELLE_DEF, &ASPECT_DEFAULT_LANGUAGES))
@@ -618,7 +643,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
         Target::OtherRepository(l)
     };
     match target {
-        Target::Rule(r) if is_kind(&r, "gazelle_binary", &GAZELLE_DEF) => Ok(Binary::Built {
+        Target::Rule(r) if is_gazelle_binary(&r) => Ok(Binary::Built {
             what: format!("{bin} (a gazelle_binary)"),
             languages: r.lists.get("languages").cloned(),
         }),
@@ -628,10 +653,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
         )),
         Target::File(_) => other("names no rule"),
         Target::OtherRepository(l)
-            if !l.canonical
-                && matches!(l.repo.as_str(), "gazelle" | "bazel_gazelle")
-                && l.pkg == "cmd/gazelle"
-                && l.name == "gazelle" =>
+            if of_gazelle(&l) && l.pkg == "cmd/gazelle" && l.name == "gazelle" =>
         {
             Ok(default())
         }
@@ -707,7 +729,9 @@ fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
 /// Adds the aspect-gazelle orion extension files a rule of package `pkg` runs
 /// to `m` ([`Migration::extension_files`], with the name of their list):
 /// - for an `aspect_gazelle` rule, the files of its `extensions` labels, since
-///   its macro sets `ORION_EXTENSIONS` from them alone;
+///   its macro sets `ORION_EXTENSIONS` from them alone; but none for one
+///   loaded from [`RUNNER_DEF`], which never loads them, and whose
+///   `extensions` are [`Migration::unsupported`];
 /// - for another rule, the comma-separated entries of an `ORION_EXTENSIONS`
 ///   entry in its `env`: each a path from the repository root, or, in the
 ///   prebuilt module's `aspect_gazelle_runner`, which alone expands its
@@ -769,7 +793,15 @@ fn add_extension_files(
     if opaque(UNNAMED) || opaque("extensions") {
         m.incomplete = true;
     }
-    for label in rule.lists.get("extensions").into_iter().flatten() {
+    let extensions = rule.lists.get("extensions").filter(|e| !e.is_empty());
+    if extensions.is_some() && rule.loaded_from.as_deref() == Some(RUNNER_DEF) {
+        m.unsupported.push(format!(
+            "extensions: {} never loads its extensions, a limitation of aspect-gazelle's source runner module (it passes ORION_EXTENSIONS on as unexpanded $(rootpath ...) text) that its prebuilt module does not have; remove extensions, or load aspect_gazelle from @aspect_gazelle_prebuilt//:def.bzl",
+            described_kind(rule)
+        ));
+        return Ok(());
+    }
+    for label in extensions.into_iter().flatten() {
         add_label_file(root, pkg, label, label, m, &mut main_names)?;
     }
     Ok(())
@@ -1968,6 +2000,96 @@ aspect_gazelle_runner(name = "runner_defaults")
             err.starts_with("gazelle //aspect:gazelle is an aspect_gazelle loaded from @aspect_gazelle_prebuilt//:def.bzl, not bazel-gazelle's gazelle_binary, so setup cannot tell"),
             "{err}"
         );
+    }
+
+    /// A `gazelle_binary` loaded from any file of bazel-gazelle, under
+    /// either name of its repository, is bazel-gazelle's: it runs the
+    /// languages it is built with, so `ENABLE_LANGUAGES` beside it stops the
+    /// setup; one another file defines is not.
+    #[test]
+    fn a_gazelle_binary_from_any_file_of_bazel_gazelle_is_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("@gazelle//internal:gazelle_binary.bzl", "gazelle_binary")
+load("@bazel_gazelle//internal:gazelle_binary.bzl", gb = "gazelle_binary")
+load("@gazelle//:def.bzl", "DEFAULT_LANGUAGES")
+load("//tools:defs.bzl", own = "gazelle_binary")
+gazelle_binary(name = "internal", languages = DEFAULT_LANGUAGES)
+gb(name = "renamed", languages = ["@bazel_gazelle//language/proto"])
+own(name = "own", languages = ["@gazelle//language/go"])
+gazelle(name = "internal_enabled", gazelle = ":internal", env = {"ENABLE_LANGUAGES": "go"})
+gazelle(name = "renamed_enabled", gazelle = ":renamed", env = {"ENABLE_LANGUAGES": "go"})
+gazelle(name = "internal_built", gazelle = ":internal")
+gazelle(name = "renamed_built", gazelle = ":renamed")
+gazelle(name = "own_built", gazelle = ":own")
+"#,
+        );
+        for (target, bin) in [
+            ("//:internal_enabled", ":internal"),
+            ("//:renamed_enabled", ":renamed"),
+        ] {
+            assert_eq!(
+                migrate(root, target).unwrap_err().to_string(),
+                format!(
+                    "env ENABLE_LANGUAGES: {bin} (a gazelle_binary) runs the languages it is built with and ignores ENABLE_LANGUAGES, so setup cannot tell which languages the rule is meant to run; remove ENABLE_LANGUAGES, or name aspect-gazelle's runner in the rule's gazelle"
+                ),
+            );
+        }
+        assert_eq!(
+            migrate(root, "//:internal_built").unwrap().languages,
+            ["visibility", "proto", "go"]
+        );
+        assert_eq!(
+            migrate(root, "//:renamed_built").unwrap().languages,
+            ["proto"]
+        );
+        assert_eq!(
+            migrate(root, "//:own_built").unwrap_err().to_string(),
+            "gazelle :own is a gazelle_binary loaded from //tools:defs.bzl, not bazel-gazelle's gazelle_binary, so setup cannot tell which languages the rule runs; name a gazelle_binary of this repository, or set ENABLE_LANGUAGES in the rule's env for aspect-gazelle's runner"
+        );
+    }
+
+    /// aspect-gazelle's source runner module passes the `$(rootpath ...)`
+    /// it sets `ORION_EXTENSIONS` to on unexpanded, so an `aspect_gazelle`
+    /// loaded from it, or its `.check` sibling, runs no extension file:
+    /// its `extensions` have no equivalent, and name none it runs. The
+    /// prebuilt module's runs them.
+    #[test]
+    fn an_aspect_gazelle_of_the_source_runner_module_runs_no_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(
+            root,
+            "source/BUILD.bazel",
+            "load(\"@aspect_gazelle_runner//:def.bzl\", \"aspect_gazelle\")\naspect_gazelle(languages = [\"js\"], extensions = [\"//ext:a.axl\"], with_check = True)\naspect_gazelle(name = \"none\", languages = [\"js\"], extensions = [])\n",
+        );
+        write(
+            root,
+            "prebuilt/BUILD.bazel",
+            "load(\"@aspect_gazelle_prebuilt//:def.bzl\", \"aspect_gazelle\")\naspect_gazelle(languages = [\"js\"], extensions = [\"//ext:a.axl\"])\n",
+        );
+        for target in ["//source:gazelle", "//source:gazelle.check"] {
+            let m = migrate(root, target).unwrap();
+            assert_eq!(
+                m.unsupported,
+                [
+                    "extensions: an aspect_gazelle loaded from @aspect_gazelle_runner//:def.bzl never loads its extensions, a limitation of aspect-gazelle's source runner module (it passes ORION_EXTENSIONS on as unexpanded $(rootpath ...) text) that its prebuilt module does not have; remove extensions, or load aspect_gazelle from @aspect_gazelle_prebuilt//:def.bzl"
+                ],
+                "{target}"
+            );
+            assert!(m.extension_files.is_empty() && !m.incomplete, "{m:?}");
+            assert_eq!(m.languages, ["js"]);
+        }
+        let m = migrate(root, "//source:none").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        let m = migrate(root, "//prebuilt:gazelle").unwrap();
+        assert_eq!(m.extension_files, ["ext/a.axl"]);
+        assert!(m.unsupported.is_empty(), "{m:?}");
     }
 
     /// Setup reads bazel-gazelle's `gazelle` and `gazelle_test` and

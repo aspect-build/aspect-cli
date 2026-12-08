@@ -643,13 +643,18 @@ rule exactly as Bazel and the generator do:
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
 - `ENABLE_LANGUAGES` in the `env` of a rule whose `gazelle` is a `gazelle_binary`
-  or bazel-gazelle's own binary, which runs the languages it is built with and
-  ignores `ENABLE_LANGUAGES`;
+  (loaded from any file of bazel-gazelle) or bazel-gazelle's own binary, which
+  runs the languages it is built with and ignores `ENABLE_LANGUAGES`;
 - an extension file of another repository (`@repo//...`), or an extension label
   of a rule other than an `alias` or a one-source `filegroup`;
 - an `ORION_EXTENSIONS` entry aspect-gazelle's runner reads as no file: an empty
   one, one with spaces around it, or a `$(...)` that the rule passes unexpanded
   (all but the prebuilt module's `aspect_gazelle_runner` do);
+- `extensions` of an `aspect_gazelle` loaded from
+  `@aspect_gazelle_runner//:def.bzl`, which never loads them: aspect-gazelle's
+  source runner module passes them on as unexpanded `$(rootpath ...)` text, a
+  limitation its prebuilt module does not have. Remove `extensions`, or load
+  `aspect_gazelle` from `@aspect_gazelle_prebuilt//:def.bzl`;
 - a target that is not bazel-gazelle's `gazelle` or `gazelle_test`, or
   aspect-gazelle's `aspect_gazelle`.
 

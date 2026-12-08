@@ -226,9 +226,12 @@ aspect-gazelle `repo_config` other than the one `go_deps` writes, environment
 other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)`
 Bazel expands, an attribute it reads that is not written out literally, which it
 never reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
-`DEFAULT_LANGUAGES` where each is the default, ...), when `ENABLE_LANGUAGES` sits
-beside a binary built with its languages, which ignores it, when a language the
-rule runs is not declared, or when
+`DEFAULT_LANGUAGES` where each is the default, the `extensions` of an
+`aspect_gazelle` of aspect-gazelle's source runner module, which passes them on
+unexpanded and so never loads them, ...), when `ENABLE_LANGUAGES` sits beside a
+binary built with its languages (bazel-gazelle's own, or a `gazelle_binary`
+loaded from any of its files), which ignores it, when a language
+the rule runs is not declared, or when
 an extension file the rule runs is not declared in place (a port at another path
 does not count), which would otherwise quietly drop the file's languages from the
 order written, and from the run when the file was never ported. A separate setup task,
