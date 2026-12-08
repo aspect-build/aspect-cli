@@ -4,7 +4,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     command: |
       aspect --version
       aspect version
@@ -66,14 +66,14 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 40
     retry:
       automatic:
         - exit_status: 78 # unhealthy signal from .buildkite/hooks/pre-command
           limit: 1
     command: |
-      echo "--- :bazel: aspect build //crates/aspect-launcher //crates/aspect-cli"
+      echo "--- aspect build //crates/aspect-launcher //crates/aspect-cli"
       # --remote_download_toplevel materializes the binaries on local disk: the
       # runner defaults to --remote_download_outputs=minimal (bb_clientd FUSE cache),
       # so without it the output stays remote and isn't there to copy. Mirrors
@@ -106,23 +106,23 @@ steps:
         for c in bazel-out/*/bin/crates/aspect-launcher/aspect-launcher; do [ -e "$$c" ] && echo "  $$c : $$(file -b "$$c")"; done
         exit 1
       fi
-      echo "--- :aspect: aspect demo template-demo"
+      echo "--- aspect demo template-demo"
       $$LAUNCHER demo template-demo
-      echo "--- :aspect: aspect user nested user=task"
+      echo "--- aspect user nested user=task"
       $$LAUNCHER user nested user-task --run_count 5
       # TODO: broken fix this.
-      # echo "--- :aspect: aspect user nested user-task-reexport"
+      # echo "--- aspect user nested user-task-reexport"
       # $$LAUNCHER user nested user-task-reexport
-      echo "--- :aspect: aspect user user-task-man"
+      echo "--- aspect user user-task-man"
       $$LAUNCHER user user-task-man
-      echo "--- :aspect: aspect user user-task-added-by-config"
+      echo "--- aspect user user-task-added-by-config"
       $$LAUNCHER user user-task-added-by-config
-      echo "--- :aspect: aspect user user-task-subdir (in crates/aspect-cli)"
+      echo "--- aspect user user-task-subdir (in crates/aspect-cli)"
       (
         cd crates/aspect-cli
         $$LAUNCHER user user-task-subdir
       )
-      echo "--- :aspect: aspect run smoke (//examples/deliverable)"
+      echo "--- aspect run smoke (//examples/deliverable)"
       # Exercises the run task end-to-end and verifies trailing args are
       # forwarded to the spawned binary. Relative label forms are covered by
       # the tests in crates/bazel/src/label.rs.
@@ -131,23 +131,23 @@ steps:
       $$LAUNCHER run //examples/deliverable:non_default_executable
       # $$CLI, not $$LAUNCHER: the example is its own workspace, with no
       # .aspect/axl.axl pointing the launcher at this commit's CLI.
-      echo "--- :aspect: delivery scheduler example (examples/delivery-scheduler)"
+      echo "--- delivery scheduler example (examples/delivery-scheduler)"
       ./examples/delivery-scheduler/test.sh "$$CLI"
-      echo "--- :aspect: aspect help"
+      echo "--- aspect help"
       $$LAUNCHER help
-      echo "--- :aspect: aspect-launcher --version"
+      echo "--- aspect-launcher --version"
       $$LAUNCHER --version
-      echo "--- :aspect: aspect-cli --version"
+      echo "--- aspect-cli --version"
       $$CLI --version
-      echo "--- :aspect: aspect version"
+      echo "--- aspect version"
       $$LAUNCHER version
       # Both must be rejected by the CLI's own validation, before it spawns
       # bazel. Match the message, not just a non-zero exit: an unrecognized
       # *flag* is forwarded to bazel now, so a misspelled flag here would
       # still "fail" — after a full bazel invocation.
-      echo "--- :aspect: invalid --task:id"
+      echo "--- invalid --task:id"
       $$LAUNCHER build --task:id not-a-uuid //... 2>&1 | grep -q "is not a valid UUID" || { echo "ERROR: --task:id should reject a non-UUID"; exit 1; }
-      echo "--- :aspect: invalid --task:name"
+      echo "--- invalid --task:name"
       $$LAUNCHER build --task:name "bad key!" //... 2>&1 | grep -q "contains invalid characters" || { echo "ERROR: --task:name should reject invalid chars"; exit 1; }
       # A flag Bazel rejects has to come back as Bazel's error. This is the
       # shape that used to hang: Bazel exits without opening the build-event
@@ -155,13 +155,13 @@ steps:
       # regression to a clear failure instead of the whole job budget.
       # Both spellings have to behave identically: the explicit escape
       # hatch, and the bare flag this routes to Bazel on its own.
-      echo "--- :aspect: flag rejected by Bazel (--bazel-flag)"
+      echo "--- flag rejected by Bazel (--bazel-flag)"
       timeout 180 $$LAUNCHER build --bazel-flag=--definitely_not_a_flag //... 2>&1 | grep -q "Unrecognized option" || { echo "ERROR: a Bazel-rejected flag must fail, not hang"; exit 1; }
-      echo "--- :aspect: flag rejected by Bazel (bare)"
+      echo "--- flag rejected by Bazel (bare)"
       timeout 180 $$LAUNCHER build --definitely_not_a_flag //... 2>&1 | grep -q "Unrecognized option" || { echo "ERROR: a bare Bazel-rejected flag must fail the same way"; exit 1; }
-      echo "--- :aspect: aspect dev test-* (every AXL suite)"
+      echo "--- aspect dev test-* (every AXL suite)"
       ./tools/run-axl-suites.sh $$LAUNCHER
-      echo "--- :aspect: aspect tests axl"
+      echo "--- aspect tests axl"
       # Run AXL tests last — cancel tests may kill the Bazel server. $$LAUNCHER /
       # $$CLI are stable target/ci/ copies (not bazel-out paths), so that's
       # harmless here.
@@ -173,14 +173,14 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
         - exit_status: 78 # unhealthy signal from .buildkite/hooks/pre-command
           limit: 1
     command: |
-      echo "--- :bazel: Warm up Bazel server"
+      echo "--- Warm up Bazel server"
       bazel $$BAZEL_STARTUP_OPTS test $$BAZEL_BUILD_OPTS -c dbg //crates/bazel:bazel_test
       OUTPUT_BASE=$$(bazel $$BAZEL_STARTUP_OPTS info output_base)
       SERVER_LOG=$$(bazel $$BAZEL_STARTUP_OPTS info server_log)
@@ -188,12 +188,12 @@ steps:
       echo "output_base: $$OUTPUT_BASE"
       echo "server_log:  $$SERVER_LOG"
       echo "server_pid:  $$BEFORE_PID"
-      echo "--- :bazel: bazel info (before aspect)"
+      echo "--- bazel info (before aspect)"
       bazel $$BAZEL_STARTUP_OPTS info
-      echo "--- :aspect: aspect test //crates/bazel:bazel_test"
+      echo "--- aspect test //crates/bazel:bazel_test"
       aspect test --task:name build-bk-bazelrc-e2e //crates/bazel:bazel_test
       AFTER_PID=$$(bazel $$BAZEL_STARTUP_OPTS info server_pid)
-      echo "--- :bazel: bazel info (after aspect)"
+      echo "--- bazel info (after aspect)"
       bazel $$BAZEL_STARTUP_OPTS info
       # Intentionally no $$SERVER_LOG cat or $$OUTPUT_BASE artifact uploads.
       # This repo is public, so the Buildkite job log and artifact tab are
@@ -218,7 +218,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -234,7 +234,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -252,7 +252,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -268,7 +268,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
@@ -293,7 +293,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -309,7 +309,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -335,26 +335,26 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
         - exit_status: 78 # unhealthy signal from .buildkite/hooks/pre-command
           limit: 1
     command: |
-      echo "--- :aspect: aspect test --target-pattern-file"
+      echo "--- aspect test --target-pattern-file"
       PATTERNS=$$(mktemp)
       echo "# smoke: targets forwarded via --target_pattern_file" > $$PATTERNS
       echo "//examples/test_states:always_pass" >> $$PATTERNS
       aspect test --task:name test-bk-target-pattern-file --target-pattern-file=$$PATTERNS
 
-      echo "--- :aspect: IDE/BSP shape — forwarded --target_pattern_file"
+      echo "--- IDE/BSP shape: forwarded --target_pattern_file"
       aspect build --task:name test-bk-ide-target-pattern-file \
         --target_pattern_file=$$PATTERNS \
         --tool_tag=bazelbsp:3.2.0
       rm -f $$PATTERNS
 
-      echo "--- :aspect: IDE/BSP shape — forwarded --build_event_binary_file"
+      echo "--- IDE/BSP shape: forwarded --build_event_binary_file"
       BEP=$$(mktemp)
       aspect build --task:name test-bk-ide-bep-file \
         --build_event_binary_file=$$BEP \
@@ -364,7 +364,7 @@ steps:
       test -s $$BEP || { echo "the caller's --build_event_binary_file was not written"; exit 1; }
       rm -f $$BEP
 
-      echo "--- :aspect: aspect test --coverage (+ --coverage-report + --coverage-tool)"
+      echo "--- aspect test --coverage (+ --coverage-report + --coverage-tool)"
       REPORT=$$(mktemp)
       aspect test --task:name test-bk-coverage \
         --coverage \
@@ -379,7 +379,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 20
     retry:
       automatic:
@@ -429,7 +429,7 @@ steps:
     agents:
       queue: aspect-default
     plugins:
-      - aspect-build/setup-aspect#8de9aed254d0699baf201f66e2076fc8c09f42b9: ~ # v2026.38.2
+      - aspect-build/setup-aspect#903b32d4b017b8b5f6895f6cc004f4fc619da2f6: ~ # v2026.50.0
     timeout_in_minutes: 10
     retry:
       automatic:
