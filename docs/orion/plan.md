@@ -207,8 +207,9 @@ so `aspect generate` on a checkout needs no input a Bazel build would supply:
 **Gazelle rule arguments.** Orion reads directives, never a `gazelle` rule's
 attributes. A repository moves them once with `aspect setup generate <target>`
 (`orion_core::gazelle`): it reads the target's rule as the harness does (a `gazelle`
-or `gazelle_test` rule, an `aspect_gazelle` macro, a local `alias`), builds its
-arguments as bazel-gazelle's runner does, and writes the root `# aspect:` directive
+or `gazelle_test` rule of bazel-gazelle, an `aspect_gazelle` macro of aspect-gazelle,
+known by the file each is loaded from, through a local `alias`), builds its
+arguments as bazel-gazelle's runner does (a rule's `args` are its `extra_args`), and writes the root `# aspect:` directive
 each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table
 `orion_core::gazelle::FLAGS` the harness also translates with), then prints the
@@ -217,13 +218,17 @@ command, `--index`, `--recursive`, `--strict`, directories). It also writes the
 root `MODULE.aspect`'s `generate_language_order` in the rule's language order
 (`aspect_gazelle`'s `languages` with the languages ported in place from its
 `extensions` at the place of its `orion` language, or after the rest when it lists
-none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES`), the languages the
-rule does not run keeping their places, so a migrated repository states its order
-in one place. It writes nothing and exits 1 when an argument has no equivalent
-(`-repo_root`, `-known_import`, environment other than `ENABLE_LANGUAGES` and
-`ORION_EXTENSIONS`, an attribute it reads that is not written out literally,
-which it never reads as its default, ...), when a language the rule runs is not
-declared, or when
+none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES` for a binary that
+reads it), the languages the rule does not run keeping their places, so a migrated
+repository states its order in one place. It writes nothing and exits 1 when an
+argument has no equivalent (`-repo_root`, `-known_import`, `-repo_config` or an
+aspect-gazelle `repo_config` other than the one `go_deps` writes, environment
+other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)`
+Bazel expands, an attribute it reads that is not written out literally, which it
+never reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
+`DEFAULT_LANGUAGES` where each is the default, ...), when `ENABLE_LANGUAGES` sits
+beside a binary built with its languages, which ignores it, when a language the
+rule runs is not declared, or when
 an extension file the rule runs is not declared in place (a port at another path
 does not count), which would otherwise quietly drop the file's languages from the
 order written, and from the run when the file was never ported. A separate setup task,

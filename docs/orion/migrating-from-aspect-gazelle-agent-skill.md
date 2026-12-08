@@ -106,7 +106,11 @@ Check each one. If any fails, stop and report which.
    language not declared, an extension file of the rule that no module declares
    (rewrite it at its own path, as step 2 says, and declare it here; a port at
    another path does not count), or an argument with no equivalent (stop on the
-   latter). It notes, for a Gazelle target, that `aspect generate` leaves out
+   latter). One exception: an attribute that is not written out literally only
+   because it names a constant (such as `languages = MY_LANGUAGES`) may be written
+   out, replacing the name with the constant's value, but only when the constant
+   is defined in a file you can read and its value there is itself a literal;
+   then run `aspect setup generate` again. It notes, for a Gazelle target, that `aspect generate` leaves out
    what `.gitignore` files match and git does not track, which Gazelle reads: if
    Verify then shows a hunk that drops only files `git check-ignore` lists, add
    `--gitignore=false` to the command wherever you use it, CI included. Without

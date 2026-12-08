@@ -516,7 +516,8 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
    whose `command` is `fix`. A language a module declares from a file an
    `aspect_gazelle` rule's `extensions` lists (or another rule's
-   `ORION_EXTENSIONS` in its `env`, a path or a `$(rootpath <label>)` each),
+   `ORION_EXTENSIONS` in its `env`: paths, or `$(rootpath <label>)` in the
+   prebuilt module's `aspect_gazelle_runner`, which alone expands its `env`),
    rewritten in place, counts as one the rule
    runs, where the rule lists aspect-gazelle's `orion` language or else after its
    other languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
@@ -525,8 +526,8 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    at its own path (a port at another path does not count) and declare it with
    `use_generate_language`, or remove it from the rule's `extensions` or
    `ORION_EXTENSIONS`. An attribute it reads that is not written out
-   literally, such as `languages = DEFAULT_LANGUAGES` in an `aspect_gazelle`
-   rule, is one with no equivalent: write its value out in the rule.
+   literally, such as a list constant loaded from a `.bzl` file of the
+   repository, is one with no equivalent: write its value out in the rule.
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
@@ -630,7 +631,30 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
-| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an extension file of another repository (`@repo//...`), an extension label of a rule other than an `alias` or a one-source `filegroup`, an attribute setup reads (`languages`, `extensions`, `env`, `gazelle`, `command`, `args`, `extra_args`, `prefix`, `external`, `build_tags`) not written out literally, such as a constant or `**kwargs` (bazel-gazelle's `DEFAULT_LANGUAGES` in a `gazelle_binary`, loaded from its `def.bzl`, is read) | no equivalent (port a file of another repository into this one, list each file itself, and write each attribute out) |
+| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
+
+`aspect setup generate` also stops, and writes nothing, where it cannot read the
+rule exactly as Bazel and the generator do:
+
+- an attribute it reads (`languages`, `extensions`, `env`, `gazelle`, `command`,
+  `args`, `extra_args`, `prefix`, `external`, `build_tags`, `repo_config`) not
+  written out literally, such as a constant or `**kwargs`. bazel-gazelle's
+  `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
+  an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
+- an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
+- `ENABLE_LANGUAGES` in the `env` of a rule whose `gazelle` is a `gazelle_binary`
+  or bazel-gazelle's own binary, which runs the languages it is built with and
+  ignores `ENABLE_LANGUAGES`;
+- an extension file of another repository (`@repo//...`), or an extension label
+  of a rule other than an `alias` or a one-source `filegroup`;
+- an `ORION_EXTENSIONS` entry aspect-gazelle's runner reads as no file: an empty
+  one, one with spaces around it, or a `$(...)` that the rule passes unexpanded
+  (all but the prebuilt module's `aspect_gazelle_runner` do);
+- a target that is not bazel-gazelle's `gazelle` or `gazelle_test`, or
+  aspect-gazelle's `aspect_gazelle`.
+
+Write each attribute out, list each extension file itself, and port a file of
+another repository into this one.
 
 ### Ignored files
 
