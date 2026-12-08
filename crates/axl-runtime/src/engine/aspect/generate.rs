@@ -798,7 +798,8 @@ struct Opened<'a> {
 /// the files created for this write and not yet written are removed, the
 /// failing one among them, and the error names, after the failing file and
 /// why, the files already written and, when the failing one existed, that
-/// it may be cut short.
+/// it may be cut short; when neither applies, which leaves every file as it
+/// was, it ends saying nothing was written (see [`nothing_written`]).
 fn write_opened(mut opened: Vec<Opened>) -> anyhow::Result<()> {
     for i in 0..opened.len() {
         let o = &mut opened[i];
@@ -824,7 +825,7 @@ fn write_opened(mut opened: Vec<Opened>) -> anyhow::Result<()> {
         }
         remove_created(&opened[i..]);
         if state.is_empty() {
-            anyhow::bail!("writing {failed}: {e}");
+            return Err(nothing_written(anyhow::anyhow!("writing {failed}: {e}")));
         }
         anyhow::bail!("writing {failed}: {e} ({})", state.join("; "));
     }
@@ -839,11 +840,20 @@ fn remove_created(opened: &[Opened]) {
 }
 
 /// `e`, a stop of setup before it writes any file, ending with the sentence
-/// that nothing was written, as setup's list of problems ends.
+/// that nothing was written, as setup's list of problems ends: after the
+/// message's last sentence, or on a line of its own after a message of
+/// several lines, such as an extension's traceback.
 fn nothing_written(e: anyhow::Error) -> anyhow::Error {
     let message = format!("{e:#}");
-    let stop = if message.ends_with('.') { "" } else { "." };
-    anyhow::anyhow!("{message}{stop} Nothing was written.")
+    let message = message.trim_end();
+    let stop = if message.contains('\n') {
+        "\n"
+    } else if message.ends_with('.') {
+        " "
+    } else {
+        ". "
+    };
+    anyhow::anyhow!("{message}{stop}Nothing was written.")
 }
 
 /// `path`'s file opened for writing, as it is, or created empty when there
@@ -1170,6 +1180,42 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&module).unwrap(), "old\n");
         assert_eq!(listing(tmp.path()), ["MODULE.aspect"]);
+
+        std::fs::write(&build, "").unwrap();
+        let err = write_opened(vec![
+            opened(&build, read_only(&build), true),
+            opened(&module, open_for_writing(&module).unwrap().0, false),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "writing {}: {}. Nothing was written.",
+                build.display(),
+                cause
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&module).unwrap(), "old\n");
+        assert_eq!(listing(tmp.path()), ["MODULE.aspect"]);
+    }
+
+    /// Every stop of setup before a write ends saying nothing was written:
+    /// after the last sentence of a one-line message, and on a line of its
+    /// own after a message of several lines, such as an extension's
+    /// traceback, which ends with a newline.
+    #[test]
+    fn nothing_written_ends_every_message() {
+        let ended = |message: &str| nothing_written(anyhow::anyhow!("{message}")).to_string();
+        assert_eq!(ended("no rule"), "no rule. Nothing was written.");
+        assert_eq!(ended("no rule."), "no rule. Nothing was written.");
+        assert_eq!(
+            ended("error: bad call\n --> x.axl:2:7\n  |\n"),
+            "error: bad call\n --> x.axl:2:7\n  |\nNothing was written."
+        );
+        assert_eq!(
+            nothing_written(anyhow::anyhow!("cause").context("reading x")).to_string(),
+            "reading x: cause. Nothing was written."
+        );
     }
 
     /// A symbolic link that leads to no file, directly or through another

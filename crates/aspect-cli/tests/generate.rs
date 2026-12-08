@@ -924,6 +924,24 @@ fn setup_generate_says_nothing_was_written_when_it_stops_on_an_error() {
     );
 }
 
+/// An extension that does not load stops setup with its traceback, which
+/// ends with a line of the code it points at, and then, on a line of its
+/// own, the sentence that nothing was written.
+#[test]
+fn setup_generate_says_nothing_was_written_after_a_traceback() {
+    let module = format!("{USE_VISIBILITY}use_generate_language(\"tools/bad.axl\", \"bad\")\n");
+    let bad = "load(\"@aspect//generate/api.axl\", \"generate\")\nbad = generate.language(name = \"bad\", api = 0, nonsense = 1)\n";
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", module.as_str()),
+        ("BUILD.bazel", GAZELLE_BUILD),
+        ("tools/bad.axl", bad),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("extra named parameter"), "{out}");
+    assert!(out.contains("  |\nNothing was written.\n"), "{out}");
+    assert_eq!(read, [Some(module), Some(GAZELLE_BUILD.to_owned())]);
+}
+
 /// A file setup cannot write, here a root `BUILD.bazel` that is a
 /// directory, stops it with an error that names the file and why, and leaves
 /// `MODULE.aspect` as it was, though its run order was worked out.

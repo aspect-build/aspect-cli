@@ -672,9 +672,10 @@ Write each attribute out, list each extension file itself, and port a file of
 another repository into this one.
 
 Every stop before setup writes a file, these and a file it cannot read, parse or
-open for writing among them, ends with "Nothing was written". A failure while
-writing, such as a full disk, says instead which files were already written, and
-that the file it failed on may be cut short.
+open for writing among them, ends with "Nothing was written", as does a failure
+while writing the first file when setup created it. Any other failure while
+writing, such as a full disk, says instead which files were already written
+and, when the file it failed on existed, that it may be cut short.
 
 ### Ignored files
 
