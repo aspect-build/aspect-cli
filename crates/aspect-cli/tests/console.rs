@@ -2366,7 +2366,7 @@ fn group_opening_presets_share_ci_titles() {
 /// without `github_groups`, it titles no group, so each preset prints its
 /// terminal header, if it has one.
 #[test]
-fn each_preset_heads_a_ci_run() {
+fn only_emoji_leads_the_buildkite_header_with_aspect() {
     let github = [("GITHUB_ACTIONS", "true")];
     for (preset, in_a_section, elsewhere) in [
         ("full", "--- Running ci [check]", "▸ Running ci [check]"),
@@ -2404,9 +2404,10 @@ fn each_preset_heads_a_ci_run() {
 
 /// Whether `line` holds an emoji, or a Buildkite `:shortcode:`, which
 /// Buildkite draws as an image: a name of lowercase letters, digits, `_`,
-/// `+` and `-` between colons, with a letter or `+` (so not a clock time's
-/// `:01:` or a timestamp's `:33-07:`).
-/// `✓`, `✗` and `→` are text symbols, not emoji.
+/// `+` and `-` between colons, with a letter or `+`. Digit-only names
+/// (`:100:`) are left out: they can't be told from a clock time's `:01:`,
+/// and a timestamp's `:33-07:` needs the same rule. `✓`, `✗` and `→` are
+/// text symbols, not emoji.
 fn has_emoji_or_shortcode(line: &str) -> bool {
     let emoji = line.chars().any(|c| {
         c >= '\u{1F000}'
@@ -2419,6 +2420,7 @@ fn has_emoji_or_shortcode(line: &str) -> bool {
                     | '\u{231A}'..='\u{231B}'
                     | '\u{23E9}'..='\u{23F3}'
                     | '\u{23F8}'..='\u{23FA}'
+                    | '\u{25FD}'..='\u{25FE}'
                     | '\u{2B05}'..='\u{2B07}'
                     | '\u{2B1B}'..='\u{2B1C}'
                     | '\u{2B50}'
@@ -2446,6 +2448,7 @@ fn has_emoji_or_shortcode_tells_emoji_from_text() {
         "+++ :white_check_mark: Passed",
         "a :+1: thumb",
         "⏱ 1.2s",
+        "◾ done",
         "⚡️ Compiling",
     ] {
         assert!(has_emoji_or_shortcode(line), "{line:?}");
