@@ -645,6 +645,10 @@ rule exactly as Bazel and the generator do:
 - `ENABLE_LANGUAGES` in the `env` of a rule whose `gazelle` is a `gazelle_binary`
   (loaded from any file of bazel-gazelle) or bazel-gazelle's own binary, which
   runs the languages it is built with and ignores `ENABLE_LANGUAGES`;
+- a `gazelle_binary` language other than bazel-gazelle's `language/go`,
+  `language/proto` and `language/bazel/visibility` (or `language/defaults`),
+  `@gazelle_cc//language/cc`, `@bazel_skylib_gazelle_plugin//bzl` and
+  `@rules_python_gazelle_plugin//python`;
 - an extension file of another repository (`@repo//...`), or an extension label
   of a rule other than an `alias` or a one-source `filegroup`;
 - an `ORION_EXTENSIONS` entry aspect-gazelle's runner reads as no file: an empty

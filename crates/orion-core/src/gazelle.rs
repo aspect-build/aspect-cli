@@ -940,25 +940,33 @@ fn label_file(root: &Path, l: Label, main_names: &mut Option<Vec<String>>) -> Re
     })
 }
 
-/// The Orion language of a Gazelle language package label.
+/// The Gazelle language labels [`from_language_label`] knows.
+const KNOWN_LANGUAGES: &str = "setup knows bazel-gazelle's language/go, language/proto and language/bazel/visibility (or language/defaults) under @gazelle or @bazel_gazelle, @gazelle_cc//language/cc, @bazel_skylib_gazelle_plugin//bzl and @rules_python_gazelle_plugin//python";
+
+/// The Orion extension of a Gazelle language package label, known by its
+/// repository and package: bazel-gazelle's `language/go`, `language/proto`
+/// and `language/bazel/visibility` or `language/defaults`, gazelle_cc's
+/// `language/cc`, and `bzl` and `python` of the Gazelle plugins of
+/// bazel-skylib and rules_python, by their modules' repository names. Fails
+/// for any other label, a package of that path in another repository among
+/// them.
 fn from_language_label(label: &str) -> Result<String> {
-    let pkg = label
-        .split_once("//")
-        .map(|(_, r)| r)
-        .unwrap_or(label)
-        .split(':')
-        .next()
-        .unwrap_or("");
-    Ok(match pkg {
-        "language/go" => "go",
-        "language/proto" => "proto",
-        "language/bazel/visibility" | "language/defaults" => "visibility",
-        "language/cc" => "cc",
-        "bzl" if label.contains("skylib") => "bzl",
-        "python" if label.contains("python") => "python",
-        _ => bail!("unknown Gazelle language {label:?}"),
+    let l = Label::parse_unchecked(label).ok().filter(|l| !l.canonical);
+    let known = l.as_ref().and_then(|l| {
+        Some(match (l.repo.as_str(), l.pkg.as_str()) {
+            (_, "language/go") if of_gazelle(l) => "go",
+            (_, "language/proto") if of_gazelle(l) => "proto",
+            (_, "language/bazel/visibility" | "language/defaults") if of_gazelle(l) => "visibility",
+            ("gazelle_cc", "language/cc") => "cc",
+            ("bazel_skylib_gazelle_plugin", "bzl") => "bzl",
+            ("rules_python_gazelle_plugin", "python") => "python",
+            _ => return None,
+        })
+    });
+    match known {
+        Some(ext) => Ok(ext.to_owned()),
+        None => bail!("unknown Gazelle language {label:?}: {KNOWN_LANGUAGES}"),
     }
-    .to_owned())
 }
 
 /// The name of the Orion language the extension `extension` declares, which
@@ -2051,6 +2059,35 @@ gazelle(name = "own_built", gazelle = ":own")
             migrate(root, "//:own_built").unwrap_err().to_string(),
             "gazelle :own is a gazelle_binary loaded from //tools:defs.bzl, not bazel-gazelle's gazelle_binary, so setup cannot tell which languages the rule runs; name a gazelle_binary of this repository, or set ENABLE_LANGUAGES in the rule's env for aspect-gazelle's runner"
         );
+    }
+
+    /// A Gazelle language label is known by its repository and package, so
+    /// a package of a known path in another repository, or in this one, is
+    /// no language setup knows.
+    #[test]
+    fn reads_language_labels_by_repository_and_package() {
+        for (label, ext) in [
+            ("@gazelle//language/go", "go"),
+            ("@bazel_gazelle//language/go:go_default_library", "go"),
+            ("@gazelle//language/defaults", "visibility"),
+            ("@gazelle_cc//language/cc", "cc"),
+            ("@bazel_skylib_gazelle_plugin//bzl", "bzl"),
+            ("@rules_python_gazelle_plugin//python", "python"),
+        ] {
+            assert_eq!(from_language_label(label).unwrap(), ext, "{label}");
+        }
+        for label in [
+            "//language/go",
+            "@my_plugins//language/proto",
+            "@@gazelle+//language/go",
+            "@my_python_plugin//python",
+            "@my_skylib_fork//bzl",
+        ] {
+            assert_eq!(
+                from_language_label(label).unwrap_err().to_string(),
+                format!("unknown Gazelle language {label:?}: {KNOWN_LANGUAGES}")
+            );
+        }
     }
 
     /// aspect-gazelle's source runner module passes the `$(rootpath ...)`

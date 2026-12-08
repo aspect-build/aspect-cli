@@ -230,7 +230,8 @@ never reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
 `aspect_gazelle` of aspect-gazelle's source runner module, which passes them on
 unexpanded and so never loads them, ...), when `ENABLE_LANGUAGES` sits beside a
 binary built with its languages (bazel-gazelle's own, or a `gazelle_binary`
-loaded from any of its files), which ignores it, when a language
+loaded from any of its files), which ignores it, when a `gazelle_binary`
+language is not one setup knows by its repository and package, when a language
 the rule runs is not declared, or when
 an extension file the rule runs is not declared in place (a port at another path
 does not count), which would otherwise quietly drop the file's languages from the
