@@ -73,12 +73,13 @@ titles a log group, on Buildkite or GitHub Actions), as the built-in
 presets do.
 
 `full`, `compact` and `agent` title their log groups alike, whatever their
-terminal lines: the header `:aspect: Running <task>`, a phase's title
-alone, a task's own section's title, and the outcome, `✓ Passed` or
-`✗ Failed`. `emoji` takes the same header, and the same titles on GitHub
-Actions, which shows no shortcodes; on Buildkite its other sections lead
-with an emoji (`--- 🔨 Build`, `--- :aspect: Setup` for a phase without
-one, `--- :rocket: Runner metadata`, `+++ :white_check_mark: Passed`). A
+terminal lines, with no emoji or shortcode: the header `Running <task>`, a
+phase's title alone, a task's own section's title, and the outcome,
+`✓ Passed` or `✗ Failed`. `emoji` takes the same titles on GitHub Actions,
+which shows no shortcodes; on Buildkite each of its sections leads with an
+emoji (`--- :aspect: Running <task>`, `--- 🔨 Build`, `--- :aspect: Setup`
+for a phase without one, `--- :rocket: Runner metadata`,
+`+++ :white_check_mark: Passed`). A
 phase's first update is no part of its title: it is the phase's first
 progress line, inside the group. On a terminal too, no built-in preset puts
 it in a phase's heading: it is a line of its own under it, as every later
@@ -114,8 +115,10 @@ here `emoji`'s phase titles on Buildkite, with every other line `full`'s:
 
 The recipe assumes Buildkite's sections are on: with `buildkite_groups =
 False`, phase lines take `emoji`'s arrow form while progress lines stay
-`▹`. For all of `emoji` on Buildkite, its section icons, outcome
-shortcodes and `→` lines too, set the preset instead:
+`▹`. Copying the `header` slot the same way brings back `emoji`'s
+`--- :aspect: Running <task>` alone. For all of `emoji` on Buildkite, its
+header, section icons, outcome shortcodes and `→` lines too, set the preset
+instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
@@ -132,7 +135,7 @@ exit) re-expands the group it ended in, its last phase's or one it opened
 itself after it (a Workflows runner health check's), before the outcome's
 opens (`expand_last_phase_group_on_failure`, on by default here):
 
-    --- :aspect: Running format task
+    --- Running format task
     --- Setup
     ▹ Running setup
     +++ Build
@@ -200,9 +203,9 @@ Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `emoji` on a terminal is the arrow layout, with an emoji on the header,
 phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`), and
 a phase's updates, its first included, as `→ …` lines under its heading
-(`→ Building`); on Buildkite its sections but the header lead with an
-emoji, and on GitHub Actions its groups take the titles every preset
-shares.
+(`→ Building`); on Buildkite each of its sections leads with an emoji,
+the header with `:aspect:`, and on GitHub Actions its groups take the
+titles every preset shares.
 
 `answer` is for a small task whose output is its answer (`aspect auth
 status`, `aspect history list`): `full`'s banner, no header, phase or
@@ -551,9 +554,10 @@ Console = feature(
                           "it titles (on Buildkite unless `buildkite_groups` is False; a folded phase " +
                           "and a section on GitHub Actions with `github_groups`), and a blank one " +
                           "prints nothing and opens nothing: 'full', 'compact' and 'agent' title " +
-                          "their groups alike (the titles of 'full'; a phase's first update is no part " +
-                          "of its title), as 'emoji' does on GitHub Actions and for its header, its " +
-                          "other Buildkite sections leading with an emoji; 'bare' opens none, and " +
+                          "their groups alike (the titles of 'full', with no emoji or shortcode; a " +
+                          "phase's first update is no part of its title), as 'emoji' does on GitHub " +
+                          "Actions, its Buildkite sections leading with an emoji (`:aspect:` on the " +
+                          "header); 'bare' opens none, and " +
                           "'answer' only the outcome's, when " +
                           "the run doesn't pass. A phase that " +
                           "shows expanded and the outcome open expanded (+++) on Buildkite. " +
