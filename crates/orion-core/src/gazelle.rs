@@ -29,7 +29,8 @@
 //!   value of a directive, or nothing Orion has, and [`ROOT_DIRECTIVES`]
 //!   whether a root directive of that key replaces the flag's value or adds
 //!   to it. [`GAZELLE_ONLY_FLAGS`] are the Gazelle flags `FLAGS` leaves out,
-//!   which `aspect generate` has no equivalent for.
+//!   which `aspect generate` has no equivalent for; such a flag set to
+//!   Gazelle's default ([`NO_EQUIVALENT_DEFAULTS`]) does nothing.
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect generate` flags that stay on the command line,
@@ -160,6 +161,35 @@ pub const GAZELLE_ONLY_FLAGS: &[(&str, Arity)] = &[
     ("h", Arity::Bool),
     ("help", Arity::Bool),
 ];
+
+/// Gazelle's default value of each flag `aspect generate` has no equivalent
+/// for that has one, the same in v0.54.0 and v2.0.0-beta.2. Set to it, the
+/// flag does nothing in Gazelle, so [`migrate`] leaves it out. None of
+/// `-known_import`, which adds a value each time, `-h` and `-help`, for which
+/// Go's flag package prints the usage whatever their value, has one.
+const NO_EQUIVALENT_DEFAULTS: &[(&str, &str)] = &[
+    ("repo_root", ""),
+    ("repo_config", ""),
+    ("patch", ""),
+    ("print0", "false"),
+    ("remove_noop_keep_comments", "false"),
+    ("version", "false"),
+    ("experimental_read_build_files_dir", ""),
+    ("experimental_write_build_files_dir", ""),
+];
+
+/// Whether `value` of the flag `name`, which takes it as `arity` says, is
+/// Gazelle's default (see [`NO_EQUIVALENT_DEFAULTS`]): a boolean of the same
+/// truth, or else the same string.
+fn is_default(name: &str, arity: Arity, value: &str) -> bool {
+    NO_EQUIVALENT_DEFAULTS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .is_some_and(|(_, default)| match arity {
+            Arity::Bool => parse_bool(value).is_some() && parse_bool(value) == parse_bool(default),
+            Arity::Value => value == *default,
+        })
+}
 
 const fn directive(name: &'static str) -> Flag {
     Flag::Directive {
@@ -1358,7 +1388,9 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
 /// flag given again counts with its last value, as Go's flag package keeps
 /// it, but for those whose values add up (see [`add_directive`]). `-r=true`
 /// becomes `--recursive=true` only beside directories: `aspect generate`'s
-/// default, `auto`, recurses when none are given.
+/// default, `auto`, recurses when none are given. A flag `aspect generate`
+/// has no equivalent for is named once, and not at all when its last value
+/// is Gazelle's default (see [`NO_EQUIVALENT_DEFAULTS`]).
 fn translate(root: &Path, args: &[String], m: &mut Migration) {
     let mut i = 0;
     let mut bzlmod = None;
@@ -1442,13 +1474,18 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             ("strict", _) => set_flag(m, "--strict", None),
             ("fix", _) => set_flag(m, "--fix", None),
             ("gitignore", _) => set_flag(m, "--gitignore", None),
-            ("repo_config", _) => m
-                .unsupported
-                .push(format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it")),
             ("bzlmod", _) => bzlmod = Some(value),
-            _ => m
-                .unsupported
-                .push(format!("-{name}: aspect generate has no equivalent")),
+            _ => {
+                let said = format!("-{name}: ");
+                m.unsupported.retain(|u| !u.starts_with(&said));
+                if !is_default(name, arity, &value) {
+                    m.unsupported.push(if name == "repo_config" {
+                        format!("{said}{REPO_CONFIG_DERIVED}; remove it")
+                    } else {
+                        format!("{said}aspect generate has no equivalent")
+                    });
+                }
+            }
         }
     }
     if let Some(value) = bzlmod
@@ -3001,6 +3038,58 @@ gazelle(name = "gazelle", args = [
         for (name, _) in GAZELLE_ONLY_FLAGS {
             assert_eq!(flag(name), None, "{name}");
         }
+    }
+
+    /// A flag `aspect generate` has no equivalent for does nothing in Gazelle
+    /// when its last value is Gazelle's default, so setup leaves it out;
+    /// given again, it is named once, where it was last given. `-h`,
+    /// `-help` and `-known_import` have no default, nor has a boolean a
+    /// value Gazelle cannot parse.
+    #[test]
+    fn a_flag_with_no_equivalent_set_to_its_default_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "defaults", args = [
+    "-print0", "-print0=F",
+    "-version=0",
+    "-remove_noop_keep_comments=false",
+    "-patch=",
+    "-repo_root", "",
+    "-repo_config=/x", "-repo_config=",
+    "-experimental_read_build_files_dir=",
+    "-experimental_write_build_files_dir", "",
+])
+gazelle(name = "set", args = [
+    "-version=false", "-version",
+    "-patch=", "-patch", "x",
+    "-known_import", "a", "-known_import=",
+    "-help=false",
+    "-h=0",
+    "-print0=maybe",
+    "-repo_config=",
+    "-repo_config=/x",
+])
+"#,
+        );
+        let m = migrate(root, "//:defaults").unwrap();
+        assert!(m.unsupported.is_empty() && m.flags.is_empty(), "{m:?}");
+        let m = migrate(root, "//:set").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "-version: aspect generate has no equivalent".to_owned(),
+                "-patch: aspect generate has no equivalent".to_owned(),
+                "-known_import: aspect generate has no equivalent".to_owned(),
+                "-help: aspect generate has no equivalent".to_owned(),
+                "-h: aspect generate has no equivalent".to_owned(),
+                "-print0: aspect generate has no equivalent".to_owned(),
+                format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it"),
+            ]
+        );
     }
 
     /// A flag given again replaces the value of a key that holds one and

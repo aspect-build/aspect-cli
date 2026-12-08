@@ -640,7 +640,9 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 A flag given twice keeps its last value, as in Gazelle, except `-exclude` and
 `-build_tags`, whose values add up; that holds for the flags that stay on the
 command line too, so `-index=false -index=lazy` leaves `--index` at its
-default. `-proto=default` becomes no directive: unlike a `proto` directive, the flag leaves the mode to be inferred in each directory, as
+default. A flag with no equivalent set to Gazelle's default, such as `-print0=false`,
+`-version=false` or `-patch=`, does nothing in Gazelle, and setup leaves it out;
+`-h`, `-help` and `-known_import` have no default. `-proto=default` becomes no directive: unlike a `proto` directive, the flag leaves the mode to be inferred in each directory, as
 no flag does. An empty value is a value: `-go_prefix=` becomes
 `# aspect:go_prefix`, so no prefix is read from `go.mod`.
 
