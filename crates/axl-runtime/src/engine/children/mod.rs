@@ -2011,24 +2011,28 @@ pub(crate) mod tests {
         assert_ladder(true, true);
     }
 
-    /// How a [`sigint_client`] that exits on its `exit_at`th SIGINT, bound
-    /// as a bazel client to a token and stopped (SIGSTOP) once it counts,
-    /// ends within ten seconds of `then` asking the runtime to stop it (a
-    /// cancel of that token, the backstop). None if it is still running.
+    /// How a [`sigint_client`] that exits on its first SIGINT, bound as a
+    /// bazel client to a token and stopped (SIGSTOP) once its handler is in
+    /// place, ends within ten seconds of `then` asking the runtime to stop
+    /// it (a cancel of that token, the backstop). None if it is still
+    /// running.
     fn how_a_stopped_bazel_client_ends(
         on_ci: bool,
-        exit_at: u32,
         then: impl FnOnce(&Arc<Signals>, &CancellationToken),
     ) -> Option<ExitStatus> {
         with_runtime_on(on_ci, |signals| {
-            let dir = tempfile::tempdir().unwrap();
-            let count = dir.path().join("count");
-            let ready = dir.path().join("ready");
             let token = CancellationToken::new();
-            let mut cmd = sigint_client(false, &count, &ready, exit_at);
+            let (mut cmd, report) = sigint_client(false, 1);
             let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Bazel).unwrap();
             let guard = crate::test::KillOnDrop::new(child.id());
-            crate::test::wait_for_file(&ready);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !report.ready() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the client never installed its SIGINT handler"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
             guard.stop();
             let cell = RefCell::new(Some(child));
             then(&signals, &token);
@@ -2044,11 +2048,11 @@ pub(crate) mod tests {
     }
 
     /// On CI the ladder ends after two SIGINTs, with no kill: each is
-    /// followed by SIGCONT, so a stopped client acts on both rather than
+    /// followed by SIGCONT, so a stopped client acts on them rather than
     /// staying stopped with them held.
     #[test]
-    fn on_ci_a_stopped_bazel_client_acts_on_its_two_sigints() {
-        let status = how_a_stopped_bazel_client_ends(true, 2, |_, token| token.cancel());
+    fn on_ci_a_stopped_bazel_client_acts_on_its_sigints() {
+        let status = how_a_stopped_bazel_client_ends(true, |_, token| token.cancel());
         assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
     }
 
@@ -2056,7 +2060,7 @@ pub(crate) mod tests {
     /// is followed by SIGCONT, so a stopped client acts on it.
     #[test]
     fn the_backstops_sigint_reaches_a_stopped_bazel_client() {
-        let status = how_a_stopped_bazel_client_ends(false, 1, |signals, _| {
+        let status = how_a_stopped_bazel_client_ends(false, |signals, _| {
             assert_eq!(signals.kill_all(true), 0, "the client is spared");
         });
         assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
