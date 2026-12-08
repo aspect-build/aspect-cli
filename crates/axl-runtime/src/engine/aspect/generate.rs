@@ -413,7 +413,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// language names of the call), `order_written` (`MODULE.aspect`, or
     /// None when it had that call already) and `flags` (the `aspect
     /// generate` flags and directories that replace the rest). Fails, and
-    /// writes nothing, when the target is no Gazelle rule setup reads, its
+    /// writes nothing, with an error that ends saying so (see
+    /// [`nothing_written`]), when the target is no Gazelle rule setup reads, its
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
     /// root BUILD file or `MODULE.aspect` cannot be read or does not parse,
@@ -424,170 +425,31 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named)] target: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let env = Env::from_eval(eval)?;
-        let root = env.bazel_root_dir.clone();
-        let m = orion_core::gazelle::migrate(&root, target)?;
-        let extension_files: Vec<PathBuf> = m
-            .extension_files
-            .iter()
-            .map(|f| same_file(&root.join(f)))
-            .collect();
-        let declared = &env.generate_languages;
-        let ported: Vec<(PathBuf, &str, &Path)> = declared
-            .refs
-            .iter()
-            .map(|r| (same_file(&r.root.join(&r.file)), r))
-            .filter(|(f, _)| extension_files.contains(f))
-            .map(|(f, r)| (f, r.module.as_str(), r.file.as_path()))
-            .collect();
-        let loaded = orion_axl::load(&declared.refs)?.languages;
-        let runs_ported = |l: &orion_axl::LoadedLanguage| {
-            ported
-                .iter()
-                .any(|(_, module, file)| l.module == *module && l.file == *file)
-        };
-        let configured: Vec<String> = loaded
-            .iter()
-            .filter(|l| !runs_ported(l))
-            .map(|l| l.spec.name.clone())
-            .collect();
-        let mut problems = m.unsupported.clone();
-        let missing: Vec<&str> = m
-            .languages
-            .iter()
-            .filter(|l| *l != EXTENSION_HOST && !configured.contains(l))
-            .map(String::as_str)
-            .collect();
-        let mut undeclared: Vec<&str> = Vec::new();
-        for (i, (f, path)) in m.extension_files.iter().zip(&extension_files).enumerate() {
-            if !extension_files[..i].contains(path) && !ported.iter().any(|(p, _, _)| p == path) {
-                undeclared.push(f);
-            }
-        }
-        if !missing.is_empty() {
-            let extensions: Vec<&str> = m
-                .extensions
-                .iter()
-                .zip(&m.languages)
-                .filter(|(_, l)| missing.contains(&l.as_str()))
-                .map(|(e, _)| e.as_str())
-                .collect();
-            problems.push(format!(
-                "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
-                missing.join(", "),
-                extensions.join(", ")
-            ));
-        }
-        if !undeclared.is_empty() {
-            problems.push(undeclared_files_problem(
-                target,
-                &undeclared,
-                m.extension_files_from,
-            ));
-        }
-        let mut ported_languages: Vec<String> = Vec::new();
-        for f in &extension_files {
-            for (_, module, file) in ported.iter().filter(|(p, _, _)| p == f) {
-                ported_languages.extend(
-                    loaded
-                        .iter()
-                        .filter(|l| l.module == *module && l.file == *file)
-                        .map(|l| l.spec.name.clone()),
-                );
-            }
-        }
-        let reference = target_order(&m.languages, &configured, ported_languages);
-        let now = match &declared.order {
-            Some(order) if orion_axl::in_order(loaded.clone(), order).is_ok() => order.clone(),
-            _ => loaded.iter().map(|l| l.spec.name.clone()).collect(),
-        };
-        let order = language_order(now, &reference);
-        let mut notes: Vec<String> = configured
-            .iter()
-            .filter(|l| {
-                !m.incomplete
-                    && undeclared.is_empty()
-                    && !m.languages.contains(l)
-                    && l.as_str() != "visibility"
-            })
-            .map(|l| {
-                format!("{l} is configured but {target} does not run it; aspect generate will")
-            })
-            .collect();
-        notes.extend(m.notes.iter().cloned());
-        let mut writes: Vec<(PathBuf, String)> = Vec::new();
-        let mut written = None;
-        let mut order_written = None;
-        if problems.is_empty() {
-            let rel = AXL_MODULE_FILE;
-            let path = env.aspect_root_dir.join(rel);
-            let text = if path.is_file() {
-                read_text(&path)?
-            } else {
-                String::new()
-            };
-            if let Some(new) = orion_core::gazelle::with_language_order(&text, &order)? {
-                writes.push((path, new));
-                order_written = Some(rel);
-            }
-        }
-        if problems.is_empty() && !m.directives.is_empty() {
-            let names = orion_core::Options::default().build_file_names;
-            let rel = names
-                .iter()
-                .find(|n| root.join(n).is_file())
-                .unwrap_or(&names[0])
-                .clone();
-            let path = root.join(&rel);
-            let text = if path.is_file() {
-                read_text(&path)?
-            } else {
-                String::new()
-            };
-            let profile = orion_core::config::pinned_profile(
-                &root,
-                &names,
-                &bazel_starlark::profiles::default_profile(),
-            )
-            .map_err(anyhow::Error::msg)?;
-            if let Some(new) =
-                orion_core::gazelle::with_directives(&rel, &text, &m.directives, &profile)?
-            {
-                writes.push((path, new));
-                written = Some(rel);
-            }
-        }
-        write_all(&writes)?;
+        let env = Env::from_eval(eval).map_err(nothing_written)?;
+        let s = plan_setup(&env, target).map_err(nothing_written)?;
+        write_all(&s.writes)?;
         let heap = eval.heap();
         let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
         Ok(heap.alloc(AllocStruct([
-            ("problems", strings(problems)),
-            ("notes", strings(notes)),
-            (
-                "directives",
-                strings(
-                    m.directives
-                        .iter()
-                        .map(|(k, v)| format!("{k} {v}"))
-                        .collect(),
-                ),
-            ),
+            ("problems", strings(s.problems)),
+            ("notes", strings(s.notes)),
+            ("directives", strings(s.directives)),
             (
                 "written",
-                match written {
+                match s.written {
                     Some(w) => heap.alloc(w),
                     None => values::Value::new_none(),
                 },
             ),
-            ("order", strings(order)),
+            ("order", strings(s.order)),
             (
                 "order_written",
-                match order_written {
+                match s.order_written {
                     Some(w) => heap.alloc(w),
                     None => values::Value::new_none(),
                 },
             ),
-            ("flags", strings(m.flags)),
+            ("flags", strings(s.flags)),
         ])))
     }
 
@@ -723,6 +585,171 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
     )
 }
 
+/// What `ctx.aspect.generate.setup` returns, as it names the fields, and the
+/// files it writes.
+struct Setup {
+    problems: Vec<String>,
+    notes: Vec<String>,
+    directives: Vec<String>,
+    written: Option<String>,
+    order: Vec<String>,
+    order_written: Option<&'static str>,
+    flags: Vec<String>,
+    /// Each file to write, with its new text; none when `problems` has any.
+    writes: Vec<(PathBuf, String)>,
+}
+
+/// The migration of the Gazelle target `target` under `env`, as
+/// `ctx.aspect.generate.setup` describes it, up to the files to write,
+/// which it leaves to [`write_all`]. Fails as that says it fails before
+/// it opens a file.
+fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
+    let root = env.bazel_root_dir.clone();
+    let m = orion_core::gazelle::migrate(&root, target)?;
+    let extension_files: Vec<PathBuf> = m
+        .extension_files
+        .iter()
+        .map(|f| same_file(&root.join(f)))
+        .collect();
+    let declared = &env.generate_languages;
+    let ported: Vec<(PathBuf, &str, &Path)> = declared
+        .refs
+        .iter()
+        .map(|r| (same_file(&r.root.join(&r.file)), r))
+        .filter(|(f, _)| extension_files.contains(f))
+        .map(|(f, r)| (f, r.module.as_str(), r.file.as_path()))
+        .collect();
+    let loaded = orion_axl::load(&declared.refs)?.languages;
+    let runs_ported = |l: &orion_axl::LoadedLanguage| {
+        ported
+            .iter()
+            .any(|(_, module, file)| l.module == *module && l.file == *file)
+    };
+    let configured: Vec<String> = loaded
+        .iter()
+        .filter(|l| !runs_ported(l))
+        .map(|l| l.spec.name.clone())
+        .collect();
+    let mut problems = m.unsupported.clone();
+    let missing: Vec<&str> = m
+        .languages
+        .iter()
+        .filter(|l| *l != EXTENSION_HOST && !configured.contains(l))
+        .map(String::as_str)
+        .collect();
+    let mut undeclared: Vec<&str> = Vec::new();
+    for (i, (f, path)) in m.extension_files.iter().zip(&extension_files).enumerate() {
+        if !extension_files[..i].contains(path) && !ported.iter().any(|(p, _, _)| p == path) {
+            undeclared.push(f);
+        }
+    }
+    if !missing.is_empty() {
+        let extensions: Vec<&str> = m
+            .extensions
+            .iter()
+            .zip(&m.languages)
+            .filter(|(_, l)| missing.contains(&l.as_str()))
+            .map(|(e, _)| e.as_str())
+            .collect();
+        problems.push(format!(
+            "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
+            missing.join(", "),
+            extensions.join(", ")
+        ));
+    }
+    if !undeclared.is_empty() {
+        problems.push(undeclared_files_problem(
+            target,
+            &undeclared,
+            m.extension_files_from,
+        ));
+    }
+    let mut ported_languages: Vec<String> = Vec::new();
+    for f in &extension_files {
+        for (_, module, file) in ported.iter().filter(|(p, _, _)| p == f) {
+            ported_languages.extend(
+                loaded
+                    .iter()
+                    .filter(|l| l.module == *module && l.file == *file)
+                    .map(|l| l.spec.name.clone()),
+            );
+        }
+    }
+    let reference = target_order(&m.languages, &configured, ported_languages);
+    let now = match &declared.order {
+        Some(order) if orion_axl::in_order(loaded.clone(), order).is_ok() => order.clone(),
+        _ => loaded.iter().map(|l| l.spec.name.clone()).collect(),
+    };
+    let order = language_order(now, &reference);
+    let mut notes: Vec<String> = configured
+        .iter()
+        .filter(|l| {
+            !m.incomplete
+                && undeclared.is_empty()
+                && !m.languages.contains(l)
+                && l.as_str() != "visibility"
+        })
+        .map(|l| format!("{l} is configured but {target} does not run it; aspect generate will"))
+        .collect();
+    notes.extend(m.notes.iter().cloned());
+    let mut writes: Vec<(PathBuf, String)> = Vec::new();
+    let mut written = None;
+    let mut order_written = None;
+    if problems.is_empty() {
+        let rel = AXL_MODULE_FILE;
+        let path = env.aspect_root_dir.join(rel);
+        let text = if path.is_file() {
+            read_text(&path)?
+        } else {
+            String::new()
+        };
+        if let Some(new) = orion_core::gazelle::with_language_order(&text, &order)? {
+            writes.push((path, new));
+            order_written = Some(rel);
+        }
+    }
+    if problems.is_empty() && !m.directives.is_empty() {
+        let names = orion_core::Options::default().build_file_names;
+        let rel = names
+            .iter()
+            .find(|n| root.join(n).is_file())
+            .unwrap_or(&names[0])
+            .clone();
+        let path = root.join(&rel);
+        let text = if path.is_file() {
+            read_text(&path)?
+        } else {
+            String::new()
+        };
+        let profile = orion_core::config::pinned_profile(
+            &root,
+            &names,
+            &bazel_starlark::profiles::default_profile(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        if let Some(new) =
+            orion_core::gazelle::with_directives(&rel, &text, &m.directives, &profile)?
+        {
+            writes.push((path, new));
+            written = Some(rel);
+        }
+    }
+    Ok(Setup {
+        problems,
+        notes,
+        directives: m
+            .directives
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect(),
+        written,
+        order,
+        order_written,
+        flags: m.flags,
+        writes,
+    })
+}
+
 /// Writes each of `writes`, a file's path and its new text, in place, as
 /// `aspect generate` writes BUILD files, so a file keeps its owner, group,
 /// permissions, hard links, ACLs and extended attributes, and a symbolic
@@ -730,8 +757,9 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
 /// opened for writing first (see [`open_for_writing`]), a missing one
 /// created empty, and when one cannot be (such as a read-only file, a
 /// directory, or a file in a directory where none can be made), nothing is
-/// written and the files created are removed. A failure while writing, such
-/// as a full disk, is handled as [`write_opened`] says.
+/// written, the files created are removed, and the error says so (see
+/// [`nothing_written`]). A failure while writing, such as a full disk, is
+/// handled as [`write_opened`] says.
 fn write_all(writes: &[(PathBuf, String)]) -> anyhow::Result<()> {
     let mut opened = Vec::new();
     for (path, text) in writes {
@@ -744,7 +772,7 @@ fn write_all(writes: &[(PathBuf, String)]) -> anyhow::Result<()> {
             }),
             Err(e) => {
                 remove_created(&opened);
-                return Err(e);
+                return Err(nothing_written(e));
             }
         }
     }
@@ -804,19 +832,27 @@ fn remove_created(opened: &[Opened]) {
     }
 }
 
+/// `e`, a stop of setup before it writes any file, ending with the sentence
+/// that nothing was written, as setup's list of problems ends.
+fn nothing_written(e: anyhow::Error) -> anyhow::Error {
+    let message = format!("{e:#}");
+    let stop = if message.ends_with('.') { "" } else { "." };
+    anyhow::anyhow!("{message}{stop} Nothing was written.")
+}
+
 /// `path`'s file opened for writing, as it is, or created empty when there
 /// is none, with whether it was created. Fails, naming `path`, when it
 /// cannot be opened or created (a directory among them), when it is a
-/// symbolic link to no file, which setup does not create, and when it is
-/// something else that is no file, such as a FIFO, which opening would wait
-/// on.
+/// symbolic link that leads to no file, which setup does not create (see
+/// [`missing_link_target`]), and when it is something else that is no
+/// regular file, such as a FIFO, which opening would wait on (see
+/// [`open_regular`]).
 fn open_for_writing(path: &Path) -> anyhow::Result<(std::fs::File, bool)> {
-    let failed = |e: std::io::Error| anyhow::anyhow!("writing {}: {e}", path.display());
     match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Ok(to) = std::fs::read_link(path) {
+            if let Some(to) = missing_link_target(path) {
                 anyhow::bail!(
-                    "{} is a symbolic link to {}, which does not exist",
+                    "{} is a symbolic link that leads to {}, which does not exist",
                     path.display(),
                     to.display()
                 );
@@ -826,17 +862,55 @@ fn open_for_writing(path: &Path) -> anyhow::Result<(std::fs::File, bool)> {
                 .create_new(true)
                 .open(path)
                 .map(|file| (file, true))
-                .map_err(failed)
+                .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))
         }
         Ok(m) if !m.is_file() && !m.is_dir() => {
             anyhow::bail!("{} is not a regular file", path.display())
         }
-        _ => std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map(|file| (file, false))
-            .map_err(failed),
+        _ => open_regular(path).map(|file| (file, false)),
     }
+}
+
+/// The regular file at `path` opened for writing. It is opened with
+/// `O_NONBLOCK`, which leaves writing a regular file as it is, so that a
+/// FIFO or a device put there since [`open_for_writing`] looked is refused
+/// rather than waited on: opening one fails with `ENXIO`, or it opens and is
+/// no regular file. Fails, naming `path`, for either, and when it cannot be
+/// opened.
+fn open_regular(path: &Path) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let not_regular = || anyhow::anyhow!("{} is not a regular file", path.display());
+    let failed = |e: std::io::Error| anyhow::anyhow!("writing {}: {e}", path.display());
+    let file = match std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Err(e) if e.raw_os_error() == Some(libc::ENXIO) => return Err(not_regular()),
+        opened => opened.map_err(failed)?,
+    };
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
+}
+
+/// The path the symbolic link `path` leads to when it leads to no file: the
+/// first along its chain of links that does not exist, each link's target
+/// read from the directory that holds the link. None when `path` is no
+/// symbolic link, or its chain does not end.
+fn missing_link_target(path: &Path) -> Option<PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&at) else {
+            return (at != path).then_some(at);
+        };
+        at = match at.parent() {
+            Some(dir) => dir.join(to),
+            None => to,
+        };
+    }
+    None
 }
 
 /// The text of the file `path`. Fails, naming the file, when it cannot be
@@ -972,7 +1046,13 @@ mod tests {
             .write(true)
             .open(&blocked)
             .unwrap_err();
-        assert_eq!(err, format!("writing {}: {cause}", blocked.display()));
+        assert_eq!(
+            err,
+            format!(
+                "writing {}: {cause}. Nothing was written.",
+                blocked.display()
+            )
+        );
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old text\n");
         assert_eq!(listing(tmp.path()), ["BUILD", "MODULE.aspect"]);
         write_all(&writes(&[&existing, &new])).unwrap();
@@ -1086,18 +1166,24 @@ mod tests {
         assert_eq!(listing(tmp.path()), ["MODULE.aspect"]);
     }
 
-    /// A symbolic link to no file, or a FIFO, which opening for writing would
-    /// wait on, stops the write with an error that says so, leaving every
-    /// file as it was and making none.
+    /// A symbolic link that leads to no file, directly or through another
+    /// link, or a FIFO, which opening for writing would wait on, stops the
+    /// write with an error that says so, naming the path that does not
+    /// exist as read from each link's directory, leaving every file as it
+    /// was and making none.
     #[test]
     fn a_link_to_no_file_or_a_fifo_is_not_written() {
         let tmp = tempfile::tempdir().unwrap();
-        let (new, link, fifo) = (
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        let (new, link, chained, fifo) = (
             tmp.path().join("MODULE.aspect"),
             tmp.path().join("BUILD.bazel"),
             tmp.path().join("BUILD"),
+            tmp.path().join("sub/BUILD"),
         );
         std::os::unix::fs::symlink("gone/BUILD.bazel", &link).unwrap();
+        std::os::unix::fs::symlink("sub/next", &chained).unwrap();
+        std::os::unix::fs::symlink("../gone", tmp.path().join("sub/next")).unwrap();
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let writes = |path: &PathBuf| {
             [
@@ -1105,19 +1191,55 @@ mod tests {
                 (path.clone(), "new\n".to_owned()),
             ]
         };
-        assert_eq!(
-            write_all(&writes(&link)).unwrap_err().to_string(),
-            format!(
-                "{} is a symbolic link to gone/BUILD.bazel, which does not exist",
-                link.display()
-            )
-        );
+        for (path, missing) in [
+            (&link, tmp.path().join("gone/BUILD.bazel")),
+            (&chained, tmp.path().join("sub/../gone")),
+        ] {
+            assert_eq!(
+                write_all(&writes(path)).unwrap_err().to_string(),
+                format!(
+                    "{} is a symbolic link that leads to {}, which does not exist. Nothing was written.",
+                    path.display(),
+                    missing.display()
+                )
+            );
+        }
         assert_eq!(
             write_all(&writes(&fifo)).unwrap_err().to_string(),
-            format!("{} is not a regular file", fifo.display())
+            format!(
+                "{} is not a regular file. Nothing was written.",
+                fifo.display()
+            )
         );
-        assert_eq!(listing(tmp.path()), ["BUILD", "BUILD.bazel"]);
+        assert_eq!(listing(tmp.path()), ["BUILD", "BUILD.bazel", "sub"]);
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    }
+
+    /// A FIFO put where a regular file was looked up is refused when it is
+    /// opened, not waited on: with no reader, opening it fails at once, and
+    /// with one, it opens and is no regular file.
+    #[test]
+    fn a_fifo_is_refused_when_it_is_opened() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("BUILD.bazel");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let refused = format!("{} is not a regular file", fifo.display());
+        let open = |fifo: PathBuf| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(open_regular(&fifo).map(drop).map_err(|e| e.to_string()));
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("opening the FIFO waits")
+        };
+        assert_eq!(open(fifo.clone()), Err(refused.clone()));
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        assert_eq!(open(fifo.clone()), Err(refused));
     }
 
     #[test]

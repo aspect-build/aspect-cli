@@ -671,6 +671,11 @@ another repository into this one.
 
 ### Ignored files
 
+Every stop before setup writes a file, these and a file it cannot read, parse or
+open for writing among them, ends with "Nothing was written". A failure while
+writing, such as a full disk, says instead which files were already written, and
+that the file it failed on may be cut short.
+
 `aspect generate` leaves out the files and directories that `.gitignore` files
 match and git does not track, as git itself ignores files. **This differs from
 Gazelle**, which reads them, and from aspect-gazelle, which leaves out tracked files

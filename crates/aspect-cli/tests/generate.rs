@@ -901,7 +901,27 @@ fn setup_generate_writes_nothing_when_the_root_build_file_fails() {
         out.contains("\"nonesuch\" is not a builtin formatting profile"),
         "{out}"
     );
+    assert!(out.contains(" Nothing was written.\n"), "{out}");
     assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), Some(build)]);
+}
+
+/// A target setup cannot read, here a rule of no Gazelle kind, stops it
+/// with an error that ends saying nothing was written, as a list of
+/// problems does.
+#[test]
+fn setup_generate_says_nothing_was_written_when_it_stops_on_an_error() {
+    let build = "genrule(name = \"gazelle\")\n";
+    let (output, out, read) =
+        setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle is a genrule, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle or aspect_gazelle_runner of aspect-gazelle. Nothing was written.\n"),
+        "{out}"
+    );
+    assert_eq!(
+        read,
+        [Some(USE_VISIBILITY.to_owned()), Some(build.to_owned())]
+    );
 }
 
 /// A file setup cannot write, here a root `BUILD.bazel` that is a
@@ -925,7 +945,7 @@ fn setup_generate_writes_nothing_when_a_file_cannot_be_written() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("/BUILD.bazel: Is a directory (os error 21)"),
+        out.contains("/BUILD.bazel: Is a directory (os error 21). Nothing was written.\n"),
         "{out}"
     );
     assert!(out.contains("writing /"), "{out}");
@@ -933,8 +953,8 @@ fn setup_generate_writes_nothing_when_a_file_cannot_be_written() {
 }
 
 /// A root `BUILD.bazel` that is a symbolic link to no file stops setup,
-/// which says so, makes no file at the link's target and leaves
-/// `MODULE.aspect` as it was.
+/// which says so, naming the path it leads to, makes no file there and
+/// leaves `MODULE.aspect` as it was.
 #[test]
 fn setup_generate_writes_nothing_through_a_link_to_no_file() {
     let mut files = vec![
@@ -953,7 +973,11 @@ fn setup_generate_writes_nothing_through_a_link_to_no_file() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("/BUILD.bazel is a symbolic link to gone/BUILD.bazel, which does not exist"),
+        out.contains("/BUILD.bazel is a symbolic link that leads to /"),
+        "{out}"
+    );
+    assert!(
+        out.contains("/gone/BUILD.bazel, which does not exist. Nothing was written.\n"),
         "{out}"
     );
     assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), None]);

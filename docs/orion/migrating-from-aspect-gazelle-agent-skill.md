@@ -110,7 +110,10 @@ Check each one. If any fails, stop and report which.
    because it names a constant (such as `languages = MY_LANGUAGES`) may be written
    out, replacing the name with the constant's value, but only when the constant
    is defined in a file you can read and its value there is itself a literal;
-   then run `aspect setup generate` again. It notes, for a Gazelle target, that
+   then run `aspect setup generate` again. A failure that ends with "Nothing was
+   written" left every file as it was; one while writing names the files it
+   already wrote and the one it may have cut short: restore that one (from git,
+   when git tracks it) before you run it again. It notes, for a Gazelle target, that
    `aspect generate` leaves out what `.gitignore` files match and git does not
    track, which Gazelle reads: if
    Verify then shows a hunk that drops only files `git check-ignore` lists, add
