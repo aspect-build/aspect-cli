@@ -51,6 +51,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use starlark_cst::{CallExpr, Expr};
 
+use crate::config::parse_bool;
 use crate::label::Label;
 
 /// How a Gazelle flag takes its value.
@@ -303,15 +304,6 @@ pub fn flag(name: &str) -> Option<(Arity, Flag)> {
         .iter()
         .find(|(n, ..)| *n == name)
         .map(|(_, a, f)| (*a, *f))
-}
-
-/// Gazelle's spelling of a boolean flag value, as Go's `strconv.ParseBool`.
-pub fn parse_bool(value: &str) -> Option<bool> {
-    match value {
-        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
-        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
-        _ => None,
-    }
 }
 
 /// The commands bazel-gazelle's runner recognizes as a first argument.

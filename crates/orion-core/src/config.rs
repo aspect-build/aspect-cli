@@ -713,8 +713,9 @@ pub fn typed_values(
     (values, errs)
 }
 
-/// Go's `strconv.ParseBool`.
-fn parse_bool(s: &str) -> Option<bool> {
+/// A boolean as Go's `strconv.ParseBool` reads it, as Gazelle reads a
+/// boolean flag's value and a boolean directive's.
+pub fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
         "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),

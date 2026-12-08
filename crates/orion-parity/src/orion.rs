@@ -337,7 +337,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         let bad =
             |e: anyhow::Error| ArgError(format!("invalid value {value:?} for flag -{name}: {e}"));
         let boolean = || {
-            gazelle::parse_bool(&value).ok_or_else(|| {
+            orion_core::config::parse_bool(&value).ok_or_else(|| {
                 ArgError(format!(
                     "invalid boolean value {value:?} for -{name}: parse error"
                 ))
