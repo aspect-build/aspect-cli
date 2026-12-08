@@ -1,7 +1,7 @@
 use crate::errln;
 use std::{
     io,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Component, Path, PathBuf},
     str::FromStr,
 };
@@ -201,7 +201,9 @@ impl DiskStore {
     /// skipped, so every directory under `dep_path` is a real one. An entry
     /// whose path, once stripped, has a `..`, root or prefix component would
     /// land outside `dep_path` and fails the unpack: the integrity pins the
-    /// archive's bytes, not where they go.
+    /// archive's bytes, not where they go. Each directory keeps its mode
+    /// plus `u+rwx`, so later entries can go in it and the tree can be
+    /// removed, after a failed unpack or when the dep changes.
     async fn expand_dep(&self, dep: &AxlArchiveDep, dep_path: &PathBuf) -> Result<(), io::Error> {
         let integrity = dep.integrity.as_ref().expect("integrity must be set");
         let cas_path = self.cas_path_for_integrity(integrity);
@@ -241,7 +243,11 @@ impl DiskStore {
                 continue;
             }
 
-            entry.unpack(dep_path.join(relative))?;
+            let dst = dep_path.join(relative);
+            if !matches!(entry.unpack(&dst)?, tar::Unpacked::File(_)) && dst.is_dir() {
+                let mode = std::fs::metadata(&dst)?.permissions().mode();
+                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode | 0o700))?;
+            }
         }
 
         if !dep.strip_prefix.is_empty() && !found_matching_entries {
@@ -542,7 +548,8 @@ mod tests {
     /// target is written into the header as is, since `tar::Builder` refuses
     /// a `..` or absolute path, which is what a hostile archive holds. One
     /// longer than the header's field goes in a GNU long-name or long-link
-    /// entry before it.
+    /// entry before it. A directory is read-only (0o555), any other entry
+    /// 0o644.
     fn raw_tarball_of(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
         type Gz = flate2::write::GzEncoder<Vec<u8>>;
         fn set(
@@ -586,7 +593,11 @@ mod tests {
                 b""
             };
             header.set_entry_type(kind);
-            header.set_mode(0o644);
+            header.set_mode(if kind == tar::EntryType::Directory {
+                0o555
+            } else {
+                0o644
+            });
             header.set_size(body.len() as u64);
             header.set_cksum();
             builder.append(&header, body).unwrap();
@@ -910,6 +921,34 @@ mod tests {
         );
         assert!(deps_entries(&store).is_empty());
         assert!(!target.join("victim.axl").exists());
+    }
+
+    /// A directory the archive makes read-only unpacks writable by its
+    /// owner, so the entries under it unpack, and the tree is removed both
+    /// when the dep changes and after a failed unpack, leaving no staging
+    /// directory behind.
+    #[tokio::test]
+    async fn unpacks_and_removes_read_only_directories() {
+        use tar::EntryType::{Directory, Regular};
+        let dir = tempfile::tempdir().unwrap();
+        let entries = [
+            ("dep/MODULE.aspect", Regular, ""),
+            ("dep/ro/", Directory, ""),
+            ("dep/ro/a.axl", Regular, "a = 1\n"),
+        ];
+        let (store, result) = expand_archive(&dir, raw_tarball_of(&entries), "dep").await;
+        result.unwrap();
+        let unpacked = store.dep_path("dep").join("ro").join("a.axl");
+        assert_eq!(std::fs::read_to_string(unpacked).unwrap(), "a = 1\n");
+
+        let mut failing = entries.to_vec();
+        failing.push(("dep/ro/../../escape.axl", Regular, ""));
+        let (store, result) = expand_archive(&dir, raw_tarball_of(&failing), "dep").await;
+        assert!(
+            matches!(result, Err(StoreError::UnpackError(_))),
+            "{result:?}"
+        );
+        assert_eq!(deps_entries(&store), vec!["dep@marker"]);
     }
 
     /// `.` components and the archive's own top directory are allowed.
