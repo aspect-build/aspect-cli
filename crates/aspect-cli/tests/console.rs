@@ -1905,7 +1905,10 @@ fn answer_keeps_a_passing_runs_mid_run_tips() {
     let err = without_colour(&stderr(&output));
     assert!(err.contains("TIP[reply-mid]"), "{err}");
     assert!(err.contains("TIP[reply-late]"), "{err}");
-    assert!(err.contains("--tips:silence="), "{err}");
+    assert!(
+        err.contains("TIP[tips-hint]") && err.contains("`aspect tips silence reply-mid`"),
+        "the hint, naming the tip shown: {err}"
+    );
     assert!(!err.contains("reply-tip"), "{err}");
     assert!(!err.contains("reply-late-end"), "{err}");
     assert!(!err.contains("Passed"), "{err}");
