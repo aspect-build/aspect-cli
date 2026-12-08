@@ -2022,14 +2022,14 @@ fn install_signal_watcher() {
 /// passed on to it as SIGTERM. Either way the program is then continued
 /// (SIGCONT, by the pass or `bridge::resume_handed_over`), so a program
 /// stopped by a SIGSTOP or SIGTSTP sent to it acts on the stop rather than
-/// holding it. The program gets
-/// [`bridged_grace`] to end; past it, or on a second signal, it is killed
-/// with what is left in the run's group, its own children among them, and
-/// the run ends with the signal's code, whatever the kill did to the
-/// program (`bridge::end_handed_over`). A stop that comes once the program
-/// has ended (its run passing on what it left) takes this path too: the
-/// run ends with the program's code, as its record says, and a second
-/// signal, or the grace running out, only ends that wait sooner.
+/// holding it. The program gets [`bridged_grace`] to end; past it, or on a
+/// second signal, it is killed with what is left in the run's group, its
+/// own children among them, and the run ends with the signal's code,
+/// whatever the kill did to the program (`bridge::end_handed_over`). A stop
+/// that comes once the program has ended (its run passing on what it left)
+/// takes this path too: the run ends with the program's code, as its record
+/// says, and a second signal, or the grace running out, only ends that wait
+/// sooner.
 #[cfg(unix)]
 async fn stop_with_handed_over(
     first: SignalKind,

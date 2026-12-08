@@ -2011,10 +2011,11 @@ pub(crate) mod tests {
         assert_ladder(true, true);
     }
 
-    /// How a [`sigint_client`] that exits on its first SIGINT, bound as a
-    /// bazel client to a token and stopped (SIGSTOP) once its handler is in
-    /// place, ends within ten seconds of `then` asking the runtime to stop
-    /// it (a cancel of that token, the backstop). None if it is still
+    /// How a [`sigint_client`], bound as a bazel client to a token and
+    /// stopped (SIGSTOP) once its handler is in place, ends within ten
+    /// seconds of `then` asking the runtime to stop it (a cancel of that
+    /// token, the backstop). It exits on its second SIGINT on CI, where the
+    /// ladder sends two, and on its first elsewhere. None if it is still
     /// running.
     fn how_a_stopped_bazel_client_ends(
         on_ci: bool,
@@ -2022,7 +2023,7 @@ pub(crate) mod tests {
     ) -> Option<ExitStatus> {
         with_runtime_on(on_ci, |signals| {
             let token = CancellationToken::new();
-            let (mut cmd, report) = sigint_client(false, 1);
+            let (mut cmd, report) = sigint_client(false, if on_ci { 2 } else { 1 });
             let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Bazel).unwrap();
             let guard = crate::test::KillOnDrop::new(child.id());
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -2048,10 +2049,10 @@ pub(crate) mod tests {
     }
 
     /// On CI the ladder ends after two SIGINTs, with no kill: each is
-    /// followed by SIGCONT, so a stopped client acts on them rather than
+    /// followed by SIGCONT, so a stopped client acts on both rather than
     /// staying stopped with them held.
     #[test]
-    fn on_ci_a_stopped_bazel_client_acts_on_its_sigints() {
+    fn on_ci_a_stopped_bazel_client_acts_on_its_two_sigints() {
         let status = how_a_stopped_bazel_client_ends(true, |_, token| token.cancel());
         assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
     }
