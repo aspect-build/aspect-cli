@@ -549,11 +549,12 @@ fn eval_list(x: &Expr, named: Option<(&str, &[&str])>) -> Option<Vec<String>> {
 /// in its `env`, unless the binary that runs it ignores that (see
 /// [`binary`]); else the languages its binary is built with. Fails when the
 /// attribute they come from is not written out literally (see
-/// [`unread_languages`]), when the rule sets `ENABLE_LANGUAGES` or
-/// `ORION_EXTENSIONS` for a binary that ignores both, so the target runs
-/// neither the languages nor the extension files they name, or when setup
-/// cannot tell what binary runs it and the rule sets no `ENABLE_LANGUAGES`,
-/// or sets it empty, which runs the same defaults.
+/// [`unread_languages`]), when the rule sets `ENABLE_LANGUAGES`,
+/// `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` for a binary that ignores
+/// them, so the target runs neither the languages nor the extension files
+/// they name, or when setup cannot tell what binary runs it and the rule
+/// sets no `ENABLE_LANGUAGES`, or sets it empty, which runs the same
+/// defaults.
 pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<String>> {
     if let Some(attr) = unread_languages(rule) {
         bail!("{}", unread_message(rule, attr).expect("setup reads it"));
