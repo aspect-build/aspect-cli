@@ -858,11 +858,12 @@ fn discovery_client() -> reqwest::Client {
 /// every other caller on the machine for the OS connect timeout, minutes on
 /// macOS. With discovery's [`DISCOVERY_TIMEOUT`] before it, it stays inside
 /// Bazel's default `--credential_helper_timeout` of 10s, so a stalled provider
-/// fails with its own error rather than a killed helper.
+/// fails with its own error rather than a killed helper. As much of that as
+/// allows a second to spare, for a token proxy in a busy deployment.
 const REFRESH_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(1)
 } else {
-    Duration::from_secs(5)
+    Duration::from_secs(6)
 };
 
 /// A client for a token refresh's requests, bounded by [`REFRESH_TIMEOUT`].
