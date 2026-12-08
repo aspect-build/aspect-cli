@@ -76,14 +76,22 @@ pub(crate) fn object(
     }
 }
 
+/// The warnings this process has shown ([`first_time`]).
+static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+    std::sync::Mutex::new(None);
+
 /// Whether `warning` is new to this process, so each shows once however
 /// many readers meet it.
 pub(crate) fn first_time(warning: &str) -> bool {
-    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
-        std::sync::Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     seen.get_or_insert_with(Default::default)
         .insert(warning.to_owned())
+}
+
+/// Whether this process has shown `warning` ([`first_time`]).
+pub(crate) fn shown(warning: &str) -> bool {
+    let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.as_ref().is_some_and(|seen| seen.contains(warning))
 }
 
 /// When the terminal UI, the full screen that runs tasks as its children,

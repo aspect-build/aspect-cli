@@ -1914,6 +1914,23 @@ fn answer_keeps_a_passing_runs_mid_run_tips() {
     assert!(!err.contains("Passed"), "{err}");
 }
 
+/// On CI no developer's `~/.aspect/config.json` is read, so the hint leads
+/// with the repository's way to silence the tip it names, then the flag for
+/// one run, and names no `aspect tips silence`.
+#[test]
+fn the_hint_on_ci_names_the_repositorys_ways() {
+    let output = run_with_env("", &["reply", "--mid-tip"], false, &[("CI", "true")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains(
+            "TIP[tips-hint] note: Silence tip `reply-mid` for everyone in `.aspect/config.axl` (`ctx.features[Tips].args.silence = [\"reply-mid\"]`), or for one run with `--tips:silence=reply-mid`; see https://aspect.build/go/cli-tips-silence"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("aspect tips silence"), "{err}");
+}
+
 /// The preset a run renders with, each step of the precedence over the next:
 /// a typed `template_preset` over everything, a `task_presets` entry over a
 /// `config.axl`'s `template_preset`, that over the task's own preset, and

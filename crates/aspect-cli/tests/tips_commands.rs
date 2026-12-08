@@ -52,13 +52,18 @@ fn ok(output: &Output, what: &str) -> String {
     stderr
 }
 
-/// `aspect tips list --output=json` as `{id: [sources]}`.
-fn listed(dir: &Path, extra: &[&str]) -> serde_json::Value {
+/// The `aspect tips list --output=json` document.
+fn list_doc(dir: &Path, extra: &[&str]) -> serde_json::Value {
     let mut args = vec!["tips", "list", "--output=json"];
     args.extend_from_slice(extra);
     let output = run(dir, "cache", &args);
     ok(&output, "tips list");
-    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// `aspect tips list --output=json` as `{id: [sources]}`.
+fn listed(dir: &Path, extra: &[&str]) -> serde_json::Value {
+    let doc = list_doc(dir, extra);
     let mut out = serde_json::Map::new();
     for entry in doc["silenced"].as_array().unwrap() {
         out.insert(
@@ -89,10 +94,10 @@ fn list_names_every_source_and_the_commands_write_only_the_users_file() {
     assert_eq!(
         listed(dir.path(), &[]),
         serde_json::json!({
-            "from-config": ["config"],
-            "mine": ["user"],
-            "shared": ["user", "repo"],
-            "from-repo": ["repo"],
+            "from-config": ["config_axl"],
+            "mine": ["user_json"],
+            "shared": ["user_json", "repo_json"],
+            "from-repo": ["repo_json"],
         })
     );
     // The command line's ids join config.axl's rather than replacing them.
@@ -104,16 +109,32 @@ fn list_names_every_source_and_the_commands_write_only_the_users_file() {
         with_flag,
         serde_json::json!({
             "typed": ["flag"],
-            "from-config": ["flag", "config"],
-            "mine": ["user"],
-            "shared": ["user", "repo"],
-            "from-repo": ["repo"],
+            "from-config": ["flag", "config_axl"],
+            "mine": ["user_json"],
+            "shared": ["user_json", "repo_json"],
+            "from-repo": ["repo_json"],
         })
     );
 
-    // One bad id writes none of them.
+    // The document's own keys, beside `silenced`.
+    let doc = list_doc(dir.path(), &[]);
+    assert_eq!(doc["schema_version"], 1);
+    assert_eq!(doc["enabled"], true);
+    assert_eq!(doc["user_config_path"], user.to_str().unwrap());
+
+    // One bad id writes none of them, and the run ends on its verdict.
     let output = run(dir.path(), "cache", &["tips", "silence", "a", "b c", "d"]);
     assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("\"b c\" is not a tip id"), "{err}");
+    assert!(
+        err.trim_end()
+            .lines()
+            .last()
+            .unwrap_or("")
+            .contains("Failed tips silence task"),
+        "ends on the verdict:\n{err}"
+    );
     let after: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&user).unwrap()).unwrap();
     assert_eq!(after, written, "nothing written");
@@ -121,9 +142,15 @@ fn list_names_every_source_and_the_commands_write_only_the_users_file() {
     let output = run(dir.path(), "cache", &["tips", "unsilence", "shared"]);
     let err = ok(&output, "tips unsilence");
     assert!(err.contains("still silenced by the repository's"), "{err}");
+    let output = run(dir.path(), "cache", &["tips", "unsilence", "from-repo"]);
+    let err = ok(&output, "tips unsilence, never the user's");
+    assert!(
+        err.contains("Tip 'from-repo' is not silenced in ~/.aspect/config.json.\n  It is silenced by the repository's"),
+        "{err}"
+    );
     assert_eq!(
         listed(dir.path(), &[])["shared"],
-        serde_json::json!(["repo"])
+        serde_json::json!(["repo_json"])
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join(".aspect/config.json")).unwrap(),
@@ -157,8 +184,12 @@ fn the_commands_say_what_they_did() {
 
     let output = run(dir.path(), "cache", &["tips", "list"]);
     let err = ok(&output, "tips list");
-    assert!(err.contains("x    user\na$b  user\n"), "{err}");
+    assert!(err.contains("x    user_json\na$b  user_json\n"), "{err}");
     assert!(output.stdout.is_empty(), "text goes to stderr");
+
+    let output = run(dir.path(), "cache", &["tips", "silence", "--", "-dash"]);
+    let err = ok(&output, "tips silence -- -dash");
+    assert!(err.contains("`aspect tips unsilence -- -dash`"), "{err}");
 
     let output = run(dir.path(), "cache", &["tips", "unsilence", "x", "y"]);
     let err = ok(&output, "tips unsilence");
@@ -194,7 +225,10 @@ fn an_invalid_user_value_warns_and_is_ignored() {
         .collect();
     assert_eq!(warnings.len(), 1, "warned once:\n{err}");
     assert!(warnings[0].contains("home/.aspect/config.json"), "{err}");
-    assert!(err.contains("from-repo  repo"), "the rest kept:\n{err}");
+    assert!(
+        err.contains("from-repo  repo_json"),
+        "the rest kept:\n{err}"
+    );
 }
 
 /// `--tips:silence=a,b` is one id, which no tip has: a warning, once
@@ -228,8 +262,80 @@ fn a_comma_id_warns_once_and_silences_nothing() {
         "{repo_line}"
     );
     assert!(
-        err.contains("kept  repo"),
+        err.contains("kept  repo_json"),
         "the file's valid id counts:\n{err}"
+    );
+}
+
+/// With tips off for the task, `list` says so and still lists what the
+/// `config.json` files silence, read for it alone: a `config.axl`'s list
+/// is not read while off.
+#[test]
+fn list_with_tips_off_says_so_and_reads_the_config_json_files() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        CONFIG_AXL,
+        Some(r#"{"tips": {"silence": ["from-repo"]}}"#),
+    );
+    ok(
+        &run(dir.path(), "cache", &["tips", "silence", "mine"]),
+        "tips silence",
+    );
+    let doc = list_doc(dir.path(), &["--tips=false"]);
+    assert_eq!(doc["enabled"], false);
+    assert_eq!(
+        listed(dir.path(), &["--tips=false"]),
+        serde_json::json!({"mine": ["user_json"], "from-repo": ["repo_json"]})
+    );
+    let output = run(dir.path(), "cache", &["tips", "list", "--tips=false"]);
+    let err = ok(&output, "tips list --tips=false");
+    assert!(err.contains("Tips are off for this task"), "{err}");
+    assert!(err.contains("mine       user_json"), "{err}");
+}
+
+/// With tips off, `list` is the one reader of the `config.json` files, so
+/// it warns of a broken one itself, once.
+#[test]
+fn list_with_tips_off_warns_of_a_broken_file() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", Some("{"));
+    let output = run(dir.path(), "cache", &["tips", "list", "--tips=false"]);
+    let err = ok(&output, "tips list --tips=false");
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("WARNING") && l.contains(".aspect/config.json"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "warned once:\n{err}");
+    assert!(warnings[0].contains("failed to parse"), "{err}");
+}
+
+/// Writing to a file that is not JSON fails, and the parse error shows
+/// once: the warning names it, the error points at it.
+#[test]
+fn silencing_into_a_broken_file_says_why_once() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    std::fs::write(dir.path().join("home/.aspect/config.json"), "{").unwrap();
+    let output = run(dir.path(), "cache", &["tips", "silence", "x"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(err.matches("failed to parse").count(), 1, "{err}");
+    assert!(err.contains("fix the error above first"), "{err}");
+}
+
+/// A comma in an id says how to give several.
+#[test]
+fn a_comma_id_says_to_give_each_as_its_own_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let output = run(dir.path(), "cache", &["tips", "silence", "a,b"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("give each id as its own argument (`aspect tips silence a b`)"),
+        "{err}"
     );
 }
 

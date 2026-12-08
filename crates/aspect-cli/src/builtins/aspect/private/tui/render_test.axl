@@ -3734,7 +3734,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("without it, what Bazel showed", slowest_title(_screen(ctx, [])), "Slowest seen")
 
     # The Tips tab: its count in the tab, the most urgent first, `s`
-    # silencing on this machine and back, a failed save said on its row.
+    # silencing for you and back, a failed save said on its row.
     # The fake store sets a silenced tip aside and gives it back once undone,
     # as the Tips feature does.
     calls = []
@@ -3763,7 +3763,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("Tips N in the tab bar", " Tips " in _visible(render(tipped, 100, 30)), True)
     on_key(tipped, "s", 10)
     _eq("s silences the chosen one", (calls, tips_count(tipped)), ([("disk-full", True)], 1))
-    _eq("it stays, saying so", "silenced on this machine · s to undo" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), True)
+    _eq("it stays, saying so", "silenced for you · s to undo" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), True)
     tipped["tip_selected"] = [i for i, (t, _) in enumerate(shown_tips(tipped)) if t["id"] == "disk-full"][0]
     on_key(tipped, "s", 10)
     _eq("s again undoes it", (calls[-1], tips_count(tipped)), (("disk-full", False), 2))

@@ -95,6 +95,8 @@ load(
     "tip_shows_on",
     "tip_to_payload",
     "tips",
+    "tips_command",
+    "tips_enabled",
     "unsilence_tip",
 )
 
@@ -128,17 +130,17 @@ def _test_an_undone_silence_gives_the_tip_back(ctx):
     _reset(ctx)
     add_tip(ctx, id = "a", severity = TIP_WARNING, title = "T", body = "B")
     add_tip(ctx, id = "b", severity = TIP_WARNING, title = "T", body = "B")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
     _eq("silenced: not stored", _ids(tips._inspect_for_test(ctx)), ["b"])
-    tips._set_silenced_from_for_test(ctx, "a", "user", False)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, False)
     _eq("undone: back where it was", _ids(tips._inspect_for_test(ctx)), ["a", "b"])
 
     # Two silences undone in the order they were made: each back in place.
     add_tip(ctx, id = "c", severity = TIP_WARNING, title = "T", body = "B")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
-    tips._set_silenced_from_for_test(ctx, "b", "user", True)
-    tips._set_silenced_from_for_test(ctx, "a", "user", False)
-    tips._set_silenced_from_for_test(ctx, "b", "user", False)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
+    tips._set_silenced_from_for_test(ctx, "b", SILENCED_BY_USER, True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, False)
+    tips._set_silenced_from_for_test(ctx, "b", SILENCED_BY_USER, False)
     _eq("two undone, the original order", _ids(tips._inspect_for_test(ctx)), ["a", "b", "c"])
 
 def _test_add_tip_dedup(ctx):
@@ -875,6 +877,18 @@ def _test_terminal_format(_):
     _eq("hint, no id given: its own", "`aspect tips silence tips-hint`" in terminal_hint_lines()[0], True)
     _eq("hint, an id quoted to paste", "`aspect tips silence 'a$b'`" in terminal_hint_lines(id = "a$b")[0], True)
     _eq("its path a word to type", ansi.unlinked(".aspect/config.axl") in terminal_hint_lines()[0], True)
+    _eq("hint on CI: the repository's ways, for everyone", [ansi.strip(l) for l in terminal_hint_lines(id = "m1", on_ci = True)], [
+        "TIP[tips-hint] 💬 note: Silence tip `m1` for everyone in `.aspect/config.axl` (`ctx.features[Tips].args.silence = [\"m1\"]`), or for one run with `--tips:silence=m1`; see https://aspect.build/go/cli-tips-silence",
+    ])
+    _eq("hint on CI names no user's command", "aspect tips silence" in terminal_hint_lines(id = "m1", on_ci = True)[0], False)
+    _eq("hint on CI, the flag quoted to paste", "`'--tips:silence=a$b'`" in terminal_hint_lines(id = "a$b", on_ci = True)[0], True)
+
+def _test_tips_command(_):
+    """The command a person pastes: an id the shell would split or expand
+    quoted, and one that starts with `-` after `--`."""
+    _eq("plain", tips_command("silence", "remote-miss"), "aspect tips silence remote-miss")
+    _eq("a leading dash after --", tips_command("unsilence", "-dash"), "aspect tips unsilence -- -dash")
+    _eq("a space quoted", tips_command("silence", "my tip"), "aspect tips silence 'my tip'")
 
 def _test_terminal_colour_and_console(ctx):
     """A tip's styles are empty without colour, so no escape reaches a log;
@@ -960,13 +974,13 @@ def _test_hint_names_a_shown_tip(ctx):
     lines = _capture(ctx)
     add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
     add_tip(ctx, id = "b", severity = TIP_INFO, title = "B", body = "")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
     tips._finish_for_test(ctx)
     _eq("the first printed is silenced since: the next", "`aspect tips silence b`" in lines[-1], True)
     _reset(ctx)
     lines = _capture(ctx)
     add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
     tips._finish_for_test(ctx)
     _eq("every one printed silenced since: no hint", lines, ["TIP[a] note: A"])
     _reset(ctx)
@@ -985,11 +999,24 @@ def _test_hint_names_a_shown_tip(ctx):
     lines = _capture(ctx)
     add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
     add_tip(ctx, id = "b", severity = TIP_INFO, title = "B", body = "")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
-    tips._set_silenced_from_for_test(ctx, "a", "user", False)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, False)
     tips._finish_for_test(ctx)
     _eq("silenced then unsilenced: named again", "`aspect tips silence a`" in lines[-1], True)
     _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "my tip", severity = TIP_INFO, title = "S", body = "")
+    add_tip(ctx, id = "-dash", severity = TIP_INFO, title = "D", body = "")
+    tips._finish_for_test(ctx)
+    _eq("an id no command takes is skipped; a leading dash after --", "`aspect tips silence -- -dash`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    tips._set_on_ci_for_test(ctx, True)
+    add_tip(ctx, id = "m1", severity = TIP_INFO, title = "M", body = "")
+    tips._finish_for_test(ctx)
+    _eq("on CI, the hint for CI", [_plain_tip(l) for l in lines[1:]], [_plain_tip(l) for l in terminal_hint_lines(id = "m1", on_ci = True)])
+    _reset(ctx)
+    _eq("the feature runs for this task", tips_enabled(ctx), True)
 
 def _test_quiet_reemits_and_silenced_hint(ctx):
     """An unchanged re-emit neither prints nor counts; the hint is silenced
@@ -1205,6 +1232,7 @@ def _test_impl(ctx):
     _test_strip_code_fences(ctx)
     _test_auto_print_flag(ctx)
     _test_terminal_format(ctx)
+    _test_tips_command(ctx)
     _test_terminal_colour_and_console(ctx)
     _test_printer_keeps_a_bodys_blank_lines(ctx)
     _test_show_each_with_a_cap(ctx)

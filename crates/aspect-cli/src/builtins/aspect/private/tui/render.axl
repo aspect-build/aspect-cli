@@ -19,6 +19,7 @@ load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
+load("../lib/links.axl", "CLI_TIPS_SILENCE_URL")
 load("../lib/option_origins.axl", "option_origins")
 load("../lib/report.axl", "shown_entries")
 load("../lib/shell.axl", "shell_quote")
@@ -770,7 +771,7 @@ def tips_lines(state: dict, width: int) -> list:
         mark = "▸ " if i == at else "  "
         error = state.get("silence_errors", {}).get(tip["id"])
         if silenced:
-            line = _c("muted") + "%sTIP[%s] silenced on this machine · s to undo: %s" % (mark, tip["id"], tip.get("title", "")) + _RESET
+            line = _c("muted") + "%sTIP[%s] silenced for you · s to undo: %s" % (mark, tip["id"], tip.get("title", "")) + _RESET
         else:
             severity = tip.get("severity", "note")
             line = "%s%s[%s]%s %s%s%s: %s" % (mark + _c("tip.label") + "TIP" + _RESET, _c("tip.id"), tip["id"], _RESET, _c("tip." + severity), severity, _RESET, tip.get("title", ""))
@@ -781,7 +782,7 @@ def tips_lines(state: dict, width: int) -> list:
             for body in (tip.get("body") or "").split("\n"):
                 if body:
                     out.append("    " + _c("muted") + body + _RESET)
-    out += ["", _c("muted") + "s silences a tip on this machine · for everyone: --tips:silence=<id> or .aspect/config.axl · aspect.build/go/tips" + _RESET]
+    out += ["", _c("muted") + "s silences a tip for you · for everyone: .aspect/config.axl · " + CLI_TIPS_SILENCE_URL.removeprefix("https://") + _RESET]
     return out
 
 def output_height(state: dict, cols: int, rows: int) -> int:
@@ -1626,7 +1627,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     width = cols - 4
     if tab == "tips":
         lines = tips_lines(state, width)
-        title = "↑↓ choose · s silence on this machine" if _shown_tips(state) else ""
+        title = "↑↓ choose · s silence for you" if _shown_tips(state) else ""
     elif not _built(state):
         note = _past_note(state)
         lines = [_c("muted") + note + _RESET] if note else []

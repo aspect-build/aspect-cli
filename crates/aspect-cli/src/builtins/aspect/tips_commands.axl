@@ -8,9 +8,11 @@
 your `~/.aspect/config.json` (see `silence_tip` in `lib/tips.axl`), so they
 apply to you alone, in every repository; all the ids in one write, none if
 any is invalid. `list` shows each silenced id and where it is silenced:
-`user` (your `~/.aspect/config.json`), `repo` (the repository's
-`.aspect/config.json`), `config` (a `config.axl`, the repository's or
-`~/.aspect/config.axl`) or `flag` (`--tips:silence` on this command).
+`user_json` (your `~/.aspect/config.json`), `repo_json` (the repository's
+`.aspect/config.json`), `config_axl` (a `config.axl`, the repository's or
+`~/.aspect/config.axl`) or `flag` (`--tips:silence` on this command). With
+the `Tips` feature off for the task (`tips_enabled`), only the
+`config.json` files are read, and `list` says so.
 
 All three declare the `answer` console preset: what each prints is the
 whole answer (what it changed, or what is silenced), so a header, phases
@@ -21,8 +23,8 @@ invalid id, still ends on the verdict.
 load(
     "./private/lib/environment.axl",
     "error",
+    "warn",
 )
-load("./private/lib/shell.axl", "shell_quote")
 load("./private/lib/table.axl", "tilde")
 load(
     "./private/lib/tips.axl",
@@ -32,6 +34,8 @@ load(
     "SILENCED_BY_USER",
     "silence_tip",
     "silenced_tips",
+    "tips_command",
+    "tips_enabled",
     "unsilence_tip",
 )
 
@@ -48,9 +52,13 @@ _WHERE = {
 
 def _sources(ctx) -> dict:
     """Each silenced id and where from: the Tips feature's view of this task,
-    with the `config.json` files read again so they show when it is off."""
+    with the `config.json` files read again so they show when it is off.
+    What is wrong with one is warned about here, unless the feature already
+    did: each warning shows once per process."""
     out = silenced_tips(ctx)
     found = ctx.aspect.tips.config_silence()
+    for w in found.warnings:
+        warn(ctx.std, w)
     for ids, source in [(found.user, SILENCED_BY_USER), (found.repo, SILENCED_BY_REPO)]:
         for id in ids:
             if source not in out.setdefault(id, []):
@@ -61,6 +69,13 @@ def _user_config(ctx) -> str:
     """The user's `config.json`, `~` for the home directory."""
     return tilde(ctx.aspect.tips.user_config_path, ctx.std.env.home_dir() or "")
 
+def _comma_hint(ctx, verb) -> str:
+    """How to give several ids, when one typed holds a comma: each as its
+    own argument."""
+    if [id for id in ctx.args.id if "," in id]:
+        return "; give each id as its own argument (`aspect tips %s a b`)" % verb
+    return ""
+
 def _ids(ctx) -> list:
     """The ids typed, each once, in the order first typed."""
     return {id: None for id in ctx.args.id}.keys()
@@ -70,13 +85,13 @@ def _silence_impl(ctx: TaskContext) -> int:
     before = _sources(ctx)
     err = silence_tip(ctx, ctx.args.id)
     if err != None:
-        error(ctx.std, err)
+        error(ctx.std, err + _comma_hint(ctx, "silence"))
         return 1
     for id in _ids(ctx):
         if SILENCED_BY_USER in before.get(id, []):
             print("Tip '%s' is already silenced in %s." % (id, path))
         else:
-            print("Silenced tip '%s' in %s. Undo with `aspect tips unsilence %s`." % (id, path, shell_quote(id)))
+            print("Silenced tip '%s' in %s. Undo with `%s`." % (id, path, tips_command("unsilence", id)))
     return 0
 
 def _unsilence_impl(ctx: TaskContext) -> int:
@@ -84,29 +99,38 @@ def _unsilence_impl(ctx: TaskContext) -> int:
     before = _sources(ctx)
     err = unsilence_tip(ctx, ctx.args.id)
     if err != None:
-        error(ctx.std, err)
+        error(ctx.std, err + _comma_hint(ctx, "unsilence"))
         return 1
     after = _sources(ctx)
     for id in _ids(ctx):
-        rest = [s for s in after.get(id, []) if s != SILENCED_BY_USER]
+        rest = ", ".join([_WHERE[s] for s in after.get(id, []) if s != SILENCED_BY_USER])
         if SILENCED_BY_USER in before.get(id, []):
             print("Unsilenced tip '%s' in %s." % (id, path))
+            if rest:
+                print("  It is still silenced by %s, which this does not change." % rest)
         else:
             print("Tip '%s' is not silenced in %s." % (id, path))
-        if rest:
-            print("  It is still silenced by %s, which this does not change." % ", ".join([_WHERE[s] for s in rest]))
+            if rest:
+                print("  It is silenced by %s, which this does not change." % rest)
     return 0
 
 def _list_impl(ctx: TaskContext) -> int:
     sources = _sources(ctx)
+    enabled = tips_enabled(ctx)
     if ctx.args.output == "json":
         doc = {
             "schema_version": _SCHEMA_VERSION,
-            "user_config": ctx.aspect.tips.user_config_path,
+            "enabled": enabled,
+            "user_config_path": ctx.aspect.tips.user_config_path,
             "silenced": [{"id": id, "sources": s} for id, s in sources.items()],
         }
         ctx.std.io.stdout.write(json.encode(doc, indent = 2) + "\n")
         return 0
+    if not enabled:
+        print("Tips are off for this task (`ctx.features[Tips].enabled = False` in a config.axl, or `--tips=false`), so none shows.")
+        if sources:
+            print("Once they are back on, the config.json files keep these silenced (a config.axl's and --tips:silence's are not read while off):")
+            print("")
     if not sources:
         print("No tips are silenced. Silence one with `aspect tips silence <id>`.")
         return 0
@@ -114,11 +138,17 @@ def _list_impl(ctx: TaskContext) -> int:
     for id, s in sources.items():
         print("%s  %s" % (id + " " * (width - len(id)), ", ".join(s)))
     print("")
-    print("user: %s, repo: .aspect/config.json, config: a config.axl, flag: --tips:silence." % _user_config(ctx))
-    print("Undo a user silence with `aspect tips unsilence <id>`.")
+    print("%s: %s, %s: .aspect/config.json, %s: a config.axl, %s: --tips:silence." % (
+        SILENCED_BY_USER,
+        _user_config(ctx),
+        SILENCED_BY_REPO,
+        SILENCED_BY_CONFIG,
+        SILENCED_BY_FLAG,
+    ))
+    print("Undo a %s silence with `aspect tips unsilence <id>`." % SILENCED_BY_USER)
     return 0
 
-_ID = args.positional(minimum = 1, maximum = 64, description = "Tip ids, as a tip prints its own: `TIP[<id>]`.")
+_ID = args.positional(minimum = 1, maximum = 64, description = "Tip ids, as a tip prints its own: `TIP[<id>]`. Put `--` before an id that starts with `-`.")
 
 tips_silence = task(
     kind = "silence",
@@ -145,13 +175,13 @@ tips_list = task(
     group = ["tips"],
     console_template_preset = "answer",
     summary = "List the silenced tips and where each is silenced.",
-    description = "List each silenced tip id and where it is silenced: `user` (your ~/.aspect/config.json), `repo` (the repository's .aspect/config.json), `config` (a config.axl, the repository's or ~/.aspect/config.axl) or `flag` (--tips:silence).",
+    description = "List each silenced tip id and where it is silenced: `user_json` (your ~/.aspect/config.json), `repo_json` (the repository's .aspect/config.json), `config_axl` (a config.axl, the repository's or ~/.aspect/config.axl) or `flag` (--tips:silence). With tips off for the task (`--tips=false`, or `ctx.features[Tips].enabled = False`), it says so and lists the config.json files' ids alone.",
     implementation = _list_impl,
     args = {
         "output": args.string(
             default = "text",
             values = ["text", "json"],
-            description = "stdout format. `text` (default) writes a human-readable report to stderr and leaves stdout empty. `json` writes one document to stdout: `{schema_version, user_config, silenced: [{id, sources}]}`.",
+            description = "stdout format. `text` (default) writes a human-readable report to stderr and leaves stdout empty. `json` writes one document to stdout: `{schema_version, enabled, user_config_path, silenced: [{id, sources}]}`, `enabled` false when tips are off for the task.",
         ),
     },
 )
