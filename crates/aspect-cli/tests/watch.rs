@@ -29,12 +29,14 @@ use std::time::{Duration, Instant};
 use common::{base_env, basil_bin};
 use session::Cli;
 
-/// How long `Session::settle` waits with no run starting: longer than the
-/// few seconds a busy fseventsd delays most reports it does deliver.
+/// How long `Session::settle` waits with no run starting, and a test with
+/// no run expected: longer than the few seconds a busy fseventsd delays
+/// most reports it does deliver.
 const QUIET: Duration = Duration::from_secs(5);
 
 /// How long `Session::edit_until_next_run` waits for a run before writing
-/// again: well past `QUIET`, so that a report only late rarely runs twice.
+/// again: well past `QUIET`, so that an edit whose report is only late is
+/// rarely written, and run, twice.
 const REWRITE: Duration = Duration::from_secs(20);
 
 /// A watch session: the CLI and the dirs it runs in.
@@ -141,10 +143,11 @@ def config(ctx: ConfigContext):
     }
 
     /// Wait until every run has concluded and none has started for
-    /// [`QUIET`]. A busy fseventsd can report a change seconds late, and
-    /// report one edit twice, its file and its directory seconds apart, and
-    /// each report that comes alone runs the command again; a test that
-    /// counts runs settles before each edit it counts them for.
+    /// [`QUIET`], taking each run for one basil invocation. A busy fseventsd
+    /// can report a change seconds late, and report one edit twice, its
+    /// file and its directory seconds apart, and each report that comes
+    /// alone runs the command again; a test that counts runs settles before
+    /// each edit it counts them for.
     fn settle(&mut self) {
         let state = self.state();
         let mut started = invocations(&state).len();
@@ -161,10 +164,9 @@ def config(ctx: ConfigContext):
     }
 
     /// Write `path` until one more run has concluded, writing it again every
-    /// [`REWRITE`] while none comes: a busy fseventsd can lose a report, most
-    /// often of a change made just after its stream started, as a local
-    /// repository's watch starts during the run before.
-    fn edit_until_next_run(&mut self, path: &Path) {
+    /// [`REWRITE`] while none comes, as a busy fseventsd can lose a report
+    /// or hold it back for minutes. Returns how many times it wrote `path`.
+    fn edit_until_next_run(&mut self, path: &Path) -> usize {
         let n = self.cli.stderr.matches("concluded ").count() + 1;
         let mut written: Option<Instant> = None;
         let mut edits = 0;
@@ -180,6 +182,10 @@ def config(ctx: ConfigContext):
                 }
                 false
             });
+        if edits > 1 {
+            eprintln!("{} took {edits} writes to run again", path.display());
+        }
+        edits
     }
 
     /// Change a workspace source, as an editor save does.
@@ -319,7 +325,9 @@ fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
 /// edit there runs it again and one in the old directory does not. The
 /// session settles before each edit (`Session::settle`), and each edit that
 /// should run it is written again until it does
-/// (`Session::edit_until_next_run`).
+/// (`Session::edit_until_next_run`). The last edit makes at most one run
+/// per write and one for its directory, so a late run for the old
+/// directory beside them fails too.
 #[test]
 fn an_edit_in_a_local_repository_runs_the_command_again() {
     for verb in ["build", "test"] {
@@ -347,18 +355,21 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
         session.settle();
         let runs = invocations(&session.state()).len();
         std::fs::write(repository.join("data.txt"), "left").expect("editing data.txt");
-        // Longer than a batch takes to settle and a run takes to start.
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(QUIET);
         assert_eq!(
             invocations(&session.state()).len(),
             runs,
             "{verb}: no run for the directory the link left:\n{}",
             session.cli.stderr
         );
-        session.edit_until_next_run(&moved.join("data.txt"));
-
-        let (status, stderr, _runs) = session.interrupt();
+        let writes = session.edit_until_next_run(&moved.join("data.txt"));
+        session.settle();
+        let (status, stderr, all) = session.interrupt();
         assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
+        assert!(
+            all.len() - runs <= writes + 1,
+            "{verb}: no more runs than writes to the new directory, and one for it:\n{all:#?}\n{stderr}"
+        );
     }
 }
 

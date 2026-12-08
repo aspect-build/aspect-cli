@@ -10,6 +10,7 @@ readme.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+libc = "0.2"
 notify = "8"
 serde_json = "1.0"
 thiserror = "2.0.17"

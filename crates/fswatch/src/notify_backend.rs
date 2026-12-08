@@ -6,8 +6,8 @@
 //! directories one by one buys nothing. Ignored paths are filtered as events
 //! arrive, and a drain clears what has arrived and keeps the stream. A
 //! stream also reports changes made before it started, or before a drain,
-//! seconds late when fseventsd is busy; [`reconcile`] drops each report of a
-//! path whose status has not changed since.
+//! seconds late when fseventsd is busy; on an APFS volume, [`reconcile`]
+//! drops each report of a path whose status has not changed since ([`Late`]).
 //!
 //! The other backends (inotify, Windows, kqueue, poll) watch the root
 //! non-recursively and each top-level directory that is neither ignored nor
@@ -40,7 +40,13 @@ fn new_subscription(config: WatchConfig) -> Result<NotifySubscription, WatchErro
     let error = Arc::new(Mutex::new(None));
     let new_dirs = Arc::new(Mutex::new(Vec::new()));
     let fsevents = uses_fsevents();
-    let since = SystemTime::now();
+    let late = fsevents
+        .then(|| apfs_device(&config.root))
+        .flatten()
+        .map(|device| Late {
+            device,
+            since: SystemTime::now(),
+        });
     let watcher = create_watcher(&config, &pending, &error, &new_dirs, fsevents)?;
     Ok(NotifySubscription {
         watcher: Some(watcher),
@@ -49,7 +55,7 @@ fn new_subscription(config: WatchConfig) -> Result<NotifySubscription, WatchErro
         new_dirs,
         config,
         fsevents,
-        since,
+        late,
     })
 }
 
@@ -211,24 +217,21 @@ fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
 /// against what is actually on disk. Only a definitive NotFound downgrades to
 /// Removed; a permission or transient I/O error keeps the reported kind.
 ///
-/// With `since`, a change to a path whose status-change time (`ctime`) is
-/// earlier is dropped: writing, creating, renaming or linking a path, or
-/// changing its metadata or a directory's entries, sets that time to now,
-/// and nothing can set it back, so the report is a late one of a change
-/// made before `since`. A removal is still reported, having no path to read.
-/// A report of the watched `root` reads it through the symlink it may be,
-/// since its target's entries are what change.
-fn reconcile(mut batch: ChangeBatch, root: &Path, since: Option<SystemTime>) -> ChangeBatch {
+/// With `late`, a report it marks as late ([`Late::marks`]) is dropped. A
+/// removal is still reported, having no path to read. A report of the
+/// watched `root` reads it through the symlink it may be, since its
+/// target's entries are what change.
+fn reconcile(mut batch: ChangeBatch, root: &Path, late: Option<Late>) -> ChangeBatch {
     batch.changes.retain_mut(|change| {
         match std::fs::symlink_metadata(&change.path) {
             Ok(metadata) => {
-                if let Some(since) = since {
+                if let Some(late) = late {
                     let status = if change.path == root {
                         std::fs::metadata(root).ok()
                     } else {
                         Some(metadata)
                     };
-                    if status.is_some_and(|status| status_changed_before(&status, since)) {
+                    if status.is_some_and(|status| late.marks(&status)) {
                         return false;
                     }
                 }
@@ -249,25 +252,65 @@ fn reconcile(mut batch: ChangeBatch, root: &Path, since: Option<SystemTime>) -> 
     batch
 }
 
-/// Whether `metadata`'s status-change time is earlier than `since`; false
-/// where there is none to read.
-fn status_changed_before(metadata: &std::fs::Metadata, since: SystemTime) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(secs), Ok(nanos)) = (
-            u64::try_from(metadata.ctime()),
-            u32::try_from(metadata.ctime_nsec()),
-        ) else {
-            return false;
-        };
-        SystemTime::UNIX_EPOCH + std::time::Duration::new(secs, nanos) < since
+/// How [`reconcile`] tells a late report: one of a path on `device` whose
+/// status-change time (`ctime`) is earlier than `since`, when the
+/// subscription started or last drained. On APFS, writing, creating,
+/// renaming or linking a path, or changing its metadata or a directory's
+/// entries, sets that time to now, to the nanosecond, so such a report is
+/// a late one of a change made before `since`. Other volumes keep coarser
+/// times, or leave a renamed path's alone, so they get no `Late`.
+#[derive(Clone, Copy)]
+struct Late {
+    device: u64,
+    since: SystemTime,
+}
+
+impl Late {
+    /// Whether `metadata` is of a path on `device` last changed before
+    /// `since`; false where there is no status-change time to read.
+    fn marks(&self, metadata: &std::fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (Ok(secs), Ok(nanos)) = (
+                u64::try_from(metadata.ctime()),
+                u32::try_from(metadata.ctime_nsec()),
+            ) else {
+                return false;
+            };
+            metadata.dev() == self.device
+                && SystemTime::UNIX_EPOCH + std::time::Duration::new(secs, nanos) < self.since
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = metadata;
+            false
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (metadata, since);
-        false
-    }
+}
+
+/// The device `root` is on, when that is an APFS volume (see [`Late`]).
+#[cfg(target_os = "macos")]
+fn apfs_device(root: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `statfs` fills the zeroed struct for a NUL-terminated path,
+    // and `f_fstypename` is a NUL-terminated name within it.
+    let name = unsafe {
+        let mut fs: libc::statfs = std::mem::zeroed();
+        if libc::statfs(path.as_ptr(), &mut fs) != 0 {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(fs.f_fstypename.as_ptr()).to_bytes() == b"apfs"
+    };
+    name.then(|| std::fs::metadata(root).ok().map(|m| m.dev()))
+        .flatten()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apfs_device(_root: &Path) -> Option<u64> {
+    None
 }
 
 struct NotifySubscription {
@@ -278,9 +321,8 @@ struct NotifySubscription {
     config: WatchConfig,
     /// Whether the watcher is one FSEvents stream (see the module docs).
     fsevents: bool,
-    /// When the subscription started or last drained: with FSEvents, a
-    /// report of a path unchanged since is dropped ([`reconcile`]).
-    since: SystemTime,
+    /// How late reports are told, for an FSEvents stream over an APFS volume.
+    late: Option<Late>,
 }
 
 impl Subscription for NotifySubscription {
@@ -322,20 +364,18 @@ impl Subscription for NotifySubscription {
             .lock()
             .unwrap()
             .try_take(self.config.debounce, self.config.max_delay);
-        let since = self.fsevents.then_some(self.since);
         Ok(batch
-            .map(|batch| reconcile(batch, &self.config.root, since))
+            .map(|batch| reconcile(batch, &self.config.root, self.late))
             .and_then(non_empty))
     }
 
     fn drain(&mut self) {
         if self.fsevents {
-            // Restarting the stream would open a window in which changes are
-            // lost, so the drain keeps it. A change made before the drain
-            // that FSEvents delivers after it is dropped by `reconcile`,
-            // unless it removed its path, which costs a spurious change
-            // rather than a missed one.
-            self.since = SystemTime::now();
+            // Keeps the stream: restarting it loses what it had not
+            // delivered.
+            if let Some(late) = &mut self.late {
+                late.since = SystemTime::now();
+            }
             self.pending.lock().unwrap().clear();
             return;
         }
@@ -410,44 +450,69 @@ mod tests {
     /// written this long after an instant has a later status-change time.
     const TICK: Duration = Duration::from_millis(50);
 
-    /// With a `since`, a report of a path whose status has not changed since
-    /// is dropped, and one of a path written after it, of a directory given a
-    /// new entry after it, or of a removal is kept; without, all are.
+    /// A `Late` from now for the device `dir` is on.
+    #[cfg(unix)]
+    fn late_from_now(dir: &Path) -> Late {
+        use std::os::unix::fs::MetadataExt;
+        Late {
+            device: fs::metadata(dir).unwrap().dev(),
+            since: SystemTime::now(),
+        }
+    }
+
+    /// With a `Late`, a report of a path whose status has not changed since
+    /// is dropped, and one of a path written after it, of an old file or
+    /// directory renamed in after it, of a directory given a new entry after
+    /// it, or of a removal is kept; without, all are.
     #[cfg(unix)]
     #[test]
     fn reconcile_drops_a_path_unchanged_since() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        let elsewhere = tempfile::tempdir_in(&root).unwrap();
         fs::write(root.join("before.txt"), "x").unwrap();
+        fs::write(elsewhere.path().join("old.txt"), "x").unwrap();
+        fs::create_dir(elsewhere.path().join("old")).unwrap();
         std::thread::sleep(TICK);
-        let since = SystemTime::now();
+        let late = late_from_now(&root);
         std::thread::sleep(TICK);
         fs::write(root.join("after.txt"), "x").unwrap();
+        fs::rename(elsewhere.path().join("old.txt"), root.join("moved.txt")).unwrap();
+        fs::rename(elsewhere.path().join("old"), root.join("moved")).unwrap();
         let batch = || ChangeBatch {
             changes: vec![
                 change(root.clone(), ChangeKind::Modified),
                 change(root.join("after.txt"), ChangeKind::Created),
                 change(root.join("before.txt"), ChangeKind::Modified),
                 change(root.join("gone.txt"), ChangeKind::Created),
+                change(root.join("moved"), ChangeKind::Created),
+                change(root.join("moved.txt"), ChangeKind::Created),
             ],
             rescan: false,
         };
-        let kept = |since| {
-            reconcile(batch(), &root, since)
+        let kept = |late| {
+            reconcile(batch(), &root, late)
                 .changes
                 .into_iter()
                 .map(|c| (c.path, c.kind))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            kept(Some(since)),
+            kept(Some(late)),
             [
                 (root.clone(), ChangeKind::Modified),
                 (root.join("after.txt"), ChangeKind::Created),
                 (root.join("gone.txt"), ChangeKind::Removed),
+                (root.join("moved"), ChangeKind::Created),
+                (root.join("moved.txt"), ChangeKind::Created),
             ]
         );
-        assert_eq!(kept(None).len(), 4);
+        assert_eq!(kept(None).len(), 6);
+        let elsewhere_device = Late {
+            device: late.device.wrapping_add(1),
+            ..late
+        };
+        assert_eq!(kept(Some(elsewhere_device)).len(), 6);
     }
 
     /// A symlinked root is read through the link: a report of it is kept
@@ -461,20 +526,21 @@ mod tests {
         fs::create_dir(&actual).unwrap();
         std::os::unix::fs::symlink(&actual, &root).unwrap();
         std::thread::sleep(TICK);
-        let since = SystemTime::now();
+        let late = late_from_now(&actual);
         let report = || ChangeBatch {
             changes: vec![change(root.clone(), ChangeKind::Modified)],
             rescan: false,
         };
-        assert!(reconcile(report(), &root, Some(since)).changes.is_empty());
+        assert!(reconcile(report(), &root, Some(late)).changes.is_empty());
         std::thread::sleep(TICK);
         fs::write(actual.join("new.txt"), "x").unwrap();
-        assert_eq!(reconcile(report(), &root, Some(since)).changes.len(), 1);
+        assert_eq!(reconcile(report(), &root, Some(late)).changes.len(), 1);
     }
 
-    /// An FSEvents subscription drops a late report of a path last changed
-    /// before it started, or before its last drain; the other backends,
-    /// which report nothing late, keep every report.
+    /// An FSEvents subscription over APFS, as a macOS temp dir is, drops a
+    /// late report of a path last changed before it started, or before its
+    /// last drain; the other backends, which report nothing late, keep every
+    /// report.
     #[test]
     fn only_fsevents_drops_a_report_of_a_change_before_it_started_or_drained() {
         let dir = tempfile::tempdir().unwrap();
@@ -484,6 +550,7 @@ mod tests {
         let mut config = WatchConfig::new(root.clone());
         config.debounce = Duration::ZERO;
         let mut sub = new_subscription(config).unwrap();
+        assert_eq!(sub.late.is_some(), cfg!(target_os = "macos"));
         let reported = |sub: &mut NotifySubscription, path: PathBuf| {
             sub.pending
                 .lock()
