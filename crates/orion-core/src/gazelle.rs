@@ -698,15 +698,16 @@ pub const LANGUAGE_ORDER_CALL: &str = "generate_language_order";
 
 /// `text`, a root `MODULE.aspect`, with its `generate_language_order` call
 /// listing `order`: the existing call replaced in place, or a call added at
-/// the end. None when the call lists `order` already. Each name is written as
-/// a string literal that reads back as the name ([`string_literal`]). Fails
-/// when `text` does not parse.
+/// the end. None when the call lists `order` already. Fails when `text` does
+/// not parse. The names are generate language names, which
+/// `generate.language` holds to `[a-z][a-z0-9_]*`, so each is written between
+/// plain double quotes.
 pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String>> {
     let parsed = starlark_cst::parse("MODULE.aspect", text)
         .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
     let mut call = format!("{LANGUAGE_ORDER_CALL}([\n");
     for name in order {
-        call.push_str(&format!("    {},\n", string_literal(name)));
+        call.push_str(&format!("    \"{name}\",\n"));
     }
     call.push_str("])");
     let existing = parsed.stmts.iter().find(|s| {
@@ -732,25 +733,6 @@ pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String
     out.push_str(&call);
     out.push('\n');
     Ok(Some(out))
-}
-
-/// `s` as a double-quoted string literal that AXL and [`starlark_cst`] both
-/// read back as `s`: `"` and `\` escaped, ASCII control characters as octal
-/// escapes, every other character as it is.
-fn string_literal(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if c.is_ascii_control() => out.push_str(&format!("\\{:03o}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 #[cfg(test)]
@@ -991,23 +973,5 @@ aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=fals
             with_language_order("", &order(&["x"])).unwrap().unwrap(),
             "generate_language_order([\n    \"x\",\n])\n"
         );
-    }
-
-    /// A language name is written as a literal that reads back as the name,
-    /// so a name holding a quote, a backslash, a control character or
-    /// non-ASCII text leaves `MODULE.aspect` valid and a second run writes
-    /// nothing.
-    #[test]
-    fn writes_each_language_name_as_a_literal_that_reads_back() {
-        let order: Vec<String> = ["a\"b", "c\\d", "e\nf", "gé"]
-            .iter()
-            .map(|n| n.to_string())
-            .collect();
-        let got = with_language_order("", &order).unwrap().unwrap();
-        assert_eq!(
-            got,
-            "generate_language_order([\n    \"a\\\"b\",\n    \"c\\\\d\",\n    \"e\\012f\",\n    \"gé\",\n])\n"
-        );
-        assert_eq!(with_language_order(&got, &order).unwrap(), None);
     }
 }
