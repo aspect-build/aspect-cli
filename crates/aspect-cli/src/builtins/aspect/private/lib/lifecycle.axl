@@ -699,10 +699,13 @@ def _dispatch(ctx, lifecycle, update):
 
 def _new_surface():
     """What a handle's status surfaces have seen so far: whether any update
-    opened them, the last non-empty `kind`, and whether a final update
-    concluded them. The handle's post-task hook reads it to decide whether a
-    final update is still owed."""
-    return {"opened": False, "kind": "", "final": False}
+    opened them, the last non-empty `kind`, whether a final update concluded
+    them, and the phase whose log group is open (`grouped_phase`, empty when
+    the current phase opened none). The handle's post-task hook reads
+    `opened` and `final` to decide whether a final update is still owed;
+    `_update` reads `grouped_phase` to tell an update inside its phase's
+    own group from one outside it."""
+    return {"opened": False, "kind": "", "final": False, "grouped_phase": ""}
 
 # The id and first update of the phase `ph.setup` and `ph.setup_surface` open.
 _SETUP_PHASE = "setup"
@@ -860,8 +863,9 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
     """Emit a TaskUpdate to all `Phases.task_update` handlers and print the
     progress through the console's `phase` / `progress` slot (`▹ <progress>`
     in the `full` layout) to stderr. A new phase first opens its Buildkite
-    section or GitHub Actions group, whose title then stands in for the
-    phase's heading and first update. When `final = True`, returns a
+    section or GitHub Actions group, titled by its `phase` line, and its
+    updates, the first included, print inside it as `progress` lines. When
+    `final = True`, returns a
     `TaskConclusion(exit_code, text=conclusion, flagged=(status=="warning"))`
     that `_impl` returns to drive the runtime's closing bookend (else None).
 
@@ -917,17 +921,24 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
         )
         if phase.name != prev_phase:
             section_emitted = _open_phase_group(ctx, phase, progress_styles)
+            surface["grouped_phase"] = phase.name if section_emitted else ""
             phase_change = True
 
     # Without a log group a phase-tagged update is a `phase` line,
     # `continued` when its phase is already shown; in a phase's Buildkite
     # section or GitHub Actions group, whose title is the `phase` slot, every
-    # update is a `progress` line, the first included.
+    # update is a `progress` line, the first included. A `progress` line
+    # inside its phase's own group need not name the phase, so it gets no
+    # title context; one outside it (on Buildkite, a phase whose title
+    # rendered blank and opened no section) does. Only the group this
+    # handle opened for the phase counts: a section a task opens mid-phase
+    # (`log_section`, `ctx.console.open_group`) is not tracked, and no
+    # built-in task does that.
     cli_text = progress_styles.stream
     if cli_text:
-        # Right under its group's title, the line need not name the phase.
-        phase_context = _phase_line_context(ctx, phase) if phase != None and not section_emitted else {}
+        in_own_group = phase != None and surface["grouped_phase"] == phase.name
         slot = "phase" if phase != None and not section_emitted and not ctx.console.buildkite_groups else "progress"
+        phase_context = _phase_line_context(ctx, phase) if phase != None and (slot == "phase" or not in_own_group) else {}
         if slot == "phase":
             phase_context["continued"] = not phase_change
         line = ctx.console.render(slot, text = cli_text, **phase_context)

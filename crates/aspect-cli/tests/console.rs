@@ -84,6 +84,14 @@ def _titled(ctx):
         exit_code = ctx.args.code,
     )
 
+def _twice(ctx):
+    ph = phases.new(ctx, {})
+    ph.update("running", "phase progress", phase = Phase(name = "work"))
+    ph.update("running", "more progress", phase = Phase(name = "work"))
+    return 0
+
+twice = task(implementation = _twice, summary = "Send a phase two updates.")
+
 def _presets(ctx):
     ctx.std.io.stdout.write(json.encode(CONSOLE_TEMPLATE_PRESETS))
 
@@ -2234,17 +2242,28 @@ fn an_answer_failure_reopens_the_section_its_output_landed_in() {
     assert!(!err.contains("--- "), "{err}");
 }
 
-/// Under `emoji` on Buildkite a phase's first update, right under the
-/// section its title opens, does not name the phase again.
+/// Under `emoji` on Buildkite a phase's updates, inside the section its
+/// title opens, do not name the phase again, the first or a later one. A
+/// phase whose title renders blank opens no section, so its updates land
+/// in another's and name it.
 #[test]
 fn emoji_names_the_phase_once_under_its_section() {
-    let output = run("", &["check", "--console:template-preset=emoji"], true);
+    let output = run("", &["twice", "--console:template-preset=emoji"], true);
     let err = without_colour(&stderr(&output));
     assert!(
-        err.contains("--- :aspect: Work\n→ phase progress\n"),
+        err.contains("--- :aspect: Work\n→ phase progress\n→ more progress\n"),
         "{err}"
     );
-    assert!(!err.contains("→ Work · phase progress"), "{err}");
+    assert!(!err.contains("→ Work · "), "{err}");
+
+    let blank = r#"ctx.features[Console].args.templates = {"phase": ""}"#;
+    let output = run(blank, &["twice", "--console:template-preset=emoji"], true);
+    let err = without_colour(&stderr(&output));
+    assert!(!err.contains("--- :aspect: Work"), "{err}");
+    assert!(
+        err.contains("→ Work · phase progress\n→ Work · more progress\n"),
+        "{err}"
+    );
 }
 
 /// The lines that open and close a run's log groups, as printed, colour
@@ -2387,7 +2406,8 @@ fn console_template_presets_hold_the_runtimes_templates() {
 
 /// Copying `emoji`'s phase template from `CONSOLE_TEMPLATE_PRESETS` into
 /// `templates` on Buildkite titles each phase's section with its emoji (or
-/// `:aspect:`), every other line staying `full`'s.
+/// `:aspect:`), every other line staying `full`'s; elsewhere the config
+/// copies nothing, and the phase headings are `full`'s.
 #[test]
 fn a_copied_emoji_phase_template_titles_buildkite_phases() {
     let config = r#"if ctx.std.env.var("BUILDKITE"):
@@ -2409,6 +2429,11 @@ fn a_copied_emoji_phase_template_titles_buildkite_phases() {
         "{err}"
     );
     assert!(err.contains("--- 🔨 Work\n▹ phase progress\n"), "{err}");
+
+    // Off Buildkite the config sets nothing: `full`'s phase headings.
+    let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], false)));
+    assert!(err.contains("\n▸ Work\n▹ phase progress\n"), "{err}");
+    assert!(!err.contains("🔨"), "{err}");
 }
 
 /// Whether `word` is a duration as the CLI prints one: `110ms`, `1.0s`,

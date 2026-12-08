@@ -125,7 +125,7 @@ pub enum Slot {
     Phase,
     /// A mid-phase update. Context: `text`; `title`, `emoji`,
     /// `highlight_style`, `highlight_reset` when the update names its phase,
-    /// but not for the first update under its phase's group title.
+    /// but not for an update inside its phase's own group.
     Progress,
     /// Closing line, styled in the verdict's color. Context: `verdict`
     /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
@@ -507,7 +507,7 @@ const EMOJI: Preset = Preset {
     ),
     phase: concat!(
         "{% if group_title %}",
-        "{% if buildkite %}{{ emoji or ':aspect:' }} {% endif %}",
+        "{% if buildkite and title %}{{ emoji or ':aspect:' }} {% endif %}",
         group_phase!(),
         "{% else %}",
         "{% if not continued %}",
@@ -527,7 +527,7 @@ const EMOJI: Preset = Preset {
         "{% endif %}",
     ),
     section: concat!(
-        "{% if buildkite and icon %}{{ icon }} {% endif %}",
+        "{% if buildkite and icon and title %}{{ icon }} {% endif %}",
         group_section!()
     ),
     tip: tip_line!("{{ emoji }} "),
@@ -615,8 +615,12 @@ pub const PRESETS: [&Preset; 6] = [&FULL, &EMOJI, &COMPACT, &AGENT, &ANSWER, &SI
 /// Every built-in preset's template for each slot, in [`PRESETS`] and
 /// [`Slot::ALL`] order: what the `Console` feature's `CONSOLE_TEMPLATE_PRESETS`
 /// holds, so a config can copy one slot of a preset into `templates`.
-pub fn preset_templates() -> impl Iterator<Item = (&'static str, [(&'static str, &'static str); 8])>
-{
+pub fn preset_templates() -> impl Iterator<
+    Item = (
+        &'static str,
+        [(&'static str, &'static str); Slot::ALL.len()],
+    ),
+> {
     PRESETS
         .into_iter()
         .map(|p| (p.name, Slot::ALL.map(|s| (s.name(), p.template(s)))))
@@ -1218,7 +1222,7 @@ impl Console {
         let key = group_key(id, &context);
         if self.buildkite_groups() {
             let title = self.render(slot, context);
-            if title.is_empty() {
+            if is_blank_title(&title) {
                 return false;
             }
             if groups.open.as_deref() != Some(key.as_str()) {
@@ -1243,7 +1247,7 @@ impl Console {
         let title =
             String::from_utf8_lossy(&bazel::console::ansi::strip(rendered.trim().as_bytes()))
                 .into_owned();
-        if title.is_empty() {
+        if is_blank_title(&title) {
             // Its lines would land in the open group otherwise.
             end_github_group(&mut groups);
             return false;
@@ -1293,7 +1297,7 @@ impl Console {
                 crate::errln!("^^^ +++");
             }
             let title = self.render(Slot::Outcome, context);
-            if !title.is_empty() {
+            if !is_blank_title(&title) {
                 crate::errln!("+++ {title}");
             }
             groups.open = None;
@@ -1436,6 +1440,15 @@ fn end_github_group(groups: &mut Groups) {
     if groups.open.take().is_some() {
         github_command("::endgroup::", "");
     }
+}
+
+/// Whether a rendered group title says nothing: empty once its ANSI escapes
+/// are dropped and it is trimmed, as a styled empty title is. Such a title
+/// opens no group.
+fn is_blank_title(title: &str) -> bool {
+    bazel::console::ansi::strip(title.as_bytes())
+        .trim_ascii()
+        .is_empty()
 }
 
 /// What tells one log group from another, whatever the layout renders around
@@ -1898,7 +1911,7 @@ mod tests {
     /// on a terminal, on Buildkite or in a GitHub Actions group title: the
     /// update is a line of its own, if the preset prints one.
     #[test]
-    fn no_presets_phase_heading_carries_its_first_update() {
+    fn no_preset_puts_the_first_update_in_a_phase_heading() {
         for preset in PRESETS {
             for (buildkite, github) in [(false, false), (true, false), (false, true)] {
                 let c = console(preset.name, &Overrides::default(), buildkite);
@@ -1906,7 +1919,16 @@ mod tests {
                     Slot::Phase,
                     with_group_title(phase("Uploading results", false), github),
                 );
-                for heading in line.lines().filter(|l| l.contains("Build")) {
+                let headings: Vec<&str> = line.lines().filter(|l| l.contains("Build")).collect();
+                if matches!(preset.name, "full" | "emoji") {
+                    assert_eq!(
+                        headings.len(),
+                        1,
+                        "{} (buildkite {buildkite}, github {github}) heads the phase: {line:?}",
+                        preset.name
+                    );
+                }
+                for heading in headings {
                     assert!(
                         !heading.contains("Uploading"),
                         "{} (buildkite {buildkite}, github {github}): {line:?}",
@@ -1914,6 +1936,43 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A Buildkite title that renders blank opens no section, styling or an
+    /// emoji's prefix around it notwithstanding: a section with an icon but
+    /// no title, a phase with an emoji but no title.
+    #[test]
+    fn a_blank_buildkite_title_opens_no_section() {
+        let mut styled = Overrides::default();
+        styled
+            .set("phase", "{{ '\x1b[1m' }}{{ title }}{{ '\x1b[0m' }}".into())
+            .unwrap();
+        for (preset, overrides) in [
+            ("full", Overrides::default()),
+            ("emoji", Overrides::default()),
+            ("full", styled),
+        ] {
+            let c = console(preset, &overrides, true);
+            assert!(
+                !c.open_group(
+                    Slot::Section,
+                    true,
+                    "metadata",
+                    minijinja::context! { icon => ":rocket:", title => "" },
+                ),
+                "{preset}: a blank section"
+            );
+            assert!(
+                !c.open_group(
+                    Slot::Phase,
+                    true,
+                    "build",
+                    minijinja::context! { title => "", emoji => "🔨", text => "Building" },
+                ),
+                "{preset}: a blank phase"
+            );
+            assert!(c.groups.lock().unwrap().open.is_none(), "{preset}");
         }
     }
 

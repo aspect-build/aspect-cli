@@ -112,8 +112,10 @@ here `emoji`'s phase titles on Buildkite, with every other line `full`'s:
                 "phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"],
             }
 
-For all of `emoji` on Buildkite, its section icons, outcome shortcodes and
-`→` lines too, set the preset instead:
+The recipe assumes Buildkite's sections are on: with `buildkite_groups =
+False`, phase lines take `emoji`'s arrow form while progress lines stay
+`▹`. For all of `emoji` on Buildkite, its section icons, outcome
+shortcodes and `→` lines too, set the preset instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
@@ -409,7 +411,7 @@ load("../private/lib/term_text.axl", "term_text")
 # Every built-in preset's templates, preset name to slot to template:
 # `CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"]`. Read-only; copy a slot into
 # `templates` to use it (see the module docs).
-CONSOLE_TEMPLATE_PRESETS = __builtins__.console_presets()
+CONSOLE_TEMPLATE_PRESETS = __builtins__.console_template_presets()
 
 def _history_pointer(task_ctx):
     """Print where the task's whole run is kept, `INFO: Full logs and
@@ -567,7 +569,7 @@ Console = feature(
                           "\"phase\" (`text`, `title`, `emoji`, `continued`: an update to the phase " +
                           "already shown; the built-in presets print `text` as a line of its own " +
                           "under the phase's heading) and \"progress\" (`text`, `title`, `emoji`; no `title` or " +
-                          "`emoji` for the first update under its phase's group title), \"verdict\" " +
+                          "`emoji` for an update inside its phase's own group), \"verdict\" " +
                           "(`verdict`, `cancelled` (a run cancelled before it concluded that exited " +
                           "non-zero, whose `verb` reads `Cancelled`), `glyph`, `shortcode`, `verb`, `label`, `exit_code`, `exit`, " +
                           "`elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`, " +

@@ -680,7 +680,9 @@ def config(ctx):
         }
 ```
 
-`ctx.features[Console].args.template_preset = "emoji"` under the same
+The recipe assumes Buildkite's sections are on: with `buildkite_groups =
+False`, phase lines take `emoji`'s arrow form while progress lines stay
+`▹`. `ctx.features[Console].args.template_preset = "emoji"` under the same
 condition takes all of `emoji` there instead. Neither reaches a task with
 its own `task_presets` entry, nor a pinned one; `templates` also skip a task
 on the preset it declares, which `template_preset` replaces.

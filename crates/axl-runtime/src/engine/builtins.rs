@@ -684,12 +684,12 @@ fn builtins_methods(registry: &mut MethodsBuilder) {
     /// template ([`crate::console::preset_templates`]). Only callable while
     /// one of the `@aspect` builtins' modules loads:
     /// `@aspect//feature/console.axl` keeps it as `CONSOLE_TEMPLATE_PRESETS`.
-    fn console_presets<'v>(
+    fn console_template_presets<'v>(
         this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let _ = this;
-        check_aspect_context(eval, "console_presets")?;
+        check_aspect_context(eval, "console_template_presets")?;
         Ok(eval.heap().alloc(AllocDict(
             crate::console::preset_templates().map(|(name, slots)| (name, AllocDict(slots))),
         )))
