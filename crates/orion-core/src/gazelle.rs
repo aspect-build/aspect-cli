@@ -284,13 +284,17 @@ pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
             return Ok(rule);
         }
         let Some(actual) = rule.strings.get("actual") else {
-            bail!("{rel}: {name} is an alias whose actual is not written out literally");
+            bail!(
+                "{rel}: {name} is an alias whose actual is not written out literally, so setup cannot tell which rule it names; name that rule itself"
+            );
         };
         let l = Label::parse_unchecked(actual)
             .map_err(|e| anyhow::anyhow!("{rel}: {name}: {e}"))?
             .abs("", pkg);
         if l.pkg != pkg || !in_main_repo(root, &l, &mut main_names)? {
-            bail!("{rel}: {name} is an alias of {actual}, outside the package");
+            bail!(
+                "{rel}: {name} is an alias of {actual}, outside the package, which setup does not follow; name {actual} itself"
+            );
         }
         if seen.contains(&l.name) {
             bail!("{rel}: {name} is an alias that leads back to itself");
@@ -564,7 +568,10 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
             "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
         ),
         (Binary::Other(_), Some(langs)) => {
-            return langs.split(',').map(from_aspect_name).collect();
+            return langs
+                .split(',')
+                .map(|n| from_aspect_name(n).map_err(|e| anyhow::anyhow!("env ENABLE_LANGUAGES: {e}")))
+                .collect();
         }
         (Binary::Built { what, .. }, Some(_)) => bail!(
             "env ENABLE_LANGUAGES: {what} runs the languages it is built with and ignores ENABLE_LANGUAGES, so setup cannot tell which languages the rule is meant to run; remove ENABLE_LANGUAGES, or name aspect-gazelle's runner in the rule's gazelle"
@@ -970,13 +977,16 @@ pub fn language_name(extension: &str) -> &str {
     }
 }
 
-/// The Orion extension of an aspect-gazelle language name.
+/// The Orion extension of an aspect-gazelle language name. Fails for a name
+/// aspect-gazelle has no language of.
 pub fn from_aspect_name(name: &str) -> Result<String> {
     Ok(match name {
         "starlark" => "bzl",
         "visibility_extension" => "visibility",
         "js" | "kotlin" | "orion" | "proto" | "go" | "python" | "cc" | "buf" => name,
-        _ => bail!("unknown aspect-gazelle language {name:?}"),
+        _ => bail!(
+            "unknown aspect-gazelle language {name:?}: its languages are buf, cc, go, js, kotlin, orion, proto, python, starlark and visibility_extension"
+        ),
     }
     .to_owned())
 }
@@ -1464,11 +1474,11 @@ wrapped(name = "macro", actual = ":gazelle")
         }
         assert_eq!(
             find_rule(root, "", "picked").unwrap_err().to_string(),
-            "BUILD.bazel: picked is an alias whose actual is not written out literally"
+            "BUILD.bazel: picked is an alias whose actual is not written out literally, so setup cannot tell which rule it names; name that rule itself"
         );
         assert_eq!(
             find_rule(root, "", "far").unwrap_err().to_string(),
-            "BUILD.bazel: far is an alias of //tools:gazelle, outside the package"
+            "BUILD.bazel: far is an alias of //tools:gazelle, outside the package, which setup does not follow; name //tools:gazelle itself"
         );
         assert_eq!(
             migrate(root, "//:macro").unwrap_err().to_string(),
@@ -1951,6 +1961,7 @@ gazelle(name = "go_binary", gazelle = "//tools:runner", env = {"ENABLE_LANGUAGES
 gazelle(name = "opaque", gazelle = BIN, env = {"ENABLE_LANGUAGES": "go"})
 gazelle(name = "unknown", gazelle = "@multitool//tools/gazelle")
 gazelle(name = "empty", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": ""})
+gazelle(name = "spaced", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "go, js"})
 gazelle(name = "macro", gazelle = "//aspect:gazelle")
 aspect_gazelle_runner(name = "runner_defaults")
 "#,
@@ -1993,6 +2004,10 @@ aspect_gazelle_runner(name = "runner_defaults")
         assert_eq!(
             migrate(root, "//:empty").unwrap_err().to_string(),
             "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
+        );
+        assert_eq!(
+            migrate(root, "//:spaced").unwrap_err().to_string(),
+            "env ENABLE_LANGUAGES: unknown aspect-gazelle language \" js\": its languages are buf, cc, go, js, kotlin, orion, proto, python, starlark and visibility_extension"
         );
         let err = migrate(root, "//:macro").unwrap_err().to_string();
         assert!(
