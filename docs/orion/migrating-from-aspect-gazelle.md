@@ -515,10 +515,10 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    languages in the rule's order into the root `MODULE.aspect`, then prints the
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
    whose `command` is `fix`. A language a module declares from a file an
-   `aspect_gazelle` rule's `extensions` lists (or its `env`'s
-   `ORION_EXTENSIONS`), rewritten in place, counts as one the rule runs, where
-   the rule lists aspect-gazelle's `orion` language or else after its other
-   languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
+   `aspect_gazelle` rule's `extensions` lists (or a `gazelle` rule's
+   `ORION_EXTENSIONS` in its `env`), rewritten in place, counts as one the rule
+   runs, where the rule lists aspect-gazelle's `orion` language or else after its
+   other languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
    language the rule runs is not declared, when an argument has no equivalent,
    or when no module declares a language from one of those files: rewrite each
    at its own path (a port at another path does not count) and declare it with
