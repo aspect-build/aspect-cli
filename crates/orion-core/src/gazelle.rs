@@ -1353,7 +1353,9 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
 
 /// Adds what Gazelle flags `args` (after the command) become to `m`. A
 /// flag given again counts with its last value, as Go's flag package keeps
-/// it, but for those whose values add up (see [`add_directive`]).
+/// it, but for those whose values add up (see [`add_directive`]). `-r=true`
+/// becomes `--recursive=true` only beside directories: `aspect generate`'s
+/// default, `auto`, recurses when none are given.
 fn translate(root: &Path, args: &[String], m: &mut Migration) {
     let mut i = 0;
     let mut bzlmod = None;
@@ -1427,6 +1429,7 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             ("r", _) if on() == Some(false) => {
                 set_flag(m, "--recursive", Some("--recursive=false"))
             }
+            ("r", _) if on() == Some(true) => set_flag(m, "--recursive", Some("--recursive=true")),
             ("strict", _) if on() == Some(true) => set_flag(m, "--strict", Some("--strict")),
             ("fix", _) if on() == Some(true) => set_flag(m, "--fix", Some("--fix")),
             ("gitignore", _) if on() == Some(false) => {
@@ -1452,7 +1455,11 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             "-bzlmod={value}: aspect generate takes Bzlmod from whether MODULE.bazel exists"
         ));
     }
-    m.flags.extend(args[i.min(args.len())..].iter().cloned());
+    let dirs = &args[i.min(args.len())..];
+    if dirs.is_empty() {
+        m.flags.retain(|f| f != "--recursive=true");
+    }
+    m.flags.extend(dirs.iter().cloned());
 }
 
 /// Sets the `aspect generate` flag `name`, such as `--index`, of `m` to
@@ -3002,7 +3009,8 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
 
     /// A run option given again keeps its last value, as Go's flag package
     /// sets it, one that sets the default among them, as does `-bzlmod`, and
-    /// `-index` takes the values Gazelle's does.
+    /// `-index` takes the values Gazelle's does. `-r` recurses into the
+    /// directories given, as `aspect generate`'s default does not.
     #[test]
     fn migrates_repeated_run_options_as_gazelle_reads_them() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3017,12 +3025,18 @@ gazelle(name = "reset", args = [
 ])
 gazelle(name = "last", args = ["-index=all", "-strict=false", "-index=none", "-strict", "pkg"])
 gazelle(name = "bad", args = ["-index=1"])
+gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
+gazelle(name = "auto", args = ["-r", "-r=auto", "pkg"])
 "#,
         );
         let m = migrate(root, "//:reset").unwrap();
         assert!(m.flags.is_empty() && m.unsupported.is_empty(), "{m:?}");
         let m = migrate(root, "//:last").unwrap();
         assert_eq!(m.flags, ["--index=none", "--strict", "pkg"]);
+        let m = migrate(root, "//:recursive").unwrap();
+        assert_eq!(m.flags, ["--recursive=true", "pkg"]);
+        let m = migrate(root, "//:auto").unwrap();
+        assert_eq!(m.flags, ["pkg"]);
         let m = migrate(root, "//:bad").unwrap();
         assert_eq!(m.unsupported, ["-index=1: not a value of -index"]);
     }

@@ -632,6 +632,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-exclude x`, `-build_file_name a,b`, `-lang a,b` | `# aspect:exclude x`, `# aspect:build_file_name a,b`, `# aspect:lang a,b` |
 | `command = "fix"`, `-fix` | `--fix` |
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
+| `-r` beside directories | `--recursive=true` (the default, `auto`, recurses only when no directories are given) |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
 | `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `-version`, `-experimental_read_build_files_dir`, `-experimental_write_build_files_dir`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
