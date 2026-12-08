@@ -677,9 +677,9 @@ rule exactly as Bazel and the generator do:
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
 - an `args` element of an `aspect_gazelle_runner` loaded from
-  `@aspect_gazelle_prebuilt//:rules.bzl` that is empty or holds a space, a quote,
-  a backslash or a `$`: Bazel splits that rule's `args` into words as a shell
-  does. Pass them in `extra_args`, which it passes as written, as
+  `@aspect_gazelle_prebuilt//:rules.bzl` that is empty or holds a space, a tab,
+  a quote, a backslash or a `$`: Bazel splits that rule's `args` into words at
+  spaces and tabs, reading quotes and backslashes as a shell does. Pass them in `extra_args`, which it passes as written, as
   bazel-gazelle's `gazelle` passes its `args`;
 - a flag value Gazelle fails on, such as `-r=auto`, `-strict=yes` or `-index=1`:
   a boolean flag takes the spellings of Go's `strconv.ParseBool` (`true`, `True`,

@@ -1379,7 +1379,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
                 ));
             } else if attr == "args" && splits_args && !reads_as_written(a) {
                 m.unsupported.push(format!(
-                    "args {a:?}: Bazel splits the args of {} into words as a shell does, reading spaces, quotes, backslashes and $, and setup does not; pass the arguments in extra_args, which it passes as written",
+                    "args {a:?}: Bazel splits the args of {} into words as a shell does, reading spaces, tabs, quotes, backslashes and $, and setup does not; pass the arguments in extra_args, which it passes as written",
                     described_kind(&rule)
                 ));
             }
@@ -1569,12 +1569,13 @@ fn runner_repo_config(root: &Path, rule: &GazelleRule) -> bool {
 }
 
 /// Whether Bazel passes `arg`, an element of an executable rule's `args`,
-/// as written: it splits each into words as a Bourne shell does, after
-/// expanding `$$` and `$(...)`, so an empty one, or one with whitespace, a
-/// quote, a backslash or a `$`, may become other arguments.
+/// as written: it expands `$$`, `$(...)` and `$<char>` in each, then splits
+/// it into words at spaces and tabs, reading quotes and backslashes as a
+/// Bourne shell does (`ShellUtils.tokenize`), so an empty one, or one with a
+/// space, a tab, a quote, a backslash or a `$`, may become other arguments.
+/// Other whitespace, such as a line break, is part of a word.
 fn reads_as_written(arg: &str) -> bool {
-    !arg.is_empty()
-        && !arg.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$'))
+    !arg.is_empty() && !arg.contains([' ', '\t', '\'', '"', '\\', '$'])
 }
 
 /// Whether the line [`with_directives`] writes for the root directive `key
@@ -2925,7 +2926,8 @@ gazelle(name = "expanded", args = ["-exclude=$(location //:x)"])
 load("@aspect_gazelle_prebuilt//:rules.bzl", "aspect_gazelle_runner")
 load("@aspect_gazelle_runner//:rules.bzl", source = "aspect_gazelle_runner")
 aspect_gazelle_runner(name = "split", env = {"ENABLE_LANGUAGES": "go"}, extra_args = ["-exclude=a b"], args = [
-    "-exclude=c", "-exclude=d e", "-go_prefix='x'", "-exclude=f\\g", "-exclude=$$h", "",
+    "-exclude=c", "-exclude=d e", "-go_prefix='x'", "-exclude=f\\g", "-exclude=$$h",
+    "-exclude=i\tj", '-exclude="k"', "-exclude=l\nm", "",
 ])
 source(name = "source", env = {"ENABLE_LANGUAGES": "go"}, args = ["-exclude=d e"])
 gazelle(name = "gazelle", args = ["-exclude=d e"])
@@ -2933,7 +2935,7 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
         );
         let split = |a: &str| {
             format!(
-                "args {a:?}: Bazel splits the args of an aspect_gazelle_runner loaded from @aspect_gazelle_prebuilt//:rules.bzl into words as a shell does, reading spaces, quotes, backslashes and $, and setup does not; pass the arguments in extra_args, which it passes as written"
+                "args {a:?}: Bazel splits the args of an aspect_gazelle_runner loaded from @aspect_gazelle_prebuilt//:rules.bzl into words as a shell does, reading spaces, tabs, quotes, backslashes and $, and setup does not; pass the arguments in extra_args, which it passes as written"
             )
         };
         assert_eq!(
@@ -2943,7 +2945,10 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
                 split("-go_prefix='x'"),
                 split("-exclude=f\\g"),
                 split("-exclude=$$h"),
+                split("-exclude=i\tj"),
+                split("-exclude=\"k\""),
                 split(""),
+                "exclude \"l\\nm\": a directive's value is the rest of its line with the space around it trimmed, so no # aspect:exclude line holds this one, which Gazelle reads as the rule gives it; remove the space around it and any line break".to_owned(),
             ]
         );
         for target in ["//:source", "//:gazelle"] {
