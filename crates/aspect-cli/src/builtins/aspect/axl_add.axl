@@ -89,6 +89,9 @@ def parse_dep_spec(spec: str) -> dict:
     """
     Parse a dependency specification like 'gh:owner/repo@version'.
 
+    The version is everything after the first `@`, so a tag such as
+    `svelte@4.0.0` may itself contain `@`.
+
     Returns a dict with keys: source, owner, repo, version
     """
     if not spec.startswith("gh:"):
@@ -100,9 +103,8 @@ def parse_dep_spec(spec: str) -> dict:
     # Split by @ to get version
     version = "latest"
     if "@" in remainder:
-        parts = remainder.split("@")
-        remainder = parts[0]
-        version = parts[1] if len(parts) > 1 and parts[1] else "latest"
+        remainder, version = remainder.split("@", 1)
+        version = version or "latest"
 
     # Split by / to get owner and repo
     if "/" not in remainder:
@@ -193,20 +195,18 @@ def fetch_tag_as_release(ctx: TaskContext, owner: str, repo: str, tag: str) -> d
         "author": {"login": "unknown"},
     }
 
-def compute_integrity(ctx: TaskContext, url: str, temp_file: str) -> str:
-    """
-    Download a file and compute its SHA512 integrity hash in SSRI format.
-    """
-
-    # Download the file
-    ctx.http().download(url = url, output = temp_file, mode = 0o644, headers = get_github_headers()).block()
+def download_archive(ctx: TaskContext, url: str, temp_file: str) -> tuple:
+    """Download the file at `url` through `temp_file`, which it removes, and
+    return its SHA512 integrity hash in SSRI format and the headers of the
+    response, as (name, value) pairs."""
+    response = ctx.http().download(url = url, output = temp_file, mode = 0o644, headers = get_github_headers()).block()
 
     data = ctx.std.fs.open(temp_file).read()
     h = sha512()
     h.update(data)
     ctx.std.fs.remove_file(temp_file)
 
-    return "sha512-" + base64.encode(h.digest())
+    return "sha512-" + base64.encode(h.digest()), response.headers
 
 def sanitize_module_name(name: str) -> str:
     """Convert a repository name to a valid module name."""
@@ -292,8 +292,10 @@ def archive_strip_prefix(repo: str, tag: str) -> str:
         kotlin      build-1.4.30--224       kotlin-build-1.4.30-224
         changesets  @changesets/cli@2.27.1  changesets--changesets-cli-2.27.1
 
-    `repo` must be the repository's name as GitHub spells it, since the
-    archive uses that spelling whatever case the request URL has.
+    GitHub spells `<repo>` as the repository's current name, whatever case
+    or former name the request URL has, so the result is wrong for a
+    miscased or renamed `repo`. `aspect axl add` uses it only when
+    `archive_dir_from_headers` finds no name in GitHub's response.
     """
     ref = tag
     if len(ref) > 1 and ref[0] in "vV" and ref[1] in "0123456789":
@@ -308,6 +310,29 @@ def archive_strip_prefix(repo: str, tag: str) -> str:
             out += "-"
             in_run = True
     return repo + "-" + out
+
+def archive_dir_from_headers(headers: list) -> str | None:
+    """Return the top-level directory of a GitHub `.tar.gz` source archive,
+    as the `filename=<directory>.tar.gz` of the `Content-Disposition` among
+    its download's response `headers` ((name, value) pairs) names it.
+
+    Returns None when no such filename is there, or when it holds a
+    character other than the ASCII letters, digits, `.`, `_` and `-` that
+    GitHub's repository names and archive directories consist of, which
+    also keeps it safe to write into a string literal.
+    """
+    for name, value in headers:
+        if name.lower() != "content-disposition":
+            continue
+        for param in value.split(";"):
+            key, _, filename = param.strip().partition("=")
+            filename = filename.strip().strip("\"")
+            if key.lower() != "filename" or not filename.endswith(".tar.gz"):
+                continue
+            directory = filename[:-len(".tar.gz")]
+            if directory and all([c in _ARCHIVE_NAME_CHARS or c == "-" for c in directory.elems()]):
+                return directory
+    return None
 
 def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
     """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets
@@ -399,13 +424,13 @@ def _impl(ctx: TaskContext) -> int:
     auto_use = module_auto_use(fetch_module_aspect(ctx, owner, repo, tag_name))
 
     tarball_url = archive_url(owner, repo, tag_name)
-    strip_prefix = archive_strip_prefix(repo, tag_name)
 
     # Phase 2: Compute integrity hash
     show_phase(ctx, phases, 1)
     temp_dir = ctx.std.env.temp_dir()
     temp_file = temp_dir + "/axl_add_" + module_name + ".tar.gz"
-    integrity = compute_integrity(ctx, tarball_url, temp_file)
+    integrity, headers = download_archive(ctx, tarball_url, temp_file)
+    strip_prefix = archive_dir_from_headers(headers) or archive_strip_prefix(repo, tag_name)
 
     # Clear progress display for confirmation
     clear_progress(ctx, len(phases) + 1)
