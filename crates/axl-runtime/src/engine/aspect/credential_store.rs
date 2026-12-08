@@ -112,6 +112,16 @@ impl CredentialStore {
         }
     }
 
+    /// The file whose lock ([`crate::user_config::lock`]) serializes this
+    /// store's writers: the file itself, or, for the keyring, the file
+    /// backend's default path, which a keyring store never writes to.
+    pub(crate) fn lock_anchor(&self) -> anyhow::Result<PathBuf> {
+        match self {
+            Self::Keyring => default_file_path(),
+            Self::File(path) => Ok(path.clone()),
+        }
+    }
+
     /// Replace the entire stored set with `map`.
     pub(crate) fn save_all<T: Serialize>(&self, map: &HashMap<String, T>) -> anyhow::Result<()> {
         match self {
