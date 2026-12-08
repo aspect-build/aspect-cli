@@ -21,14 +21,29 @@ pub struct Mod {
     pub name: String,
     pub root: PathBuf,
     /// The `axl_archive_dep` and `axl_local_dep` declarations, in
-    /// declaration order, which is the order their tasks and Orion languages
-    /// load in.
+    /// declaration order, which is the order their tasks load in (and their
+    /// Orion languages' place in declaration order; see
+    /// [`Mod::orion_declarations`]).
     pub deps: Vec<Dep>,
     pub tasks: HashMap<PathBuf, (String, Vec<String>)>,
     pub features: Vec<(PathBuf, String)>,
-    /// `use_orion_language` declarations: a file relative to `root` and the
-    /// Orion languages it exports, in declaration order.
-    pub orion_languages: Vec<(PathBuf, Vec<String>)>,
+    /// `use_orion_language` declarations, in declaration order.
+    pub orion_languages: Vec<OrionLanguages>,
+    /// The names an `orion_language_order` call lists, which only the root
+    /// module may make.
+    pub orion_language_order: Option<Vec<String>>,
+}
+
+/// A `use_orion_language` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrionLanguages {
+    /// The file, relative to the module's `root`.
+    pub file: PathBuf,
+    /// The Orion languages it exports.
+    pub symbols: Vec<String>,
+    /// How many of the module's `deps` were declared before it, which places
+    /// it among them in the run order.
+    pub after_deps: usize,
 }
 
 impl Mod {
@@ -41,6 +56,7 @@ impl Mod {
             tasks: HashMap::new(),
             features: Vec::new(),
             orion_languages: Vec::new(),
+            orion_language_order: None,
         }
     }
 
@@ -66,23 +82,50 @@ impl Mod {
         Self::new(dir.clone(), AXL_USER_MODULE_NAME.to_string(), dir)
     }
 
-    /// The Orion extension files `mods` declare, in module order and then
-    /// declaration order.
-    pub fn orion_extensions<'m>(
-        mods: impl IntoIterator<Item = &'m Mod>,
-    ) -> Vec<orion_axl::ExtensionRef> {
-        mods.into_iter()
-            .flat_map(|m| {
-                m.orion_languages
-                    .iter()
-                    .map(|(file, symbols)| orion_axl::ExtensionRef {
-                        module: m.name.clone(),
-                        root: m.root.clone(),
-                        file: file.clone(),
-                        symbols: symbols.clone(),
-                    })
+    /// The Orion languages of the root module `root` and the dependency
+    /// modules `modules`, as [`orion_axl::Declarations`]: the files in
+    /// declaration order, and the root's `orion_language_order`, which
+    /// replaces that order when present.
+    ///
+    /// Declaration order follows the root `MODULE.aspect` from top to
+    /// bottom: each of its `use_orion_language` lines takes its place among
+    /// its `axl_local_dep` and `axl_archive_dep` lines, and each dependency
+    /// contributes its own `use_orion_language` lines, in its order, where it
+    /// is declared. A dependency's own dependencies are not loaded, so they
+    /// contribute nothing. Modules the root does not declare, the builtins,
+    /// come first; a declared dependency missing from `modules`, one whose
+    /// tasks are not used, contributes nothing.
+    pub fn orion_declarations(root: &Mod, modules: &[Mod]) -> orion_axl::Declarations {
+        let mut refs = Vec::new();
+        let mut push = |m: &Mod, l: &OrionLanguages| {
+            refs.push(orion_axl::ExtensionRef {
+                module: m.name.clone(),
+                root: m.root.clone(),
+                file: l.file.clone(),
+                symbols: l.symbols.clone(),
             })
-            .collect()
+        };
+        for m in modules
+            .iter()
+            .filter(|m| !root.deps.iter().any(|d| d.name() == &m.name))
+        {
+            m.orion_languages.iter().for_each(|l| push(m, l));
+        }
+        for slot in 0..=root.deps.len() {
+            for l in root.orion_languages.iter().filter(|l| l.after_deps == slot) {
+                push(root, l);
+            }
+            let Some(dep) = root.deps.get(slot) else {
+                continue;
+            };
+            if let Some(m) = modules.iter().find(|m| &m.name == dep.name()) {
+                m.orion_languages.iter().for_each(|l| push(m, l));
+            }
+        }
+        orion_axl::Declarations {
+            refs,
+            order: root.orion_language_order.clone(),
+        }
     }
 
     pub fn from_eval<'v, 'a, 'e>(eval: &'e mut Evaluator<'v, 'a, '_>) -> Result<&'e mut Mod> {
@@ -154,3 +197,78 @@ pub struct AxlArchiveDep {
 impl<'v> StarlarkValue<'v> for AxlArchiveDep {}
 
 starlark_simple_value!(AxlArchiveDep);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(name: &str, languages: &[(&str, usize)]) -> Mod {
+        let mut m = Mod::new(PathBuf::from("/ws"), name.to_owned(), PathBuf::from(name));
+        m.orion_languages = languages
+            .iter()
+            .map(|(lang, after_deps)| OrionLanguages {
+                file: PathBuf::from(format!("{lang}.axl")),
+                symbols: vec![lang.to_string()],
+                after_deps: *after_deps,
+            })
+            .collect();
+        m
+    }
+
+    fn dep(name: &str) -> Dep {
+        Dep::Local(AxlLocalDep {
+            name: name.to_owned(),
+            path: PathBuf::from(name),
+            auto_use_tasks: true,
+        })
+    }
+
+    fn order(declarations: &orion_axl::Declarations) -> Vec<String> {
+        declarations
+            .refs
+            .iter()
+            .map(|r| format!("{}:{}", r.module, r.symbols.join(",")))
+            .collect()
+    }
+
+    /// The root's languages take their places among its dependencies, each
+    /// dependency's in its own order where it is declared; a module the root
+    /// does not declare (the builtins) comes first, and a declared one that
+    /// was not loaded contributes nothing.
+    #[test]
+    fn declaration_order_follows_the_root_module_from_top_to_bottom() {
+        let mut root = module(AXL_ROOT_MODULE_NAME, &[("a", 0), ("c", 1), ("e", 3)]);
+        for name in ["one", "unloaded", "two"] {
+            root.add_dep(dep(name));
+        }
+        let modules = [
+            module("aspect", &[("builtin", 0)]),
+            module("two", &[("d", 0)]),
+            module("one", &[("b1", 0), ("b2", 0)]),
+        ];
+        let declarations = Mod::orion_declarations(&root, &modules);
+        assert_eq!(
+            order(&declarations),
+            [
+                "aspect:builtin",
+                "root:a",
+                "one:b1",
+                "one:b2",
+                "root:c",
+                "two:d",
+                "root:e"
+            ]
+        );
+        assert_eq!(declarations.order, None);
+    }
+
+    #[test]
+    fn the_root_order_goes_with_the_declarations() {
+        let mut root = module(AXL_ROOT_MODULE_NAME, &[("a", 0)]);
+        root.orion_language_order = Some(vec!["a".to_owned()]);
+        assert_eq!(
+            Mod::orion_declarations(&root, &[]).order,
+            Some(vec!["a".to_owned()])
+        );
+    }
+}

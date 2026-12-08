@@ -8,7 +8,7 @@
 //!   and index record types, and `orion.has`.
 //! - [`loader`] evaluates extension files, which load the namespace with
 //!   `load("@orion//orion.axl", "orion")`, and turns their exported languages
-//!   into [`LanguageSpec`]s.
+//!   into [`LanguageSpec`]s, in run order.
 //! - [`generate`] calls a `generate` callback on a per-thread [`Worker`], with
 //!   a ctx built from Rust input, and returns what it emitted as Rust values;
 //!   [`hooks`] does the same for every other callback.
@@ -64,7 +64,7 @@ pub use hooks::{
 };
 pub use host::{DirListing, FindAnswer, FindQuery, Found, Host, HostRef, NoHost};
 pub use language::{Callback, Hook, LanguageSpec};
-pub use loader::{ExtensionRef, Extensions, LoadedLanguage, load};
+pub use loader::{Declarations, ExtensionRef, Extensions, LoadedLanguage, in_order, load};
 pub use orion_extract::go_quote;
 pub use report::{Message, Severity};
 pub use view::{BuildFileView, ExprValue, FileEdit, LoadView, RuleView};

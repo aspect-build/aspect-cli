@@ -89,9 +89,10 @@ pub struct Env {
     /// `config_link_format` itself, which reads no file in this crate's unit
     /// tests.
     pub config_editor: fn() -> Option<Option<bazel::console::links::LinkFormat>>,
-    /// The Orion extension files the run's modules declare with
-    /// `use_orion_language`, which `ctx.aspect.orion` loads.
-    pub orion_extensions: Arc<Vec<orion_axl::ExtensionRef>>,
+    /// The Orion languages the run's modules declare with
+    /// `use_orion_language`, and the root's `orion_language_order`, which
+    /// `ctx.aspect.orion` loads.
+    pub orion_extensions: Arc<orion_axl::Declarations>,
 }
 
 impl Env {

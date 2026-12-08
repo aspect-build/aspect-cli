@@ -86,9 +86,9 @@ impl<'m> AxlLoader<'m> {
         }
     }
 
-    /// The loader, with `extensions` as the Orion extension files the run's
+    /// The loader, with `extensions` as the Orion languages the run's
     /// modules declare.
-    pub fn with_orion_extensions(mut self, extensions: Vec<orion_axl::ExtensionRef>) -> Self {
+    pub fn with_orion_extensions(mut self, extensions: orion_axl::Declarations) -> Self {
         self.env.orion_extensions = Arc::new(extensions);
         self
     }

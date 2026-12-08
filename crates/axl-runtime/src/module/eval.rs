@@ -21,7 +21,7 @@ use crate::module::Dep;
 
 use super::super::eval::{EvalError, join_confined, validate_module_name};
 
-use super::module::{AxlArchiveDep, Mod};
+use super::module::{AxlArchiveDep, Mod, OrionLanguages};
 
 #[starlark_module]
 pub fn register_globals(globals: &mut GlobalsBuilder) {
@@ -201,9 +201,42 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         }
         let r#mod = Mod::from_eval(eval)?;
         join_confined(&r#mod.root, Path::new(&label))?;
-        r#mod
-            .orion_languages
-            .push((PathBuf::from(label), symbols.items));
+        let after_deps = r#mod.deps.len();
+        r#mod.orion_languages.push(OrionLanguages {
+            file: PathBuf::from(label),
+            symbols: symbols.items,
+            after_deps,
+        });
+        Ok(values::none::NoneType)
+    }
+
+    /// Sets the order Orion languages run in for `aspect configure`: every
+    /// language the modules declare with `use_orion_language`, the root's
+    /// and its dependencies', by language name, each exactly once. Without
+    /// it, languages run in declaration order. Only the root `MODULE.aspect`
+    /// may call it, at most once.
+    ///
+    /// Example:
+    /// ```
+    /// orion_language_order(["proto", "go", "js"])
+    /// ```
+    fn orion_language_order<'v>(
+        #[starlark(require = pos)] names: UnpackList<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::none::NoneType> {
+        let r#mod = Mod::from_eval(eval)?;
+        if !r#mod.is_root() {
+            anyhow::bail!(
+                "orion_language_order: only the root MODULE.aspect sets the order Orion languages run in; remove the call from the MODULE.aspect of module `{}`",
+                r#mod.name
+            );
+        }
+        if r#mod.orion_language_order.is_some() {
+            anyhow::bail!(
+                "orion_language_order is called more than once in the root MODULE.aspect; keep one call"
+            );
+        }
+        r#mod.orion_language_order = Some(names.items);
         Ok(values::none::NoneType)
     }
 }

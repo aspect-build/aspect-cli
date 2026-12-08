@@ -690,6 +690,47 @@ pub fn with_directives(
     Ok(Some(out))
 }
 
+/// The name of the root `MODULE.aspect` call that sets the order Orion
+/// languages run in.
+pub const LANGUAGE_ORDER_CALL: &str = "orion_language_order";
+
+/// `text`, a root `MODULE.aspect`, with its `orion_language_order` call
+/// listing `order`: the existing call replaced in place, or a call added at
+/// the end. None when the call lists `order` already. Fails when `text` does
+/// not parse.
+pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String>> {
+    let parsed = starlark_cst::parse("MODULE.aspect", text)
+        .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
+    let mut call = format!("{LANGUAGE_ORDER_CALL}([\n");
+    for name in order {
+        call.push_str(&format!("    \"{name}\",\n"));
+    }
+    call.push_str("])");
+    let existing = parsed.stmts.iter().find(|s| {
+        s.as_call()
+            .is_some_and(|c| c.function_name().as_deref() == Some(LANGUAGE_ORDER_CALL))
+    });
+    if let Some(stmt) = existing {
+        let c = stmt.as_call().expect("found as a call");
+        if c.list.len() == 1 && eval_list(&c.list[0]).as_deref() == Some(order) {
+            return Ok(None);
+        }
+        let (start, end) = stmt.span();
+        let (start, end) = (start.byte as usize, end.byte as usize);
+        return Ok(Some(format!("{}{call}{}", &text[..start], &text[end..])));
+    }
+    let mut out = text.to_owned();
+    if !out.is_empty() {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str(&call);
+    out.push('\n');
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -898,6 +939,35 @@ aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=fals
                 .unwrap()
                 .unwrap(),
             "# aspect:go_prefix example.com/m\n"
+        );
+    }
+
+    #[test]
+    fn writes_the_language_order_call_once_replacing_one_that_differs() {
+        let order = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let text =
+            "use_orion_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")";
+        let got = with_language_order(text, &order(&["y", "x"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            got,
+            "use_orion_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")\n\norion_language_order([\n    \"y\",\n    \"x\",\n])\n"
+        );
+        assert_eq!(
+            with_language_order(&got, &order(&["y", "x"])).unwrap(),
+            None
+        );
+        let edited = format!("{got}# after\n");
+        assert_eq!(
+            with_language_order(&edited, &order(&["x", "y"]))
+                .unwrap()
+                .unwrap(),
+            "use_orion_language(\"x.axl\", \"x\")\naxl_local_dep(name = \"y\", path = \"y\")\n\norion_language_order([\n    \"x\",\n    \"y\",\n])\n# after\n"
+        );
+        assert_eq!(
+            with_language_order("", &order(&["x"])).unwrap().unwrap(),
+            "orion_language_order([\n    \"x\",\n])\n"
         );
     }
 }

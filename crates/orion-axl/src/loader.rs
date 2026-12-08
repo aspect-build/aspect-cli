@@ -23,6 +23,11 @@
 //! beyond the frozen module but what it prints, so when a file fails, prints,
 //! or the loads form a cycle, the files are evaluated again one at a time, in
 //! load order, by [`Loader`], whose errors and prints are those of the run.
+//!
+//! [`load`] returns the languages in the order of the files it is given,
+//! declaration order; [`Declarations::load`] puts them in the root module's
+//! `orion_language_order` when it has one ([`in_order`]), which is the run
+//! order.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -156,6 +161,88 @@ pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
         prints: loader.prints(),
         files,
     })
+}
+
+/// The Orion languages a run's modules declare: the files in declaration
+/// order, and the order the root module's `orion_language_order` gives, which
+/// replaces declaration order when present.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declarations {
+    pub refs: Vec<ExtensionRef>,
+    pub order: Option<Vec<String>>,
+}
+
+impl Declarations {
+    /// [`load`] the files, then put their languages in `order` when there is
+    /// one ([`in_order`]).
+    pub fn load(&self) -> anyhow::Result<Extensions> {
+        let mut extensions = load(&self.refs)?;
+        if let Some(order) = &self.order {
+            extensions.languages = in_order(extensions.languages, order)?;
+        }
+        Ok(extensions)
+    }
+}
+
+/// `languages` in the order `order`, the root module's
+/// `orion_language_order`, names them. Fails, naming each culprit, when
+/// `order` leaves out one of `languages`, names a language none of them is,
+/// or names one more than once: the order must list every language exactly
+/// once, so Orion never has to guess where one runs.
+pub fn in_order(
+    languages: Vec<LoadedLanguage>,
+    order: &[String],
+) -> anyhow::Result<Vec<LoadedLanguage>> {
+    let mut problems = Vec::new();
+    let missing: Vec<String> = languages
+        .iter()
+        .filter(|l| !order.contains(&l.spec.name))
+        .map(|l| {
+            format!(
+                "{} (from {} of module {})",
+                l.spec.name,
+                l.file.display(),
+                l.module
+            )
+        })
+        .collect();
+    if !missing.is_empty() {
+        problems.push(format!("it leaves out {}", missing.join(", ")));
+    }
+    let mut unknown: Vec<&str> = Vec::new();
+    let mut repeated: Vec<&str> = Vec::new();
+    for (i, name) in order.iter().enumerate() {
+        if !languages.iter().any(|l| &l.spec.name == name) {
+            if !unknown.contains(&name.as_str()) {
+                unknown.push(name);
+            }
+        } else if order[..i].contains(name) && !repeated.contains(&name.as_str()) {
+            repeated.push(name);
+        }
+    }
+    if !unknown.is_empty() {
+        problems.push(format!(
+            "it names {}, which no module declares",
+            unknown.join(", ")
+        ));
+    }
+    if !repeated.is_empty() {
+        problems.push(format!("it names {} more than once", repeated.join(", ")));
+    }
+    if !problems.is_empty() {
+        anyhow::bail!(
+            "orion_language_order in the root MODULE.aspect must name every Orion language the modules declare, each once: {}. Fix the call in the root MODULE.aspect.",
+            problems.join("; ")
+        );
+    }
+    let mut by_name: HashMap<String, LoadedLanguage> = languages
+        .into_iter()
+        .map(|l| (l.spec.name.clone(), l))
+        .collect();
+    Ok(order
+        .iter()
+        .map(|name| by_name.remove(name).expect("checked above"))
+        .collect())
 }
 
 /// The languages `refs` export, for [`load`], each file's frozen module from
@@ -699,5 +786,71 @@ mod tests {
         assert!(load_parallel(&refs(&fx, "a.axl")).is_none());
         assert!(load_parallel(&refs(&fx, "c.axl")).is_none());
         assert!(load_parallel(&refs(&fx, "missing.axl")).is_none());
+    }
+
+    /// The languages `a`, `b` and `c` of one file, in that order.
+    fn abc() -> (crate::tests::Fixture, Vec<LoadedLanguage>) {
+        let fx = crate::tests::Fixture::new(&[(
+            "abc.axl",
+            "load(\"@orion//orion.axl\", \"orion\")\na = orion.language(name = \"a\", api = 0)\nb = orion.language(name = \"b\", api = 0)\nc = orion.language(name = \"c\", api = 0)\n",
+        )]);
+        let languages = fx.load("abc.axl", &["a", "b", "c"]).unwrap().languages;
+        (fx, languages)
+    }
+
+    fn names(languages: &[LoadedLanguage]) -> Vec<&str> {
+        languages.iter().map(|l| l.spec.name.as_str()).collect()
+    }
+
+    fn order(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn an_order_naming_every_language_once_is_the_run_order() {
+        let (_fx, languages) = abc();
+        let ordered = in_order(languages, &order(&["c", "a", "b"])).unwrap();
+        assert_eq!(names(&ordered), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn an_order_fails_naming_each_language_it_leaves_out_or_does_not_know_or_repeats() {
+        let (_fx, languages) = abc();
+        let err = in_order(languages, &order(&["c", "x", "c", "y", "x", "c"]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "orion_language_order in the root MODULE.aspect must name every Orion language the modules declare, each once: it leaves out a (from abc.axl of module fixture), b (from abc.axl of module fixture); it names x, y, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect."
+        );
+    }
+
+    #[test]
+    fn an_empty_order_fits_no_languages() {
+        assert!(in_order(Vec::new(), &[]).unwrap().is_empty());
+        let (_fx, languages) = abc();
+        assert!(
+            in_order(languages, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("it leaves out a (from abc.axl of module fixture), b")
+        );
+    }
+
+    #[test]
+    fn declarations_without_an_order_keep_declaration_order() {
+        let (fx, _) = abc();
+        let mut declared = Declarations {
+            refs: vec![ExtensionRef {
+                module: "fixture".to_owned(),
+                root: fx.root(),
+                file: PathBuf::from("abc.axl"),
+                symbols: order(&["b", "a", "c"]),
+            }],
+            order: None,
+        };
+        assert_eq!(names(&declared.load().unwrap().languages), ["b", "a", "c"]);
+        declared.order = Some(order(&["a", "c", "b"]));
+        assert_eq!(names(&declared.load().unwrap().languages), ["a", "c", "b"]);
     }
 }

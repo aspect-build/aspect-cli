@@ -13,10 +13,15 @@
 //! prints nothing when it finds none. A root `# aspect:format_profile`
 //! directive pins the formatting profile;
 //! `aspect setup configure` moves a Gazelle target's arguments to root
-//! directives once, counting the languages a module declares from the orion
-//! extension files an `aspect_gazelle` rule lists as ones it runs;
-//! languages run in the order their modules are declared, and two modules
-//! defining a task of one name are an error naming both.
+//! directives once and writes its language order to the root
+//! `MODULE.aspect`, counting the languages a module declares from the orion
+//! extension files an `aspect_gazelle` rule lists as ones it runs, after its
+//! other languages. Languages run in the order the root `MODULE.aspect`'s
+//! `orion_language_order` lists, which must name each once and which only the
+//! root may set, or else in declaration order, the root's own languages among
+//! its dependencies'; `--lang` and a watch session keep that order, and
+//! `--mode=languages` prints it. Two modules defining a task of one name are
+//! an error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the
@@ -564,6 +569,10 @@ fn setup_configure_writes_nothing_for_languages_no_module_declares() {
     assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
 }
 
+/// aspect-gazelle runs its extensions after its languages, so the order
+/// written puts the ported ones after `visibility`, in the order of the
+/// rule's `extensions`, in the places the run order gave the languages the
+/// rule runs; `other`, which it does not run, keeps its place.
 #[test]
 fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     let lang = |name: &str| {
@@ -591,10 +600,24 @@ fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
         ("tools/own/in_module.axl", in_module.as_str()),
     ];
     files.extend_from_slice(VISIBILITY);
-    let output = run(&files, &["setup", "configure", "//:gazelle"]);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "configure", "//:gazelle"],
+        &["MODULE.aspect"],
+    );
     assert_ok(&output);
+    assert!(
+        read[0].as_deref().is_some_and(|m| m.ends_with(
+            "auto_use_tasks = True)\n\norion_language_order([\n    \"visibility\",\n    \"other\",\n    \"ported\",\n    \"in_module\",\n])\n"
+        )),
+        "{read:?}"
+    );
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
+    assert!(
+        out.contains("Wrote to MODULE.aspect: orion_language_order([\"visibility\", \"other\", \"ported\", \"in_module\"])"),
+        "{out}"
+    );
     assert!(!out.contains("ported is configured"), "{out}");
     assert!(!out.contains("in_module is configured"), "{out}");
     assert!(
@@ -614,6 +637,225 @@ fn languages_run_in_the_order_their_modules_are_declared() {
     assert_exit_1_with(
         &run(&files, &["configure", "--lang=nope"]),
         &["(configured: example, visibility)"],
+    );
+}
+
+/// A language that adds `filegroup(name = "<name>")` to `pkg`, listing as
+/// its `srcs` the rules of the languages that ran before it
+/// (`ctx.other_gen`), so a new BUILD file shows the run order twice: in the
+/// order of its rules, and in what each rule saw.
+fn seeing(name: &str) -> String {
+    format!(
+        "load(\"@orion//orion.axl\", \"orion\")\ndef _generate(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"{name}\", attrs = {{\"srcs\": [\":\" + r.name for r in ctx.other_gen]}})\n{name} = orion.language(name = \"{name}\", api = 0, generate = _generate)\n"
+    )
+}
+
+/// A workspace whose root `MODULE.aspect` declares `a`, then the module
+/// `mid`, which declares `b`, then `c`, followed by `root_extra`; `mid`'s
+/// own `MODULE.aspect` ends with `mid_extra`.
+fn interleaved(root_extra: &str, mid_extra: &str) -> Vec<(String, String)> {
+    [
+        (
+            "MODULE.aspect",
+            format!(
+                "use_orion_language(\"tools/a.axl\", \"a\")\naxl_local_dep(name = \"mid\", path = \"mid\", auto_use_tasks = True)\nuse_orion_language(\"tools/c.axl\", \"c\")\n{root_extra}"
+            ),
+        ),
+        (
+            "mid/MODULE.aspect",
+            format!("use_orion_language(\"b.axl\", \"b\")\n{mid_extra}"),
+        ),
+        ("MODULE.bazel", String::new()),
+        ("tools/a.axl", seeing("a")),
+        ("mid/b.axl", seeing("b")),
+        ("tools/c.axl", seeing("c")),
+        ("pkg/x.txt", String::new()),
+    ]
+    .into_iter()
+    .map(|(p, c)| (p.to_owned(), c))
+    .collect()
+}
+
+fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect()
+}
+
+/// `pkg/BUILD.bazel` when `a`, `b` and `c` of [`interleaved`] run in that
+/// order.
+const ABC_BUILD: &str = "filegroup(
+    name = \"a\",
+    srcs = [],
+)
+
+filegroup(
+    name = \"b\",
+    srcs = [\":a\"],
+)
+
+filegroup(
+    name = \"c\",
+    srcs = [
+        \":a\",
+        \":b\",
+    ],
+)
+";
+
+/// `pkg/BUILD.bazel` when `c`, `b` and `a` of [`interleaved`] run in that
+/// order.
+const CBA_BUILD: &str = "filegroup(
+    name = \"c\",
+    srcs = [],
+)
+
+filegroup(
+    name = \"b\",
+    srcs = [\":c\"],
+)
+
+filegroup(
+    name = \"a\",
+    srcs = [
+        \":b\",
+        \":c\",
+    ],
+)
+";
+
+const REVERSED: &str = "orion_language_order([\"c\", \"b\", \"a\"])\n";
+
+#[test]
+fn root_languages_take_their_place_among_the_dependencies() {
+    let files = interleaved("", "");
+    let (output, read) = run_reading(&borrowed(&files), &["configure"], &["pkg/BUILD.bazel"]);
+    assert_ok(&output);
+    assert_eq!(read[0].as_deref(), Some(ABC_BUILD));
+    let output = run(&borrowed(&files), &["configure", "--mode=languages"]);
+    assert_ok(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Run order, from declaration order (the root MODULE.aspect has no orion_language_order):\n  a  the root module, tools/a.axl\n  b  module mid, b.axl\n  c  the root module, tools/c.axl\n"
+    );
+}
+
+#[test]
+fn an_explicit_order_replaces_declaration_order() {
+    let files = interleaved(REVERSED, "");
+    let (output, read) = run_reading(&borrowed(&files), &["configure"], &["pkg/BUILD.bazel"]);
+    assert_ok(&output);
+    assert_eq!(read[0].as_deref(), Some(CBA_BUILD));
+    let output = run(&borrowed(&files), &["configure", "--mode=languages"]);
+    assert_ok(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Run order, from orion_language_order in the root MODULE.aspect:\n  c  the root module, tools/c.axl\n  b  module mid, b.axl\n  a  the root module, tools/a.axl\n"
+    );
+}
+
+#[test]
+fn lang_selects_languages_that_keep_the_explicit_order() {
+    let files = interleaved(REVERSED, "");
+    let (output, read) = run_reading(
+        &borrowed(&files),
+        &["configure", "--lang=a", "--lang=c"],
+        &["pkg/BUILD.bazel"],
+    );
+    assert_ok(&output);
+    assert_eq!(
+        read[0].as_deref(),
+        Some(
+            "filegroup(\n    name = \"c\",\n    srcs = [],\n)\n\nfilegroup(\n    name = \"a\",\n    srcs = [\":c\"],\n)\n"
+        )
+    );
+    let output = run(
+        &borrowed(&files),
+        &["configure", "--mode=languages", "--lang=a", "--lang=c"],
+    );
+    assert_ok(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Run order, from orion_language_order in the root MODULE.aspect:\n  c  the root module, tools/c.axl\n  a  the root module, tools/a.axl\n"
+    );
+}
+
+#[test]
+fn an_explicit_order_must_name_every_language_once() {
+    let files = interleaved("orion_language_order([\"c\", \"x\", \"c\"])\n", "");
+    let (output, read) = run_reading(&borrowed(&files), &["configure"], &["pkg/BUILD.bazel"]);
+    assert_exit_1_with(
+        &output,
+        &[
+            "orion_language_order in the root MODULE.aspect must name every Orion language the modules declare, each once: it leaves out a (from tools/a.axl of module root), b (from b.axl of module mid); it names x, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect.",
+        ],
+    );
+    assert_eq!(read[0], None);
+    assert_exit_1_with(
+        &run(&borrowed(&files), &["configure", "--mode=languages"]),
+        &["it leaves out a (from tools/a.axl of module root)"],
+    );
+}
+
+#[test]
+fn only_the_root_module_sets_the_order_once() {
+    let output = run(
+        &borrowed(&interleaved("", "orion_language_order([\"b\"])\n")),
+        &["configure"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("orion_language_order: only the root MODULE.aspect sets the order Orion languages run in; remove the call from the MODULE.aspect of module `mid`"),
+        "{err}"
+    );
+    let output = run(
+        &borrowed(&interleaved(&format!("{REVERSED}{REVERSED}"), "")),
+        &["configure"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(
+            "orion_language_order is called more than once in the root MODULE.aspect; keep one call"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn watch_runs_the_languages_in_the_explicit_order() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
+    let files = interleaved(REVERSED, "");
+    let _session = start_session(
+        &root,
+        &borrowed(&files),
+        &["configure", "--watch=no-rescan"],
+        &stderr_path,
+    );
+    wait_for("the first cycle", &stderr_path, || {
+        std::fs::read_to_string(&stderr_path).is_ok_and(|e| e.contains("Watching for changes"))
+    });
+    assert_eq!(
+        std::fs::read_to_string(root.join("pkg/BUILD.bazel"))
+            .ok()
+            .as_deref(),
+        Some(CBA_BUILD)
+    );
+}
+
+#[test]
+fn languages_mode_does_not_watch() {
+    assert_exit_1_with(
+        &run(
+            &borrowed(&interleaved("", "")),
+            &["configure", "--mode=languages", "--watch"],
+        ),
+        &["--mode=languages prints the run order once; drop --watch"],
     );
 }
 

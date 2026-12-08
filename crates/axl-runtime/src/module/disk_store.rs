@@ -281,8 +281,7 @@ impl DiskStore {
     /// dep that another is loading from.
     ///
     /// Returns the name and root of each dep whose tasks are used: the
-    /// builtins, then `store`'s deps in declaration order, which is the order
-    /// their Orion languages run in.
+    /// builtins, then `store`'s deps in declaration order.
     pub async fn expand_store(
         &self,
         store: &Mod,

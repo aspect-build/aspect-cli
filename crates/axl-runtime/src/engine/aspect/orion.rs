@@ -1,7 +1,9 @@
 //! `ctx.aspect.orion`: the Rust entry point of the `aspect configure` task.
 //!
 //! It loads the Orion extensions the run's modules declare with
-//! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`])
+//! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`]),
+//! in run order: the root `MODULE.aspect`'s `orion_language_order`, or
+//! declaration order without one ([`crate::module::Mod::orion_declarations`]),
 //! and runs orion-core's pipeline with them over the repository, from the
 //! process's working directory: the AXL driver `fix_update` of
 //! `@orion//driver.axl`, or a driver of the repository's own. BUILD files
@@ -17,7 +19,9 @@
 //! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
 //!
 //! `ctx.aspect.orion.setup` migrates a repository's Gazelle target once
-//! ([`orion_core::gazelle::migrate`]), for `aspect setup configure`.
+//! ([`orion_core::gazelle::migrate`]), for `aspect setup configure`, and
+//! `ctx.aspect.orion.languages` lists the languages in run order, for
+//! `aspect configure --mode=languages`.
 //!
 //! `ctx.aspect.orion.watch` sets up a watch session ([`OrionWatch`], an
 //! [`orion_core::Watch`]) instead: the task calls its `cycle` after each
@@ -50,6 +54,7 @@ use orion_core::{Index, Loaded, Mode, Options, Recursive};
 use orion_extract::Cache;
 
 use crate::engine::store::Env;
+use crate::module::AXL_MODULE_FILE;
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<aspect.Orion>")]
@@ -65,8 +70,9 @@ impl<'v> values::StarlarkValue<'v> for Orion {
     }
 }
 
-/// The languages to run: every configured one, or those `lang` names. Fails
-/// when `lang` names one no extension declares.
+/// The languages a run loads, every configured one, for the core to run
+/// those `lang` names (every one when it names none). Fails when `lang`
+/// names one no extension declares.
 fn select(
     languages: Vec<orion_axl::LoadedLanguage>,
     lang: &[String],
@@ -217,14 +223,14 @@ impl<'v> values::StarlarkValue<'v> for OrionWatch {
     }
 }
 
-/// Loads the languages of `refs`, every one or those `lang` names, adding
-/// what the files printed to `prints`.
+/// Loads the languages `declared`, in run order, every one or those `lang`
+/// names, adding what the files printed to `prints`.
 fn load_languages(
-    refs: &[orion_axl::ExtensionRef],
+    declared: &orion_axl::Declarations,
     lang: &[String],
     prints: &Mutex<Vec<String>>,
 ) -> anyhow::Result<Loaded> {
-    let extensions = orion_axl::load(refs)?;
+    let extensions = declared.load()?;
     prints.lock().unwrap().extend(extensions.prints);
     let files = extensions.files;
     Ok(Loaded {
@@ -346,7 +352,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         )?;
         options.prefetch = Some(orion_core::Prefetch::start(&options));
         let loading = orion_axl::timing::stage("load");
-        let extensions = orion_axl::load(&env.orion_extensions)?;
+        let extensions = env.orion_extensions.load()?;
         drop(loading);
         let specs = select(extensions.languages, &lang.items)?;
         let out = orion_core::run(&specs, &options);
@@ -374,19 +380,24 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// `//:gazelle`) of the repository to `aspect configure`: the `# aspect:`
     /// directives that replace its arguments go into the root BUILD file
     /// (`BUILD.bazel` is created when there is none), formatted as the file
-    /// was. Nothing is written when anything stands in the way: an argument
-    /// with no equivalent, or languages the target runs that no module
-    /// declares or that run in another order. A language a module declares
+    /// was, and an `orion_language_order` call that runs the languages in
+    /// the target's order into the root `MODULE.aspect`, replacing one that
+    /// differs (see [`language_order`]). Nothing is written when anything
+    /// stands in the way: an argument with no equivalent, or languages the
+    /// target runs that no module declares. A language a module declares
     /// from one of the target's aspect-gazelle orion extension files
     /// (`extensions`, or `ORION_EXTENSIONS` in its `env`), as its port in
-    /// place, counts as one the target runs. Returns a struct with
-    /// `problems` (what stood in the way), `notes` (configured languages the
-    /// target does not run, and where `aspect configure` behaves otherwise
-    /// than the target's generator), `directives` (`key value` strings), `written`
-    /// (the root BUILD file's path relative to the root, or None when it
-    /// had every directive) and `flags` (the `aspect configure` flags and
-    /// directories that replace the rest). Fails when the target's rule
-    /// cannot be read or an extension does not load.
+    /// place, counts as one the target runs, after its other languages, in
+    /// the order of those files, as aspect-gazelle runs them. Returns a
+    /// struct with `problems` (what stood in the way), `notes` (configured
+    /// languages the target does not run, and where `aspect configure`
+    /// behaves otherwise than the target's generator), `directives`
+    /// (`key value` strings), `written` (the root BUILD file's path relative
+    /// to the root, or None when it had every directive), `order` (the
+    /// language names of the call), `order_written` (`MODULE.aspect`, or
+    /// None when it had that call already) and `flags` (the `aspect
+    /// configure` flags and directories that replace the rest). Fails when
+    /// the target's rule cannot be read or an extension does not load.
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
@@ -400,17 +411,19 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             .iter()
             .map(|f| same_file(&root.join(f)))
             .collect();
-        let ported: Vec<(&str, &Path)> = env
-            .orion_extensions
+        let declared = &env.orion_extensions;
+        let ported: Vec<(PathBuf, &str, &Path)> = declared
+            .refs
             .iter()
-            .filter(|r| extension_files.contains(&same_file(&r.root.join(&r.file))))
-            .map(|r| (r.module.as_str(), r.file.as_path()))
+            .map(|r| (same_file(&r.root.join(&r.file)), r))
+            .filter(|(f, _)| extension_files.contains(f))
+            .map(|(f, r)| (f, r.module.as_str(), r.file.as_path()))
             .collect();
-        let loaded = orion_axl::load(&env.orion_extensions)?.languages;
+        let loaded = orion_axl::load(&declared.refs)?.languages;
         let runs_ported = |l: &orion_axl::LoadedLanguage| {
             ported
                 .iter()
-                .any(|(module, file)| l.module == *module && l.file == *file)
+                .any(|(_, module, file)| l.module == *module && l.file == *file)
         };
         let configured: Vec<String> = loaded
             .iter()
@@ -426,27 +439,34 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             .collect();
         if !missing.is_empty() {
             problems.push(format!(
-                "{target} runs {}, which no module declares: declare the Orion extensions {} in MODULE.aspect, in this order",
+                "{target} runs {}, which no module declares: declare the Orion extensions {} in MODULE.aspect",
                 missing.join(", "),
                 m.extensions.join(", ")
             ));
         }
-        let ours: Vec<&String> = configured
-            .iter()
-            .filter(|l| m.languages.contains(l))
-            .collect();
-        let theirs: Vec<&String> = m
+        let mut reference: Vec<String> = m
             .languages
             .iter()
             .filter(|l| configured.contains(l))
+            .cloned()
             .collect();
-        if ours != theirs {
-            problems.push(format!(
-                "languages run in module order, which is {}; {target} runs them in the order {}: reorder the declarations",
-                ours.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
-                theirs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-            ));
+        for f in &extension_files {
+            for (_, module, file) in ported.iter().filter(|(p, _, _)| p == f) {
+                reference.extend(
+                    loaded
+                        .iter()
+                        .filter(|l| l.module == *module && l.file == *file)
+                        .map(|l| l.spec.name.clone()),
+                );
+            }
         }
+        let mut seen = std::collections::HashSet::new();
+        reference.retain(|l| seen.insert(l.clone()));
+        let now = match &declared.order {
+            Some(order) if orion_axl::in_order(loaded.clone(), order).is_ok() => order.clone(),
+            _ => loaded.iter().map(|l| l.spec.name.clone()).collect(),
+        };
+        let order = language_order(now, &reference);
         let mut notes: Vec<String> = configured
             .iter()
             .filter(|l| !m.languages.contains(l) && l.as_str() != "visibility")
@@ -456,6 +476,20 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             .collect();
         notes.extend(m.notes.iter().cloned());
         let mut written = None;
+        let mut order_written = None;
+        if problems.is_empty() {
+            let rel = AXL_MODULE_FILE;
+            let path = env.aspect_root_dir.join(rel);
+            let text = if path.is_file() {
+                std::fs::read_to_string(&path)?
+            } else {
+                String::new()
+            };
+            if let Some(new) = orion_core::gazelle::with_language_order(&text, &order)? {
+                std::fs::write(&path, new)?;
+                order_written = Some(rel);
+            }
+        }
         if problems.is_empty() && !m.directives.is_empty() {
             let names = orion_core::Options::default().build_file_names;
             let rel = names
@@ -503,7 +537,48 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                     None => values::Value::new_none(),
                 },
             ),
+            ("order", strings(order)),
+            (
+                "order_written",
+                match order_written {
+                    Some(w) => heap.alloc(w),
+                    None => values::Value::new_none(),
+                },
+            ),
             ("flags", strings(m.flags)),
+        ])))
+    }
+
+    /// The languages a run would run, in run order: every configured one,
+    /// or those `lang` names. Returns a struct with `languages`, each a
+    /// struct with the language's `name`, the `module` that declares it and
+    /// the `file` it comes from, relative to that module's root; and
+    /// `explicit`, whether the root `MODULE.aspect`'s `orion_language_order`
+    /// gives the order, rather than declaration order. Fails as `run` fails
+    /// before it runs.
+    fn languages<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = UnpackList::default())] lang: UnpackList<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let env = Env::from_eval(eval)?;
+        let loaded = env.orion_extensions.load()?.languages;
+        select(loaded.clone(), &lang.items)?;
+        let heap = eval.heap();
+        let languages: Vec<values::Value<'v>> = loaded
+            .into_iter()
+            .filter(|l| lang.items.is_empty() || lang.items.contains(&l.spec.name))
+            .map(|l| {
+                heap.alloc(AllocStruct([
+                    ("name", heap.alloc(l.spec.name)),
+                    ("module", heap.alloc(l.module)),
+                    ("file", heap.alloc(l.file.to_string_lossy().into_owned())),
+                ]))
+            })
+            .collect();
+        Ok(heap.alloc(AllocStruct([
+            ("languages", heap.alloc(values::list::AllocList(languages))),
+            ("explicit", heap.alloc(env.orion_extensions.order.is_some())),
         ])))
     }
 
@@ -526,10 +601,10 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<OrionWatch> {
         let env = Env::from_eval(eval)?;
-        let refs: Vec<orion_axl::ExtensionRef> = env.orion_extensions.to_vec();
+        let declared: orion_axl::Declarations = (*env.orion_extensions).clone();
         let prints = Arc::new(Mutex::new(Vec::new()));
         let started = std::time::SystemTime::now();
-        let mut first = Some(load_languages(&refs, &lang.items, &prints)?);
+        let mut first = Some(load_languages(&declared, &lang.items, &prints)?);
         let options = options(
             env,
             Flags {
@@ -552,7 +627,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             if let Some(loaded) = first.take() {
                 return Ok(loaded);
             }
-            load_languages(&refs, &langs, &loading).map_err(|e| orion_core::Output {
+            load_languages(&declared, &langs, &loading).map_err(|e| orion_core::Output {
                 exit_code: 1,
                 stdout: Vec::new(),
                 stderr: format!("{e:#}\n"),
@@ -585,4 +660,48 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 /// resolve, so two paths of one file compare equal.
 fn same_file(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// The run order `aspect setup configure` writes: `now`, the order the
+/// languages run in now (the root's `orion_language_order` when it names
+/// each once, declaration order otherwise), with the places of the languages
+/// of `reference`, the Gazelle target's order, refilled in that order. The
+/// languages the target does not run keep their places.
+fn language_order(now: Vec<String>, reference: &[String]) -> Vec<String> {
+    let mut next = reference.iter();
+    now.into_iter()
+        .map(|name| {
+            if reference.contains(&name) {
+                next.next()
+                    .expect("one place per reference language")
+                    .clone()
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn the_targets_languages_take_its_order_and_the_rest_keep_their_places() {
+        assert_eq!(
+            language_order(
+                names(&["ext", "other", "go", "proto"]),
+                &names(&["proto", "go", "ext"])
+            ),
+            names(&["proto", "other", "go", "ext"])
+        );
+        assert_eq!(
+            language_order(names(&["a", "b"]), &names(&["a", "b"])),
+            names(&["a", "b"])
+        );
+    }
 }

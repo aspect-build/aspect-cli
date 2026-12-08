@@ -1,8 +1,13 @@
 """`aspect configure`: generate and update BUILD files with Orion's language extensions.
 
 `aspect setup configure` moves a repository's Gazelle target to it once: the
-arguments its rule passes become `# aspect:` directives in the root BUILD file
-(`ctx.aspect.orion.setup`).
+arguments its rule passes become `# aspect:` directives in the root BUILD file,
+and the order it runs its languages in an `orion_language_order` call in the
+root MODULE.aspect (`ctx.aspect.orion.setup`).
+
+`--mode=languages` prints the languages in run order with where each is
+declared, and whether the order comes from `orion_language_order` or from
+declaration order (`ctx.aspect.orion.languages`); it generates nothing.
 
 With `--watch` the task keeps an Orion watch session (`ctx.aspect.orion.watch`)
 and runs a cycle per settled batch of file changes from the workspace watcher
@@ -51,7 +56,31 @@ def _rescan_ms(value: str) -> int | None:
         return int(value) * 1000
     return None
 
+def _languages(ctx: TaskContext) -> int | TaskConclusion:
+    """Prints the languages in run order, one per line with the module and
+    file that declare it, after a line saying where the order comes from."""
+    err, r = catch(ctx.aspect.orion.languages, lang = ctx.args.lang)
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    if r.explicit:
+        lines = ["Run order, from orion_language_order in the root MODULE.aspect:"]
+    else:
+        lines = ["Run order, from declaration order (the root MODULE.aspect has no orion_language_order):"]
+    width = max([len(l.name) for l in r.languages] + [0])
+    for l in r.languages:
+        module = "the root module" if l.module == "root" else "module " + l.module
+        lines.append("  %s%s  %s, %s" % (l.name, " " * (width - len(l.name)), module, l.file))
+    ctx.std.io.stdout.write("\n".join(lines) + "\n")
+    return 0
+
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.mode == "languages":
+        if ctx.args.watch != "false":
+            return TaskConclusion(
+                exit_code = 1,
+                message = "--mode=languages prints the run order once; drop --watch",
+            )
+        return _languages(ctx)
     if ctx.args.watch != "false":
         rescan_ms = _rescan_ms(ctx.args.watch)
         if rescan_ms == None:
@@ -161,6 +190,10 @@ def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
         print("Wrote to %s:\n%s" % (r.written, "\n".join(["# aspect:" + d for d in r.directives])))
     elif r.directives:
         print("The root BUILD file has every directive already.")
+    if r.order_written:
+        print("Wrote to %s: orion_language_order([%s])" % (r.order_written, ", ".join(['"%s"' % n for n in r.order])))
+    elif r.order:
+        print("MODULE.aspect sets this run order already.")
     command = " ".join(["aspect configure"] + r.flags)
     print("Run `%s`, or `%s --mode=diff` to check." % (command, command))
     return 0
@@ -171,7 +204,9 @@ configure_setup = task(
     summary = "Move a Gazelle target's arguments to directives for aspect configure",
     description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect configure` reads directives, not rule arguments. It then prints the `aspect configure` command that replaces the rest, such as `--fix` for a `fix` command.
 
-It writes nothing and exits 1 when an argument has no equivalent, or when the languages the target runs (its `gazelle_binary`'s, or its `aspect_gazelle` languages) are not all declared with `use_orion_language`, in the same order. Running it again writes only what is missing.""",
+It also writes an `orion_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or its `aspect_gazelle` languages and then its extensions), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places.
+
+It writes nothing and exits 1 when an argument has no equivalent, or when the languages the target runs are not all declared with `use_orion_language`. Running it again writes only what is missing.""",
     implementation = _setup_impl,
     args = {
         "target": args.positional(
@@ -185,17 +220,17 @@ It writes nothing and exits 1 when an argument has no equivalent, or when the la
 configure = task(
     category = "code",
     summary = "Generate and update BUILD files with Orion",
-    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`; they run in the order the modules are declared. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
+    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. They run in the order an `orion_language_order(["<language>", ...])` call in the root MODULE.aspect lists, which must name each language once; without one, in declaration order: the root MODULE.aspect from top to bottom, each dependency's languages where it is declared. `--mode=languages` prints the run order and where it comes from. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, or, with `--strict`, reports an error; such a run writes nothing. A language can also report an error that fails the run only after every file is written or diffed, as the C/C++ language does for an include nothing provides under `# gazelle:cc_unresolved_deps error`.
 
-With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before; Ctrl-C ends it with the last cycle's result. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` works with `--watch`.""",
+With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before; Ctrl-C ends it with the last cycle's result. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` but `languages` works with `--watch`.""",
     implementation = _impl,
     args = {
         "mode": args.string(
             default = "fix",
-            values = ["fix", "diff", "print"],
-            description = "What to do with the generated BUILD files: 'fix' writes them, 'diff' prints a diff against the files on disk, 'print' prints them.",
+            values = ["fix", "diff", "print", "languages"],
+            description = "What to do with the generated BUILD files: 'fix' writes them, 'diff' prints a diff against the files on disk, 'print' prints them. 'languages' generates nothing and prints the languages in run order, each with the module and file that declare it, and whether the order comes from orion_language_order in the root MODULE.aspect or from declaration order.",
         ),
         "index": args.string(
             default = "lazy",

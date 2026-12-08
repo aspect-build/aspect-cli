@@ -8,4 +8,4 @@ pub use eval::{
     AXL_SCRIPT_EXTENSION, AXL_USER_MODULE_NAME, AXL_VERSION_EXTENSION, ModEvaluator,
     register_globals,
 };
-pub use module::{AxlArchiveDep, AxlLocalDep, Dep, Mod};
+pub use module::{AxlArchiveDep, AxlLocalDep, Dep, Mod, OrionLanguages};

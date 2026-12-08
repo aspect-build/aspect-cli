@@ -237,9 +237,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     git_root.clone(),
                     &modules,
                 )
-                .with_orion_extensions(Mod::orion_extensions(
-                    std::iter::once(&root_mod).chain(&modules),
-                )),
+                .with_orion_extensions(Mod::orion_declarations(&root_mod, &modules)),
             );
             let mut mpe = MultiPhaseEval::new(env, &loader);
 
