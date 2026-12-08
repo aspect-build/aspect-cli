@@ -1,6 +1,6 @@
 //! The ctx surfaces that come from the core: extraction results on sources,
 //! private data and `ctx.other_gen`, BUILD file loads, rule `# keep` markers
-//! and `orion.Expr` views, what `ctx.targets` collects besides rules, and the
+//! and `generate.Expr` views, what `ctx.targets` collects besides rules, and the
 //! host-backed methods (`ctx.apparent_name`, `ctx.match`, `ctx.map_kind`,
 //! `ctx.override`, `ctx.find`, `ctx.relative`, `ctx.extract`,
 //! `ctx.has_file`, `ctx.glob`), and other languages' configuration in `configure`
@@ -130,9 +130,9 @@ def _resolve(ctx, rule):
 "#;
 
 const KWARGS: &str = r#"api = 0,
-    kinds = [orion.kind(name = "lib", resolve = ["deps"])],
-    sources = {"x": orion.match.extensions(".x")},
-    extract = {"info": orion.extract.proto_file()},
+    kinds = [generate.kind(name = "lib", resolve = ["deps"])],
+    sources = {"x": generate.match.extensions(".x")},
+    extract = {"info": generate.extract.proto_file()},
     configure = _configure, generate_rules = _generate_rules, resolve = _resolve"#;
 
 fn spec() -> crate::LanguageSpec {
@@ -351,9 +351,9 @@ def _generate_rules(ctx):
     r = ctx.build_file.rules[0]
     srcs = r.attr("srcs")
     g = srcs.concat[1].glob
-    ctx.targets.provide("a.x", [orion.Symbol("lang_files", "a")])
-    ctx.targets.provide("//other:t", [orion.Symbol("lang_files", "b")])
-    ctx.targets.provide(orion.Import("lang_files", "c", multiple = True), [orion.Symbol("lang_files", "d")])
+    ctx.targets.provide("a.x", [generate.Symbol("lang_files", "a")])
+    ctx.targets.provide("//other:t", [generate.Symbol("lang_files", "b")])
+    ctx.targets.provide(generate.Import("lang_files", "c", multiple = True), [generate.Symbol("lang_files", "d")])
     ctx.targets.add("lib", "new", attrs = {
         "found": str(ctx.extract("cfg", "a/tsconfig.json").key),
         "missing": str(ctx.extract("cfg", "a/none.json")),
@@ -364,7 +364,7 @@ def _generate_rules(ctx):
         "list": srcs.concat[0].literal,
         "glob": g.patterns + g.excludes,
         "kept": _ownership(r),
-        "match": [str(orion.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(orion.glob.valid("["))],
+        "match": [str(generate.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(generate.glob.valid("["))],
     })
     ctx.targets.add("lib", "old", change_kind = True, lacks = ["tsconfig"], map_kind_key = "lib:unit")
     ctx.targets.empty("lib", "gone")
@@ -377,8 +377,8 @@ def _resolve(ctx, rule):
 #[test]
 fn files_kinds_and_rule_markers_reach_callbacks() {
     let kwargs = r#"api = 0,
-    kinds = [orion.kind(name = "lib", resolve = ["deps"], qualified_map_kind = True)],
-    extract = {"cfg": orion.extract.jsonc(filter = "*.json")},
+    kinds = [generate.kind(name = "lib", resolve = ["deps"], qualified_map_kind = True)],
+    extract = {"cfg": generate.extract.jsonc(filter = "*.json")},
     generate_rules = _generate_rules, resolve = _resolve"#;
     let fx = Fixture::new(&[("lang.axl", &language_file(FILES_LANG, kwargs))]);
     let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
@@ -589,7 +589,7 @@ def _generate_rules(ctx):
 def _resolve(ctx, rule):
     rule.set_attr("deps", _globs(ctx))
 "#,
-        r#"api = 0, kinds = [orion.kind(name = "lib", resolve = ["deps"])], generate_rules = _generate_rules, resolve = _resolve"#,
+        r#"api = 0, kinds = [generate.kind(name = "lib", resolve = ["deps"])], generate_rules = _generate_rules, resolve = _resolve"#,
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
     let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
@@ -791,7 +791,7 @@ fn a_source_is_extracted_when_first_read_and_only_then() {
     ] {
         let src = language_file(
             &format!("def _generate_rules(ctx):\n{body}"),
-            "api = 0, sources = {\"x\": orion.match.extensions(\".x\")}, extract = {\"info\": orion.extract.proto_file()}, generate_rules = _generate_rules",
+            "api = 0, sources = {\"x\": generate.match.extensions(\".x\")}, extract = {\"info\": generate.extract.proto_file()}, generate_rules = _generate_rules",
         );
         let fx = Fixture::new(&[("lang.axl", &src)]);
         let spec = fx
@@ -822,16 +822,17 @@ fn a_source_is_extracted_when_first_read_and_only_then() {
 fn a_symbol_names_its_file_for_a_rule_only() {
     let add = r#"
 def _generate_rules(ctx):
-    s = orion.Symbol("x", "p/a", file = "a.x")
-    t = orion.Symbol("x", "p/b")
+    s = generate.Symbol("x", "p/a", file = "a.x")
+    t = generate.Symbol("x", "p/b")
     ctx.targets.add("lib", "lib", provides = [s, t])
     print(s, s.file, t, t.file)
 "#;
     let provide = r#"
 def _generate_rules(ctx):
-    ctx.targets.provide("a.x", [orion.Symbol("x", "p/a", file = "a.x")])
+    ctx.targets.provide("a.x", [generate.Symbol("x", "p/a", file = "a.x")])
 "#;
-    let kwargs = r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#;
+    let kwargs =
+        r#"api = 0, kinds = [generate.kind(name = "lib")], generate_rules = _generate_rules"#;
     let fx = Fixture::new(&[
         ("add.axl", &language_file(add, kwargs)),
         ("provide.axl", &language_file(provide, kwargs)),
@@ -850,7 +851,8 @@ def _generate_rules(ctx):
     assert_eq!(
         out.messages,
         [crate::report::Message::Print(
-            r#"orion.Symbol("x", "p/a", file = "a.x") a.x orion.Symbol("x", "p/b") None"#.into()
+            r#"generate.Symbol("x", "p/a", file = "a.x") a.x generate.Symbol("x", "p/b") None"#
+                .into()
         )]
     );
     let err = generate(&spec("provide.axl"), &GenerateRequest::default()).unwrap_err();
@@ -876,7 +878,7 @@ fn map_kind_key_needs_a_qualified_kind() {
     for call in calls {
         let src = format!("def _generate_rules(ctx):\n    {call}\n");
         let kwargs = r#"api = 0,
-    kinds = [orion.kind(name = "lib"), orion.kind(name = "q", qualified_map_kind = True)],
+    kinds = [generate.kind(name = "lib"), generate.kind(name = "q", qualified_map_kind = True)],
     generate_rules = _generate_rules"#;
         let fx = Fixture::new(&[("lang.axl", &language_file(&src, kwargs))]);
         let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]

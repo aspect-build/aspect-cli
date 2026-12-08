@@ -1,10 +1,10 @@
-"""Extracts the content of each `.r` file with an argument `orion.extract.raw` does not take, so the extension fails to load."""
+"""Extracts the content of each `.r` file with an argument `generate.extract.raw` does not take, so the extension fails to load."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_test = orion.language(
+bad_test = generate.language(
     name = "bad_test",
     api = 0,
-    sources = {"r": orion.match.extensions(".r")},
-    extract = {"x": orion.extract.raw(f = "*.r")},
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"x": generate.extract.raw(f = "*.r")},
 )

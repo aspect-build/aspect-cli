@@ -1,22 +1,22 @@
 """Two deferred providers at the root whose imports nothing provides, and an `unresolved_consumer` importing both: each is reported, not only the first."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
-    ctx.targets.provide(orion.Import("x", "missing/one"), [orion.Symbol("p", "u")])
-    ctx.targets.provide(orion.Import("x", "missing/two"), [orion.Symbol("p", "u")])
-    ctx.targets.add("unresolved_consumer", "consumer", attrs = {"deps": [orion.Import("p", "u", multiple = True)]})
+    ctx.targets.provide(generate.Import("x", "missing/one"), [generate.Symbol("p", "u")])
+    ctx.targets.provide(generate.Import("x", "missing/two"), [generate.Symbol("p", "u")])
+    ctx.targets.add("unresolved_consumer", "consumer", attrs = {"deps": [generate.Import("p", "u", multiple = True)]})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-symbol_import_unresolved = orion.language(
+symbol_import_unresolved = generate.language(
     name = "symbol_import_unresolved",
     api = 0,
-    kinds = [orion.kind(name = "unresolved_consumer", loaded_from = "@symbol-import-unresolved-test//:rules.bzl", resolve = ["deps"])],
+    kinds = [generate.kind(name = "unresolved_consumer", loaded_from = "@symbol-import-unresolved-test//:rules.bzl", resolve = ["deps"])],
     generate_rules = _generate_rules,
     resolve = _resolve,
 )

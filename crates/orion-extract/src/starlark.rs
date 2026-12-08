@@ -26,7 +26,7 @@ use crate::grammar::Source;
 use crate::registry::{Context, Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.starlark_loads`, parsing with `features`.
+/// `generate.extract.starlark_loads`, parsing with `features`.
 #[derive(Default)]
 pub struct StarlarkLoads {
     features: starlark_cst::Features,

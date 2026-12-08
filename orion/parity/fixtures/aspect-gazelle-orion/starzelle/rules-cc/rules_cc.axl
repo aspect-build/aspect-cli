@@ -1,16 +1,16 @@
 """`cc_library` and `cc_binary` rules from C++ sources: one per `.cc` file, a binary when it defines `main()`, with its sibling header and `deps` from its local `#include "..."` lines."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     headers = [s.path for s in ctx.sources.cc if s.path.endswith(".h")]
     for src in ctx.sources.cc:
         if not src.path.endswith(".cc"):
             continue
         basename = src.path.removesuffix(".cc")
         deps = [
-            orion.Import("cc", inc.named["include"], src = src.path)
+            generate.Import("cc", inc.named["include"], src = src.path)
             for inc in src.extracted.includes
             if inc.named["include"] != basename
         ]
@@ -23,23 +23,23 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
                 "hdrs": hdrs or None,
                 "deps": deps,
             },
-            provides = [orion.Symbol("cc", "/".join([ctx.rel, basename]) if ctx.rel else basename)],
+            provides = [generate.Symbol("cc", "/".join([ctx.rel, basename]) if ctx.rel else basename)],
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-rules_cc = orion.language(
+rules_cc = generate.language(
     name = "rules_cc",
     api = 0,
     kinds = [
-        orion.kind(name = "cc_library", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
-        orion.kind(name = "cc_binary", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
+        generate.kind(name = "cc_library", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
+        generate.kind(name = "cc_binary", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
     ],
-    sources = {"cc": orion.match.extensions(".cc", ".h")},
+    sources = {"cc": generate.match.extensions(".cc", ".h")},
     extract = {
-        "includes": orion.extract.regex("#include\\s+\"(?P<include>[^\"]+)\\.h\"", filter = "*.cc"),
-        "main": orion.extract.regex("\\bint\\s+main\\s*\\(", filter = "*.cc"),
+        "includes": generate.extract.regex("#include\\s+\"(?P<include>[^\"]+)\\.h\"", filter = "*.cc"),
+        "main": generate.extract.regex("\\bint\\s+main\\s*\\(", filter = "*.cc"),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

@@ -1,4 +1,4 @@
-//! The plain-data values of the `orion` namespace: rule kinds, directive
+//! The plain-data values of the `generate` namespace: rule kinds, directive
 //! schemas, source matchers, extraction specs, and the import, symbol and
 //! index records callbacks build and return.
 //!
@@ -44,9 +44,9 @@ pub fn lang_name(name: &str) -> LangName {
     })
 }
 
-/// How Gazelle-style merging treats one generated rule kind: `orion.kind(...)`.
+/// How Gazelle-style merging treats one generated rule kind: `generate.kind(...)`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Kind({name:?})")]
+#[display("generate.Kind({name:?})")]
 pub struct KindSpec {
     /// The rule's kind, such as `go_library`.
     pub name: String,
@@ -76,7 +76,7 @@ pub struct KindSpec {
 }
 
 /// How the resolved value of a kind's resolve attribute merges into the
-/// existing rule's: `orion.kind(select_merge = ...)`.
+/// existing rule's: `generate.kind(select_merge = ...)`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Display, Allocative)]
 pub enum SelectMerge {
     /// Gazelle's platform strings: a list plus selects keyed by OS, by
@@ -93,7 +93,7 @@ pub enum SelectMerge {
 }
 
 impl SelectMerge {
-    /// The setting `orion.kind` names `name`.
+    /// The setting `generate.kind` names `name`.
     pub fn parse(name: &str) -> Option<SelectMerge> {
         match name {
             "platforms" => Some(SelectMerge::Platforms),
@@ -105,7 +105,7 @@ impl SelectMerge {
 
 starlark_simple_value!(KindSpec);
 
-#[starlark_value(type = "orion.Kind")]
+#[starlark_value(type = "generate.Kind")]
 impl<'v> StarlarkValue<'v> for KindSpec {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -119,7 +119,7 @@ impl<'v> StarlarkValue<'v> for KindSpec {
     }
 }
 
-/// The schema of one directive a language reads: `orion.directive.*`.
+/// The schema of one directive a language reads: `generate.directive.*`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("{ty}")]
 pub struct DirectiveSpec {
@@ -134,41 +134,41 @@ pub struct DirectiveSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Display, Allocative)]
 pub enum DirectiveType {
     /// One value, the rest of the directive line.
-    #[display("orion.directive.string()")]
+    #[display("generate.directive.string()")]
     String { default: Option<String> },
     /// Whitespace-separated values: exactly `args` of them when set, any
     /// number otherwise. A `repeated` directive accumulates across lines;
     /// otherwise the last line wins.
-    #[display("orion.directive.list()")]
+    #[display("generate.directive.list()")]
     List { args: Option<u32>, repeated: bool },
     /// One of a fixed set of values.
-    #[display("orion.directive.enum()")]
+    #[display("generate.directive.enum()")]
     Enum {
         values: Vec<String>,
         default: Option<String>,
     },
     /// `true` or `false`.
-    #[display("orion.directive.bool()")]
+    #[display("generate.directive.bool()")]
     Bool { default: bool },
 }
 
 starlark_simple_value!(DirectiveSpec);
 
-#[starlark_value(type = "orion.Directive")]
+#[starlark_value(type = "generate.Directive")]
 impl<'v> StarlarkValue<'v> for DirectiveSpec {}
 
-/// Which files in a directory belong to a source group: `orion.match.*`.
+/// Which files in a directory belong to a source group: `generate.match.*`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
 pub enum SourceMatcher {
     /// Files whose name ends with one of these extensions, each with its dot.
-    #[display("orion.match.extensions(...)")]
+    #[display("generate.match.extensions(...)")]
     Extensions(Vec<String>),
     /// Files with exactly one of these base names.
-    #[display("orion.match.files(...)")]
+    #[display("generate.match.files(...)")]
     Files(Vec<String>),
     /// Files whose path relative to the directory matches one of `patterns`
     /// and none of `exclude`.
-    #[display("orion.match.globs(...)")]
+    #[display("generate.match.globs(...)")]
     Globs {
         patterns: Vec<String>,
         exclude: Vec<String>,
@@ -177,13 +177,13 @@ pub enum SourceMatcher {
 
 starlark_simple_value!(SourceMatcher);
 
-#[starlark_value(type = "orion.Matcher")]
+#[starlark_value(type = "generate.Matcher")]
 impl<'v> StarlarkValue<'v> for SourceMatcher {}
 
-/// One extraction a language asks for: `orion.extract.*`, validated against
+/// One extraction a language asks for: `generate.extract.*`, validated against
 /// the extraction registry when it is built. The core compiles and runs it.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.extract.{}()", spec.kind)]
+#[display("generate.extract.{}()", spec.kind)]
 pub struct ExtractSpec {
     #[allocative(skip)]
     pub spec: orion_extract::Spec,
@@ -191,10 +191,10 @@ pub struct ExtractSpec {
 
 starlark_simple_value!(ExtractSpec);
 
-#[starlark_value(type = "orion.Extract")]
+#[starlark_value(type = "generate.Extract")]
 impl<'v> StarlarkValue<'v> for ExtractSpec {}
 
-/// An import of `imp` in language `lang`, as an index key: `orion.ImportSpec`.
+/// An import of `imp` in language `lang`, as an index key: `generate.ImportSpec`.
 #[derive(
     Debug,
     Clone,
@@ -208,7 +208,7 @@ impl<'v> StarlarkValue<'v> for ExtractSpec {}
     NoSerialize,
     Allocative,
 )]
-#[display("orion.ImportSpec({lang:?}, {imp:?})")]
+#[display("generate.ImportSpec({lang:?}, {imp:?})")]
 pub struct ImportSpec {
     pub lang: LangName,
     pub imp: String,
@@ -216,7 +216,7 @@ pub struct ImportSpec {
 
 starlark_simple_value!(ImportSpec);
 
-#[starlark_value(type = "orion.ImportSpec")]
+#[starlark_value(type = "generate.ImportSpec")]
 impl<'v> StarlarkValue<'v> for ImportSpec {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -236,9 +236,9 @@ impl<'v> StarlarkValue<'v> for ImportSpec {
 }
 
 /// A placeholder in an attribute value that resolution replaces with labels:
-/// `orion.Import(...)`.
+/// `generate.Import(...)`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Import({lang:?}, {imp:?})")]
+#[display("generate.Import({lang:?}, {imp:?})")]
 pub struct Import {
     pub lang: String,
     pub imp: String,
@@ -254,7 +254,7 @@ pub struct Import {
 
 starlark_simple_value!(Import);
 
-#[starlark_value(type = "orion.Import")]
+#[starlark_value(type = "generate.Import")]
 impl<'v> StarlarkValue<'v> for Import {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -282,7 +282,7 @@ impl<'v> StarlarkValue<'v> for Import {
     }
 }
 
-/// Something a generated rule provides to the index: `orion.Symbol(lang,
+/// Something a generated rule provides to the index: `generate.Symbol(lang,
 /// imp, file = None)`. With `file`, the rule provides `imp` only while it
 /// holds that file after the merge (see `orion_core::provides`).
 #[derive(
@@ -297,7 +297,7 @@ pub struct Symbol {
 
 impl std::fmt::Display for Symbol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "orion.Symbol({:?}, {:?}", self.lang, self.imp)?;
+        write!(f, "generate.Symbol({:?}, {:?}", self.lang, self.imp)?;
         if let Some(file) = &self.file {
             write!(f, ", file = {file:?}")?;
         }
@@ -307,7 +307,7 @@ impl std::fmt::Display for Symbol {
 
 starlark_simple_value!(Symbol);
 
-#[starlark_value(type = "orion.Symbol")]
+#[starlark_value(type = "generate.Symbol")]
 impl<'v> StarlarkValue<'v> for Symbol {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -330,9 +330,9 @@ impl<'v> StarlarkValue<'v> for Symbol {
     }
 }
 
-/// What an `imports` callback reports for an existing rule: `orion.Indexed`.
+/// What an `imports` callback reports for an existing rule: `generate.Indexed`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Indexed(...)")]
+#[display("generate.Indexed(...)")]
 pub struct Indexed {
     pub imports: Vec<ImportSpec>,
     /// Labels of the rules this one embeds.
@@ -343,14 +343,14 @@ pub struct Indexed {
 
 starlark_simple_value!(Indexed);
 
-#[starlark_value(type = "orion.Indexed")]
+#[starlark_value(type = "generate.Indexed")]
 impl<'v> StarlarkValue<'v> for Indexed {}
 
 /// One provider of an import: what a `find` callback reports,
-/// `orion.FindResult(label, embeds)`, and what `ctx.find` and
+/// `generate.FindResult(label, embeds)`, and what `ctx.find` and
 /// `ctx.find_lacking` return.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.FindResult({label:?})")]
+#[display("generate.FindResult({label:?})")]
 pub struct FindResult {
     pub label: String,
     pub embeds: Vec<String>,
@@ -368,7 +368,7 @@ pub struct FindResult {
 
 starlark_simple_value!(FindResult);
 
-#[starlark_value(type = "orion.FindResult")]
+#[starlark_value(type = "generate.FindResult")]
 impl<'v> StarlarkValue<'v> for FindResult {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {

@@ -1,18 +1,18 @@
 """A `widget_library` where `.widget` files are, providing `widget` scoped to the nearest directory with a `collect_root` directive, and there a `collect_all` of every widget in its scope."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
 _PROVIDER = "demo"
 _ANCHOR = "collect_root"
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     """Records this directory as the scope anchor when its own BUILD file holds the anchor directive."""
     if [d for d in ctx.directives if d.key == _ANCHOR]:
         ctx.data[_ANCHOR] = ctx.rel
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     rootdir = ctx.data.get(_ANCHOR)
     if rootdir == None:
         return
@@ -21,30 +21,30 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             "widget_library",
             "widget",
             attrs = {},
-            provides = [orion.Symbol(_PROVIDER, paths.join(rootdir, "widget"))],
+            provides = [generate.Symbol(_PROVIDER, paths.join(rootdir, "widget"))],
         )
     if rootdir == ctx.rel:
         ctx.targets.add(
             "collect_all",
             "all-widgets",
             attrs = {
-                "srcs": [orion.Import(_PROVIDER, paths.join(ctx.rel, "widget"), multiple = True)],
-                "extras": [orion.Import(_PROVIDER, "no-such-symbol", multiple = True, optional = True)],
+                "srcs": [generate.Import(_PROVIDER, paths.join(ctx.rel, "widget"), multiple = True)],
+                "extras": [generate.Import(_PROVIDER, "no-such-symbol", multiple = True, optional = True)],
             },
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-multiple_import = orion.language(
+multiple_import = generate.language(
     name = "multiple_import",
     api = 0,
     kinds = [
-        orion.kind(name = "widget_library", loaded_from = "@multiple-test//:rules.bzl"),
-        orion.kind(name = "collect_all", loaded_from = "@multiple-test//:rules.bzl", resolve = ["srcs", "extras"]),
+        generate.kind(name = "widget_library", loaded_from = "@multiple-test//:rules.bzl"),
+        generate.kind(name = "collect_all", loaded_from = "@multiple-test//:rules.bzl", resolve = ["srcs", "extras"]),
     ],
-    directives = {_ANCHOR: orion.directive.string(gazelle_prefix = True)},
-    sources = {"widget": orion.match.extensions(".widget")},
+    directives = {_ANCHOR: generate.directive.string(gazelle_prefix = True)},
+    sources = {"widget": generate.match.extensions(".widget")},
     configure = _configure,
     generate_rules = _generate_rules,
     resolve = _resolve,

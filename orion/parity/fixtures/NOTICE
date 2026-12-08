@@ -45,7 +45,7 @@ gazelle-tests/
   cases:      76
   notes:      Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl.
   retired:    go_fix_workspace_without_gazelle: Tests that `fix` refuses to edit a WORKSPACE file that does not declare bazel_gazelle; Orion never edits WORKSPACE files (WORKSPACE and update-repos are non-goals).
-  retired:    loads_from_flag: Tests a Gazelle test language whose rule kind and its load come from a command-line flag; an Orion language declares its kinds and loads in `orion.language`, and its flags only set directives, so no flag can change a kind.
+  retired:    loads_from_flag: Tests a Gazelle test language whose rule kind and its load come from a command-line flag; an Orion language declares its kinds and loads in `generate.language`, and its flags only set directives, so no flag can change a kind.
 
 gazelle-go/
   repository: https://github.com/bazel-contrib/bazel-gazelle
@@ -124,10 +124,10 @@ aspect-gazelle-orion/starzelle/
   retired:    bad_axl: Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.
   retired:    context-attrs: The expected output lists the attributes of the old API's callback contexts (`dir(ctx)`), which the AXL API's contexts do not reproduce.
   retired:    deprecated_names: Tests the old API's deprecated aliases `register_rule_kind` and `register_configure_extension`, which the AXL API has no counterpart of.
-  retired:    kind-from-load: Tests that the old API refused `gazelle_rule_kind` in a file another plugin loads; AXL extensions declare kinds as values of the exported `orion.language`, wherever they are built.
+  retired:    kind-from-load: Tests that the old API refused `gazelle_rule_kind` in a file another plugin loads; AXL extensions declare kinds as values of the exported `generate.language`, wherever they are built.
   retired:    load-error: Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.
   retired:    query-bad-content-filter: Tests the old API's regex `content_filter`; the AXL API's `prefilter` is plain text, so there is no malformed one to refuse.
-  retired:    register-from-load: Tests that the old API refused `orion_extension` in a file another plugin loads; AXL extensions are the `orion.language` values `MODULE.aspect` names, wherever they are built.
+  retired:    register-from-load: Tests that the old API refused `orion_extension` in a file another plugin loads; AXL extensions are the `generate.language` values `MODULE.aspect` names, wherever they are built.
   rewritten:  ancestor-import: MODULE.aspect, ancestor.axl in place of ancestor.axl
   rewritten:  ancestor-import-ambiguous: MODULE.aspect, ambiguous.axl in place of ambiguous.axl
   rewritten:  ancestor-import-lazy: MODULE.aspect, lazy.axl in place of lazy.axl

@@ -24,7 +24,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.yaml_document`.
+/// `generate.extract.yaml_document`.
 pub struct YamlDocument;
 
 impl Kind for YamlDocument {

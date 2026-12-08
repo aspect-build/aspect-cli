@@ -6,11 +6,11 @@ directory's own lines replace those it inherits. Orion's source groups are stati
 every file.
 """
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 BUNDLE_GROUP = "bundle_group"
 
-def _configure_groups(ctx: orion.ConfigureContext) -> None:
+def _configure_groups(ctx: generate.ConfigureContext) -> None:
     """Keeps this directory's own `bundle_group` lines in `ctx.data` as `{name: [globs]}`; without any, the inherited groups stay."""
     lines = [d.value for d in ctx.directives if d.key == BUNDLE_GROUP]
     if not lines:
@@ -23,12 +23,12 @@ def _configure_groups(ctx: orion.ConfigureContext) -> None:
         groups[parts[0]] = groups.get(parts[0], []) + parts[1:]
     ctx.data[BUNDLE_GROUP] = groups
 
-def _remove(ctx: orion.GenerateRulesContext, kind: str, name: str) -> None:
+def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
     """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name, kind)` did: only when the file has one, since an empty rule also deletes a rule of its name generated in the same run."""
     if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
         ctx.targets.empty(kind, name)
 
-def _generate_groups(ctx: orion.GenerateRulesContext) -> None:
+def _generate_groups(ctx: generate.GenerateRulesContext) -> None:
     """Each group, in name order, bundles the package's files any of its globs matches; a directory where no group matches a file is left alone.
 
     A group that matches none is removed and added again with no `srcs` (the old
@@ -40,7 +40,7 @@ def _generate_groups(ctx: orion.GenerateRulesContext) -> None:
         return
     files = [s.path for s in ctx.sources.all]
     matched = {
-        name: [f for f in files if [g for g in globs if orion.glob.matches(g, f)]]
+        name: [f for f in files if [g for g in globs if generate.glob.matches(g, f)]]
         for name, globs in groups.items()
         if name != "default"
     }
@@ -51,11 +51,11 @@ def _generate_groups(ctx: orion.GenerateRulesContext) -> None:
             _remove(ctx, "bundle", name)
         ctx.targets.add("bundle", name, attrs = {"srcs": matched[name] or None})
 
-bundle_groups = orion.language(
+bundle_groups = generate.language(
     name = "bundle_groups",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "bundle",
             loaded_from = "@acme_web//rules:bundle.bzl",
             non_empty = ["srcs"],
@@ -63,8 +63,8 @@ bundle_groups = orion.language(
             resolve = ["deps"],
         ),
     ],
-    directives = {BUNDLE_GROUP: orion.directive.string(gazelle_prefix = True)},
-    sources = {"all": orion.match.globs("**")},
+    directives = {BUNDLE_GROUP: generate.directive.string(gazelle_prefix = True)},
+    sources = {"all": generate.match.globs("**")},
     configure = _configure_groups,
     generate_rules = _generate_groups,
 )
@@ -76,7 +76,7 @@ def _is_member(key):
     name = key.removeprefix("libs/")
     return name != key and name != "" and "/" not in name
 
-def _generate_members(ctx: orion.GenerateRulesContext) -> None:
+def _generate_members(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel != "web":
         return
     manifests = []
@@ -90,10 +90,10 @@ def _generate_members(ctx: orion.GenerateRulesContext) -> None:
         attrs = {"srcs": manifests, "visibility": ["//visibility:public"]},
     )
 
-lock_members = orion.language(
+lock_members = generate.language(
     name = "lock_members",
     api = 0,
-    sources = {"lock": orion.match.files(LOCKFILE)},
-    extract = {"doc": orion.extract.yaml_document(filter = LOCKFILE)},
+    sources = {"lock": generate.match.files(LOCKFILE)},
+    extract = {"doc": generate.extract.yaml_document(filter = LOCKFILE)},
     generate_rules = _generate_members,
 )

@@ -59,6 +59,13 @@ filegroup(
     visibility = ["//crates/bazel-starlark-profile:__pkg__"],
 )
 
+# The generate engine's AXL library (`@aspect//generate/`), which orion-axl embeds.
+filegroup(
+    name = "generate_library",
+    srcs = glob(["src/builtins/aspect/generate/*.axl"]),
+    visibility = ["//crates/orion-axl:__pkg__"],
+)
+
 # Every .axl file of the crate, which starlark-cst's round-trip test parses.
 filegroup(
     name = "axl_files",

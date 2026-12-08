@@ -19,10 +19,10 @@ modules its sources import (`_gazelle_imports`, each a dict with `name`,
 already resolved (`_gazelle_python_resolved_deps`).
 """
 
-load("@orion//labels.axl", "labels")
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 load(
     "./config.axl",
     "DIRECTIVES",
@@ -71,18 +71,18 @@ def import_spec(project_root: str, pkg: str, src: str) -> str:
     module = filename.removesuffix(".py")
     return module if python_pkg == "" else python_pkg + "." + module
 
-def _mapped_kind(ctx: orion.GenerateRulesContext, kind: str) -> str:
+def _mapped_kind(ctx: generate.GenerateRulesContext, kind: str) -> str:
     """`kind` as the `map_kind` directive in effect renames it."""
     return ctx.map_kind(kind) or kind
 
-def _kind_matches(ctx: orion.GenerateRulesContext, kind: str, expected: str) -> bool:
+def _kind_matches(ctx: generate.GenerateRulesContext, kind: str, expected: str) -> bool:
     """`kindMatches`: whether a rule of `kind` is the plugin's `expected` kind, through `map_kind` or `alias_kind`."""
     return kind == _mapped_kind(ctx, expected) or ctx.alias_kind(kind) == expected
 
-def _attr_strings(rule: orion.Rule, key: str) -> list[str]:
+def _attr_strings(rule: generate.Rule, key: str) -> list[str]:
     """`AttrStrings`: the strings of a list expression, whatever else it holds, or none."""
     value = rule.expr(key)
-    if type(value) == "orion.Expr":
+    if type(value) == "generate.Expr":
         value = value.list
     if type(value) != "list":
         return []
@@ -93,7 +93,7 @@ def _is_bazel_package(files: typing.Any) -> bool:
     return files != None and any([f in files.regular for f in BUILD_FILE_NAMES])
 
 def _matches_any(name: str, patterns: list[str]) -> bool:
-    return any([orion.glob.matches(p, name) for p in patterns])
+    return any([generate.glob.matches(p, name) for p in patterns])
 
 def _add_module(modules: dict[str, typing.Any], mod: dict[str, typing.Any]) -> None:
     """`addModuleToTreeSet`: a module keyed by name, a type-checking-only import never replacing one already there."""
@@ -101,7 +101,7 @@ def _add_module(modules: dict[str, typing.Any], mod: dict[str, typing.Any]) -> N
         return
     modules[mod["name"]] = mod
 
-def _annotations(ctx: orion.GenerateRulesContext, comments: list[str]) -> struct:
+def _annotations(ctx: generate.GenerateRulesContext, comments: list[str]) -> struct:
     """`annotationsFromComments`: the `# gazelle:` annotations of one file."""
     ignore = {}
     include_deps = []
@@ -131,7 +131,7 @@ def _annotations(ctx: orion.GenerateRulesContext, comments: list[str]) -> struct
                 ctx.report("info", 'WARNING: unable to cast "%s" to bool in "%s". Ignoring annotation' % (value, c))
     return struct(ignore = ignore, include_deps = include_deps, conftest = conftest)
 
-def _module_info(ctx: orion.GenerateRulesContext, own: dict[str, typing.Any], src: str) -> typing.Any:
+def _module_info(ctx: generate.GenerateRulesContext, own: dict[str, typing.Any], src: str) -> typing.Any:
     """The `python_module` extraction of `src`, a path relative to the directory."""
     info = own.get(src)
     if info == None:
@@ -142,7 +142,7 @@ def _module_info(ctx: orion.GenerateRulesContext, own: dict[str, typing.Any], sr
         ctx.report("info", 'WARNING: failed to parse "%s". The resulting BUILD target may be incorrect.' % paths.join(ctx.rel, src))
     return info
 
-def _parse(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], own: dict[str, typing.Any], srcs: list[str]) -> struct:
+def _parse(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], own: dict[str, typing.Any], srcs: list[str]) -> struct:
     """`python3Parser.parse`: the modules `srcs` import, the per-file modules of those with a main block, and their annotations.
 
     The plugin merges files in the order its parallel parses finish; files
@@ -178,7 +178,7 @@ def _parse(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], own: dic
         conftest = ann.conftest
     return struct(modules = modules, mains = mains, include_deps = sorted(include_deps.keys()), conftest = conftest)
 
-def _target(kind: str, name: str, ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], siblings: dict[str, bool], sibling_imports: bool) -> dict[str, typing.Any]:
+def _target(kind: str, name: str, ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], siblings: dict[str, bool], sibling_imports: bool) -> dict[str, typing.Any]:
     """`newTargetBuilder`: a rule being built, as a dict."""
     return {
         "kind": kind,
@@ -246,11 +246,11 @@ def _build(t: dict[str, typing.Any]) -> struct:
         private[IMPORTS_KEY] = [t["deps"][k] for k in sorted(t["deps"].keys())]
     return struct(kind = t["kind"], name = t["name"], attrs = attrs, private = private)
 
-def _emit(ctx: orion.GenerateRulesContext, t: dict[str, typing.Any]) -> None:
+def _emit(ctx: generate.GenerateRulesContext, t: dict[str, typing.Any]) -> None:
     r = _build(t)
     ctx.targets.add(r.kind, r.name, attrs = r.attrs, private = r.private)
 
-def _stat(ctx: orion.GenerateRulesContext, path: str, listings: dict[str, typing.Any]) -> bool:
+def _stat(ctx: generate.GenerateRulesContext, path: str, listings: dict[str, typing.Any]) -> bool:
     """Whether `os.Stat` finds `path`, relative to the repository root: an entry of that name in its directory on disk, a directory included, whatever the walk leaves out or failed to list. `listings` keeps each directory's `ctx.list_dir` across calls."""
     d = paths.dir(path)
     if d not in listings:
@@ -259,14 +259,14 @@ def _stat(ctx: orion.GenerateRulesContext, path: str, listings: dict[str, typing
     name = paths.base(path)
     return listing != None and (name in listing.files or name in listing.dirs)
 
-def _pyi_srcs(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], srcs: list[str]) -> list[str]:
+def _pyi_srcs(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], srcs: list[str]) -> list[str]:
     """`getPyiFilenames`: the `.pyi` files beside `srcs`."""
     if not cfg["pyi_srcs"]:
         return []
     listings = {}
     return [s + "i" for s in sorted(srcs) if _stat(ctx, paths.join(ctx.rel, s + "i"), listings)]
 
-def _collision(ctx: orion.GenerateRulesContext, name: str, kind: str) -> str | None:
+def _collision(ctx: generate.GenerateRulesContext, name: str, kind: str) -> str | None:
     """`ensureNoCollision`: why a rule `name` of `kind` cannot be generated, or None."""
     if ctx.build_file == None:
         return None
@@ -278,7 +278,7 @@ def _collision(ctx: orion.GenerateRulesContext, name: str, kind: str) -> str | N
 def _label(rel: str, name: str) -> str:
     return "//%s:%s" % (rel, name)
 
-def _project_files(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], libs: dict[str, bool], tests: dict[str, bool]) -> None:
+def _project_files(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], libs: dict[str, bool], tests: dict[str, bool]) -> None:
     """The plugin's walk of the subdirectories in `project` generation mode: every `.py` file below that is not in another Bazel package.
 
     Directories are visited in the plugin's order, depth first and by name,
@@ -314,7 +314,7 @@ def _project_files(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], 
                 else:
                     libs[path] = True
 
-def _generate_protos(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any], vis: list[str]) -> None:
+def _generate_protos(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], vis: list[str]) -> None:
     """`generateProtoLibraries`: a `py_proto_library` for each `proto_library` generated here, keeping existing names."""
     protos = sorted([r.name for r in ctx.other_gen if r.kind == "proto_library"])
     existing = {}
@@ -338,7 +338,7 @@ def _generate_protos(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any]
         if not generated:
             ctx.targets.empty(PY_PROTO_LIBRARY, name)
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     """`GenerateRules`."""
     cfg = _cfg(ctx.data)
     if not cfg["enabled"]:
@@ -535,7 +535,7 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             ctx.report("info", "ERROR: %s\n" % c)
         fatal(ctx, "name-clash", "ERROR: %s\n" % collisions[-1])
 
-def _conftest_packages(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.Any]) -> list[str]:
+def _conftest_packages(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any]) -> list[str]:
     """`findConftestPaths`: the packages holding a `conftest.py`, from this one up to the repository root, or this one alone."""
     out = []
     pkg = ctx.rel
@@ -550,7 +550,7 @@ def _conftest_packages(ctx: orion.GenerateRulesContext, cfg: dict[str, typing.An
             pkg = ""
     return out
 
-def _invalid_rules(ctx: orion.GenerateRulesContext, valid_files: dict[str, bool]) -> list[typing.Any]:
+def _invalid_rules(ctx: generate.GenerateRulesContext, valid_files: dict[str, bool]) -> list[typing.Any]:
     """`getRulesWithInvalidSrcs`: existing Python rules none of whose literal sources exist or name a target.
 
     A `py_binary`'s sources count only when they are main modules or
@@ -582,7 +582,7 @@ def _invalid_rules(ctx: orion.GenerateRulesContext, valid_files: dict[str, bool]
             out.append((kind, r.name))
     return out
 
-def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
+def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> typing.Any:
     """`Imports`: the modules each `.py` source makes importable; a per-file rule's `__init__.py` beside another source provides nothing."""
     cfg = _cfg(ctx.data)
     srcs = _attr_strings(rule, "srcs")
@@ -592,10 +592,10 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
             continue
         if cfg["per_file"] and len(srcs) > 1 and src == LIBRARY_ENTRYPOINT:
             continue
-        provides.append(orion.ImportSpec(LANG, import_spec(cfg["project_root"], ctx.rel, src)))
+        provides.append(generate.ImportSpec(LANG, import_spec(cfg["project_root"], ctx.rel, src)))
     if not provides:
         return None
-    return orion.Indexed(imports = provides)
+    return generate.Indexed(imports = provides)
 
 def _normalize(name: str, sep: str) -> str:
     """Lower case, with every run of `-`, `_` and `.` replaced by `sep` and `sep` trimmed from both ends."""
@@ -621,7 +621,7 @@ def _third_party_label(cfg: dict[str, typing.Any], repo: str, distribution: str)
         name = _normalize(name, "-")
     return labels.new(repo, name, name)
 
-def _manifest(ctx: orion.RuleContext, cache: dict[str, typing.Any], path: str) -> typing.Any:
+def _manifest(ctx: generate.RuleContext, cache: dict[str, typing.Any], path: str) -> typing.Any:
     """The `manifest` section of the `gazelle_python.yaml` at `path`, or None."""
     if path not in cache:
         found = ctx.extract("manifest", path)
@@ -634,7 +634,7 @@ def _manifest(ctx: orion.RuleContext, cache: dict[str, typing.Any], path: str) -
         cache[path] = section if type(section) == "dict" else None
     return cache[path]
 
-def _find_third_party(ctx: orion.RuleContext, cfg: dict[str, typing.Any], cache: dict[str, typing.Any], module: str) -> typing.Any:
+def _find_third_party(ctx: generate.RuleContext, cfg: dict[str, typing.Any], cache: dict[str, typing.Any], module: str) -> typing.Any:
     """`FindThirdPartyDependency`: the label and distribution of `module` in the nearest manifest mapping it, or None."""
     for path in reversed(cfg["manifests"]):
         m = _manifest(ctx, cache, path)
@@ -661,7 +661,7 @@ def _add_dep(dep: str, tc: bool, deps: dict[str, bool], pyi: dict[str, bool]) ->
         deps[dep] = True
         pyi.pop(dep, None)
 
-def _absolute_module(ctx: orion.RuleContext, mod: dict[str, typing.Any]) -> str | None:
+def _absolute_module(ctx: generate.RuleContext, mod: dict[str, typing.Any]) -> str | None:
     """A relative import as an absolute module, from the rule's package, or None when it climbs above the root."""
     frm = mod["from"]
     depth = len(frm) - len(frm.lstrip("."))
@@ -675,7 +675,7 @@ def _absolute_module(ctx: orion.RuleContext, mod: dict[str, typing.Any]) -> str 
     base = pkg_parts if depth <= 1 else pkg_parts[:len(pkg_parts) - (depth - 1)]
     return ".".join(base + from_parts + [imported])
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     """`Resolver.Resolve`: each import by `resolve` directive, manifest, index or standard library, in that order, trying the module and then each parent module."""
     cfg = _cfg(ctx.data)
     deps = {}
@@ -698,7 +698,7 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
         errs = []
         done = False
         for cand in candidates:
-            override = resolution.override(ctx, orion.Import(LANG, cand))
+            override = resolution.override(ctx, generate.Import(LANG, cand))
             if override == []:
                 continue
             if override != None:
@@ -769,11 +769,11 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
 
 _RESOLVE_ATTRS = ["deps", "pyi_deps", "pyi_srcs"]
 
-python = orion.language(
+python = generate.language(
     name = LANG,
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = PY_BINARY,
             loaded_from = "@rules_python//python:defs.bzl",
             match_attrs = ["srcs"],
@@ -781,7 +781,7 @@ python = orion.language(
             mergeable = ["srcs", "imports"],
             resolve = _RESOLVE_ATTRS,
         ),
-        orion.kind(
+        generate.kind(
             name = PY_LIBRARY,
             loaded_from = "@rules_python//python:defs.bzl",
             match_attrs = ["srcs"],
@@ -789,14 +789,14 @@ python = orion.language(
             mergeable = ["srcs"],
             resolve = _RESOLVE_ATTRS,
         ),
-        orion.kind(
+        generate.kind(
             name = PY_TEST,
             loaded_from = "@rules_python//python:defs.bzl",
             non_empty = ["deps", "main", "srcs"],
             mergeable = ["srcs"],
             resolve = _RESOLVE_ATTRS,
         ),
-        orion.kind(
+        generate.kind(
             name = PY_PROTO_LIBRARY,
             loaded_from = "@protobuf//bazel:py_proto_library.bzl",
             non_empty = ["deps"],
@@ -804,11 +804,11 @@ python = orion.language(
         ),
     ],
     directives = DIRECTIVES,
-    sources = {"py": orion.match.extensions(".py")},
+    sources = {"py": generate.match.extensions(".py")},
     extract = {
-        "module": orion.extract.python_module(filter = "*.py"),
-        "init": orion.extract.raw(filter = LIBRARY_ENTRYPOINT),
-        "manifest": orion.extract.yaml_document(filter = "*.yaml"),
+        "module": generate.extract.python_module(filter = "*.py"),
+        "init": generate.extract.raw(filter = LIBRARY_ENTRYPOINT),
+        "manifest": generate.extract.yaml_document(filter = "*.yaml"),
     },
     configure = _configure,
     generate_rules = _generate_rules,

@@ -1,4 +1,4 @@
-//! The expression values (`orion.Select`, `orion.Glob`), generic kinds,
+//! The expression values (`generate.Select`, `generate.Glob`), generic kinds,
 //! contributions between directories, the directories below in which a
 //! language generated a rule, the repository rules `configure` sees, and the
 //! file system reads of `configure` and `generate_rules`.
@@ -53,14 +53,14 @@ fn load(kwargs: &str, preamble: &str) -> crate::LanguageSpec {
 #[test]
 fn selects_concatenate_and_globs_build() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#,
+        r#"api = 0, kinds = [generate.kind(name = "lib")], generate_rules = _generate_rules"#,
         r#"
 def _generate_rules(ctx):
-    sel = orion.Select({"//c:a": ["x"], "//conditions:default": []})
+    sel = generate.Select({"//c:a": ["x"], "//conditions:default": []})
     ctx.targets.add("lib", "n", attrs = {
         "one": sel,
         "both": ["g"] + sel + sel,
-        "data": orion.Glob(["t/**"], exclude = ["t/x"]),
+        "data": generate.Glob(["t/**"], exclude = ["t/x"]),
     }, private = {"sel": sel})
     ctx.targets.add("alias", "a", attrs = {"actual": ":n"})
     ctx.targets.add("filegroup", "f", attrs = {"srcs": ["x"]})
@@ -101,26 +101,26 @@ def _generate_rules(ctx):
 #[test]
 fn globs_are_whole_values_of_bazel_patterns() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules, generates_globs = True"#,
+        r#"api = 0, kinds = [generate.kind(name = "lib")], generate_rules = _generate_rules, generates_globs = True"#,
         r#"
 def _generate_rules(ctx):
     case = ctx.rel
     if case == "ok":
-        ctx.targets.add("lib", "n", attrs = {"srcs": orion.Glob(["b", "a"], allow_empty = True)})
+        ctx.targets.add("lib", "n", attrs = {"srcs": generate.Glob(["b", "a"], allow_empty = True)})
     elif case == "no_include":
-        orion.Glob([])
+        generate.Glob([])
     elif case == "bad_pattern":
-        orion.Glob(["a/**b"])
+        generate.Glob(["a/**b"])
     elif case == "bad_exclude":
-        orion.Glob(["*"], exclude = ["/abs*"])
+        generate.Glob(["*"], exclude = ["/abs*"])
     elif case == "question_mark":
-        orion.Glob(["?.txt"])
+        generate.Glob(["?.txt"])
     elif case == "exclude_question_mark":
-        ctx.targets.add("lib", "n", attrs = {"srcs": orion.Glob(["*"], exclude = ["?.txt", "/abs"])})
+        ctx.targets.add("lib", "n", attrs = {"srcs": generate.Glob(["*"], exclude = ["?.txt", "/abs"])})
     elif case == "in_list":
-        ctx.targets.add("lib", "n", attrs = {"srcs": [orion.Glob(["*"])]})
+        ctx.targets.add("lib", "n", attrs = {"srcs": [generate.Glob(["*"])]})
     elif case == "in_select":
-        ctx.targets.add("lib", "n", attrs = {"srcs": orion.Select({"//c": orion.Glob(["*"])})})
+        ctx.targets.add("lib", "n", attrs = {"srcs": generate.Select({"//c": generate.Glob(["*"])})})
 "#,
     );
     assert!(spec.generates_globs);
@@ -154,26 +154,26 @@ def _generate_rules(ctx):
         "Bazel checks no exclude pattern without a wildcard and lets ? match one byte"
     );
     for (rel, want) in [
-        ("no_include", "orion.Glob: include has no pattern"),
+        ("no_include", "generate.Glob: include has no pattern"),
         (
             "bad_pattern",
-            "orion.Glob: pattern \"a/**b\": recursive wildcard must be its own segment",
+            "generate.Glob: pattern \"a/**b\": recursive wildcard must be its own segment",
         ),
         (
             "bad_exclude",
-            "orion.Glob: pattern \"/abs*\": pattern cannot be absolute",
+            "generate.Glob: pattern \"/abs*\": pattern cannot be absolute",
         ),
         (
             "question_mark",
-            "orion.Glob: pattern \"?.txt\": wildcard ? forbidden",
+            "generate.Glob: pattern \"?.txt\": wildcard ? forbidden",
         ),
         (
             "in_list",
-            "rule `n`, attribute `srcs`: an orion.Glob must be the whole value",
+            "rule `n`, attribute `srcs`: an generate.Glob must be the whole value",
         ),
         (
             "in_select",
-            "rule `n`, attribute `srcs`: an orion.Glob must be the whole value",
+            "rule `n`, attribute `srcs`: an generate.Glob must be the whole value",
         ),
     ] {
         let err = run(rel).unwrap_err();
@@ -184,7 +184,7 @@ def _generate_rules(ctx):
 #[test]
 fn contributions_reach_the_directories_above() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#,
+        r#"api = 0, kinds = [generate.kind(name = "lib")], generate_rules = _generate_rules"#,
         r#"
 def _generate_rules(ctx):
     ctx.contribute("", "pkg", ctx.rel)
@@ -235,7 +235,7 @@ def _generate_rules(ctx):
 #[test]
 fn generates_rules_answers_for_the_directories_below() {
     let spec = load(
-        r#"api = 0, kinds = [orion.kind(name = "lib")], generate_rules = _generate_rules"#,
+        r#"api = 0, kinds = [generate.kind(name = "lib")], generate_rules = _generate_rules"#,
         r#"
 def _generate_rules(ctx):
     if ctx.rel != "a":

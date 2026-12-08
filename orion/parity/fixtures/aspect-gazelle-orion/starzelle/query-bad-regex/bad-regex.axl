@@ -1,10 +1,10 @@
 """Extracts each `.r` file with a malformed regular expression, so the extension fails to load."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_regex_test = orion.language(
+bad_regex_test = generate.language(
     name = "bad_regex_test",
     api = 0,
-    sources = {"r": orion.match.extensions(".r")},
-    extract = {"x": orion.extract.regex("(")},
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"x": generate.extract.regex("(")},
 )

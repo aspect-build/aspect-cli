@@ -1,10 +1,10 @@
 """An `x_lib` per `.js`, `.json`, `.yaml` and `.toml` file, with `deps` from a `.js` file's imports, failing the run when an extraction declared with positional arguments reads a file other than it should."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.src:
         deps = []
         if src.path.endswith(".js"):
@@ -15,7 +15,7 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
                     fail("regex extraction on %s: expected 1 match, got %r" % (src.path, regex))
             elif raw != None or regex:
                 fail("prefilter mismatch on %s: raw %r, regex %r" % (src.path, raw, regex))
-            deps = [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.ast or []]
+            deps = [generate.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.ast or []]
         else:
             kind = src.path[src.path.rindex(".") + 1:]
             doc = getattr(src.extracted, kind).value
@@ -28,36 +28,36 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
                 "srcs": [src.path],
                 "deps": deps,
             },
-            provides = [orion.Symbol("x", src.path[:src.path.rindex(".")])],
+            provides = [generate.Symbol("x", src.path[:src.path.rindex(".")])],
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-query_positional_args_test = orion.language(
+query_positional_args_test = generate.language(
     name = "query_positional_args_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "x_lib",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
             resolve = ["deps"],
         ),
     ],
-    sources = {"src": orion.match.extensions(".js", ".json", ".yaml", ".toml")},
+    sources = {"src": generate.match.extensions(".js", ".json", ".yaml", ".toml")},
     extract = {
-        "ast": orion.extract.ast(
+        "ast": generate.extract.ast(
             "typescript",
             "(import_statement (string (string_fragment) @imp))",
             filter = "**/*.js",
             prefilter = "import",
         ),
-        "regex": orion.extract.regex("import '(?P<name>[^']*)'", filter = "**/*.js", prefilter = "import"),
-        "raw": orion.extract.raw(filter = "**/*.js", prefilter = "import"),
-        "json": orion.extract.jsonc(filter = "**/*.json"),
-        "yaml": orion.extract.yaml_document(filter = "**/*.yaml"),
-        "toml": orion.extract.toml_document(filter = "**/*.toml"),
+        "regex": generate.extract.regex("import '(?P<name>[^']*)'", filter = "**/*.js", prefilter = "import"),
+        "raw": generate.extract.raw(filter = "**/*.js", prefilter = "import"),
+        "json": generate.extract.jsonc(filter = "**/*.json"),
+        "yaml": generate.extract.yaml_document(filter = "**/*.yaml"),
+        "toml": generate.extract.toml_document(filter = "**/*.toml"),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

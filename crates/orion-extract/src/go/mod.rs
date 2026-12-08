@@ -70,7 +70,7 @@ fn go() -> &'static Grammar {
     grammar::get("go").expect("the Go grammar is registered")
 }
 
-/// `orion.extract.go_file`.
+/// `generate.extract.go_file`.
 pub struct GoFile;
 
 impl Kind for GoFile {

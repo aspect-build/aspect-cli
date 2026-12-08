@@ -1,8 +1,8 @@
 """A `py_library` per `.py` file, with a `@pypi` dependency for each module it imports."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.py:
         ctx.targets.add(
             "py_library",
@@ -13,20 +13,20 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             },
         )
 
-python_test = orion.language(
+python_test = generate.language(
     name = "python_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "py_library",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
             resolve = ["deps"],
         ),
     ],
-    sources = {"py": orion.match.extensions(".py")},
+    sources = {"py": generate.match.extensions(".py")},
     extract = {
-        "imports": orion.extract.ast(
+        "imports": generate.extract.ast(
             "python",
             """
                 (import_statement

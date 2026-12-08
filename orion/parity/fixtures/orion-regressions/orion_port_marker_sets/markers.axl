@@ -4,8 +4,8 @@ Only directories that already have a BUILD file get one, as declaring anywhere e
 would create the file. `ctx.has_file` takes a path from the repository root.
 """
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
 
 def _app_depth(rel):
     """Directories below apps/<name>, or -1 outside an app."""
@@ -14,7 +14,7 @@ def _app_depth(rel):
         return -1
     return len(parts) - 2
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     has = lambda name: ctx.has_file(paths.join(ctx.rel, name))
     depth = _app_depth(ctx.rel)
     if depth < 0 or not has("BUILD.bazel"):
@@ -24,9 +24,9 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         return
     ctx.targets.add("marker_set", "markers" if depth == 0 else "sub_markers", attrs = {})
 
-marker_sets = orion.language(
+marker_sets = generate.language(
     name = "marker_sets",
     api = 0,
-    kinds = [orion.kind(name = "marker_set", loaded_from = "@acme_lint//:markers.bzl", non_empty = [], mergeable = [], resolve = [])],
+    kinds = [generate.kind(name = "marker_set", loaded_from = "@acme_lint//:markers.bzl", non_empty = [], mergeable = [], resolve = [])],
     generate_rules = _generate_rules,
 )

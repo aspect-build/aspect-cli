@@ -3,7 +3,7 @@
 //!
 //! - [`registry`] holds every kind of extraction, each with an id and a
 //!   versioned result schema, and compiles the extractions an extension
-//!   declares (`orion.extract.*`). Native extractors and query kinds plug in
+//!   declares (`generate.extract.*`). Native extractors and query kinds plug in
 //!   there without touching the rest.
 //! - [`grammar`] holds the tree-sitter grammars, one per language, that
 //!   every extraction parses through, and [`Source`], a file whose trees its

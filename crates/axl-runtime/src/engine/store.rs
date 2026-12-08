@@ -91,7 +91,7 @@ pub struct Env {
     pub config_editor: fn() -> Option<Option<bazel::console::links::LinkFormat>>,
     /// The Orion languages the run's modules declare with
     /// `use_orion_language`, and the root's `orion_language_order`, which
-    /// `ctx.aspect.orion` loads.
+    /// `ctx.aspect.generate` loads.
     pub orion_extensions: Arc<orion_axl::Declarations>,
 }
 

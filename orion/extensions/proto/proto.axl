@@ -1,8 +1,8 @@
 """Generates `proto_library` rules from `.proto` files and resolves their imports: a port of Gazelle v2's proto language (Apache 2.0), with its fix of deprecated `rules_proto` loads, the lazy indexing `proto_search` asks for, and the Go packages of well-known protos for Go's resolution."""
 
-load("@orion//naming.axl", "naming")
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/naming.axl", "naming")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
 load("./known_imports.axl", "KNOWN_GO_IMPORTS", "KNOWN_IMPORTS")
 
 MODES = ["default", "disable", "disable_global", "legacy", "package", "file"]
@@ -14,7 +14,7 @@ IMPORTS_KEY = "_gazelle_imports"
 
 _NO_RULES_MODES = ["disable", "disable_global", "legacy"]
 
-def _infer_mode(ctx: orion.ConfigureContext, mode: str, explicit: bool) -> str:
+def _infer_mode(ctx: generate.ConfigureContext, mode: str, explicit: bool) -> str:
     """Gazelle's `inferProtoMode`: disable rules in `vendor` and where another file loads `go_proto_library`."""
     if mode != "default" or explicit:
         return mode
@@ -39,7 +39,7 @@ def _infer_mode(ctx: orion.ConfigureContext, mode: str, explicit: bool) -> str:
         return mode
     return inferred
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     mode = ctx.data.get("mode")
     explicit = ctx.data.get("mode_explicit", False)
     if mode == None:
@@ -54,7 +54,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
             if d.value and not d.value.startswith("/"):
                 ctx.report("info", "proto_strip_import_prefix should start with '/' for a prefix relative to the repository root")
             elif d.value and ctx.rel and not paths.has_prefix(ctx.rel, d.value[1:]):
-                ctx.report("info", "proto_strip_import_prefix %s not in directory %s" % (orion.go_quote(d.value), ctx.rel))
+                ctx.report("info", "proto_strip_import_prefix %s not in directory %s" % (generate.go_quote(d.value), ctx.rel))
         elif d.key == "proto_search":
             if d.value == "":
                 search = []
@@ -124,7 +124,7 @@ def _go_package_name(pkg: dict[str, typing.Any]) -> str:
         return list(pkg["files"].keys())[0].removesuffix(".proto")
     return ""
 
-def _build_packages(ctx: orion.GenerateRulesContext, mode: str, gen_files: list[str]) -> list[dict[str, typing.Any]]:
+def _build_packages(ctx: generate.GenerateRulesContext, mode: str, gen_files: list[str]) -> list[dict[str, typing.Any]]:
     """Gazelle's `buildPackages`: the directory's protos grouped into the packages to generate rules for."""
     group = ctx.config.proto_group or ""
     packages = {}
@@ -154,7 +154,7 @@ def _build_packages(ctx: orion.GenerateRulesContext, mode: str, gen_files: list[
         return list(packages.values())
     return []
 
-def _select_package(ctx: orion.GenerateRulesContext, packages: dict[str, typing.Any]) -> dict[str, typing.Any] | None:
+def _select_package(ctx: generate.GenerateRulesContext, packages: dict[str, typing.Any]) -> dict[str, typing.Any] | None:
     """Gazelle's `selectPackage`: the one package, or the one named after the directory."""
     if len(packages) == 0:
         return None
@@ -168,7 +168,7 @@ def _select_package(ctx: orion.GenerateRulesContext, packages: dict[str, typing.
     ctx.report("info", "directory contains multiple proto packages. Gazelle can only generate a proto_library for one package.", path = ctx.rel, code = "multiple-packages")
     return None
 
-def _import_prefix_of(ctx: orion.GenerateRulesContext) -> str:
+def _import_prefix_of(ctx: generate.GenerateRulesContext) -> str:
     """Gazelle's `getPrefix`: the directory as a proto import path, after the strip and import prefixes."""
     strip = ctx.config.proto_strip_import_prefix or ""
     prefix = ctx.rel
@@ -181,16 +181,16 @@ def _import_prefix_of(ctx: orion.GenerateRulesContext) -> str:
         return paths.join(import_prefix, prefix)
     return prefix
 
-def _attr_strings(rule: orion.Rule, key: str) -> list[str] | None:
+def _attr_strings(rule: generate.Rule, key: str) -> list[str] | None:
     """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or None for any other value."""
     value = rule.expr(key)
-    if type(value) == "orion.Expr":
+    if type(value) == "generate.Expr":
         value = value.list
     if type(value) != "list":
         return None
     return [v for v in value if type(v) == "string"]
 
-def _generate_rule(ctx: orion.GenerateRulesContext, mode: str, pkg: dict[str, typing.Any], set_visibility: bool) -> typing.Any:
+def _generate_rule(ctx: generate.GenerateRulesContext, mode: str, pkg: dict[str, typing.Any], set_visibility: bool) -> typing.Any:
     """Gazelle's `generateProto`: a `proto_library` of one package, with its imports and package as private data."""
     if mode == "default":
         name = rule_name([_go_package_name(pkg), ctx.rel])
@@ -220,13 +220,13 @@ def _generate_rule(ctx: orion.GenerateRulesContext, mode: str, pkg: dict[str, ty
         attrs["import_prefix"] = import_prefix
     return struct(name = name, attrs = attrs, private = private)
 
-def _has_default_visibility(build_file: orion.BuildFile) -> bool:
+def _has_default_visibility(build_file: generate.BuildFile) -> bool:
     for rule in build_file.rules:
         if rule.kind == "package" and "default_visibility" in rule.attrs:
             return True
     return False
 
-def _empty_rules(build_file: orion.BuildFile | None, known: list[str]) -> list[str]:
+def _empty_rules(build_file: generate.BuildFile | None, known: list[str]) -> list[str]:
     """Gazelle's `generateEmpty`: existing `proto_library` rules none of whose sources exist."""
     if build_file == None:
         return []
@@ -241,7 +241,7 @@ def _empty_rules(build_file: orion.BuildFile | None, known: list[str]) -> list[s
             empty.append(rule.name)
     return empty
 
-def _fail_on_shared_names(ctx: orion.GenerateRulesContext, mode: str, generated: list[typing.Any]) -> None:
+def _fail_on_shared_names(ctx: generate.GenerateRulesContext, mode: str, generated: list[typing.Any]) -> None:
     """Fails the run when two of the directory's proto packages would generate one rule name, which Gazelle settles by Go map iteration, so either package's rule wins from run to run; the error names the packages, their files and the rule, and how to tell them apart."""
     group = ctx.config.proto_group or ""
     by_name = {}
@@ -257,7 +257,7 @@ def _fail_on_shared_names(ctx: orion.GenerateRulesContext, mode: str, generated:
             if mode == "file":
                 described.append(files)
             elif pkg["rule_name"] != "":
-                described.append("the protos with option %s = %s (%s)" % (group, orion.go_quote(pkg["rule_name"]), files))
+                described.append("the protos with option %s = %s (%s)" % (group, generate.go_quote(pkg["rule_name"]), files))
             elif pkg["name"] != "":
                 described.append("proto package %s (%s)" % (pkg["name"], files))
             else:
@@ -272,7 +272,7 @@ def _fail_on_shared_names(ctx: orion.GenerateRulesContext, mode: str, generated:
             code = "duplicate-rule",
         )
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     mode = ctx.data.get("mode", "default")
     if mode in _NO_RULES_MODES:
         return
@@ -317,7 +317,7 @@ def _search_dirs(search: list[list[str]], packages: list[dict[str, typing.Any]])
                 dirs["" if d == "." else d] = True
     return sorted(dirs.keys())
 
-def _imports(ctx: orion.RuleContext, rule: orion.Rule):
+def _imports(ctx: generate.RuleContext, rule: generate.Rule):
     strip = rule.attr("strip_import_prefix")
     import_prefix = rule.attr("import_prefix")
     strip = strip if type(strip) == "string" else ""
@@ -326,13 +326,13 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
     for src in _attr_strings(rule, "srcs") or []:
         imp = paths.import_path(ctx.rel, src, strip, import_prefix)
         if imp != None:
-            imports.append(orion.ImportSpec("proto", imp))
-    return orion.Indexed(imports = imports)
+            imports.append(generate.ImportSpec("proto", imp))
+    return generate.Indexed(imports = imports)
 
-def _resolve_proto(ctx: orion.RuleContext, mode: str, imp: str) -> str | None:
+def _resolve_proto(ctx: generate.RuleContext, mode: str, imp: str) -> str | None:
     """Gazelle's `resolveProto`: an override, a known import, the index (or, where it has nothing, what the languages' `find` callbacks report, such as buf's), else the conventional label."""
     if not imp.endswith(".proto"):
-        ctx.report("info", "can't import non-proto: %s" % orion.go_quote(imp))
+        ctx.report("info", "can't import non-proto: %s" % generate.go_quote(imp))
         return None
     override = ctx.override("proto", imp)
     if override != None:
@@ -349,7 +349,7 @@ def _resolve_proto(ctx: orion.RuleContext, mode: str, imp: str) -> str | None:
     if not found:
         found = ctx.finders("proto", imp)
     if len(found) > 1:
-        ctx.report("info", "multiple rules (%s and %s) may be imported with %s from %s" % (found[0].label, found[1].label, orion.go_quote(imp), ctx.label))
+        ctx.report("info", "multiple rules (%s and %s) may be imported with %s from %s" % (found[0].label, found[1].label, generate.go_quote(imp), ctx.label))
         return None
     if len(found) == 1:
         return None if found[0].self_import else found[0].label
@@ -358,7 +358,7 @@ def _resolve_proto(ctx: orion.RuleContext, mode: str, imp: str) -> str | None:
         rel = ""
     return "//%s:%s" % (rel, rule_name([rel]))
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     imports = rule.private(IMPORTS_KEY)
     if imports == None:
         return
@@ -370,12 +370,12 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
             deps[ctx.relative(label)] = True
     rule.set_attr("deps", sorted(deps.keys()) if deps else None)
 
-def _find(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
+def _find(ctx: generate.RuleContext, lang: str, imp: generate.ImportSpec) -> list[generate.FindResult]:
     """Gazelle's proto `Find`: for Go, the Go package of a well-known proto."""
     if lang != "go" or imp.lang != "proto" or ctx.data.get("mode", "default") == "disable_global":
         return []
     label = KNOWN_GO_IMPORTS.get(imp.imp)
-    return [orion.FindResult(label)] if label != None else []
+    return [generate.FindResult(label)] if label != None else []
 
 # Where each symbol `@rules_proto//proto:defs.bzl` exported now comes from, under the protobuf module.
 _MOVED_SYMBOLS = {
@@ -387,7 +387,7 @@ _MOVED_SYMBOLS = {
     "proto_common": "bazel/common:proto_common.bzl",
 }
 
-def _fix(ctx: orion.FixContext) -> None:
+def _fix(ctx: generate.FixContext) -> None:
     """Gazelle's proto `Fix`: where `MODULE.bazel` depends on protobuf, load each symbol of the deprecated `@rules_proto//proto:defs.bzl` from protobuf instead."""
     protobuf = ctx.apparent_name("protobuf")
     if not protobuf:
@@ -403,13 +403,13 @@ def _fix(ctx: orion.FixContext) -> None:
             if moved != None:
                 f.add_load("@%s//%s" % (protobuf, moved), [sym], index = l.index)
             else:
-                ctx.report("info", "unknown symbol %s loaded from %s" % (orion.go_quote(sym), deprecated), path = f.path)
+                ctx.report("info", "unknown symbol %s loaded from %s" % (generate.go_quote(sym), deprecated), path = f.path)
 
-proto = orion.language(
+proto = generate.language(
     name = "proto",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "proto_library",
             loaded_from = "@protobuf//bazel:proto_library.bzl",
             match_attrs = ["srcs"],
@@ -419,14 +419,14 @@ proto = orion.language(
         ),
     ],
     directives = {
-        "proto": orion.directive.enum(MODES, gazelle_prefix = True),
-        "proto_group": orion.directive.string(gazelle_prefix = True),
-        "proto_strip_import_prefix": orion.directive.string(gazelle_prefix = True),
-        "proto_import_prefix": orion.directive.string(gazelle_prefix = True),
-        "proto_search": orion.directive.list(repeated = True, gazelle_prefix = True),
+        "proto": generate.directive.enum(MODES, gazelle_prefix = True),
+        "proto_group": generate.directive.string(gazelle_prefix = True),
+        "proto_strip_import_prefix": generate.directive.string(gazelle_prefix = True),
+        "proto_import_prefix": generate.directive.string(gazelle_prefix = True),
+        "proto_search": generate.directive.list(repeated = True, gazelle_prefix = True),
     },
-    sources = {"proto": orion.match.extensions(".proto")},
-    extract = {"info": orion.extract.proto_file()},
+    sources = {"proto": generate.match.extensions(".proto")},
+    extract = {"info": generate.extract.proto_file()},
     configure = _configure,
     fix = _fix,
     generate_rules = _generate_rules,

@@ -1,23 +1,23 @@
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel == "b":
-        ctx.targets.provide("//c:lib", [orion.Symbol("x", "t")])
+        ctx.targets.provide("//c:lib", [generate.Symbol("x", "t")])
     if ctx.rel == "e":
-        ctx.targets.provide("//d:lib", [orion.Symbol("x", "u")])
+        ctx.targets.provide("//d:lib", [generate.Symbol("x", "u")])
     if ctx.rel == "n":
-        ctx.targets.add("use", "use_t", attrs = {"dep": orion.Import("x", "t")})
-        ctx.targets.add("use", "use_u", attrs = {"dep": orion.Import("x", "u")})
+        ctx.targets.add("use", "use_t", attrs = {"dep": generate.Import("x", "t")})
+        ctx.targets.add("use", "use_u", attrs = {"dep": generate.Import("x", "u")})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-rb = orion.language(
+rb = generate.language(
     name = "rb",
     api = 0,
     kinds = [
-        orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
+        generate.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
     ],
     generate_rules = _generate_rules,
     resolve = _resolve,

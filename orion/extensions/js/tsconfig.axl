@@ -1,6 +1,6 @@
 """tsconfig.json files as aspect-gazelle's JS language reads them (`language/js/typescript`, Apache 2.0): parsing with `extends`, merging and `paths` expansion."""
 
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/paths.axl", "paths")
 load("./config.axl", "go_quote")
 
 _BOOLS = {

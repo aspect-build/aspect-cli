@@ -1,8 +1,8 @@
 """A `java_library` per `.java` file, tagged with each class it imports."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.java:
         ctx.targets.add(
             "java_library",
@@ -13,20 +13,20 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             },
         )
 
-java_test = orion.language(
+java_test = generate.language(
     name = "java_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "java_library",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
             resolve = ["deps"],
         ),
     ],
-    sources = {"java": orion.match.extensions(".java")},
+    sources = {"java": generate.match.extensions(".java")},
     extract = {
-        "imports": orion.extract.ast("java", "(import_declaration (scoped_identifier) @imp)", filter = "*.java"),
+        "imports": generate.extract.ast("java", "(import_declaration (scoped_identifier) @imp)", filter = "*.java"),
     },
     generate_rules = _generate_rules,
 )

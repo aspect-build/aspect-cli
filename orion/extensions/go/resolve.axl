@@ -2,7 +2,7 @@
 
 An error is `(code, message)`: the message Gazelle logs for an import it cannot resolve, and the failure code of its cause, None for `finding module path for import`, whose reference line depends on the host's `go` command."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("./config.axl", "config")
 load("./generate.axl", "generate_lib")
 load("./paths.axl", "paths")
@@ -36,7 +36,7 @@ _KNOWN_PREFIXES = [
 # The outcome of resolving an import that needs no dependency.
 _SKIP = "skip"
 
-def _is_extra_library(rule: orion.Rule) -> bool:
+def _is_extra_library(rule: generate.Rule) -> bool:
     if not rule.name.endswith("_gen"):
         return False
     return config.attr_string(rule, "importpath") in [
@@ -45,7 +45,7 @@ def _is_extra_library(rule: orion.Rule) -> bool:
         "github.com/golang/protobuf/ptypes",
     ]
 
-def _embed_labels(rule: orion.Rule) -> list[str]:
+def _embed_labels(rule: generate.Rule) -> list[str]:
     """The labels a Go rule embeds: `embed`, and a `go_proto_library`'s `proto` and `protos`."""
     out = []
     for key in ["embed", "protos"] if rule.kind == "go_proto_library" else ["embed"]:
@@ -57,15 +57,15 @@ def _embed_labels(rule: orion.Rule) -> list[str]:
         out.append(p if type(p) == "string" else "")
     return [e for e in out if e != ""]
 
-def imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
+def imports(ctx: generate.RuleContext, rule: generate.Rule) -> typing.Any:
     """Gazelle's Go `Imports`: a library by its `importpath`, with its embeds."""
     if not config.is_go_library(rule.kind) or _is_extra_library(rule):
         return None
     embeds = _embed_labels(rule)
     import_path = config.attr_string(rule, "importpath")
     if import_path == "":
-        return orion.Indexed(embeds = embeds)
-    return orion.Indexed(imports = [orion.ImportSpec("go", import_path)], embeds = embeds)
+        return generate.Indexed(embeds = embeds)
+    return generate.Indexed(imports = [generate.ImportSpec("go", import_path)], embeds = embeds)
 
 def _label_parts(label: str) -> tuple:
     """A label's repository, package and name; `@repo` alone is `@repo//:repo`."""
@@ -114,13 +114,13 @@ def _root(gc: dict[str, typing.Any], imp: str, static: bool) -> tuple:
             rest = paths.trim_prefix(imp, p)
             components = rest.split("/") if rest != "" else []
             if len(components) < missing:
-                return "", "", "", ("unresolved-import", "import path %s is shorter than the known prefix %s" % (orion.go_quote(imp), orion.go_quote(p)))
+                return "", "", "", ("unresolved-import", "import path %s is shorter than the known prefix %s" % (generate.go_quote(imp), generate.go_quote(p)))
             root = paths.join(p, *components[:missing])
             return root, config.repo_name(root), "", None
     root = _gopkg_in_root(imp)
     if root != None:
         return root, config.repo_name(root), "", None
-    return "", "", "", ("unresolved-import", "unrecognized import path %s" % orion.go_quote(imp))
+    return "", "", "", ("unresolved-import", "unrecognized import path %s" % generate.go_quote(imp))
 
 def _mod(gc: dict[str, typing.Any], imp: str) -> tuple:
     """`RemoteCache.Mod`: the known module providing an import path. Where Gazelle runs `go list` for an unknown one, the longest module the repository's `go.mod` requires that holds it answers, which is what `go list` finds for a required module; an import of no required module is an error."""
@@ -178,7 +178,7 @@ def _path_without_semver(p: str) -> str:
             return "/".join(parts[:i] + parts[i + 1:])
     return ""
 
-def _resolve_with_index_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) -> tuple:
+def _resolve_with_index_go(ctx: generate.RuleContext, gc: dict[str, typing.Any], imp: str) -> tuple:
     """Gazelle's `resolveWithIndexGo`: the best indexed library, preferring vendored ones nearer the importer; `(label, error)`, the label None when none is indexed."""
     _, from_pkg, _ = _label_parts(ctx.label)
     best = None
@@ -212,7 +212,7 @@ def _resolve_with_index_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], im
         elif (not vendored and best_vendored) or (vendored and len(root) < len(best_root)) or (repository_mode and best_protos and not protos):
             pass
         else:
-            error = ("ambiguous-import", "rule %s imports %s which matches multiple rules: %s and %s. # gazelle:resolve may be used to disambiguate" % (ctx.label, orion.go_quote(imp), best.label, m.label))
+            error = ("ambiguous-import", "rule %s imports %s which matches multiple rules: %s and %s. # gazelle:resolve may be used to disambiguate" % (ctx.label, generate.go_quote(imp), best.label, m.label))
     if error != None:
         return None, error
     if best == None:
@@ -221,13 +221,13 @@ def _resolve_with_index_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], im
         return _SKIP, None
     return best.label, None
 
-def _resolve_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) -> tuple:
+def _resolve_go(ctx: generate.RuleContext, gc: dict[str, typing.Any], imp: str) -> tuple:
     """Gazelle's `resolveGo`: `(label, error)`, the label `_SKIP` for an import that needs no dependency."""
     _, from_pkg, _ = _label_parts(ctx.label)
     if paths.is_local_import(imp):
         clean = paths.clean(paths.join(from_pkg, imp))
         if paths.is_local_import(clean):
-            return None, ("unresolved-import", "relative import path %s from %s points outside of repository" % (orion.go_quote(imp), orion.go_quote(from_pkg)))
+            return None, ("unresolved-import", "relative import path %s from %s points outside of repository" % (generate.go_quote(imp), generate.go_quote(from_pkg)))
         imp = paths.join(gc["prefix"], clean)
     if imp in STD_PACKAGES:
         return _SKIP, None
@@ -249,7 +249,7 @@ def _resolve_go(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) -> 
         return "//%s:%s" % (paths.join("vendor", imp), generate_lib.lib_name_by_convention(gc["nc"], imp, "")), None
     return _resolve_external(gc, imp)
 
-def _resolve_proto(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) -> tuple:
+def _resolve_proto(ctx: generate.RuleContext, gc: dict[str, typing.Any], imp: str) -> tuple:
     """Gazelle's Go `resolveProto`, for a `go_proto_library`'s proto imports."""
     if imp in _WELL_KNOWN_PROTOS:
         return _SKIP, None
@@ -258,7 +258,7 @@ def _resolve_proto(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) 
         return override, None
     found = ctx.find("proto", imp)
     if len(found) > 1:
-        return None, ("ambiguous-import", "multiple rules (%s and %s) may be imported with %s from %s" % (found[0].label, found[1].label, orion.go_quote(imp), ctx.label))
+        return None, ("ambiguous-import", "multiple rules (%s and %s) may be imported with %s from %s" % (found[0].label, found[1].label, generate.go_quote(imp), ctx.label))
     if len(found) == 1:
         return (_SKIP if found[0].self_import else found[0].label), None
     rel = paths.dir(imp)
@@ -269,7 +269,7 @@ def _resolve_proto(ctx: orion.RuleContext, gc: dict[str, typing.Any], imp: str) 
         rel = paths.join("vendor", rel)
     return "//%s:%s" % (rel, generate_lib.lib_name_by_convention(gc["nc"], imp, "")), None
 
-def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     """Gazelle's Go `Resolve`: `deps` from the rule's imports, platform-specific where they are."""
     imports = rule.private(generate_lib.GO_IMPORTS_KEY)
     if imports == None:

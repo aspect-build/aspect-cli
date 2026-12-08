@@ -1,8 +1,8 @@
-"""An Orion-only test language that generates `orion.Glob` values, which no reference generator has: the `orion-only` parity cases run with it (docs/orion/plan.md, Glob values).
+"""An Orion-only test language that generates `generate.Glob` values, which no reference generator has: the `orion-only` parity cases run with it (docs/orion/plan.md, Glob values).
 
 In each directory with a BUILD file whose `test_glob_srcs` directive (inherited, as every typed directive is) says so, it generates a `glob_lib` rule named `lib`, whose `srcs` the directive gives as a kind and its arguments, separated by spaces, each list comma-separated:
 
-- `glob <include> [<exclude>]`: `orion.Glob(include, exclude = exclude)`;
+- `glob <include> [<exclude>]`: `generate.Glob(include, exclude = exclude)`;
 - `glob_allow_empty <include> [<exclude>]`: the same with `allow_empty = True`;
 - `list <files>`: a plain list;
 - `empty`: `[]`;
@@ -11,12 +11,12 @@ In each directory with a BUILD file whose `test_glob_srcs` directive (inherited,
 - `off`, the default: nothing.
 """
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _items(s: str) -> list[str]:
     return [p for p in s.split(",") if p]
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     spec = (ctx.config.test_glob_srcs or "off").split(" ")
     kind, args = spec[0], spec[1:]
     if kind == "off" or ctx.build_file == None:
@@ -26,7 +26,7 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         return
     attrs = {}
     if kind == "glob" or kind == "glob_allow_empty":
-        attrs["srcs"] = orion.Glob(
+        attrs["srcs"] = generate.Glob(
             _items(args[0]),
             exclude = _items(args[1]) if len(args) > 1 else [],
             allow_empty = kind == "glob_allow_empty",
@@ -39,17 +39,17 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         fail("test_glob_srcs: unknown kind %r" % kind)
     ctx.targets.add("glob_lib", "lib", attrs = attrs)
 
-test_glob = orion.language(
+test_glob = generate.language(
     name = "test_glob",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "glob_lib",
             non_empty = ["srcs"],
             mergeable = ["srcs"],
         ),
     ],
-    directives = {"test_glob_srcs": orion.directive.string()},
+    directives = {"test_glob_srcs": generate.directive.string()},
     generate_rules = _generate_rules,
     generates_globs = True,
 )

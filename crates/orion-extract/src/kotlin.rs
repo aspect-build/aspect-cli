@@ -41,7 +41,7 @@ use crate::grammar::{self, Grammar, Source};
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.kotlin_file`.
+/// `generate.extract.kotlin_file`.
 pub struct KotlinFile;
 
 /// The reference's `parserQuery`, verbatim.

@@ -2,7 +2,7 @@
 //! deferred provider replaced by what it resolves to.
 //!
 //! A deferred provider is what `ctx.targets.provide` declares with an
-//! `orion.Import`: it provides whatever that import resolves to, resolved
+//! `generate.Import`: it provides whatever that import resolves to, resolved
 //! in the scope of the directory that declared it, so the same for every
 //! importer. The core resolves it with its own fixed chain, not the
 //! declaring language's `resolve`: for each of the import's candidates (the

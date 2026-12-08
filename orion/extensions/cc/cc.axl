@@ -1,6 +1,6 @@
 """Generates `cc_library`, `cc_binary`, `cc_test`, `cc_proto_library` and `cc_grpc_library` rules from C and C++ files and resolves their includes: a port of EngFlow's gazelle_cc 0.6.0 (Apache 2.0)."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("./config.axl", "config")
 load("./generate.axl", "generation")
 load("./resolve.axl", "BUILD_FILE_QUERY", _imports = "imports", _resolve = "resolve")
@@ -8,7 +8,7 @@ load("./resolve.axl", "BUILD_FILE_QUERY", _imports = "imports", _resolve = "reso
 def _rule_kind(name: str) -> typing.Any:
     """A rule of `ccRuleDefs`: its sources and deps merge, and a library's headers, prefixes and implementation deps too; resolved deps merge as gazelle_cc's `ccPlatformStringsExprs` does, a list plus a `select()` on any constraints."""
     if name == "cc_library":
-        return orion.kind(
+        return generate.kind(
             name = name,
             loaded_from = "@rules_cc//cc:defs.bzl",
             non_empty = ["srcs", "deps", "hdrs", "implementation_deps"],
@@ -16,7 +16,7 @@ def _rule_kind(name: str) -> typing.Any:
             resolve = ["deps", "implementation_deps"],
             select_merge = "any",
         )
-    return orion.kind(
+    return generate.kind(
         name = name,
         loaded_from = "@rules_cc//cc:defs.bzl",
         non_empty = ["srcs", "deps"],
@@ -25,16 +25,16 @@ def _rule_kind(name: str) -> typing.Any:
         select_merge = "any",
     )
 
-def _on_finish(ctx: orion.LifecycleContext) -> None:
+def _on_finish(ctx: generate.LifecycleContext) -> None:
     """gazelle_cc's `AfterResolvingDeps`: the line before the errors the run collected under `cc_parsing_errors error` and `cc_unresolved_deps error`, which the core logs next, coded so the run's diagnostics say it announced them."""
     if ctx.failing:
         ctx.report("info", "Found %d error(s):" % len(ctx.failing), code = "collected-errors")
 
-cc = orion.language(
+cc = generate.language(
     name = "cc",
     api = 0,
     kinds = [_rule_kind(k) for k in generation.CC_RULE_KINDS] + [
-        orion.kind(
+        generate.kind(
             name = "cc_proto_library",
             loaded_from = "@protobuf//bazel:cc_proto_library.bzl",
             match_attrs = ["deps"],
@@ -42,7 +42,7 @@ cc = orion.language(
             mergeable = ["deps"],
             resolve = ["deps"],
         ),
-        orion.kind(
+        generate.kind(
             name = "cc_grpc_library",
             loaded_from = "@grpc//bazel:cc_grpc_library.bzl",
             workspace_repo = "com_github_grpc_grpc",
@@ -53,7 +53,7 @@ cc = orion.language(
     ],
     directives = config.DIRECTIVES,
     sources = {
-        "cc": orion.match.globs(
+        "cc": generate.match.globs(
             "*.[cC]",
             "*.[cC][cC]",
             "*.[cC][pP][pP]",
@@ -67,9 +67,9 @@ cc = orion.language(
         ),
     },
     extract = {
-        "info": orion.extract.c_preprocess(),
-        "indexfile": orion.extract.jsonc(filter = "*.json"),
-        "build": orion.extract.ast("starlark", BUILD_FILE_QUERY, filter = "{BUILD,BUILD.bazel}"),
+        "info": generate.extract.c_preprocess(),
+        "indexfile": generate.extract.jsonc(filter = "*.json"),
+        "build": generate.extract.ast("starlark", BUILD_FILE_QUERY, filter = "{BUILD,BUILD.bazel}"),
     },
     configure = config.configure,
     generate_rules = generation.generate_rules,

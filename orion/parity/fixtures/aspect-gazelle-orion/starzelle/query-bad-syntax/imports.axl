@@ -1,10 +1,10 @@
 """An `x_lib` per `.js` file, with `deps` from a malformed tree-sitter query, so the extension fails to load and the BUILD file stays as it is."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.js:
         stem = src.path[:src.path.rindex(".")]
         ctx.targets.add(
@@ -12,28 +12,28 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             paths.base(stem) + "_lib",
             attrs = {
                 "srcs": [src.path],
-                "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
+                "deps": [generate.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
             },
-            provides = [orion.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+            provides = [generate.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-jsq_test = orion.language(
+jsq_test = generate.language(
     name = "jsq_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "x_lib",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
             resolve = ["deps"],
         ),
     ],
-    sources = {"js": orion.match.extensions(".js")},
+    sources = {"js": generate.match.extensions(".js")},
     extract = {
-        "imports": orion.extract.ast("typescript", "(import_ statement ( @foo", filter = "**/*.js"),
+        "imports": generate.extract.ast("typescript", "(import_ statement ( @foo", filter = "**/*.js"),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

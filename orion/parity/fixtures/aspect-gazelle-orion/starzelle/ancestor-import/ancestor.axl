@@ -1,49 +1,49 @@
 """A `cfg_provider` where `.cfg` files are, a `self_rule` where `.self` files are, and a `cfg_consumer` in every directory, each importing the nearest `config` up the tree."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
 _PROVIDER = "cfg-test"
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.sources.default:
         ctx.targets.add(
             "cfg_provider",
             "config",
             attrs = {},
-            provides = [orion.Symbol(_PROVIDER, paths.join(ctx.rel, "config"))],
+            provides = [generate.Symbol(_PROVIDER, paths.join(ctx.rel, "config"))],
         )
     if ctx.sources.self:
         ctx.targets.add(
             "self_rule",
             "self_rule",
-            attrs = {"self_cfg": orion.Import(_PROVIDER, "self_id", ancestor = True, optional = True)},
-            provides = [orion.Symbol(_PROVIDER, paths.join(ctx.rel, "self_id"))],
+            attrs = {"self_cfg": generate.Import(_PROVIDER, "self_id", ancestor = True, optional = True)},
+            provides = [generate.Symbol(_PROVIDER, paths.join(ctx.rel, "self_id"))],
         )
     ctx.targets.add(
         "cfg_consumer",
         "consumer",
         attrs = {
-            "cfg": orion.Import(_PROVIDER, "config", ancestor = True),
-            "missing": orion.Import(_PROVIDER, "no-such-symbol", ancestor = True, optional = True),
+            "cfg": generate.Import(_PROVIDER, "config", ancestor = True),
+            "missing": generate.Import(_PROVIDER, "no-such-symbol", ancestor = True, optional = True),
         },
     )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-orion_language = orion.language(
+orion_language = generate.language(
     name = "orion",
     api = 0,
     kinds = [
-        orion.kind(name = "cfg_provider", loaded_from = "@ancestor-test//:rules.bzl"),
-        orion.kind(name = "cfg_consumer", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["cfg", "missing"]),
-        orion.kind(name = "self_rule", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["self_cfg"]),
+        generate.kind(name = "cfg_provider", loaded_from = "@ancestor-test//:rules.bzl"),
+        generate.kind(name = "cfg_consumer", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["cfg", "missing"]),
+        generate.kind(name = "self_rule", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["self_cfg"]),
     ],
     sources = {
-        "default": orion.match.extensions(".cfg"),
-        "self": orion.match.extensions(".self"),
+        "default": generate.match.extensions(".cfg"),
+        "self": generate.match.extensions(".self"),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

@@ -1,9 +1,9 @@
 """An `outdirs_consumer` at the root depending on a `ts_project`'s compiled outputs and declarations by their paths."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     ctx.targets.add(
@@ -11,22 +11,22 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         "consumer",
         attrs = {
             "deps": [
-                orion.Import("js", "lib/dist/lib"),
-                orion.Import("js", "lib/dist/lib.js"),
-                orion.Import("js", "lib/types/lib"),
-                orion.Import("js", "lib/types/lib.d.ts"),
+                generate.Import("js", "lib/dist/lib"),
+                generate.Import("js", "lib/dist/lib.js"),
+                generate.Import("js", "lib/types/lib"),
+                generate.Import("js", "lib/types/lib.d.ts"),
             ],
         },
     )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-outdirs_consumer = orion.language(
+outdirs_consumer = generate.language(
     name = "outdirs_consumer",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "outdirs_consumer",
             loaded_from = "//bazel:defs.bzl",
             non_empty = ["deps"],

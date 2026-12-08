@@ -1,10 +1,10 @@
 """Queries each `.yaml` file with a malformed yq query, so the extension fails to load."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_yaml_test = orion.language(
+bad_yaml_test = generate.language(
     name = "bad_yaml_test",
     api = 0,
-    sources = {"yaml": orion.match.extensions(".yaml")},
-    extract = {"x": orion.extract.yaml("(.a")},
+    sources = {"yaml": generate.match.extensions(".yaml")},
+    extract = {"x": generate.extract.yaml("(.a")},
 )

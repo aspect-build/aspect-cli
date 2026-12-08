@@ -88,7 +88,7 @@ fn options(root: &Path) -> Options {
     Options {
         work_dir: root.to_path_buf(),
         repo_root: Some(root.to_path_buf()),
-        log_prefix: "orion: ".into(),
+        log_prefix: "generate: ".into(),
         jobs: 1,
         ..Options::default()
     }
@@ -285,15 +285,15 @@ fn a_run_that_could_not_read_every_build_file_writes_no_directive() {
 fn a_migration_that_could_not_write_every_file_writes_no_directive() {
     let (_dir, specs) = inline_language(
         r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
-    ctx.targets.add("glob_lib", "lib", attrs = {"srcs": orion.Glob(["*.txt"])})
+    ctx.targets.add("glob_lib", "lib", attrs = {"srcs": generate.Glob(["*.txt"])})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
+    kinds = [generate.kind(name = "glob_lib", mergeable = ["srcs"])],
     generate_rules = _generate_rules,
     generates_globs = True,
 )
@@ -313,8 +313,9 @@ lang = orion.language(
         out.stderr
     );
     assert!(
-        out.stderr
-            .contains("orion:   the run could not write every file: fix the errors logged above"),
+        out.stderr.contains(
+            "generate:   the run could not write every file: fix the errors logged above"
+        ),
         "{}",
         out.stderr
     );
@@ -389,12 +390,12 @@ fn a_migration_marks_a_file_it_does_not_regenerate_without_reformatting_it() {
 
     let (_dir, specs) = inline_language(
         r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs", "data"])],
+    kinds = [generate.kind(name = "glob_lib", mergeable = ["srcs", "data"])],
     generate_rules = lambda ctx: None,
     generates_globs = True,
 )
@@ -473,12 +474,12 @@ fn repo_linking_out() -> (tempfile::TempDir, tempfile::TempDir, PathBuf, String)
 /// The log of a migration that withholds the directive for `reasons`.
 fn withheld(reasons: &[String]) -> String {
     let mut out =
-        "orion: not writing # aspect:glob_ownership generator, so every glob stays the user's:\n"
+        "generate: not writing # aspect:glob_ownership generator, so every glob stays the user's:\n"
             .to_owned();
     for r in reasons {
-        out.push_str(&format!("orion:   {r}\n"));
+        out.push_str(&format!("generate:   {r}\n"));
     }
-    out + "orion: then run again over the whole repository\n"
+    out + "generate: then run again over the whole repository\n"
 }
 
 #[test]
@@ -627,7 +628,7 @@ fn with_the_directive_the_generator_owns_globs() {
 fn the_ownership_query_answers_as_the_merge_does() {
     let (_dir, specs) = inline_language(
         r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     if ctx.build_file == None:
@@ -636,10 +637,10 @@ def _generate_rules(ctx):
         o = r.ownership("srcs")
         print("%s %s %s" % (ctx.rel, o.state, o.kept_by))
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
+    kinds = [generate.kind(name = "glob_lib", mergeable = ["srcs"])],
     generate_rules = _generate_rules,
     generates_globs = True,
 )
@@ -680,15 +681,15 @@ fn a_glob_of_a_merged_attribute_needs_the_declaration() {
     let src = |declared: &str| {
         format!(
             r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
-    ctx.targets.add("glob_lib", "lib", attrs = {{"srcs": orion.Glob(["*.txt"]), "data": orion.Glob(["*.md"])}})
+    ctx.targets.add("glob_lib", "lib", attrs = {{"srcs": generate.Glob(["*.txt"]), "data": generate.Glob(["*.md"])}})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
+    kinds = [generate.kind(name = "glob_lib", mergeable = ["srcs"])],
     generate_rules = _generate_rules,{declared}
 )
 "#
@@ -700,7 +701,7 @@ lang = orion.language(
     assert_eq!(out.exit_code, 1);
     assert_eq!(
         out.stderr,
-        "orion: : critical: lang: rule \"lib\" of kind \"glob_lib\": attribute \"srcs\", which the kind merges, is an orion.Glob; declare the language with generates_globs = True\n"
+        "generate: : critical: lang: rule \"lib\" of kind \"glob_lib\": attribute \"srcs\", which the kind merges, is an generate.Glob; declare the language with generates_globs = True\n"
     );
     assert!(!root.join("BUILD.bazel").exists());
     let (_dir, specs) = inline_language(&src("\n    generates_globs = True,"));

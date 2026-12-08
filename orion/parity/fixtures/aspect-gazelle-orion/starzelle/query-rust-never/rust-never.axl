@@ -1,8 +1,8 @@
 """A `rust_library` per `.rs` file, tagged with each function that returns `!`."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.rs:
         ctx.targets.add(
             "rust_library",
@@ -13,20 +13,20 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             },
         )
 
-rust_never_test = orion.language(
+rust_never_test = generate.language(
     name = "rust_never_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "rust_library",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
             resolve = ["deps"],
         ),
     ],
-    sources = {"rs": orion.match.extensions(".rs")},
+    sources = {"rs": generate.match.extensions(".rs")},
     extract = {
-        "never_fns": orion.extract.ast(
+        "never_fns": generate.extract.ast(
             "rust",
             """
                 (function_item

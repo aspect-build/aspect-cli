@@ -1,11 +1,11 @@
 """A language whose `configure` fails the run."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     fail("no prepare for you!")
 
-errors = orion.language(
+errors = generate.language(
     name = "errors",
     api = 0,
     configure = _configure,

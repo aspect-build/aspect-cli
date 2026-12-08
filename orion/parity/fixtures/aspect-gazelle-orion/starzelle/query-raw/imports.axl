@@ -1,9 +1,9 @@
 """An `r_lib` per `.r` file, with `deps` from the lines of its content."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.r:
         stem = src.path.removesuffix(".r")
         ctx.targets.add(
@@ -11,27 +11,27 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             stem + "_lib",
             attrs = {
                 "srcs": [src.path],
-                "deps": [orion.Import("r", line, src = src.path) for line in src.extracted.imports.split("\n") if line != ""],
+                "deps": [generate.Import("r", line, src = src.path) for line in src.extracted.imports.split("\n") if line != ""],
             },
-            provides = [orion.Symbol("r", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+            provides = [generate.Symbol("r", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-raw_test = orion.language(
+raw_test = generate.language(
     name = "raw_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "r_lib",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
             resolve = ["deps"],
         ),
     ],
-    sources = {"r": orion.match.extensions(".r")},
-    extract = {"imports": orion.extract.raw(filter = "*.r")},
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"imports": generate.extract.raw(filter = "*.r")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )

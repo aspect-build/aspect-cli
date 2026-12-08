@@ -1,9 +1,9 @@
 """A language whose source matcher takes values that are not glob strings, which fails when the extension loads."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_prepareresult_bool = orion.language(
+bad_prepareresult_bool = generate.language(
     name = "bad_prepareresult_bool",
     api = 0,
-    sources = {"default": orion.match.globs(True, 3, [4])},
+    sources = {"default": generate.match.globs(True, 3, [4])},
 )

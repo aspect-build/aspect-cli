@@ -6,7 +6,7 @@ reaches, and the file is classified as a header, a library source, a
 binary source (one with `main`) or a test source.
 """
 
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/paths.axl", "paths")
 load("./config.axl", "config")
 
 SOURCE_EXTENSIONS = [".c", ".cc", ".cpp", ".cxx", ".c++", ".S"]

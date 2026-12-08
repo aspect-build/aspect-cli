@@ -104,7 +104,7 @@ fn options(root: &Path) -> Options {
     Options {
         work_dir: root.to_path_buf(),
         repo_root: Some(root.to_path_buf()),
-        log_prefix: "orion: ".into(),
+        log_prefix: "generate: ".into(),
         jobs: 1,
         ..Options::default()
     }
@@ -344,14 +344,14 @@ fn messages_quote_as_their_references_go_does() {
                 ),
             ],
             0,
-            "\norion: unknown naming convention \"\u{e9}\\u20c1\"\n",
+            "\ngenerate: unknown naming convention \"\u{e9}\\u20c1\"\n",
             &[],
         ),
         (
             &bzl,
             vec![("a/a.bzl", "load(\":missing.bzl\", \"x\")\n")],
             0,
-            "\norion: //a: \":missing.bzl\" (//a:missing.bzl) was not found in dependency index.",
+            "\ngenerate: //a: \":missing.bzl\" (//a:missing.bzl) was not found in dependency index.",
             &[],
         ),
     ];
@@ -410,13 +410,13 @@ fn cc_logs_the_errors_of_a_run_in_one_block() {
     assert_eq!(
         out.stderr,
         format!(
-            "orion: //d: {missing} - '#include \"missing_d.h\"' at d/d.cc:1\n\
-             orion: Found 5 error(s):\n\
-             orion:   {root}/a/bad.cc:{parse}\n\
-             orion:   {root}/c/c.cc:{parse}\n\
-             orion:   //a/sub: {missing} - '#include \"missing_sub.h\"' at a/sub/s.cc:1\n\
-             orion:   //a: {missing} - '#include \"missing_a.h\"' at a/a.cc:1\n\
-             orion:   //b:main: {missing} - '#include \"missing_b.h\"' at b/main.cc:1\n"
+            "generate: //d: {missing} - '#include \"missing_d.h\"' at d/d.cc:1\n\
+             generate: Found 5 error(s):\n\
+             generate:   {root}/a/bad.cc:{parse}\n\
+             generate:   {root}/c/c.cc:{parse}\n\
+             generate:   //a/sub: {missing} - '#include \"missing_sub.h\"' at a/sub/s.cc:1\n\
+             generate:   //a: {missing} - '#include \"missing_a.h\"' at a/a.cc:1\n\
+             generate:   //b:main: {missing} - '#include \"missing_b.h\"' at b/main.cc:1\n"
         )
     );
     for dir in ["a", "a/sub", "b", "c", "d"] {
@@ -427,7 +427,7 @@ fn cc_logs_the_errors_of_a_run_in_one_block() {
 #[test]
 fn generate_sees_its_directory_name_other_directories_and_alias_kinds() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     if ctx.rel != "":
@@ -442,10 +442,10 @@ def _generate_rules(ctx):
         "plain": ctx.alias_kind("info") == None,
     })
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "info", mergeable = ["regular", "subdirs", "nested", "missing", "alias", "plain"])],
+    kinds = [generate.kind(name = "info", mergeable = ["regular", "subdirs", "nested", "missing", "alias", "plain"])],
     generate_rules = _generate_rules,
 )
 "#,
@@ -483,7 +483,7 @@ lang = orion.language(
 #[test]
 fn dir_names_the_build_file_the_walk_found() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     if ctx.rel != "":
@@ -495,10 +495,10 @@ def _generate_rules(ctx):
         "none": ctx.dir("c").build_file_name == None,
     })
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "info", mergeable = ["own", "a", "custom", "none"])],
+    kinds = [generate.kind(name = "info", mergeable = ["own", "a", "custom", "none"])],
     generate_rules = _generate_rules,
 )
 "#,
@@ -532,17 +532,17 @@ lang = orion.language(
 #[test]
 fn source_groups_skip_build_files_and_glob_excludes() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     all = [s.path for s in ctx.sources.all]
     if all:
         ctx.targets.add("filegroup", "all", attrs = {"srcs": all})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    sources = {"all": orion.match.globs("**/*", exclude = ["**/*.gen"])},
+    sources = {"all": generate.match.globs("**/*", exclude = ["**/*.gen"])},
     generate_rules = _generate_rules,
 )
 "#,
@@ -733,7 +733,7 @@ fn paths_join_a_linked_working_directory_as_gazelle_joins_them() {
 /// what `report.txt` names: a coded `info` line about a file and a coded
 /// warning; that fails a directory holding `bad.src`; and whose `resolve`
 /// reports an error.
-const DIAGNOSING: &str = r#"load("@orion//orion.axl", "orion")
+const DIAGNOSING: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = sorted([s.path for s in ctx.sources.src])
@@ -749,11 +749,11 @@ def _generate_rules(ctx):
 def _resolve(ctx, rule):
     ctx.report("error", "resolved", code = "resolved")
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "data"])],
-    sources = {"src": orion.match.extensions(".src")},
+    kinds = [generate.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "data"])],
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )
@@ -879,7 +879,7 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
 
 /// A language whose `resolve` reports an error of severity `failing` for
 /// each `<name>.bad` source and gives the rule a dep for each other.
-const FAILING: &str = r#"load("@orion//orion.axl", "orion")
+const FAILING: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -895,11 +895,11 @@ def _resolve(ctx, rule):
             deps.append("//dep:" + s.removesuffix(".src"))
     rule.set_attr("deps", deps)
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", mergeable = ["srcs"], resolve = ["deps"])],
-    sources = {"src": orion.match.extensions(".src", ".bad")},
+    kinds = [generate.kind(name = "lib", mergeable = ["srcs"], resolve = ["deps"])],
+    sources = {"src": generate.match.extensions(".src", ".bad")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )
@@ -933,7 +933,7 @@ fn a_failing_error_writes_every_file_then_fails_the_run() {
         assert_eq!(out.exit_code, 1, "strict = {strict}: {}", out.stderr);
         assert_eq!(out.failure_codes, codes(&["lang/bad-source"]));
         assert!(
-            out.stderr.contains("orion: //a: cannot resolve x.bad\n"),
+            out.stderr.contains("generate: //a: cannot resolve x.bad\n"),
             "logged as a plain line: {}",
             out.stderr
         );
@@ -953,7 +953,7 @@ fn a_failing_error_writes_every_file_then_fails_the_run() {
         assert_eq!(out.exit_code, 1, "{}", out.stderr);
         assert_eq!(out.failure_codes, codes(&["core/diff", "lang/bad-source"]));
         assert!(
-            out.stderr.contains("orion: //a: cannot resolve x.bad\n"),
+            out.stderr.contains("generate: //a: cannot resolve x.bad\n"),
             "a diff does not fail the run so that held errors go: {}",
             out.stderr
         );
@@ -971,7 +971,7 @@ fn a_failing_error_writes_every_file_then_fails_the_run() {
 #[test]
 fn failing_errors_are_logged_together_after_on_finish() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -990,11 +990,11 @@ def _resolve(ctx, rule):
 def _on_finish(ctx):
     ctx.report("info", "Found %d error(s):" % len(ctx.failing))
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", mergeable = ["srcs"])],
-    sources = {"src": orion.match.extensions(".src", ".bad")},
+    kinds = [generate.kind(name = "lib", mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".src", ".bad")},
     generate_rules = _generate_rules,
     resolve = _resolve,
     on_finish = _on_finish,
@@ -1016,21 +1016,21 @@ lang = orion.language(
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
     assert_eq!(
         out.stderr,
-        "orion: resolved //a/sub\n\
-         orion: resolved //a\n\
-         orion: resolved //b\n\
-         orion: Found 4 error(s):\n\
-         orion:   generate a/sub/y.bad\n\
-         orion:   generate a/x.bad\n\
-         orion:   resolve //a/sub y.bad\n\
-         orion:   resolve //a x.bad\n"
+        "generate: resolved //a/sub\n\
+         generate: resolved //a\n\
+         generate: resolved //b\n\
+         generate: Found 4 error(s):\n\
+         generate:   generate a/sub/y.bad\n\
+         generate:   generate a/x.bad\n\
+         generate:   resolve //a/sub y.bad\n\
+         generate:   resolve //a x.bad\n"
     );
 }
 
 /// The callbacks of [`holding_languages`]: `generate_rules` holds an error of
 /// severity failing for every `.bad` file, and `on_finish` reports how many
 /// it sees, after failing or reporting an error in its variants.
-const HOLDING_LANGUAGES: &str = r#"load("@orion//orion.axl", "orion")
+const HOLDING_LANGUAGES: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     for s in ctx.sources.src:
@@ -1047,10 +1047,10 @@ def _error_on_finish(ctx):
     _on_finish(ctx)
 
 def _language(name, on_finish):
-    return orion.language(
+    return generate.language(
         name = name,
         api = 0,
-        sources = {"src": orion.match.extensions(".bad")},
+        sources = {"src": generate.match.extensions(".bad")},
         generate_rules = _generate_rules,
         on_finish = on_finish,
     )
@@ -1107,7 +1107,7 @@ fn a_failed_run_logs_no_held_failing_errors() {
     assert_eq!(
         out.stderr,
         format!(
-            "orion: {}/zz/BUILD.bazel:3:1: syntax error near EOF\n",
+            "generate: {}/zz/BUILD.bazel:3:1: syntax error near EOF\n",
             root.display()
         )
     );
@@ -1125,11 +1125,11 @@ fn a_failed_run_logs_no_held_failing_errors() {
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
     assert!(
         out.stderr
-            .contains("orion: : criticallanguage `first`: on_finish failed"),
+            .contains("generate: : criticallanguage `first`: on_finish failed"),
         "{}",
         out.stderr
     );
-    for absent in ["generate", "Found"] {
+    for absent in ["generate a/x.bad", "generate b/y.bad", "Found"] {
         assert!(!out.stderr.contains(absent), "{absent}: {}", out.stderr);
     }
     assert!(
@@ -1161,10 +1161,10 @@ fn an_on_finish_error_under_strict_lets_every_language_finish() {
         },
     );
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
-    let found = "Found 2 error(s):\norion:   generate a/x.bad\norion:   generate b/y.bad\n";
+    let found = "Found 2 error(s):\ngenerate:   generate a/x.bad\ngenerate:   generate b/y.bad\n";
     assert_eq!(
         out.stderr,
-        format!("orion: on_finish error\norion: {found}orion: {found}")
+        format!("generate: on_finish error\ngenerate: {found}generate: {found}")
     );
 }
 
@@ -1196,7 +1196,7 @@ const CC_UNRESOLVED_ONLY: &[(&str, &str)] = &[
 /// `EPERM`), and a diff that cannot write its patch file, named by the
 /// flag's path joined to the working directory and cleaned, through a link
 /// the working directory is named by. The pinned `gazelle -strict` logs
-/// the same lines (`gazelle: ` for `orion: `).
+/// the same lines (`gazelle: ` for `generate: `).
 #[test]
 fn a_write_error_under_strict_still_logs_the_held_errors() {
     use std::os::unix::fs::PermissionsExt;
@@ -1204,14 +1204,14 @@ fn a_write_error_under_strict_still_logs_the_held_errors() {
     let block = |error: &str| {
         let missing = "could not find a library providing header";
         format!(
-            "orion: //d: {missing} - '#include \"missing_d.h\"' at d/d.cc:1\n\
-             orion: {error}\n\
-             orion: Found 5 error(s):\n\
-             orion:   //a/sub: {missing} - '#include \"missing_sub.h\"' at a/sub/s.cc:1\n\
-             orion:   //a: {missing} - '#include \"missing_a_h.h\"' at a/a.h:1\n\
-             orion:   //a: {missing} - '#include \"missing_a_cc.h\"' at a/a.cc:2\n\
-             orion:   //a:a_test: {missing} - '#include \"missing_test.h\"' at a/a_test.cc:1\n\
-             orion:   //b:main: {missing} - '#include \"missing_b.h\"' at b/main.cc:1\n"
+            "generate: //d: {missing} - '#include \"missing_d.h\"' at d/d.cc:1\n\
+             generate: {error}\n\
+             generate: Found 5 error(s):\n\
+             generate:   //a/sub: {missing} - '#include \"missing_sub.h\"' at a/sub/s.cc:1\n\
+             generate:   //a: {missing} - '#include \"missing_a_h.h\"' at a/a.h:1\n\
+             generate:   //a: {missing} - '#include \"missing_a_cc.h\"' at a/a.cc:2\n\
+             generate:   //a:a_test: {missing} - '#include \"missing_test.h\"' at a/a_test.cc:1\n\
+             generate:   //b:main: {missing} - '#include \"missing_b.h\"' at b/main.cc:1\n"
         )
     };
     let strict = |root: &Path| Options {
@@ -1336,11 +1336,11 @@ fn a_gitignore_file_that_cannot_be_read_is_printed_and_logged_as_aspect_gazelle_
 #[test]
 fn a_failing_callback_is_critical() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 def _generate_rules(ctx):
     print("about to fail in " + ctx.rel)
     fail("boom")
-lang = orion.language(name = "lang", api = 0, generate_rules = _generate_rules)
+lang = generate.language(name = "lang", api = 0, generate_rules = _generate_rules)
 "#,
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -1362,7 +1362,7 @@ lang = orion.language(name = "lang", api = 0, generate_rules = _generate_rules)
 #[test]
 fn failure_codes_name_the_causes_a_language_gives() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 def _generate_rules(ctx):
     if ctx.rel == "warn":
         ctx.report("warning", "just a warning", code = "harmless")
@@ -1378,7 +1378,7 @@ def _generate_rules(ctx):
         fail("two causes", code = ["second-cause", "first-cause"])
     if ctx.rel == "invalid":
         fail("no", code = "Not_A_Code")
-lang = orion.language(name = "lang", api = 0, generate_rules = _generate_rules)
+lang = generate.language(name = "lang", api = 0, generate_rules = _generate_rules)
 "#,
     );
     for (dir, strict, exit, want, message) in [
@@ -1447,14 +1447,14 @@ lang = orion.language(name = "lang", api = 0, generate_rules = _generate_rules)
 #[test]
 fn a_failing_configure_stops_the_run_before_generate() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 def _configure(ctx):
     print("configuring " + ctx.rel)
     if ctx.rel == "b":
         fail("boom")
 def _generate_rules(ctx):
     print("generating " + ctx.rel)
-lang = orion.language(name = "lang", api = 0, configure = _configure, generate_rules = _generate_rules)
+lang = generate.language(name = "lang", api = 0, configure = _configure, generate_rules = _generate_rules)
 "#,
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -1476,7 +1476,7 @@ lang = orion.language(name = "lang", api = 0, configure = _configure, generate_r
     assert!(!root.join("BUILD.bazel").exists());
 }
 
-const LIBRARY: &str = r#"load("@orion//orion.axl", "orion")
+const LIBRARY: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -1485,26 +1485,26 @@ def _generate_rules(ctx):
     deps = []
     for s in srcs:
         if s.startswith("use_"):
-            deps.append(orion.Import("lang", s.removeprefix("use_").removesuffix(".src")))
+            deps.append(generate.Import("lang", s.removeprefix("use_").removesuffix(".src")))
     name = ctx.rel.split("/")[-1] if ctx.rel else "root"
     ctx.targets.add(
         "lib",
         name,
         attrs = {"srcs": srcs, "deps": deps},
-        provides = [orion.Symbol("lang", name)],
+        provides = [generate.Symbol("lang", name)],
     )
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(
+    kinds = [generate.kind(
         name = "lib",
         loaded_from = "@rules_lang//:defs.bzl",
         non_empty = ["srcs"],
         mergeable = ["srcs"],
         resolve = ["deps"],
     )],
-    sources = {"src": orion.match.extensions(".src")},
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
 )
 "#;
@@ -1580,28 +1580,28 @@ lib(
 #[test]
 fn ctx_find_failures_name_their_cause() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+        r#"load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
 def _generate_rules(ctx):
     for f in ctx.sources.src:
         name, ext = f.path.rsplit(".", 1)
         if ext == "lib":
-            ctx.targets.add("lib", name + "_" + ctx.rel, provides = [orion.Symbol("x", name)])
+            ctx.targets.add("lib", name + "_" + ctx.rel, provides = [generate.Symbol("x", name)])
         elif ext == "reexport":
             sym, lang, imp = name.split("--")
-            ctx.targets.provide(orion.Import(lang, imp), [orion.Symbol("y", sym)])
+            ctx.targets.provide(generate.Import(lang, imp), [generate.Symbol("y", sym)])
         else:
-            ctx.targets.add("use", "use_" + name, attrs = {"dep": orion.Import("y", name)})
+            ctx.targets.add("use", "use_" + name, attrs = {"dep": generate.Import("y", name)})
 
 def _resolve(ctx, rule):
     resolution.resolve_rule(ctx, rule)
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib"), orion.kind(name = "use", resolve = ["dep"])],
-    sources = {"src": orion.match.extensions(".lib", ".reexport", ".use")},
+    kinds = [generate.kind(name = "lib"), generate.kind(name = "use", resolve = ["dep"])],
+    sources = {"src": generate.match.extensions(".lib", ".reexport", ".use")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )
@@ -1681,7 +1681,7 @@ fn map_kind_renames_rules_and_loads_the_replacement() {
 /// Generates a `lib` named `n` from a directory's `.src` files, and a
 /// `report` whose `state` is what the ownership query says the merge does
 /// with the `assets` of the existing rule named `n`.
-const OWNERSHIP_REPORTER: &str = r#"load("@orion//orion.axl", "orion")
+const OWNERSHIP_REPORTER: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -1692,14 +1692,14 @@ def _generate_rules(ctx):
         if r.name == "n":
             ctx.targets.add("report", "report", attrs = {"state": r.ownership("assets").state})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
     kinds = [
-        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "assets"]),
-        orion.kind(name = "report", mergeable = ["state"]),
+        generate.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "assets"]),
+        generate.kind(name = "report", mergeable = ["state"]),
     ],
-    sources = {"src": orion.match.extensions(".src")},
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
 )
 "#;
@@ -1773,7 +1773,7 @@ fn the_ownership_query_follows_map_kind_chains_as_the_merge_does() {
 /// Generates a `bin` named `n` from a directory's `.src` files, asking for
 /// the existing rule's kind to change, and with a `lacks.marker` file in the
 /// directory saying `bin` lacks `assets`.
-const KIND_CHANGER: &str = r#"load("@orion//orion.axl", "orion")
+const KIND_CHANGER: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -1782,14 +1782,14 @@ def _generate_rules(ctx):
     lacks = ["assets"] if "lacks.marker" in ctx.files.regular else []
     ctx.targets.add("bin", "n", attrs = {"srcs": srcs}, change_kind = True, lacks = lacks)
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
     kinds = [
-        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "assets", "opt"]),
-        orion.kind(name = "bin", non_empty = ["srcs"], mergeable = ["srcs"]),
+        generate.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs", "assets", "opt"]),
+        generate.kind(name = "bin", non_empty = ["srcs"], mergeable = ["srcs"]),
     ],
-    sources = {"src": orion.match.extensions(".src")},
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
 )
 "#;
@@ -1895,7 +1895,7 @@ fn a_kind_change_follows_map_kind_and_alias_kind_and_a_refusal_writes_nothing() 
 /// Generates a `lib` named `n` from a directory's `.src` files, renamed by
 /// the `map_kind_key` `lib:unit` (`lib:other` with an `other.marker` file),
 /// and marks it empty, asking for a kind change, when there are none.
-const KEYED: &str = r#"load("@orion//orion.axl", "orion")
+const KEYED: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -1905,11 +1905,11 @@ def _generate_rules(ctx):
     else:
         ctx.targets.empty("lib", "n", map_kind_key = key, change_kind = True)
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", loaded_from = "//:lib.bzl", non_empty = ["srcs"], mergeable = ["srcs"], qualified_map_kind = True)],
-    sources = {"src": orion.match.extensions(".src")},
+    kinds = [generate.kind(name = "lib", loaded_from = "//:lib.bzl", non_empty = ["srcs"], mergeable = ["srcs"], qualified_map_kind = True)],
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
 )
 "#;
@@ -2120,16 +2120,16 @@ fn a_parallel_run_gives_what_a_serial_run_gives() {
 #[test]
 fn aspect_prefix_reads_every_directive_and_gazelle_only_reference_ones() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 def _generate_rules(ctx):
     ctx.targets.add("x", "x", attrs = {"orion_only": ctx.config.orion_only, "shared": ctx.config.shared})
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "x", mergeable = ["orion_only", "shared"])],
+    kinds = [generate.kind(name = "x", mergeable = ["orion_only", "shared"])],
     directives = {
-        "orion_only": orion.directive.string(default = "unset"),
-        "shared": orion.directive.string(default = "unset", gazelle_prefix = True),
+        "orion_only": generate.directive.string(default = "unset"),
+        "shared": generate.directive.string(default = "unset", gazelle_prefix = True),
     },
     generate_rules = _generate_rules,
 )
@@ -2162,7 +2162,7 @@ lang = orion.language(
     let b = std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap();
     assert!(b.contains("orion_only = \"unset\""), "{b}");
     assert!(
-        out.stderr.contains("gazelle:orion_only is an Orion directive, which Gazelle does not define; write it as # aspect:orion_only"),
+        out.stderr.contains("gazelle:orion_only is a directive of `aspect generate`, which Gazelle does not define; write it as # aspect:orion_only"),
         "{}",
         out.stderr
     );
@@ -2177,7 +2177,7 @@ lang = orion.language(
 }
 
 const TWO_LANGUAGES: &str = r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _first(ctx):
     for s in ctx.sources.src:
@@ -2193,19 +2193,19 @@ def _second(ctx):
     for r in ctx.other_gen:
         ctx.targets.add("second", r.name + "_2", attrs = {"tag": r.private("tag")})
 
-first = orion.language(
+first = generate.language(
     name = "first",
     api = 0,
-    kinds = [orion.kind(name = "first", loaded_from = "@r//:a.bzl", mergeable = ["srcs"])],
-    sources = {"src": orion.match.extensions(".src")},
-    extract = {"tag": orion.extract.regex("^tag: (\\w+)$", prefilter = "tag:")},
+    kinds = [generate.kind(name = "first", loaded_from = "@r//:a.bzl", mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".src")},
+    extract = {"tag": generate.extract.regex("^tag: (\\w+)$", prefilter = "tag:")},
     generate_rules = _first,
 )
 
-second = orion.language(
+second = generate.language(
     name = "second",
     api = 0,
-    kinds = [orion.kind(name = "second", loaded_from = "@r//:b.bzl", mergeable = ["tag"])],
+    kinds = [generate.kind(name = "second", loaded_from = "@r//:b.bzl", mergeable = ["tag"])],
     generate_rules = _second,
 )
 "#;
@@ -2302,7 +2302,7 @@ second(
 #[test]
 fn an_ast_query_reaches_generate() {
     let (_dir, specs) = inline_language(
-        r#"load("@orion//orion.axl", "orion")
+        r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     for src in ctx.sources.py:
@@ -2311,12 +2311,12 @@ def _generate_rules(ctx):
             mods.extend([n.text for n in m.captures["m"]])
         ctx.targets.add("py", src.path.removesuffix(".py"), attrs = {"srcs": [src.path], "imports": mods})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "py", mergeable = ["srcs", "imports"])],
-    sources = {"py": orion.match.extensions(".py")},
-    extract = {"imports": orion.extract.ast("python", "(import_statement name: (dotted_name) @m)")},
+    kinds = [generate.kind(name = "py", mergeable = ["srcs", "imports"])],
+    sources = {"py": generate.match.extensions(".py")},
+    extract = {"imports": generate.extract.ast("python", "(import_statement name: (dotted_name) @m)")},
     generate_rules = _generate_rules,
 )
 "#,
@@ -2372,7 +2372,7 @@ second(
     assert!(!root.join("p/BUILD.bazel").exists(), "nothing is written");
 }
 
-const LAZY: &str = r#"load("@orion//orion.axl", "orion")
+const LAZY: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
@@ -2382,18 +2382,18 @@ def _generate_rules(ctx):
     for s in srcs:
         if s.startswith("use_"):
             dep = s.removeprefix("use_").removesuffix(".src")
-            deps.append(orion.Import("lang", dep))
+            deps.append(generate.Import("lang", dep))
             ctx.index_dirs(["third/" + dep])
     ctx.targets.add("lib", ctx.rel.split("/")[-1], attrs = {"srcs": srcs, "deps": deps})
 
 def _imports(ctx, rule):
-    return orion.Indexed(imports = [orion.ImportSpec("lang", rule.name)])
+    return generate.Indexed(imports = [generate.ImportSpec("lang", rule.name)])
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", loaded_from = "@rules_lang//:defs.bzl", mergeable = ["srcs"], resolve = ["deps"])],
-    sources = {"src": orion.match.extensions(".src")},
+    kinds = [generate.kind(name = "lib", loaded_from = "@rules_lang//:defs.bzl", mergeable = ["srcs"], resolve = ["deps"])],
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
     imports = _imports,
 )
@@ -2438,7 +2438,7 @@ fn lazy_indexing_visits_the_directories_languages_ask_for() {
     }
 }
 
-const REPORTER: &str = r#"load("@orion//orion.axl", "orion")
+const REPORTER: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     if ctx.rel == "p":
@@ -2450,10 +2450,10 @@ def _generate_rules(ctx):
 def _on(ctx):
     print("lifecycle")
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib")],
+    kinds = [generate.kind(name = "lib")],
     generate_rules = _generate_rules,
     on_start = _on,
     on_resolve = _on,
@@ -2470,7 +2470,7 @@ fn reports_use_gazelle_formats_and_only_errors_fail_under_strict() {
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     let want = format!(
-        "lifecycle\norion: {}/p/x.src: note\norion: : warning: langcareful\norion: : langbroken\nlifecycle\nlifecycle\n",
+        "lifecycle\ngenerate: {}/p/x.src: note\ngenerate: : warning: langcareful\ngenerate: : langbroken\nlifecycle\nlifecycle\n",
         root.display()
     );
     assert_eq!(out.stderr, want);
@@ -2496,7 +2496,7 @@ fn reports_use_gazelle_formats_and_only_errors_fail_under_strict() {
     );
 }
 
-const FIXER: &str = r#"load("@orion//orion.axl", "orion")
+const FIXER: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _fix(ctx):
     for l in ctx.build_file.loads:
@@ -2512,11 +2512,11 @@ def _generate_rules(ctx):
         print("generate sees " + ",".join([r.kind for r in ctx.build_file.rules]))
     ctx.targets.add("lib", "p", attrs = {"srcs": [s.path for s in ctx.sources.src]})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "lib", loaded_from = "@rules_lang//:defs.bzl", mergeable = ["srcs"])],
-    sources = {"src": orion.match.extensions(".src")},
+    kinds = [generate.kind(name = "lib", loaded_from = "@rules_lang//:defs.bzl", mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".src")},
     fix = _fix,
     generate_rules = _generate_rules,
 )
@@ -2553,9 +2553,9 @@ fn fix_edits_the_build_file_before_languages_generate() {
     );
 }
 
-const REPORT_DRIVER: &str = r#"load("@orion//orion.axl", "orion")
+const REPORT_DRIVER: &str = r#"load("@aspect//generate/api.axl", "generate")
 
-def run(r: orion.Run) -> None:
+def run(r: generate.Run) -> None:
     r.on_start()
     dirs = r.walk()
     r.configure(dirs)
@@ -2574,7 +2574,7 @@ def run(r: orion.Run) -> None:
     r.emit(dirs)
     r.on_finish()
 
-def broken(r: orion.Run) -> None:
+def broken(r: generate.Run) -> None:
     r.walk()
     fail("nope")
 "#;
@@ -2607,7 +2607,7 @@ fn a_driver_of_its_own_composes_the_stages_and_adds_its_own() {
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert!(
         out.stderr.ends_with(
-            "lifecycle\norion: 1 rules in 3 directories, updated: p,tools,\nlifecycle\n"
+            "lifecycle\ngenerate: 1 rules in 3 directories, updated: p,tools,\nlifecycle\n"
         ),
         "{}",
         out.stderr
@@ -2622,7 +2622,7 @@ fn a_driver_of_its_own_composes_the_stages_and_adds_its_own() {
     );
     assert_eq!(broken.exit_code, 1);
     assert!(
-        broken.stderr.contains("orion: the driver failed: "),
+        broken.stderr.contains("generate: the driver failed: "),
         "{}",
         broken.stderr
     );
@@ -2631,7 +2631,7 @@ fn a_driver_of_its_own_composes_the_stages_and_adds_its_own() {
 
 /// A language that generates, at the root, an `info` rule holding
 /// `ctx.bzlmod` and the names and import paths of `ctx.repos`.
-const REPOS_LANGUAGE: &str = r#"load("@orion//orion.axl", "orion")
+const REPOS_LANGUAGE: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _configure(ctx):
     if ctx.rel == "":
@@ -2642,10 +2642,10 @@ def _generate_rules(ctx):
     if ctx.rel == "":
         ctx.targets.add("info", "info", attrs = {"bzlmod": ctx.data["bzlmod"], "repos": ctx.data["repos"]})
 
-lang = orion.language(
+lang = generate.language(
     name = "lang",
     api = 0,
-    kinds = [orion.kind(name = "info", mergeable = ["bzlmod", "repos"])],
+    kinds = [generate.kind(name = "info", mergeable = ["bzlmod", "repos"])],
     configure = _configure,
     generate_rules = _generate_rules,
 )

@@ -1,30 +1,30 @@
 """An `esbuild_bundle` per `*.app` marker, depending on the `src` entrypoint that the js language owns."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.app:
         ctx.targets.add(
             "esbuild_bundle",
             src.path.removesuffix(".app"),
-            attrs = {"deps": [orion.Import("js", "src/index")]},
+            attrs = {"deps": [generate.Import("js", "src/index")]},
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-esbuild_bundle = orion.language(
+esbuild_bundle = generate.language(
     name = "esbuild_bundle",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "esbuild_bundle",
             loaded_from = "@aspect_rules_esbuild//esbuild:defs.bzl",
             resolve = ["deps"],
         ),
     ],
-    sources = {"app": orion.match.extensions(".app")},
+    sources = {"app": generate.match.extensions(".app")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )

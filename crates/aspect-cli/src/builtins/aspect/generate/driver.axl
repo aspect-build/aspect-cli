@@ -1,8 +1,8 @@
-"""The pipeline `aspect generate` runs, Gazelle v2's fix-update, composed from the stages of an `orion.Run`. A driver of your own calls the same stages, and can put stages of its own between them, such as a report over `run.build_file(dir)`."""
+"""The pipeline `aspect generate` runs, Gazelle v2's fix-update, composed from the stages of an `generate.Run`. A driver of your own calls the same stages, and can put stages of its own between them, such as a report over `run.build_file(dir)`."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def fix_update(run: orion.Run) -> None:
+def fix_update(run: generate.Run) -> None:
     """Generates and resolves rules in the directories the run updates, indexing what resolution needs, and writes, prints or diffs their BUILD files. Nothing is written when the run has failed."""
     run.on_start()
     dirs = run.walk()

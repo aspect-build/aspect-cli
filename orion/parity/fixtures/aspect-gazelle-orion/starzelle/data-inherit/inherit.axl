@@ -1,8 +1,8 @@
 """A `data_probe` per directory from nested values `configure` stores in `ctx.data` at the root and in `child`, which descendants inherit."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     """Stores `meta` at the root, and in `child` a copy of its tags with `child` added, leaving the inherited `meta` as it is."""
     if ctx.rel == "":
         ctx.data["meta"] = {"tags": ["root"], "count": 1}
@@ -11,7 +11,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
         tags.append("child")
         ctx.data["child_tags"] = tags
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     ctx.targets.add(
         "data_probe",
         "probe",
@@ -22,10 +22,10 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         },
     )
 
-data_inherit = orion.language(
+data_inherit = generate.language(
     name = "data_inherit",
     api = 0,
-    kinds = [orion.kind(name = "data_probe", loaded_from = "@data-inherit-test//:rules.bzl")],
+    kinds = [generate.kind(name = "data_probe", loaded_from = "@data-inherit-test//:rules.bzl")],
     configure = _configure,
     generate_rules = _generate_rules,
 )

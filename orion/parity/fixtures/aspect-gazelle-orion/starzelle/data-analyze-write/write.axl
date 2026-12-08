@@ -1,14 +1,14 @@
 """A language whose `generate_rules` writes `ctx.data` for each `.probe` file, which only `configure` may write, so the run fails."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for _ in ctx.sources.probe:
         ctx.data["late"] = ctx.rel
 
-data_analyze_write = orion.language(
+data_analyze_write = generate.language(
     name = "data_analyze_write",
     api = 0,
-    sources = {"probe": orion.match.extensions(".probe")},
+    sources = {"probe": generate.match.extensions(".probe")},
     generate_rules = _generate_rules,
 )

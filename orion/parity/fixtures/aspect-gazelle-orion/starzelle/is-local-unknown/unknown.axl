@@ -1,11 +1,11 @@
 """Nothing: reading the value of a directive the language does not declare fails the run."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     getattr(ctx.config, "no-such-property")
 
-is_local_unknown = orion.language(
+is_local_unknown = generate.language(
     name = "is_local_unknown",
     api = 0,
     configure = _configure,

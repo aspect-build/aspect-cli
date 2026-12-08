@@ -30,7 +30,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.proto_file`.
+/// `generate.extract.proto_file`.
 pub struct ProtoFile;
 
 impl Kind for ProtoFile {

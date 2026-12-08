@@ -1,12 +1,12 @@
 """Declares `ts_project`, a kind the js language already declares, and generates nothing."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-override = orion.language(
+override = generate.language(
     name = "override",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "ts_project",
             loaded_from = "@i_replaced_aspect_rules_ts//:defs.bzl",
             non_empty = ["srcs"],

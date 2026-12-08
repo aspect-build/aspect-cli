@@ -1,9 +1,9 @@
 """Claims sources with exclude globs and no include glob, so the extension fails to load."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_sourceglob_no_include_test = orion.language(
+bad_sourceglob_no_include_test = generate.language(
     name = "bad_sourceglob_no_include_test",
     api = 0,
-    sources = {"srcs": orion.match.globs(exclude = ["**/*.spec.js"])},
+    sources = {"srcs": generate.match.globs(exclude = ["**/*.spec.js"])},
 )

@@ -6,13 +6,16 @@
 //! reaches outside the process: no `ctx`, no `std`, no tasks or traits. Its
 //! loads resolve to:
 //!
-//! - `@orion//orion.axl`, a module whose one export is the `orion` namespace;
-//! - the other `@orion//` files, Orion's AXL standard library
+//! - `@aspect//generate/api.axl`, a module whose one export is the `generate`
+//!   namespace;
+//! - the other `@aspect//generate/` files, the generate engine's AXL library
 //!   ([`crate::stdlib`]);
 //! - `./x.axl` and `../x.axl`, against the loading file;
 //! - `x/y.axl`, against the root of the extension's own module.
 //!
-//! Nothing may leave the module root. The frozen modules are then shared by
+//! Nothing else: the rest of `@aspect//` is task code, as are `@std//` and
+//! `@bazel//`, and a language reaches no other module's files
+//! ([`library_target`] says which). Nothing may leave the module root. The frozen modules are then shared by
 //! every worker thread that calls a callback (see [`crate::generate`]), which is
 //! why extension code can hold no state of its own: what a module computes at
 //! load time is frozen, and a callback that tries to change it fails.
@@ -42,8 +45,12 @@ use crate::data_file::Loading;
 use crate::language::LanguageSpec;
 use crate::report::{Log, printed};
 
-/// The load path of the module that exports the `orion` namespace.
-pub const ORION_MODULE: &str = "@orion//orion.axl";
+/// The load path of the module that exports the `generate` namespace.
+pub const API_MODULE: &str = "@aspect//generate/api.axl";
+
+/// The prefix of the load paths of the generate engine's AXL: the API module
+/// and the library.
+pub const LIBRARY_PREFIX: &str = "@aspect//generate/";
 
 /// One file of an extension module and the languages it exports, as a
 /// module's `MODULE.aspect` declares them with `use_orion_language`.
@@ -55,7 +62,7 @@ pub struct ExtensionRef {
     pub root: PathBuf,
     /// The file, relative to `root`.
     pub file: PathBuf,
-    /// The names of the `orion.language(...)` values the file exports.
+    /// The names of the `generate.language(...)` values the file exports.
     pub symbols: Vec<String>,
 }
 
@@ -74,7 +81,7 @@ pub struct Extensions {
     pub languages: Vec<LoadedLanguage>,
     pub prints: Vec<String>,
     /// Every extension file evaluated and every data file they declared
-    /// (`orion.data_file`), by absolute path, sorted.
+    /// (`generate.data_file`), by absolute path, sorted.
     pub files: Vec<PathBuf>,
 }
 
@@ -99,8 +106,8 @@ pub fn globals() -> Globals {
         .clone()
 }
 
-/// The module `@orion//orion.axl` resolves to, built once per process.
-pub(crate) fn orion_module() -> anyhow::Result<FrozenModule> {
+/// The module `@aspect//generate/api.axl` resolves to, built once per process.
+pub(crate) fn api_module() -> anyhow::Result<FrozenModule> {
     static MODULE: OnceLock<Result<FrozenModule, String>> = OnceLock::new();
     MODULE
         .get_or_init(|| {
@@ -116,7 +123,7 @@ pub(crate) fn orion_module() -> anyhow::Result<FrozenModule> {
 /// Evaluate every file `refs` names and return the languages they export, in
 /// the order of `refs` and then of each entry's `symbols`. Fails on the first
 /// file that does not load, an exported name that is missing or is not an
-/// `orion.language(...)`, and two languages with one name.
+/// `generate.language(...)`, and two languages with one name.
 pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
     if let Some((modules, data_files)) = load_parallel(refs) {
         let mut files: Vec<PathBuf> = modules.keys().cloned().chain(data_files).collect();
@@ -238,7 +245,7 @@ fn languages(
         for symbol in &r.symbols {
             let value = module.get(symbol).map_err(|_| {
                 anyhow::anyhow!(
-                    "{}: no public `{symbol}` to use as an Orion language",
+                    "{}: no public `{symbol}` to use as a generate language",
                     path.display()
                 )
             })?;
@@ -247,7 +254,7 @@ fn languages(
             if !names.insert(spec.name.clone()) {
                 let first = languages.iter().find(|l| l.spec.name == spec.name).unwrap();
                 anyhow::bail!(
-                    "two Orion languages are named `{}`: one in {} and one in {}",
+                    "two generate languages are named `{}`: one in {} and one in {}",
                     spec.name,
                     first.file.display(),
                     path.display()
@@ -269,7 +276,7 @@ pub(crate) struct Loader {
     globals: Globals,
     /// Every file evaluated so far, by absolute path.
     modules: RefCell<HashMap<PathBuf, FrozenModule>>,
-    /// The data files the evaluated files declared (`orion.data_file`).
+    /// The data files the evaluated files declared (`generate.data_file`).
     data_files: RefCell<Vec<PathBuf>>,
     /// The module root and path of each file being evaluated, innermost last.
     stack: RefCell<Vec<(PathBuf, PathBuf)>>,
@@ -278,9 +285,9 @@ pub(crate) struct Loader {
 
 /// Where a load path leads.
 #[derive(Clone)]
-enum Target {
-    /// `@orion//orion.axl`.
-    Orion,
+pub(crate) enum Target {
+    /// `@aspect//generate/api.axl`.
+    Api,
     /// A file of the standard library, by index.
     Library(usize),
     /// A file of an extension module: its root and the file.
@@ -358,17 +365,8 @@ impl Loader {
 /// Where `load`, a load path in file `parent` of the module rooted at `root`,
 /// leads.
 fn resolve(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Target> {
-    if load == ORION_MODULE {
-        return Ok(Target::Orion);
-    }
-    if let Some(i) = crate::stdlib::find(load) {
-        return Ok(Target::Library(i));
-    }
-    if load.starts_with('@') {
-        anyhow::bail!(
-            "an Orion extension may load only {ORION_MODULE}, Orion's library under @orion// \
-             and files of its own module, not {load:?}"
-        );
+    if let Some(target) = library_target(load)? {
+        return Ok(target);
     }
     if !load.ends_with(".axl") {
         anyhow::bail!("load path {load:?} must name a .axl file");
@@ -377,6 +375,43 @@ fn resolve(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Target> {
         root.to_path_buf(),
         module_file(load, root, parent)?,
     ))
+}
+
+/// Where `load` leads when it names a module (`@<module>//...`): the API
+/// module or a file of the library; `None` for a path of the loading file's
+/// own module. Fails for any other module's file, saying what a language
+/// can load: the rest of `@aspect//`, `@std//` and `@bazel//` are task code,
+/// which the generate engine does not run, and other modules' files are out
+/// of a language's reach.
+pub(crate) fn library_target(load: &str) -> anyhow::Result<Option<Target>> {
+    if !load.starts_with('@') {
+        return Ok(None);
+    }
+    if load == API_MODULE {
+        return Ok(Some(Target::Api));
+    }
+    if let Some(i) = crate::stdlib::find(load) {
+        return Ok(Some(Target::Library(i)));
+    }
+    const CAN_LOAD: &str =
+        "a generate language can load only `@aspect//generate/...` and its own module's files";
+    if let Some(name) = load.strip_prefix(LIBRARY_PREFIX) {
+        let files: Vec<&str> = std::iter::once("api.axl")
+            .chain(crate::stdlib::FILES.iter().map(|(n, _)| *n))
+            .collect();
+        anyhow::bail!(
+            "`{LIBRARY_PREFIX}` has no `{name}`; its files are {}",
+            files.join(", ")
+        );
+    }
+    let module = load
+        .strip_prefix('@')
+        .and_then(|l| l.split_once("//"))
+        .map_or("", |(m, _)| m);
+    if matches!(module, "aspect" | "std" | "bazel") {
+        anyhow::bail!("{CAN_LOAD}; `{load}` is task code");
+    }
+    anyhow::bail!("{CAN_LOAD}; `{load}` is a file of module `{module}`")
 }
 
 /// The file `path` names in file `parent` of the module rooted at `root`:
@@ -398,7 +433,7 @@ pub(crate) fn module_file(path: &str, root: &Path, parent: &Path) -> anyhow::Res
 impl FileLoader for Loader {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
         let module = match self.resolve(path).map_err(starlark::Error::new_other)? {
-            Target::Orion => orion_module(),
+            Target::Api => api_module(),
             Target::Library(i) => crate::stdlib::module(i),
             Target::File(root, file) => self.eval(&root, &file),
         };
@@ -472,7 +507,7 @@ impl Graph {
         let mut deps = BTreeSet::new();
         for (_, target) in &loads {
             match target {
-                Target::Orion => {}
+                Target::Api => {}
                 Target::Library(i) => {
                     if self.libraries.insert(*i) {
                         self.push(Job::Library(*i));
@@ -548,7 +583,7 @@ fn load_parallel(refs: &[ExtensionRef]) -> Option<(HashMap<PathBuf, FrozenModule
             scope.spawn(|| work(&state, &dialect));
         }
         globals();
-        if orion_module().is_err() {
+        if api_module().is_err() {
             fail(&state);
         }
         work(&state, &dialect);
@@ -664,7 +699,7 @@ impl FileLoader for Frozen<'_> {
             .find(|(load, ..)| load == path)
             .ok_or_else(|| starlark::Error::new_other(anyhow::anyhow!("no load {path:?}")))?;
         match (target, module) {
-            (Target::Orion, _) => orion_module(),
+            (Target::Api, _) => api_module(),
             (Target::Library(i), _) => crate::stdlib::module(*i),
             (Target::File(..), Some(module)) => Ok(module.clone()),
             (Target::File(_, p), None) => Err(anyhow::anyhow!("{} is not frozen", p.display())),
@@ -782,7 +817,7 @@ mod tests {
     fn abc() -> (crate::tests::Fixture, Vec<LoadedLanguage>) {
         let fx = crate::tests::Fixture::new(&[(
             "abc.axl",
-            "load(\"@orion//orion.axl\", \"orion\")\na = orion.language(name = \"a\", api = 0)\nb = orion.language(name = \"b\", api = 0)\nc = orion.language(name = \"c\", api = 0)\n",
+            "load(\"@aspect//generate/api.axl\", \"generate\")\na = generate.language(name = \"a\", api = 0)\nb = generate.language(name = \"b\", api = 0)\nc = generate.language(name = \"c\", api = 0)\n",
         )]);
         let languages = fx.load("abc.axl", &["a", "b", "c"]).unwrap().languages;
         (fx, languages)

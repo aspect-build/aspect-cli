@@ -1,9 +1,9 @@
 """The `generate_rules` callback: an `all-files` filegroup of the directory's files, or its removal where there are none."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("./identity.axl", "identity")
 
-def generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def generate_rules(ctx: generate.GenerateRulesContext) -> None:
     srcs = identity([s.path for s in ctx.sources.files])
     if not srcs:
         ctx.targets.empty("filegroup", "all-files")

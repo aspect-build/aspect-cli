@@ -1,6 +1,6 @@
 """Node module helpers of aspect-gazelle's JS language: import paths, builtins, `@types` packages and `package.json`."""
 
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/paths.axl", "paths")
 load("./config.axl", "go_quote")
 
 _BUILTINS = {m: True for m in """

@@ -3,9 +3,9 @@
 Beyond the reference, a source group may map to a kind of its own: `# aspect:map_kind ts_project:<group> <kind> <load>` (`_apply_group_map_kind`). The core applies the directive as any `map_kind`, keyed by the qualified kind; this file decides which group a key names and records it on the group (`kind_map`), and `js.axl` emits the group's rules with the key (`map_kind_key`).
 """
 
-load("@orion//labels.axl", "labels")
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
 
 DIRNAME = "{dirname}"
 LIBRARY = DIRNAME
@@ -19,7 +19,7 @@ UNICODE = "17.0.0"
 
 def go_quote(s: str) -> str:
     """Go's `%q` of `s` as aspect-gazelle prints it."""
-    return orion.go_quote(s, unicode = UNICODE)
+    return generate.go_quote(s, unicode = UNICODE)
 
 TS_EXTS = ["ts", "tsx", "mts", "cts"]
 
@@ -152,14 +152,14 @@ def tsconfig_ignored(c: dict[str, typing.Any], group: str, prop: str) -> bool:
 
 def is_import_ignored(c: dict[str, typing.Any], imp: str) -> bool:
     for g in c["ignores"]:
-        if orion.glob.matches(g, imp):
+        if generate.glob.matches(g, imp):
             return True
     return False
 
 def resolution(c: dict[str, typing.Any], imp: str) -> str | None:
     """`GetResolution`: the label of the first `js_resolve` glob matching `imp`, this directory's first."""
     for r in c["resolves"] + c.get("parent_resolves", []):
-        if orion.glob.matches(r[0], imp):
+        if generate.glob.matches(r[0], imp):
             return r[1]
     return None
 
@@ -198,7 +198,7 @@ def _split_group(c: dict[str, typing.Any], value: str, default: str) -> tuple:
 
 def _check_glob(target: str, adjective: str, glob: str) -> str:
     glob = glob.removeprefix("./")
-    if not orion.glob.valid(glob):
+    if not generate.glob.valid(glob):
         fail("Invalid target (%s) %sglob %s: invalid glob pattern: %s" % (target, adjective, go_quote(glob), glob), code = "invalid-directive")
     return glob
 
@@ -301,7 +301,7 @@ def _apply_group_map_kind(c: dict[str, typing.Any], value: str) -> None:
         kinds = kinds + [kind]
     g["kind_map"] = {"key": key, "kind": None if kind == "ts_project" else kind, "kinds": kinds}
 
-def apply_directives(ctx: orion.ConfigureContext, c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
+def apply_directives(ctx: generate.ConfigureContext, c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
     """`readDirectives`: each JS directive of the directory, in file order, then each group `map_kind` (`_apply_group_map_kind`), once the directory's groups and naming are set. A value it ignores is reported on `ctx` as aspect-gazelle prints it, coded `invalid-directive`."""
     group_map_kinds = []
     for d in directives:
@@ -351,7 +351,7 @@ def apply_directives(ctx: orion.ConfigureContext, c: dict[str, typing.Any], dire
         elif key == "js_tsconfig_package_deps":
             c["tsconfig_package_deps"] = _read_enabled(key, d.value)
         elif key == "js_ignore_imports":
-            if not orion.glob.valid(value.strip()):
+            if not generate.glob.valid(value.strip()):
                 ctx.report("info", "Invalid js ignore import glob: %s" % value, code = "invalid-directive", plain = True)
             else:
                 c["ignores"] = c["ignores"] + [value.strip()]
@@ -362,7 +362,7 @@ def apply_directives(ctx: orion.ConfigureContext, c: dict[str, typing.Any], dire
 
             # aspect-gazelle prints the empty label `label.Parse` returns with its error as `//:`.
             label = _parse_label(parts[1], "invalid label for directive \"js_resolve\": //: - ")
-            if not orion.glob.valid(parts[0].strip()):
+            if not generate.glob.valid(parts[0].strip()):
                 ctx.report("info", "Invalid js resolve glob: %s" % parts[0], code = "invalid-directive", plain = True)
             else:
                 c["resolves"] = c["resolves"] + [[parts[0].strip(), label]]

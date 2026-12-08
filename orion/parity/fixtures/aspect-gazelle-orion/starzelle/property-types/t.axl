@@ -1,6 +1,6 @@
 """Two `props_test` rules per directory from the `s`, `sa`, `b` and `n` directives, one without defaults and one with them."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _number(value: str | None, default: int | None) -> int | None:
     """`value` as a decimal integer, or `default` when it is unset or not one."""
@@ -19,7 +19,7 @@ def _strings(value: str | None, default):
     """`value` as a one-element list, or `default` when it is unset."""
     return default if value == None else [value]
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     c = ctx.config
     ctx.targets.add(
         "props_test",
@@ -42,11 +42,11 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         },
     )
 
-property_types = orion.language(
+property_types = generate.language(
     name = "property_types",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "props_test",
             loaded_from = "@test//:x.bzl",
             non_empty = ["s"],
@@ -54,14 +54,14 @@ property_types = orion.language(
         ),
     ],
     directives = {
-        "s": orion.directive.string(gazelle_prefix = True),
-        "s_defaults": orion.directive.string(default = "default-value", gazelle_prefix = True),
-        "sa": orion.directive.string(gazelle_prefix = True),
-        "sa_defaults": orion.directive.string(gazelle_prefix = True),
-        "b": orion.directive.string(gazelle_prefix = True),
-        "b_defaults": orion.directive.string(gazelle_prefix = True),
-        "n": orion.directive.string(gazelle_prefix = True),
-        "n_defaults": orion.directive.string(gazelle_prefix = True),
+        "s": generate.directive.string(gazelle_prefix = True),
+        "s_defaults": generate.directive.string(default = "default-value", gazelle_prefix = True),
+        "sa": generate.directive.string(gazelle_prefix = True),
+        "sa_defaults": generate.directive.string(gazelle_prefix = True),
+        "b": generate.directive.string(gazelle_prefix = True),
+        "b_defaults": generate.directive.string(gazelle_prefix = True),
+        "n": generate.directive.string(gazelle_prefix = True),
+        "n_defaults": generate.directive.string(gazelle_prefix = True),
     },
     generate_rules = _generate_rules,
 )

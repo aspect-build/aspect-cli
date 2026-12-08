@@ -2,7 +2,7 @@
 //! pipeline took, and how much time AXL callbacks spent, per hook and
 //! language.
 //!
-//! Off unless the `ORION_TIMINGS` environment variable is set and not empty,
+//! Off unless the `ASPECT_GENERATE_TIMINGS` environment variable is set and not empty,
 //! read once per process. When off, [`stage`] and [`callback`] return a
 //! guard that records nothing, at the cost of one load of a cached flag.
 //!
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use crate::language::Hook;
 
 /// The environment variable that turns timings on.
-pub const ENV: &str = "ORION_TIMINGS";
+pub const ENV: &str = "ASPECT_GENERATE_TIMINGS";
 
 #[derive(Default)]
 struct Totals {
@@ -85,7 +85,7 @@ impl Totals {
 
     fn render(&self) -> String {
         let ms = |d: &Duration| d.as_secs_f64() * 1000.0;
-        let mut out = String::from("orion timings (ms):\n");
+        let mut out = String::from("generate timings (ms):\n");
         for (name, total, calls) in &self.stages {
             out.push_str(&format!(
                 "  stage    {name:<24} {:>10.1}  x{calls}\n",
@@ -168,7 +168,7 @@ mod tests {
         t.notes.push("extraction cache: 1 hit".into());
         assert_eq!(
             t.render(),
-            "orion timings (ms):\n\
+            "generate timings (ms):\n\
              \x20 stage    walk                            3.0  x2\n\
              \x20 stage    extract                         5.0  x1\n\
              \x20 callback go.generate_rules               4.0  x1\n\

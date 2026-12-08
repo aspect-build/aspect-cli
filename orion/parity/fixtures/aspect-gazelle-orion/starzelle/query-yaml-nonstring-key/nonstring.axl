@@ -1,8 +1,8 @@
 """An `x_lib` per `.yaml` file, with `config_keys` listing the keys of its `config` mapping, which need not be strings."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.yaml:
         doc = src.extracted.doc.value
         ctx.targets.add(
@@ -14,17 +14,17 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             },
         )
 
-yaml_nonstring_key_test = orion.language(
+yaml_nonstring_key_test = generate.language(
     name = "yaml_nonstring_key_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "x_lib",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
         ),
     ],
-    sources = {"yaml": orion.match.extensions(".yaml")},
-    extract = {"doc": orion.extract.yaml_document(filter = "*.yaml")},
+    sources = {"yaml": generate.match.extensions(".yaml")},
+    extract = {"doc": generate.extract.yaml_document(filter = "*.yaml")},
     generate_rules = _generate_rules,
 )

@@ -1,26 +1,26 @@
 """An `x_lib` named `a` depending on the `x_lib` named `b` and on an optional import nothing provides."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     ctx.targets.add(
         "x_lib",
         "a",
         attrs = {
             "foo": "bar",
-            "deps": [orion.Import("x", "b"), orion.Import("x", "does-not-exist", optional = True)],
+            "deps": [generate.Import("x", "b"), generate.Import("x", "does-not-exist", optional = True)],
         },
     )
-    ctx.targets.add("x_lib", "b", attrs = {"foo": "baz"}, provides = [orion.Symbol("x", "b")])
+    ctx.targets.add("x_lib", "b", attrs = {"foo": "baz"}, provides = [generate.Symbol("x", "b")])
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-optional_imports_test = orion.language(
+optional_imports_test = generate.language(
     name = "optional_imports_test",
     api = 0,
-    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
     generate_rules = _generate_rules,
     resolve = _resolve,
 )

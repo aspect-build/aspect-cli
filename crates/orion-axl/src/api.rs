@@ -1,7 +1,7 @@
 //! The extension API version this CLI speaks, and the optional capabilities
-//! `orion.has` reports.
+//! `generate.has` reports.
 //!
-//! An extension declares `api = N` in `orion.language(...)`. The CLI runs the
+//! An extension declares `api = N` in `generate.language(...)`. The CLI runs the
 //! current version and, from version 1 on, the one before it; a newer version
 //! is refused with a message that names both, so a ruleset that moved ahead of
 //! the installed CLI says what to upgrade.
@@ -13,7 +13,7 @@ pub const CURRENT: i32 = 0;
 /// nothing older is kept.
 pub const OLDEST: i32 = 0;
 
-/// Optional capabilities an extension can probe with `orion.has(name)`. Empty
+/// Optional capabilities an extension can probe with `generate.has(name)`. Empty
 /// while version 0 has none to announce.
 pub const FEATURES: &[&str] = &[];
 
@@ -21,13 +21,13 @@ pub const FEATURES: &[&str] = &[];
 pub fn check(language: &str, api: i32) -> anyhow::Result<()> {
     if api > CURRENT {
         anyhow::bail!(
-            "language `{language}` needs Orion extension API {api}, but this Aspect CLI \
+            "language `{language}` needs generate language API {api}, but this Aspect CLI \
              supports API {OLDEST} to {CURRENT}. Upgrade the Aspect CLI to use it."
         );
     }
     if api < OLDEST {
         anyhow::bail!(
-            "language `{language}` declares Orion extension API {api}, which this Aspect CLI \
+            "language `{language}` declares generate language API {api}, which this Aspect CLI \
              no longer runs (it supports API {OLDEST} to {CURRENT}). Upgrade the extension."
         );
     }
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn refuses_a_newer_version_naming_both() {
         let err = check("go", CURRENT + 1).unwrap_err().to_string();
-        assert!(err.contains("needs Orion extension API 1"), "{err}");
+        assert!(err.contains("needs generate language API 1"), "{err}");
         assert!(err.contains("supports API 0 to 0"), "{err}");
         assert!(err.contains("Upgrade the Aspect CLI"), "{err}");
     }

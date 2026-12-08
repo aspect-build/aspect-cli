@@ -19,7 +19,7 @@ use crate::grammar::{self, Grammar, Source};
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.ast`.
+/// `generate.extract.ast`.
 pub struct AstKind;
 
 struct AstRun {

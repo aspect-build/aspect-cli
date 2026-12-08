@@ -1,8 +1,8 @@
 """A language whose `configure` writes `ctx.data` under a key that is not a string, which fails the run."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     ctx.data[1] = "value"
 
-data_key_set = orion.language(name = "data_key_set", api = 0, configure = _configure)
+data_key_set = generate.language(name = "data_key_set", api = 0, configure = _configure)

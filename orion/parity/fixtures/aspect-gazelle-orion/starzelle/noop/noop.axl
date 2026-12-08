@@ -1,16 +1,16 @@
 """Two languages that generate nothing: one with no callbacks, one whose callbacks return None."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     return None
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     return None
 
-nothing = orion.language(name = "nothing", api = 0)
+nothing = generate.language(name = "nothing", api = 0)
 
-empties = orion.language(
+empties = generate.language(
     name = "empties",
     api = 0,
     directives = {},

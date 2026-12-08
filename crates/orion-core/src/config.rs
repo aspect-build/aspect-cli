@@ -182,7 +182,7 @@ pub struct Options {
     /// directory is saved there when a run that changed it ends.
     pub extract_cache: Option<Arc<orion_extract::Cache>>,
     /// The AXL function that composes the run's stages; by default
-    /// `fix_update` of `@orion//driver.axl`.
+    /// `fix_update` of `@aspect//generate/driver.axl`.
     pub driver: orion_axl::Driver,
     /// The directory listing started ahead of the run
     /// ([`crate::run::Prefetch`]), if any.
@@ -209,7 +209,7 @@ impl Default for Options {
             print0: false,
             patch: None,
             remove_noop_keep_comments: false,
-            log_prefix: "orion: ".to_owned(),
+            log_prefix: "generate: ".to_owned(),
             jobs: 0,
             profile: bazel_starlark::IntoProfile::into_profile(
                 bazel_starlark::Buildtools::default(),

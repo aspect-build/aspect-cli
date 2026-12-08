@@ -1,15 +1,15 @@
 """An `all-files` filegroup of each directory's `.txt` files, using the core's generic `filegroup` kind."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     srcs = [s.path for s in ctx.sources.txt]
     if srcs:
         ctx.targets.add("filegroup", "all-files", attrs = {"srcs": srcs})
 
-fg_builtin = orion.language(
+fg_builtin = generate.language(
     name = "fg_builtin",
     api = 0,
-    sources = {"txt": orion.match.extensions(".txt")},
+    sources = {"txt": generate.match.extensions(".txt")},
     generate_rules = _generate_rules,
 )

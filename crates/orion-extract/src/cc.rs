@@ -50,7 +50,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.c_preprocess`.
+/// `generate.extract.c_preprocess`.
 pub struct CPreprocess;
 
 impl Kind for CPreprocess {

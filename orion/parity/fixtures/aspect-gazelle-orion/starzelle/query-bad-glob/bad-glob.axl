@@ -1,10 +1,10 @@
 """Extracts the content of each `.r` file with a malformed filter glob, so the extension fails to load."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_glob_test = orion.language(
+bad_glob_test = generate.language(
     name = "bad_glob_test",
     api = 0,
-    sources = {"r": orion.match.extensions(".r")},
-    extract = {"x": orion.extract.raw(filter = "[")},
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"x": generate.extract.raw(filter = "[")},
 )

@@ -1,4 +1,4 @@
-//! The `orion` namespace's constructors and validation, the `api` check, and
+//! The `generate` namespace's constructors and validation, the `api` check, and
 //! the loader's rules for what an extension may load.
 
 use super::{Fixture, diamond, language_file};
@@ -10,17 +10,17 @@ fn a_full_language_round_trips_into_its_spec() {
     let src = language_file(
         "def _cb(ctx):\n    pass\n",
         r#"api = 0,
-    kinds = [orion.kind(name = "go_library", loaded_from = "@rules_go//go:def.bzl",
+    kinds = [generate.kind(name = "go_library", loaded_from = "@rules_go//go:def.bzl",
         match_attrs = ["importpath"], non_empty = ["srcs"], mergeable = ["srcs"],
         resolve = ["deps"], substitute = ["embed"])],
     directives = {
-        "go_prefix": orion.directive.string(gazelle_prefix = True),
-        "go_search": orion.directive.list(args = 2, repeated = True),
-        "go_naming_convention": orion.directive.enum(["import", "go_default_library"], default = "import"),
-        "go_generate_proto": orion.directive.bool(default = True),
+        "go_prefix": generate.directive.string(gazelle_prefix = True),
+        "go_search": generate.directive.list(args = 2, repeated = True),
+        "go_naming_convention": generate.directive.enum(["import", "go_default_library"], default = "import"),
+        "go_generate_proto": generate.directive.bool(default = True),
     },
-    sources = {"go": orion.match.extensions(".go"), "mod": orion.match.files("go.mod"), "s": orion.match.globs("**/*.s", exclude = ["gen/**"])},
-    extract = {"info": orion.extract.proto_file(filter = "*.proto"), "pkg": orion.extract.regex("^name: (.*)$", prefilter = "name")},
+    sources = {"go": generate.match.extensions(".go"), "mod": generate.match.files("go.mod"), "s": generate.match.globs("**/*.s", exclude = ["gen/**"])},
+    extract = {"info": generate.extract.proto_file(filter = "*.proto"), "pkg": generate.extract.regex("^name: (.*)$", prefilter = "name")},
     configure = _cb, generate_rules = _cb, resolve = _cb, on_finish = _cb,"#,
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
@@ -131,7 +131,7 @@ fn a_full_language_round_trips_into_its_spec() {
 fn a_newer_api_is_refused_with_a_clear_message() {
     let fx = Fixture::new(&[("lang.axl", &language_file("", "api = 1"))]);
     let err = fx.load_err("lang.axl", &["lang"]);
-    assert!(err.contains("needs Orion extension API 1"), "{err}");
+    assert!(err.contains("needs generate language API 1"), "{err}");
     assert!(err.contains("Upgrade the Aspect CLI"), "{err}");
 }
 
@@ -140,101 +140,101 @@ fn constructors_refuse_invalid_arguments() {
     for (preamble, kwargs, want) in [
         (
             "",
-            r#"api = 0, kinds = [orion.kind(name = "a"), orion.kind(name = "a")]"#,
+            r#"api = 0, kinds = [generate.kind(name = "a"), generate.kind(name = "a")]"#,
             "kind `a` is declared twice",
         ),
         (
             "",
-            r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "defs.bzl")]"#,
+            r#"api = 0, kinds = [generate.kind(name = "a", loaded_from = "defs.bzl")]"#,
             "must be a label of a .bzl file",
         ),
         (
             "",
-            r#"api = 0, kinds = [orion.kind(name = "a", workspace_repo = "x")]"#,
+            r#"api = 0, kinds = [generate.kind(name = "a", workspace_repo = "x")]"#,
             "workspace_repo needs loaded_from",
         ),
         (
             "",
-            r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "@m//:d.bzl", workspace_repo = "@x")]"#,
+            r#"api = 0, kinds = [generate.kind(name = "a", loaded_from = "@m//:d.bzl", workspace_repo = "@x")]"#,
             "is not a repository name",
         ),
         (
             "",
-            r#"api = 0, kinds = [orion.kind(name = "a", select_merge = "some")]"#,
+            r#"api = 0, kinds = [generate.kind(name = "a", select_merge = "some")]"#,
             "select_merge \"some\" is neither \"platforms\" nor \"any\"",
         ),
         (
             "",
-            r#"api = 0, directives = {"x": orion.directive.enum(["a"], default = "b")}"#,
+            r#"api = 0, directives = {"x": generate.directive.enum(["a"], default = "b")}"#,
             "is not one of",
         ),
         (
             "",
-            r#"api = 0, directives = {"x": orion.directive.list(args = 0)}"#,
+            r#"api = 0, directives = {"x": generate.directive.list(args = 0)}"#,
             "args must be at least 1",
         ),
         (
             "",
-            r#"api = 0, directives = {"Bad": orion.directive.string()}"#,
+            r#"api = 0, directives = {"Bad": generate.directive.string()}"#,
             "directive \"Bad\"",
         ),
         (
             "",
-            r#"api = 0, sources = {"go": orion.match.extensions("go")}"#,
+            r#"api = 0, sources = {"go": generate.match.extensions("go")}"#,
             "must start with `.`",
         ),
         (
             "",
-            r#"api = 0, sources = {"go": orion.match.extensions()}"#,
+            r#"api = 0, sources = {"go": generate.match.extensions()}"#,
             "at least one argument",
         ),
         (
             "",
-            r#"api = 0, sources = {"m": orion.match.files("a/go.mod")}"#,
+            r#"api = 0, sources = {"m": generate.match.files("a/go.mod")}"#,
             "must be a base name",
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.regex("")}"#,
+            r#"api = 0, extract = {"q": generate.extract.regex("")}"#,
             "the query is empty",
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.regex("(")}"#,
-            "orion.extract.regex: regex parse error",
+            r#"api = 0, extract = {"q": generate.extract.regex("(")}"#,
+            "generate.extract.regex: regex parse error",
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.json(".a")}"#,
-            "orion.extract.json is not available in this Aspect CLI",
+            r#"api = 0, extract = {"q": generate.extract.json(".a")}"#,
+            "generate.extract.json is not available in this Aspect CLI",
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.ast("cobol", "(x)")}"#,
+            r#"api = 0, extract = {"q": generate.extract.ast("cobol", "(x)")}"#,
             "no grammar \"cobol\" in this Aspect CLI",
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.ast(grammar = "go", query = "(nope)")}"#,
-            "orion.extract.ast: query:",
+            r#"api = 0, extract = {"q": generate.extract.ast(grammar = "go", query = "(nope)")}"#,
+            "generate.extract.ast: query:",
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.raw(filter = "[")}"#,
+            r#"api = 0, extract = {"q": generate.extract.raw(filter = "[")}"#,
             "is not a valid glob",
         ),
         (
             "",
-            r#"api = 0, sources = {"s": orion.match.globs("**/[")}"#,
-            "orion.match.globs: \"**/[\" is not a valid glob",
+            r#"api = 0, sources = {"s": generate.match.globs("**/[")}"#,
+            "generate.match.globs: \"**/[\" is not a valid glob",
         ),
         (
             "",
-            r#"api = 0, sources = {"s": orion.match.globs("**", exclude = ["["])}"#,
-            "orion.match.globs: \"[\" is not a valid glob",
+            r#"api = 0, sources = {"s": generate.match.globs("**", exclude = ["["])}"#,
+            "generate.match.globs: \"[\" is not a valid glob",
         ),
         (
-            r#"_Q = orion.go_quote("x", unicode = "16.0.0")"#,
+            r#"_Q = generate.go_quote("x", unicode = "16.0.0")"#,
             "api = 0",
             "unknown Unicode version \"16.0.0\": use \"15.0.0\" or \"17.0.0\"",
         ),
@@ -251,7 +251,7 @@ fn constructors_refuse_invalid_arguments() {
     }
 }
 
-/// A callback keyword `orion.language` does not take, such as `generate` for
+/// A callback keyword `generate.language` does not take, such as `generate` for
 /// `generate_rules`, fails the load naming it.
 #[test]
 fn an_unknown_callback_keyword_fails_naming_it() {
@@ -268,29 +268,28 @@ fn an_unknown_callback_keyword_fails_naming_it() {
 
 #[test]
 fn a_language_name_must_be_a_lower_case_identifier() {
-    let src =
-        "load(\"@orion//orion.axl\", \"orion\")\nlang = orion.language(name = \"Go\", api = 0)\n";
+    let src = "load(\"@aspect//generate/api.axl\", \"generate\")\nlang = generate.language(name = \"Go\", api = 0)\n";
     let fx = Fixture::new(&[("lang.axl", src)]);
     assert!(fx.load_err("lang.axl", &["lang"]).contains("lower-case"));
 }
 
 #[test]
 fn records_expose_their_fields_and_compare_by_value() {
-    let src = r#"load("@orion//orion.axl", "orion")
-i = orion.Import("go", "fmt", optional = True, src = "a.go")
+    let src = r#"load("@aspect//generate/api.axl", "generate")
+i = generate.Import("go", "fmt", optional = True, src = "a.go")
 ok = [
     i.lang == "go", i.imp == "fmt", i.optional, not i.multiple, i.src == "a.go",
-    i == orion.Import("go", "fmt", optional = True, src = "a.go"),
-    i != orion.Import("go", "os"),
-    orion.Symbol("go", "x").imp == "x",
-    orion.ImportSpec("go", "x") == orion.ImportSpec("go", "x"),
-    orion.FindResult("//a:b", embeds = ["//a:c"]).embeds == ["//a:c"],
-    type(orion.Indexed(imports = [orion.ImportSpec("go", "x")])) == "orion.Indexed",
-    not orion.has("no_such_feature"),
+    i == generate.Import("go", "fmt", optional = True, src = "a.go"),
+    i != generate.Import("go", "os"),
+    generate.Symbol("go", "x").imp == "x",
+    generate.ImportSpec("go", "x") == generate.ImportSpec("go", "x"),
+    generate.FindResult("//a:b", embeds = ["//a:c"]).embeds == ["//a:c"],
+    type(generate.Indexed(imports = [generate.ImportSpec("go", "x")])) == "generate.Indexed",
+    not generate.has("no_such_feature"),
 ]
 if not all(ok):
     fail("unexpected: %s" % ok)
-lang = orion.language(name = "lang", api = 0)
+lang = generate.language(name = "lang", api = 0)
 "#;
     let fx = Fixture::new(&[("lang.axl", src)]);
     fx.load("lang.axl", &["lang"]).unwrap();
@@ -309,22 +308,37 @@ fn extensions_load_files_of_their_own_module_only() {
         ("a/helper.axl", "X = 1\n"),
         ("b/other.axl", "Y = 2\n"),
         ("std.axl", "load(\"@std//time.axl\", \"time\")\n"),
+        ("task.axl", "load(\"@aspect//bazel.axl\", \"x\")\n"),
+        ("dep.axl", "load(\"@dep//x.axl\", \"x\")\n"),
         ("escape.axl", "load(\"../outside.axl\", \"x\")\n"),
         (
-            "noorion.axl",
-            "lang = orion.language(name = \"lang\", api = 0)\n",
+            "noapi.axl",
+            "lang = generate.language(name = \"lang\", api = 0)\n",
         ),
     ]);
     fx.load("a/lang.axl", &["lang"]).unwrap();
+    let only =
+        "a generate language can load only `@aspect//generate/...` and its own module's files; ";
     assert!(
         fx.load_err("std.axl", &[])
-            .contains("may load only @orion//orion.axl")
+            .contains(&format!("{only}`@std//time.axl` is task code"))
+    );
+    assert!(
+        fx.load_err("task.axl", &[])
+            .contains(&format!("{only}`@aspect//bazel.axl` is task code"))
+    );
+    assert!(
+        fx.load_err("dep.axl", &[])
+            .contains(&format!("{only}`@dep//x.axl` is a file of module `dep`"))
     );
     assert!(
         fx.load_err("escape.axl", &[])
             .contains("leaves the module root")
     );
-    assert!(fx.load_err("noorion.axl", &["lang"]).contains("orion"));
+    assert!(
+        fx.load_err("noapi.axl", &["lang"])
+            .contains("Variable `generate` not found")
+    );
 }
 
 #[test]
@@ -341,7 +355,7 @@ fn exported_symbols_must_be_public_languages_with_distinct_names() {
     let fx = Fixture::new(&[(
         "lang.axl",
         &language_file(
-            "_private = 1\nnot_a_language = 2\nother = orion.language(name = \"lang\", api = 0)",
+            "_private = 1\nnot_a_language = 2\nother = generate.language(name = \"lang\", api = 0)",
             "api = 0",
         ),
     )]);
@@ -355,11 +369,11 @@ fn exported_symbols_must_be_public_languages_with_distinct_names() {
     );
     assert!(
         fx.load_err("lang.axl", &["not_a_language"])
-            .contains("expected an orion.language")
+            .contains("expected an generate.language")
     );
     assert!(
         fx.load_err("lang.axl", &["lang", "other"])
-            .contains("two Orion languages are named `lang`")
+            .contains("two generate languages are named `lang`")
     );
 }
 

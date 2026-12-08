@@ -1,4 +1,4 @@
-//! `orion.language(...)`: the value an extension module exports, and the
+//! `generate.language(...)`: the value an extension module exports, and the
 //! [`LanguageSpec`] the core reads from it once the module is frozen.
 //!
 //! A [`Language`] lives on the extension module's heap while the module
@@ -21,7 +21,7 @@ use starlark::values::{
 use crate::values::{DirectiveSpec, ExtractSpec, KindSpec, SourceMatcher};
 
 /// The optional callbacks a language may supply, in the order
-/// `orion.language(...)` takes them.
+/// `generate.language(...)` takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Display, Allocative)]
 pub enum Hook {
     #[display("configure")]
@@ -65,7 +65,7 @@ impl Hook {
     ];
 }
 
-/// A language's plain data, validated by `orion.language(...)`. Maps keep the
+/// A language's plain data, validated by `generate.language(...)`. Maps keep the
 /// order the extension wrote them in.
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub struct LanguageData {
@@ -75,15 +75,15 @@ pub struct LanguageData {
     pub directives: Vec<(String, DirectiveSpec)>,
     pub sources: Vec<(String, SourceMatcher)>,
     pub extract: Vec<(String, ExtractSpec)>,
-    /// Whether the language generates `orion.Glob` values for attributes
+    /// Whether the language generates `generate.Glob` values for attributes
     /// its kinds merge, which makes a run over the whole repository migrate
     /// it to generator-owned globs.
     pub generates_globs: bool,
 }
 
-/// `orion.language(...)` while its module evaluates.
+/// `generate.language(...)` while its module evaluates.
 #[derive(Debug, Clone, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Language({:?})", data.name)]
+#[display("generate.Language({:?})", data.name)]
 pub struct Language<'v> {
     pub(crate) data: LanguageData,
     #[allocative(skip)]
@@ -119,7 +119,7 @@ impl<'v> Freeze for Language<'v> {
     }
 }
 
-#[starlark_value(type = "orion.Language")]
+#[starlark_value(type = "generate.Language")]
 impl<'v> StarlarkValue<'v> for Language<'v> {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         language_attr(&self.data, attr, heap)
@@ -130,9 +130,9 @@ impl<'v> StarlarkValue<'v> for Language<'v> {
     }
 }
 
-/// `orion.language(...)` once its module is frozen.
+/// `generate.language(...)` once its module is frozen.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Language({:?})", data.name)]
+#[display("generate.Language({:?})", data.name)]
 pub struct FrozenLanguage {
     pub(crate) data: LanguageData,
     #[allocative(skip)]
@@ -141,7 +141,7 @@ pub struct FrozenLanguage {
 
 starlark_simple_value!(FrozenLanguage);
 
-#[starlark_value(type = "orion.Language")]
+#[starlark_value(type = "generate.Language")]
 impl<'v> StarlarkValue<'v> for FrozenLanguage {
     type Canonical = Language<'v>;
 
@@ -182,7 +182,7 @@ impl Callback {
 }
 
 /// A loaded language, as the core reads it: the validated data of its
-/// `orion.language(...)` call and its callbacks.
+/// `generate.language(...)` call and its callbacks.
 #[derive(Debug, Clone)]
 pub struct LanguageSpec {
     pub name: String,
@@ -201,13 +201,13 @@ pub struct LanguageSpec {
 }
 
 impl LanguageSpec {
-    /// The spec of `value`, an exported `orion.language(...)` of a frozen
+    /// The spec of `value`, an exported `generate.language(...)` of a frozen
     /// module. Refuses any other value, and an API version this CLI cannot
     /// run.
     pub fn from_value(value: &OwnedFrozenValue) -> anyhow::Result<Self> {
         let Some(language) = value.value().downcast_ref::<FrozenLanguage>() else {
             anyhow::bail!(
-                "expected an orion.language(...) value, got `{}`",
+                "expected an generate.language(...) value, got `{}`",
                 value.value().get_type()
             );
         };
@@ -287,7 +287,7 @@ pub(crate) fn is_lower_identifier(name: &str) -> bool {
 }
 
 /// Validate and assemble a language from the arguments of
-/// `orion.language(...)`.
+/// `generate.language(...)`.
 pub(crate) fn new_language<'v>(
     data: LanguageData,
     hooks: Vec<(Hook, Value<'v>)>,
@@ -295,7 +295,7 @@ pub(crate) fn new_language<'v>(
     let name = &data.name;
     if !is_lower_identifier(name) {
         anyhow::bail!(
-            "orion.language: name {name:?} must start with a lower-case letter and \
+            "generate.language: name {name:?} must start with a lower-case letter and \
              contain only lower-case letters, digits and `_`"
         );
     }
@@ -304,7 +304,7 @@ pub(crate) fn new_language<'v>(
     for kind in &data.kinds {
         if !seen.insert(kind.name.as_str()) {
             anyhow::bail!(
-                "orion.language `{name}`: kind `{}` is declared twice",
+                "generate.language `{name}`: kind `{}` is declared twice",
                 kind.name
             );
         }
@@ -323,7 +323,7 @@ pub(crate) fn new_language<'v>(
         for key in keys {
             if !is_lower_identifier(key) {
                 anyhow::bail!(
-                    "orion.language `{name}`: {what} {key:?} must start with a lower-case \
+                    "generate.language `{name}`: {what} {key:?} must start with a lower-case \
                      letter and contain only lower-case letters, digits and `_`"
                 );
             }

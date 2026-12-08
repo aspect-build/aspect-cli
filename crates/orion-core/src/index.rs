@@ -24,7 +24,7 @@
 //! which rule lacks the file.
 //!
 //! Resolution policy is not here: the default chain is AXL, `resolution` of
-//! `@orion//resolve.axl`, and reaches the index through `ctx.find`, which
+//! `@aspect//generate/resolve.axl`, and reaches the index through `ctx.find`, which
 //! resolves the deferred providers it meets ([`crate::lookup`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,7 +87,7 @@ pub struct Record {
 }
 
 /// An import a generated rule's language declared it provides through a
-/// file (`orion.Symbol(..., file = ...)`) that the rule, as merged, lacks.
+/// file (`generate.Symbol(..., file = ...)`) that the rule, as merged, lacks.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Lacking {
     pub import: ImportSpec,

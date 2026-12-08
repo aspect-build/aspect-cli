@@ -180,7 +180,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 
     /// Declares Orion languages for `aspect generate`: `label` is a `.axl` file
     /// of this module, relative to its root, and each symbol names an
-    /// `orion.language(...)` value it exports.
+    /// `generate.language(...)` value it exports.
     ///
     /// Example:
     /// ```

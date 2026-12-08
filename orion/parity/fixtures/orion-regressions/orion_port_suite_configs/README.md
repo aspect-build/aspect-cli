@@ -10,4 +10,4 @@ other (`pkgs/b` keeps `slow` and its hand-written `timeout`). The kind merges on
 `suites.axl` is the port, with `non_empty = []` for the same deletion. Under
 `generation_mode update_only`, `pkgs/d/sub/suite.config.mjs` is a file of `pkgs/d`:
 `aspect.SourceFiles` matched paths from the package, so it is no config there, while
-`orion.match.files` matches base names, so the port checks the path.
+`generate.match.files` matches base names, so the port checks the path.

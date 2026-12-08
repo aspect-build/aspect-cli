@@ -2,28 +2,28 @@
 
 No rule provides `s`, so the providers `ctx.targets.provide` declared rank by nearness, named by label or deferred alike: the deferred one in `n`, which encloses `n/c`, beats `//far:thing`."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel == "a":
-        ctx.targets.add("lib", "lib", provides = [orion.Symbol("x", "t")])
+        ctx.targets.add("lib", "lib", provides = [generate.Symbol("x", "t")])
     if ctx.rel == "far":
-        ctx.targets.provide("//far:thing", [orion.Symbol("y", "s")])
+        ctx.targets.provide("//far:thing", [generate.Symbol("y", "s")])
     if ctx.rel == "n":
-        ctx.targets.provide(orion.Import("x", "t"), [orion.Symbol("y", "s")])
+        ctx.targets.provide(generate.Import("x", "t"), [generate.Symbol("y", "s")])
     if ctx.rel == "n/c":
-        ctx.targets.add("use", "use", attrs = {"dep": orion.Import("y", "s")})
+        ctx.targets.add("use", "use", attrs = {"dep": generate.Import("y", "s")})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-rep = orion.language(
+rep = generate.language(
     name = "rep",
     api = 0,
     kinds = [
-        orion.kind(name = "lib", loaded_from = "@t//:r.bzl"),
-        orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
+        generate.kind(name = "lib", loaded_from = "@t//:r.bzl"),
+        generate.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
     ],
     generate_rules = _generate_rules,
     resolve = _resolve,

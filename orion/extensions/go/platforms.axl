@@ -1,6 +1,6 @@
 """The GOOS/GOARCH platforms Gazelle generates selects for, and its builder of platform-specific string sets (`rule/platform.go`, `language/go/package.go`)."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 KNOWN_PLATFORMS = [
     ("aix", "ppc64"),
@@ -245,7 +245,7 @@ def _to_attr(ps: dict[str, typing.Any]) -> typing.Any:
         if ps[key]:
             branches = dict(ps[key])
             branches["//conditions:default"] = []
-            pieces.append(orion.Select(branches))
+            pieces.append(generate.Select(branches))
     if not pieces:
         return []
     expr = pieces[0]

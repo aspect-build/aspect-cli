@@ -3,8 +3,8 @@ load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
 rust_library(
     name = "orion-axl",
     srcs = glob(["src/**/*.rs"]),
-    # The @orion// library is compiled in.
-    compile_data = glob(["axl/*.axl"]),
+    # The @aspect//generate/ library is compiled in.
+    compile_data = ["//crates/aspect-cli:generate_library"],
     visibility = [
         "//crates/axl-runtime:__pkg__",
         "//crates/orion-core:__pkg__",
@@ -32,11 +32,4 @@ rust_test(
         "@crates//:mimalloc",
         "@crates//:tempfile",
     ],
-)
-
-# Every .axl file of the crate, which starlark-cst's round-trip test parses.
-filegroup(
-    name = "axl_files",
-    srcs = glob(["**/*.axl"]),
-    visibility = ["//crates/starlark-cst:__pkg__"],
 )

@@ -17,7 +17,7 @@
 //! as any other call, unless the repository gives its globs to the
 //! generator ([`GlobMode`]); then [`merge_glob`] merges it, a generated glob
 //! the same as the existing one keeping it as written. A generated
-//! `glob()`, which a language generates with `orion.Glob`, replaces an
+//! `glob()`, which a language generates with `generate.Glob`, replaces an
 //! owned list. Either way a kept list entry a glob expands to goes, as
 //! Bazel rejects a label listed twice; the glob expands over the package's
 //! files as Bazel expands it ([`orion_extract::bazel_glob`]).
@@ -607,7 +607,7 @@ fn merge_attr_values(
 }
 
 /// `e` as a glob, when it is a `glob()` call with literal arguments, as
-/// `orion.Glob` generates them.
+/// `generate.Glob` generates them.
 fn generated_glob(e: &Expr) -> Option<Glob> {
     match e {
         Expr::Call(c) => Glob::from_call(c),

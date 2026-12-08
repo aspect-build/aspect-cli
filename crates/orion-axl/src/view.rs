@@ -1,14 +1,14 @@
 //! Read-only views of a directory's BUILD file and its rules, as callbacks see
-//! them: `orion.BuildFile`, `orion.Rule` and `orion.Expr`, and the conversion
+//! them: `generate.BuildFile`, `generate.Rule` and `generate.Expr`, and the conversion
 //! between plain [`AttrValue`]s and Starlark values.
 //!
 //! The core builds the views from its own syntax tree. An attribute read from
 //! a file is an [`ExprValue`], its expression verbatim; `rule.attr(key)` hands
 //! a callback the plain value when the expression is a literal (a string, an
 //! int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
-//! literals) and an `orion.Expr` otherwise, while `rule.expr(key)` always hands
+//! literals) and an `generate.Expr` otherwise, while `rule.expr(key)` always hands
 //! back the expression; `rule.args` gives the positional arguments the same
-//! way. An `orion.Expr` used as an attribute value of a
+//! way. An `generate.Expr` used as an attribute value of a
 //! generated rule is copied into the BUILD file unchanged, comments included,
 //! as Gazelle does when an extension copies an attribute of an existing rule.
 //!
@@ -27,7 +27,7 @@
 //! apply: the rule a `resolve` callback gets (`set_attr`), and the BUILD file
 //! a `fix` callback gets, whose rules (`delete`, `set_kind`, `set_attr`,
 //! `del_attr`, and Gazelle's expression fixes `flatten_attr` and
-//! `squash_into`) and loads (`orion.Load`: `delete`, `add`, `remove`) can change
+//! `squash_into`) and loads (`generate.Load`: `delete`, `add`, `remove`) can change
 //! and which can take new loads (`add_load`); see [`FileEdit`].
 //! [`alloc_extracted`] turns an extraction result into Starlark: a record into
 //! a struct, a map into a dict.
@@ -51,9 +51,9 @@ use starlark_cst::{Expr, PrintOptions, Style};
 use crate::generate::{AttrValue, attr_value};
 use crate::ownership::{Ownership, Phase, is_kept};
 
-/// An expression read from a BUILD file, kept verbatim: `orion.Expr`.
+/// An expression read from a BUILD file, kept verbatim: `generate.Expr`.
 #[derive(Debug, Clone, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Expr({})", self.source())]
+#[display("generate.Expr({})", self.source())]
 pub struct ExprValue(#[allocative(skip)] pub Arc<Expr>);
 
 impl ExprValue {
@@ -137,15 +137,15 @@ impl ExprValue {
     }
 }
 
-#[starlark_value(type = "orion.Expr")]
+#[starlark_value(type = "generate.Expr")]
 impl<'v> StarlarkValue<'v> for ExprValue {
     /// `source` is the expression as written; `literal` its plain value when
     /// it is a literal, else None; `list` the entries of a list expression,
-    /// each a plain value or an `orion.Expr` as `rule.attr` gives them, else
+    /// each a plain value or an `generate.Expr` as `rule.attr` gives them, else
     /// None; `glob` a struct of `patterns` and `excludes` when it is a
     /// `glob(...)` call, else None; `concat` the two operands of a `+`, as
-    /// `orion.Expr`s, else None; `paren` the expression inside parentheses,
-    /// as an `orion.Expr`, else None; `keep` whether the expression itself is
+    /// `generate.Expr`s, else None; `paren` the expression inside parentheses,
+    /// as an `generate.Expr`, else None; `keep` whether the expression itself is
     /// marked `# keep` (see [`crate::ownership`]).
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -292,7 +292,7 @@ pub struct BuildFileView {
 
 /// `ctx.build_file`: read-only, except in `fix`.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.BuildFile({:?})", self.view.path)]
+#[display("generate.BuildFile({:?})", self.view.path)]
 pub struct BuildFile {
     #[allocative(skip)]
     pub(crate) view: Arc<BuildFileView>,
@@ -303,7 +303,7 @@ pub struct BuildFile {
 
 starlark_simple_value!(BuildFile);
 
-#[starlark_value(type = "orion.BuildFile")]
+#[starlark_value(type = "generate.BuildFile")]
 impl<'v> StarlarkValue<'v> for BuildFile {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -359,7 +359,7 @@ impl BuildFile {
     fn of<'v>(value: Value<'v>) -> &'v BuildFile {
         value
             .downcast_ref::<BuildFile>()
-            .expect("orion.BuildFile methods are called on an orion.BuildFile")
+            .expect("generate.BuildFile methods are called on an generate.BuildFile")
     }
 }
 
@@ -401,9 +401,9 @@ fn build_file_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// `orion.Load`: a `load` statement of `ctx.build_file`.
+/// `generate.Load`: a `load` statement of `ctx.build_file`.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Load({:?})", view.name)]
+#[display("generate.Load({:?})", view.name)]
 pub struct Load {
     #[allocative(skip)]
     view: LoadView,
@@ -416,7 +416,7 @@ pub struct Load {
 
 starlark_simple_value!(Load);
 
-#[starlark_value(type = "orion.Load")]
+#[starlark_value(type = "generate.Load")]
 impl<'v> StarlarkValue<'v> for Load {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -449,7 +449,7 @@ impl Load {
     fn edit(value: Value, f: impl FnOnce(usize) -> FileEdit) -> anyhow::Result<NoneType> {
         let this = value
             .downcast_ref::<Load>()
-            .expect("orion.Load methods are called on an orion.Load");
+            .expect("generate.Load methods are called on an generate.Load");
         let edits = fix_edits(&this.edits, "the load")?;
         edits.lock().unwrap().push(f(this.pos));
         Ok(NoneType)
@@ -483,7 +483,7 @@ fn load_methods(registry: &mut MethodsBuilder) {
 /// Attribute values a `resolve` callback set, in call order.
 pub(crate) type Edits = Arc<Mutex<Vec<(String, AttrValue)>>>;
 
-/// How an `orion.Rule` may change.
+/// How an `generate.Rule` may change.
 #[derive(Debug, Clone)]
 pub(crate) enum RuleEdit {
     /// It may not.
@@ -496,10 +496,10 @@ pub(crate) enum RuleEdit {
     Fix(FileEdits, usize),
 }
 
-/// `orion.Rule`: a rule of `ctx.build_file`, or the rule an `imports` or
+/// `generate.Rule`: a rule of `ctx.build_file`, or the rule an `imports` or
 /// `resolve` callback gets.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Rule({:?}, {:?})", view.kind, view.name)]
+#[display("generate.Rule({:?}, {:?})", view.kind, view.name)]
 pub struct Rule {
     #[allocative(skip)]
     pub(crate) view: Arc<RuleView>,
@@ -531,7 +531,7 @@ impl Rule {
 
 starlark_simple_value!(Rule);
 
-#[starlark_value(type = "orion.Rule")]
+#[starlark_value(type = "generate.Rule")]
 impl<'v> StarlarkValue<'v> for Rule {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -576,7 +576,7 @@ impl<'v> StarlarkValue<'v> for Rule {
 #[starlark_module]
 fn rule_methods(registry: &mut MethodsBuilder) {
     /// The value of attribute `key`: a plain value when it is a literal, an
-    /// `orion.Expr` otherwise, or `default` when the rule has no such
+    /// `generate.Expr` otherwise, or `default` when the rule has no such
     /// attribute.
     fn attr<'v>(
         this: Value<'v>,
@@ -591,7 +591,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// The expression of attribute `key`, verbatim, as an `orion.Expr`, or
+    /// The expression of attribute `key`, verbatim, as an `generate.Expr`, or
     /// None when the rule has no such attribute. A value a callback set has no
     /// expression and comes back plain.
     fn expr<'v>(
@@ -613,7 +613,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
     /// or None when the rule has no such attribute: a struct of `state` (`"owned"`,
     /// `"partial"`, `"kept"` or `"unmanaged"`), `kept_by` (why a kept value is
     /// kept: `"attr"`, `"rule"` or `"value"`, else None) and `kept_entries`
-    /// (the entries marked `# keep`, each a plain value or an `orion.Expr`).
+    /// (the entries marked `# keep`, each a plain value or an `generate.Expr`).
     /// See [`crate::ownership`].
     fn ownership<'v>(
         this: Value<'v>,
@@ -734,7 +734,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         let this = Rule::of(this);
         let dst = dst
             .downcast_ref::<Rule>()
-            .ok_or_else(|| anyhow::anyhow!("squash_into: `dst` is not an orion.Rule"))?;
+            .ok_or_else(|| anyhow::anyhow!("squash_into: `dst` is not an generate.Rule"))?;
         let (RuleEdit::Fix(edits, src), RuleEdit::Fix(dst_edits, dst)) = (&this.edit, &dst.edit)
         else {
             anyhow::bail!(
@@ -759,12 +759,12 @@ impl Rule {
     fn of<'v>(value: Value<'v>) -> &'v Rule {
         value
             .downcast_ref::<Rule>()
-            .expect("orion.Rule methods are called on an orion.Rule")
+            .expect("generate.Rule methods are called on an generate.Rule")
     }
 }
 
 /// `value` as a Starlark value on `heap`. An expression read from a file
-/// becomes its plain value when it is a literal, and an `orion.Expr`
+/// becomes its plain value when it is a literal, and an `generate.Expr`
 /// otherwise.
 pub fn alloc_value<'v>(heap: Heap<'v>, value: &AttrValue) -> Value<'v> {
     match value {

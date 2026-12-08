@@ -226,7 +226,7 @@ pub fn directive_errors(f: &File, known: &BTreeMap<String, bool>) -> Vec<String>
                 d.key
             )),
             Some(false) if d.prefix == Prefix::Gazelle => Some(format!(
-                "{}: gazelle:{key} is an Orion directive, which Gazelle does not define; write it as # aspect:{key}",
+                "{}: gazelle:{key} is a directive of `aspect generate`, which Gazelle does not define; write it as # aspect:{key}",
                 f.path.display(),
                 key = d.key
             )),

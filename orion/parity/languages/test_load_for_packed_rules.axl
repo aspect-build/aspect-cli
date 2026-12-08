@@ -1,19 +1,19 @@
 """Gazelle's test_load_for_packed_rules language: a rule whose kind is a member of a loaded struct, `selects.config_setting_group`."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     ctx.targets.add(
         "selects.config_setting_group",
         "all_configs_group",
         attrs = {"match_all": ["//:config_a", "//:config_b"]},
     )
 
-test_load_for_packed_rules = orion.language(
+test_load_for_packed_rules = generate.language(
     name = "test_load_for_packed_rules",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "selects.config_setting_group",
             loaded_from = "@bazel_skylib//lib:selects.bzl",
             non_empty = ["name"],

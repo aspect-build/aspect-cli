@@ -19,7 +19,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.toml_document`.
+/// `generate.extract.toml_document`.
 pub struct TomlDocument;
 
 impl Kind for TomlDocument {

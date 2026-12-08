@@ -7,7 +7,7 @@
 //! an edit of one. An API version the CLI cannot run and an unknown `--lang` fail
 //! with a message instead. A task of the repository's own can run the
 //! pipeline with a driver of its own through
-//! `ctx.aspect.orion.run(driver = ...)`.
+//! `ctx.aspect.generate.run(driver = ...)`.
 //!
 //! While watching, a rescan finds changes the file watcher did not report and
 //! prints nothing when it finds none. A root `# aspect:format_profile`
@@ -356,7 +356,7 @@ fn watch_ends_with_the_last_cycles_result() {
 
 #[test]
 fn the_root_module_declares_languages_too() {
-    let lang = "load(\"@orion//orion.axl\", \"orion\")\ndef _generate_rules(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"all\", attrs = {\"srcs\": ctx.files.regular})\nlocal = orion.language(name = \"local\", api = 0, kinds = [orion.kind(name = \"filegroup\", mergeable = [\"srcs\"])], generate_rules = _generate_rules)\n";
+    let lang = "load(\"@aspect//generate/api.axl\", \"generate\")\ndef _generate_rules(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"all\", attrs = {\"srcs\": ctx.files.regular})\nlocal = generate.language(name = \"local\", api = 0, kinds = [generate.kind(name = \"filegroup\", mergeable = [\"srcs\"])], generate_rules = _generate_rules)\n";
     let files = [
         (
             "MODULE.aspect",
@@ -408,14 +408,13 @@ fn with_no_languages_it_only_formats_build_files() {
 fn an_unknown_lang_is_refused_naming_the_configured_ones() {
     assert_exit_1_with(
         &run(&with_example(&[]), &["generate", "--lang=go"]),
-        &["no configured Orion language is named `go` (configured: example)"],
+        &["no configured generate language is named `go` (configured: example)"],
     );
 }
 
 #[test]
 fn a_newer_extension_api_is_refused() {
-    let lang =
-        "load(\"@orion//orion.axl\", \"orion\")\nnext = orion.language(name = \"next\", api = 1)\n";
+    let lang = "load(\"@aspect//generate/api.axl\", \"generate\")\nnext = generate.language(name = \"next\", api = 1)\n";
     let files = [
         (
             "MODULE.aspect",
@@ -425,7 +424,7 @@ fn a_newer_extension_api_is_refused() {
     ];
     assert_exit_1_with(
         &run(&files, &["generate"]),
-        &["needs Orion extension API 1", "Upgrade the Aspect CLI"],
+        &["needs generate language API 1", "Upgrade the Aspect CLI"],
     );
 }
 
@@ -438,17 +437,17 @@ fn a_mode_outside_its_values_is_a_usage_error() {
 }
 
 const DRIVER_TASK: &str = r#"def _impl(ctx: TaskContext) -> int:
-    result = ctx.aspect.orion.run(mode = "fix", index = "lazy", recursive = "auto", driver = "tools/driver.axl:run")
+    result = ctx.aspect.generate.run(mode = "fix", index = "lazy", recursive = "auto", driver = "tools/driver.axl:run")
     ctx.std.io.stderr.write(result.stderr)
     return result.exit_code
 
-regen = task(implementation = _impl, summary = "Orion with a report stage.")
+regen = task(implementation = _impl, summary = "Generate with a report stage.")
 "#;
 
-const DRIVER: &str = r#"load("@orion//orion.axl", "orion")
-load("@orion//driver.axl", "fix_update")
+const DRIVER: &str = r#"load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/driver.axl", "fix_update")
 
-def run(r: orion.Run) -> None:
+def run(r: generate.Run) -> None:
     fix_update(r)
     r.report("info", "the report stage ran")
 "#;
@@ -461,7 +460,7 @@ fn a_task_can_run_a_driver_of_its_own() {
     let (output, built) = run_reading(&files, &["regen"], &["lib/strings/BUILD.bazel"]);
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{err}");
-    assert!(err.contains("orion: the report stage ran\n"), "{err}");
+    assert!(err.contains("generate: the report stage ran\n"), "{err}");
     assert_eq!(built[0].as_deref(), Some(LIBRARY_BUILD));
 }
 
@@ -580,7 +579,7 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
 fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     let lang = |name: &str| {
         format!(
-            "load(\"@orion//orion.axl\", \"orion\")\n{name} = orion.language(name = \"{name}\", api = 0)\n"
+            "load(\"@aspect//generate/api.axl\", \"generate\")\n{name} = generate.language(name = \"{name}\", api = 0)\n"
         )
     };
     let (ported, in_module, other) = (lang("ported"), lang("in_module"), lang("other"));
@@ -649,7 +648,7 @@ fn languages_run_in_the_order_their_modules_are_declared() {
 /// order of its rules, and in what each rule saw.
 fn seeing(name: &str) -> String {
     format!(
-        "load(\"@orion//orion.axl\", \"orion\")\ndef _generate_rules(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"{name}\", attrs = {{\"srcs\": [\":\" + r.name for r in ctx.other_gen]}})\n{name} = orion.language(name = \"{name}\", api = 0, generate_rules = _generate_rules)\n"
+        "load(\"@aspect//generate/api.axl\", \"generate\")\ndef _generate_rules(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"{name}\", attrs = {{\"srcs\": [\":\" + r.name for r in ctx.other_gen]}})\n{name} = generate.language(name = \"{name}\", api = 0, generate_rules = _generate_rules)\n"
     )
 }
 
@@ -1026,4 +1025,22 @@ fn watch_follows_an_edited_gitignore_file() {
     wait_for("a cycle that lists b.ex again", &stderr_path, || {
         std::fs::read_to_string(&build).is_ok_and(|b| b == LIBRARY_BUILD)
     });
+}
+
+/// A task file or `config.axl` cannot load the generate language API: the
+/// files under `@aspect//generate/` are for the languages `aspect generate`
+/// runs, and the load fails naming what to use instead.
+#[test]
+fn task_code_cannot_load_the_generate_language_api() {
+    for load in ["@aspect//generate/api.axl", "@aspect//generate/paths.axl"] {
+        let config: &str = format!("load(\"{load}\", \"x\")\n").leak();
+        let files = with_example(&[(".aspect/config.axl", config)]);
+        let output = run(&files, &["generate", "--mode=languages"]);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_ne!(output.status.code(), Some(0), "{err}");
+        assert!(
+            err.contains("belongs to the generate language API, which only the languages `aspect generate` runs can load; task files and config.axl reach `aspect generate` through `ctx.aspect.generate`"),
+            "{load}: {err}"
+        );
+    }
 }

@@ -8,4 +8,4 @@ package that provides it. It redeclares `filegroup` with `visibility` mergeable 
 `srcs` resolved, so the existing collector loses its hand-written visibility.
 `docs.axl` is the port: one static group claims every `.gql` file and `generate_rules`
 keeps those the directory's glob matches; `copy_to_bin` and `filegroup` are declared
-with `orion.kind`.
+with `generate.kind`.

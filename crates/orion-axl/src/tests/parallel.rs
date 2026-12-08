@@ -22,7 +22,7 @@ use crate::language::LanguageSpec;
 /// emit rules with placeholders. A directory named `boom` fails; every call
 /// prints one line.
 const WORKLOAD: &str = r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("./util.axl", "stem")
 
 _STD = {"fmt": True, "os": True, "strings": True, "io": True}
@@ -33,7 +33,7 @@ def _classify(path: str) -> _Info:
     s = stem(path)
     return _Info(name = s, test = s.endswith("_test"), words = s.split("_"))
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel.endswith("boom"):
         fail("cannot generate {}".format(ctx.rel))
     infos = [_classify(s.path) for s in ctx.sources.src]
@@ -55,29 +55,29 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             name,
             attrs = {
                 "srcs": [i.name + ".src" for i in libs],
-                "deps": [orion.Import("x", d) for d in sorted(deps.keys())],
+                "deps": [generate.Import("x", d) for d in sorted(deps.keys())],
                 "count": meta.count,
                 "mode": meta.mode,
                 "summary": json.encode({"n": len(libs), "words": len(deps)}),
                 "env": {"REL": ctx.rel.upper()},
             },
-            provides = [orion.Symbol("x", ctx.rel)],
+            provides = [generate.Symbol("x", ctx.rel)],
         )
     if tests:
         ctx.targets.add("x_test", name + "_test", attrs = {"srcs": tests, "flaky": False, "size": None})
 
-x = orion.language(
+x = generate.language(
     name = "x",
     api = 0,
-    kinds = [orion.kind(name = "x_library"), orion.kind(name = "x_test")],
-    sources = {"src": orion.match.extensions(".src")},
+    kinds = [generate.kind(name = "x_library"), generate.kind(name = "x_test")],
+    sources = {"src": generate.match.extensions(".src")},
     generate_rules = _generate_rules,
 )
 
-def _noop(ctx: orion.GenerateRulesContext) -> None:
+def _noop(ctx: generate.GenerateRulesContext) -> None:
     pass
 
-noop = orion.language(name = "noop", api = 0, sources = {"src": orion.match.extensions(".src")}, generate_rules = _noop)
+noop = generate.language(name = "noop", api = 0, sources = {"src": generate.match.extensions(".src")}, generate_rules = _noop)
 "#;
 
 const UTIL: &str = r#"
@@ -323,7 +323,7 @@ fn fail_becomes_a_callback_error_with_a_traceback() {
 
 /// Emits whatever `ctx.rel` names, to exercise what the core refuses.
 const MISUSE: &str = r#"
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 _SEEN = []
 _TABLE = {"a": 1}
@@ -344,7 +344,7 @@ def _generate_rules(ctx):
     elif ctx.rel == "group":
         return ctx.sources.missing
 
-lang = orion.language(name = "lang", api = 0, kinds = [orion.kind(name = "k")], generate_rules = _generate_rules)
+lang = generate.language(name = "lang", api = 0, kinds = [generate.kind(name = "k")], generate_rules = _generate_rules)
 "#;
 
 #[test]

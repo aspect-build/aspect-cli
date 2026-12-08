@@ -1,10 +1,10 @@
 """An `all-files` filegroup of each directory's files with an extension, from callbacks of files it loads."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("utils/declare.axl", "generate_rules")
 load("utils/prepare.axl", "sources")
 
-fgs = orion.language(
+fgs = generate.language(
     name = "fgs",
     api = 0,
     sources = sources,

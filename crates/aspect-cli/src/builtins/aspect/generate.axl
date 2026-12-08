@@ -1,15 +1,15 @@
-"""`aspect generate`: generate and update BUILD files with Orion's language extensions.
+"""`aspect generate`: generate and update BUILD files with the generate languages the modules declare.
 
 `aspect setup generate` moves a repository's Gazelle target to it once: the
 arguments its rule passes become `# aspect:` directives in the root BUILD file,
 and the order it runs its languages in an `orion_language_order` call in the
-root MODULE.aspect (`ctx.aspect.orion.setup`).
+root MODULE.aspect (`ctx.aspect.generate.setup`).
 
 `--mode=languages` prints the languages in run order with where each is
 declared, and whether the order comes from `orion_language_order` or from
-declaration order (`ctx.aspect.orion.languages`); it generates nothing.
+declaration order (`ctx.aspect.generate.languages`); it generates nothing.
 
-With `--watch` the task keeps an Orion watch session (`ctx.aspect.orion.watch`)
+With `--watch` the task keeps a watch session (`ctx.aspect.generate.watch`)
 and runs a cycle per settled batch of file changes from the workspace watcher
 (`private/lib/watch.axl`); each cycle redoes only what the changes reach and
 leaves the tree as a one-shot run would. A watcher can lose events without
@@ -59,7 +59,7 @@ def _rescan_ms(value: str) -> int | None:
 def _languages(ctx: TaskContext) -> int | TaskConclusion:
     """Prints the languages in run order, one per line with the module and
     file that declare it, after a line saying where the order comes from."""
-    err, r = catch(ctx.aspect.orion.languages, lang = ctx.args.lang)
+    err, r = catch(ctx.aspect.generate.languages, lang = ctx.args.lang)
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
     if r.explicit:
@@ -89,7 +89,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 message = "--watch=%s: pass true, false, no-rescan or a number of seconds" % ctx.args.watch,
             )
         return _watch(ctx, rescan_ms)
-    err, result = catch(ctx.aspect.orion.run, **_flags(ctx))
+    err, result = catch(ctx.aspect.generate.run, **_flags(ctx))
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
     if result.stderr:
@@ -143,7 +143,7 @@ def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
 
     # Watch before the first cycle so edits made during it aren't missed.
     ws = watch.new(ctx)
-    err, session = catch(ctx.aspect.orion.watch, **_flags(ctx))
+    err, session = catch(ctx.aspect.generate.watch, **_flags(ctx))
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
     last = session.cycle()
@@ -177,7 +177,7 @@ def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
     return last.exit_code
 
 def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
-    err, r = catch(ctx.aspect.orion.setup, target = ctx.args.target[0])
+    err, r = catch(ctx.aspect.generate.setup, target = ctx.args.target[0])
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
     for note in r.notes:
@@ -219,8 +219,8 @@ It writes nothing and exits 1 when an argument has no equivalent, or when the la
 
 generate = task(
     category = "code",
-    summary = "Generate and update BUILD files with Orion",
-    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. They run in the order an `orion_language_order(["<language>", ...])` call in the root MODULE.aspect lists, which must name each language once; without one, in declaration order: the root MODULE.aspect from top to bottom, each dependency's languages where it is declared. `--mode=languages` prints the run order and where it comes from. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup generate` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
+    summary = "Generate and update BUILD files",
+    description = """Generate and update BUILD files from source code, with generate languages written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. They run in the order an `orion_language_order(["<language>", ...])` call in the root MODULE.aspect lists, which must name each language once; without one, in declaration order: the root MODULE.aspect from top to bottom, each dependency's languages where it is declared. `--mode=languages` prints the run order and where it comes from. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup generate` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, or, with `--strict`, reports an error; such a run writes nothing. A language can also report an error that fails the run only after every file is written or diffed, as the C/C++ language does for an include nothing provides under `# gazelle:cc_unresolved_deps error`.
 

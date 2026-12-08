@@ -9,7 +9,7 @@ resolves to `@<repository>//:<artifact>`, every run of non-word characters
 replaced by `_`, when exactly one artifact provides it.
 """
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
 def _coordinate(s: str) -> str | None:
     """`ParseCoordinate` then `ArtifactString`: the artifact of a Maven coordinate, or None when it has fewer than three parts."""
@@ -40,7 +40,7 @@ def _packages(doc) -> tuple:
         artifact = _coordinate(coord)
         if artifact == None:
             # Quoted as aspect-gazelle, built with Go 1.27, quotes it.
-            return "error creating Maven resolver: failed to parse coordinate <nil>: invalid Maven coordinate %s - needed at least 2 :s" % orion.go_quote(coord, unicode = "17.0.0")
+            return "error creating Maven resolver: failed to parse coordinate <nil>: invalid Maven coordinate %s - needed at least 2 :s" % generate.go_quote(coord, unicode = "17.0.0")
         for p in pkgs:
             if type(p) == "string":
                 out.setdefault(p, {})[artifact] = True

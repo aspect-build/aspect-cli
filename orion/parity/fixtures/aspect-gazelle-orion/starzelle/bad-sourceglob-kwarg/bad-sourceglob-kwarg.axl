@@ -1,9 +1,9 @@
-"""Claims sources with an argument `orion.match.globs` does not take, so the extension fails to load."""
+"""Claims sources with an argument `generate.match.globs` does not take, so the extension fails to load."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-bad_sourceglob_kwarg_test = orion.language(
+bad_sourceglob_kwarg_test = generate.language(
     name = "bad_sourceglob_kwarg_test",
     api = 0,
-    sources = {"srcs": orion.match.globs("**/*.js", foobar = ["**/*.spec.js"])},
+    sources = {"srcs": generate.match.globs("**/*.js", foobar = ["**/*.spec.js"])},
 )

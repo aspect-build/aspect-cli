@@ -2,31 +2,31 @@
 
 A single import of an import language nothing provides it under falls back to the first rule that provides it under another, in the order of `_PROVIDERS`; an import of several rules does not fall back."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
 _PROVIDERS = ["one", "two"]
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     for n in ["a", "b", "c"]:
         ctx.targets.add("db_lib", n)
-    ctx.targets.provide("a", [orion.Symbol("one", "shared")])
-    ctx.targets.provide("b", [orion.Symbol("one", "shared")])
-    ctx.targets.provide("c", [orion.Symbol("two", "shared")])
+    ctx.targets.provide("a", [generate.Symbol("one", "shared")])
+    ctx.targets.provide("b", [generate.Symbol("one", "shared")])
+    ctx.targets.provide("c", [generate.Symbol("two", "shared")])
     ctx.targets.add(
         "db_consumer",
         "consumer",
         attrs = {
-            "one_deps": [orion.Import("one", "shared", multiple = True)],
-            "two_dep": orion.Import("two", "shared"),
-            "fallback_dep": orion.Import("three", "shared"),
-            "three_deps": [orion.Import("three", "shared", multiple = True, optional = True)],
+            "one_deps": [generate.Import("one", "shared", multiple = True)],
+            "two_dep": generate.Import("two", "shared"),
+            "fallback_dep": generate.Import("three", "shared"),
+            "three_deps": [generate.Import("three", "shared", multiple = True, optional = True)],
         },
     )
 
-def _fallback(ctx: orion.RuleContext, imp: orion.Import) -> str | None:
+def _fallback(ctx: generate.RuleContext, imp: generate.Import) -> str | None:
     """The first rule that provides a single import under another of `_PROVIDERS`."""
     if imp.multiple:
         return None
@@ -38,15 +38,15 @@ def _fallback(ctx: orion.RuleContext, imp: orion.Import) -> str | None:
             return found[0]
     return None
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-symbol_db = orion.language(
+symbol_db = generate.language(
     name = "symbol_db",
     api = 0,
     kinds = [
-        orion.kind(name = "db_lib", loaded_from = "@symbol-db-test//:rules.bzl"),
-        orion.kind(
+        generate.kind(name = "db_lib", loaded_from = "@symbol-db-test//:rules.bzl"),
+        generate.kind(
             name = "db_consumer",
             loaded_from = "@symbol-db-test//:rules.bzl",
             resolve = ["one_deps", "two_dep", "fallback_dep", "three_deps"],

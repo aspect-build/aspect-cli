@@ -115,7 +115,7 @@ pub struct Private {
     /// generated rule lists it in, which decide whether the merged rule still
     /// provides it (see [`crate::provides`]).
     pub file_attrs: Arc<BTreeMap<String, Vec<String>>>,
-    /// Attributes holding `orion.Import` placeholders, set when the rule is
+    /// Attributes holding `generate.Import` placeholders, set when the rule is
     /// resolved.
     pub pending: Vec<(String, AttrValue)>,
     /// The private data its language generated it with, which other

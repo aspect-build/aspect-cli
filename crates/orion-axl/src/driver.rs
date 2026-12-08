@@ -1,13 +1,13 @@
 //! Drivers: the AXL function that composes the core's stages into a run.
 //!
 //! The core implements [`Pipeline`], one method per stage, each parallel
-//! inside; a driver gets it as an `orion.Run` and calls the stages in its
+//! inside; a driver gets it as an `generate.Run` and calls the stages in its
 //! own order. `aspect generate` and the parity harness run the same default
-//! driver, `fix_update` of `@orion//driver.axl` (Gazelle v2's fix-update);
+//! driver, `fix_update` of `@aspect//generate/driver.axl` (Gazelle v2's fix-update);
 //! a driver of its own ([`Driver::File`]) can put stages between the core's,
 //! such as a report over `run.build_file(dir)`.
 //!
-//! Stages name directories by `orion.Dir` values, which `run.walk()` and
+//! Stages name directories by `generate.Dir` values, which `run.walk()` and
 //! `run.visit(rels)` return: `.rel` (relative to the repository root, `""`
 //! for the root) and `.update` (whether the run updates its BUILD file, or
 //! only indexes it). The stages:
@@ -92,7 +92,7 @@ pub trait Pipeline: Send + Sync {
 /// Which driver a run calls.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Driver {
-    /// `fix_update` of `@orion//driver.axl`.
+    /// `fix_update` of `@aspect//generate/driver.axl`.
     #[default]
     Default,
     /// Function `symbol` of `file`, a file of the module rooted at `root`,
@@ -104,9 +104,9 @@ pub enum Driver {
     },
 }
 
-/// `orion.Run`: the stages of the run, for a driver.
+/// `generate.Run`: the stages of the run, for a driver.
 #[derive(Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Run")]
+#[display("generate.Run")]
 pub struct Run {
     #[allocative(skip)]
     pipeline: Arc<dyn Pipeline>,
@@ -114,13 +114,13 @@ pub struct Run {
 
 impl std::fmt::Debug for Run {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("orion.Run")
+        f.write_str("generate.Run")
     }
 }
 
 starlark_simple_value!(Run);
 
-#[starlark_value(type = "orion.Run")]
+#[starlark_value(type = "generate.Run")]
 impl<'v> StarlarkValue<'v> for Run {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -139,9 +139,9 @@ impl<'v> StarlarkValue<'v> for Run {
     }
 }
 
-/// `orion.Dir`: a directory of the run.
+/// `generate.Dir`: a directory of the run.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Dir({:?})", info.rel)]
+#[display("generate.Dir({:?})", info.rel)]
 pub struct Dir {
     #[allocative(skip)]
     info: DirInfo,
@@ -149,7 +149,7 @@ pub struct Dir {
 
 starlark_simple_value!(Dir);
 
-#[starlark_value(type = "orion.Dir")]
+#[starlark_value(type = "generate.Dir")]
 impl<'v> StarlarkValue<'v> for Dir {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -169,7 +169,7 @@ impl<'v> StarlarkValue<'v> for Dir {
 fn pipeline<'v>(this: Value<'v>, eval: &Evaluator) -> Arc<dyn Pipeline> {
     let run = this
         .downcast_ref::<Run>()
-        .expect("orion.Run methods are called on one");
+        .expect("generate.Run methods are called on one");
     if let Some(log) = eval.extra.and_then(|e| e.downcast_ref::<Log>()) {
         let said = log.take();
         if !said.is_empty() {
@@ -316,7 +316,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
         done(pipeline(this, eval).on_finish())
     }
 
-    /// The BUILD file of `dir` as the run has it now, an `orion.BuildFile`,
+    /// The BUILD file of `dir` as the run has it now, an `generate.BuildFile`,
     /// or None when there is none.
     fn build_file<'v>(
         this: Value<'v>,
@@ -359,7 +359,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// Call `driver` with `pipeline` as its `orion.Run`, on the current thread.
+/// Call `driver` with `pipeline` as its `generate.Run`, on the current thread.
 /// What the driver prints and reports goes to the pipeline. Returns the
 /// error that ended the driver, with its traceback: a stage that could not
 /// go on, a `fail()`, or a driver that does not load.

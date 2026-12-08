@@ -6,7 +6,7 @@
 //! `select()` not keyed by platform), or an attribute the kind does not
 //! merge. Such a rule lacks some of the files the generator chose, and an
 //! import of one of them must not resolve to it. So a symbol naming a `file`
-//! (`orion.Symbol(lang, imp, file = ...)`) is indexed only while the merged
+//! (`generate.Symbol(lang, imp, file = ...)`) is indexed only while the merged
 //! rule may hold that file in an attribute the generated rule lists it in
 //! ([`file_attrs`], recorded before the merge). Such an attribute holds the
 //! file when:

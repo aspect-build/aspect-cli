@@ -3,7 +3,7 @@
 The fixes run in Gazelle's order, but a fix sees the file as it was before the fix callback, not as the earlier fixes left it: edits apply when the callback returns.
 """
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("./config.axl", "config")
 load("./generate.axl", "generate_lib")
 
@@ -11,13 +11,13 @@ _GO_RULES = ["go_library", "go_binary", "go_test", "go_proto_library"]
 
 _DEFAULT_TEST_NAME = "go_default_test"
 
-def _string_list(rule: orion.Rule, key: str) -> list[str]:
+def _string_list(rule: generate.Rule, key: str) -> list[str]:
     value = rule.attr(key)
     if type(value) != "list":
         return []
     return [v for v in value if type(v) == "string"]
 
-def _migrate_library_embed(f: orion.BuildFile) -> None:
+def _migrate_library_embed(f: generate.BuildFile) -> None:
     """Gazelle's `migrateLibraryEmbed`: a Go rule's `library` becomes `embed`, unless `embed` is set or the value itself is marked `# keep` (a mark on the assignment does not count)."""
     for r in f.rules:
         if r.kind not in _GO_RULES:
@@ -28,13 +28,13 @@ def _migrate_library_embed(f: orion.BuildFile) -> None:
         r.del_attr("library")
         r.set_attr("embed", [library])
 
-def _flatten_srcs(f: orion.BuildFile) -> None:
+def _flatten_srcs(f: generate.BuildFile) -> None:
     """Gazelle's `flattenSrcs`: a Go rule's `srcs` of lists and platform selects becomes one sorted list, comments merged."""
     for r in f.rules:
         if r.kind in _GO_RULES and "srcs" in r.attrs:
             r.flatten_attr("srcs")
 
-def _squash_xtest(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+def _squash_xtest(ctx: generate.FixContext, f: generate.BuildFile) -> None:
     """Gazelle's `squashXtest`: under `fix`, `go_default_xtest` merges into `go_default_test`, or is renamed to it."""
     itest = None
     xtest = None
@@ -58,7 +58,7 @@ def _squash_xtest(ctx: orion.FixContext, f: orion.BuildFile) -> None:
         return
     xtest.squash_into(itest)
 
-def _remove_legacy_proto(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+def _remove_legacy_proto(ctx: generate.FixContext, f: generate.BuildFile) -> None:
     """Gazelle's `removeLegacyProto`: loads of `go_proto_library.bzl`, the legacy proto filegroup and, with such a load, the old `go_proto_library` rules go."""
     gc = ctx.data
     if not gc["generate_proto"] or gc["proto_mode"] != "default":
@@ -79,7 +79,7 @@ def _remove_legacy_proto(ctx: orion.FixContext, f: orion.BuildFile) -> None:
         for r in protos:
             r.delete()
 
-def _remove_legacy_gazelle(f: orion.BuildFile) -> None:
+def _remove_legacy_gazelle(f: generate.BuildFile) -> None:
     """Gazelle's `removeLegacyGazelle`: `gazelle` is no longer loaded from rules_go's `def.bzl`."""
     for l in f.loads:
         if l.name == "@io_bazel_rules_go//go:def.bzl" and "gazelle" in l.symbols:
@@ -87,7 +87,7 @@ def _remove_legacy_gazelle(f: orion.BuildFile) -> None:
             if len(l.symbols) == 1:
                 l.delete()
 
-def _migrate_naming_convention(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+def _migrate_naming_convention(ctx: generate.FixContext, f: generate.BuildFile) -> None:
     """Gazelle's `migrateNamingConvention`: the library and test take the names the naming convention in effect gives them, and embeds follow."""
     gc = ctx.data
     nc = gc["nc"]
@@ -147,7 +147,7 @@ def _migrate_naming_convention(ctx: orion.FixContext, f: orion.BuildFile) -> Non
             if migrate_lib_ok:
                 replace_embed(r)
 
-def fix(ctx: orion.FixContext) -> None:
+def fix(ctx: generate.FixContext) -> None:
     """Gazelle's Go `Fix`."""
     if "prefix" not in ctx.data:
         return

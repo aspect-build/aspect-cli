@@ -1,35 +1,35 @@
 """A `cfg_provider` where `.cfg` files are, providing `<dir>/nested/config`, and a `cfg_consumer` where `.consume` files are, importing the nearest `nested/config` up the tree."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
 _PROVIDER = "nested-test"
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.sources.provider:
         ctx.targets.add(
             "cfg_provider",
             "config",
             attrs = {},
-            provides = [orion.Symbol(_PROVIDER, paths.join(ctx.rel, "nested", "config"))],
+            provides = [generate.Symbol(_PROVIDER, paths.join(ctx.rel, "nested", "config"))],
         )
     if ctx.sources.consumer:
-        ctx.targets.add("cfg_consumer", "consumer", attrs = {"cfg": orion.Import(_PROVIDER, "nested/config", ancestor = True)})
+        ctx.targets.add("cfg_consumer", "consumer", attrs = {"cfg": generate.Import(_PROVIDER, "nested/config", ancestor = True)})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-ancestor_import_nested = orion.language(
+ancestor_import_nested = generate.language(
     name = "ancestor_import_nested",
     api = 0,
     kinds = [
-        orion.kind(name = "cfg_provider", loaded_from = "@nested-test//:rules.bzl"),
-        orion.kind(name = "cfg_consumer", loaded_from = "@nested-test//:rules.bzl", resolve = ["cfg"]),
+        generate.kind(name = "cfg_provider", loaded_from = "@nested-test//:rules.bzl"),
+        generate.kind(name = "cfg_consumer", loaded_from = "@nested-test//:rules.bzl", resolve = ["cfg"]),
     ],
     sources = {
-        "provider": orion.match.extensions(".cfg"),
-        "consumer": orion.match.extensions(".consume"),
+        "provider": generate.match.extensions(".cfg"),
+        "consumer": generate.match.extensions(".consume"),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

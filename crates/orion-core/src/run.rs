@@ -3,8 +3,8 @@
 //! [`run`] sets a run up (the repository root, its name and `MODULE.bazel`'s
 //! apparent names, the directories to update and the walk mode) and calls
 //! the driver the options name, by default `fix_update` of
-//! `@orion//driver.axl`, Gazelle v2's fix-update. The driver gets the run as
-//! an `orion.Run` ([`orion_axl::Pipeline`]), whose stages are:
+//! `@aspect//generate/driver.axl`, Gazelle v2's fix-update. The driver gets the run as
+//! an `generate.Run` ([`orion_axl::Pipeline`]), whose stages are:
 //!
 //! 1. **Walk** the repository ([`crate::walk`]), configuring each visited
 //!    directory with the core's directives.
@@ -30,7 +30,7 @@
 //!    then configures and indexes.
 //! 8. **Resolve**: the index is finished, each generated rule's language
 //!    resolves it (its `resolve` callback, or the AXL library's default chain
-//!    for `orion.Import` placeholders), and the resolve attributes merge.
+//!    for `generate.Import` placeholders), and the resolve attributes merge.
 //! 9. **Emit**: loads are fixed and each file is written, printed or diffed,
 //!    the root's last, so that a run switching the repository's globs to the
 //!    generator writes the root's directive only after every other file.
@@ -65,7 +65,7 @@
 //! prints or diffs every file first. Each error carries the failure codes
 //! of its causes ([`crate::failure`]), which the output collects.
 //!
-//! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
+//! With `ASPECT_GENERATE_TIMINGS` set, [`run`] times its setup, each stage and its
 //! end, and the extraction stage notes the cache's counts
 //! ([`orion_axl::timing`]); the caller prints the report.
 
@@ -3940,7 +3940,7 @@ fn generate_langs(
                                 &lang.spec.name,
                                 failure::UNDECLARED_GLOB,
                                 format!(
-                                    ": rule {:?} of kind {:?}: attribute {k:?}, which the kind merges, is an orion.Glob; declare the language with generates_globs = True",
+                                    ": rule {:?} of kind {:?}: attribute {k:?}, which the kind merges, is an generate.Glob; declare the language with generates_globs = True",
                                     t.name, t.kind
                                 ),
                             ));

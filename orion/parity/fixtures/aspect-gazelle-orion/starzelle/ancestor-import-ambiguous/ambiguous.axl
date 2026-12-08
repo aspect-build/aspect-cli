@@ -1,25 +1,25 @@
 """Two rules providing `config` and a `amb_consumer` importing the nearest `config` up the tree."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
 _PROVIDER = "amb-test"
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
-    ctx.targets.add("provider_a", "provider_a", attrs = {}, provides = [orion.Symbol(_PROVIDER, "config")])
-    ctx.targets.add("provider_b", "provider_b", attrs = {}, provides = [orion.Symbol(_PROVIDER, "config")])
-    ctx.targets.add("amb_consumer", "consumer", attrs = {"cfg": orion.Import(_PROVIDER, "config", ancestor = True)})
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add("provider_a", "provider_a", attrs = {}, provides = [generate.Symbol(_PROVIDER, "config")])
+    ctx.targets.add("provider_b", "provider_b", attrs = {}, provides = [generate.Symbol(_PROVIDER, "config")])
+    ctx.targets.add("amb_consumer", "consumer", attrs = {"cfg": generate.Import(_PROVIDER, "config", ancestor = True)})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-ambiguous = orion.language(
+ambiguous = generate.language(
     name = "ambiguous",
     api = 0,
     kinds = [
-        orion.kind(name = "provider_a", loaded_from = "@ambiguous-test//:rules.bzl"),
-        orion.kind(name = "provider_b", loaded_from = "@ambiguous-test//:rules.bzl"),
-        orion.kind(name = "amb_consumer", loaded_from = "@ambiguous-test//:rules.bzl", resolve = ["cfg"]),
+        generate.kind(name = "provider_a", loaded_from = "@ambiguous-test//:rules.bzl"),
+        generate.kind(name = "provider_b", loaded_from = "@ambiguous-test//:rules.bzl"),
+        generate.kind(name = "amb_consumer", loaded_from = "@ambiguous-test//:rules.bzl", resolve = ["cfg"]),
     ],
     generate_rules = _generate_rules,
     resolve = _resolve,

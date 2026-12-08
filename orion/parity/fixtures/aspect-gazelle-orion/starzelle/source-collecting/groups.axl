@@ -1,8 +1,8 @@
 """A `filegroup` each of a package's `.js` files, its `.txt` files, and both."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     js = [s.path for s in ctx.sources.js]
     txt = [s.path for s in ctx.sources.txt]
     if js:
@@ -12,12 +12,12 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if js or txt:
         ctx.targets.add("filegroup", "the-dict-all", attrs = {"srcs": sorted(js + txt)})
 
-fg_groups = orion.language(
+fg_groups = generate.language(
     name = "fg_groups",
     api = 0,
     sources = {
-        "js": orion.match.globs("**/*.js"),
-        "txt": orion.match.globs("**/*.txt"),
+        "js": generate.match.globs("**/*.js"),
+        "txt": generate.match.globs("**/*.txt"),
     },
     generate_rules = _generate_rules,
 )

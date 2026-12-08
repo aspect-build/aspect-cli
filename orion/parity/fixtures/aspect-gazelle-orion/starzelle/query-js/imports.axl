@@ -1,10 +1,10 @@
 """An `x_lib` per `.js` file, with `deps` from its `import` statements read with the `typescript` grammar."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.js + ctx.sources.json:
         stem = src.path[:src.path.rindex(".")]
         imports = src.extracted.imports or []
@@ -13,19 +13,19 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             paths.base(stem) + "_lib",
             attrs = {
                 "srcs": [src.path],
-                "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in imports],
+                "deps": [generate.Import("x", m.captures["imp"][0].text, src = src.path) for m in imports],
             },
-            provides = [orion.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+            provides = [generate.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
         )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-jsq_test = orion.language(
+jsq_test = generate.language(
     name = "jsq_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "x_lib",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
@@ -33,11 +33,11 @@ jsq_test = orion.language(
         ),
     ],
     sources = {
-        "js": orion.match.extensions(".js"),
-        "json": orion.match.extensions(".json"),
+        "js": generate.match.extensions(".js"),
+        "json": generate.match.extensions(".json"),
     },
     extract = {
-        "imports": orion.extract.ast("typescript", "(import_statement (string (string_fragment) @imp))", filter = "**/*.js"),
+        "imports": generate.extract.ast("typescript", "(import_statement (string (string_fragment) @imp))", filter = "**/*.js"),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

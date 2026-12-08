@@ -1,27 +1,27 @@
 """A `widget_library` providing `widget` where `.widget` files are, and at the root a `collect_one` whose single-valued `dep` takes every widget."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
 _PROVIDER = "demo"
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.sources.widget:
-        ctx.targets.add("widget_library", "widget", attrs = {}, provides = [orion.Symbol(_PROVIDER, "widget")])
+        ctx.targets.add("widget_library", "widget", attrs = {}, provides = [generate.Symbol(_PROVIDER, "widget")])
     if ctx.rel == "":
-        ctx.targets.add("collect_one", "one-widget", attrs = {"dep": orion.Import(_PROVIDER, "widget", multiple = True)})
+        ctx.targets.add("collect_one", "one-widget", attrs = {"dep": generate.Import(_PROVIDER, "widget", multiple = True)})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-multiple_singleton = orion.language(
+multiple_singleton = generate.language(
     name = "multiple_singleton",
     api = 0,
     kinds = [
-        orion.kind(name = "widget_library", loaded_from = "@multiple-singleton-test//:rules.bzl"),
-        orion.kind(name = "collect_one", loaded_from = "@multiple-singleton-test//:rules.bzl", resolve = ["dep"]),
+        generate.kind(name = "widget_library", loaded_from = "@multiple-singleton-test//:rules.bzl"),
+        generate.kind(name = "collect_one", loaded_from = "@multiple-singleton-test//:rules.bzl", resolve = ["dep"]),
     ],
-    sources = {"widget": orion.match.extensions(".widget")},
+    sources = {"widget": generate.match.extensions(".widget")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )

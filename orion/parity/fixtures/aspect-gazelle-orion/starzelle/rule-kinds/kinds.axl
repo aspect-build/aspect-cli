@@ -1,17 +1,17 @@
 """A `my_build` and a `my_test` rule per directory, loaded from modules `MODULE.bazel` names."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     ctx.targets.add("my_build", "b", attrs = {"x": False})
     ctx.targets.add("my_test", "t", attrs = {"y": True})
 
-gen = orion.language(
+gen = generate.language(
     name = "gen",
     api = 0,
     kinds = [
-        orion.kind(name = "my_build", loaded_from = "@builder//:a.bzl", non_empty = ["x"]),
-        orion.kind(name = "my_test", loaded_from = "@tester//:b.bzl", non_empty = ["y"]),
+        generate.kind(name = "my_build", loaded_from = "@builder//:a.bzl", non_empty = ["x"]),
+        generate.kind(name = "my_test", loaded_from = "@tester//:b.bzl", non_empty = ["y"]),
     ],
     generate_rules = _generate_rules,
 )

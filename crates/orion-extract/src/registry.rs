@@ -54,7 +54,7 @@ pub struct Context {
 
 /// One kind of extraction.
 pub trait Kind: Send + Sync {
-    /// The name extensions use: `orion.extract.<id>`.
+    /// The name extensions use: `generate.extract.<id>`.
     fn id(&self) -> &'static str;
     /// The version of the result schema.
     fn version(&self) -> u32;
@@ -80,7 +80,7 @@ pub trait Kind: Send + Sync {
     }
 }
 
-/// One extraction as an extension declares it: `orion.extract.*`.
+/// One extraction as an extension declares it: `generate.extract.*`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Spec {
     /// The kind's id.
@@ -224,14 +224,14 @@ impl Registry {
     pub fn compile_in(&self, spec: &Spec, ctx: &Context) -> Result<Compiled, String> {
         let kind = self.kinds.get(spec.kind.as_str()).ok_or_else(|| {
             format!(
-                "orion.extract.{} is not available in this Aspect CLI (available: {})",
+                "generate.extract.{} is not available in this Aspect CLI (available: {})",
                 spec.kind,
                 self.ids().collect::<Vec<_>>().join(", ")
             )
         })?;
         if spec.args.len() != kind.arity() {
             return Err(format!(
-                "orion.extract.{} takes {} arguments, got {}",
+                "generate.extract.{} takes {} arguments, got {}",
                 spec.kind,
                 kind.arity(),
                 spec.args.len()
@@ -241,13 +241,13 @@ impl Registry {
             && glob::validate(f).is_err()
         {
             return Err(format!(
-                "orion.extract.{}: filter {f:?} is not a valid glob",
+                "generate.extract.{}: filter {f:?} is not a valid glob",
                 spec.kind
             ));
         }
         let run = kind
             .compile_in(&spec.args, ctx)
-            .map_err(|e| format!("orion.extract.{}: {e}", spec.kind))?;
+            .map_err(|e| format!("generate.extract.{}: {e}", spec.kind))?;
         let mut h = blake3::Hasher::new();
         let mut field = |b: &[u8]| {
             h.update(&(b.len() as u64).to_le_bytes());
@@ -297,7 +297,7 @@ mod tests {
     fn unknown_kinds_and_bad_arguments_are_refused() {
         let r = Registry::builtin();
         let err = r.compile(&spec("json", &[".a"])).unwrap_err();
-        assert!(err.contains("orion.extract.json is not available"), "{err}");
+        assert!(err.contains("generate.extract.json is not available"), "{err}");
         assert!(
             err.contains(
                 "ast, c_preprocess, go_file, js_module, json_document, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, toml_document, yaml_document"

@@ -2,28 +2,28 @@
 
 Several directories provide `loc` and no rule does, so an import of it resolves to the provider in the nearest enclosing package of the importer, else to the first provider."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.files:
         if src.path.endswith(".prov"):
             ctx.targets.add("loc_provider", "provider")
-            ctx.targets.provide("provider", [orion.Symbol("p", "loc")])
+            ctx.targets.provide("provider", [generate.Symbol("p", "loc")])
         elif src.path.endswith(".cons"):
-            ctx.targets.add("loc_consumer", "consumer", attrs = {"dep": orion.Import("p", "loc")})
+            ctx.targets.add("loc_consumer", "consumer", attrs = {"dep": generate.Import("p", "loc")})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-nearest = orion.language(
+nearest = generate.language(
     name = "nearest",
     api = 0,
     kinds = [
-        orion.kind(name = "loc_provider", loaded_from = "@nearest-test//:rules.bzl"),
-        orion.kind(name = "loc_consumer", loaded_from = "@nearest-test//:rules.bzl", resolve = ["dep"]),
+        generate.kind(name = "loc_provider", loaded_from = "@nearest-test//:rules.bzl"),
+        generate.kind(name = "loc_consumer", loaded_from = "@nearest-test//:rules.bzl", resolve = ["dep"]),
     ],
-    sources = {"files": orion.match.extensions(".prov", ".cons")},
+    sources = {"files": generate.match.extensions(".prov", ".cons")},
     generate_rules = _generate_rules,
     resolve = _resolve,
 )

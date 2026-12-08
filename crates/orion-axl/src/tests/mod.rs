@@ -55,11 +55,11 @@ impl Fixture {
     }
 }
 
-/// The source of a file exporting `lang`, an `orion.language` named "lang"
+/// The source of a file exporting `lang`, an `generate.language` named "lang"
 /// with `kwargs` besides its name, after `preamble`.
 pub(crate) fn language_file(preamble: &str, kwargs: &str) -> String {
     format!(
-        "load(\"@orion//orion.axl\", \"orion\")\n{preamble}\nlang = orion.language(name = \"lang\", {kwargs})\n"
+        "load(\"@aspect//generate/api.axl\", \"generate\")\n{preamble}\nlang = generate.language(name = \"lang\", {kwargs})\n"
     )
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn diamond(prints: bool) -> Fixture {
                     "load(\"./l.axl\", \"L\")\nload(\"./r.axl\", \"R\")\n{}_ALL = L + R\n",
                     print("lang")
                 ),
-                "api = 0, directives = {\"d%d\" % i: orion.directive.string() for i in _ALL}",
+                "api = 0, directives = {\"d%d\" % i: generate.directive.string() for i in _ALL}",
             ),
         ),
     ])

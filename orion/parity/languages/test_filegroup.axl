@@ -1,8 +1,8 @@
 """Gazelle's test_filegroup language: a `filegroup` of each directory's files and its subdirectories' `all_files`."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _has_default_visibility(build_file: orion.BuildFile | None) -> bool:
+def _has_default_visibility(build_file: generate.BuildFile | None) -> bool:
     if build_file == None:
         return False
     for rule in build_file.rules:
@@ -10,7 +10,7 @@ def _has_default_visibility(build_file: orion.BuildFile | None) -> bool:
             return True
     return False
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     srcs = list(ctx.files.regular)
     for subdir in ctx.files.subdirs:
         pkg = ctx.rel + "/" + subdir if ctx.rel else subdir
@@ -20,11 +20,11 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         attrs["visibility"] = ["//visibility:public"]
     ctx.targets.add("filegroup", "all_files", attrs = attrs)
 
-test_filegroup = orion.language(
+test_filegroup = generate.language(
     name = "test_filegroup",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "filegroup",
             non_empty = ["srcs", "deps"],
             mergeable = ["srcs"],

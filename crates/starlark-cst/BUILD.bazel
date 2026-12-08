@@ -31,7 +31,6 @@ rust_test(
     data = [
         "//crates/aspect-cli:axl_files",
         "//crates/axl-runtime:axl_files",
-        "//crates/orion-axl:axl_files",
     ],
     deps = [":starlark-cst"],
 )

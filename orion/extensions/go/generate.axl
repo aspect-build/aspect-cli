@@ -1,6 +1,6 @@
 """The Go language's rule generation, a port of Gazelle's `language/go/generate.go`, `package.go` and `embed.go`."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 load("./config.axl", "config")
 load("./fileinfo.axl", "fileinfo")
 load("./paths.axl", "paths")
@@ -231,7 +231,7 @@ def _is_bad_embed_name(name: str) -> bool:
             return True
     return False
 
-def _embed_resolver(ctx: orion.GenerateRulesContext, g: struct) -> dict[str, typing.Any]:
+def _embed_resolver(ctx: generate.GenerateRulesContext, g: struct) -> dict[str, typing.Any]:
     """Gazelle's `newEmbedResolver`: the files `//go:embed` patterns may match, in a tree rooted at the package: its files and generated files, and the files of subdirectories down to those that hold another package."""
     root = {"path": "", "entries": []}
     index = {"": root}
@@ -635,7 +635,7 @@ def _generate_tests(g: struct, pkg: dict[str, typing.Any], library: str) -> list
         attrs = {}
         imports = _set_common_attrs(g, "go_test", attrs, [], t, embeds)
         if pkg["has_testdata"]:
-            attrs["data"] = orion.Glob(["testdata/**"])
+            attrs["data"] = generate.Glob(["testdata/**"])
         out.append(_rule("go_test", name, attrs, imports))
     return out
 
@@ -682,16 +682,16 @@ def _is_empty(r: struct) -> bool:
             return False
     return True
 
-def _attr_strings(rule: orion.Rule, key: str) -> list[str]:
+def _attr_strings(rule: generate.Rule, key: str) -> list[str]:
     """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or none."""
     value = rule.expr(key)
-    if type(value) == "orion.Expr":
+    if type(value) == "generate.Expr":
         value = value.list
     if type(value) != "list":
         return []
     return [v for v in value if type(v) == "string"]
 
-def _should_set_visibility(ctx: orion.GenerateRulesContext) -> bool:
+def _should_set_visibility(ctx: generate.GenerateRulesContext) -> bool:
     """Gazelle's `shouldSetVisibility`: not when the file or a rule generated before sets a default visibility."""
     rules = list(ctx.build_file.rules if ctx.build_file != None else []) + list(ctx.other_gen)
     for r in rules:
@@ -713,7 +713,7 @@ def _add_rels_to_index(gc: dict[str, typing.Any], imports: dict[str, typing.Any]
             if prefix == "" or trimmed != imp:
                 rels[paths.join(search_rel, trimmed)] = True
 
-def _contribute_package(ctx: orion.GenerateRulesContext) -> None:
+def _contribute_package(ctx: generate.GenerateRulesContext) -> None:
     """Records that this directory is a Go package for every directory above it."""
     rel = ctx.rel
     for _ in range(len(rel) + 1):
@@ -724,7 +724,7 @@ def _contribute_package(ctx: orion.GenerateRulesContext) -> None:
             rel = ""
         ctx.contribute(rel, PKG_KEY, True)
 
-def _has_testdata(ctx: orion.GenerateRulesContext) -> bool:
+def _has_testdata(ctx: generate.GenerateRulesContext) -> bool:
     """Whether `testdata` is data for the tests: a non-empty subdirectory holding no Go package."""
     if "testdata" not in ctx.files.subdirs:
         return False
@@ -735,7 +735,7 @@ def _has_testdata(ctx: orion.GenerateRulesContext) -> bool:
     listing = ctx.dir(testdata)
     return listing != None and (len(listing.regular) > 0 or len(listing.subdirs) > 0 or len(listing.generated) > 0)
 
-def generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def generate_rules(ctx: generate.GenerateRulesContext) -> None:
     """Gazelle's Go `Generate`."""
     gc = ctx.data
     if "prefix" not in gc:
@@ -955,7 +955,7 @@ def generate_rules(ctx: orion.GenerateRulesContext) -> None:
     if ctx.build_file != None or gen_count > 0:
         _contribute_package(ctx)
 
-def _empty_package(ctx: orion.GenerateRulesContext, gc: dict[str, typing.Any]) -> dict[str, typing.Any]:
+def _empty_package(ctx: generate.GenerateRulesContext, gc: dict[str, typing.Any]) -> dict[str, typing.Any]:
     """Gazelle's `emptyPackage`: a package of no files, named `main` when the BUILD file has a `go_binary`, or a rule of the kind `map_kind` maps it to."""
     name = paths.base(ctx.rel) if ctx.rel != "" else gc["root_name"]
     if ctx.build_file != None:

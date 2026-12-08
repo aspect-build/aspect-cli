@@ -1,19 +1,19 @@
 """A `collected` filegroup of the `.widget` files of each directory that holds an `anchor.marker` file."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if not ctx.has_file(paths.join(ctx.rel, "anchor.marker")):
         return
     srcs = [s.path for s in ctx.sources.widget]
     if srcs:
         ctx.targets.add("collected", "collected", attrs = {"srcs": srcs})
 
-has_file = orion.language(
+has_file = generate.language(
     name = "has_file",
     api = 0,
-    kinds = [orion.kind(name = "collected", loaded_from = "@has-file-test//:rules.bzl")],
-    sources = {"widget": orion.match.extensions(".widget")},
+    kinds = [generate.kind(name = "collected", loaded_from = "@has-file-test//:rules.bzl")],
+    sources = {"widget": generate.match.extensions(".widget")},
     generate_rules = _generate_rules,
 )

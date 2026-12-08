@@ -1,8 +1,8 @@
 """Sets `default_visibility` and `features` on each BUILD file's `package()` from the `default_visibility` and `default_features` directives, as Gazelle v2's defaults language does."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _split(ctx: orion.ConfigureContext, key: str) -> list[str]:
+def _split(ctx: generate.ConfigureContext, key: str) -> list[str]:
     """The comma-separated values of every `key` directive of the directory, in order."""
     values = []
     for d in ctx.directives:
@@ -10,7 +10,7 @@ def _split(ctx: orion.ConfigureContext, key: str) -> list[str]:
             values.extend(d.value.split(","))
     return values
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     visibility = _split(ctx, "default_visibility")
     if visibility:
         ctx.data["visibility"] = visibility
@@ -18,7 +18,7 @@ def _configure(ctx: orion.ConfigureContext) -> None:
     if features:
         ctx.data["features"] = features
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     visibility = ctx.data.get("visibility", [])
     features = ctx.data.get("features", [])
     if not visibility and not features:
@@ -45,19 +45,19 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             break
     ctx.targets.add("package", "", attrs = attrs, insert_at = insert_at)
 
-visibility = orion.language(
+visibility = generate.language(
     name = "visibility",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "package",
             match_any = True,
             mergeable = ["default_visibility", "features"],
         ),
     ],
     directives = {
-        "default_visibility": orion.directive.string(gazelle_prefix = True),
-        "default_features": orion.directive.string(gazelle_prefix = True),
+        "default_visibility": generate.directive.string(gazelle_prefix = True),
+        "default_features": generate.directive.string(gazelle_prefix = True),
     },
     configure = _configure,
     generate_rules = _generate_rules,

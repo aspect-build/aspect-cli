@@ -2,25 +2,25 @@
 
 The deferred provider's own import of one rule resolves to two: ambiguous, which fails the run whatever the importer asks for."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel in ["a", "b"]:
-        ctx.targets.add("lib", "lib", provides = [orion.Symbol("x", "t")])
+        ctx.targets.add("lib", "lib", provides = [generate.Symbol("x", "t")])
     if ctx.rel == "":
-        ctx.targets.provide(orion.Import("x", "t"), [orion.Symbol("y", "s")])
-        ctx.targets.add("use", "use", attrs = {"deps": [orion.Import("y", "s", multiple = True)]})
+        ctx.targets.provide(generate.Import("x", "t"), [generate.Symbol("y", "s")])
+        ctx.targets.add("use", "use", attrs = {"deps": [generate.Import("y", "s", multiple = True)]})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-rep = orion.language(
+rep = generate.language(
     name = "rep",
     api = 0,
     kinds = [
-        orion.kind(name = "lib", loaded_from = "@t//:r.bzl"),
-        orion.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["deps"]),
+        generate.kind(name = "lib", loaded_from = "@t//:r.bzl"),
+        generate.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["deps"]),
     ],
     generate_rules = _generate_rules,
     resolve = _resolve,

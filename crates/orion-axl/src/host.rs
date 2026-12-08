@@ -48,7 +48,7 @@ use crate::ownership::KeptBy;
 use crate::report::CodedFailure;
 use crate::view::{BuildFileView, ExprValue};
 
-/// A rule the index found for an import: `orion.FindResult`.
+/// A rule the index found for an import: `generate.FindResult`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// The rule's label, absolute.
@@ -66,7 +66,7 @@ pub struct Found {
 }
 
 /// An attribute of a generated rule that lists a file the rule, as merged,
-/// lacks: an entry of `orion.FindResult.lacks_in`.
+/// lacks: an entry of `generate.FindResult.lacks_in`.
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub struct LackingAttr {
     /// The attribute's name.

@@ -1,17 +1,17 @@
 """A `ts_tree` at each `tsconfig.json` root depending on the js rules of every `.ts` file below it, whatever the js language names them."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
 ROOT = "ts_root"
 
-def _configure(ctx: orion.ConfigureContext) -> None:
+def _configure(ctx: generate.ConfigureContext) -> None:
     """A directory owning a `tsconfig.json` is a root, which its subdirectories inherit."""
     if ctx.has_file(paths.join(ctx.rel, "tsconfig.json")):
         ctx.data[ROOT] = ctx.rel
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     """Each directory below a root hands the root the js import paths of its `.ts` files; the root imports them all."""
     root = ctx.data.get(ROOT)
     if root == None:
@@ -25,19 +25,19 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
     ctx.targets.add(
         "ts_tree",
         "ts_tree",
-        attrs = {"deps": [orion.Import("js", imp) for imp in own + below]},
+        attrs = {"deps": [generate.Import("js", imp) for imp in own + below]},
     )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     """Resolves `deps`, each rule once however many of its files are imported."""
     deps = resolution.resolve_value(ctx, rule.attr("deps"), unresolved = "critical", ambiguous = "critical", main_repo = True)
     rule.set_attr("deps", {d: True for d in deps}.keys())
 
-ts_tree = orion.language(
+ts_tree = generate.language(
     name = "ts_tree",
     api = 0,
-    kinds = [orion.kind(name = "ts_tree", loaded_from = "//bazel:defs.bzl", resolve = ["deps"])],
-    sources = {"ts": orion.match.extensions(".ts")},
+    kinds = [generate.kind(name = "ts_tree", loaded_from = "//bazel:defs.bzl", resolve = ["deps"])],
+    sources = {"ts": generate.match.extensions(".ts")},
     configure = _configure,
     generate_rules = _generate_rules,
     resolve = _resolve,

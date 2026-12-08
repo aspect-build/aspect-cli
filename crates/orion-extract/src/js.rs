@@ -46,7 +46,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.js_module`.
+/// `generate.extract.js_module`.
 pub struct JsModule;
 
 impl Kind for JsModule {

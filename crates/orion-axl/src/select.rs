@@ -1,6 +1,6 @@
 //! Attribute values that are expressions rather than literals:
-//! `orion.Select(branches)`, a list or select concatenated with others with
-//! `+` (both `orion.Select`), and `orion.Glob(include)` (`orion.Glob`), which
+//! `generate.Select(branches)`, a list or select concatenated with others with
+//! `+` (both `generate.Select`), and `generate.Glob(include)` (`generate.Glob`), which
 //! is only ever a whole attribute value.
 //!
 //! They are written to a BUILD file as Gazelle writes its platform-specific
@@ -18,10 +18,10 @@ use starlark::values::{
 
 use crate::generate::{AttrValue, attr_value};
 
-/// `orion.Select`: an [`AttrValue::Select`] or an [`AttrValue::Concat`]
+/// `generate.Select`: an [`AttrValue::Select`] or an [`AttrValue::Concat`]
 /// with a select in it.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Select")]
+#[display("generate.Select")]
 pub struct SelectValue(#[allocative(skip)] pub AttrValue);
 
 starlark_simple_value!(SelectValue);
@@ -54,7 +54,7 @@ fn concat<'v>(
     Some(Ok(heap.alloc(SelectValue(AttrValue::Concat(all)))))
 }
 
-#[starlark_value(type = "orion.Select")]
+#[starlark_value(type = "generate.Select")]
 impl<'v> StarlarkValue<'v> for SelectValue {
     fn add(&self, rhs: Value<'v>, heap: Heap<'v>) -> Option<starlark::Result<Value<'v>>> {
         concat(heap.alloc(self.clone()), rhs, heap)
@@ -65,12 +65,12 @@ impl<'v> StarlarkValue<'v> for SelectValue {
     }
 }
 
-/// `orion.Glob`: an [`AttrValue::Glob`].
+/// `generate.Glob`: an [`AttrValue::Glob`].
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Glob")]
+#[display("generate.Glob")]
 pub struct GlobValue(#[allocative(skip)] pub AttrValue);
 
 starlark_simple_value!(GlobValue);
 
-#[starlark_value(type = "orion.Glob")]
+#[starlark_value(type = "generate.Glob")]
 impl<'v> StarlarkValue<'v> for GlobValue {}

@@ -1,8 +1,8 @@
 """An `hcl_library` per `.tf` file, with `blocks` listing the type of each of its blocks."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for src in ctx.sources.tf:
         ctx.targets.add(
             "hcl_library",
@@ -13,19 +13,19 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             },
         )
 
-hcl_test = orion.language(
+hcl_test = generate.language(
     name = "hcl_test",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "hcl_library",
             loaded_from = "@deps-test//my:rules.bzl",
             mergeable = ["srcs"],
         ),
     ],
-    sources = {"tf": orion.match.extensions(".tf")},
+    sources = {"tf": generate.match.extensions(".tf")},
     extract = {
-        "blocks": orion.extract.ast(
+        "blocks": generate.extract.ast(
             "hcl",
             """
                 (block

@@ -11,8 +11,8 @@ then exits (`log.Fatal`), `fatal` fails the run after the report, so the run
 exits non-zero and writes nothing, as the plugin's does.
 """
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
 
 MANIFEST_FILE_NAME = "gazelle_python.yaml"
 
@@ -48,7 +48,7 @@ DIRECTIVE_NAMES = [
     "python_include_ancestor_conftest",
 ]
 
-DIRECTIVES = {name: orion.directive.string(gazelle_prefix = True) for name in DIRECTIVE_NAMES}
+DIRECTIVES = {name: generate.directive.string(gazelle_prefix = True) for name in DIRECTIVE_NAMES}
 
 def root() -> dict[str, typing.Any]:
     """`pythonconfig.New`: the repository root's configuration."""
@@ -94,14 +94,14 @@ def fatal(ctx: typing.Any, code: str | list[str], message: str) -> None:
     ctx.report("info", message)
     fail("rules_python's plugin exits after: " + message, code = code)
 
-def _require_bool(ctx: orion.ConfigureContext, value: str) -> bool:
+def _require_bool(ctx: generate.ConfigureContext, value: str) -> bool:
     """A boolean directive the plugin reads with `log.Fatal` on a bad value."""
     v = _parse_bool(value)
     if v == None:
-        fatal(ctx, "invalid-directive", "strconv.ParseBool: parsing %s: invalid syntax" % orion.go_quote(value))
+        fatal(ctx, "invalid-directive", "strconv.ParseBool: parsing %s: invalid syntax" % generate.go_quote(value))
     return v
 
-def configure(ctx: orion.ConfigureContext) -> None:
+def configure(ctx: generate.ConfigureContext) -> None:
     """`Configurer.Configure`: the parent's configuration with this directory's directives applied."""
     parent = ctx.data.get("cfg") or root()
     cfg = dict(parent)
@@ -179,7 +179,7 @@ def configure(ctx: orion.ConfigureContext) -> None:
                 fatal(ctx, "invalid-directive", "directive 'python_test_file_pattern' requires a value")
             patterns = trimmed.split(",")
             for g in patterns:
-                if not orion.glob.valid(g):
+                if not generate.glob.valid(g):
                     fatal(ctx, "invalid-directive", "invalid glob pattern '%s'" % g)
             cfg["test_patterns"] = patterns
         elif key == "python_label_convention":

@@ -36,7 +36,7 @@ use crate::grammar::{self, Grammar, Source};
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.python_module`.
+/// `generate.extract.python_module`.
 pub struct PythonModule;
 
 fn python() -> &'static Grammar {

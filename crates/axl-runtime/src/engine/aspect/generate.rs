@@ -1,4 +1,4 @@
-//! `ctx.aspect.orion`: the Rust entry point of the `aspect generate` task.
+//! `ctx.aspect.generate`: the Rust entry point of the `aspect generate` task.
 //!
 //! It loads the Orion extensions the run's modules declare with
 //! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`]),
@@ -6,7 +6,7 @@
 //! declaration order without one ([`crate::module::Mod::orion_declarations`]),
 //! and runs orion-core's pipeline with them over the repository, from the
 //! process's working directory: the AXL driver `fix_update` of
-//! `@orion//driver.axl`, or a driver of the repository's own. BUILD files
+//! `@aspect//generate/driver.axl`, or a driver of the repository's own. BUILD files
 //! format with the AXL formatting profile the task passes, converted once
 //! before the run, unless the root BUILD file pins a builtin one. The run's output comes back to the task, which prints it.
 //! `run` starts listing the repository ([`orion_core::Prefetch`]) before it
@@ -15,15 +15,15 @@
 //! Extraction results are cached per checkout (see [`extract_cache`]): in
 //! memory for every run in the process, and on disk across processes.
 //!
-//! With `ORION_TIMINGS` set, the run's stderr ends with how long loading the
+//! With `ASPECT_GENERATE_TIMINGS` set, the run's stderr ends with how long loading the
 //! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
 //!
-//! `ctx.aspect.orion.setup` migrates a repository's Gazelle target once
+//! `ctx.aspect.generate.setup` migrates a repository's Gazelle target once
 //! ([`orion_core::gazelle::migrate`]), for `aspect setup generate`, and
-//! `ctx.aspect.orion.languages` lists the languages in run order, for
+//! `ctx.aspect.generate.languages` lists the languages in run order, for
 //! `aspect generate --mode=languages`.
 //!
-//! `ctx.aspect.orion.watch` sets up a watch session ([`OrionWatch`], an
+//! `ctx.aspect.generate.watch` sets up a watch session ([`GenerateWatch`], an
 //! [`orion_core::Watch`]) instead: the task calls its `cycle` after each
 //! settled batch of file changes, and each cycle redoes only what the
 //! changes reach, keeping the languages, the caches and the previous
@@ -57,15 +57,15 @@ use crate::engine::store::Env;
 use crate::module::AXL_MODULE_FILE;
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("<aspect.Orion>")]
-pub struct Orion {}
+#[display("<aspect.Generate>")]
+pub struct Generate {}
 
-starlark_simple_value!(Orion);
+starlark_simple_value!(Generate);
 
-#[starlark_value(type = "aspect.Orion")]
-impl<'v> values::StarlarkValue<'v> for Orion {
+#[starlark_value(type = "aspect.Generate")]
+impl<'v> values::StarlarkValue<'v> for Generate {
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("orion_methods", orion_methods);
+        static RES: MethodsStatic = MethodsStatic::new("generate_methods", generate_methods);
         Some(RES.methods())
     }
 }
@@ -81,7 +81,7 @@ fn select(
     for name in lang {
         if !configured.contains(&name.as_str()) {
             anyhow::bail!(
-                "--lang={name}: no configured Orion language is named `{name}` (configured: {})",
+                "--lang={name}: no configured generate language is named `{name}` (configured: {})",
                 if configured.is_empty() {
                     "none".to_owned()
                 } else {
@@ -93,9 +93,9 @@ fn select(
     Ok(languages.into_iter().map(|l| l.spec).collect())
 }
 
-/// The driver `driver` names: `fix_update` of `@orion//driver.axl` when it
+/// The driver `driver` names: `fix_update` of `@aspect//generate/driver.axl` when it
 /// is empty, else `"<file>.axl:<function>"`, a file relative to the
-/// repository root `root`, whose loads reach `@orion//` and the repository's
+/// repository root `root`, whose loads reach `@aspect//generate/` and the repository's
 /// files.
 fn driver(root: &Path, driver: &str) -> anyhow::Result<orion_axl::Driver> {
     if driver.is_empty() {
@@ -110,15 +110,15 @@ fn driver(root: &Path, driver: &str) -> anyhow::Result<orion_axl::Driver> {
             })
         }
         _ => anyhow::bail!(
-            "driver {driver:?}: name a function of a .axl file in the repository, as \"tools/orion.axl:run\""
+            "driver {driver:?}: name a function of a .axl file in the repository, as \"tools/generate.axl:run\""
         ),
     }
 }
 
 /// The extraction cache of the checkout at `root`, one per checkout for the
-/// whole process: saved in `${ASPECT_CLI_CACHE}/orion/extract/<sha256 of
+/// whole process: saved in `${ASPECT_CLI_CACHE}/generate/extract/<sha256 of
 /// root>` when that variable is set and non-empty, as the CLI's other caches
-/// are, else under `${cache_dir()}/aspect/orion/extract`; in memory only on a
+/// are, else under `${cache_dir()}/aspect/generate/extract`; in memory only on a
 /// machine with no cache directory.
 fn extract_cache(root: &Path) -> Arc<Cache> {
     static CACHES: OnceLock<Mutex<HashMap<PathBuf, Arc<Cache>>>> = OnceLock::new();
@@ -127,8 +127,8 @@ fn extract_cache(root: &Path) -> Arc<Cache> {
         .entry(root.to_path_buf())
         .or_insert_with(|| {
             let base = match std::env::var("ASPECT_CLI_CACHE") {
-                Ok(val) if !val.is_empty() => Some(PathBuf::from(val).join("orion")),
-                _ => dirs::cache_dir().map(|d| d.join("aspect").join("orion")),
+                Ok(val) if !val.is_empty() => Some(PathBuf::from(val).join("generate")),
+                _ => dirs::cache_dir().map(|d| d.join("aspect").join("generate")),
             };
             Arc::new(match base {
                 Some(base) => Cache::open(
@@ -192,10 +192,10 @@ fn options<'v>(
     })
 }
 
-/// A watch session: `aspect.OrionWatch`, from `ctx.aspect.orion.watch`.
+/// A watch session: `aspect.GenerateWatch`, from `ctx.aspect.generate.watch`.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("<aspect.OrionWatch>")]
-pub struct OrionWatch {
+#[display("<aspect.GenerateWatch>")]
+pub struct GenerateWatch {
     #[allocative(skip)]
     inner: RefCell<orion_core::Watch>,
     /// What extension files printed while loading, until a cycle reports it.
@@ -203,22 +203,23 @@ pub struct OrionWatch {
     prints: Arc<Mutex<Vec<String>>>,
 }
 
-impl std::fmt::Debug for OrionWatch {
+impl std::fmt::Debug for GenerateWatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("<aspect.OrionWatch>")
+        f.write_str("<aspect.GenerateWatch>")
     }
 }
 
-impl<'v> values::AllocValue<'v> for OrionWatch {
+impl<'v> values::AllocValue<'v> for GenerateWatch {
     fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
         heap.alloc_complex_no_freeze(self)
     }
 }
 
-#[starlark_value(type = "aspect.OrionWatch")]
-impl<'v> values::StarlarkValue<'v> for OrionWatch {
+#[starlark_value(type = "aspect.GenerateWatch")]
+impl<'v> values::StarlarkValue<'v> for GenerateWatch {
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("orion_watch_methods", orion_watch_methods);
+        static RES: MethodsStatic =
+            MethodsStatic::new("generate_watch_methods", generate_watch_methods);
         Some(RES.methods())
     }
 }
@@ -239,8 +240,8 @@ fn load_languages(
     })
 }
 
-/// A cycle as AXL sees it: see `cycle` of `aspect.OrionWatch`.
-fn alloc_cycle<'v>(w: &OrionWatch, c: orion_core::Cycle, heap: Heap<'v>) -> values::Value<'v> {
+/// A cycle as AXL sees it: see `cycle` of `aspect.GenerateWatch`.
+fn alloc_cycle<'v>(w: &GenerateWatch, c: orion_core::Cycle, heap: Heap<'v>) -> values::Value<'v> {
     let mut stderr = String::new();
     for line in std::mem::take(&mut *w.prints.lock().unwrap()) {
         stderr.push_str(&line);
@@ -265,7 +266,7 @@ fn alloc_cycle<'v>(w: &OrionWatch, c: orion_core::Cycle, heap: Heap<'v>) -> valu
 }
 
 #[starlark_module]
-fn orion_watch_methods(registry: &mut MethodsBuilder) {
+fn generate_watch_methods(registry: &mut MethodsBuilder) {
     /// Run a cycle after the paths in `changed` changed, relative to the
     /// repository root or absolute; `rescan` says the watcher lost track of
     /// what changed. The first cycle is a full run. Returns a struct with
@@ -281,7 +282,9 @@ fn orion_watch_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] rescan: bool,
         heap: Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let w = this.downcast_ref_err::<OrionWatch>().into_anyhow_result()?;
+        let w = this
+            .downcast_ref_err::<GenerateWatch>()
+            .into_anyhow_result()?;
         let paths: Vec<PathBuf> = changed.items.iter().map(PathBuf::from).collect();
         let c = w.inner.borrow_mut().cycle(&paths, rescan);
         Ok(alloc_cycle(w, c, heap))
@@ -293,7 +296,9 @@ fn orion_watch_methods(registry: &mut MethodsBuilder) {
     /// run a cycle with them. Returns that cycle, as `cycle` does, or None
     /// when nothing changed (or no cycle has run yet), having run nothing.
     fn rescan<'v>(this: values::Value<'v>, heap: Heap<'v>) -> anyhow::Result<values::Value<'v>> {
-        let w = this.downcast_ref_err::<OrionWatch>().into_anyhow_result()?;
+        let w = this
+            .downcast_ref_err::<GenerateWatch>()
+            .into_anyhow_result()?;
         let c = w.inner.borrow_mut().rescan();
         Ok(match c {
             Some(c) => alloc_cycle(w, c, heap),
@@ -303,11 +308,11 @@ fn orion_watch_methods(registry: &mut MethodsBuilder) {
 }
 
 #[starlark_module]
-fn orion_methods(registry: &mut MethodsBuilder) {
-    /// Generate and update BUILD files with the configured Orion languages.
+fn generate_methods(registry: &mut MethodsBuilder) {
+    /// Generate and update BUILD files with the configured generate languages.
     /// `driver`, `"<file>.axl:<function>"` with the file relative to the
     /// repository root, names an AXL driver that composes the run's stages
-    /// (an `orion.Run`) in place of `fix_update` of `@orion//driver.axl`.
+    /// (an `generate.Run`) in place of `fix_update` of `@aspect//generate/driver.axl`.
     /// With `gitignore` (the default), what `.gitignore` files match is left
     /// out, other than the files git tracks, as `.bazelignore` and
     /// `REPO.bazel`'s `ignore_directories` always leave theirs out. `format_profile` is the `Profile` (from
@@ -439,7 +444,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             .collect();
         if !missing.is_empty() {
             problems.push(format!(
-                "{target} runs {}, which no module declares: declare the Orion extensions {} in MODULE.aspect",
+                "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
                 missing.join(", "),
                 m.extensions.join(", ")
             ));
@@ -583,7 +588,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Set up a watch session that runs as `run` does, with the same
-    /// arguments, once per `cycle` (see `aspect.OrionWatch`). The languages
+    /// arguments, once per `cycle` (see `aspect.GenerateWatch`). The languages
     /// load now, and again when a cycle changes a `MODULE.aspect` or a file
     /// they were loaded from. Fails as `run` fails before it runs.
     fn watch<'v>(
@@ -599,7 +604,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = "")] driver: &str,
         #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<OrionWatch> {
+    ) -> anyhow::Result<GenerateWatch> {
         let env = Env::from_eval(eval)?;
         let declared: orion_axl::Declarations = (*env.orion_extensions).clone();
         let prints = Arc::new(Mutex::new(Vec::new()));
@@ -639,7 +644,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 }],
             })
         });
-        Ok(OrionWatch {
+        Ok(GenerateWatch {
             inner: RefCell::new(orion_core::Watch::new(load, options).started_at(started)),
             prints,
         })
@@ -648,8 +653,8 @@ fn orion_methods(registry: &mut MethodsBuilder) {
 
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
-    const Orion: StarlarkValueAsType<Orion> = StarlarkValueAsType::new();
-    const OrionWatch: StarlarkValueAsType<OrionWatch> = StarlarkValueAsType::new();
+    const Generate: StarlarkValueAsType<Generate> = StarlarkValueAsType::new();
+    const GenerateWatch: StarlarkValueAsType<GenerateWatch> = StarlarkValueAsType::new();
 }
 
 pub fn register_globals(globals: &mut GlobalsBuilder) {

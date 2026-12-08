@@ -1,15 +1,15 @@
-//! The `orion` namespace an extension loads with
-//! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
-//! directive schemas, source matchers, extractor records, `orion.glob`, the
-//! placeholder and index record types, the expression values `orion.Select`
-//! and `orion.Glob`, `orion.has`, and the callback ctx, view
-//! and driver types for annotations (`orion.ConfigureContext`,
-//! `orion.GenerateRulesContext`, `orion.FixContext`, `orion.RuleContext`,
-//! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
-//! `orion.BuildFile`, `orion.Rule`, `orion.Load`, `orion.Expr`, `orion.Run`,
-//! `orion.Dir`), `orion.data_file` with its type `orion.DataFile`, and
-//! `orion.go_quote`. The record constructors (`orion.Import`, `orion.ImportSpec`,
-//! `orion.FindResult`, ...) are types too.
+//! The `generate` namespace a language loads with
+//! `load("@aspect//generate/api.axl", "generate")`: the language and kind constructors,
+//! directive schemas, source matchers, extractor records, `generate.glob`, the
+//! placeholder and index record types, the expression values `generate.Select`
+//! and `generate.Glob`, `generate.has`, and the callback ctx, view
+//! and driver types for annotations (`generate.ConfigureContext`,
+//! `generate.GenerateRulesContext`, `generate.FixContext`, `generate.RuleContext`,
+//! `generate.LifecycleContext`, `generate.Source`, `generate.Targets`,
+//! `generate.BuildFile`, `generate.Rule`, `generate.Load`, `generate.Expr`, `generate.Run`,
+//! `generate.Dir`), `generate.data_file` with its type `generate.DataFile`, and
+//! `generate.go_quote`. The record constructors (`generate.Import`, `generate.ImportSpec`,
+//! `generate.FindResult`, ...) are types too.
 //!
 //! Every constructor validates its arguments, so a mistake fails at the
 //! extension's own line when its module loads rather than later in a run.
@@ -37,10 +37,10 @@ use crate::values::{
 };
 use crate::view::{BuildFile, ExprValue, Load, Rule};
 
-/// Add the `orion` namespace to `globals`.
+/// Add the `generate` namespace to `globals`.
 pub fn register(globals: &mut GlobalsBuilder) {
-    globals.namespace("orion", |g| {
-        orion_members(g);
+    globals.namespace("generate", |g| {
+        generate_members(g);
         g.namespace("directive", directive_members);
         g.namespace("match", match_members);
         g.namespace("extract", extract_members);
@@ -63,7 +63,7 @@ fn non_empty_args(what: &str, args: UnpackListOrTuple<String>) -> anyhow::Result
 }
 
 #[starlark_module]
-fn orion_members(builder: &mut GlobalsBuilder) {
+fn generate_members(builder: &mut GlobalsBuilder) {
     const GenerateRulesContext: StarlarkValueAsType<GenerateRulesContext> =
         StarlarkValueAsType::new();
     const Source: StarlarkValueAsType<Source> = StarlarkValueAsType::new();
@@ -86,7 +86,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// `resolve(ctx, rule)`, `skip(ctx, imp)`, `find(ctx, lang, imp)`,
     /// `fallback(ctx, imp)`, `on_start(ctx)`, `on_resolve(ctx)` and
     /// `on_finish(ctx)`. `generates_globs` declares that `generate_rules` sets
-    /// attributes the language's kinds merge to `orion.Glob` values, which
+    /// attributes the language's kinds merge to `generate.Glob` values, which
     /// it may do only then; the first run over the whole repository with
     /// such a language switches the repository to generator-owned globs.
     #[allow(clippy::too_many_arguments)]
@@ -201,31 +201,31 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] qualified_map_kind: bool,
     ) -> anyhow::Result<KindSpec> {
         if name.is_empty() {
-            anyhow::bail!("orion.kind: name is empty");
+            anyhow::bail!("generate.kind: name is empty");
         }
         let loaded_from = loaded_from.into_option();
         if let Some(label) = &loaded_from
             && (!(label.starts_with('@') || label.starts_with("//")) || !label.ends_with(".bzl"))
         {
             anyhow::bail!(
-                "orion.kind `{name}`: loaded_from {label:?} must be a label of a .bzl file, \
+                "generate.kind `{name}`: loaded_from {label:?} must be a label of a .bzl file, \
                  such as \"@rules_go//go:def.bzl\""
             );
         }
         let workspace_repo = workspace_repo.into_option();
         if let Some(repo) = &workspace_repo {
             if loaded_from.is_none() {
-                anyhow::bail!("orion.kind `{name}`: workspace_repo needs loaded_from");
+                anyhow::bail!("generate.kind `{name}`: workspace_repo needs loaded_from");
             }
             let repo_char = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
             if repo.is_empty() || !repo.chars().all(repo_char) {
                 anyhow::bail!(
-                    "orion.kind `{name}`: workspace_repo {repo:?} is not a repository name"
+                    "generate.kind `{name}`: workspace_repo {repo:?} is not a repository name"
                 );
             }
         }
         let select_merge = SelectMerge::parse(select_merge).ok_or_else(|| {
-            anyhow::anyhow!("orion.kind `{name}`: select_merge {select_merge:?} is neither \"platforms\" nor \"any\"")
+            anyhow::anyhow!("generate.kind `{name}`: select_merge {select_merge:?} is neither \"platforms\" nor \"any\"")
         })?;
         Ok(KindSpec {
             name,
@@ -258,7 +258,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Import> {
         if multiple && ancestor {
             anyhow::bail!(
-                "orion.Import({lang:?}, {imp:?}): multiple and ancestor exclude each other"
+                "generate.Import({lang:?}, {imp:?}): multiple and ancestor exclude each other"
             );
         }
         Ok(Import {
@@ -339,7 +339,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         })
     }
 
-    /// `select(branches)` as an attribute value, an `orion.Select`: each key
+    /// `select(branches)` as an attribute value, an `generate.Select`: each key
     /// a condition label, each value what the attribute takes under it.
     /// Concatenate it with lists and other selects with `+`.
     #[allow(non_snake_case)]
@@ -352,7 +352,8 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             .map(|(k, v)| {
                 Ok((
                     k.clone(),
-                    attr_value(v).map_err(|e| anyhow::anyhow!("orion.Select: key {k:?}: {e}"))?,
+                    attr_value(v)
+                        .map_err(|e| anyhow::anyhow!("generate.Select: key {k:?}: {e}"))?,
                 ))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -360,7 +361,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     }
 
     /// `glob(include, exclude = exclude, allow_empty = allow_empty)` as a
-    /// whole attribute value, an `orion.Glob`, written with its patterns
+    /// whole attribute value, an `generate.Glob`, written with its patterns
     /// sorted and `allow_empty` only when True. `include` must have a
     /// pattern, and every pattern must be one Bazel accepts. An attribute
     /// the language's kinds merge may be set to one only by a language
@@ -374,14 +375,14 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] allow_empty: bool,
     ) -> anyhow::Result<GlobValue> {
         if include.items.is_empty() {
-            anyhow::bail!("orion.Glob: include has no pattern");
+            anyhow::bail!("generate.Glob: include has no pattern");
         }
         use orion_extract::bazel_glob::{validate_exclude, validate_include};
         let include_errors = include.items.iter().map(|p| (p, validate_include(p)));
         let exclude_errors = exclude.items.iter().map(|p| (p, validate_exclude(p)));
         for (p, checked) in include_errors.chain(exclude_errors) {
             if let Err(e) = checked {
-                anyhow::bail!("orion.Glob: pattern {p:?}: {e}");
+                anyhow::bail!("generate.Glob: pattern {p:?}: {e}");
             }
         }
         Ok(GlobValue(AttrValue::Glob(Box::new(GlobAttr {
@@ -477,7 +478,7 @@ fn directive_members(builder: &mut GlobalsBuilder) {
         let args = match args.into_option() {
             None => None,
             Some(n) if n >= 1 => Some(n as u32),
-            Some(n) => anyhow::bail!("orion.directive.list: args must be at least 1, got {n}"),
+            Some(n) => anyhow::bail!("generate.directive.list: args must be at least 1, got {n}"),
         };
         Ok(spec(DirectiveType::List { args, repeated }, gazelle_prefix))
     }
@@ -490,13 +491,13 @@ fn directive_members(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<DirectiveSpec> {
         let values = values.items;
         if values.is_empty() {
-            anyhow::bail!("orion.directive.enum: values is empty");
+            anyhow::bail!("generate.directive.enum: values is empty");
         }
         let default = default.into_option();
         if let Some(d) = &default
             && !values.contains(d)
         {
-            anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
+            anyhow::bail!("generate.directive.enum: default {d:?} is not one of {values:?}");
         }
         Ok(spec(
             DirectiveType::Enum { values, default },
@@ -520,33 +521,33 @@ fn match_members(builder: &mut GlobalsBuilder) {
     fn extensions(
         #[starlark(args)] extensions: UnpackListOrTuple<String>,
     ) -> anyhow::Result<SourceMatcher> {
-        let extensions = non_empty_args("orion.match.extensions", extensions)?;
+        let extensions = non_empty_args("generate.match.extensions", extensions)?;
         if let Some(bad) = extensions.iter().find(|e| !e.starts_with('.')) {
-            anyhow::bail!("orion.match.extensions: {bad:?} must start with `.`");
+            anyhow::bail!("generate.match.extensions: {bad:?} must start with `.`");
         }
         Ok(SourceMatcher::Extensions(extensions))
     }
 
     /// Files with exactly one of these base names.
     fn files(#[starlark(args)] names: UnpackListOrTuple<String>) -> anyhow::Result<SourceMatcher> {
-        let names = non_empty_args("orion.match.files", names)?;
+        let names = non_empty_args("generate.match.files", names)?;
         if let Some(bad) = names.iter().find(|n| n.contains('/')) {
-            anyhow::bail!("orion.match.files: {bad:?} must be a base name, without `/`");
+            anyhow::bail!("generate.match.files: {bad:?} must be a base name, without `/`");
         }
         Ok(SourceMatcher::Files(names))
     }
 
     /// Files whose path relative to the directory matches one of `patterns`
-    /// and none of `exclude`, doublestar globs as `orion.glob` matches them.
+    /// and none of `exclude`, doublestar globs as `generate.glob` matches them.
     /// A malformed pattern fails where the extension declares it.
     fn globs(
         #[starlark(args)] patterns: UnpackListOrTuple<String>,
         #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
     ) -> anyhow::Result<SourceMatcher> {
-        let patterns = non_empty_args("orion.match.globs", patterns)?;
+        let patterns = non_empty_args("generate.match.globs", patterns)?;
         for p in patterns.iter().chain(&exclude.items) {
             orion_extract::glob::validate(p).map_err(|e| {
-                anyhow::anyhow!("orion.match.globs: {p:?} is not a valid glob: {e}")
+                anyhow::anyhow!("generate.match.globs: {p:?} is not a valid glob: {e}")
             })?;
         }
         Ok(SourceMatcher::Globs {
@@ -566,7 +567,7 @@ fn extraction(
     prefilter: NoneOr<String>,
 ) -> anyhow::Result<ExtractSpec> {
     if args.iter().any(String::is_empty) {
-        anyhow::bail!("orion.extract.{kind}: the query is empty");
+        anyhow::bail!("generate.extract.{kind}: the query is empty");
     }
     let spec = orion_extract::Spec {
         kind: kind.to_owned(),

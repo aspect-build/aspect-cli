@@ -368,7 +368,7 @@ impl Bench<'_> {
         let exit_code = output.status.code().unwrap_or(-1);
         let got = super::tree::build_files(root)?;
         let mismatches = case::compare(&s.want, &got, s.recipe.exit_code, exit_code).len();
-        let timings = stderr.find("orion timings (ms):").map(|at| {
+        let timings = stderr.find("generate timings (ms):").map(|at| {
             stderr[at..]
                 .lines()
                 .take_while(|l| !l.trim_start().starts_with(|c: char| c.is_ascii_digit()))

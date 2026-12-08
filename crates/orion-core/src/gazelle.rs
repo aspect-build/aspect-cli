@@ -554,8 +554,9 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             None => (name, None),
         };
         let Some((arity, kind)) = flag(name) else {
-            m.unsupported
-                .push(format!("-{name}: not a flag Gazelle or Orion defines"));
+            m.unsupported.push(format!(
+                "-{name}: not a flag Gazelle or `aspect generate` defines"
+            ));
             continue;
         };
         let value = match (arity, inline) {
@@ -576,7 +577,7 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
         match (name, kind) {
             (_, Flag::Foreign) => m
                 .unsupported
-                .push(format!("-{name}: Orion has no extension that reads it")),
+                .push(format!("-{name}: no generate language reads it")),
             (_, Flag::Directive { directive, join }) => {
                 if value.is_empty() {
                     continue;
@@ -883,7 +884,7 @@ gazelle(
             [
                 "env GOFLAGS: aspect generate reads no environment",
                 "-known_import: aspect generate has no equivalent",
-                "-nope: not a flag Gazelle or Orion defines",
+                "-nope: not a flag Gazelle or `aspect generate` defines",
             ]
         );
     }

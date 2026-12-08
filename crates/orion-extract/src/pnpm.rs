@@ -31,7 +31,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.pnpm_lock`.
+/// `generate.extract.pnpm_lock`.
 pub struct PnpmLock;
 
 impl Kind for PnpmLock {

@@ -1,26 +1,26 @@
 """Two `lib` rules at the root that provide one import under two import languages, and a `consumer` that imports it under the second."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel != "":
         return
     ctx.targets.add("lib", "a")
     ctx.targets.add("lib", "c")
-    ctx.targets.provide("a", [orion.Symbol("one", "shared")])
-    ctx.targets.provide("c", [orion.Symbol("two", "shared")])
-    ctx.targets.add("consumer", "consumer", attrs = {"dep": orion.Import("two", "shared")})
+    ctx.targets.provide("a", [generate.Symbol("one", "shared")])
+    ctx.targets.provide("c", [generate.Symbol("two", "shared")])
+    ctx.targets.add("consumer", "consumer", attrs = {"dep": generate.Import("two", "shared")})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-symbol_provider = orion.language(
+symbol_provider = generate.language(
     name = "symbol_provider",
     api = 0,
     kinds = [
-        orion.kind(name = "lib", loaded_from = "@symbol-provider-test//:rules.bzl"),
-        orion.kind(name = "consumer", loaded_from = "@symbol-provider-test//:rules.bzl", resolve = ["dep"]),
+        generate.kind(name = "lib", loaded_from = "@symbol-provider-test//:rules.bzl"),
+        generate.kind(name = "consumer", loaded_from = "@symbol-provider-test//:rules.bzl", resolve = ["dep"]),
     ],
     generate_rules = _generate_rules,
     resolve = _resolve,

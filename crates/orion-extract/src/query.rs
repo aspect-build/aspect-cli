@@ -14,7 +14,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.regex`.
+/// `generate.extract.regex`.
 pub struct RegexKind;
 
 struct RegexRun(regex::bytes::Regex);
@@ -72,7 +72,7 @@ impl Run for RegexRun {
     }
 }
 
-/// `orion.extract.raw`.
+/// `generate.extract.raw`.
 pub struct RawKind;
 
 struct RawRun;

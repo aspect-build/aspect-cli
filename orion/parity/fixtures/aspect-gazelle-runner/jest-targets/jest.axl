@@ -1,15 +1,15 @@
 """A `jest_test` per directory with spec files, its `data` the js rules compiling them and its `config` the nearest `jest.config.js`, which gets a `js_library`."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
 
 JEST_CONFIG = "jest.config.js"
 CONFIG_TARGET = "jest_config"
 CONFIG_IMPORT = JEST_CONFIG.removesuffix(".js")
 SPEC_EXTENSIONS = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"]
 
-def _empty_existing(ctx: orion.GenerateRulesContext, name: str) -> None:
+def _empty_existing(ctx: generate.GenerateRulesContext, name: str) -> None:
     """Marks the BUILD file's rule `name` empty, whatever its kind."""
     if ctx.build_file == None:
         return
@@ -17,7 +17,7 @@ def _empty_existing(ctx: orion.GenerateRulesContext, name: str) -> None:
         if rule.name == name:
             ctx.targets.empty(rule.kind, name)
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     """The config's `js_library` provides the config's extensionless path as a `js` import, as the js language indexes a `js_library`'s sources."""
     local = [s.path for s in ctx.sources.config if "/" not in s.path]
     if local:
@@ -25,7 +25,7 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
             "js_library",
             CONFIG_TARGET,
             attrs = {"srcs": [local[0]]},
-            provides = [orion.Symbol("js", paths.join(ctx.rel, CONFIG_IMPORT))],
+            provides = [generate.Symbol("js", paths.join(ctx.rel, CONFIG_IMPORT))],
         )
     else:
         _empty_existing(ctx, CONFIG_TARGET)
@@ -38,22 +38,22 @@ def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
         "jest_test",
         attrs = {
             "node_modules": "//:node_modules",
-            "config": orion.Import("js", CONFIG_IMPORT, ancestor = True, optional = True),
+            "config": generate.Import("js", CONFIG_IMPORT, ancestor = True, optional = True),
             "data": [
-                orion.Import("js", paths.join(ctx.rel, spec.path[:spec.path.rindex(".")]), src = spec.path)
+                generate.Import("js", paths.join(ctx.rel, spec.path[:spec.path.rindex(".")]), src = spec.path)
                 for spec in specs
             ],
         },
     )
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-jest = orion.language(
+jest = generate.language(
     name = "jest",
     api = 0,
     kinds = [
-        orion.kind(
+        generate.kind(
             name = "jest_test",
             loaded_from = "@aspect_rules_jest//jest:defs.bzl",
             non_empty = ["data"],
@@ -61,8 +61,8 @@ jest = orion.language(
         ),
     ],
     sources = {
-        "specs": orion.match.extensions(*SPEC_EXTENSIONS),
-        "config": orion.match.files(JEST_CONFIG),
+        "specs": generate.match.extensions(*SPEC_EXTENSIONS),
+        "config": generate.match.files(JEST_CONFIG),
     },
     generate_rules = _generate_rules,
     resolve = _resolve,

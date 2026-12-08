@@ -7,7 +7,7 @@
 //!   `ctx.build_file`, `ctx.should_fix` (whether destructive fixes are
 //!   allowed) and `ctx.repos` (the repository rules of the run's repository
 //!   configuration: Gazelle's `-repo_config` file, else the WORKSPACE file,
-//!   with its `# gazelle:repository` directives, as `orion.Rule`s),
+//!   with its `# gazelle:repository` directives, as `generate.Rule`s),
 //!   `ctx.build_file_names` (the names a BUILD file may have here, the first
 //!   naming new ones), `ctx.index` (which directories the run indexes:
 //!   `all`, `lazy` or `none`) and `ctx.repo_root` (the repository root's
@@ -25,19 +25,19 @@
 //!   [`crate::view::FileEdit`]); `ctx.should_fix` says whether destructive
 //!   fixes are allowed. It also reads `ctx.rel`, `ctx.config` and `ctx.data`.
 //! - `imports(ctx, rule)` reports how other rules may import `rule`, a rule of
-//!   one of the language's kinds, with an `orion.Indexed`, or None when it
+//!   one of the language's kinds, with an `generate.Indexed`, or None when it
 //!   cannot be imported.
 //! - `resolve(ctx, rule)` sets the resolve attributes of a generated rule with
 //!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate_rules`
-//!   gave it, `orion.Import` placeholders included, and its private data. A
+//!   gave it, `generate.Import` placeholders included, and its private data. A
 //!   language without one gets `resolution.resolve_rule` of
-//!   `@orion//resolve.axl`, and placeholders left in what a `resolve` sets are
+//!   `@aspect//generate/resolve.axl`, and placeholders left in what a `resolve` sets are
 //!   replaced by that library's `resolve_value`.
 //! - `skip(ctx, imp)`, `fallback(ctx, imp)` and `find(ctx, lang, imp)` are
 //!   steps of the resolution chain, called from AXL (`ctx.language.skip`,
 //!   `ctx.language.fallback`, `ctx.finders`), never by the core directly.
-//!   `find` gets the language asking and an `orion.ImportSpec`, and returns
-//!   `orion.FindResult`s.
+//!   `find` gets the language asking and an `generate.ImportSpec`, and returns
+//!   `generate.FindResult`s.
 //! - `on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)` run once per
 //!   run: before the walk, before resolution, and after the files are
 //!   written. Their ctx has `ctx.config`, the language's root directive
@@ -48,7 +48,7 @@
 //!   them once it has resolved every rule; `on_finish` can put a line such
 //!   as gazelle_cc's `Found N error(s):` before them.
 //!
-//! The `imports`, `resolve` and `find` ctx is an `orion.RuleContext`:
+//! The `imports`, `resolve` and `find` ctx is an `generate.RuleContext`:
 //! `ctx.rel`, `ctx.config`, `ctx.data`, `ctx.label` (the rule's label),
 //! `ctx.files` (the regular files of its package) and `ctx.language` (the
 //! language's `name` and its `skip` and `fallback` callbacks, or None), with
@@ -263,7 +263,7 @@ fn report_method<'v>(
 
 /// The `ctx` of a `configure` call.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.ConfigureContext")]
+#[display("generate.ConfigureContext")]
 pub struct ConfigureContext<'v> {
     rel: Value<'v>,
     config: Value<'v>,
@@ -312,7 +312,7 @@ impl ConfigureContext<'_> {
     }
 }
 
-#[starlark_value(type = "orion.ConfigureContext")]
+#[starlark_value(type = "generate.ConfigureContext")]
 impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -373,7 +373,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<String> {
         let this = this
             .downcast_ref::<ConfigureContext>()
-            .expect("orion.ConfigureContext methods are called on one");
+            .expect("generate.ConfigureContext methods are called on one");
         Ok(this.host.0.apparent_name(module))
     }
 
@@ -388,7 +388,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         let this = this
             .downcast_ref::<ConfigureContext>()
-            .expect("orion.ConfigureContext methods are called on one");
+            .expect("generate.ConfigureContext methods are called on one");
         if lang == this.lang {
             anyhow::bail!("ctx.other_config({lang:?}) names the calling language; read ctx.config");
         }
@@ -411,7 +411,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<NoneType> {
         let this = this
             .downcast_ref::<ConfigureContext>()
-            .expect("orion.ConfigureContext methods are called on one");
+            .expect("generate.ConfigureContext methods are called on one");
         if lang == this.lang {
             anyhow::bail!(
                 "ctx.set_other_config({lang:?}, ...) names the calling language; write ctx.data"
@@ -455,7 +455,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         let this = this
             .downcast_ref::<ConfigureContext>()
-            .expect("orion.ConfigureContext methods are called on one");
+            .expect("generate.ConfigureContext methods are called on one");
         crate::host::ctx_extract(&this.host, key, path, heap)
     }
 
@@ -467,7 +467,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<bool> {
         let this = this
             .downcast_ref::<ConfigureContext>()
-            .expect("orion.ConfigureContext methods are called on one");
+            .expect("generate.ConfigureContext methods are called on one");
         this.host.0.has_file(path).map_err(anyhow::Error::msg)
     }
 
@@ -501,7 +501,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The BUILD file at `path`, relative to the repository root, as an
-    /// `orion.BuildFile`, or None when there is no such file or it does not
+    /// `generate.BuildFile`, or None when there is no such file or it does not
     /// parse.
     fn read_build_file<'v>(
         this: Value<'v>,
@@ -516,13 +516,13 @@ impl<'v> ConfigureContext<'v> {
     fn of(value: Value<'v>) -> &'v ConfigureContext<'v> {
         value
             .downcast_ref::<ConfigureContext>()
-            .expect("orion.ConfigureContext methods are called on one")
+            .expect("generate.ConfigureContext methods are called on one")
     }
 }
 
 /// The `ctx` of a `fix` call.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.FixContext")]
+#[display("generate.FixContext")]
 pub struct FixContext<'v> {
     rel: Value<'v>,
     config: Value<'v>,
@@ -534,7 +534,7 @@ pub struct FixContext<'v> {
     host: HostRef,
 }
 
-#[starlark_value(type = "orion.FixContext")]
+#[starlark_value(type = "generate.FixContext")]
 impl<'v> StarlarkValue<'v> for FixContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -569,7 +569,7 @@ fn fix_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<String> {
         let this = this
             .downcast_ref::<FixContext>()
-            .expect("orion.FixContext methods are called on one");
+            .expect("generate.FixContext methods are called on one");
         Ok(this.host.0.apparent_name(module))
     }
 
@@ -593,7 +593,7 @@ fn fix_context_methods(registry: &mut MethodsBuilder) {
 
 /// The `ctx` of an `on_start`, `on_resolve` or `on_finish` call.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.LifecycleContext")]
+#[display("generate.LifecycleContext")]
 pub struct LifecycleContext<'v> {
     config: Value<'v>,
     failing: Value<'v>,
@@ -602,7 +602,7 @@ pub struct LifecycleContext<'v> {
     host: HostRef,
 }
 
-#[starlark_value(type = "orion.LifecycleContext")]
+#[starlark_value(type = "generate.LifecycleContext")]
 impl<'v> StarlarkValue<'v> for LifecycleContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -633,7 +633,7 @@ fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<String> {
         let this = this
             .downcast_ref::<LifecycleContext>()
-            .expect("orion.LifecycleContext methods are called on one");
+            .expect("generate.LifecycleContext methods are called on one");
         Ok(this.host.0.apparent_name(module))
     }
 
@@ -658,7 +658,7 @@ fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
 /// The `ctx` of an `imports`, `resolve` or `find` call, and of the `skip`
 /// and `fallback` callbacks the resolution chain calls with it.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.RuleContext")]
+#[display("generate.RuleContext")]
 pub struct RuleContext<'v> {
     rel: Value<'v>,
     config: Value<'v>,
@@ -678,7 +678,7 @@ pub struct RuleContext<'v> {
     host: HostRef,
 }
 
-#[starlark_value(type = "orion.RuleContext")]
+#[starlark_value(type = "generate.RuleContext")]
 impl<'v> StarlarkValue<'v> for RuleContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -708,7 +708,7 @@ impl<'v> RuleContext<'v> {
     fn of(value: Value<'v>) -> &'v RuleContext<'v> {
         value
             .downcast_ref::<RuleContext>()
-            .expect("orion.RuleContext methods are called on one")
+            .expect("generate.RuleContext methods are called on one")
     }
 }
 
@@ -741,11 +741,11 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The indexed rules of this language, or of language `provider`, that
-    /// provide import `imp` of language `lang`, as `orion.FindResult`s with
+    /// provide import `imp` of language `lang`, as `generate.FindResult`s with
     /// absolute labels, in index order. A result whose `self_import` is True
     /// is the rule being resolved, or one embedding it.
     ///
-    /// A deferred provider (`ctx.targets.provide` with an `orion.Import`)
+    /// A deferred provider (`ctx.targets.provide` with an `generate.Import`)
     /// is replaced by the rules its import resolves to in the directory
     /// that declared it. With `multiple`, every provider counts, each label
     /// once. Without, for an import of one rule, the rules that provide it
@@ -808,16 +808,16 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// The generated rules of this language, or of language `provider`,
     /// whose language declared they provide import `imp` of language `lang`
-    /// through a file (`orion.Symbol(..., file = ...)`) that the rule, as
+    /// through a file (`generate.Symbol(..., file = ...)`) that the rule, as
     /// merged, lacks in every attribute the generated rule lists it in, so
     /// that the index leaves the import out of the rule's. They are
-    /// `orion.FindResult`s with absolute labels, in index order, each with
+    /// `generate.FindResult`s with absolute labels, in index order, each with
     /// `lacks`, the file, relative to the rule's package, and `lacks_in`,
     /// those attributes, each a struct of `attr`, its name, `kept_by`, why
     /// the merge left its value as it is (`"attr"` or `"rule"` for a
     /// `# keep`, `"value"` for a value it cannot merge, as
     /// `rule.ownership` says, or None when the kind does not merge the
-    /// attribute), and `value`, the value as merged, an `orion.Expr`;
+    /// attribute), and `value`, the value as merged, an `generate.Expr`;
     /// `self_import` is set as `ctx.find` sets it. An import another symbol
     /// of the rule keeps is not lacking.
     fn find_lacking<'v>(
@@ -842,7 +842,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// What the `find` callbacks of the languages enabled in this directory
     /// report for import `imp` of language `lang`, in run order, each called
-    /// as `find(ctx, <asking language>, orion.ImportSpec(lang, imp))` with its
+    /// as `find(ctx, <asking language>, generate.ImportSpec(lang, imp))` with its
     /// own configuration. The asking language is this one, or `provider`, as
     /// Gazelle's `FindRulesByImportWithConfig` asks the finders on behalf of
     /// the language whose rules it looks for. `self_import` is set as
@@ -891,7 +891,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             }
             let items = ListRef::from_value(result).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "language `{}`: find returned `{}`; return a list of orion.FindResult",
+                    "language `{}`: find returned `{}`; return a list of generate.FindResult",
                     finder.language.name,
                     result.get_type()
                 )
@@ -899,7 +899,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             for item in items.iter() {
                 let found = item.downcast_ref::<FindResult>().ok_or_else(|| {
                     anyhow::anyhow!(
-                        "language `{}`: find returned a `{}` in its list; return orion.FindResult values",
+                        "language `{}`: find returned a `{}` in its list; return generate.FindResult values",
                         finder.language.name,
                         item.get_type()
                     )
@@ -1027,7 +1027,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// The `orion.FindResult` of a rule the index found.
+/// The `generate.FindResult` of a rule the index found.
 fn found_result(f: crate::host::Found) -> FindResult {
     FindResult {
         label: f.label,
@@ -1068,7 +1068,7 @@ fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest, language: &LanguageSp
 }
 
 /// The default `resolve` and the placeholder pass after a language's own,
-/// from `@orion//resolve.axl`.
+/// from `@aspect//generate/resolve.axl`.
 fn library_resolve() -> &'static (Callback, Callback) {
     static CALLBACKS: OnceLock<(Callback, Callback)> = OnceLock::new();
     CALLBACKS.get_or_init(|| {
@@ -1289,7 +1289,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                     language,
                     Hook::Imports,
                     format!(
-                        "imports returned `{}`; return an orion.Indexed or None",
+                        "imports returned `{}`; return an generate.Indexed or None",
                         v.get_type()
                     ),
                 )),

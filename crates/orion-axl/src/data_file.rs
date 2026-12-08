@@ -1,12 +1,12 @@
-//! `orion.data_file(path)`: a data file of an extension's module, such as a
+//! `generate.data_file(path)`: a data file of an extension's module, such as a
 //! table the extension ships, read only when a callback first asks for it.
 //!
-//! A module calls `orion.data_file` when it loads. The path resolves as a load
+//! A module calls `generate.data_file` when it loads. The path resolves as a load
 //! path does (`./x` and `../x` from the loading file's directory, anything
 //! else from the module root, never outside it), and the file must exist then;
 //! nothing is read. [`load`](crate::load) lists the file among the extension
 //! files, so watch mode loads the languages again when it changes. The value,
-//! an `orion.DataFile`, is frozen with the module and shared by every worker:
+//! an `generate.DataFile`, is frozen with the module and shared by every worker:
 //! its `json()` reads and decodes the file on the first call, on whichever
 //! thread makes it, and every later call returns the same frozen value. A run
 //! that never calls it never reads the file.
@@ -51,17 +51,19 @@ impl Loading {
     }
 }
 
-/// `orion.data_file(path)` in the module `eval` loads.
+/// `generate.data_file(path)` in the module `eval` loads.
 pub(crate) fn declare(path: &str, eval: &Evaluator<'_, '_, '_>) -> anyhow::Result<DataFile> {
     let loading = eval
         .extra
         .and_then(|e| e.downcast_ref::<Loading>())
         .ok_or_else(|| {
-            anyhow::anyhow!("orion.data_file is called when an extension module loads, not later")
+            anyhow::anyhow!(
+                "generate.data_file is called when an extension module loads, not later"
+            )
         })?;
     let file = crate::loader::module_file(path, &loading.root, &loading.path)?;
     if !file.is_file() {
-        anyhow::bail!("orion.data_file: no file {}", file.display());
+        anyhow::bail!("generate.data_file: no file {}", file.display());
     }
     loading.data_files.borrow_mut().push(file.clone());
     Ok(DataFile {
@@ -71,9 +73,9 @@ pub(crate) fn declare(path: &str, eval: &Evaluator<'_, '_, '_>) -> anyhow::Resul
     })
 }
 
-/// A data file of an extension's module: `orion.data_file(path)`.
+/// A data file of an extension's module: `generate.data_file(path)`.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.data_file({name:?})")]
+#[display("generate.data_file({name:?})")]
 pub struct DataFile {
     /// The path as the module gave it.
     name: String,
@@ -86,7 +88,7 @@ pub struct DataFile {
 
 starlark_simple_value!(DataFile);
 
-#[starlark_value(type = "orion.DataFile")]
+#[starlark_value(type = "generate.DataFile")]
 impl<'v> StarlarkValue<'v> for DataFile {
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("orion_data_file", data_file_methods);
@@ -128,7 +130,7 @@ fn data_file_methods(registry: &mut MethodsBuilder) {
     fn json<'v>(this: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
         let file = this
             .downcast_ref::<DataFile>()
-            .expect("orion.DataFile methods are called on an orion.DataFile");
+            .expect("generate.DataFile methods are called on an generate.DataFile");
         let decoded = file
             .json
             .get_or_init(|| decode(&file.path).map_err(|e| format!("{e:#}")))

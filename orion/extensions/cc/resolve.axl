@@ -11,9 +11,9 @@ sources, to `implementation_deps`; an include only some configured platforms
 reach goes to a `select()` on their constraints.
 """
 
-load("@orion//labels.axl", "labels")
-load("@orion//orion.axl", "orion")
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
 load("./bzldep_index.axl", "BZLMOD_INDEX")
 load("./generate.axl", "generation")
 load("./groups.axl", "groups")
@@ -32,15 +32,15 @@ def _include_string(inc: dict[str, typing.Any]) -> str:
 def _clean(p: typing.Any) -> str:
     return paths.clean(p) if type(p) == "string" and p != "" else ""
 
-def _expand_glob(ctx: orion.RuleContext, expr: typing.Any) -> list[str]:
+def _expand_glob(ctx: generate.RuleContext, expr: typing.Any) -> list[str]:
     """`expandGlob`: the files of the package and its subdirectories a `glob()` matches, sorted; a subdirectory with a BUILD file is another package."""
     g = expr.glob
     if g == None or not g.patterns:
         return []
-    includes = [p for p in g.patterns if orion.glob.valid(p)]
+    includes = [p for p in g.patterns if generate.glob.valid(p)]
     if not includes:
         return []
-    excludes = [p for p in g.excludes if orion.glob.valid(p)]
+    excludes = [p for p in g.excludes if generate.glob.valid(p)]
     build_file_names = ctx.data["cc"]["build_file_names"]
     out = []
 
@@ -53,7 +53,7 @@ def _expand_glob(ctx: orion.RuleContext, expr: typing.Any) -> list[str]:
         sub = paths.rel(ctx.rel, rel)
         for f in d.regular:
             f = paths.join(sub, f) if sub != "." else f
-            if [p for p in includes if orion.glob.matches(p, f)] and not [p for p in excludes if orion.glob.matches(p, f)]:
+            if [p for p in includes if generate.glob.matches(p, f)] and not [p for p in excludes if generate.glob.matches(p, f)]:
                 out.append(f)
         for s in d.subdirs:
             traverse(paths.join(rel, s))
@@ -61,16 +61,16 @@ def _expand_glob(ctx: orion.RuleContext, expr: typing.Any) -> list[str]:
     traverse(ctx.rel)
     return sorted(out)
 
-def _hdrs(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
+def _hdrs(ctx: generate.RuleContext, rule: generate.Rule) -> list[str]:
     """`readListOrGlob` of `hdrs`."""
     value = rule.attr("hdrs")
     if type(value) == "list":
         return [v for v in value if type(v) == "string"]
-    if type(value) == "orion.Expr":
+    if type(value) == "generate.Expr":
         return _expand_glob(ctx, value)
     return []
 
-def _library_imports(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
+def _library_imports(ctx: generate.RuleContext, rule: generate.Rule) -> list[str]:
     """`generateLibraryImportSpecs`: each header's paths."""
     include_prefix = _clean(rule.attr("include_prefix"))
     strip = _clean(rule.attr("strip_include_prefix"))
@@ -89,7 +89,7 @@ def _library_imports(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
                 out.append(full[len(relative_to):])
     return out
 
-def _bool_attr(rule: orion.Rule, key: str, default: bool) -> bool:
+def _bool_attr(rule: generate.Rule, key: str, default: bool) -> bool:
     value = rule.attr(key)
     return value if type(value) == "bool" else default
 
@@ -105,7 +105,7 @@ def _unquote(s: str) -> str:
             return s[len(q):-len(q)]
     return s
 
-def _rule_srcs(ctx: orion.RuleContext, name: str) -> list[str]:
+def _rule_srcs(ctx: generate.RuleContext, name: str) -> list[str]:
     """`findRule(buildFile, name).AttrStrings("srcs")`: the `srcs` strings of the first rule named `name` in the package's BUILD file."""
     build = [f for f in ctx.data["cc"]["build_file_names"] if f in ctx.files]
     if not build:
@@ -128,7 +128,7 @@ def _rule_srcs(ctx: orion.RuleContext, name: str) -> list[str]:
             return calls[key]["srcs"]
     return []
 
-def _grpc_imports(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
+def _grpc_imports(ctx: generate.RuleContext, rule: generate.Rule) -> list[str]:
     """`generateProtoImportSpecsManually`: the headers an existing `cc_grpc_library` generates, from its one source: with `grpc_only`, the `proto_library` of this package it names, else a proto file."""
     if rule.kind != "cc_grpc_library":
         return []
@@ -146,7 +146,7 @@ def _grpc_imports(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
         out.append(paths.join(ctx.rel, base + ".grpc.pb.h"))
     return out
 
-def imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
+def imports(ctx: generate.RuleContext, rule: generate.Rule) -> typing.Any:
     """gazelle_cc's `Imports`."""
     if rule.kind in ["cc_proto_library", "cc_grpc_library"]:
         headers = rule.private(generation.PROTO_HEADERS_KEY)
@@ -158,9 +158,9 @@ def imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
         specs = _library_imports(ctx, rule)
     else:
         return None
-    return orion.Indexed(imports = [orion.ImportSpec("cc", s) for s in specs])
+    return generate.Indexed(imports = [generate.ImportSpec("cc", s) for s in specs])
 
-def _ambiguous(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], candidates: list[tuple], inc: dict[str, typing.Any]) -> tuple:
+def _ambiguous(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, typing.Any], candidates: list[tuple], inc: dict[str, typing.Any]) -> tuple:
     """`resolveAmbiguousDependency`: the one existing dep among the candidates, the only candidate, or the first under `try_first` (one repository) and `force_first`; as `_resolve_spec` returns it."""
     existing = rule.private(generation.EXISTING_DEPS_KEY)
     if existing != None:
@@ -187,7 +187,7 @@ def _candidate(label: str) -> tuple:
     l = labels.parse(label)
     return (label, generation.label_key(l.repo, l.pkg, l.name))
 
-def _resolve_spec(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], imp: str, inc: dict[str, typing.Any]) -> tuple:
+def _resolve_spec(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, typing.Any], imp: str, inc: dict[str, typing.Any]) -> tuple:
     """`resolveImportSpec`: a status (`resolved`, `ambiguous`, `self`, `missing_module` or `unresolved`), the label and the message to log."""
     repo_name = rule.private(generation.REPO_NAME_KEY) or ""
     override = ctx.override("cc", imp)
@@ -222,7 +222,7 @@ def _resolve_spec(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typin
             return "missing_module", None, "%s: header file found in external library not declared in MODULE.bazel - %s resolved to %s, but 'bazel_dep(name = \"%s\")' is missing" % (ctx.label, _include_string(inc), labels.format(l), l.repo)
     return "unresolved", None, "%s: could not find a library providing header - %s" % (ctx.label, _include_string(inc))
 
-def _resolve_include(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], inc: dict[str, typing.Any]) -> tuple:
+def _resolve_include(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, typing.Any], inc: dict[str, typing.Any]) -> tuple:
     """`resolveSingleInclude`: a quoted include first by its path from the including file's directory, then as written."""
     status = "unresolved"
     label = None
@@ -274,10 +274,10 @@ def _build(b: dict[str, typing.Any]) -> typing.Any:
     branches = {cond: sorted(deps.keys()) for cond, deps in constrained.items()}
     if _DEFAULT_CONDITION not in branches:
         branches[_DEFAULT_CONDITION] = []
-    selected = orion.Select(branches)
+    selected = generate.Select(branches)
     return listed + selected if listed else selected
 
-def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], includes: list[dict[str, typing.Any]], excluded: dict[str, bool]) -> dict[str, typing.Any]:
+def _resolve_includes(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, typing.Any], includes: list[dict[str, typing.Any]], excluded: dict[str, bool]) -> dict[str, typing.Any]:
     """`resolveIncludes`: the includes resolved into a builder, less `excluded`. An include nothing provides is logged under `cc_unresolved_deps warn` and reported at severity `failing` under `error`, as gazelle_cc's `handleReportedError` collects it for `AfterResolvingDeps`; the core logs those together after `on_finish`."""
     b = _new_builder()
     for inc in includes:
@@ -305,7 +305,7 @@ def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, t
             _add_resolved(b, cfg, dep, inc)
     return b
 
-def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     """gazelle_cc's `Resolve`: `deps`, and for a library's sources `implementation_deps`."""
     imps = rule.private(generation.IMPORTS_KEY)
     if imps == None:

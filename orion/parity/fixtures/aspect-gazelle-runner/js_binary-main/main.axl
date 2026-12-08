@@ -1,8 +1,8 @@
 """A `js_binary` named `lib` per directory with a `main.js`, and a `js_run_binary` named `bin` per directory with `input*.txt` files, running the tool their name numbers; both kinds the js language declares."""
 
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/api.axl", "generate")
 
-def _empty_existing(ctx: orion.GenerateRulesContext, name: str) -> None:
+def _empty_existing(ctx: generate.GenerateRulesContext, name: str) -> None:
     """Marks the BUILD file's rule `name` empty, whatever its kind."""
     if ctx.build_file == None:
         return
@@ -10,7 +10,7 @@ def _empty_existing(ctx: orion.GenerateRulesContext, name: str) -> None:
         if rule.name == name:
             ctx.targets.empty(rule.kind, name)
 
-def _declare_main_js(ctx: orion.GenerateRulesContext) -> None:
+def _declare_main_js(ctx: generate.GenerateRulesContext) -> None:
     if not ctx.sources.main:
         _empty_existing(ctx, "main")
         return
@@ -18,10 +18,10 @@ def _declare_main_js(ctx: orion.GenerateRulesContext) -> None:
         "js_binary",
         "lib",
         attrs = {"entry_point": ctx.sources.main[0].path},
-        provides = [orion.Symbol("tool", ctx.rel)],
+        provides = [generate.Symbol("tool", ctx.rel)],
     )
 
-def _run_main_js(ctx: orion.GenerateRulesContext) -> None:
+def _run_main_js(ctx: generate.GenerateRulesContext) -> None:
     inputs = ctx.sources.inputs
     if not inputs:
         _empty_existing(ctx, "bin")
@@ -35,16 +35,16 @@ def _run_main_js(ctx: orion.GenerateRulesContext) -> None:
         },
     )
 
-main_bin = orion.language(
+main_bin = generate.language(
     name = "main_bin",
     api = 0,
-    sources = {"main": orion.match.globs("main.js")},
+    sources = {"main": generate.match.globs("main.js")},
     generate_rules = _declare_main_js,
 )
 
-main_js = orion.language(
+main_js = generate.language(
     name = "main_js",
     api = 0,
-    sources = {"inputs": orion.match.globs("input*.txt")},
+    sources = {"inputs": generate.match.globs("input*.txt")},
     generate_rules = _run_main_js,
 )

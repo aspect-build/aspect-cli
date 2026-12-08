@@ -1,4 +1,4 @@
-//! The `@orion//` library's helpers, `ctx.report`, and the callbacks the
+//! The `@aspect//generate/` library's helpers, `ctx.report`, and the callbacks the
 //! core calls besides `generate_rules`: `fix`, the lifecycle callbacks, and the
 //! resolution chain's `skip`, `find` and `fallback` through
 //! `resolution.resolve_rule`, with its ancestor imports and its handling of
@@ -29,10 +29,10 @@ fn eval(src: &str) -> anyhow::Result<()> {
 fn paths_labels_and_naming_follow_go_and_gazelle() {
     eval(
         r#"
-load("@orion//paths.axl", "paths")
-load("@orion//labels.axl", "labels")
-load("@orion//naming.axl", "naming")
-load("@orion//orion.axl", "orion")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/naming.axl", "naming")
+load("@aspect//generate/api.axl", "generate")
 
 def check(got, want):
     if got != want:
@@ -72,9 +72,9 @@ check(labels.parse_error("//p:n\u00a0"), 'label parse error: name has invalid ch
 check(labels.format(labels.parse("@r")), "@r")
 check(labels.format(labels.parse("@@r")), "@@r//:r")
 check(labels.format(labels.parse("/n")), ":/n")
-check(orion.go_quote("é\u00ad'"), '"é\\u00ad\'"')
-check(orion.go_quote("\u20c1"), '"\\u20c1"')
-check(orion.go_quote("\u20c1", unicode = "17.0.0"), '"\u20c1"')
+check(generate.go_quote("é\u00ad'"), '"é\\u00ad\'"')
+check(generate.go_quote("\u20c1"), '"\\u20c1"')
+check(generate.go_quote("\u20c1", unicode = "17.0.0"), '"\u20c1"')
 check(labels.parse_error("//p:n\u20c1"), 'label parse error: name has invalid characters: "//p:n\\u20c1"')
 check(labels.parse_error("//p:n\u20c1", unicode = "17.0.0"), 'label parse error: name has invalid characters: "//p:n\u20c1"')
 check(labels.relative("//a:b", "", "a"), ":b")
@@ -93,13 +93,15 @@ check(naming.rule_name(["--"], "_proto"), "root_proto")
 }
 
 #[test]
-fn library_files_load_only_the_library() {
+fn a_file_the_library_lacks_is_refused_naming_the_files_it_has() {
     let err = format!(
         "{:#}",
-        eval(r#"load("@orion//nope.axl", "x")"#).unwrap_err()
+        eval(r#"load("@aspect//generate/nope.axl", "x")"#).unwrap_err()
     );
     assert!(
-        err.contains("may load only @orion//orion.axl, Orion's library"),
+        err.contains(
+            "`@aspect//generate/` has no `nope.axl`; its files are api.axl, paths.axl, labels.axl, naming.axl, resolve.axl, driver.axl"
+        ),
         "{err}"
     );
 }
@@ -247,7 +249,7 @@ fn fixing_spec(fx: &Fixture) -> crate::LanguageSpec {
 fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
     let src = language_file(
         FIXING,
-        r#"api = 0, directives = {"flag": orion.directive.bool()}, fix = _fix, on_start = _on_start"#,
+        r#"api = 0, directives = {"flag": generate.directive.bool()}, fix = _fix, on_start = _on_start"#,
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
     let spec = fixing_spec(&fx);
@@ -415,10 +417,10 @@ def _fallback(ctx, imp):
 
 def _find(ctx, lang, imp):
     if imp.imp == "found":
-        return [orion.FindResult("//found:" + lang + "_" + ctx.config.flavor), orion.FindResult("//me:me")]
+        return [generate.FindResult("//found:" + lang + "_" + ctx.config.flavor), generate.FindResult("//me:me")]
     return []
 
-finder = orion.language(name = "finder", api = 0, directives = {"flavor": orion.directive.string()}, find = _find)
+finder = generate.language(name = "finder", api = 0, directives = {"flavor": generate.directive.string()}, find = _find)
 "#;
 
 #[test]
@@ -495,11 +497,11 @@ fn the_default_chain_runs_skip_override_index_finders_and_fallback() {
 fn placeholders_a_resolve_callback_sets_are_resolved_by_the_library() {
     let src = language_file(
         r#"
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/resolve.axl", "resolution")
 
 def _resolve(ctx, rule):
-    rule.set_attr("deps", [orion.Import("lang", "indexed"), "//kept"])
-    resolution.unresolved(ctx, orion.Import("lang", "gone", src = "a.x"), "error")
+    rule.set_attr("deps", [generate.Import("lang", "indexed"), "//kept"])
+    resolution.unresolved(ctx, generate.Import("lang", "gone", src = "a.x"), "error")
 "#,
         "api = 0, resolve = _resolve",
     );
@@ -586,7 +588,7 @@ fn resolve_in_a_b(attrs: &str, kwargs: &str) -> Result<crate::ResolveOutput, cra
     let src = language_file(
         &format!(
             r#"
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/resolve.axl", "resolution")
 
 def _resolve(ctx, rule):
     for key, value in {attrs}.items():
@@ -614,7 +616,7 @@ def _resolve(ctx, rule):
 #[test]
 fn ancestor_imports_resolve_to_the_nearest_candidate() {
     let out = resolve_in_a_b(
-        r#"{"deps": [orion.Import("lang", "cfg", ancestor = True)], "one": orion.Import("lang", "two")}"#,
+        r#"{"deps": [generate.Import("lang", "cfg", ancestor = True)], "one": generate.Import("lang", "two")}"#,
         "",
     )
     .unwrap();
@@ -632,10 +634,10 @@ fn ancestor_imports_resolve_to_the_nearest_candidate() {
 fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_they_miss() {
     let out = resolve_in_a_b(
         r#"{
-            "one": orion.Import("lang", "deferred"),
-            "all": [orion.Import("lang", "deferred", multiple = True)],
-            "lost": [orion.Import("lang", "lost")],
-            "quiet": [orion.Import("lang", "lost", optional = True)],
+            "one": generate.Import("lang", "deferred"),
+            "all": [generate.Import("lang", "deferred", multiple = True)],
+            "lost": [generate.Import("lang", "lost")],
+            "quiet": [generate.Import("lang", "lost", optional = True)],
         }"#,
         r#"unresolved = "warning", ambiguous = "error""#,
     )
@@ -668,7 +670,7 @@ fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_the
         ]
     );
     let err = resolve_in_a_b(
-        r#"{"lost": [orion.Import("lang", "lost")]}"#,
+        r#"{"lost": [generate.Import("lang", "lost")]}"#,
         r#"unresolved = "critical""#,
     )
     .unwrap_err();
@@ -680,7 +682,7 @@ fn the_index_step_asks_for_deferred_providers_as_the_import_and_reports_what_the
 #[test]
 fn ambiguous_imports_are_reported_at_the_severity_asked_for() {
     let out = resolve_in_a_b(
-        r#"{"deps": [orion.Import("lang", "two")], "one": orion.Import("lang", "two", multiple = True)}"#,
+        r#"{"deps": [generate.Import("lang", "two")], "one": generate.Import("lang", "two", multiple = True)}"#,
         r#"ambiguous = "error""#,
     )
     .unwrap();
@@ -711,7 +713,7 @@ fn ambiguous_imports_are_reported_at_the_severity_asked_for() {
 #[test]
 fn critical_imports_fail_the_callback() {
     let err = resolve_in_a_b(
-        r#"{"deps": [orion.Import("lang", "gone")]}"#,
+        r#"{"deps": [generate.Import("lang", "gone")]}"#,
         r#"unresolved = "critical""#,
     )
     .unwrap_err();
@@ -723,7 +725,7 @@ fn critical_imports_fail_the_callback() {
     );
     assert_eq!(err.codes, ["unresolved-import"]);
     let err = resolve_in_a_b(
-        r#"{"deps": [orion.Import("lang", "two")]}"#,
+        r#"{"deps": [generate.Import("lang", "two")]}"#,
         r#"ambiguous = "critical""#,
     )
     .unwrap_err();
@@ -734,7 +736,7 @@ fn critical_imports_fail_the_callback() {
     );
     assert_eq!(err.codes, ["ambiguous-import"]);
     let optional = resolve_in_a_b(
-        r#"{"deps": [orion.Import("lang", "gone", optional = True)]}"#,
+        r#"{"deps": [generate.Import("lang", "gone", optional = True)]}"#,
         r#"unresolved = "critical""#,
     );
     assert!(optional.is_ok());

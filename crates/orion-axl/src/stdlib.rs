@@ -1,17 +1,19 @@
-//! Orion's AXL standard library: the files under `@orion//` besides
-//! `orion.axl`, compiled into the CLI and loaded by extensions and drivers
-//! alike.
+//! The generate engine's AXL library: the files under `@aspect//generate/`
+//! besides `api.axl`, compiled into the CLI and loaded by languages and
+//! drivers alike. Their sources live in the CLI's builtin `@aspect//` tree,
+//! `crates/aspect-cli/src/builtins/aspect/generate/`, so they sit at the path
+//! a language loads them by; the task runtime refuses to load them.
 //!
 //! | file | exports |
 //! | --- | --- |
-//! | `@orion//paths.axl` | `paths`: Go's `path` and `filepath.Rel` semantics and the import-path mapping |
-//! | `@orion//labels.axl` | `labels`: Gazelle's label parsing and printing |
-//! | `@orion//naming.axl` | `naming`: identifiers and Gazelle's rule names |
-//! | `@orion//resolve.axl` | `resolution`: the default resolution chain, step by step |
-//! | `@orion//driver.axl` | `fix_update`: the pipeline `aspect generate` runs |
+//! | `@aspect//generate/paths.axl` | `paths`: Go's `path` and `filepath.Rel` semantics and the import-path mapping |
+//! | `@aspect//generate/labels.axl` | `labels`: Gazelle's label parsing and printing |
+//! | `@aspect//generate/naming.axl` | `naming`: identifiers and Gazelle's rule names |
+//! | `@aspect//generate/resolve.axl` | `resolution`: the default resolution chain, step by step |
+//! | `@aspect//generate/driver.axl` | `fix_update`: the pipeline `aspect generate` runs |
 //!
 //! Each file is evaluated once per process, with the globals of extension
-//! files, and frozen; its loads reach only `@orion//`. Policy lives here
+//! files, and frozen; its loads reach only `@aspect//generate/`. Policy lives here
 //! rather than in Rust builtins so a language can read it, call it, or
 //! replace any piece of it.
 
@@ -23,22 +25,35 @@ use starlark::syntax::AstModule;
 use starlark::values::OwnedFrozenValue;
 
 use crate::language::Callback;
-use crate::loader::{ORION_MODULE, dialect, globals, orion_module};
+use crate::loader::{LIBRARY_PREFIX, Target, dialect, globals, library_target};
 
-/// The library's files: the name after `@orion//`, and the source.
+/// The library's files: the name after `@aspect//generate/`, and the source.
 pub const FILES: &[(&str, &str)] = &[
-    ("paths.axl", include_str!("../axl/paths.axl")),
-    ("labels.axl", include_str!("../axl/labels.axl")),
-    ("naming.axl", include_str!("../axl/naming.axl")),
-    ("resolve.axl", include_str!("../axl/resolve.axl")),
-    ("driver.axl", include_str!("../axl/driver.axl")),
+    (
+        "paths.axl",
+        include_str!("../../aspect-cli/src/builtins/aspect/generate/paths.axl"),
+    ),
+    (
+        "labels.axl",
+        include_str!("../../aspect-cli/src/builtins/aspect/generate/labels.axl"),
+    ),
+    (
+        "naming.axl",
+        include_str!("../../aspect-cli/src/builtins/aspect/generate/naming.axl"),
+    ),
+    (
+        "resolve.axl",
+        include_str!("../../aspect-cli/src/builtins/aspect/generate/resolve.axl"),
+    ),
+    (
+        "driver.axl",
+        include_str!("../../aspect-cli/src/builtins/aspect/generate/driver.axl"),
+    ),
 ];
-
-const PREFIX: &str = "@orion//";
 
 /// The library file a load path names, as its index in [`FILES`].
 pub(crate) fn find(load: &str) -> Option<usize> {
-    let name = load.strip_prefix(PREFIX)?;
+    let name = load.strip_prefix(LIBRARY_PREFIX)?;
     FILES.iter().position(|(n, _)| *n == name)
 }
 
@@ -54,8 +69,12 @@ pub(crate) fn module(i: usize) -> anyhow::Result<FrozenModule> {
 
 fn eval(i: usize) -> anyhow::Result<FrozenModule> {
     let (name, source) = FILES[i];
-    let ast = AstModule::parse(&format!("{PREFIX}{name}"), source.to_owned(), &dialect())
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ast = AstModule::parse(
+        &format!("{LIBRARY_PREFIX}{name}"),
+        source.to_owned(),
+        &dialect(),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     let globals = globals();
     Module::with_temp_heap(|module| {
         let mut eval = Evaluator::new(&module);
@@ -67,30 +86,30 @@ fn eval(i: usize) -> anyhow::Result<FrozenModule> {
     })
 }
 
-/// Serves the loads of library files, which reach only `@orion//`.
+/// Serves the loads of library files, which reach only `@aspect//generate/`.
 struct LibraryLoader;
 
 impl FileLoader for LibraryLoader {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
-        if path == ORION_MODULE {
-            return orion_module().map_err(starlark::Error::new_other);
+        match library_target(path).map_err(starlark::Error::new_other)? {
+            Some(Target::Api) => crate::loader::api_module(),
+            Some(Target::Library(i)) => module(i),
+            _ => Err(anyhow::anyhow!(
+                "a file of `{LIBRARY_PREFIX}` loads only other `{LIBRARY_PREFIX}` files, not {path:?}"
+            )),
         }
-        match find(path) {
-            Some(i) => module(i).map_err(starlark::Error::new_other),
-            None => Err(starlark::Error::new_other(anyhow::anyhow!(
-                "an @orion// library file may load only other @orion// files, not {path:?}"
-            ))),
-        }
+        .map_err(starlark::Error::new_other)
     }
 }
 
 /// The value `file` exports as `symbol`, or member `member` of it when
 /// given.
 pub fn export(file: &str, symbol: &str, member: Option<&str>) -> anyhow::Result<OwnedFrozenValue> {
-    let i = find(&format!("{PREFIX}{file}")).ok_or_else(|| anyhow::anyhow!("no @orion//{file}"))?;
+    let i = find(&format!("{LIBRARY_PREFIX}{file}"))
+        .ok_or_else(|| anyhow::anyhow!("no @aspect//generate/{file}"))?;
     let value = module(i)?
         .get(symbol)
-        .map_err(|_| anyhow::anyhow!("@orion//{file} exports no `{symbol}`"))?;
+        .map_err(|_| anyhow::anyhow!("@aspect//generate/{file} exports no `{symbol}`"))?;
     let Some(member) = member else {
         return Ok(value);
     };
@@ -102,7 +121,9 @@ pub fn export(file: &str, symbol: &str, member: Option<&str>) -> anyhow::Result<
             .flatten()
             .and_then(|v| v.unpack_frozen())
     })
-    .ok_or_else(|| anyhow::anyhow!("@orion//{file}: `{symbol}` has no frozen member `{member}`"))?;
+    .ok_or_else(|| {
+        anyhow::anyhow!("@aspect//generate/{file}: `{symbol}` has no frozen member `{member}`")
+    })?;
     Ok(value.map(|_| frozen))
 }
 
@@ -110,8 +131,9 @@ pub fn export(file: &str, symbol: &str, member: Option<&str>) -> anyhow::Result<
 /// Panics when the library does not have it, since the library is part of
 /// the CLI.
 pub(crate) fn callback(file: &str, symbol: &str, member: &str) -> Callback {
-    let function = export(file, symbol, Some(member))
-        .unwrap_or_else(|e| panic!("the @orion// library is part of the CLI and must load: {e:#}"));
+    let function = export(file, symbol, Some(member)).unwrap_or_else(|e| {
+        panic!("the @aspect//generate/ library is part of the CLI and must load: {e:#}")
+    });
     Callback { function }
 }
 
@@ -124,6 +146,19 @@ mod tests {
         for (i, (name, _)) in FILES.iter().enumerate() {
             module(i).unwrap_or_else(|e| panic!("{name}: {e:#}"));
         }
+    }
+
+    #[test]
+    fn library_files_load_only_the_api_and_the_library() {
+        assert!(LibraryLoader.load("@aspect//generate/api.axl").is_ok());
+        assert!(LibraryLoader.load("@aspect//generate/paths.axl").is_ok());
+        let err = |path: &str| format!("{:#}", LibraryLoader.load(path).unwrap_err());
+        assert!(err("@aspect//bazel.axl").contains("`@aspect//bazel.axl` is task code"));
+        assert!(
+            err("./paths.axl").contains(
+                "a file of `@aspect//generate/` loads only other `@aspect//generate/` files, not \"./paths.axl\""
+            )
+        );
     }
 
     #[test]

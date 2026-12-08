@@ -9,7 +9,7 @@ it includes, itself excepted) and `sub_groups` (the ids of its nodes when
 there is more than one).
 """
 
-load("@orion//paths.axl", "paths")
+load("@aspect//generate/paths.axl", "paths")
 load("./fileinfo.axl", "fileinfo")
 
 def transform_include_path(lib_rel: str, strip_include_prefix: str, include_prefix: str, hdr_rel: str) -> str:

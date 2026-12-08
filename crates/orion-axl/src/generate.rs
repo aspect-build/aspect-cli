@@ -33,7 +33,7 @@
 //! directive values), `ctx.data` (what its `configure` callbacks derived,
 //! the directory's frozen layer, see [`crate::data`]), `ctx.files` (`regular`,
 //! `subdirs` and `generated` file names, and `build_file_name`),
-//! `ctx.build_file` (an `orion.BuildFile`, or None when the directory has no
+//! `ctx.build_file` (an `generate.BuildFile`, or None when the directory has no
 //! BUILD file), `ctx.sources.<group>` (a list of
 //! sources, each with `.path` and `.extracted`, a struct of the language's
 //! extraction results by key, each None where the extraction did not run;
@@ -41,7 +41,7 @@
 //! ([`crate::host::Host::extract_source`]), so a source nobody reads is
 //! never parsed),
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
-//! run generated and marked empty in this directory, as `orion.Rule`s with
+//! run generated and marked empty in this directory, as `generate.Rule`s with
 //! their private data), `ctx.targets` (`add`, which may ask for an existing
 //! rule's kind to change, `empty`, and `provide`, which may name a deferred
 //! provider), and the methods
@@ -246,11 +246,11 @@ pub enum AttrValue {
     Import(Box<Import>),
     /// An expression read from a BUILD file, kept verbatim.
     Expr(ExprValue),
-    /// `select({key: value, ...})`, from `orion.Select`.
+    /// `select({key: value, ...})`, from `generate.Select`.
     Select(Vec<(String, AttrValue)>),
     /// Lists and selects joined with `+`.
     Concat(Vec<AttrValue>),
-    /// From `orion.Glob`, which is only ever a whole attribute value.
+    /// From `generate.Glob`, which is only ever a whole attribute value.
     Glob(Box<GlobAttr>),
 }
 
@@ -266,7 +266,7 @@ pub struct GlobAttr {
 }
 
 impl AttrValue {
-    /// Whether the value holds an `orion.Import` placeholder.
+    /// Whether the value holds an `generate.Import` placeholder.
     pub fn has_import(&self) -> bool {
         match self {
             AttrValue::Import(_) => true,
@@ -279,7 +279,7 @@ impl AttrValue {
         }
     }
 
-    /// Whether the value holds an `orion.Glob` other than as itself: in a
+    /// Whether the value holds an `generate.Glob` other than as itself: in a
     /// list, dict, select or concatenation.
     pub fn has_nested_glob(&self) -> bool {
         fn any_glob(v: &AttrValue) -> bool {
@@ -540,7 +540,7 @@ pub(crate) fn frozen_data<'v>(heap: Heap<'v>, data: &Data, language: &str) -> Va
     data.frozen(heap)
 }
 
-/// `build_file` as `ctx.build_file`: an `orion.BuildFile`, or None.
+/// `build_file` as `ctx.build_file`: an `generate.BuildFile`, or None.
 pub(crate) fn alloc_build_file<'v>(
     heap: Heap<'v>,
     build_file: &Option<Arc<BuildFileView>>,
@@ -617,7 +617,7 @@ fn alloc_sources<'v>(
 
 /// The `ctx` of a `generate_rules` call.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.GenerateRulesContext")]
+#[display("generate.GenerateRulesContext")]
 pub struct GenerateRulesContext<'v> {
     rel: Value<'v>,
     repo_name: Value<'v>,
@@ -653,7 +653,7 @@ pub struct GenerateRulesContext<'v> {
     view: Option<Arc<BuildFileView>>,
 }
 
-#[starlark_value(type = "orion.GenerateRulesContext")]
+#[starlark_value(type = "generate.GenerateRulesContext")]
 impl<'v> StarlarkValue<'v> for GenerateRulesContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -823,7 +823,7 @@ fn generate_rules_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The BUILD file at `path`, relative to the repository root, as an
-    /// `orion.BuildFile`, or None when there is no such file or it does not
+    /// `generate.BuildFile`, or None when there is no such file or it does not
     /// parse.
     fn read_build_file<'v>(
         this: Value<'v>,
@@ -994,14 +994,14 @@ impl<'v> GenerateRulesContext<'v> {
     fn of(value: Value<'v>) -> &'v GenerateRulesContext<'v> {
         value
             .downcast_ref::<GenerateRulesContext>()
-            .expect("orion.GenerateRulesContext methods are called on one")
+            .expect("generate.GenerateRulesContext methods are called on one")
     }
 }
 
 /// One source file in `ctx.sources.<group>`. Its extraction results are
 /// asked of the host the first time `.extracted` is read, and kept.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Source({path:?})")]
+#[display("generate.Source({path:?})")]
 pub struct Source {
     path: String,
     /// The language's extract keys, in declaration order.
@@ -1033,7 +1033,7 @@ impl Source {
 
 starlark_simple_value!(Source);
 
-#[starlark_value(type = "orion.Source")]
+#[starlark_value(type = "generate.Source")]
 impl<'v> StarlarkValue<'v> for Source {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -1063,7 +1063,7 @@ pub const GENERIC_KINDS: &[&str] = &["alias", "filegroup"];
 /// `ctx.targets`: collects the rules a call emits, converted to Rust as they
 /// arrive.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.Targets")]
+#[display("generate.Targets")]
 pub struct Targets {
     /// The kinds the language declares; a rule of any other kind is refused,
     /// except the core's generic kinds, [`GENERIC_KINDS`], and the kinds
@@ -1092,7 +1092,7 @@ struct Emitted {
     contributed: Vec<(String, String, AttrValue)>,
 }
 
-#[starlark_value(type = "orion.Targets")]
+#[starlark_value(type = "generate.Targets")]
 impl<'v> StarlarkValue<'v> for Targets {
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("orion_targets", targets_methods);
@@ -1105,7 +1105,7 @@ impl Targets {
     fn of<'v>(value: Value<'v>) -> &'v Targets {
         value
             .downcast_ref::<Targets>()
-            .expect("orion.Targets methods are called on an orion.Targets")
+            .expect("generate.Targets methods are called on an generate.Targets")
     }
 
     fn check_kind(&self, kind: &str) -> anyhow::Result<()> {
@@ -1154,8 +1154,8 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// rule on its own (by name, kind or `match_attrs`), and those that match
     /// none are all appended, which fails the run with `duplicate-rule` at
     /// severity failing once it has written the file. Attribute values are bools, ints, strings, lists,
-    /// string-keyed dicts, `orion.Import` placeholders, `orion.Expr`
-    /// expressions and `orion.Select` and `orion.Glob` values; an attribute
+    /// string-keyed dicts, `generate.Import` placeholders, `generate.Expr`
+    /// expressions and `generate.Select` and `generate.Glob` values; an attribute
     /// set to None is left out. `insert_at` places
     /// a rule that matches no existing rule before that statement of the
     /// BUILD file rather than at its end. `private` is data that travels with
@@ -1217,7 +1217,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("rule `{name}`, {what} `{key}`: {e}"))?;
                     if what == "attribute" && converted.has_nested_glob() {
                         anyhow::bail!(
-                            "rule `{name}`, attribute `{key}`: an orion.Glob must be the whole value"
+                            "rule `{name}`, attribute `{key}`: an generate.Glob must be the whole value"
                         );
                     }
                     Ok((key, converted))
@@ -1249,7 +1249,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// is the name of a file or target of the directory (a name starting
     /// with `@` but holding no `//`, such as `@icons/logo.svg`, is a file),
     /// an absolute label (`//pkg:name` or `@repo//pkg:name`) of a target of
-    /// any package, or an `orion.Import`: a deferred provider, which
+    /// any package, or an `generate.Import`: a deferred provider, which
     /// provides whatever the import resolves to, resolved once for every
     /// importer in this directory's scope, its `resolve` directives
     /// applying, through the index of this language (see `ctx.find`). An
@@ -1270,7 +1270,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             Provider::Import(imp.clone())
         } else {
             anyhow::bail!(
-                "ctx.targets.provide: the provider is a `{}`, not a name, a label or an `orion.Import`",
+                "ctx.targets.provide: the provider is a `{}`, not a name, a label or an `generate.Import`",
                 provider.get_type()
             );
         };

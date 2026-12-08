@@ -1,4 +1,4 @@
-//! `orion.data_file`: where its path leads, what loading checks, that the file
+//! `generate.data_file`: where its path leads, what loading checks, that the file
 //! is read only when a callback asks, from any thread, and that it is listed
 //! among the extension files.
 
@@ -8,7 +8,7 @@ use crate::generate::{AttrValue, GenerateRequest, generate};
 /// A language whose `generate_rules` emits one rule per entry of the JSON object in
 /// `data/table.json` that names the directory: `{"rel": ["name", ...]}`.
 const TABLE_LANGUAGE: &str = r#"
-_TABLE = orion.data_file("./data/table.json")
+_TABLE = generate.data_file("./data/table.json")
 
 def _generate_rules(ctx):
     for name in _TABLE.json().get(ctx.rel, []):
@@ -21,7 +21,7 @@ fn table(json: &str, preamble: &str) -> Fixture {
             "lang.axl",
             &language_file(
                 &format!("{preamble}\n{TABLE_LANGUAGE}"),
-                "api = 0, kinds = [orion.kind(name = \"x_library\")], generate_rules = _generate_rules",
+                "api = 0, kinds = [generate.kind(name = \"x_library\")], generate_rules = _generate_rules",
             ),
         ),
         ("data/table.json", json),
@@ -105,16 +105,16 @@ fn the_file_must_exist_inside_the_module_and_be_declared_when_loading() {
     let fx = Fixture::new(&[
         (
             "missing.axl",
-            "load(\"@orion//orion.axl\", \"orion\")\nT = orion.data_file(\"./none.json\")\n",
+            "load(\"@aspect//generate/api.axl\", \"generate\")\nT = generate.data_file(\"./none.json\")\n",
         ),
         (
             "escape.axl",
-            "load(\"@orion//orion.axl\", \"orion\")\nT = orion.data_file(\"../x.json\")\n",
+            "load(\"@aspect//generate/api.axl\", \"generate\")\nT = generate.data_file(\"../x.json\")\n",
         ),
         (
             "late.axl",
             &language_file(
-                "def _generate_rules(ctx):\n    orion.data_file(\"x.json\")\n",
+                "def _generate_rules(ctx):\n    generate.data_file(\"x.json\")\n",
                 "api = 0, generate_rules = _generate_rules",
             ),
         ),

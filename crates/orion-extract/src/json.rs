@@ -38,7 +38,7 @@ use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.jsonc`.
+/// `generate.extract.jsonc`.
 pub struct Jsonc;
 
 impl Kind for Jsonc {
@@ -73,7 +73,7 @@ impl Run for Jsonc {
     }
 }
 
-/// `orion.extract.json_document`.
+/// `generate.extract.json_document`.
 pub struct JsonDocument;
 
 impl Kind for JsonDocument {

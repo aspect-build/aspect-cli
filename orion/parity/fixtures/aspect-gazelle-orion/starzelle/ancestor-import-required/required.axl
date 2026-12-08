@@ -1,18 +1,18 @@
 """A `req_consumer` importing the nearest `no-provider` up the tree, which nothing provides."""
 
-load("@orion//orion.axl", "orion")
-load("@orion//resolve.axl", "resolution")
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
 
-def _generate_rules(ctx: orion.GenerateRulesContext) -> None:
-    ctx.targets.add("req_consumer", "consumer", attrs = {"cfg": orion.Import("req-test", "no-provider", ancestor = True)})
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add("req_consumer", "consumer", attrs = {"cfg": generate.Import("req-test", "no-provider", ancestor = True)})
 
-def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-required = orion.language(
+required = generate.language(
     name = "required",
     api = 0,
-    kinds = [orion.kind(name = "req_consumer", loaded_from = "@required-test//:rules.bzl", resolve = ["cfg"])],
+    kinds = [generate.kind(name = "req_consumer", loaded_from = "@required-test//:rules.bzl", resolve = ["cfg"])],
     generate_rules = _generate_rules,
     resolve = _resolve,
 )
