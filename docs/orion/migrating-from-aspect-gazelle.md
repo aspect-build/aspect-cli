@@ -676,6 +676,9 @@ rule exactly as Bazel and the generator do:
   directives there; `-build_file_name=BUILD` with a root `BUILD.bazel` only, or
   `-build_file_name=BUILD.in` with a root `BUILD.in`, stops. Keep one root BUILD
   file, `BUILD.bazel` or `BUILD`, and list its name first in the flag;
+- a root file that only the file system takes for that root BUILD file, such
+  as a `build.bazel` that macOS opens as `BUILD.bazel`: Gazelle and `aspect
+  generate` match BUILD file names exactly, so neither reads it. Rename it;
 - `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` in the `env` of
   a rule whose `gazelle` is a `gazelle_binary` (loaded from any file of
   bazel-gazelle) or bazel-gazelle's own binary, which runs the languages it is

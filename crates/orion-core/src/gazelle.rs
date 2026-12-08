@@ -1249,9 +1249,11 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// when it is the one they come from ([`Migration::incomplete`]); so has an
 /// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an
 /// argument with a `$(...)` Bazel expands, an aspect-gazelle rule's
-/// `repo_config` other than [`GO_REPOSITORY_CONFIG`] under Bzlmod, and a
+/// `repo_config` other than [`GO_REPOSITORY_CONFIG`] under Bzlmod, a
 /// `-build_file_name` under which the target reads another root BUILD file
-/// than `aspect generate` (see [`root_build_file_problem`]). Fails
+/// than `aspect generate` (see [`root_build_file_problem`]), and a root
+/// BUILD file the file system opens by a name the root does not hold (see
+/// [`root_build_file_alias`]). Fails
 /// when the target is not one of [`GAZELLE_RULES`], when its rule or the
 /// languages it runs cannot be read (see [`languages`]), when an extension
 /// is no label, when a BUILD file an extension label is looked up in, or
@@ -1322,8 +1324,11 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         )),
     }
     translate(root, rest, &mut m);
-    if let Some(problem) = root_build_file_problem(root, &m.directives)? {
-        m.unsupported.push(problem);
+    if !m.directives.is_empty() {
+        m.unsupported
+            .extend(root_build_file_problem(root, &m.directives)?);
+        m.unsupported
+            .extend(root_build_file_alias(root, &m.directives)?);
     }
     if !aspect && !m.flags.iter().any(|f| f == "--gitignore=false") {
         m.notes.push(GITIGNORE_NOTE.to_owned());
@@ -1548,6 +1553,31 @@ fn root_build_file_problem(root: &Path, directives: &[(String, String)]) -> Resu
         "-build_file_name={value}: the target {target}, but aspect generate, which reads only a root {}, {generate}, so they would not read the same root directives: keep one root BUILD file, {}, and list its name first in -build_file_name",
         defaults.join(" or "),
         defaults.join(" or ")
+    )))
+}
+
+/// Why setup cannot write to the root BUILD file a Gazelle target with the
+/// root directives `directives` of a [`Migration`] reads (see
+/// [`root_build_file`]) of the repository at `root`, when the root holds no
+/// entry of that name but the file system opens a file by it, as a
+/// case-insensitive one, such as macOS's by default, opens `build.bazel` as
+/// `BUILD.bazel`. Gazelle and `aspect generate` match BUILD file names
+/// exactly, so neither reads that file, though Bazel may. None when the root
+/// holds the name, or it opens no file, such as a directory, which writing
+/// it fails on. Fails when the root cannot be listed.
+fn root_build_file_alias(root: &Path, directives: &[(String, String)]) -> Result<Option<String>> {
+    let entries = entries(root)?;
+    let file = build_file_among(&build_file_names(directives), &entries);
+    let opens_file = fs::metadata(root.join(&file)).is_ok_and(|m| !m.is_dir());
+    if entries.iter().any(|(n, _)| *n == file) || !opens_file {
+        return Ok(None);
+    }
+    let held = match entries.iter().find(|(n, _)| n.eq_ignore_ascii_case(&file)) {
+        Some((n, _)) => format!("holds {n}, which the file system opens as {file}"),
+        None => format!("holds a file the file system opens as {file} under another name"),
+    };
+    Ok(Some(format!(
+        "the root {held}, but Gazelle and aspect generate match BUILD file names exactly, so neither reads it as the root BUILD file: rename it to {file}"
     )))
 }
 
@@ -2997,6 +3027,41 @@ gazelle(name = "bad", args = ["-index=1"])
                 "{files:?} {arg:?}"
             );
         }
+    }
+
+    /// A root `build.bazel` is no BUILD file to Gazelle or `aspect generate`,
+    /// which match names exactly. On a case-insensitive file system, where
+    /// `BUILD.bazel` opens it, setup stops rather than write there; on a
+    /// case-sensitive one, it creates `BUILD.bazel`. A `build` directory
+    /// that `BUILD` opens is left to the write, which fails on it.
+    #[test]
+    fn stops_on_a_root_build_file_only_the_file_system_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "build.bazel", "");
+        write(root, "build/x.go", "");
+        write(
+            root,
+            "tools/BUILD.bazel",
+            "gazelle(name = \"gazelle\", prefix = \"example.com/m\")\ngazelle(name = \"named\", prefix = \"example.com/m\", args = [\"-build_file_name=BUILD\"])\n",
+        );
+        let m = migrate(root, "//tools:named").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        let m = migrate(root, "//tools:gazelle").unwrap();
+        if root.join("BUILD.bazel").exists() {
+            assert_eq!(
+                m.unsupported,
+                [
+                    "the root holds build.bazel, which the file system opens as BUILD.bazel, but Gazelle and aspect generate match BUILD file names exactly, so neither reads it as the root BUILD file: rename it to BUILD.bazel"
+                ]
+            );
+        } else {
+            assert!(m.unsupported.is_empty(), "{m:?}");
+            assert_eq!(root_build_file(root, &m.directives).unwrap(), "BUILD.bazel");
+        }
+        fs::rename(root.join("build.bazel"), root.join("BUILD.bazel")).unwrap();
+        let m = migrate(root, "//tools:gazelle").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
     }
 
     /// Every key a flag becomes a root directive of says what a root
