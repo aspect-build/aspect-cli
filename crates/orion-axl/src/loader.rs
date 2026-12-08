@@ -94,7 +94,7 @@ pub fn dialect() -> Dialect {
 
 /// The globals of extension files: AXL's base globals
 /// ([`axl_types::base::globals`]), with a `fail` that takes failure codes
-/// ([`crate::report`]). The `orion` namespace is not among them; a file
+/// ([`crate::report`]). The `generate` namespace is not among them; a file
 /// loads it. Built once per process.
 pub fn globals() -> Globals {
     static GLOBALS: OnceLock<Globals> = OnceLock::new();

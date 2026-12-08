@@ -11,17 +11,16 @@
 //!
 //! While watching, a rescan finds changes the file watcher did not report and
 //! prints nothing when it finds none. A root `# aspect:format_profile`
-//! directive pins the formatting profile;
-//! `aspect setup generate` moves a Gazelle target's arguments to root
-//! directives once and writes its language order to the root
-//! `MODULE.aspect`, counting the languages a module declares from the orion
-//! extension files an `aspect_gazelle` rule lists as ones it runs, where it
-//! lists `orion` or else after its other languages. Languages run in the order the root `MODULE.aspect`'s
-//! `generate_language_order` lists, which must name each once and which only the
-//! root may set, or else in declaration order, the root's own languages among
-//! its dependencies'; `--lang` and a watch session keep that order, and
-//! `--mode=languages` prints it. Two modules defining a task of one name are
-//! an error naming both.
+//! directive pins the formatting profile; `aspect setup generate` moves a
+//! Gazelle target's arguments to root directives once and writes its language
+//! order to the root `MODULE.aspect`, counting the languages a module declares
+//! from the orion extension files an `aspect_gazelle` rule lists as ones it
+//! runs, where it lists `orion` or else after its other languages. Languages
+//! run in the order the root `MODULE.aspect`'s `generate_language_order`
+//! lists, which must name each once and which only the root may set, or else
+//! in declaration order, the root's own languages among its dependencies';
+//! `--lang` and a watch session keep that order, and `--mode=languages` prints
+//! it. Two modules defining a task of one name are an error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the

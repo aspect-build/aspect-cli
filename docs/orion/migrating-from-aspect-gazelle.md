@@ -60,7 +60,7 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | aspect-gazelle | Generate language API | Notes | Case |
 | --- | --- | --- | --- |
 | `aspect.orion_extension(id = "my-ext", ...)` | `my_ext = generate.language(name = "my_ext", api = 0, ...)`, exported | A language name matches `[a-z][a-z0-9_]*`, so `-` becomes `_`. | every case |
-| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_generate_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. aspect-gazelle ran the extensions after its other languages: declare them after those languages, or list the order with `generate_language_order` (see [Declare the languages](#declare-the-languages)). | every case, orion_port_glob_groups |
+| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_generate_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. aspect-gazelle ran the extensions where the rule lists its `orion` language, or else after its other languages: declare them there, or list the order with `generate_language_order` (see [Declare the languages](#declare-the-languages)). | every case, orion_port_glob_groups |
 | `aspect.gazelle_rule_kind(k, {"From": ..., "NonEmptyAttrs": ..., "MergeableAttrs": ..., "ResolveAttrs": ...})` | `generate.kind(name = k, loaded_from = ..., non_empty = ..., mergeable = ..., resolve = ...)` in `kinds = [...]` | | query-regex |
 | A kind with no `NonEmptyAttrs` | `generate.kind(..., non_empty = [])` | aspect-gazelle deletes a rule of such a kind whenever a removal matches it, whatever attributes it keeps. Leaving `non_empty` out keeps the rule, as for a Gazelle kind with none. | orion_port_marker_sets, orion_port_suite_configs |
 | Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `generate.kind` | `filegroup` and `alias` need no declaration. | rule-removal, source-collecting |
@@ -558,8 +558,9 @@ generate_language_order([
   `buf_lint_test` rules only for the `proto_library` rules of languages before it:
   rules_buf's own binary runs it after proto, and aspect-gazelle's runner in its
   `ENABLE_LANGUAGES` order, where buf before proto writes none. aspect-gazelle runs
-  its orion extensions after every other language, so a new rule of an extension
-  lands after the other languages' new rules.
+  its orion extensions where its languages list `orion`, or else after every other
+  language, so a new rule of an extension lands among the other languages' new
+  rules at that place.
 - `generate_language_order([...])` in the root `MODULE.aspect` is the run order, and
   the one place to read it. It names every language the modules declare, yours and
   your dependencies', exactly once; a missing, unknown or repeated name fails the
