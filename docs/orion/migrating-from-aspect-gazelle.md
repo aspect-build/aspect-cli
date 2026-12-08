@@ -672,6 +672,10 @@ rule exactly as Bazel and the generator do:
   `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
+- a flag value Gazelle fails on, such as `-r=auto`, `-strict=yes` or `-index=1`:
+  a boolean flag takes the spellings of Go's `strconv.ParseBool` (`true`, `True`,
+  `TRUE`, `t`, `T`, `1` and their `false` counterparts), and `-index` only `true`,
+  `false`, `all`, `lazy` and `none`;
 - a value no directive line holds as the rule gives it: one with space around
   it, such as `prefix = "example.com/m "`, or a line break in it, since a
   directive's value is the rest of its line, trimmed;

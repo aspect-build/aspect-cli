@@ -180,13 +180,14 @@ const NO_EQUIVALENT_DEFAULTS: &[(&str, &str)] = &[
 
 /// Whether `value` of the flag `name`, which takes it as `arity` says, is
 /// Gazelle's default (see [`NO_EQUIVALENT_DEFAULTS`]): a boolean of the same
-/// truth, or else the same string.
+/// truth, or else the same string. A boolean's value is one of
+/// [`parse_bool`]'s, which [`translate`] checks first.
 fn is_default(name: &str, arity: Arity, value: &str) -> bool {
     NO_EQUIVALENT_DEFAULTS
         .iter()
         .find(|(n, _)| *n == name)
         .is_some_and(|(_, default)| match arity {
-            Arity::Bool => parse_bool(value).is_some() && parse_bool(value) == parse_bool(default),
+            Arity::Bool => parse_bool(value) == parse_bool(default),
             Arity::Value => value == *default,
         })
 }
@@ -1400,11 +1401,15 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
 
 /// Adds what Gazelle flags `args` (after the command) become to `m`. A
 /// flag given again counts with its last value, as Go's flag package keeps
-/// it, but for those whose values add up (see [`add_directive`]). `-r=true`
-/// becomes `--recursive=true` only beside directories: `aspect generate`'s
-/// default, `auto`, recurses when none are given. A flag `aspect generate`
-/// has no equivalent for is named once, and not at all when its last value
-/// is Gazelle's default (see [`NO_EQUIVALENT_DEFAULTS`]).
+/// it, but for those whose values add up (see [`add_directive`]). A value
+/// Gazelle fails on has no equivalent, wherever it is given: a boolean's
+/// other than [`parse_bool`]'s (but for `-h` and `-help`, for which Go's
+/// flag package prints the usage whatever their value), and `-index`'s
+/// other than its own. `-r=true` becomes `--recursive=true` only beside
+/// directories: `aspect generate`'s default, `auto`, recurses when none
+/// are given. A flag `aspect generate` has no equivalent for is named once,
+/// and not at all when its last value is Gazelle's default (see
+/// [`NO_EQUIVALENT_DEFAULTS`]).
 fn translate(root: &Path, args: &[String], m: &mut Migration) {
     let mut i = 0;
     let mut bzlmod = None;
@@ -1448,7 +1453,16 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
                 }
             },
         };
-        let on = || parse_bool(&value);
+        if arity == Arity::Bool
+            && !matches!(name, "index" | "h" | "help")
+            && parse_bool(&value).is_none()
+        {
+            m.unsupported.push(format!(
+                "-{name}={value}: not a value of -{name}, which takes true or false"
+            ));
+            continue;
+        }
+        let on = parse_bool(&value) == Some(true);
         match (name, kind) {
             (_, Some(Flag::Foreign)) => m
                 .unsupported
@@ -1471,23 +1485,22 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
                 "false" | "none" => set_flag(m, "--index", Some("--index=none")),
                 "lazy" => set_flag(m, "--index", None),
                 "true" | "all" => set_flag(m, "--index", Some("--index=all")),
-                v => m
-                    .unsupported
-                    .push(format!("-index={v}: not a value of -index")),
+                v => m.unsupported.push(format!(
+                    "-index={v}: not a value of -index, which takes all, lazy, none, true or false"
+                )),
             },
-            ("r", _) if on() == Some(false) => {
-                set_flag(m, "--recursive", Some("--recursive=false"))
-            }
-            ("r", _) if on() == Some(true) => set_flag(m, "--recursive", Some("--recursive=true")),
-            ("strict", _) if on() == Some(true) => set_flag(m, "--strict", Some("--strict")),
-            ("fix", _) if on() == Some(true) => set_flag(m, "--fix", Some("--fix")),
-            ("gitignore", _) if on() == Some(false) => {
-                set_flag(m, "--gitignore", Some("--gitignore=false"))
-            }
-            ("r", _) => set_flag(m, "--recursive", None),
-            ("strict", _) => set_flag(m, "--strict", None),
-            ("fix", _) => set_flag(m, "--fix", None),
-            ("gitignore", _) => set_flag(m, "--gitignore", None),
+            ("r", _) => set_flag(
+                m,
+                "--recursive",
+                Some(if on {
+                    "--recursive=true"
+                } else {
+                    "--recursive=false"
+                }),
+            ),
+            ("strict", _) => set_flag(m, "--strict", on.then_some("--strict")),
+            ("fix", _) => set_flag(m, "--fix", on.then_some("--fix")),
+            ("gitignore", _) => set_flag(m, "--gitignore", (!on).then_some("--gitignore=false")),
             ("bzlmod", _) => bzlmod = Some(value),
             _ => {
                 let said = format!("-{name}: ");
@@ -3091,8 +3104,8 @@ gazelle(name = "gazelle", args = [
     /// A flag `aspect generate` has no equivalent for does nothing in Gazelle
     /// when its last value is Gazelle's default, so setup leaves it out;
     /// given again, it is named once, where it was last given. `-h`,
-    /// `-help` and `-known_import` have no default, nor has a boolean a
-    /// value Gazelle cannot parse.
+    /// `-help` and `-known_import` have no default, and a boolean's value
+    /// Gazelle cannot parse is named as that.
     #[test]
     fn a_flag_with_no_equivalent_set_to_its_default_is_left_out() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3134,7 +3147,7 @@ gazelle(name = "set", args = [
                 "-known_import: aspect generate has no equivalent".to_owned(),
                 "-help: aspect generate has no equivalent".to_owned(),
                 "-h: aspect generate has no equivalent".to_owned(),
-                "-print0: aspect generate has no equivalent".to_owned(),
+                "-print0=maybe: not a value of -print0, which takes true or false".to_owned(),
                 format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it"),
             ]
         );
@@ -3233,7 +3246,10 @@ gazelle(name = "gazelle", prefix = "example.com/m ", args = [
     /// A run option given again keeps its last value, as Go's flag package
     /// sets it, one that sets the default among them, as does `-bzlmod`, and
     /// `-index` takes the values Gazelle's does. `-r` recurses into the
-    /// directories given, as `aspect generate`'s default does not.
+    /// directories given, as `aspect generate`'s default does not. A value
+    /// Gazelle fails on has no equivalent wherever it is given: a boolean's
+    /// other than Go's `strconv.ParseBool` spellings, `-r=auto` among them,
+    /// and `-index`'s other than its own.
     #[test]
     fn migrates_repeated_run_options_as_gazelle_reads_them() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3247,21 +3263,51 @@ gazelle(name = "reset", args = [
     "-gitignore=false", "-gitignore", "-fix", "-fix=false", "-bzlmod", "-bzlmod=false",
 ])
 gazelle(name = "last", args = ["-index=all", "-strict=false", "-index=none", "-strict", "pkg"])
-gazelle(name = "bad", args = ["-index=1"])
+gazelle(name = "spellings", args = ["-r=F", "-strict=T", "-gitignore=0", "-fix=TRUE", "-bzlmod=False", "pkg"])
+gazelle(name = "bad", args = [
+    "-index=1", "-r=auto", "-r", "-strict=yes", "-strict=false", "-fix=", "-gitignore=off",
+    "-bzlmod=no", "-go_repository_mode=on", "-print0=maybe", "pkg",
+])
 gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
-gazelle(name = "auto", args = ["-r", "-r=auto", "pkg"])
 "#,
         );
         let m = migrate(root, "//:reset").unwrap();
         assert!(m.flags.is_empty() && m.unsupported.is_empty(), "{m:?}");
         let m = migrate(root, "//:last").unwrap();
         assert_eq!(m.flags, ["--index=none", "--strict", "pkg"]);
+        let m = migrate(root, "//:spellings").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(
+            m.flags,
+            [
+                "--recursive=false",
+                "--strict",
+                "--gitignore=false",
+                "--fix",
+                "pkg"
+            ]
+        );
         let m = migrate(root, "//:recursive").unwrap();
         assert_eq!(m.flags, ["--recursive=true", "pkg"]);
-        let m = migrate(root, "//:auto").unwrap();
-        assert_eq!(m.flags, ["pkg"]);
         let m = migrate(root, "//:bad").unwrap();
-        assert_eq!(m.unsupported, ["-index=1: not a value of -index"]);
+        let boolean = |flag: &str, value: &str| {
+            format!("-{flag}={value}: not a value of -{flag}, which takes true or false")
+        };
+        assert_eq!(
+            m.unsupported,
+            [
+                "-index=1: not a value of -index, which takes all, lazy, none, true or false"
+                    .to_owned(),
+                boolean("r", "auto"),
+                boolean("strict", "yes"),
+                boolean("fix", ""),
+                boolean("gitignore", "off"),
+                boolean("bzlmod", "no"),
+                boolean("go_repository_mode", "on"),
+                boolean("print0", "maybe"),
+            ]
+        );
+        assert!(m.directives.is_empty(), "{m:?}");
     }
 
     /// The root BUILD file is the first of the rule's `-build_file_name`

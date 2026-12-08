@@ -223,7 +223,8 @@ none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES` for a binary that
 reads it), the languages the rule does not run keeping their places, so a migrated
 repository states its order in one place. It writes nothing and exits 1 when an
 argument has no equivalent (`-repo_root`, `-known_import`, `-version`, `-repo_config`, but
-for one set to Gazelle's default, which does nothing and is left out, or an
+for one set to Gazelle's default, which does nothing and is left out, a value
+Gazelle fails on, such as `-r=auto` or `-index=1`, or an
 aspect-gazelle `repo_config` other than the one `go_deps` writes, environment other
 than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)` Bazel
 expands, a value with space around it or a line break, which no directive line holds,
