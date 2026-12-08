@@ -888,12 +888,16 @@ fn open_for_writing(path: &Path) -> anyhow::Result<(std::fs::File, bool)> {
 }
 
 /// The regular file at `path` opened for writing. It is opened with
-/// `O_NONBLOCK`, which leaves writing a regular file as it is, so that a
-/// FIFO or a device put there since [`open_for_writing`] looked is refused
-/// rather than waited on: opening one fails with `ENXIO`, or it opens and is
-/// no regular file. Fails, naming `path`, for either, and when it cannot be
-/// opened.
+/// `O_NONBLOCK`, so that a FIFO or a device put there since
+/// [`open_for_writing`] looked is refused rather than waited on: opening one
+/// fails with `ENXIO`, or it opens and is no regular file. The flag is
+/// cleared once the file is known to be regular, since POSIX leaves to the
+/// file system whether a write to a regular file honours it, and a write
+/// that could not finish at once would fail rather than wait. Fails, naming
+/// `path`, when it is no regular file, and when it cannot be opened or the
+/// flag cleared.
 fn open_regular(path: &Path) -> anyhow::Result<std::fs::File> {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use std::os::unix::fs::OpenOptionsExt;
     let not_regular = || anyhow::anyhow!("{} is not a regular file", path.display());
     let failed = |e: std::io::Error| anyhow::anyhow!("writing {}: {e}", path.display());
@@ -908,6 +912,12 @@ fn open_regular(path: &Path) -> anyhow::Result<std::fs::File> {
     if !file.metadata().map_err(failed)?.is_file() {
         return Err(not_regular());
     }
+    fcntl(&file, FcntlArg::F_GETFL)
+        .and_then(|flags| {
+            let flags = OFlag::from_bits_retain(flags) - OFlag::O_NONBLOCK;
+            fcntl(&file, FcntlArg::F_SETFL(flags))
+        })
+        .map_err(|e| failed(e.into()))?;
     Ok(file)
 }
 
@@ -1215,6 +1225,20 @@ mod tests {
         assert_eq!(
             nothing_written(anyhow::anyhow!("cause").context("reading x")).to_string(),
             "reading x: cause. Nothing was written."
+        );
+    }
+
+    /// A regular file is opened blocking, as a write expects, though it is
+    /// opened without waiting on a FIFO.
+    #[test]
+    fn a_regular_file_is_written_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("BUILD.bazel");
+        std::fs::write(&file, "").unwrap();
+        let opened = open_regular(&file).unwrap();
+        let flags = nix::fcntl::fcntl(&opened, nix::fcntl::FcntlArg::F_GETFL).unwrap();
+        assert!(
+            !nix::fcntl::OFlag::from_bits_retain(flags).contains(nix::fcntl::OFlag::O_NONBLOCK)
         );
     }
 
