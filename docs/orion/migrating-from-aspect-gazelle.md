@@ -692,7 +692,8 @@ rule exactly as Bazel and the generator do:
   `-mode` among them stops setup in a `gazelle` that names the runner binary
   and whose `mode` is not written out literally, and in a `gazelle` of a binary
   setup cannot tell whose arguments the runner and Gazelle would read otherwise,
-  such as a `-mode` after a directory. Set the rule's `mode` instead;
+  such as a `-mode` after a directory. Pass the mode in the rule's `mode`,
+  written out, instead;
 - a flag value Gazelle fails on, such as `-r=auto`, `-strict=yes` or `-index=1`:
   a boolean flag takes the spellings of Go's `strconv.ParseBool` (`true`, `True`,
   `TRUE`, `t`, `T`, `1` and their `false` counterparts), and `-index` only `true`,

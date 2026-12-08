@@ -117,14 +117,14 @@ Check each one. If any fails, stop and report which.
    or an empty one: the runner then runs the defaults of its version, which only a
    person can confirm. Do not add `ENABLE_LANGUAGES` yourself. Stop as well when
    `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a
-   `gazelle_binary`, which ignores them. One exception: an attribute that is not written out literally only
-   because it names a constant (such as `languages = MY_LANGUAGES`) may be written
-   out, replacing the name with the constant's value, but only when the constant
-   is defined in a file you can read and its value there is itself a literal;
-   then run `aspect setup generate` again. A failure that ends with "Nothing was
-   written" left every file as it was; one while writing names the files it
-   already wrote and the one it may have cut short: restore that one (from git,
-   when git tracks it) before you run it again. It notes, for a Gazelle target, that
+   `gazelle_binary`, which ignores them. One exception: an attribute that is not
+   written out literally only because it names a constant (such as
+   `languages = MY_LANGUAGES`) may be written out, replacing the name with the
+   constant's value, but only when the constant is defined in a file you can read
+   and its value there is itself a literal; then run `aspect setup generate` again.
+   A failure that ends with "Nothing was written" left every file as it was; one
+   while writing names the files it already wrote and the one it may have cut
+   short: restore that one (from git, when git tracks it) before you run it again. It notes, for a Gazelle target, that
    `aspect generate` leaves out what `.gitignore` files match and git does not
    track, which Gazelle reads: if
    Verify then shows a hunk that drops only files `git check-ignore` lists, add
