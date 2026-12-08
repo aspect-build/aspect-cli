@@ -202,6 +202,7 @@ mod tests {
             root,
             "BUILD.bazel",
             r#"
+load("@bazel_gazelle//:def.bzl", "DEFAULT_LANGUAGES")
 gazelle_binary(name = "bin", languages = DEFAULT_LANGUAGES + ["@rules_python_gazelle_plugin//python"])
 gazelle(name = "gazelle", gazelle = ":bin", prefix = "example.com/m", extra_args = ["-exclude", "x"])
 gazelle(name = "gazelle.check", gazelle = ":bin", mode = "diff", args = ["-index=false"])
