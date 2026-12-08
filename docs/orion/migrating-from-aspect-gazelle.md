@@ -634,7 +634,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
-| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
+| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `-version`, `-experimental_read_build_files_dir`, `-experimental_write_build_files_dir`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
 
 A flag given twice keeps its last value, as in Gazelle, except `-exclude` and
 `-build_tags`, whose values add up; that holds for the flags that stay on the

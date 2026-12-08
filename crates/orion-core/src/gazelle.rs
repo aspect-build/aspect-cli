@@ -28,7 +28,8 @@
 //! - [`FLAGS`] says what each Gazelle flag is in Orion: a run option, the root
 //!   value of a directive, or nothing Orion has, and [`ROOT_DIRECTIVES`]
 //!   whether a root directive of that key replaces the flag's value or adds
-//!   to it.
+//!   to it. [`GAZELLE_ONLY_FLAGS`] are the Gazelle flags `FLAGS` leaves out,
+//!   which `aspect generate` has no equivalent for.
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect generate` flags that stay on the command line,
@@ -144,6 +145,20 @@ pub const FLAGS: &[(&str, Arity, Flag)] = &[
     ),
     ("custom-load", Arity::Value, Flag::Foreign),
     ("gitignore", Arity::Bool, Flag::Core),
+];
+
+/// The flags of Gazelle's `fix` and `update` commands, in v0.54.0 and the
+/// pinned reference v2.0.0-beta.2, that `aspect generate` has no equivalent
+/// for, each with how it takes its value, so [`migrate`] can tell them from
+/// flags Gazelle does not define: `-h` and `-help` are Go's flag package's,
+/// which prints the usage for them. They are not in [`FLAGS`], so the
+/// parity harness rejects them as Orion does.
+pub const GAZELLE_ONLY_FLAGS: &[(&str, Arity)] = &[
+    ("experimental_read_build_files_dir", Arity::Value),
+    ("experimental_write_build_files_dir", Arity::Value),
+    ("version", Arity::Bool),
+    ("h", Arity::Bool),
+    ("help", Arity::Bool),
 ];
 
 const fn directive(name: &'static str) -> Flag {
@@ -1356,7 +1371,13 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             Some((n, v)) => (n, Some(v.to_owned())),
             None => (name, None),
         };
-        let Some((arity, kind)) = flag(name) else {
+        let known = flag(name).map(|(a, f)| (a, Some(f))).or_else(|| {
+            GAZELLE_ONLY_FLAGS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, a)| (*a, None))
+        });
+        let Some((arity, kind)) = known else {
             m.unsupported.push(format!(
                 "-{name}: not a flag Gazelle or `aspect generate` defines"
             ));
@@ -1378,10 +1399,10 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
         };
         let on = || parse_bool(&value);
         match (name, kind) {
-            (_, Flag::Foreign) => m
+            (_, Some(Flag::Foreign)) => m
                 .unsupported
                 .push(format!("-{name}: no generate language reads it")),
-            (_, Flag::Directive { directive, join }) => match join.and_then(|sep| {
+            (_, Some(Flag::Directive { directive, join })) => match join.and_then(|sep| {
                 m.directives
                     .iter_mut()
                     .find(|(d, _)| d == directive)
@@ -2886,6 +2907,45 @@ gazelle(
                 "-nope: not a flag Gazelle or `aspect generate` defines",
             ]
         );
+    }
+
+    /// A Gazelle flag `aspect generate` has no equivalent for says so, and
+    /// takes its value as Gazelle does, rather than reading as a flag no one
+    /// defines; the parity harness still rejects it, as it is not in
+    /// [`FLAGS`].
+    #[test]
+    fn a_gazelle_flag_with_no_equivalent_is_named_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "gazelle", args = [
+    "-experimental_read_build_files_dir", "in",
+    "-experimental_write_build_files_dir=out",
+    "-version",
+    "-help",
+    "-nope",
+    "pkg",
+])
+"#,
+        );
+        let m = migrate(root, "//:gazelle").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "-experimental_read_build_files_dir: aspect generate has no equivalent",
+                "-experimental_write_build_files_dir: aspect generate has no equivalent",
+                "-version: aspect generate has no equivalent",
+                "-help: aspect generate has no equivalent",
+                "-nope: not a flag Gazelle or `aspect generate` defines",
+            ]
+        );
+        assert_eq!(m.flags, ["pkg"]);
+        for (name, _) in GAZELLE_ONLY_FLAGS {
+            assert_eq!(flag(name), None, "{name}");
+        }
     }
 
     /// A flag given again replaces the value of a key that holds one and

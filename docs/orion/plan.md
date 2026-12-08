@@ -222,7 +222,7 @@ language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES` for a binary that
 reads it), the languages the rule does not run keeping their places, so a migrated
 repository states its order in one place. It writes nothing and exits 1 when an
-argument has no equivalent (`-repo_root`, `-known_import`, `-repo_config` or an
+argument has no equivalent (`-repo_root`, `-known_import`, `-version`, `-repo_config` or an
 aspect-gazelle `repo_config` other than the one `go_deps` writes, environment other
 than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)` Bazel
 expands, an attribute it reads that is not written out literally, which it never
