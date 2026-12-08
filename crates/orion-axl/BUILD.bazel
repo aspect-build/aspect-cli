@@ -11,6 +11,7 @@ rust_library(
         "//crates/orion-parity:__pkg__",
     ],
     deps = [
+        "//crates/axl-types",
         "//crates/orion-extract",
         "//crates/starlark-cst",
         "@crates//:allocative",

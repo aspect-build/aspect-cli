@@ -6,6 +6,8 @@ rust_library(
     visibility = [
         "//crates/axl-proto:__pkg__",
         "//crates/axl-runtime:__pkg__",
+        "//crates/bazel-starlark-profile:__pkg__",
+        "//crates/orion-axl:__pkg__",
         "//crates/starbuf-types:__pkg__",
     ],
     deps = [
@@ -14,6 +16,8 @@ rust_library(
         "@crates//:derive_more",
         "@crates//:dupe",
         "@crates//:libc",
+        "@crates//:serde",
+        "@crates//:serde_json",
         "@crates//:starlark",
     ],
 )

@@ -447,6 +447,8 @@ dependencies = [
  "derive_more 2.0.1",
  "dupe",
  "libc",
+ "serde",
+ "serde_json",
  "starlark",
 ]
 
@@ -602,6 +604,7 @@ name = "bazel-starlark-profile"
 version = "0.0.0-dev"
 dependencies = [
  "anyhow",
+ "axl-types",
  "bazel-starlark",
  "include_dir",
  "starlark",
@@ -3297,6 +3300,7 @@ version = "0.0.0-dev"
 dependencies = [
  "allocative",
  "anyhow",
+ "axl-types",
  "derive_more 2.0.1",
  "mimalloc",
  "orion-extract",

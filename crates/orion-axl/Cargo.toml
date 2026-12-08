@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 allocative = "0.3.4"
 anyhow = "1.0.98"
+axl-types = { path = "../axl-types" }
 derive_more = { version = "2.0.1", features = ["display"] }
 starlark = "0.14.2"
 orion-extract = { path = "../orion-extract" }

@@ -1,10 +1,10 @@
 //! Evaluating extension modules into [`LanguageSpec`]s.
 //!
 //! Extensions do not run through the task runtime's loader. Each file is
-//! evaluated here, once, on one thread, with the Starlark standard library,
-//! AXL's dialect and value types (`record`, `enum`, `struct`, `namespace`,
-//! typing, `json`), and nothing that reaches outside the process: no `ctx`, no
-//! `std`, no tasks or traits. Its loads resolve to:
+//! evaluated here, once, on one thread, with AXL's dialect and base globals
+//! ([`axl_types::base`], the ones task files get too), and nothing that
+//! reaches outside the process: no `ctx`, no `std`, no tasks or traits. Its
+//! loads resolve to:
 //!
 //! - `@orion//orion.axl`, a module whose one export is the `orion` namespace;
 //! - the other `@orion//` files, Orion's AXL standard library
@@ -34,9 +34,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
+use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, Module};
 use starlark::eval::{Evaluator, FileLoader};
-use starlark::syntax::{AstModule, Dialect, DialectTypes};
+use starlark::syntax::{AstModule, Dialect};
 
 use crate::data_file::Loading;
 use crate::language::LanguageSpec;
@@ -78,47 +78,25 @@ pub struct Extensions {
     pub files: Vec<PathBuf>,
 }
 
-/// The Starlark dialect of extension files: AXL's.
+/// The Starlark dialect of extension files: AXL's
+/// ([`axl_types::base::dialect`]).
 pub fn dialect() -> Dialect {
-    Dialect {
-        enable_def: true,
-        enable_lambda: true,
-        enable_load: true,
-        enable_load_reexport: false,
-        enable_keyword_only_arguments: true,
-        enable_positional_only_arguments: true,
-        enable_types: DialectTypes::Enable,
-        enable_f_strings: true,
-        enable_top_level_stmt: true,
-        ..Default::default()
-    }
+    axl_types::base::dialect()
 }
 
-/// The globals of extension files: the standard library, with a `fail`
-/// that takes failure codes ([`crate::report`]), and AXL's value types. The
-/// `orion` namespace is not among them; a file loads it. Built once per
-/// process.
+/// The globals of extension files: AXL's base globals
+/// ([`axl_types::base::globals`]), with a `fail` that takes failure codes
+/// ([`crate::report`]). The `orion` namespace is not among them; a file
+/// loads it. Built once per process.
 pub fn globals() -> Globals {
     static GLOBALS: OnceLock<Globals> = OnceLock::new();
-    GLOBALS.get_or_init(build_globals).clone()
-}
-
-fn build_globals() -> Globals {
-    GlobalsBuilder::extended_by(&[
-        LibraryExtension::EnumType,
-        LibraryExtension::Filter,
-        LibraryExtension::Json,
-        LibraryExtension::Map,
-        LibraryExtension::NamespaceType,
-        LibraryExtension::Partial,
-        LibraryExtension::Print,
-        LibraryExtension::RecordType,
-        LibraryExtension::SetType,
-        LibraryExtension::StructType,
-        LibraryExtension::Typing,
-    ])
-    .with(crate::report::register_fail)
-    .build()
+    GLOBALS
+        .get_or_init(|| {
+            axl_types::base::globals()
+                .with(crate::report::register_fail)
+                .build()
+        })
+        .clone()
 }
 
 /// The module `@orion//orion.axl` resolves to, built once per process.
@@ -761,6 +739,18 @@ mod tests {
         );
         assert!(confine(root, Path::new("../b.axl")).is_err());
         assert!(confine(root, Path::new("/etc/b.axl")).is_err());
+    }
+
+    /// Extension files see AXL's base globals, the task runtime's too, and
+    /// nothing else: the generate engine replaces only `fail`.
+    #[test]
+    fn extension_globals_are_the_base_globals() {
+        let names =
+            |g: &Globals| -> BTreeSet<String> { g.names().map(|n| n.to_string()).collect() };
+        assert_eq!(
+            names(&globals()),
+            names(&axl_types::base::globals().build())
+        );
     }
 
     fn refs(fx: &crate::tests::Fixture, file: &str) -> Vec<ExtensionRef> {

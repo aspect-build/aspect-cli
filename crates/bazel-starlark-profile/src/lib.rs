@@ -16,9 +16,8 @@
 //!   `src/profiles_generated.rs`, so code without an AXL evaluator gets the same
 //!   profiles; this crate's tests check that it is up to date.
 //!
-//! Profile files are evaluated with the Starlark standard library and AXL's
-//! value types (`record`, `field`, `namespace`, typing), and nothing else: they
-//! are data, and may load only the builtin profile files, by their
+//! Profile files are evaluated with AXL's dialect and base globals
+//! ([`axl_types::base`]), and nothing else: they are data, and may load only the builtin profile files, by their
 //! `@aspect//starlark_format/` paths as the CLI loads them, and files next to
 //! them.
 
@@ -30,9 +29,9 @@ use std::sync::Arc;
 use anyhow::{Context, anyhow, bail};
 use bazel_starlark::{Profile, ProfileSpec, TablesSpec};
 use include_dir::{Dir, include_dir};
-use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
+use starlark::environment::{FrozenModule, Globals, Module};
 use starlark::eval::{Evaluator, FileLoader};
-use starlark::syntax::{AstModule, Dialect, DialectTypes};
+use starlark::syntax::{AstModule, Dialect};
 use starlark::values::dict::DictRef;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
@@ -49,36 +48,14 @@ pub const PROFILE_SYMBOL: &str = "PROFILE";
 const DEFAULT_FILE: &str = "default.axl";
 const DEFAULT_SYMBOL: &str = "DEFAULT";
 
+/// AXL's dialect ([`axl_types::base::dialect`]).
 fn dialect() -> Dialect {
-    Dialect {
-        enable_def: true,
-        enable_lambda: true,
-        enable_load: true,
-        enable_load_reexport: false,
-        enable_keyword_only_arguments: true,
-        enable_positional_only_arguments: true,
-        enable_types: DialectTypes::Enable,
-        enable_f_strings: true,
-        enable_top_level_stmt: true,
-        ..Default::default()
-    }
+    axl_types::base::dialect()
 }
 
+/// AXL's base globals ([`axl_types::base::globals`]).
 fn globals() -> Globals {
-    GlobalsBuilder::extended_by(&[
-        LibraryExtension::EnumType,
-        LibraryExtension::Filter,
-        LibraryExtension::Json,
-        LibraryExtension::Map,
-        LibraryExtension::NamespaceType,
-        LibraryExtension::Partial,
-        LibraryExtension::Print,
-        LibraryExtension::RecordType,
-        LibraryExtension::SetType,
-        LibraryExtension::StructType,
-        LibraryExtension::Typing,
-    ])
-    .build()
+    axl_types::base::globals().build()
 }
 
 /// The load path prefix of the builtin profile files.

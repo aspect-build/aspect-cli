@@ -7,6 +7,7 @@ rust_library(
     compile_data = ["//crates/aspect-cli:starlark_format_profiles"],
     visibility = ["//visibility:public"],
     deps = [
+        "//crates/axl-types",
         "//crates/bazel-starlark",
         "@crates//:anyhow",
         "@crates//:include_dir",
