@@ -1563,9 +1563,9 @@ pub fn handed_over_running() -> bool {
 /// came before it) lands on the program's first instructions, before any
 /// handler of its own is set. The signal is followed by SIGCONT, as each of
 /// a stop sequence's graceful signals is (`children::Stop::stop_process`),
-/// so a program that job control stopped acts on it rather than holding it
-/// until its kill. Whether this call passed it: only to a program still
-/// running, under the state's lock ([`HAND_OVER`]).
+/// so a program stopped by a SIGSTOP or SIGTSTP sent to it acts on it
+/// rather than holding it until its kill. Whether this call passed it:
+/// only to a program still running, under the state's lock ([`HAND_OVER`]).
 #[cfg(unix)]
 pub fn pass_stop_once(signal: i32) -> bool {
     let mut state = hand_over();
@@ -2452,9 +2452,10 @@ mod tests {
         None
     }
 
-    /// A program that job control stopped holds a SIGINT it traps until it
-    /// is continued: the stop passed on to it is followed by SIGCONT, so it
-    /// exits on its trap rather than by its kill once the grace runs out.
+    /// A program stopped by a SIGSTOP or SIGTSTP sent to it holds a SIGINT
+    /// it traps until it is continued: the stop passed on to it is followed
+    /// by SIGCONT, so it exits on its trap rather than by its kill once the
+    /// grace runs out.
     #[test]
     fn a_stopped_handed_over_program_acts_on_the_stop_passed_to_it() {
         let status = how_a_stopped_handed_over_program_ends(|_| {

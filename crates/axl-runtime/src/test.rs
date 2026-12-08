@@ -25,8 +25,8 @@
 //!
 //! For tests that spawn and signal children: [`default_sigint`] before the
 //! spawn, [`wait_for_file`] for a child to say it is ready, and
-//! [`KillOnDrop`] for one stopped as job control would stop it. Tests that
-//! hand a run over to a program take [`hand_over_lock`].
+//! [`KillOnDrop`] for a child the test may stop (SIGSTOP) and must not leave
+//! behind. Tests that hand a run over to a program take [`hand_over_lock`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};

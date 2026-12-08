@@ -2020,8 +2020,9 @@ fn install_signal_watcher() {
 /// group's (the TUI signals its run's group, as a terminal does), and is
 /// passed on where it did not ([`missed_by_program`]); a `hangup` is
 /// passed on to it as SIGTERM. Either way the program is then continued
-/// (SIGCONT, by the pass or `bridge::resume_handed_over`), so one that job
-/// control stopped acts on the stop rather than holding it. The program gets
+/// (SIGCONT, by the pass or `bridge::resume_handed_over`), so a program
+/// stopped by a SIGSTOP or SIGTSTP sent to it acts on the stop rather than
+/// holding it. The program gets
 /// [`bridged_grace`] to end; past it, or on a second signal, it is killed
 /// with what is left in the run's group, its own children among them, and
 /// the run ends with the signal's code, whatever the kill did to the
@@ -2757,7 +2758,7 @@ fn block_sigint(block: bool) {
 ///   is unless its command chose another. A second would be a repeat, which
 ///   a program may take as the cue to quit at once.
 /// - SIGCONT either way (by the pass, or `bridge::resume_handed_over`), so a
-///   program that job control stopped acts on the SIGINT.
+///   program stopped by a SIGSTOP or SIGTSTP sent to it acts on the SIGINT.
 /// - Where it outlasts three seconds, it and what is left in the run's group
 ///   killed, the run ending with 130 (`bridge::end_handed_over`), so nothing
 ///   runs on unwatched.

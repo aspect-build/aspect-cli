@@ -2030,10 +2030,11 @@ hands = task(implementation = _impl, summary = "x")
     assert!(log.contains("partial-progress"), "{log}");
 }
 
-/// A program a bridged run handed over to that job control stopped has not
-/// ended: a second stop kills it and ends the run at once, exit 130 and
-/// cancelled, rather than waiting on a program it took for ended. The
-/// program ignores SIGINT and SIGTERM, so only the kill ends it.
+/// A program a bridged run handed over to, stopped by a SIGSTOP or SIGTSTP
+/// sent to it, has not ended: a second stop kills it and ends the run at
+/// once, exit 130 and cancelled, rather than waiting on a program it took
+/// for ended. The program ignores SIGINT and SIGTERM, so only the kill ends
+/// it.
 #[test]
 fn a_stopped_handed_over_program_is_killed_on_the_second_stop() {
     let dir = with_task(
