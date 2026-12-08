@@ -29,8 +29,9 @@
 //!   value of a directive, or nothing Orion has, and [`ROOT_DIRECTIVES`]
 //!   whether a root directive of that key replaces the flag's value or adds
 //!   to it. [`GAZELLE_ONLY_FLAGS`] are the Gazelle flags `FLAGS` leaves out,
-//!   which `aspect generate` has no equivalent for; such a flag set to
-//!   Gazelle's default ([`NO_EQUIVALENT_DEFAULTS`]) does nothing.
+//!   which `aspect generate` has no equivalent for, as it has none for some
+//!   of `FLAGS`; such a flag set to Gazelle's default
+//!   ([`NO_EQUIVALENT_DEFAULTS`]) does nothing.
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect generate` flags that stay on the command line,
