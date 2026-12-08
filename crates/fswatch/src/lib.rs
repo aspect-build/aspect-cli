@@ -37,8 +37,9 @@ pub struct Change {
 #[derive(Debug, Clone, Default)]
 pub struct ChangeBatch {
     pub changes: Vec<Change>,
-    /// The backend lost track of state (event queue overflow, daemon restart).
-    /// Consumers must assume anything may have changed.
+    /// The backend lost track of state (event queue overflow, daemon
+    /// restart, a volume mounted or unmounted under the root). Consumers
+    /// must assume anything may have changed.
     pub rescan: bool,
 }
 
@@ -80,7 +81,8 @@ pub trait Subscription: Send {
     /// an APFS volume a later report of a path whose status has not changed
     /// since the call; any other change made just before the call that
     /// FSEvents delivers after it is reported later, as a spurious change.
-    /// Either way no change made after the call returns is lost to it.
+    /// Either way no change made after the call returns is lost to it,
+    /// barring a wall clock stepped back below the call.
     fn drain(&mut self);
 }
 

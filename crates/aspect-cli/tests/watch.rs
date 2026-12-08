@@ -30,14 +30,15 @@ use common::{base_env, basil_bin};
 use session::Cli;
 
 /// How long `Session::settle` waits with no run starting, and a test with
-/// no run expected: longer than the few seconds a busy fseventsd delays
-/// most reports it does deliver.
-const QUIET: Duration = Duration::from_secs(5);
+/// no run expected: on macOS, longer than the few seconds a busy fseventsd
+/// delays most reports it does deliver; elsewhere, longer than a batch
+/// takes to settle and a run takes to start.
+const QUIET: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 5 } else { 2 });
 
 /// How long `Session::edit_until_next_run` waits for a run before writing
 /// again: well past `QUIET`, so that an edit whose report is only late is
 /// rarely written, and run, twice.
-const REWRITE: Duration = Duration::from_secs(20);
+const REWRITE_AFTER: Duration = Duration::from_secs(20);
 
 /// A watch session: the CLI and the dirs it runs in.
 struct Session {
@@ -143,20 +144,26 @@ def config(ctx: ConfigContext):
     }
 
     /// Wait until every run has concluded and none has started for
-    /// [`QUIET`], taking each run for one basil invocation. A busy fseventsd
-    /// can report a change seconds late, and report one edit twice, its
-    /// file and its directory seconds apart, and each report that comes
-    /// alone runs the command again; a test that counts runs settles before
-    /// each edit it counts them for.
+    /// [`QUIET`], a run starting with its `Rebuild`/`Retest` heading or its
+    /// basil invocation, whichever comes first. A busy fseventsd can report
+    /// a change seconds late, and report one edit twice, its file and its
+    /// directory seconds apart, and each report that comes alone runs the
+    /// command again; a test that counts runs settles before each edit it
+    /// counts them for.
     fn settle(&mut self) {
         let state = self.state();
-        let mut started = invocations(&state).len();
+        let started = |stderr: &str| {
+            let headings =
+                stderr.matches("▸ Rebuild ").count() + stderr.matches("▸ Retest ").count();
+            (headings + 1).max(invocations(&state).len())
+        };
+        let mut seen = started(&self.cli.stderr);
         let mut quiet_since = Instant::now();
         self.cli
             .wait_until("no run starting for a while", |stderr| {
-                let now = invocations(&state).len();
-                if now != started {
-                    started = now;
+                let now = started(stderr);
+                if now != seen {
+                    seen = now;
                     quiet_since = Instant::now();
                 }
                 quiet_since.elapsed() >= QUIET && stderr.matches("concluded ").count() >= now
@@ -164,7 +171,7 @@ def config(ctx: ConfigContext):
     }
 
     /// Write `path` until one more run has concluded, writing it again every
-    /// [`REWRITE`] while none comes, as a busy fseventsd can lose a report
+    /// [`REWRITE_AFTER`] while none comes, as a busy fseventsd can lose a report
     /// or hold it back for minutes. Returns how many times it wrote `path`.
     fn edit_until_next_run(&mut self, path: &Path) -> usize {
         let n = self.cli.stderr.matches("concluded ").count() + 1;
@@ -175,7 +182,7 @@ def config(ctx: ConfigContext):
                 if stderr.matches("concluded ").count() >= n {
                     return true;
                 }
-                if written.is_none_or(|t| t.elapsed() >= REWRITE) {
+                if written.is_none_or(|t| t.elapsed() >= REWRITE_AFTER) {
                     edits += 1;
                     std::fs::write(path, edits.to_string()).expect("editing");
                     written = Some(Instant::now());
@@ -330,10 +337,9 @@ fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
 /// that should run it is written again until it does
 /// (`Session::edit_until_next_run`). Every edit rewrites a file that is
 /// there before its watch starts, so on APFS it is reported once, for the
-/// file alone, and the last edit makes at most one run per write: a late
-/// run for the old directory beside it fails too. A report for the old
-/// directory more than `QUIET` late can still stand in for the last edit's
-/// run when the new directory is not watched.
+/// file alone, and the edit in the new directory makes at most one run per
+/// write. The edit in the old directory comes last, with nothing else
+/// pending, and a report of it more than `QUIET` late goes unseen.
 #[test]
 fn an_edit_in_a_local_repository_runs_the_command_again() {
     for verb in ["build", "test"] {
@@ -361,21 +367,22 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
         session.edit_until_next_run(&session.workspace().join("src.txt"));
         session.settle();
         let runs = invocations(&session.state()).len();
-        std::fs::write(repository.join("data.txt"), "left").expect("editing data.txt");
-        std::thread::sleep(QUIET);
-        assert_eq!(
-            invocations(&session.state()).len(),
-            runs,
-            "{verb}: no run for the directory the link left:\n{}",
-            session.cli.stderr
-        );
         let writes = session.edit_until_next_run(&moved.join("data.txt"));
         session.settle();
+        let after_moved = invocations(&session.state()).len();
+        assert!(
+            after_moved - runs <= writes,
+            "{verb}: no more runs than writes to the new directory:\n{}",
+            session.cli.stderr
+        );
+        std::fs::write(repository.join("data.txt"), "left").expect("editing data.txt");
+        std::thread::sleep(QUIET);
         let (status, stderr, all) = session.interrupt();
         assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
-        assert!(
-            all.len() - runs <= writes,
-            "{verb}: no more runs than writes to the new directory:\n{all:#?}\n{stderr}"
+        assert_eq!(
+            all.len(),
+            after_moved,
+            "{verb}: no run for the directory the link left:\n{all:#?}\n{stderr}"
         );
     }
 }

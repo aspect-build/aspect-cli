@@ -172,9 +172,11 @@ fn watch_root(
 /// Records what `event` changed in `pending`, leaving out paths under
 /// `ignore_prefixes`. A rescan, which says events were lost under its paths,
 /// is left out too when every path it names is ignored: a single recursive
-/// stream can report overflow in ignored trees such as `.git`.
+/// stream can report overflow in ignored trees such as `.git`. A volume
+/// mounted or unmounted under the root (notify's `"mount"` info) counts as
+/// a rescan, as FSEvents names none of the paths it brings or takes away.
 fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
-    if event.need_rescan() {
+    if event.need_rescan() || event.info() == Some("mount") {
         if event.paths.is_empty() || !event.paths.iter().all(|p| ignored(p, ignore_prefixes)) {
             pending.record_rescan();
         }
@@ -218,10 +220,9 @@ fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
 /// Removed; a permission or transient I/O error keeps the reported kind.
 ///
 /// With `cutoff`, a report of a path it predates ([`Cutoff::predates`]) is
-/// dropped, as a late one. A
-/// removal is still reported, having no path to read. A report of the
-/// watched `root` reads it through the symlink it may be, since its
-/// target's entries are what change.
+/// dropped, as a late one. A removal is still reported, having no path to
+/// read. A report of the watched `root` reads it through the symlink it may
+/// be, since its target's entries are what change.
 fn reconcile(mut batch: ChangeBatch, root: &Path, cutoff: Option<Cutoff>) -> ChangeBatch {
     batch.changes.retain_mut(|change| {
         match std::fs::symlink_metadata(&change.path) {
@@ -260,8 +261,9 @@ fn reconcile(mut batch: ChangeBatch, root: &Path, cutoff: Option<Cutoff>) -> Cha
 /// entries, sets that time to the wall clock's now, to the nanosecond, so
 /// such a report is a late one of a change made before `since`. Other
 /// volumes keep coarser times, or leave a renamed path's alone, so they get
-/// no `Cutoff`. A wall clock stepped back below `since` moves it back too
-/// (see `try_recv`), so at most one poll's reports are dropped wrongly.
+/// no `Cutoff`. A wall clock stepped back below `since` moves it back at
+/// the next poll (see `try_recv`), so only changes made between the step
+/// and that poll are dropped wrongly.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy)]
 struct Cutoff {
@@ -585,6 +587,56 @@ mod tests {
         sub.try_recv().unwrap();
         fs::write(root.join("stepped.txt"), "x").unwrap();
         assert!(reported(&mut sub, root.join("stepped.txt")));
+    }
+
+    /// A volume mounted or unmounted under the root asks for a rescan, but
+    /// not under an ignored path.
+    #[test]
+    fn a_mount_or_unmount_asks_for_a_rescan() {
+        let ignore = [PathBuf::from("/r/.git")];
+        let take = |kind: EventKind, path: &str| {
+            let mut pending = Pending::default();
+            ingest(
+                &mut pending,
+                &Event::new(kind)
+                    .set_info("mount")
+                    .add_path(PathBuf::from(path)),
+                &ignore,
+            );
+            pending.try_take(Duration::ZERO, Duration::ZERO)
+        };
+        let unmount = take(
+            EventKind::Remove(notify::event::RemoveKind::Other),
+            "/r/vol",
+        );
+        assert!(unmount.is_some_and(|b| b.rescan && b.changes.is_empty()));
+        let mount = take(
+            EventKind::Create(notify::event::CreateKind::Other),
+            "/r/vol",
+        );
+        assert!(mount.is_some_and(|b| b.rescan && b.changes.is_empty()));
+        assert!(
+            take(
+                EventKind::Create(notify::event::CreateKind::Other),
+                "/r/.git/v"
+            )
+            .is_none()
+        );
+    }
+
+    /// `apfs_device` names the device of a path on APFS, as a macOS temp
+    /// dir is, and nothing for another file system or a missing path.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apfs_device_is_only_for_an_apfs_volume() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            apfs_device(dir.path()),
+            Some(fs::metadata(dir.path()).unwrap().dev())
+        );
+        assert_eq!(apfs_device(Path::new("/dev")), None);
+        assert_eq!(apfs_device(&dir.path().join("missing")), None);
     }
 
     /// An FSEvents drain keeps the stream and its event state, clearing what
