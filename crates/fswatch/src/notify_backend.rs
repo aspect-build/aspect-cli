@@ -7,7 +7,7 @@
 //! arrive, and a drain clears what has arrived and keeps the stream. A
 //! stream also reports changes made before it started, or before a drain,
 //! seconds late when fseventsd is busy; on an APFS volume, [`reconcile`]
-//! drops each report of a path whose status has not changed since ([`Late`]).
+//! drops each report of a path whose status has not changed since ([`Cutoff`]).
 //!
 //! The other backends (inotify, Windows, kqueue, poll) watch the root
 //! non-recursively and each top-level directory that is neither ignored nor
@@ -40,10 +40,10 @@ fn new_subscription(config: WatchConfig) -> Result<NotifySubscription, WatchErro
     let error = Arc::new(Mutex::new(None));
     let new_dirs = Arc::new(Mutex::new(Vec::new()));
     let fsevents = uses_fsevents();
-    let late = fsevents
+    let cutoff = fsevents
         .then(|| apfs_device(&config.root))
         .flatten()
-        .map(|device| Late {
+        .map(|device| Cutoff {
             device,
             since: SystemTime::now(),
         });
@@ -55,7 +55,7 @@ fn new_subscription(config: WatchConfig) -> Result<NotifySubscription, WatchErro
         new_dirs,
         config,
         fsevents,
-        late,
+        cutoff,
     })
 }
 
@@ -217,21 +217,22 @@ fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
 /// against what is actually on disk. Only a definitive NotFound downgrades to
 /// Removed; a permission or transient I/O error keeps the reported kind.
 ///
-/// With `late`, a report it marks as late ([`Late::marks`]) is dropped. A
+/// With `cutoff`, a report of a path it predates ([`Cutoff::predates`]) is
+/// dropped, as a late one. A
 /// removal is still reported, having no path to read. A report of the
 /// watched `root` reads it through the symlink it may be, since its
 /// target's entries are what change.
-fn reconcile(mut batch: ChangeBatch, root: &Path, late: Option<Late>) -> ChangeBatch {
+fn reconcile(mut batch: ChangeBatch, root: &Path, cutoff: Option<Cutoff>) -> ChangeBatch {
     batch.changes.retain_mut(|change| {
         match std::fs::symlink_metadata(&change.path) {
             Ok(metadata) => {
-                if let Some(late) = late {
+                if let Some(cutoff) = cutoff {
                     let status = if change.path == root {
                         std::fs::metadata(root).ok()
                     } else {
                         Some(metadata)
                     };
-                    if status.is_some_and(|status| late.marks(&status)) {
+                    if status.is_some_and(|status| cutoff.predates(&status)) {
                         return false;
                     }
                 }
@@ -256,19 +257,22 @@ fn reconcile(mut batch: ChangeBatch, root: &Path, late: Option<Late>) -> ChangeB
 /// status-change time (`ctime`) is earlier than `since`, when the
 /// subscription started or last drained. On APFS, writing, creating,
 /// renaming or linking a path, or changing its metadata or a directory's
-/// entries, sets that time to now, to the nanosecond, so such a report is
-/// a late one of a change made before `since`. Other volumes keep coarser
-/// times, or leave a renamed path's alone, so they get no `Late`.
+/// entries, sets that time to the wall clock's now, to the nanosecond, so
+/// such a report is a late one of a change made before `since`. Other
+/// volumes keep coarser times, or leave a renamed path's alone, so they get
+/// no `Cutoff`. A wall clock stepped back below `since` moves it back too
+/// (see `try_recv`), so at most one poll's reports are dropped wrongly.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy)]
-struct Late {
+struct Cutoff {
     device: u64,
     since: SystemTime,
 }
 
-impl Late {
+impl Cutoff {
     /// Whether `metadata` is of a path on `device` last changed before
     /// `since`; false where there is no status-change time to read.
-    fn marks(&self, metadata: &std::fs::Metadata) -> bool {
+    fn predates(&self, metadata: &std::fs::Metadata) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -289,22 +293,23 @@ impl Late {
     }
 }
 
-/// The device `root` is on, when that is an APFS volume (see [`Late`]).
+/// The device `root` is on, when that is an APFS volume (see [`Cutoff`]).
 #[cfg(target_os = "macos")]
 fn apfs_device(root: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let path = std::ffi::CString::new(root.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statfs` fills the zeroed struct for a NUL-terminated path,
-    // and `f_fstypename` is a NUL-terminated name within it.
-    let name = unsafe {
+    // SAFETY: `statfs` fills the zeroed struct for a NUL-terminated path.
+    let fs = unsafe {
         let mut fs: libc::statfs = std::mem::zeroed();
         if libc::statfs(path.as_ptr(), &mut fs) != 0 {
             return None;
         }
-        std::ffi::CStr::from_ptr(fs.f_fstypename.as_ptr()).to_bytes() == b"apfs"
+        fs
     };
-    name.then(|| std::fs::metadata(root).ok().map(|m| m.dev()))
+    let name = fs.f_fstypename.map(|c| c as u8);
+    let apfs = std::ffi::CStr::from_bytes_until_nul(&name).is_ok_and(|n| n.to_bytes() == b"apfs");
+    apfs.then(|| std::fs::metadata(root).ok().map(|m| m.dev()))
         .flatten()
 }
 
@@ -322,7 +327,7 @@ struct NotifySubscription {
     /// Whether the watcher is one FSEvents stream (see the module docs).
     fsevents: bool,
     /// How late reports are told, for an FSEvents stream over an APFS volume.
-    late: Option<Late>,
+    cutoff: Option<Cutoff>,
 }
 
 impl Subscription for NotifySubscription {
@@ -364,8 +369,11 @@ impl Subscription for NotifySubscription {
             .lock()
             .unwrap()
             .try_take(self.config.debounce, self.config.max_delay);
+        if let Some(cutoff) = &mut self.cutoff {
+            cutoff.since = cutoff.since.min(SystemTime::now());
+        }
         Ok(batch
-            .map(|batch| reconcile(batch, &self.config.root, self.late))
+            .map(|batch| reconcile(batch, &self.config.root, self.cutoff))
             .and_then(non_empty))
     }
 
@@ -373,8 +381,8 @@ impl Subscription for NotifySubscription {
         if self.fsevents {
             // Keeps the stream: restarting it loses what it had not
             // delivered.
-            if let Some(late) = &mut self.late {
-                late.since = SystemTime::now();
+            if let Some(cutoff) = &mut self.cutoff {
+                cutoff.since = SystemTime::now();
             }
             self.pending.lock().unwrap().clear();
             return;
@@ -442,6 +450,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     fn change(path: PathBuf, kind: ChangeKind) -> crate::Change {
         crate::Change { path, kind }
     }
@@ -450,17 +459,17 @@ mod tests {
     /// written this long after an instant has a later status-change time.
     const TICK: Duration = Duration::from_millis(50);
 
-    /// A `Late` from now for the device `dir` is on.
+    /// A `Cutoff` at now for the device `dir` is on.
     #[cfg(unix)]
-    fn late_from_now(dir: &Path) -> Late {
+    fn cutoff_now(dir: &Path) -> Cutoff {
         use std::os::unix::fs::MetadataExt;
-        Late {
+        Cutoff {
             device: fs::metadata(dir).unwrap().dev(),
             since: SystemTime::now(),
         }
     }
 
-    /// With a `Late`, a report of a path whose status has not changed since
+    /// With a `Cutoff`, a report of a path whose status has not changed since
     /// is dropped, and one of a path written after it, of an old file or
     /// directory renamed in after it, of a directory given a new entry after
     /// it, or of a removal is kept; without, all are.
@@ -474,7 +483,7 @@ mod tests {
         fs::write(elsewhere.path().join("old.txt"), "x").unwrap();
         fs::create_dir(elsewhere.path().join("old")).unwrap();
         std::thread::sleep(TICK);
-        let late = late_from_now(&root);
+        let cutoff = cutoff_now(&root);
         std::thread::sleep(TICK);
         fs::write(root.join("after.txt"), "x").unwrap();
         fs::rename(elsewhere.path().join("old.txt"), root.join("moved.txt")).unwrap();
@@ -490,15 +499,15 @@ mod tests {
             ],
             rescan: false,
         };
-        let kept = |late| {
-            reconcile(batch(), &root, late)
+        let kept = |cutoff| {
+            reconcile(batch(), &root, cutoff)
                 .changes
                 .into_iter()
                 .map(|c| (c.path, c.kind))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            kept(Some(late)),
+            kept(Some(cutoff)),
             [
                 (root.clone(), ChangeKind::Modified),
                 (root.join("after.txt"), ChangeKind::Created),
@@ -508,9 +517,9 @@ mod tests {
             ]
         );
         assert_eq!(kept(None).len(), 6);
-        let elsewhere_device = Late {
-            device: late.device.wrapping_add(1),
-            ..late
+        let elsewhere_device = Cutoff {
+            device: cutoff.device.wrapping_add(1),
+            ..cutoff
         };
         assert_eq!(kept(Some(elsewhere_device)).len(), 6);
     }
@@ -526,21 +535,22 @@ mod tests {
         fs::create_dir(&actual).unwrap();
         std::os::unix::fs::symlink(&actual, &root).unwrap();
         std::thread::sleep(TICK);
-        let late = late_from_now(&actual);
+        let cutoff = cutoff_now(&actual);
         let report = || ChangeBatch {
             changes: vec![change(root.clone(), ChangeKind::Modified)],
             rescan: false,
         };
-        assert!(reconcile(report(), &root, Some(late)).changes.is_empty());
+        assert!(reconcile(report(), &root, Some(cutoff)).changes.is_empty());
         std::thread::sleep(TICK);
         fs::write(actual.join("new.txt"), "x").unwrap();
-        assert_eq!(reconcile(report(), &root, Some(late)).changes.len(), 1);
+        assert_eq!(reconcile(report(), &root, Some(cutoff)).changes.len(), 1);
     }
 
     /// An FSEvents subscription over APFS, as a macOS temp dir is, drops a
     /// late report of a path last changed before it started, or before its
-    /// last drain; the other backends, which report nothing late, keep every
-    /// report.
+    /// last drain, and keeps one of a change made right after the drain, or
+    /// after a poll once the wall clock has stepped back; the other
+    /// backends, which report nothing late, keep every report.
     #[test]
     fn only_fsevents_drops_a_report_of_a_change_before_it_started_or_drained() {
         let dir = tempfile::tempdir().unwrap();
@@ -550,7 +560,7 @@ mod tests {
         let mut config = WatchConfig::new(root.clone());
         config.debounce = Duration::ZERO;
         let mut sub = new_subscription(config).unwrap();
-        assert_eq!(sub.late.is_some(), cfg!(target_os = "macos"));
+        assert_eq!(sub.cutoff.is_some(), sub.fsevents);
         let reported = |sub: &mut NotifySubscription, path: PathBuf| {
             sub.pending
                 .lock()
@@ -566,7 +576,15 @@ mod tests {
         assert!(reported(&mut sub, root.join("mid.txt")));
         std::thread::sleep(TICK);
         sub.drain();
+        fs::write(root.join("new.txt"), "x").unwrap();
         assert_eq!(reported(&mut sub, root.join("mid.txt")), !sub.fsevents);
+        assert!(reported(&mut sub, root.join("new.txt")));
+        if let Some(cutoff) = &mut sub.cutoff {
+            cutoff.since = SystemTime::now() + Duration::from_secs(3600);
+        }
+        sub.try_recv().unwrap();
+        fs::write(root.join("stepped.txt"), "x").unwrap();
+        assert!(reported(&mut sub, root.join("stepped.txt")));
     }
 
     /// An FSEvents drain keeps the stream and its event state, clearing what

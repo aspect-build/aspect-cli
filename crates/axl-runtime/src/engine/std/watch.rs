@@ -414,9 +414,10 @@ mod tests {
     /// FSEvents stream does and the same filter drops its events.
     ///
     /// FSEvents can report changes seconds late when fseventsd is busy, and
-    /// replays events from just before the watch started: the tempdir's own
-    /// creation arrives as an event on the root itself (path `""`), and can
-    /// settle into a batch of its own before any write is reported. So the
+    /// replays events from just before the watch started. fswatch drops
+    /// those on an APFS volume; on another, the tempdir's own creation
+    /// arrives as an event on the root itself (path `""`), and can settle
+    /// into a batch of its own before any write is reported. So the
     /// task polls until `a.txt` arrives, within a wall-clock deadline, and
     /// checks every batch on the way.
     #[test]

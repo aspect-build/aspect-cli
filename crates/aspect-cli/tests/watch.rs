@@ -303,13 +303,15 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
     }
 }
 
-/// Make a local repository `lib` in `outside`, linked as Bazel links one
-/// in an output base there, `user_root/output_base`. Returns the
-/// repository, the output base and its execroot, for `BASIL_LOCAL_EXEC_ROOT`.
+/// Make a local repository `lib` in `outside`, holding a `data.txt`,
+/// linked as Bazel links one in an output base there,
+/// `user_root/output_base`. Returns the repository, the output base and its
+/// execroot, for `BASIL_LOCAL_EXEC_ROOT`.
 fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
     let repository = outside.join("lib");
     let output_base = outside.join("user_root").join("output_base");
     std::fs::create_dir_all(&repository).expect("repository");
+    std::fs::write(repository.join("data.txt"), "0").expect("data.txt");
     std::fs::create_dir_all(output_base.join("external")).expect("external");
     std::os::unix::fs::symlink(&repository, output_base.join("external").join("lib+"))
         .expect("link");
@@ -322,12 +324,16 @@ fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
 /// the first build reports as Bazel links one, is watched: an edit in it
 /// runs the command again, for both tasks. Once a build re-points the link
 /// at another directory, as a changed `local_path_override` path does, an
-/// edit there runs it again and one in the old directory does not. The
-/// session settles before each edit (`Session::settle`), and each edit that
-/// should run it is written again until it does
-/// (`Session::edit_until_next_run`). The last edit makes at most one run
-/// per write and one for its directory, so a late run for the old
-/// directory beside them fails too.
+/// edit there runs it again and one in the old directory does not.
+///
+/// The session settles before each edit (`Session::settle`), and each edit
+/// that should run it is written again until it does
+/// (`Session::edit_until_next_run`). Every edit rewrites a file that is
+/// there before its watch starts, so on APFS it is reported once, for the
+/// file alone, and the last edit makes at most one run per write: a late
+/// run for the old directory beside it fails too. A report for the old
+/// directory more than `QUIET` late can still stand in for the last edit's
+/// run when the new directory is not watched.
 #[test]
 fn an_edit_in_a_local_repository_runs_the_command_again() {
     for verb in ["build", "test"] {
@@ -348,6 +354,7 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
         // The next build links it to another directory.
         let moved = outside.path().join("lib2");
         std::fs::create_dir_all(&moved).expect("moved repository");
+        std::fs::write(moved.join("data.txt"), "0").expect("data.txt");
         let link = output_base.join("external").join("lib+");
         std::fs::remove_file(&link).expect("unlink");
         std::os::unix::fs::symlink(&moved, &link).expect("re-link");
@@ -367,8 +374,8 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
         let (status, stderr, all) = session.interrupt();
         assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
         assert!(
-            all.len() - runs <= writes + 1,
-            "{verb}: no more runs than writes to the new directory, and one for it:\n{all:#?}\n{stderr}"
+            all.len() - runs <= writes,
+            "{verb}: no more runs than writes to the new directory:\n{all:#?}\n{stderr}"
         );
     }
 }
