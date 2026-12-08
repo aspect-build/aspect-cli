@@ -417,7 +417,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
     /// root BUILD file or `MODULE.aspect` does not parse, or either cannot
-    /// be opened for writing (see [`write_all`]).
+    /// be written (see [`write_all`]).
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
