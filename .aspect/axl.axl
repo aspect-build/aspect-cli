@@ -2,6 +2,7 @@
 Exercise axl
 """
 
+load("@aspect//axl_add.axl", "archive_url", "generate_axl_archive_dep", "module_aspect_url", "module_auto_use")
 load(
     "@aspect//bazel/build_metadata.axl",
     "detect_vcs_from_host",
@@ -4491,9 +4492,60 @@ def impl(ctx: TaskContext) -> int:
     tc = test_result_cell_text(tc)
     tc = test_results_subset_carries_progress(tc)
     tc = test_terminal_post_withheld_error(tc)
+    tc = test_axl_add_auto_use(tc)
 
     print(tc, "tests passed")
     return 0
+
+def test_axl_add_auto_use(tc: int) -> int:
+    """`aspect axl add` sets `auto_use_tasks` and `auto_use_features` from
+    the `use_task` and `use_feature` calls in the module's MODULE.aspect,
+    erring towards a flag, writes each flag only when it is set, escapes
+    what it writes, escapes the tag in the URLs it builds, and reads
+    MODULE.aspect at the tag's own ref."""
+    for module_aspect, want in [
+        ("", {"tasks": False, "features": False}),
+        ('use_task("tasks.axl", "t")\n', {"tasks": True, "features": False}),
+        ('use_feature("f.axl", "F")\n', {"tasks": False, "features": True}),
+        ('use_task("t.axl", "t")\nuse_feature ("f.axl", "F")\n', {"tasks": True, "features": True}),
+        ('# use_task("t.axl", "t")\n  # use_feature("f.axl", "F")\n', {"tasks": False, "features": False}),
+        ('x = "#"; use_task("t.axl", "t")\n', {"tasks": True, "features": False}),
+        ('x = 1  # use_feature("f.axl", "F")\n', {"tasks": False, "features": True}),
+        ('my_use_task("t.axl")\nuse_feature_x("f.axl")\nuse_task = 1\n', {"tasks": False, "features": False}),
+        ('for f in ["a.axl"]:\n    use_feature(f, "F")\n', {"tasks": False, "features": True}),
+    ]:
+        tc = test_case(tc, module_auto_use(module_aspect) == want, "module_auto_use(%r) == %r" % (module_aspect, want))
+
+    for tag, want in [
+        ("v1.0", "https://raw.githubusercontent.com/o/r/refs/tags/v1.0/MODULE.aspect"),
+        ("release/v1", "https://raw.githubusercontent.com/o/r/refs/tags/release/v1/MODULE.aspect"),
+        ('a#b%c"d', "https://raw.githubusercontent.com/o/r/refs/tags/a%23b%25c%22d/MODULE.aspect"),
+    ]:
+        got = module_aspect_url("o", "r", tag)
+        tc = test_case(tc, got == want, "module_aspect_url for tag %r: got %r" % (tag, got))
+
+    got = archive_url("o", "r", 'a#b%c"d')
+    want = "https://github.com/o/r/archive/refs/tags/a%23b%25c%22d.tar.gz"
+    tc = test_case(tc, got == want, "archive_url escapes the tag: got %r" % got)
+
+    dep = generate_axl_archive_dep("m", "https://x/m.tar.gz", "sha512-x", 'm-1",x="', {"tasks": False, "features": False})
+    tc = test_case(tc, '    strip_prefix = "m-1\\",x=\\"",' in dep, "generate_axl_archive_dep escapes a quote in a string: %r" % dep)
+
+    for auto_use in [
+        {"tasks": False, "features": False},
+        {"tasks": True, "features": False},
+        {"tasks": False, "features": True},
+        {"tasks": True, "features": True},
+    ]:
+        dep = generate_axl_archive_dep("m", "https://x/m.tar.gz", "sha512-x", "m-1", auto_use)
+        tc = test_case(
+            tc,
+            ("auto_use_tasks = True" in dep) == auto_use["tasks"] and
+            ("auto_use_features = True" in dep) == auto_use["features"] and
+            dep.endswith("    dev = True,\n)"),
+            "generate_axl_archive_dep writes the flags %r asks for" % auto_use,
+        )
+    return tc
 
 def test_prompt_choice(tc: int) -> int:
     """prompt_choice returns None off a TTY rather than blocking on stdin — the

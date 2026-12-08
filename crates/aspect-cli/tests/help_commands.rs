@@ -1,7 +1,8 @@
 //! `aspect --help` lists the commands by category, from the `category` each
 //! task declares and the `task_group()` declarations, builtin and the repo's
 //! own alike; `aspect describe` reports the same, and how the TUI shows
-//! each task (`display`).
+//! each task (`display`). The commands and features a dependency adds follow
+//! its `auto_use_tasks` and `auto_use_features`.
 //!
 //! Spawns the real CLI so the help reaches the user as it would in a repo.
 
@@ -58,6 +59,16 @@ fn run_with(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
 /// which `files` may replace. Content starting [`LINK`] makes a link to
 /// the rest of it.
 fn run_in_repo(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
+    run_in_repo_with_env(files, args, lc_all, &[])
+}
+
+/// [`run_in_repo`], with the variables `env` (name, value) set as well.
+fn run_in_repo_with_env(
+    files: &[(&str, &str)],
+    args: &[&str],
+    lc_all: &str,
+    env: &[(&str, &str)],
+) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
     let aspect = dir.path().join(".aspect");
@@ -71,18 +82,19 @@ fn run_in_repo(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
             None => std::fs::write(path, content).expect(name),
         }
     }
-    let mut env = base_env();
+    let mut base = base_env();
     for var in ["LANG", "LC_ALL", "LC_CTYPE"] {
-        env.remove(var);
+        base.remove(var);
     }
     let output = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env_clear()
-        .envs(env)
+        .envs(base)
         .env("LC_ALL", lc_all)
         .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
         .env("HOME", dir.path().join("home"))
+        .envs(env.iter().copied())
         .output()
         .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
     dir.close().expect("removing temp dir");
@@ -251,6 +263,88 @@ fn a_repo_declaration_overrides_a_builtin_group() {
             "aspect {}: {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// A dependency's `use_task` entries register its tasks only under
+/// `auto_use_tasks`, and its `use_feature` entries its features only under
+/// `auto_use_features`; a debug line names those it declares but the repo
+/// leaves out. With neither flag, its `MODULE.aspect` is not read, and it
+/// is still a module the repo's own files load from.
+#[test]
+fn a_dependency_contributes_what_its_auto_use_flags_take() {
+    for (flags, tasks, features) in [
+        ("", false, false),
+        (", auto_use_tasks = True", true, false),
+        (", auto_use_features = True", false, true),
+        (
+            ", auto_use_tasks = True, auto_use_features = True",
+            true,
+            true,
+        ),
+    ] {
+        let module = format!("axl_local_dep(name = \"dep\", path = \"dep\"{flags})");
+        let files = repo_files(&[
+            ("MODULE.aspect", &module),
+            (
+                "dep/MODULE.aspect",
+                "use_task(\"tasks.axl\", \"deptask\")\nuse_feature(\"feature.axl\", \"Depfeature\")",
+            ),
+            (
+                "dep/tasks.axl",
+                "SUMMARY = \"From dep.\"\n\ndeptask = task(summary = SUMMARY, implementation = _impl)",
+            ),
+            (
+                "dep/feature.axl",
+                "Depfeature = feature(summary = \"From dep.\", implementation = _impl)",
+            ),
+            (
+                ".aspect/mine.axl",
+                "load(\"@dep//tasks.axl\", \"SUMMARY\")\n\nmine = task(summary = SUMMARY, implementation = _impl)",
+            ),
+        ]);
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_str()))
+            .collect();
+        let output = run_in_repo_with_env(
+            &files,
+            &["describe"],
+            "en_US.UTF-8",
+            &[("ASPECT_DEBUG", "1")],
+        );
+        let doc: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let commands = doc["commands"].as_array().expect("commands");
+        let has_command = |name: &str| commands.iter().any(|c| c["command"] == name);
+        let has_feature = doc["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .any(|f| f == "depfeature");
+        assert_eq!(has_command("aspect deptask"), tasks, "{module}: {doc}");
+        assert_eq!(has_feature, features, "{module}: {doc}");
+        let read = tasks || features;
+        assert_eq!(
+            stderr.contains(
+                "DEBUG: module @dep: not using its tasks deptask (set auto_use_tasks = True to use them)"
+            ),
+            read && !tasks,
+            "{module}: {stderr}"
+        );
+        assert_eq!(
+            stderr.contains(
+                "DEBUG: module @dep: not using its features Depfeature (set auto_use_features = True to use them)"
+            ),
+            read && !features,
+            "{module}: {stderr}"
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|c| c["command"] == "aspect mine" && c["summary"] == "From dep."),
+            "{module}: {doc}"
         );
     }
 }
