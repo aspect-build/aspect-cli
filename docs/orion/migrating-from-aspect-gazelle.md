@@ -661,6 +661,8 @@ rule exactly as Bazel and the generator do:
   source runner module passes them on as unexpanded `$(rootpath ...)` text, a
   limitation its prebuilt module does not have. Remove `extensions`, or load
   `aspect_gazelle` from `@aspect_gazelle_prebuilt//:def.bzl`;
+- `ORION_EXTENSIONS_DIR` in a rule's `env`, which runs every `.axl` file of a
+  directory: list the files in `extensions` or `ORION_EXTENSIONS` instead;
 - a target that is not bazel-gazelle's `gazelle` or `gazelle_test`, or
   aspect-gazelle's `aspect_gazelle` or `aspect_gazelle_runner`.
 

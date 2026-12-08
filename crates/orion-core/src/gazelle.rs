@@ -571,6 +571,7 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
         for (key, names) in [
             ("ENABLE_LANGUAGES", "languages"),
             ("ORION_EXTENSIONS", "extension files"),
+            (EXTENSIONS_DIR, "extension files"),
         ] {
             if env(rule, key).is_some() {
                 bail!(
@@ -710,6 +711,27 @@ const RUNNER_ATTRIBUTES: [&str; 6] = [
 /// The names of the environment variables setup reads from a rule's `env`.
 const READ_ENV: [&str; 2] = ["ENABLE_LANGUAGES", "ORION_EXTENSIONS"];
 
+/// The environment variable that makes aspect-gazelle's runner run every
+/// `.axl` file of a directory as an orion extension file, which setup does
+/// not list.
+const EXTENSIONS_DIR: &str = "ORION_EXTENSIONS_DIR";
+
+/// What has no equivalent in the entry `key` of `rule`'s `env`, one setup
+/// does not read, and how to fix it.
+fn unread_env(rule: &GazelleRule, key: &str) -> String {
+    if key != EXTENSIONS_DIR {
+        return format!("env {key}: aspect generate reads no environment");
+    }
+    let list = if rule.kind == "aspect_gazelle" {
+        "extensions"
+    } else {
+        "ORION_EXTENSIONS"
+    };
+    format!(
+        "env {key}: aspect-gazelle's runner runs every .axl file of that directory, which setup does not list; list them in the rule's {list} instead"
+    )
+}
+
 /// What has no equivalent when the attribute `opaque` of `rule` (a
 /// [`GazelleRule::opaque`] entry) is not written out literally, and how to
 /// fix it; None when setup does not read it, such as `data`, or an
@@ -730,7 +752,7 @@ fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
         a => {
             let key = a.strip_prefix("env ")?;
             if !READ_ENV.contains(&key) {
-                format!("env {key}: aspect generate reads no environment")
+                unread_env(rule, key)
             } else if !aspect {
                 format!("env {key}: not written out literally, so setup cannot read it; write it out")
             } else {
@@ -758,9 +780,11 @@ fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
 /// [`Migration::unsupported`], as is an entry that makes other use of `$(`,
 /// and an empty entry, or one with spaces around it, which the runner reads
 /// as a path of no file.
-/// Any of those, or a list not written out literally (which [`migrate`]
-/// reports), makes the migration [`Migration::incomplete`]. Fails when an
-/// extension is no label.
+/// Any of those, a list not written out literally, or an
+/// `ORION_EXTENSIONS_DIR` entry in the rule's `env`, or an `env` not written
+/// out literally, which may hold one (each of which [`migrate`] reports),
+/// makes the migration [`Migration::incomplete`]. Fails when an extension is
+/// no label.
 fn add_extension_files(
     root: &Path,
     pkg: &str,
@@ -769,9 +793,16 @@ fn add_extension_files(
 ) -> Result<()> {
     let mut main_names = None;
     let opaque = |a: &str| rule.opaque.contains(a);
+    if opaque(UNNAMED)
+        || opaque("env")
+        || opaque(&format!("env {EXTENSIONS_DIR}"))
+        || env(rule, EXTENSIONS_DIR).is_some()
+    {
+        m.incomplete = true;
+    }
     if rule.kind != "aspect_gazelle" {
         m.extension_files_from = "ORION_EXTENSIONS";
-        if opaque(UNNAMED) || opaque("env") || opaque("env ORION_EXTENSIONS") {
+        if opaque("env ORION_EXTENSIONS") {
             m.incomplete = true;
         }
         let Some(v) = env(rule, "ORION_EXTENSIONS") else {
@@ -804,7 +835,7 @@ fn add_extension_files(
         return Ok(());
     }
     m.extension_files_from = "extensions";
-    if opaque(UNNAMED) || opaque("extensions") {
+    if opaque("extensions") {
         m.incomplete = true;
     }
     let extensions = rule.lists.get("extensions").filter(|e| !e.is_empty());
@@ -1072,8 +1103,8 @@ pub struct Migration {
     pub extension_files_from: &'static str,
     /// Whether the target may run more than [`Self::languages`] and
     /// [`Self::extension_files`] say: setup could not read the list of
-    /// either, or could not follow an extension to a file of this
-    /// repository. Each such cause is [`Self::unsupported`]. A configured
+    /// either, could not follow an extension to a file of this repository,
+    /// or the rule names a directory of them (`ORION_EXTENSIONS_DIR`). Each such cause is [`Self::unsupported`]. A configured
     /// language may then be one the target runs.
     pub incomplete: bool,
     /// The root directives that replace its arguments, as `(key, value)`.
@@ -1155,8 +1186,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     add_extension_files(root, &pkg, &rule, &mut m)?;
     for key in rule.dicts.get("env").into_iter().flat_map(BTreeMap::keys) {
         if !READ_ENV.contains(&key.as_str()) {
-            m.unsupported
-                .push(format!("env {key}: aspect generate reads no environment"));
+            m.unsupported.push(unread_env(&rule, key));
         }
     }
     if aspect
@@ -2259,6 +2289,54 @@ gazelle(name = "expanded", args = ["-exclude=$(location //:x)"])
             [
                 "args -exclude=$(location //:x): Bazel expands the $(...) in it, and setup does not; write the expanded value out"
             ]
+        );
+    }
+
+    /// `ORION_EXTENSIONS_DIR` makes aspect-gazelle's runner run every `.axl`
+    /// file of a directory, which setup does not list: in the `env` of a rule
+    /// that runs the runner, or of an `aspect_gazelle` macro, which passes
+    /// it on, it has no equivalent and leaves the migration incomplete, as
+    /// does an `env` not written out literally, which may hold it. Beside a
+    /// binary built with its languages, which ignores it, it stops the
+    /// setup.
+    #[test]
+    fn an_extensions_directory_leaves_the_migration_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "runner", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS_DIR": "tools/ext"})
+gazelle(name = "opaque_dir", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS_DIR": DIR})
+aspect_gazelle(name = "macro", languages = ["js"], env = {"ORION_EXTENSIONS_DIR": "tools/ext"})
+aspect_gazelle(name = "opaque_env", languages = ["js"], env = ENV)
+gazelle(name = "built", env = {"ORION_EXTENSIONS_DIR": "tools/ext"})
+"#,
+        );
+        let runner = "env ORION_EXTENSIONS_DIR: aspect-gazelle's runner runs every .axl file of that directory, which setup does not list; list them in the rule's ORION_EXTENSIONS instead";
+        for (target, unsupported) in [
+            ("//:runner", runner.to_owned()),
+            ("//:opaque_dir", runner.to_owned()),
+            (
+                "//:macro",
+                runner.replace("ORION_EXTENSIONS instead", "extensions instead"),
+            ),
+            (
+                "//:opaque_env",
+                "env: not a literal dict of strings, so setup cannot read it; write it out"
+                    .to_owned(),
+            ),
+        ] {
+            let m = migrate(root, target).unwrap();
+            assert!(m.incomplete, "{target}: {m:?}");
+            assert_eq!(m.languages, ["js"], "{target}");
+            assert_eq!(m.unsupported, [unsupported], "{target}");
+        }
+        assert_eq!(
+            migrate(root, "//:built").unwrap_err().to_string(),
+            "env ORION_EXTENSIONS_DIR: bazel-gazelle's own binary runs the languages it is built with and ignores ORION_EXTENSIONS_DIR, so setup cannot tell which extension files the rule is meant to run; remove ORION_EXTENSIONS_DIR, or name aspect-gazelle's runner in the rule's gazelle"
         );
     }
 
