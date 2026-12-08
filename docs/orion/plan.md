@@ -241,7 +241,12 @@ file was never ported. A separate setup task, rather than a flag of
 `aspect generate`, keeps every flag of the run meaningful on its own. A flag
 directive is the root value of the same directive, except that it is not in
 `ctx.directives`; the Go language reads its naming-convention and compiler flags
-only where no directive sets them, which at the root makes the two the same. In Gazelle a root directive replaces the flag's value of a key that holds
+only where no directive sets them, which at the root makes the two the same. The
+proto mode is the exception: a `proto` directive makes it explicit and the flag
+does not, which matters only for `default`, so setup writes no directive for
+`-proto=default`. A flag given twice keeps its last value, but for `-exclude` and
+`-build_tags`, which add up, and an empty value is written (`-go_prefix=` sets the
+prefix). In Gazelle a root directive replaces the flag's value of a key that holds
 one, so setup leaves out the rule's value of such a key when the root BUILD file
 sets it, with `# gazelle:` or `# aspect:` or in a `directive_file` it names, with
 a value Gazelle accepts, and prints a note naming the key and both values;

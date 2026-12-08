@@ -756,7 +756,10 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     Ok(Setup {
         problems,
         notes,
-        directives: directives.iter().map(|(k, v)| format!("{k} {v}")).collect(),
+        directives: directives
+            .iter()
+            .map(|(k, v)| format!("{k} {v}").trim_end().to_owned())
+            .collect(),
         written,
         order,
         order_written,

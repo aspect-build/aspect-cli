@@ -1365,27 +1365,20 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             (_, Flag::Foreign) => m
                 .unsupported
                 .push(format!("-{name}: no generate language reads it")),
-            (_, Flag::Directive { directive, join }) => {
-                if value.is_empty() {
-                    continue;
+            (_, Flag::Directive { directive, join }) => match join.and_then(|sep| {
+                m.directives
+                    .iter_mut()
+                    .find(|(d, _)| d == directive)
+                    .map(|e| (e, sep))
+            }) {
+                Some((e, sep)) => {
+                    e.1.push_str(sep);
+                    e.1.push_str(&value);
                 }
-                match join.and_then(|sep| {
-                    m.directives
-                        .iter_mut()
-                        .find(|(d, _)| d == directive)
-                        .map(|e| (e, sep))
-                }) {
-                    Some((e, sep)) => {
-                        e.1.push_str(sep);
-                        e.1.push_str(&value);
-                    }
-                    None => m.directives.push((directive.to_owned(), value)),
-                }
-            }
+                None => add_directive(m, directive, value),
+            },
             ("mode" | "cpuprofile" | "memprofile", _) => {}
-            ("exclude" | "build_file_name" | "lang", _) => {
-                m.directives.push((name.to_owned(), value));
-            }
+            ("exclude" | "build_file_name" | "lang", _) => add_directive(m, name, value),
             ("index", _) => match value.as_str() {
                 "lazy" => {}
                 v => match parse_bool(v) {
@@ -1421,6 +1414,23 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
         }
     }
     m.flags.extend(args[i.min(args.len())..].iter().cloned());
+}
+
+/// Adds the root directive `key value` a Gazelle flag becomes to `m`. A
+/// flag given again replaces the value of a key that does not add up (see
+/// [`ROOT_DIRECTIVES`]), as Go's flag package sets it again. An empty value
+/// is a value: `-go_prefix=` sets the prefix, so none is read from
+/// `go.mod`. `-proto=default` adds none, since unlike a `proto` directive
+/// the flag leaves the mode to be inferred in each directory
+/// (`inferProtoMode`), as no flag does.
+fn add_directive(m: &mut Migration, key: &str, value: String) {
+    if root_directive(key) != Some(RootDirective::AddsUp) {
+        m.directives.retain(|(k, _)| k != key);
+    }
+    if key == "proto" && value == "default" {
+        return;
+    }
+    m.directives.push((key.to_owned(), value));
 }
 
 /// Of `directives`, the root directives of a [`Migration`], those the root
@@ -1499,7 +1509,8 @@ pub fn not_overridden_by_root(
 
 /// The root BUILD file `text` with `# aspect:` lines for those of
 /// `directives` it does not have yet under either prefix, after its last
-/// top-level `load`, or first when it has none; None when it has them all. Setup passes the directives
+/// top-level `load`, or first when it has none (`# aspect:key` for an empty
+/// value); None when it has them all. Setup passes the directives
 /// [`not_overridden_by_root`] keeps. When `text` is formatted under
 /// `profile`, so is the result. Fails when `text` does not parse.
 pub fn with_directives(
@@ -1527,7 +1538,9 @@ pub fn with_directives(
         .unwrap_or(0) as usize;
     let mut block = String::new();
     for (k, v) in missing {
-        block.push_str(&format!("# aspect:{k} {v}\n"));
+        let line = format!("# aspect:{k} {v}");
+        block.push_str(line.trim_end());
+        block.push('\n');
     }
     let mut out = String::new();
     let mut lines = text.split_inclusive('\n');
@@ -2677,6 +2690,58 @@ gazelle(
                 "-known_import: aspect generate has no equivalent",
                 "-nope: not a flag Gazelle or `aspect generate` defines",
             ]
+        );
+    }
+
+    /// A flag given again replaces the value of a key that holds one and
+    /// adds to one that adds up, as Go's flag package sets them; an empty
+    /// value is kept, and `-proto=default`, which leaves the proto mode to
+    /// be inferred, as no flag does, is none.
+    #[test]
+    fn migrates_repeated_empty_and_default_flags_as_gazelle_reads_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "repeated", args = [
+    "-go_naming_convention=import",
+    "-exclude=a",
+    "-go_naming_convention=go_default_library",
+    "-exclude=b",
+    "-go_prefix=",
+])
+gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
+"#,
+        );
+        let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let m = migrate(root, "//:repeated").unwrap();
+        assert_eq!(
+            m.directives,
+            pairs(&[
+                ("exclude", "a"),
+                ("go_naming_convention", "go_default_library"),
+                ("exclude", "b"),
+                ("go_prefix", ""),
+            ])
+        );
+        let m = migrate(root, "//:proto").unwrap();
+        assert!(m.directives.is_empty(), "{m:?}");
+        assert_eq!(
+            with_directives(
+                "BUILD.bazel",
+                "",
+                &pairs(&[("go_prefix", "")]),
+                &bazel_starlark::profiles::default_profile()
+            )
+            .unwrap()
+            .unwrap(),
+            "# aspect:go_prefix\n"
         );
     }
 

@@ -634,6 +634,12 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
 | `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `aspect_gazelle` rule's `repo_config` other than `@bazel_gazelle_go_repository_config//:WORKSPACE` (the configuration `aspect generate` derives under Bzlmod) | no equivalent |
 
+A flag given twice keeps its last value, as in Gazelle, except `-exclude` and
+`-build_tags`, whose values add up. `-proto=default` becomes no directive: unlike
+a `proto` directive, the flag leaves the mode to be inferred in each directory, as
+no flag does. An empty value is a value: `-go_prefix=` becomes
+`# aspect:go_prefix`, so no prefix is read from `go.mod`.
+
 In Gazelle a root directive replaces the value a flag gives its key, so
 `aspect setup generate` leaves out the rule's value of a key the root BUILD file
 sets already, with `# gazelle:` or `# aspect:` (or in a `directive_file` it
