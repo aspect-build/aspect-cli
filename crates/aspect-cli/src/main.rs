@@ -1569,10 +1569,7 @@ fn exit_drain() -> Duration {
 /// ([`axl_runtime::engine::cancellation::note_stop`]) and the root is not
 /// yet cancelled, which a loaded machine opens by chance.
 fn signal_watcher_test_delay() -> Option<Duration> {
-    std::env::var("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS")
-        .ok()
-        .and_then(|ms| ms.parse::<u64>().ok())
-        .map(|ms| Duration::from_millis(ms.min(1000)))
+    test_delay("ASPECT_TEST_SIGNAL_WATCHER_DELAY_MS")
 }
 
 /// A pause at the start of the handler of a stop (SIGINT or SIGTERM), from
@@ -1581,11 +1578,33 @@ fn signal_watcher_test_delay() -> Option<Duration> {
 /// delivered to, before anything notes it.
 #[cfg(unix)]
 fn signal_handler_test_delay() -> Option<Duration> {
-    std::env::var("ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS")
+    test_delay("ASPECT_TEST_SIGNAL_HANDLER_DELAY_MS")
+}
+
+/// A pause in the handler of a stop (SIGINT or SIGTERM) after tokio's part
+/// of it has woken the signal watcher and before the hook that notes the
+/// stop and its sender runs, from `ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS` (at
+/// most 1 s): for tests, as a loaded machine can preempt the thread the stop
+/// is delivered to between the two.
+#[cfg(unix)]
+fn signal_origin_test_delay() -> Option<Duration> {
+    test_delay("ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS")
+}
+
+/// The pause `var` asks for, in milliseconds, at most 1 s.
+fn test_delay(var: &str) -> Option<Duration> {
+    std::env::var(var)
         .ok()
         .and_then(|ms| ms.parse::<u64>().ok())
         .map(|ms| Duration::from_millis(ms.min(1000)))
 }
+
+/// How long the signal watcher waits for the hook that notes a stop's
+/// sender to run, once tokio's part of the handler has woken it. A stop that
+/// lands after the streams are installed and before the hook is never
+/// counted, so it waits this long and reads as the terminal's.
+#[cfg(unix)]
+const ORIGIN_HOOK_WAIT: Duration = Duration::from_secs(1);
 
 /// Where the CLI is in its run, for a stop: one that comes before the task
 /// begins ends the run at once and is recorded with the stage it came in
@@ -2143,15 +2162,34 @@ async fn another_signal(first: SignalKind) -> SignalKind {
 /// `Process`: which processes it reached depends on the shell and the
 /// kernel (a session leader alone, or the old foreground group as the
 /// leader exits), so nothing can be assumed to have reached the children.
+///
+/// The registry runs a signal's actions in the order registered, tokio's
+/// first, and tokio's wakes this task while the hook may have yet to run on
+/// the thread the signal was delivered to. The sender is read only once the
+/// hook has counted a signal of that kind ([`ORIGIN_HOOK_WAIT`] at most).
+/// Read earlier, it is the previous one's or none, which reads as the
+/// terminal's, and the children would miss the SIGINT the runtime then
+/// takes them to have had already.
 #[cfg(unix)]
 async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
     use tokio::signal::unix::{Signal, SignalKind as Unix, signal};
     use tokio::sync::Mutex;
 
-    /// The pid of the last signal's sender; 0 when the kernel sent it.
-    static LAST_SENDER: AtomicI32 = AtomicI32::new(0);
+    /// Per stop signal (indexed by `slot`): the pid of its last sender, 0 when
+    /// the kernel sent it; how many of it the origin hook has noted; and how
+    /// many of those the watcher had when it last read the sender.
+    static LAST_SENDER: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+    static HOOKED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+    static READ: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+    /// The index of SIGINT (0) or SIGTERM (1) in the per-signal statics, so
+    /// one arriving with the other neither takes its sender nor waits on its
+    /// count.
+    fn slot(signo: libc::c_int) -> usize {
+        usize::from(signo == libc::SIGTERM)
+    }
 
     fn sender_of(info: &libc::siginfo_t) -> i32 {
         // Linux keeps the sender behind an accessor into the siginfo union,
@@ -2221,14 +2259,23 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
                     .ok()
             })
             .flatten();
+        let origin_pause = signal_origin_test_delay().map(|delay| libc::timespec {
+            tv_sec: delay.as_secs() as libc::time_t,
+            tv_nsec: delay.subsec_nanos() as libc::c_long,
+        });
         for signo in [libc::SIGINT, libc::SIGTERM] {
-            // SAFETY: the action only stores into atomics, which is
-            // async-signal-safe.
+            let i = slot(signo);
+            // SAFETY: the action only calls nanosleep and stores into
+            // atomics, which is async-signal-safe.
             let registered = unsafe {
                 signal_hook_registry::register_sigaction(signo, move |info: &libc::siginfo_t| {
-                    LAST_SENDER.store(sender_of(info), Ordering::SeqCst);
+                    if let Some(pause) = &origin_pause {
+                        libc::nanosleep(pause, std::ptr::null_mut());
+                    }
+                    LAST_SENDER[i].store(sender_of(info), Ordering::SeqCst);
                     note_stop_stage();
                     axl_runtime::engine::cancellation::note_stop(signo);
+                    HOOKED[i].fetch_add(1, Ordering::SeqCst);
                 })
             };
             if let Err(e) = registered {
@@ -2263,16 +2310,25 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
             None => std::future::pending().await,
         }
     }
-    let (kind, hangup) = tokio::select! {
-        _ = recv(interrupt) => (SignalKind::Interrupt, false),
-        _ = recv(terminate) => (SignalKind::Terminate, false),
-        _ = recv(hangup) => (SignalKind::Terminate, true),
+    let (kind, signo) = tokio::select! {
+        _ = recv(interrupt) => (SignalKind::Interrupt, libc::SIGINT),
+        _ = recv(terminate) => (SignalKind::Terminate, libc::SIGTERM),
+        _ = recv(hangup) => (SignalKind::Terminate, libc::SIGHUP),
     };
+    let hangup = signo == libc::SIGHUP;
     let origin = if hangup {
         SignalOrigin::Process
     } else {
+        let i = slot(signo);
+        let until = tokio::time::Instant::now() + ORIGIN_HOOK_WAIT;
+        while HOOKED[i].load(Ordering::SeqCst) == READ[i].load(Ordering::SeqCst)
+            && tokio::time::Instant::now() < until
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        READ[i].store(HOOKED[i].load(Ordering::SeqCst), Ordering::SeqCst);
         origin_of(
-            LAST_SENDER.load(Ordering::SeqCst),
+            LAST_SENDER[i].load(Ordering::SeqCst),
             std::process::id() as i32,
             group_signaller(),
         )
