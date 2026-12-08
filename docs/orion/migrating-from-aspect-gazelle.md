@@ -680,8 +680,9 @@ rule exactly as Bazel and the generator do:
 - an `args` element of an `aspect_gazelle_runner` loaded from
   `@aspect_gazelle_prebuilt//:rules.bzl` that is empty or holds a space, a tab,
   a quote, a backslash or a `$`: Bazel splits that rule's `args` into words at
-  spaces and tabs, reading quotes and backslashes as a shell does. Pass them in `extra_args`, which it passes as written, as
-  bazel-gazelle's `gazelle` passes its `args`;
+  spaces and tabs, reading quotes and backslashes as a shell does. Pass them
+  in `extra_args`, which it passes as written, as bazel-gazelle's `gazelle`
+  passes its `args`;
 - aspect-gazelle's runner options, `-progress` and `-cache`, in a rule that runs
   another binary, which does not read them, or one setup cannot tell; and in an
   aspect-gazelle rule, a second of either, or `-progress` with a value, which
