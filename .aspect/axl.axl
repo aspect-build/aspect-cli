@@ -1807,6 +1807,8 @@ def test_archive_dir_from_headers(tc: int) -> int:
         ([("x", "y"), ("Content-Disposition", "attachment; filename=\"std-0.224.0.tar.gz\"")], "std-0.224.0", "quoted, header name case"),
         ([], None, "no headers"),
         ([(cd, "attachment")], None, "no filename"),
+        ([(cd, "attachment; FileName=r-1.tar.gz")], "r-1", "parameter name case"),
+        ([(cd, "attachment; filename*=UTF-8''x.tar.gz; filename=r-1.tar.gz")], "r-1", "filename* skipped for filename"),
         ([(cd, "attachment; filename*=UTF-8''r-1.tar.gz")], None, "only filename*"),
         ([(cd, "attachment; filename=r-1.zip")], None, "not a .tar.gz"),
         ([(cd, "attachment; filename=.tar.gz")], None, "empty directory"),

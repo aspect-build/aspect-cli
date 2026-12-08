@@ -90,7 +90,8 @@ def parse_dep_spec(spec: str) -> dict:
     Parse a dependency specification like 'gh:owner/repo@version'.
 
     The version is everything after the first `@`, so a tag such as
-    `svelte@4.0.0` may itself contain `@`.
+    `svelte@4.0.0` may itself contain `@`. A missing or empty version is
+    `latest`.
 
     Returns a dict with keys: source, owner, repo, version
     """
@@ -313,13 +314,15 @@ def archive_dir_from_tag(repo: str, tag: str) -> str:
 
 def archive_dir_from_headers(headers: list) -> str | None:
     """Return the top-level directory of a GitHub `.tar.gz` source archive,
-    as the `filename=<directory>.tar.gz` of the `Content-Disposition` among
-    its download's response `headers` ((name, value) pairs) names it.
+    read from the `filename=<directory>.tar.gz` parameter of the
+    `Content-Disposition` among its download's response `headers`, a list
+    of (name, value) pairs. GitHub's archive URL redirects to codeload,
+    and `headers` are those of the final response, which carries it.
 
-    Returns None when no such filename is there, or when it holds a
-    character other than the ASCII letters, digits, `.`, `_` and `-` that
-    GitHub's repository names and archive directories consist of, which
-    also keeps it safe to write into a string literal.
+    Returns None when there is no such parameter, or when the directory is
+    empty or holds a character other than the ASCII letters, digits, `.`,
+    `_` and `-` that GitHub's archive directories consist of, which also
+    keeps it safe to write into a string literal.
     """
     for name, value in headers:
         if name.lower() != "content-disposition":
@@ -425,7 +428,7 @@ def _impl(ctx: TaskContext) -> int:
 
     tarball_url = archive_url(owner, repo, tag_name)
 
-    # Phase 2: Compute integrity hash
+    # Phase 2: Download the archive for its integrity hash and top-level directory
     show_phase(ctx, phases, 1)
     temp_dir = ctx.std.env.temp_dir()
     temp_file = temp_dir + "/axl_add_" + module_name + ".tar.gz"
