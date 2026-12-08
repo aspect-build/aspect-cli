@@ -297,7 +297,7 @@ impl Cutoff {
 
 /// The device `root` is on, when that is an APFS volume (see [`Cutoff`]).
 #[cfg(target_os = "macos")]
-fn apfs_device(root: &Path) -> Option<u64> {
+pub(crate) fn apfs_device(root: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let path = std::ffi::CString::new(root.as_os_str().as_bytes()).ok()?;
@@ -316,7 +316,7 @@ fn apfs_device(root: &Path) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn apfs_device(_root: &Path) -> Option<u64> {
+pub(crate) fn apfs_device(_root: &Path) -> Option<u64> {
     None
 }
 
@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(reconcile(report(), &root, Some(cutoff)).changes.len(), 1);
     }
 
-    /// An FSEvents subscription over APFS, as a macOS temp dir is, drops a
+    /// An FSEvents subscription over APFS, as a macOS temp dir usually is, drops a
     /// late report of a path last changed before it started, or before its
     /// last drain, and keeps one of a change made right after the drain, or
     /// after a poll once the wall clock has stepped back; the other
@@ -562,7 +562,10 @@ mod tests {
         let mut config = WatchConfig::new(root.clone());
         config.debounce = Duration::ZERO;
         let mut sub = new_subscription(config).unwrap();
-        assert_eq!(sub.cutoff.is_some(), sub.fsevents);
+        assert_eq!(
+            sub.cutoff.is_some(),
+            sub.fsevents && apfs_device(&root).is_some()
+        );
         let reported = |sub: &mut NotifySubscription, path: PathBuf| {
             sub.pending
                 .lock()
@@ -572,14 +575,20 @@ mod tests {
                 .unwrap()
                 .is_some_and(|b| b.changes.iter().any(|c| c.path == path))
         };
-        assert_eq!(reported(&mut sub, root.join("old.txt")), !sub.fsevents);
+        assert_eq!(
+            reported(&mut sub, root.join("old.txt")),
+            sub.cutoff.is_none()
+        );
         std::thread::sleep(TICK);
         fs::write(root.join("mid.txt"), "x").unwrap();
         assert!(reported(&mut sub, root.join("mid.txt")));
         std::thread::sleep(TICK);
         sub.drain();
         fs::write(root.join("new.txt"), "x").unwrap();
-        assert_eq!(reported(&mut sub, root.join("mid.txt")), !sub.fsevents);
+        assert_eq!(
+            reported(&mut sub, root.join("mid.txt")),
+            sub.cutoff.is_none()
+        );
         assert!(reported(&mut sub, root.join("new.txt")));
         if let Some(cutoff) = &mut sub.cutoff {
             cutoff.since = SystemTime::now() + Duration::from_secs(3600);
@@ -624,19 +633,16 @@ mod tests {
         );
     }
 
-    /// `apfs_device` names the device of a path on APFS, as a macOS temp
-    /// dir is, and nothing for another file system or a missing path.
+    /// `apfs_device` names the device of a path on APFS, as `/` is on
+    /// macOS, and nothing for another file system or a missing path.
     #[cfg(target_os = "macos")]
     #[test]
     fn apfs_device_is_only_for_an_apfs_volume() {
         use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            apfs_device(dir.path()),
-            Some(fs::metadata(dir.path()).unwrap().dev())
-        );
+        let root = Path::new("/");
+        assert_eq!(apfs_device(root), Some(fs::metadata(root).unwrap().dev()));
         assert_eq!(apfs_device(Path::new("/dev")), None);
-        assert_eq!(apfs_device(&dir.path().join("missing")), None);
+        assert_eq!(apfs_device(Path::new("/nonexistent-fswatch-path")), None);
     }
 
     /// An FSEvents drain keeps the stream and its event state, clearing what

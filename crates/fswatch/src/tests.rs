@@ -204,7 +204,9 @@ fn drain_discards_pending(backend: Backend) {
 /// A drain right after a change, while its event may still be in flight:
 /// inotify's rebuilt watcher discards it. An FSEvents drain keeps the
 /// stream, so the change, or a late replay of the root's own creation, may
-/// arrive after it, and is dropped as a change made before the drain.
+/// arrive after it; on APFS it is dropped as a change made before the
+/// drain, and elsewhere it may come through as a spurious change, and
+/// nothing else.
 #[test]
 fn notify_drain_right_after_a_change_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -215,7 +217,18 @@ fn notify_drain_right_after_a_change_leaves_nothing() {
     sub.drain();
     std::thread::sleep(Duration::from_millis(500));
     let batch = sub.try_recv().unwrap();
-    assert!(batch.is_none(), "{batch:?}");
+    if crate::notify_backend::uses_fsevents() && crate::notify_backend::apfs_device(&root).is_none()
+    {
+        assert!(
+            batch.as_ref().is_none_or(|b| !b.rescan
+                && b.changes
+                    .iter()
+                    .all(|c| c.path == root.join("noise.txt") || c.path == root)),
+            "{batch:?}"
+        );
+    } else {
+        assert!(batch.is_none(), "{batch:?}");
+    }
 }
 
 #[cfg(unix)]

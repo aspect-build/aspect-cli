@@ -161,8 +161,9 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     /// native events into.
     ///
     /// `rescan` True means the watcher dropped events and lost track (the OS
-    /// event queue overflowed, or watchman restarted / handed us a fresh
-    /// instance): `events` is then not a complete list, so the caller must
+    /// event queue overflowed, a volume was mounted or unmounted under the
+    /// root, or watchman restarted / handed us a fresh instance): `events`
+    /// is then not a complete list, so the caller must
     /// assume anything under the root may have changed and re-scan from
     /// scratch rather than trusting the batch.
     fn try_pop<'v>(

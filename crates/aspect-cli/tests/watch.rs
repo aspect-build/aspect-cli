@@ -339,7 +339,8 @@ fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
 /// there before its watch starts, so on APFS it is reported once, for the
 /// file alone, and the edit in the new directory makes at most one run per
 /// write. The edit in the old directory comes last, with nothing else
-/// pending, and a report of it more than `QUIET` late goes unseen.
+/// pending: a report of it more than `QUIET` late goes unseen, and a report
+/// of an earlier edit that late fails the check.
 #[test]
 fn an_edit_in_a_local_repository_runs_the_command_again() {
     for verb in ["build", "test"] {
