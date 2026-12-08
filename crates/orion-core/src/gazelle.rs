@@ -1336,9 +1336,12 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     Ok(m)
 }
 
-/// Adds what Gazelle flags `args` (after the command) become to `m`.
+/// Adds what Gazelle flags `args` (after the command) become to `m`. A
+/// flag given again counts with its last value, as Go's flag package keeps
+/// it, but for those whose values add up (see [`add_directive`]).
 fn translate(root: &Path, args: &[String], m: &mut Migration) {
     let mut i = 0;
+    let mut bzlmod = None;
     while i < args.len() {
         let a = &args[i];
         if a == "--" {
@@ -1415,17 +1418,18 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             ("repo_config", _) => m
                 .unsupported
                 .push(format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it")),
-            ("bzlmod", _) => {
-                if on() != Some(root.join("MODULE.bazel").is_file()) {
-                    m.unsupported.push(format!(
-                        "-bzlmod={value}: aspect generate takes Bzlmod from whether MODULE.bazel exists"
-                    ));
-                }
-            }
+            ("bzlmod", _) => bzlmod = Some(value),
             _ => m
                 .unsupported
                 .push(format!("-{name}: aspect generate has no equivalent")),
         }
+    }
+    if let Some(value) = bzlmod
+        && parse_bool(&value) != Some(root.join("MODULE.bazel").is_file())
+    {
+        m.unsupported.push(format!(
+            "-bzlmod={value}: aspect generate takes Bzlmod from whether MODULE.bazel exists"
+        ));
     }
     m.flags.extend(args[i.min(args.len())..].iter().cloned());
 }
@@ -2937,8 +2941,8 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
     }
 
     /// A run option given again keeps its last value, as Go's flag package
-    /// sets it, one that sets the default among them, and `-index` takes the
-    /// values Gazelle's does.
+    /// sets it, one that sets the default among them, as does `-bzlmod`, and
+    /// `-index` takes the values Gazelle's does.
     #[test]
     fn migrates_repeated_run_options_as_gazelle_reads_them() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2949,7 +2953,7 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
             r#"
 gazelle(name = "reset", args = [
     "-index=false", "-index=lazy", "-r=false", "-r", "-strict", "-strict=false",
-    "-gitignore=false", "-gitignore", "-fix", "-fix=false",
+    "-gitignore=false", "-gitignore", "-fix", "-fix=false", "-bzlmod", "-bzlmod=false",
 ])
 gazelle(name = "last", args = ["-index=all", "-strict=false", "-index=none", "-strict", "pkg"])
 gazelle(name = "bad", args = ["-index=1"])
