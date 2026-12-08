@@ -467,8 +467,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             let extensions: Vec<&str> = m
                 .extensions
                 .iter()
-                .map(String::as_str)
-                .filter(|e| *e != EXTENSION_HOST)
+                .zip(&m.languages)
+                .filter(|(_, l)| missing.contains(&l.as_str()))
+                .map(|(e, _)| e.as_str())
                 .collect();
             problems.push(format!(
                 "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",

@@ -568,6 +568,19 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
         "{out}"
     );
     assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
+
+    let build = "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/bazel/visibility\", \"@rules_python_gazelle_plugin//python\"])\n\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
+    let (output, out, read) =
+        setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs py, which no module declares: declare the generate languages python in MODULE.aspect\n"),
+        "{out}"
+    );
+    assert_eq!(
+        read,
+        [Some(USE_VISIBILITY.to_owned()), Some(build.to_owned())]
+    );
 }
 
 /// An AXL file that declares the generate language `name`.
