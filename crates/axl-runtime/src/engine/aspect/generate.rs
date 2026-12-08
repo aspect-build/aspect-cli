@@ -313,7 +313,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// Generate and update BUILD files with the configured generate languages.
     /// `driver`, `"<file>.axl:<function>"` with the file relative to the
     /// repository root, names an AXL driver that composes the run's stages
-    /// (an `generate.Run`) in place of `fix_update` of `@aspect//generate/driver.axl`.
+    /// (a `generate.Run`) in place of `fix_update` of `@aspect//generate/driver.axl`.
     /// With `gitignore` (the default), what `.gitignore` files match is left
     /// out, other than the files git tracks, as `.bazelignore` and
     /// `REPO.bazel`'s `ignore_directories` always leave theirs out. `format_profile` is the `Profile` (from

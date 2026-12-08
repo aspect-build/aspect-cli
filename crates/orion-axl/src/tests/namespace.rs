@@ -369,7 +369,7 @@ fn exported_symbols_must_be_public_languages_with_distinct_names() {
     );
     assert!(
         fx.load_err("lang.axl", &["not_a_language"])
-            .contains("expected an generate.language")
+            .contains("expected a generate.language")
     );
     assert!(
         fx.load_err("lang.axl", &["lang", "other"])

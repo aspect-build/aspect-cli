@@ -48,7 +48,7 @@ pub const MAP_KIND: &str = "core/map-kind";
 pub const EXTRACT: &str = "core/extract";
 /// A `fix` callback's edit cannot be applied.
 pub const FIX_EDIT: &str = "core/fix-edit";
-/// A generated rule sets an attribute its kind merges to an `generate.Glob`,
+/// A generated rule sets an attribute its kind merges to a `generate.Glob`,
 /// from a language not declared with `generates_globs`.
 pub const UNDECLARED_GLOB: &str = "core/undeclared-glob";
 /// A callback names an invalid label.

@@ -1,4 +1,4 @@
-"""A `sym_lib` in `a` and `b` providing `<dir>/lib`, re-exported through deferred providers (`ctx.targets.provide` with an `generate.Import`), and a `sym_consumer` and a `sym_lib` at the root importing what they provide.
+"""A `sym_lib` in `a` and `b` providing `<dir>/lib`, re-exported through deferred providers (`ctx.targets.provide` with a `generate.Import`), and a `sym_consumer` and a `sym_lib` at the root importing what they provide.
 
 Each deferred provider is resolved in its own directory's scope, so `//c`'s `resolve` directive applies to every importer of `scoped`. A single import whose nearest deferred provider resolves to nothing falls through to the next; one that resolves only to the importer resolves to nothing."""
 

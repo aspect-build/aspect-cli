@@ -23,7 +23,7 @@ Recorded 2026-12-01 and 2026-12-02 on branch `orion-perf` with
 - **Orion**: `orion-parity tier2 bench-orion`: the case's Gazelle arguments
   translated as the parity harness translates them, run through `orion_core::run`
   with the default worker count and a persistent extraction cache, which is what
-  `ctx.aspect.orion.run` runs for `aspect generate`. The CLI task itself cannot
+  `ctx.aspect.generate.run` runs for `aspect generate`. The CLI task itself cannot
   express these invocations (see "What `aspect generate` lacks" below), so its own
   overhead is measured apart.
 - **Scenarios**: `regenerate` (every generated rule removed) and `noop` (the pinned
@@ -157,7 +157,7 @@ measured with cargo's `release` profile (opt-level "z"), noted as such.
 | Extension files loaded in parallel (`9bdab7af1`) | files evaluated one at a time; the first waited 1.6 ms for the globals' first-touch page faults | publish-to-bcr load stage 7.7 ms, cold 35.8 ms | 5.0 ms, 32.3 ms |
 | cc's header index as JSON text (`e6a348940`) | a 32,569-entry dict literal parsed and compiled on every gazelle-v2 run, cc disabled or not | pflow 107 MB, vitruvian-core 187 MB | 100 MB, 176 MB |
 | A worker per directory (`2cfdaa2ef`) | a worker's heap held four directories' callback allocations | cockroach 464 MB, michelangelo 141 MB | 433 MB, 124 MB, wall unchanged |
-| `orion.data_file` for cc's index (`a9cf48114`) | the decoded index held by every run that loads cc | pflow 94 MB, michelangelo 124 MB; pflow load stage 27 ms | 81-85 MB, 116 MB; 9 ms |
+| `generate.data_file` for cc's index (`a9cf48114`) | the decoded index held by every run that loads cc | pflow 94 MB, michelangelo 124 MB; pflow load stage 27 ms | 81-85 MB, 116 MB; 9 ms |
 | At most eight threads by default (`19de83fe8`) | threads past eight added memory, not speed | cockroach 0.65 s, 426 MB (12 threads) | 0.61 s, 384 MB |
 | Generation takes the BUILD file (`806b142e7`) | each updated directory's parsed file held twice, the walk's copy unread after generation | cockroach peak live 223 MB, 383 MB RSS | 188 MB, 358 MB |
 
@@ -395,7 +395,7 @@ target/profiling/orion-parity tier2 bench --repo cockroachdb-cockroach --runs 1 
 target/profiling/orion-parity tier2 bench --repo cockroachdb-cockroach --runs 1 \
   --tool orion --jobs 4 --out /tmp/ck4.jsonl  # another worker count
 python3 -I orion/parity/perf/summarize.py /tmp/ck.jsonl
-ORION_TIMINGS=1 aspect generate                # the report from the CLI
+ASPECT_GENERATE_TIMINGS=1 aspect generate                # the report from the CLI
 ```
 
 The reference binaries come from `orion/parity/reference/build.sh` (or

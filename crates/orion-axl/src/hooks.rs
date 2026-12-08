@@ -25,7 +25,7 @@
 //!   [`crate::view::FileEdit`]); `ctx.should_fix` says whether destructive
 //!   fixes are allowed. It also reads `ctx.rel`, `ctx.config` and `ctx.data`.
 //! - `imports(ctx, rule)` reports how other rules may import `rule`, a rule of
-//!   one of the language's kinds, with an `generate.Indexed`, or None when it
+//!   one of the language's kinds, with a `generate.Indexed`, or None when it
 //!   cannot be imported.
 //! - `resolve(ctx, rule)` sets the resolve attributes of a generated rule with
 //!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate_rules`
@@ -36,7 +36,7 @@
 //! - `skip(ctx, imp)`, `fallback(ctx, imp)` and `find(ctx, lang, imp)` are
 //!   steps of the resolution chain, called from AXL (`ctx.language.skip`,
 //!   `ctx.language.fallback`, `ctx.finders`), never by the core directly.
-//!   `find` gets the language asking and an `generate.ImportSpec`, and returns
+//!   `find` gets the language asking and a `generate.ImportSpec`, and returns
 //!   `generate.FindResult`s.
 //! - `on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)` run once per
 //!   run: before the walk, before resolution, and after the files are
@@ -48,7 +48,7 @@
 //!   them once it has resolved every rule; `on_finish` can put a line such
 //!   as gazelle_cc's `Found N error(s):` before them.
 //!
-//! The `imports`, `resolve` and `find` ctx is an `generate.RuleContext`:
+//! The `imports`, `resolve` and `find` ctx is a `generate.RuleContext`:
 //! `ctx.rel`, `ctx.config`, `ctx.data`, `ctx.label` (the rule's label),
 //! `ctx.files` (the regular files of its package) and `ctx.language` (the
 //! language's `name` and its `skip` and `fallback` callbacks, or None), with
@@ -745,7 +745,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// absolute labels, in index order. A result whose `self_import` is True
     /// is the rule being resolved, or one embedding it.
     ///
-    /// A deferred provider (`ctx.targets.provide` with an `generate.Import`)
+    /// A deferred provider (`ctx.targets.provide` with a `generate.Import`)
     /// is replaced by the rules its import resolves to in the directory
     /// that declared it. With `multiple`, every provider counts, each label
     /// once. Without, for an import of one rule, the rules that provide it
@@ -817,7 +817,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// the merge left its value as it is (`"attr"` or `"rule"` for a
     /// `# keep`, `"value"` for a value it cannot merge, as
     /// `rule.ownership` says, or None when the kind does not merge the
-    /// attribute), and `value`, the value as merged, an `generate.Expr`;
+    /// attribute), and `value`, the value as merged, a `generate.Expr`;
     /// `self_import` is set as `ctx.find` sets it. An import another symbol
     /// of the rule keeps is not lacking.
     fn find_lacking<'v>(
@@ -1289,7 +1289,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                     language,
                     Hook::Imports,
                     format!(
-                        "imports returned `{}`; return an generate.Indexed or None",
+                        "imports returned `{}`; return a generate.Indexed or None",
                         v.get_type()
                     ),
                 )),

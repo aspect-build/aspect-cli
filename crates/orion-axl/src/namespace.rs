@@ -339,7 +339,7 @@ fn generate_members(builder: &mut GlobalsBuilder) {
         })
     }
 
-    /// `select(branches)` as an attribute value, an `generate.Select`: each key
+    /// `select(branches)` as an attribute value, a `generate.Select`: each key
     /// a condition label, each value what the attribute takes under it.
     /// Concatenate it with lists and other selects with `+`.
     #[allow(non_snake_case)]
@@ -361,7 +361,7 @@ fn generate_members(builder: &mut GlobalsBuilder) {
     }
 
     /// `glob(include, exclude = exclude, allow_empty = allow_empty)` as a
-    /// whole attribute value, an `generate.Glob`, written with its patterns
+    /// whole attribute value, a `generate.Glob`, written with its patterns
     /// sorted and `allow_empty` only when True. `include` must have a
     /// pattern, and every pattern must be one Bazel accepts. An attribute
     /// the language's kinds merge may be set to one only by a language

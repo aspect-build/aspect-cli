@@ -33,7 +33,7 @@
 //! directive values), `ctx.data` (what its `configure` callbacks derived,
 //! the directory's frozen layer, see [`crate::data`]), `ctx.files` (`regular`,
 //! `subdirs` and `generated` file names, and `build_file_name`),
-//! `ctx.build_file` (an `generate.BuildFile`, or None when the directory has no
+//! `ctx.build_file` (a `generate.BuildFile`, or None when the directory has no
 //! BUILD file), `ctx.sources.<group>` (a list of
 //! sources, each with `.path` and `.extracted`, a struct of the language's
 //! extraction results by key, each None where the extraction did not run;
@@ -266,7 +266,7 @@ pub struct GlobAttr {
 }
 
 impl AttrValue {
-    /// Whether the value holds an `generate.Import` placeholder.
+    /// Whether the value holds a `generate.Import` placeholder.
     pub fn has_import(&self) -> bool {
         match self {
             AttrValue::Import(_) => true,
@@ -279,7 +279,7 @@ impl AttrValue {
         }
     }
 
-    /// Whether the value holds an `generate.Glob` other than as itself: in a
+    /// Whether the value holds a `generate.Glob` other than as itself: in a
     /// list, dict, select or concatenation.
     pub fn has_nested_glob(&self) -> bool {
         fn any_glob(v: &AttrValue) -> bool {
@@ -540,7 +540,7 @@ pub(crate) fn frozen_data<'v>(heap: Heap<'v>, data: &Data, language: &str) -> Va
     data.frozen(heap)
 }
 
-/// `build_file` as `ctx.build_file`: an `generate.BuildFile`, or None.
+/// `build_file` as `ctx.build_file`: a `generate.BuildFile`, or None.
 pub(crate) fn alloc_build_file<'v>(
     heap: Heap<'v>,
     build_file: &Option<Arc<BuildFileView>>,
@@ -1105,7 +1105,7 @@ impl Targets {
     fn of<'v>(value: Value<'v>) -> &'v Targets {
         value
             .downcast_ref::<Targets>()
-            .expect("generate.Targets methods are called on an generate.Targets")
+            .expect("generate.Targets methods are called on a generate.Targets")
     }
 
     fn check_kind(&self, kind: &str) -> anyhow::Result<()> {
@@ -1217,7 +1217,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                         .map_err(|e| anyhow::anyhow!("rule `{name}`, {what} `{key}`: {e}"))?;
                     if what == "attribute" && converted.has_nested_glob() {
                         anyhow::bail!(
-                            "rule `{name}`, attribute `{key}`: an generate.Glob must be the whole value"
+                            "rule `{name}`, attribute `{key}`: a generate.Glob must be the whole value"
                         );
                     }
                     Ok((key, converted))
@@ -1249,7 +1249,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// is the name of a file or target of the directory (a name starting
     /// with `@` but holding no `//`, such as `@icons/logo.svg`, is a file),
     /// an absolute label (`//pkg:name` or `@repo//pkg:name`) of a target of
-    /// any package, or an `generate.Import`: a deferred provider, which
+    /// any package, or a `generate.Import`: a deferred provider, which
     /// provides whatever the import resolves to, resolved once for every
     /// importer in this directory's scope, its `resolve` directives
     /// applying, through the index of this language (see `ctx.find`). An
@@ -1270,7 +1270,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             Provider::Import(imp.clone())
         } else {
             anyhow::bail!(
-                "ctx.targets.provide: the provider is a `{}`, not a name, a label or an `generate.Import`",
+                "ctx.targets.provide: the provider is a `{}`, not a name, a label or a `generate.Import`",
                 provider.get_type()
             );
         };

@@ -6,7 +6,7 @@
 //! else from the module root, never outside it), and the file must exist then;
 //! nothing is read. [`load`](crate::load) lists the file among the extension
 //! files, so watch mode loads the languages again when it changes. The value,
-//! an `generate.DataFile`, is frozen with the module and shared by every worker:
+//! a `generate.DataFile`, is frozen with the module and shared by every worker:
 //! its `json()` reads and decodes the file on the first call, on whichever
 //! thread makes it, and every later call returns the same frozen value. A run
 //! that never calls it never reads the file.
@@ -130,7 +130,7 @@ fn data_file_methods(registry: &mut MethodsBuilder) {
     fn json<'v>(this: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
         let file = this
             .downcast_ref::<DataFile>()
-            .expect("generate.DataFile methods are called on an generate.DataFile");
+            .expect("generate.DataFile methods are called on a generate.DataFile");
         let decoded = file
             .json
             .get_or_init(|| decode(&file.path).map_err(|e| format!("{e:#}")))

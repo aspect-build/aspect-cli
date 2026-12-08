@@ -6,9 +6,9 @@
 //! a file is an [`ExprValue`], its expression verbatim; `rule.attr(key)` hands
 //! a callback the plain value when the expression is a literal (a string, an
 //! int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
-//! literals) and an `generate.Expr` otherwise, while `rule.expr(key)` always hands
+//! literals) and a `generate.Expr` otherwise, while `rule.expr(key)` always hands
 //! back the expression; `rule.args` gives the positional arguments the same
-//! way. An `generate.Expr` used as an attribute value of a
+//! way. A `generate.Expr` used as an attribute value of a
 //! generated rule is copied into the BUILD file unchanged, comments included,
 //! as Gazelle does when an extension copies an attribute of an existing rule.
 //!
@@ -141,11 +141,11 @@ impl ExprValue {
 impl<'v> StarlarkValue<'v> for ExprValue {
     /// `source` is the expression as written; `literal` its plain value when
     /// it is a literal, else None; `list` the entries of a list expression,
-    /// each a plain value or an `generate.Expr` as `rule.attr` gives them, else
+    /// each a plain value or a `generate.Expr` as `rule.attr` gives them, else
     /// None; `glob` a struct of `patterns` and `excludes` when it is a
     /// `glob(...)` call, else None; `concat` the two operands of a `+`, as
     /// `generate.Expr`s, else None; `paren` the expression inside parentheses,
-    /// as an `generate.Expr`, else None; `keep` whether the expression itself is
+    /// as a `generate.Expr`, else None; `keep` whether the expression itself is
     /// marked `# keep` (see [`crate::ownership`]).
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
@@ -359,7 +359,7 @@ impl BuildFile {
     fn of<'v>(value: Value<'v>) -> &'v BuildFile {
         value
             .downcast_ref::<BuildFile>()
-            .expect("generate.BuildFile methods are called on an generate.BuildFile")
+            .expect("generate.BuildFile methods are called on a generate.BuildFile")
     }
 }
 
@@ -449,7 +449,7 @@ impl Load {
     fn edit(value: Value, f: impl FnOnce(usize) -> FileEdit) -> anyhow::Result<NoneType> {
         let this = value
             .downcast_ref::<Load>()
-            .expect("generate.Load methods are called on an generate.Load");
+            .expect("generate.Load methods are called on a generate.Load");
         let edits = fix_edits(&this.edits, "the load")?;
         edits.lock().unwrap().push(f(this.pos));
         Ok(NoneType)
@@ -483,7 +483,7 @@ fn load_methods(registry: &mut MethodsBuilder) {
 /// Attribute values a `resolve` callback set, in call order.
 pub(crate) type Edits = Arc<Mutex<Vec<(String, AttrValue)>>>;
 
-/// How an `generate.Rule` may change.
+/// How a `generate.Rule` may change.
 #[derive(Debug, Clone)]
 pub(crate) enum RuleEdit {
     /// It may not.
@@ -591,7 +591,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// The expression of attribute `key`, verbatim, as an `generate.Expr`, or
+    /// The expression of attribute `key`, verbatim, as a `generate.Expr`, or
     /// None when the rule has no such attribute. A value a callback set has no
     /// expression and comes back plain.
     fn expr<'v>(
@@ -613,7 +613,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
     /// or None when the rule has no such attribute: a struct of `state` (`"owned"`,
     /// `"partial"`, `"kept"` or `"unmanaged"`), `kept_by` (why a kept value is
     /// kept: `"attr"`, `"rule"` or `"value"`, else None) and `kept_entries`
-    /// (the entries marked `# keep`, each a plain value or an `generate.Expr`).
+    /// (the entries marked `# keep`, each a plain value or a `generate.Expr`).
     /// See [`crate::ownership`].
     fn ownership<'v>(
         this: Value<'v>,
@@ -734,7 +734,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         let this = Rule::of(this);
         let dst = dst
             .downcast_ref::<Rule>()
-            .ok_or_else(|| anyhow::anyhow!("squash_into: `dst` is not an generate.Rule"))?;
+            .ok_or_else(|| anyhow::anyhow!("squash_into: `dst` is not a generate.Rule"))?;
         let (RuleEdit::Fix(edits, src), RuleEdit::Fix(dst_edits, dst)) = (&this.edit, &dst.edit)
         else {
             anyhow::bail!(
@@ -759,12 +759,12 @@ impl Rule {
     fn of<'v>(value: Value<'v>) -> &'v Rule {
         value
             .downcast_ref::<Rule>()
-            .expect("generate.Rule methods are called on an generate.Rule")
+            .expect("generate.Rule methods are called on a generate.Rule")
     }
 }
 
 /// `value` as a Starlark value on `heap`. An expression read from a file
-/// becomes its plain value when it is a literal, and an `generate.Expr`
+/// becomes its plain value when it is a literal, and a `generate.Expr`
 /// otherwise.
 pub fn alloc_value<'v>(heap: Heap<'v>, value: &AttrValue) -> Value<'v> {
     match value {

@@ -1,7 +1,7 @@
 //! Drivers: the AXL function that composes the core's stages into a run.
 //!
 //! The core implements [`Pipeline`], one method per stage, each parallel
-//! inside; a driver gets it as an `generate.Run` and calls the stages in its
+//! inside; a driver gets it as a `generate.Run` and calls the stages in its
 //! own order. `aspect generate` and the parity harness run the same default
 //! driver, `fix_update` of `@aspect//generate/driver.axl` (Gazelle v2's fix-update);
 //! a driver of its own ([`Driver::File`]) can put stages between the core's,
@@ -316,7 +316,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
         done(pipeline(this, eval).on_finish())
     }
 
-    /// The BUILD file of `dir` as the run has it now, an `generate.BuildFile`,
+    /// The BUILD file of `dir` as the run has it now, a `generate.BuildFile`,
     /// or None when there is none.
     fn build_file<'v>(
         this: Value<'v>,

@@ -471,7 +471,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
         _add_ts_proto_rules(ctx, cfg, state)
 
 def _matching_files(files: list[str]) -> typing.Callable:
-    """`expandGlob` over `files`: a function of an `generate.Expr`'s `glob` giving the files it matches, as doublestar matches its patterns and excludes."""
+    """`expandGlob` over `files`: a function of a `generate.Expr`'s `glob` giving the files it matches, as doublestar matches its patterns and excludes."""
 
     def expand(g):
         return [f for f in files if [p for p in g.patterns if generate.glob.matches(p, f)] and not [p for p in g.excludes if generate.glob.matches(p, f)]]
@@ -479,7 +479,7 @@ def _matching_files(files: list[str]) -> typing.Callable:
     return expand
 
 def _bazel_glob(ctx) -> typing.Callable:
-    """A function of an `generate.Expr`'s `glob` giving the files Bazel's `glob()` expands it to in the package (`ctx.glob`): its whole tree, a subdirectory with no BUILD file included, or None for a pattern Bazel rejects."""
+    """A function of a `generate.Expr`'s `glob` giving the files Bazel's `glob()` expands it to in the package (`ctx.glob`): its whole tree, a subdirectory with no BUILD file included, or None for a pattern Bazel rejects."""
     return lambda g: ctx.glob(g.patterns, exclude = g.excludes)
 
 def _expand_srcs(value: typing.Any, expand_glob: typing.Callable) -> list[str] | None:
@@ -715,7 +715,7 @@ def _keeps_file(ctx: generate.GenerateRulesContext, existing: generate.Rule | No
     return False
 
 def _value_entries(value: typing.Any) -> tuple:
-    """`(strings, globs, readable)`: the strings and the `glob()` calls (each an `generate.Expr`'s `glob`) of an attribute's value as `rule.expr` gives it (an `generate.Expr`, a plain value a callback set, or None), through lists, `+` and parentheses. `readable` is False when it holds anything else, such as a name, a `select()` or another call."""
+    """`(strings, globs, readable)`: the strings and the `glob()` calls (each a `generate.Expr`'s `glob`) of an attribute's value as `rule.expr` gives it (a `generate.Expr`, a plain value a callback set, or None), through lists, `+` and parentheses. `readable` is False when it holds anything else, such as a name, a `select()` or another call."""
     strings = []
     globs = []
     work = [value] if value != None else []

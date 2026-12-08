@@ -55,7 +55,7 @@ impl Fixture {
     }
 }
 
-/// The source of a file exporting `lang`, an `generate.language` named "lang"
+/// The source of a file exporting `lang`, a `generate.language` named "lang"
 /// with `kwargs` besides its name, after `preamble`.
 pub(crate) fn language_file(preamble: &str, kwargs: &str) -> String {
     format!(

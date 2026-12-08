@@ -4,7 +4,7 @@
 //! apparent names, the directories to update and the walk mode) and calls
 //! the driver the options name, by default `fix_update` of
 //! `@aspect//generate/driver.axl`, Gazelle v2's fix-update. The driver gets the run as
-//! an `generate.Run` ([`orion_axl::Pipeline`]), whose stages are:
+//! a `generate.Run` ([`orion_axl::Pipeline`]), whose stages are:
 //!
 //! 1. **Walk** the repository ([`crate::walk`]), configuring each visited
 //!    directory with the core's directives.
@@ -3940,7 +3940,7 @@ fn generate_langs(
                                 &lang.spec.name,
                                 failure::UNDECLARED_GLOB,
                                 format!(
-                                    ": rule {:?} of kind {:?}: attribute {k:?}, which the kind merges, is an generate.Glob; declare the language with generates_globs = True",
+                                    ": rule {:?} of kind {:?}: attribute {k:?}, which the kind merges, is a generate.Glob; declare the language with generates_globs = True",
                                     t.name, t.kind
                                 ),
                             ));

@@ -701,7 +701,7 @@ lang = generate.language(
     assert_eq!(out.exit_code, 1);
     assert_eq!(
         out.stderr,
-        "generate: : critical: lang: rule \"lib\" of kind \"glob_lib\": attribute \"srcs\", which the kind merges, is an generate.Glob; declare the language with generates_globs = True\n"
+        "generate: : critical: lang: rule \"lib\" of kind \"glob_lib\": attribute \"srcs\", which the kind merges, is a generate.Glob; declare the language with generates_globs = True\n"
     );
     assert!(!root.join("BUILD.bazel").exists());
     let (_dir, specs) = inline_language(&src("\n    generates_globs = True,"));

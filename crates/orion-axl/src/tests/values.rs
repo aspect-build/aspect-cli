@@ -169,11 +169,11 @@ def _generate_rules(ctx):
         ),
         (
             "in_list",
-            "rule `n`, attribute `srcs`: an generate.Glob must be the whole value",
+            "rule `n`, attribute `srcs`: a generate.Glob must be the whole value",
         ),
         (
             "in_select",
-            "rule `n`, attribute `srcs`: an generate.Glob must be the whole value",
+            "rule `n`, attribute `srcs`: a generate.Glob must be the whole value",
         ),
     ] {
         let err = run(rel).unwrap_err();

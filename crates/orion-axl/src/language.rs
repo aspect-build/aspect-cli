@@ -207,7 +207,7 @@ impl LanguageSpec {
     pub fn from_value(value: &OwnedFrozenValue) -> anyhow::Result<Self> {
         let Some(language) = value.value().downcast_ref::<FrozenLanguage>() else {
             anyhow::bail!(
-                "expected an generate.language(...) value, got `{}`",
+                "expected a generate.language(...) value, got `{}`",
                 value.value().get_type()
             );
         };
