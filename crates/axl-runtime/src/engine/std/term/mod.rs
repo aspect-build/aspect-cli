@@ -1722,29 +1722,11 @@ mod tests {
     /// (`release_all` with a `LentQuiet` still held, its lend never ended)
     /// gives back the output held meanwhile: what the CLI wrote then
     /// reaches the terminal, and fd 1 is the terminal again. Run in a
-    /// process of its own (this test binary again), its fds 1 and 2 a pty.
+    /// process of its own (`assert_passes_in_own_process!`), its fds 1 and
+    /// 2 a pty.
     #[test]
     fn a_forced_exit_gives_back_the_output_held_while_lent() {
-        const CHILD: &str = "ASPECT_TERM_LENT_EXIT_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::std::term::tests::a_forced_exit_gives_back_the_output_held_while_lent",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let pty = private_pty();
         // SAFETY: fds 1 and 2 of this process alone made the pty's slave,
         // kept to put back for what the test says.
@@ -1799,30 +1781,11 @@ mod tests {
 
     /// A crash while a program has the terminal lent (no screen held) puts
     /// fds 1 and 2 back on the terminal, so its report reaches it rather
-    /// than the capture's pipe. Run in a process of its own (this test
-    /// binary again), its fds 1 and 2 a pty.
+    /// than the capture's pipe. Run in a process of its own
+    /// (`assert_passes_in_own_process!`), its fds 1 and 2 a pty.
     #[test]
     fn a_crash_while_lent_puts_the_terminal_back() {
-        const CHILD: &str = "ASPECT_TERM_LENT_CRASH_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::std::term::tests::a_crash_while_lent_puts_the_terminal_back",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let pty = private_pty();
         // SAFETY: fds 1 and 2 of this process alone made the pty's slave,
         // kept to put back for what the test says.
