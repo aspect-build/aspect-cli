@@ -357,9 +357,10 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
      patterns, matched as go-git matches them, and an entry they exclude is not
      listed); the option's own default stays off, Gazelle's. The harness sets it
      per reference, so parity is unchanged: on for aspect-gazelle's cases (unless
-     `-gitignore=false`), off for Gazelle's. `aspect setup generate` notes the
-     difference for a Gazelle target and turns it off for a target that runs
-     aspect-gazelle's runner whose arguments pass `-gitignore=false`. In a watch session a change to a
+     `-gitignore=false`), off for Gazelle's. `aspect setup generate` turns it off
+     (`--gitignore=false`) for a target whose arguments pass `-gitignore=false`, and
+     otherwise notes the difference unless the target runs aspect-gazelle's runner,
+     which honours `.gitignore` files too. In a watch session a change to a
      `.gitignore` lists its directory again, and the directories below it when the
      patterns in effect changed; a rescan finds a new one (`crates/orion-core/tests/watch.rs`).
    - **Decided: `.gitignore` applies only to files git does not track**, as git
