@@ -101,8 +101,8 @@ impl AutoUse {
         features: true,
     };
 
-    /// Whether the dependency's `MODULE.aspect` has anything the workspace
-    /// takes, and so needs reading.
+    /// Whether the workspace takes anything from the dependency's
+    /// `MODULE.aspect`, and so has to read it.
     pub fn any(self) -> bool {
         self.tasks || self.features
     }

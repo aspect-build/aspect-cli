@@ -216,7 +216,7 @@ def sanitize_module_name(name: str) -> str:
 
 def fetch_module_aspect(ctx: TaskContext, owner: str, repo: str, tag: str) -> str:
     """The module's `MODULE.aspect` at `tag`, or "" when it has none."""
-    url = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/" + tag + "/MODULE.aspect"
+    url = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + tag + "/MODULE.aspect"
     response = ctx.http().get(url = url, headers = {"User-Agent": "AXL-CLI"}).block()
 
     if response.status == 404:
