@@ -477,9 +477,10 @@ const FULL: Preset = Preset {
     tip: tip_line!(""),
 };
 
-/// `full` with an emoji on each line, on a terminal: `→ 🎬 Running`, a
-/// phase line set off by a blank line with its emoji inside the highlight,
-/// `→ ✅ Passed`. Its log groups take the titles every preset shares
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build · Building`,
+/// `→ ❌ Failed`), a phase line set off by a blank line with its emoji
+/// inside the highlight. Its log groups take the titles every preset shares
 /// ([`group_header`]). On Buildkite, as under every preset, a phase that
 /// runs Bazel and the outcome open expanded (`+++`); the markers are the
 /// runtime's, not the templates'.
@@ -1657,7 +1658,9 @@ mod tests {
         minijinja::context! { text => t }
     }
 
-    /// `emoji` on a terminal: `full` with an emoji on each line.
+    /// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+    /// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build · Building`,
+    /// `→ ❌ Failed`).
     #[test]
     fn emoji_renders_its_terminal_lines() {
         let c = console("emoji", &Overrides::default(), false);
@@ -1704,7 +1707,8 @@ mod tests {
         }
     }
 
-    /// A phase's render context, with an emoji, for [`with_group_title`].
+    /// A phase's render context, with an emoji, passed through
+    /// [`with_group_title`].
     fn phase_title_context(github: bool) -> JinjaValue {
         with_group_title(
             minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" },
@@ -1712,7 +1716,7 @@ mod tests {
         )
     }
 
-    /// A task's own section's render context, with an icon, for
+    /// A task's own section's render context, with an icon, passed through
     /// [`with_group_title`].
     fn section_title_context(github: bool) -> JinjaValue {
         with_group_title(

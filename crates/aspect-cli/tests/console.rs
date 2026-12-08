@@ -875,7 +875,9 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
 
-/// `emoji` on a terminal: `full` with an emoji on each line.
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build · Building`,
+/// `→ ❌ Failed`).
 #[test]
 fn emoji_lays_out_a_terminal_with_emojis() {
     let output = run(

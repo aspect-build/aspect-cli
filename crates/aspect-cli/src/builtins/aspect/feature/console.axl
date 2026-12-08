@@ -165,8 +165,9 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` is `full` with an emoji on each terminal line (`→ 🎬 Running`,
-`→ ✅ Passed`); on CI its groups take the titles every preset shares.
+`emoji` on a terminal is the arrow layout, with an emoji on the header,
+phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build · Building`,
+`→ ❌ Failed`); on CI its groups take the titles every preset shares.
 
 `answer` is for a small task whose output is its answer (`aspect auth
 status`, `aspect history list`): `full`'s banner, no header, phase or
@@ -498,8 +499,8 @@ Console = feature(
             default = "full",
             description = "Built-in terminal layout: 'full' (the banner, the header, each phase's " +
                           "heading and its updates, and the verdict with its phase breakdown, " +
-                          "without emojis; default), 'emoji' (full with an emoji on each " +
-                          "terminal line), 'compact' (the verdict alone, " +
+                          "without emojis; default), 'emoji' (the arrow layout, with an emoji " +
+                          "on the header, phase and verdict lines), 'compact' (the verdict alone, " +
                           "on one line with no phase breakdown), 'agent' (compact without " +
                           "emojis; the default under a coding agent unless this is set on the " +
                           "command line or in config.axl), 'answer' (the banner, and the verdict and " +
