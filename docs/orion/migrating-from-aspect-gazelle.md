@@ -516,8 +516,8 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
    whose `command` is `fix`. A language a module declares from a file an
    `aspect_gazelle` rule's `extensions` lists (or another rule's
-   `ORION_EXTENSIONS` in its `env`: paths, or `$(rootpath <label>)` in the
-   prebuilt module's `aspect_gazelle_runner`, which alone expands its `env`),
+   `ORION_EXTENSIONS` in its `env`: paths, or `$(rootpath <label>)` and the like
+   in the prebuilt module's `aspect_gazelle_runner`, which alone expands its `env`),
    rewritten in place, counts as one the rule
    runs, where the rule lists aspect-gazelle's `orion` language or else after its
    other languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
@@ -653,7 +653,9 @@ rule exactly as Bazel and the generator do:
   of a rule other than an `alias` or a one-source `filegroup`;
 - an `ORION_EXTENSIONS` entry aspect-gazelle's runner reads as no file: an empty
   one, one with spaces around it, or a `$(...)` that the rule passes unexpanded
-  (all but the prebuilt module's `aspect_gazelle_runner` do);
+  (all but the prebuilt module's `aspect_gazelle_runner` do). In that rule, an
+  entry with a `$(...)` must be all one `$(rootpath <label>)`,
+  `$(execpath <label>)` or `$(location <label>)`;
 - `extensions` of an `aspect_gazelle` loaded from
   `@aspect_gazelle_runner//:def.bzl`, which never loads them: aspect-gazelle's
   source runner module passes them on as unexpanded `$(rootpath ...)` text, a
