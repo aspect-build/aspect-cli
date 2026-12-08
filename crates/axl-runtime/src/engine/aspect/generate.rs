@@ -416,8 +416,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// writes nothing, when the target is no Gazelle rule setup reads, its
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
-    /// root BUILD file or `MODULE.aspect` does not parse, or either cannot
-    /// be written (see [`write_all`]).
+    /// root BUILD file or `MODULE.aspect` cannot be read or does not parse,
+    /// or either cannot be written (see [`write_all`]).
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
@@ -521,7 +521,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             let rel = AXL_MODULE_FILE;
             let path = env.aspect_root_dir.join(rel);
             let text = if path.is_file() {
-                std::fs::read_to_string(&path)?
+                read_text(&path)?
             } else {
                 String::new()
             };
@@ -539,7 +539,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 .clone();
             let path = root.join(&rel);
             let text = if path.is_file() {
-                std::fs::read_to_string(&path)?
+                read_text(&path)?
             } else {
                 String::new()
             };
@@ -722,106 +722,61 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
     )
 }
 
-/// Writes each of `writes`, a file's path and its new text, or none: each
-/// text goes to a new file beside the file it replaces (see [`stage`]),
-/// which takes its place by a rename once every text is written, so a
-/// failure (a file that exists but cannot be opened for writing, such as a
-/// read-only one, a directory where no file can be made, or a full disk)
-/// leaves every file as it was. Only a failed rename, after the first, can
-/// leave some written, and only a process killed before its renames leaves
-/// a staged file behind. A symbolic link keeps pointing at the file whose
-/// text it replaces.
+/// Writes each of `writes`, a file's path and its new text, in place, as
+/// `aspect generate` writes BUILD files, so a file keeps its owner, group,
+/// permissions, hard links, ACLs and extended attributes, and a symbolic
+/// link keeps leading to its file, which takes the text. Every file is
+/// opened for writing first, a missing one created empty, and when one
+/// cannot be (such as a read-only file, a directory, or a file in a
+/// directory where none can be made), nothing is written and the files
+/// created are removed. A failure while writing, such as a full disk, can
+/// leave the files before it written and the one it was writing cut short.
 fn write_all(writes: &[(PathBuf, String)]) -> anyhow::Result<()> {
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let remove = |staged: &[(PathBuf, PathBuf)]| {
-        for (tmp, _) in staged {
-            let _ = std::fs::remove_file(tmp);
-        }
-    };
-    for (path, text) in writes {
-        match stage(path, text) {
-            Ok(s) => staged.push(s),
+    let mut files = Vec::new();
+    let mut created = Vec::new();
+    for (path, _) in writes {
+        match open_for_writing(path) {
+            Ok((file, new)) => {
+                if new {
+                    created.push(path);
+                }
+                files.push(file);
+            }
             Err(e) => {
-                remove(&staged);
+                for p in created {
+                    let _ = std::fs::remove_file(p);
+                }
                 anyhow::bail!("writing {}: {e}", path.display());
             }
         }
     }
-    for (i, (tmp, target)) in staged.iter().enumerate() {
-        if let Err(e) = std::fs::rename(tmp, target) {
-            remove(&staged[i..]);
-            anyhow::bail!("writing {}: {e}", target.display());
-        }
+    for ((path, text), mut file) in writes.iter().zip(files) {
+        file.set_len(0)
+            .and_then(|()| file.write_all(text.as_bytes()))
+            .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
     }
     Ok(())
 }
 
-/// Writes `text` to a new file beside `path`'s file (the file a symbolic
-/// link leads to; see [`create_beside`]), and returns the new file's path
-/// and the file's. The new file takes the file's permissions, and its owner
-/// and group as far as this user may give them (all of them as root, such
-/// as a container's user writing a checkout of the host's), or a new file's
-/// when there is none. Fails, leaving no new file, when the file exists but
-/// cannot be opened for writing, or the new file cannot be made or written.
-fn stage(path: &Path, text: &str) -> std::io::Result<(PathBuf, PathBuf)> {
-    use std::os::unix::fs::{MetadataExt, fchown};
-    let target = same_file(path);
-    let existing = match std::fs::metadata(&target) {
-        Ok(meta) => {
-            std::fs::OpenOptions::new().write(true).open(&target)?;
-            Some(meta)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    let (tmp, mut file) = create_beside(&target)?;
-    let written = file.write_all(text.as_bytes()).and_then(|()| {
-        let Some(meta) = &existing else {
-            return Ok(());
-        };
-        if fchown(&file, Some(meta.uid()), Some(meta.gid())).is_err() {
-            let _ = fchown(&file, None, Some(meta.gid()));
-        }
-        file.set_permissions(meta.permissions())
-    });
-    match written {
-        Ok(()) => Ok((tmp, target)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
-
-/// A new file beside `target`, with the permissions of a new file, and its
-/// path: hidden, named after `target` and this process, with the first of
-/// [`STAGE_ATTEMPTS`] numbers no file has taken, such as one a killed setup
-/// of an earlier process of this id left behind.
-fn create_beside(target: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut n = 0;
-    loop {
-        let mut name = std::ffi::OsString::from(".");
-        name.push(target.file_name().unwrap_or_default());
-        name.push(format!(".aspect-setup-{}-{n}", std::process::id()));
-        let tmp = target.with_file_name(name);
-        match std::fs::OpenOptions::new()
+/// `path`'s file opened for writing, as it is, or created empty when there
+/// is none, with whether it was created.
+fn open_for_writing(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => Ok((file, false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o666)
-            .open(&tmp)
-        {
-            Ok(file) => return Ok((tmp, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n + 1 < STAGE_ATTEMPTS => {
-                n += 1
-            }
-            Err(e) => return Err(e),
-        }
+            .open(path)
+            .map(|file| (file, true)),
+        Err(e) => Err(e),
     }
 }
 
-/// How many names [`create_beside`] tries.
-const STAGE_ATTEMPTS: u32 = 100;
+/// The text of the file `path`. Fails, naming the file, when it cannot be
+/// read or is not UTF-8.
+fn read_text(path: &Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))
+}
 
 /// `path` with symbolic links resolved, or as written when it does not
 /// resolve, so two paths of one file compare equal.
@@ -924,8 +879,9 @@ mod tests {
     }
 
     /// A file that cannot be opened for writing (here a directory, which no
-    /// user can write as a file) leaves every file as it was, makes none,
-    /// and leaves nothing beside them; the error names the file and why.
+    /// user can write as a file) leaves every file as it was and makes none:
+    /// the one made for a missing file before it is removed. The error names
+    /// the file and why.
     #[test]
     fn writes_every_file_or_none() {
         let tmp = tempfile::tempdir().unwrap();
@@ -961,61 +917,46 @@ mod tests {
         );
     }
 
-    /// A file replaced keeps its permissions, owner and group, and a symbolic
-    /// link to it, here in another directory, stays one, its file taking the
-    /// new text. The group differs from a new file's when this user has a
-    /// group other than the one a new file in the directory gets, and the
-    /// owner too when it runs as root.
+    /// A file is written in place, a shorter text replacing all of a longer
+    /// one: it stays the same file, so it keeps its permissions and a hard
+    /// link to it sees the new text, and a symbolic link to it, here in
+    /// another directory, stays one.
     #[test]
-    fn a_written_file_keeps_its_permissions_owner_and_links() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+    fn a_file_is_written_in_place() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("real")).unwrap();
-        let (file, link) = (
+        let (file, hard, link) = (
             tmp.path().join("real/BUILD.bazel"),
+            tmp.path().join("real/BUILD"),
             tmp.path().join("BUILD.bazel"),
         );
-        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&file, "old text\n").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let new_gid = std::fs::metadata(&file).unwrap().gid();
-        let id = |flag: &str| -> Vec<u32> {
-            let out = std::process::Command::new("id").arg(flag).output().unwrap();
-            String::from_utf8(out.stdout)
-                .unwrap()
-                .split_whitespace()
-                .map(|n| n.parse().unwrap())
-                .collect()
-        };
-        let other_gid = id("-G").into_iter().find(|g| *g != new_gid);
-        let root = id("-u") == [0];
-        chown(&file, root.then_some(1), other_gid.or(root.then_some(1))).unwrap();
-        let before = std::fs::metadata(&file).unwrap();
+        std::fs::hard_link(&file, &hard).unwrap();
         std::os::unix::fs::symlink("real/BUILD.bazel", &link).unwrap();
+        let before = std::fs::metadata(&file).unwrap();
         write_all(&[(link.clone(), "new\n".to_owned())]).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(&hard).unwrap(), "new\n");
         let after = std::fs::metadata(&file).unwrap();
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
         assert_eq!(after.permissions().mode() & 0o777, 0o640);
-        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
-        assert_eq!(listing(tmp.path()), ["BUILD.bazel", "real"]);
-        assert_eq!(listing(&tmp.path().join("real")), ["BUILD.bazel"]);
     }
 
-    /// A staged file a killed setup of an earlier process of this id left
-    /// behind takes no name a write needs, and stays as it was.
+    /// A file that cannot be read, here one that is not UTF-8, fails with an
+    /// error that names it.
     #[test]
-    fn a_write_steps_past_a_staged_file_left_behind() {
+    fn a_file_that_cannot_be_read_is_named() {
         let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("MODULE.aspect");
-        let left = format!(".MODULE.aspect.aspect-setup-{}-0", std::process::id());
-        std::fs::write(tmp.path().join(&left), "left\n").unwrap();
-        write_all(&[(file.clone(), "new\n".to_owned())]).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        let file = tmp.path().join("BUILD.bazel");
+        std::fs::write(&file, b"\xff\n").unwrap();
+        let cause = std::fs::read_to_string(&file).unwrap_err();
         assert_eq!(
-            std::fs::read_to_string(tmp.path().join(&left)).unwrap(),
-            "left\n"
+            read_text(&file).unwrap_err().to_string(),
+            format!("reading {}: {cause}", file.display())
         );
-        assert_eq!(listing(tmp.path()), [left.as_str(), "MODULE.aspect"]);
     }
 
     #[test]

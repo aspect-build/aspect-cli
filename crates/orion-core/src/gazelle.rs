@@ -242,7 +242,8 @@ pub fn split_label(label: &str) -> Result<(String, String)> {
 }
 
 /// The BUILD file of package `pkg`, by path from the root and parsed, or None
-/// when it has none. Fails when it does not parse.
+/// when it has none. Fails, naming the file, when it cannot be read (such as
+/// one that is not UTF-8) or does not parse.
 fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark::BazelFile)>> {
     for name in ["BUILD.bazel", "BUILD"] {
         let rel = if pkg.is_empty() {
@@ -252,7 +253,8 @@ fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark
         };
         let path = root.join(&rel);
         if path.is_file() {
-            let text = fs::read_to_string(&path)?;
+            let text = fs::read_to_string(&path)
+                .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
             let f =
                 bazel_starlark::parse(&rel, &text).map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
             return Ok(Some((rel, f)));
@@ -266,8 +268,8 @@ fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark
 /// sibling `name` is, which it makes when its `with_check` is `True`. An
 /// `aspect_gazelle` macro without a `name` is named `gazelle`, its default;
 /// a rule whose `name` is not literal is none. Fails when the package's
-/// BUILD file, or the `MODULE.bazel` that names this repository, does not
-/// parse, when no rule has the name, when an alias's `actual` or a macro's
+/// BUILD file, or the `MODULE.bazel` that names this repository, cannot be
+/// read or does not parse, when no rule has the name, when an alias's `actual` or a macro's
 /// `with_check` is not written out literally, and when an alias leads out of
 /// the package or back to itself.
 pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
@@ -627,7 +629,7 @@ enum Binary {
 /// own binary, the default of its `gazelle` and `gazelle_test` (an
 /// `aspect_gazelle_runner` runs aspect-gazelle's runner). Fails when a
 /// BUILD file it reads, or the `MODULE.bazel` that names this repository,
-/// does not parse.
+/// cannot be read or does not parse.
 fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
     let default = || Binary::Built {
         what: "bazel-gazelle's own binary".to_owned(),
@@ -896,7 +898,8 @@ enum Target {
 /// no such rule, the label names the source file at its package's path
 /// joined with its name, whether or not it exists. `main_names` is as
 /// [`in_main_repo`] caches it. Fails when a BUILD file it reads, or the
-/// `MODULE.bazel` that names this repository, does not parse.
+/// `MODULE.bazel` that names this repository, cannot be read or does not
+/// parse.
 fn follow(
     root: &Path,
     mut l: Label,
@@ -1117,7 +1120,7 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// when the target is not one of [`GAZELLE_RULES`], when its rule or the
 /// languages it runs cannot be read (see [`languages`]), when an extension
 /// is no label, or when a BUILD file an extension label is looked up in, or
-/// the `MODULE.bazel` its repository is, does not parse.
+/// the `MODULE.bazel` its repository is, cannot be read or does not parse.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -2331,6 +2334,36 @@ gazelle(name = "opaque_env", gazelle = "@multitool//tools/gazelle", env = {"ENAB
         );
         let err = migrate(root, "//:bad").unwrap_err().to_string();
         assert!(err.starts_with("bad/BUILD.bazel:"), "{err}");
+    }
+
+    /// A BUILD file that cannot be read, here one that is not UTF-8, fails
+    /// the migration with an error that names it: the target's own, or one a
+    /// label is looked up in.
+    #[test]
+    fn a_build_file_that_cannot_be_read_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(
+            root,
+            "BUILD.bazel",
+            "aspect_gazelle(name = \"gazelle\", languages = [\"js\"], extensions = [\"//ext:a.axl\"])\n",
+        );
+        for dir in ["ext", "pkg"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("ext/BUILD.bazel"), b"\xff\n").unwrap();
+        fs::write(root.join("pkg/BUILD"), b"\xff\n").unwrap();
+        for (target, file) in [
+            ("//:gazelle", "ext/BUILD.bazel"),
+            ("//pkg:gazelle", "pkg/BUILD"),
+        ] {
+            let read = fs::read_to_string(root.join(file)).unwrap_err();
+            assert_eq!(
+                migrate(root, target).unwrap_err().to_string(),
+                format!("reading {}: {read}", root.join(file).display())
+            );
+        }
     }
 
     #[test]

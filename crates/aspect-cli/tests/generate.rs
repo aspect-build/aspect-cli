@@ -890,6 +890,34 @@ fn setup_generate_writes_nothing_when_the_root_build_file_fails() {
     assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), Some(build)]);
 }
 
+/// A file setup cannot write, here a root `BUILD.bazel` that is a
+/// directory, stops it with an error that names the file and why, and leaves
+/// `MODULE.aspect` as it was, though its run order was worked out.
+#[test]
+fn setup_generate_writes_nothing_when_a_file_cannot_be_written() {
+    let mut files = vec![
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("MODULE.bazel", ""),
+        ("tools/BUILD.bazel", GAZELLE_BUILD),
+        ("BUILD.bazel/README", ""),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "generate", "//tools:gazelle"],
+        &["MODULE.aspect"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("/BUILD.bazel: Is a directory (os error 21)"),
+        "{out}"
+    );
+    assert!(out.contains("writing /"), "{out}");
+    assert_eq!(read, [Some(USE_VISIBILITY.to_owned())]);
+}
+
 #[test]
 fn languages_run_in_the_order_their_modules_are_declared() {
     let mut files = vec![(
