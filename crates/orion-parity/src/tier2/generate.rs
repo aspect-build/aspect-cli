@@ -1,4 +1,4 @@
-//! `tier2 configure`: the `aspect configure` task itself on each selected
+//! `tier2 generate`: the `aspect generate` task itself on each selected
 //! repository at its pinned commit, run as a user runs it, held to the
 //! repository's no-op expectation.
 //!
@@ -10,10 +10,10 @@
 //!    generator's order, as AXL module dependencies on the extensions under
 //!    `orion/extensions/` (Gazelle v2 cases with `visibility` first, as its
 //!    `gazelle_binary` always includes it);
-//! 2. `aspect setup configure <target>`, which moves the Gazelle target's
+//! 2. `aspect setup generate <target>`, which moves the Gazelle target's
 //!    arguments to root directives, unless the rule is recorded in
 //!    `invocations.json` because no BUILD file of the repository holds it;
-//! 3. `aspect configure --mode=diff` with the flags the migration leaves on
+//! 3. `aspect generate --mode=diff` with the flags the migration leaves on
 //!    the command line ([`orion_core::gazelle::migrate`]), such as `--fix`.
 //!
 //! The diff must be empty. When it is not, the root BUILD file gets the
@@ -219,9 +219,9 @@ impl Check<'_> {
                 None => {
                     let m = orion_core::gazelle::migrate(&root, &rec.target)?;
                     let (code, stdout, stderr) =
-                        self.cli(&root, &["setup", "configure", &rec.target])?;
+                        self.cli(&root, &["setup", "generate", &rec.target])?;
                     if code != 0 {
-                        bail!("aspect setup configure failed:\n{stdout}{stderr}");
+                        bail!("aspect setup generate failed:\n{stdout}{stderr}");
                     }
                     m
                 }
@@ -282,16 +282,16 @@ impl Check<'_> {
         ))
     }
 
-    /// `aspect configure --mode=diff` with `flags`: whether it found no diff,
+    /// `aspect generate --mode=diff` with `flags`: whether it found no diff,
     /// and the diff. Fails when the run fails.
     fn diff(&self, root: &Path, flags: &[String]) -> Result<(bool, String)> {
-        let mut args = vec!["configure", "--mode=diff"];
+        let mut args = vec!["generate", "--mode=diff"];
         args.extend(flags.iter().map(String::as_str));
         let (code, stdout, stderr) = self.cli(root, &args)?;
         match code {
             0 => Ok((stdout.is_empty(), stdout)),
             1 if !stdout.is_empty() => Ok((false, stdout)),
-            _ => bail!("aspect configure exited {code}:\n{stderr}"),
+            _ => bail!("aspect generate exited {code}:\n{stderr}"),
         }
     }
 
@@ -377,11 +377,11 @@ impl Check<'_> {
             let own = set_up(false, pinned)?;
             let reference = set_up(true, pinned)?;
             reset(&own)?;
-            let mut args = vec!["configure"];
+            let mut args = vec!["generate"];
             args.extend(flags.iter().map(String::as_str));
             let (code, _, stderr) = self.cli(root, &args)?;
             if code != 0 {
-                bail!("aspect configure exited {code}:\n{stderr}");
+                bail!("aspect generate exited {code}:\n{stderr}");
             }
             let got = tree::build_files(root)?;
             let paths: BTreeSet<&String> = reference

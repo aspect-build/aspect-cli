@@ -1,4 +1,4 @@
-//! `ctx.aspect.orion`: the Rust entry point of the `aspect configure` task.
+//! `ctx.aspect.orion`: the Rust entry point of the `aspect generate` task.
 //!
 //! It loads the Orion extensions the run's modules declare with
 //! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`]),
@@ -19,9 +19,9 @@
 //! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
 //!
 //! `ctx.aspect.orion.setup` migrates a repository's Gazelle target once
-//! ([`orion_core::gazelle::migrate`]), for `aspect setup configure`, and
+//! ([`orion_core::gazelle::migrate`]), for `aspect setup generate`, and
 //! `ctx.aspect.orion.languages` lists the languages in run order, for
-//! `aspect configure --mode=languages`.
+//! `aspect generate --mode=languages`.
 //!
 //! `ctx.aspect.orion.watch` sets up a watch session ([`OrionWatch`], an
 //! [`orion_core::Watch`]) instead: the task calls its `cycle` after each
@@ -377,7 +377,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Migrate the Gazelle target `target` (an absolute label, such as
-    /// `//:gazelle`) of the repository to `aspect configure`: the `# aspect:`
+    /// `//:gazelle`) of the repository to `aspect generate`: the `# aspect:`
     /// directives that replace its arguments go into the root BUILD file
     /// (`BUILD.bazel` is created when there is none), formatted as the file
     /// was, and an `orion_language_order` call that runs the languages in
@@ -390,13 +390,13 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// place, counts as one the target runs, after its other languages, in
     /// the order of those files, as aspect-gazelle runs them. Returns a
     /// struct with `problems` (what stood in the way), `notes` (configured
-    /// languages the target does not run, and where `aspect configure`
+    /// languages the target does not run, and where `aspect generate`
     /// behaves otherwise than the target's generator), `directives`
     /// (`key value` strings), `written` (the root BUILD file's path relative
     /// to the root, or None when it had every directive), `order` (the
     /// language names of the call), `order_written` (`MODULE.aspect`, or
     /// None when it had that call already) and `flags` (the `aspect
-    /// configure` flags and directories that replace the rest). Fails when
+    /// generate` flags and directories that replace the rest). Fails when
     /// the target's rule cannot be read or an extension does not load.
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
@@ -471,7 +471,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             .iter()
             .filter(|l| !m.languages.contains(l) && l.as_str() != "visibility")
             .map(|l| {
-                format!("{l} is configured but {target} does not run it; aspect configure will")
+                format!("{l} is configured but {target} does not run it; aspect generate will")
             })
             .collect();
         notes.extend(m.notes.iter().cloned());
@@ -662,7 +662,7 @@ fn same_file(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// The run order `aspect setup configure` writes: `now`, the order the
+/// The run order `aspect setup generate` writes: `now`, the order the
 /// languages run in now (the root's `orion_language_order` when it names
 /// each once, declaration order otherwise), with the places of the languages
 /// of `reference`, the Gazelle target's order, refilled in that order. The

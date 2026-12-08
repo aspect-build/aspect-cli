@@ -1,6 +1,6 @@
-# Migrating from aspect-gazelle to `aspect configure`
+# Migrating from aspect-gazelle to `aspect generate`
 
-`aspect configure` generates and updates BUILD files with Orion, the Aspect CLI's
+`aspect generate` generates and updates BUILD files with Orion, the Aspect CLI's
 BUILD file generation engine, and language extensions written against Orion's AXL
 extension API.
 
@@ -17,7 +17,7 @@ It has two parts:
    `aspect.gazelle_rule_kind` and the rest) to Orion's AXL API.
 2. [Repositories](#part-2-repositories): moving a repository from Gazelle or
    aspect-gazelle (including earlier Aspect CLI releases, whose `aspect configure`
-   ran aspect-gazelle) to `aspect configure` on Orion.
+   ran aspect-gazelle) to `aspect generate` on Orion.
 
 Every mapping below was exercised by rewriting the extensions of aspect-gazelle's own
 orion and runner test suites, which now run as Orion's parity cases in the Aspect
@@ -29,7 +29,7 @@ port. Each row names a case that uses it. A row marked **untested** was not
 exercised by those cases.
 
 An agent skill that carries out this migration step by step is published alongside
-this guide ("Agent skill: migrating to `aspect configure`").
+this guide ("Agent skill: migrating to `aspect generate`").
 
 ## Part 1: extensions
 
@@ -505,7 +505,7 @@ Starting from a clean tree where the repository's own Gazelle check passes:
 2. **Move the Gazelle target's arguments** to directives, once:
 
    ```sh
-   aspect setup configure //:gazelle
+   aspect setup generate //:gazelle
    ```
 
    Name the target your CI runs. It reads the rule (`gazelle`, `gazelle_test` or
@@ -513,7 +513,7 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    rule passes Gazelle (see [Gazelle rule arguments](#gazelle-rule-arguments))
    into the root BUILD file, and an `orion_language_order` call that runs the
    languages in the rule's order into the root `MODULE.aspect`, then prints the
-   `aspect configure` command to use, such as `aspect configure --fix` for a rule
+   `aspect generate` command to use, such as `aspect generate --fix` for a rule
    whose `command` is `fix`. It writes nothing and exits 1 when a language the
    rule runs is not declared, or when an argument has no equivalent. A language a
    module declares from a file an `aspect_gazelle` rule's `extensions` lists (or
@@ -522,7 +522,7 @@ Starting from a clean tree where the repository's own Gazelle check passes:
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
-   (see [What `aspect configure` derives](#what-aspect-configure-derives)).
+   (see [What `aspect generate` derives](#what-aspect-generate-derives)).
 
 4. **Commit** `MODULE.aspect` and the root BUILD file, and replace the Gazelle
    check in CI with the printed command plus `--mode=diff`.
@@ -563,14 +563,14 @@ orion_language_order([
   the one place to read it. It names every language the modules declare, yours and
   your dependencies', exactly once; a missing, unknown or repeated name fails the
   run, naming each, and only the root `MODULE.aspect` may call it. `aspect setup
-  configure` writes it in your Gazelle target's order, so keep it, and add each new
+  generate` writes it in your Gazelle target's order, so keep it, and add each new
   language to it.
 - Without it, languages run in declaration order: the root `MODULE.aspect` from top
   to bottom, each `use_orion_language` line where it stands and each module
   dependency's languages, in that module's order, where the dependency is declared.
   So extensions declared after the languages run after them, as aspect-gazelle ran
   them.
-- `aspect configure --mode=languages` prints the run order, with the module and file
+- `aspect generate --mode=languages` prints the run order, with the module and file
   that declare each language, and whether it comes from `orion_language_order` or
   from declaration order.
 - `--lang` restricts a run to named languages and fails on a name no module
@@ -579,9 +579,9 @@ orion_language_order([
   generates rules for: Gazelle's load fixer adds the `load` of any of its kinds a
   BUILD file uses unloaded. Declare only the languages your binary has.
 
-### What `aspect configure` derives
+### What `aspect generate` derives
 
-What a Bazel build hands Gazelle through `bazel run //:gazelle`, `aspect configure`
+What a Bazel build hands Gazelle through `bazel run //:gazelle`, `aspect generate`
 reads from the files that produce it:
 
 - **Bzlmod** (Gazelle's `-bzlmod`): on when the repository root has a
@@ -602,12 +602,12 @@ Go modules are declared.
 
 ### Gazelle rule arguments
 
-`aspect configure` reads directives, never a `gazelle` rule's attributes. `aspect
-setup configure` writes the directive for each argument; to migrate by hand, use
+`aspect generate` reads directives, never a `gazelle` rule's attributes. `aspect
+setup generate` writes the directive for each argument; to migrate by hand, use
 the same table. Values join the way Gazelle joins them (`build_tags` with commas;
 repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 
-| In the `gazelle` rule | Root directive or `aspect configure` flag |
+| In the `gazelle` rule | Root directive or `aspect generate` flag |
 | --- | --- |
 | `prefix = "x"`, `-go_prefix x` | `# aspect:go_prefix x` |
 | `external = "x"`, `-external x` | `# aspect:external x` |
@@ -625,7 +625,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 
 ### Ignored files
 
-`aspect configure` leaves out the files and directories that `.gitignore` files
+`aspect generate` leaves out the files and directories that `.gitignore` files
 match and git does not track, as git itself ignores files. **This differs from
 Gazelle**, which reads them, and from aspect-gazelle, which leaves out tracked files
 a `.gitignore` matches too. A file git tracks is always read, and so is each
@@ -638,12 +638,12 @@ from `git ls-files --recurse-submodules`, so a file an initialised submodule tra
 counts as tracked too; outside a git work tree, or when git is not installed or
 fails, everything a `.gitignore` matches is left out. On a case-insensitive file
 system, a tracked path whose case differs from the file's on disk does not count. `git check-ignore <path>`
-names an ignored path as `aspect configure` sees it, tracked files counting as not
+names an ignored path as `aspect generate` sees it, tracked files counting as not
 ignored, except that it also reads `.git/info/exclude`, the global excludes file and
 the `.gitignore` files above the workspace root. With `--watch`, a `git add -f` or
 `git rm --cached` of an ignored file, in the repository or a submodule, takes effect
 at the next cycle or rescan, as the file watcher does not watch `.git`. To generate for ignored files too, as Gazelle
-does, pass `--gitignore=false` on every run (CI included). `aspect setup configure` prints a note saying so for a Gazelle target,
+does, pass `--gitignore=false` on every run (CI included). `aspect setup generate` prints a note saying so for a Gazelle target,
 and keeps an aspect-gazelle target's `-gitignore=false` as `--gitignore=false`.
 
 `.bazelignore` and the `ignore_directories` of `REPO.bazel` always leave out what
@@ -651,7 +651,7 @@ they name, with or without `--gitignore`, as in Gazelle.
 
 ### Formatting
 
-`aspect configure` formats BUILD files with the latest buildifier release it knows
+`aspect generate` formats BUILD files with the latest buildifier release it knows
 (`buildifier_v10_2_0`), while Gazelle formats with the buildtools version it was
 built with, so a file Gazelle left alone can change layout on the first run. To keep
 Gazelle's formatting, pin the profile in the root BUILD file:
@@ -665,7 +665,7 @@ The builtin profiles are `buildifier_v10_2_0` (the default),
 `buildtools_eaa4d125b423` (the one aspect-gazelle vendors); the directive is read
 from the root BUILD file only, and an unknown name fails the run with the list.
 Another buildtools version, such as an older Gazelle's, formats like whichever of
-these is closest; run `aspect configure` (fix mode) once and commit the layout
+these is closest; run `aspect generate` (fix mode) once and commit the layout
 changes on their own.
 
 ### Directives
@@ -686,7 +686,7 @@ changes on their own.
 
 ### Flags
 
-| Gazelle / aspect-gazelle | `aspect configure` |
+| Gazelle / aspect-gazelle | `aspect generate` |
 | --- | --- |
 | `update` (default) | the default |
 | `fix` | `--fix` |
@@ -698,7 +698,7 @@ changes on their own.
 | Gazelle reads `.gitignore`d files; aspect-gazelle's `-gitignore=true\|false` (default `true`) | `--gitignore=true\|false` (default `true`; see [Ignored files](#ignored-files)) |
 | positional directories | positional directories |
 | language and walk flags such as `-go_prefix`, `-exclude`, `-build_file_name` | root directives (see [Gazelle rule arguments](#gazelle-rule-arguments)) |
-| `-bzlmod`, `-repo_config` | derived from `MODULE.bazel` (see [What `aspect configure` derives](#what-aspect-configure-derives)) |
+| `-bzlmod`, `-repo_config` | derived from `MODULE.bazel` (see [What `aspect generate` derives](#what-aspect-generate-derives)) |
 | `-repo_root`, `-known_import`, `-patch`, `-print0` | no flag; run from the repository (**untested** beyond that) |
 
 ### What stays and what goes
@@ -707,23 +707,23 @@ changes on their own.
 - There is no `update-repos`, and no GOPATH mode. A repository without a
   `MODULE.bazel` reads its Go repositories from its WORKSPACE file.
 - `gazelle` and `aspect_gazelle` targets in BUILD files are no longer needed to
-  generate BUILD files once `aspect configure` replaces them.
+  generate BUILD files once `aspect generate` replaces them.
 
 ### Verify
 
 1. Start from a clean tree where the current generator reports no change (for
    example `bazel run //:gazelle.check`, or `bazel run //:gazelle -- -mode=diff`).
-2. Run `aspect configure --mode=diff`.
+2. Run `aspect generate --mode=diff`.
    - Exit code 0 and no output: Orion generates the BUILD files the repository has.
    - Exit code 1 and a unified diff on stdout: Orion would change those files.
 3. Read the diff before changing anything:
    - **Formatting only** (blank lines, list layout, sorting of load symbols):
-     `aspect configure` formats with the latest buildifier release, which may
+     `aspect generate` formats with the latest buildifier release, which may
      differ from the buildtools version your Gazelle binary vendors. Pin a profile
-     (see [Formatting](#formatting)), or run `aspect configure` (fix mode) and
+     (see [Formatting](#formatting)), or run `aspect generate` (fix mode) and
      commit the result as its own change.
    - **Load statements reordered across many files**: your Gazelle is older than
-     the Gazelle v2 that Orion matches, which sorts them. Run `aspect configure`
+     the Gazelle v2 that Orion matches, which sorts them. Run `aspect generate`
      (fix mode) and commit the result as its own change.
    - **A `load` added for a kind no rule of yours generates** (such as
      `cc_library`): a declared language your Gazelle binary does not have; remove
@@ -741,5 +741,5 @@ changes on their own.
      https://github.com/aspect-build/aspect-cli/issues with the diff and a minimal
      reproduction.
 4. Once the diff is empty, replace the Gazelle check in CI with the command
-   `aspect setup configure` printed plus `--mode=diff`, which exits 1 when a BUILD
+   `aspect setup generate` printed plus `--mode=diff`, which exits 1 when a BUILD
    file is out of date.

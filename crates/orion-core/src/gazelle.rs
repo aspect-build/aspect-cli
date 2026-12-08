@@ -1,5 +1,5 @@
 //! What a repository's Gazelle target runs, and the one-time migration of it
-//! to `aspect configure`'s configuration.
+//! to `aspect generate`'s configuration.
 //!
 //! Orion reads its configuration from directives, never from a `gazelle`
 //! rule. A repository that passes Gazelle arguments through its rule (`args`,
@@ -22,8 +22,8 @@
 //!   value of a directive, or nothing Orion has.
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
-//! BUILD file, the `aspect configure` flags that stay on the command line,
-//! what has no equivalent, and notes where `aspect configure` behaves
+//! BUILD file, the `aspect generate` flags that stay on the command line,
+//! what has no equivalent, and notes where `aspect generate` behaves
 //! otherwise than the target's generator; [`with_directives`] adds the directives to the
 //! root BUILD file. The parity harness derives its reference invocations from
 //! the same reading.
@@ -468,7 +468,7 @@ pub fn runner_args(rule: &GazelleRule, extra: &[String]) -> Vec<String> {
     }
 }
 
-/// What a Gazelle target's configuration becomes for `aspect configure`.
+/// What a Gazelle target's configuration becomes for `aspect generate`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Migration {
     /// The Orion extensions the target runs, in its order, as [`languages`]
@@ -482,18 +482,18 @@ pub struct Migration {
     pub extension_files: Vec<String>,
     /// The root directives that replace its arguments, as `(key, value)`.
     pub directives: Vec<(String, String)>,
-    /// The `aspect configure` flags and directories that replace the rest.
+    /// The `aspect generate` flags and directories that replace the rest.
     pub flags: Vec<String>,
     /// What has no equivalent, each with why.
     pub unsupported: Vec<String>,
-    /// Where `aspect configure` behaves otherwise than the target's
+    /// Where `aspect generate` behaves otherwise than the target's
     /// generator, each with how to keep the generator's behaviour.
     pub notes: Vec<String>,
 }
 
 /// The note for a Gazelle target, whose generator reads the files
-/// `.gitignore` files match, which `aspect configure` leaves out by default.
-pub const GITIGNORE_NOTE: &str = "aspect configure leaves out what .gitignore files match and git does not track, which Gazelle reads; add --gitignore=false to generate for those files too";
+/// `.gitignore` files match, which `aspect generate` leaves out by default.
+pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore files match and git does not track, which Gazelle reads; add --gitignore=false to generate for those files too";
 
 /// The migration of the Gazelle target `target` (an absolute label) of the
 /// repository at `root`: what [`runner_args`] gives for its rule, as
@@ -517,7 +517,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     for key in rule.dicts.get("env").into_iter().flat_map(BTreeMap::keys) {
         if key != "ENABLE_LANGUAGES" && key != "ORION_EXTENSIONS" {
             m.unsupported
-                .push(format!("env {key}: aspect configure reads no environment"));
+                .push(format!("env {key}: aspect generate reads no environment"));
         }
     }
     let args = runner_args(&rule, &[]);
@@ -526,7 +526,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         "update" => {}
         "fix" => m.flags.push("--fix".into()),
         other => m.unsupported.push(format!(
-            "the {other} command: aspect configure only updates BUILD files"
+            "the {other} command: aspect generate only updates BUILD files"
         )),
     }
     translate(root, rest, &mut m);
@@ -620,13 +620,13 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             ("bzlmod", _) => {
                 if on() != Some(root.join("MODULE.bazel").is_file()) {
                     m.unsupported.push(format!(
-                        "-bzlmod={value}: aspect configure takes Bzlmod from whether MODULE.bazel exists"
+                        "-bzlmod={value}: aspect generate takes Bzlmod from whether MODULE.bazel exists"
                     ));
                 }
             }
             _ => m
                 .unsupported
-                .push(format!("-{name}: aspect configure has no equivalent")),
+                .push(format!("-{name}: aspect generate has no equivalent")),
         }
     }
     m.flags.extend(args[i.min(args.len())..].iter().cloned());
@@ -881,8 +881,8 @@ gazelle(
         assert_eq!(
             m.unsupported,
             [
-                "env GOFLAGS: aspect configure reads no environment",
-                "-known_import: aspect configure has no equivalent",
+                "env GOFLAGS: aspect generate reads no environment",
+                "-known_import: aspect generate has no equivalent",
                 "-nope: not a flag Gazelle or Orion defines",
             ]
         );

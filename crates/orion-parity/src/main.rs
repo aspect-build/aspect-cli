@@ -151,7 +151,7 @@ struct RunArgs {
     stderr: stderr::Mode,
 }
 
-/// The allocator `aspect configure` runs with, so the engine performs here as it
+/// The allocator `aspect generate` runs with, so the engine performs here as it
 /// does there.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -189,7 +189,7 @@ const PURGE_DELAY_MS: std::ffi::c_long = 10;
 /// Return freed memory to the OS after [`PURGE_DELAY_MS`] rather than v3's
 /// default of a second, unless the environment sets mimalloc's purge delay,
 /// as the CLI's `main` does, so the engine's memory here is what
-/// `aspect configure` uses.
+/// `aspect generate` uses.
 ///
 /// mimalloc keeps a value it read from the environment (under any spelling it
 /// accepts) and replaces only its built-in default, so a user's setting wins.

@@ -23,8 +23,8 @@ Recorded 2026-12-01 and 2026-12-02 on branch `orion-perf` with
 - **Orion**: `orion-parity tier2 bench-orion`: the case's Gazelle arguments
   translated as the parity harness translates them, run through `orion_core::run`
   with the default worker count and a persistent extraction cache, which is what
-  `ctx.aspect.orion.run` runs for `aspect configure`. The CLI task itself cannot
-  express these invocations (see "What `aspect configure` lacks" below), so its own
+  `ctx.aspect.orion.run` runs for `aspect generate`. The CLI task itself cannot
+  express these invocations (see "What `aspect generate` lacks" below), so its own
   overhead is measured apart.
 - **Scenarios**: `regenerate` (every generated rule removed) and `noop` (the pinned
   checkout). Orion states: `cold` (fresh copy, empty cache), `warm` (fresh copy at
@@ -175,9 +175,9 @@ median over each repository's states:
 | vitruvian-core | 86 | 198 | 131 | 60% |
 | cockroach | 189 | 506 | 390 | 37% |
 
-The CLI itself, `aspect-cli configure` with no languages, last 4 of 7 runs: secure
+The CLI itself, `aspect-cli generate` with no languages, last 4 of 7 runs: secure
 on 0.10-0.11 s wall, 0.17-0.18 s user, 214-222 MB; off 0.08-0.09 s, 0.13-0.16 s,
-173-177 MB. `aspect configure` adds that base to the engine's numbers above.
+173-177 MB. `aspect generate` adds that base to the engine's numbers above.
 
 ## What remains
 
@@ -194,7 +194,7 @@ on 0.10-0.11 s wall, 0.17-0.18 s user, 214-222 MB; off 0.08-0.09 s, 0.13-0.16 s,
   threads (cockroach 358 MB at 4 threads against 384 MB at 8, before the last
   change, but 0.77 s against 0.61 s) and returning freed memory sooner: a purge
   delay of 10 ms instead of v3's 1000 ms lowers cockroach from 433 MB to 389 MB
-  and `aspect-cli configure` in an empty repository from 220 MB to 205 MB at no
+  and `aspect-cli generate` in an empty repository from 220 MB to 205 MB at no
   time cost (a separate commit, `bc2f2b561`, held for a decision, since it changes
   the CLI's allocator for every task).
 - Interning the index's strings and labels would save little on cockroach, whose
@@ -353,7 +353,7 @@ reference runs compiled Go, and reading 40,000 sources on eight threads costs
 4.5 s of system time against 2.8 s. Wall time stays ahead (1.9 s against
 2.1-2.3 s).
 
-## What `aspect configure` lacks to run these cases
+## What `aspect generate` lacks to run these cases
 
 The harness's engine (`crates/orion-parity/src/orion.rs`) passes `orion_core::Options`
 the CLI task cannot:
@@ -380,7 +380,7 @@ the CLI task cannot:
   disabled (they still configure and fix loads); the task runs its modules'
   languages in module order and enables the subset `--lang` names.
 
-Run on cockroach with its languages in that order, `aspect configure --lang=visibility
+Run on cockroach with its languages in that order, `aspect generate --lang=visibility
 --lang=proto --lang=go` changed 126 checked-in BUILD files: loads reordered, a
 `cc_library` load added, and Go dependencies resolved differently without `-go_prefix`.
 
@@ -395,7 +395,7 @@ target/profiling/orion-parity tier2 bench --repo cockroachdb-cockroach --runs 1 
 target/profiling/orion-parity tier2 bench --repo cockroachdb-cockroach --runs 1 \
   --tool orion --jobs 4 --out /tmp/ck4.jsonl  # another worker count
 python3 -I orion/parity/perf/summarize.py /tmp/ck.jsonl
-ORION_TIMINGS=1 aspect configure               # the report from the CLI
+ORION_TIMINGS=1 aspect generate                # the report from the CLI
 ```
 
 The reference binaries come from `orion/parity/reference/build.sh` (or

@@ -2,7 +2,7 @@
 //!
 //! The core implements [`Pipeline`], one method per stage, each parallel
 //! inside; a driver gets it as an `orion.Run` and calls the stages in its
-//! own order. `aspect configure` and the parity harness run the same default
+//! own order. `aspect generate` and the parity harness run the same default
 //! driver, `fix_update` of `@orion//driver.axl` (Gazelle v2's fix-update);
 //! a driver of its own ([`Driver::File`]) can put stages between the core's,
 //! such as a report over `run.build_file(dir)`.

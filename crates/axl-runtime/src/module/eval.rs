@@ -180,7 +180,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         Ok(values::none::NoneType)
     }
 
-    /// Declares Orion languages for `aspect configure`: `label` is a `.axl` file
+    /// Declares Orion languages for `aspect generate`: `label` is a `.axl` file
     /// of this module, relative to its root, and each symbol names an
     /// `orion.language(...)` value it exports.
     ///
@@ -210,7 +210,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         Ok(values::none::NoneType)
     }
 
-    /// Sets the order Orion languages run in for `aspect configure`: every
+    /// Sets the order Orion languages run in for `aspect generate`: every
     /// language the modules declare with `use_orion_language`, the root's
     /// and its dependencies', by language name, each exactly once. Without
     /// it, languages run in declaration order. Only the root `MODULE.aspect`

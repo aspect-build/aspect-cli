@@ -1,10 +1,10 @@
-"""Unit tests for configure.axl's watch report.
+"""Unit tests for generate.axl's watch report.
 
 Run with:
-  aspect dev test-configure
+  aspect dev test-generate
 """
 
-load("@aspect//configure.axl", "testonly_quiet")
+load("@aspect//generate.axl", "testonly_quiet")
 
 def _eq(label, got, want):
     if got != want:
@@ -37,12 +37,12 @@ _UNIT_TESTS = [
 def _test_impl(ctx):
     for t in _UNIT_TESTS:
         t(ctx)
-    print("configure.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    print("generate.axl: OK (%d tests)" % len(_UNIT_TESTS))
     return 0
 
-configure_tests = task(
-    summary = "Run the configure unit tests.",
-    kind = "test-configure",
+generate_tests = task(
+    summary = "Run the generate unit tests.",
+    kind = "test-generate",
     group = ["dev"],
     implementation = _test_impl,
     args = {},

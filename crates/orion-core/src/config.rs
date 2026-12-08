@@ -136,7 +136,7 @@ pub struct Options {
     /// Leave out what `.gitignore` files match, as aspect-gazelle's
     /// `-gitignore` (on by default there) does, other than the files git
     /// tracks, which aspect-gazelle leaves out too. Off by default, as
-    /// Gazelle has no such option; `aspect configure` turns it on unless
+    /// Gazelle has no such option; `aspect generate` turns it on unless
     /// given `--gitignore=false`.
     pub gitignore: bool,
     /// Under `gitignore`, run git, which says which files it tracks, with
@@ -144,7 +144,7 @@ pub struct Options {
     /// variables this process has, so a run from a git hook reads the index
     /// the hook commits. Off by default: git then finds the repository from
     /// the root alone, so a test or harness run from a hook reads its own
-    /// fixture's repository. `aspect configure` turns it on.
+    /// fixture's repository. `aspect generate` turns it on.
     pub inherit_git_env: bool,
     /// In fix mode, print the path of each file written, each followed by a
     /// NUL byte.

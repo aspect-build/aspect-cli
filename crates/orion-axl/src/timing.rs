@@ -7,7 +7,7 @@
 //! guard that records nothing, at the cost of one load of a cached flag.
 //!
 //! The totals are process-wide and never reset: they are meant for a
-//! process that runs one run, as `aspect configure` does, whose caller prints
+//! process that runs one run, as `aspect generate` does, whose caller prints
 //! [`report`] when it ends. A stage is timed on the driver's thread, wall
 //! clock, summed over the calls the driver makes (`configure` and `index`
 //! run twice in the default driver); a stage timed inside another, such as

@@ -3,7 +3,7 @@
 Status: design draft for Phase 0 and Phase 1. Owner: Greg.
 
 Orion generates and updates Bazel BUILD files from source code. It is built into the
-Aspect CLI as `aspect configure`:
+Aspect CLI as `aspect generate`:
 
 - A Rust core does the language-agnostic work: walk, configuration, extraction, cache,
   index, resolve, merge, format.
@@ -61,6 +61,17 @@ and optional configure, generate, fix, index, resolve and find hooks. It adds:
 - Improving on reference behaviour. Parity first; deliberate divergence comes later, as
   explicit, versioned changes.
 
+## Naming
+
+- **Decided: the command is `aspect generate`**, and its one-time setup
+  `aspect setup generate`. "configure" collides with `aspect auth configure`, with
+  a language's `configure` callback, with autotools' `./configure`, and with what
+  Bazel means by a configuration. Released CLIs ran aspect-gazelle as
+  `aspect configure`; that spelling is gone, with no alias.
+- **Open:** the feature's name ("Orion") and the extension API's namespace
+  (`@orion//`, `orion.*`, `use_orion_language`, `orion_language_order`,
+  `ctx.aspect.orion.*`) stay until they are decided.
+
 ## Repository layout
 
 All work happens on the `orion` branch in one draft PR. Each extension is a
@@ -85,7 +96,7 @@ crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callba
 orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
 orion/parity/             harness, corpus manifest, imported fixtures, baselines,
                           reference toolchain, loop driver and agent briefs
-crates/aspect-cli/src/builtins/aspect/configure.axl   the `aspect configure` task
+crates/aspect-cli/src/builtins/aspect/generate.axl    the `aspect generate` task
 crates/aspect-cli/src/builtins/aspect/starlark_format/   the formatting profiles
 ```
 
@@ -97,7 +108,7 @@ Why separate crates:
   in isolation. `bazel-starlark-profile` is the one formatter crate that evaluates
   AXL.
 
-## The `aspect configure` task
+## The `aspect generate` task
 
 It mirrors `aspect gazelle`:
 
@@ -136,7 +147,7 @@ Rules:
   repo's `# gazelle:` directives to `# aspect:` once it no longer runs Gazelle.
 
 **Inputs a repository declares.** A run reads its configuration from the repository,
-so `aspect configure` on a checkout needs no input a Bazel build would supply:
+so `aspect generate` on a checkout needs no input a Bazel build would supply:
 
 - Bzlmod (Gazelle's `-bzlmod`) is on when the root has a `MODULE.bazel`, Bazel 8's
   default; languages read it as `ctx.bzlmod`.
@@ -147,21 +158,21 @@ so `aspect configure` on a checkout needs no input a Bazel build would supply:
   WORKSPACE file. Its files join the watch session's setup inputs.
 - Languages run in the run order (see [Registration](#registration)): the root
   `MODULE.aspect`'s `orion_language_order` when it has one, and declaration order
-  otherwise. `aspect configure --mode=languages` prints it.
+  otherwise. `aspect generate --mode=languages` prints it.
 - `Options::bzlmod` and `Options::repo_config` override both; the parity harness sets
   them to Gazelle's defaults (no Bzlmod without `-bzlmod`, the WORKSPACE file without
   `-repo_config`), and writes the `-repo_config` its reference reads with the same
   `orion_core::go_deps`.
 
 **Gazelle rule arguments.** Orion reads directives, never a `gazelle` rule's
-attributes. A repository moves them once with `aspect setup configure <target>`
+attributes. A repository moves them once with `aspect setup generate <target>`
 (`orion_core::gazelle`): it reads the target's rule as the harness does (a `gazelle`
 or `gazelle_test` rule, an `aspect_gazelle` macro, a local `alias`), builds its
 arguments as bazel-gazelle's runner does, and writes the root `# aspect:` directive
 each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table
 `orion_core::gazelle::FLAGS` the harness also translates with), then prints the
-`aspect configure` flags that stay on the command line (`--fix` for a `fix`
+`aspect generate` flags that stay on the command line (`--fix` for a `fix`
 command, `--index`, `--recursive`, `--strict`, directories). It also writes the
 root `MODULE.aspect`'s `orion_language_order` in the rule's language order
 (`aspect_gazelle`'s `languages` then its `extensions`, a `gazelle_binary`'s
@@ -170,7 +181,7 @@ their places, so a migrated repository states its order in one place. It writes
 nothing when an argument has no equivalent (`-repo_root`, `-known_import`,
 environment other than `ENABLE_LANGUAGES`, ...) or when a language the rule runs is
 not declared. A separate setup task, rather than a flag of `aspect
-configure`, keeps every flag of the run meaningful on its own. A flag directive is
+generate`, keeps every flag of the run meaningful on its own. A flag directive is
 the root value of the same directive, except that it is not in `ctx.directives`;
 the Go language reads its naming-convention and compiler flags only where no
 directive sets them, which at the root makes the two the same.
@@ -192,7 +203,7 @@ AXL holds policy:
   resolve, emit, and the lifecycle callbacks), each parallel inside. One AXL
   function composes them: `fix_update` of `@orion//driver.axl`, so the whole flow
   reads in one file. `orion_core::run` evaluates it with orion-axl's own evaluator,
-  so the parity harness and `aspect configure` run the same driver. A driver of one's
+  so the parity harness and `aspect generate` run the same driver. A driver of one's
   own (`ctx.aspect.orion.run(driver = "<file>.axl:<function>")`) can add stages,
   such as post-processing or custom reports, without Rust.
 - **The default resolution chain**, as an AXL library, `@orion//resolve.axl`.
@@ -202,7 +213,7 @@ AXL holds policy:
   `@orion//paths.axl`, `@orion//labels.axl` and `@orion//naming.axl`.
 - **Formatting policy**, as AXL formatting profiles (see
   [`starlark-cst` and `bazel-starlark`](#starlark-cst-and-bazel-starlark)): Rust keeps
-  the formatter's mechanism, and the `aspect configure` task passes the profile it formats
+  the formatter's mechanism, and the `aspect generate` task passes the profile it formats
   with.
 
 ### Pipeline
@@ -232,7 +243,7 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
 1. **Discover.**
    - Repo root, `MODULE.bazel` (module name, `bazel_dep` apparent names), `REPO.bazel`
      `ignore_directories`, `.bazelignore`.
-   - `.gitignore` files. **Decided: `aspect configure` honours them by default**,
+   - `.gitignore` files. **Decided: `aspect generate` honours them by default**,
      as aspect-gazelle does (its `-gitignore` flag) and Gazelle does not, because a
      file git ignores is not part of the repository; `--gitignore=false` turns it
      off. The core honours them under `Options::gitignore` as aspect-gazelle does
@@ -240,7 +251,7 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
      patterns, matched as go-git matches them, and an entry they exclude is not
      listed); the option's own default stays off, Gazelle's. The harness sets it
      per reference, so parity is unchanged: on for aspect-gazelle's cases (unless
-     `-gitignore=false`), off for Gazelle's. `aspect setup configure` notes the
+     `-gitignore=false`), off for Gazelle's. `aspect setup generate` notes the
      difference for a Gazelle target and turns it off for an aspect-gazelle target
      whose arguments pass `-gitignore=false`. In a watch session a change to a
      `.gitignore` lists its directory again, and the directories below it when the
@@ -300,7 +311,7 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
 
 ### Watch mode
 
-`aspect configure --watch` keeps one `orion_core::Watch` session for the process and
+`aspect generate --watch` keeps one `orion_core::Watch` session for the process and
 runs a cycle per settled batch of file events from the CLI's existing watcher
 (`fswatch` through `private/lib/watch.axl`; Ctrl-C ends the session as the watch
 supervisor does). The invariant, which tests enforce: after every cycle the BUILD
@@ -320,7 +331,7 @@ gives.
   declarations and run order the CLI read from the `MODULE.aspect` files when the
   session started. Reloading the `MODULE.aspect` declarations or the run order
   mid-session is out of scope by design, as too much added complexity for a rare
-  use case: after changing them, the user restarts `aspect configure --watch`. A
+  use case: after changing them, the user restarts `aspect generate --watch`. A
   watcher rescan sets up again too.
 - **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
   drivers keep working, but each stage reuses a directory's previous result when
@@ -1127,8 +1138,8 @@ with buildifier should mostly mean generating a new profile.
 
 | User | Profile |
 | --- | --- |
-| `aspect configure` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
-| `aspect configure` on a repository whose root BUILD file says `# aspect:format_profile <name>` | that builtin profile, such as `buildtools_2eb4fccefb52` to keep Gazelle v2's formatting; the Orion-only directive is read from the root BUILD file before anything is parsed (`orion_core::config::pinned_profile`), is an error elsewhere, and an unknown name fails the run |
+| `aspect generate` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
+| `aspect generate` on a repository whose root BUILD file says `# aspect:format_profile <name>` | that builtin profile, such as `buildtools_2eb4fccefb52` to keep Gazelle v2's formatting; the Orion-only directive is read from the root BUILD file before anything is parsed (`orion_core::config::pinned_profile`), is an error elsewhere, and an unknown name fails the run |
 | Orion parity cases | the reference's pinned commit: `buildtools_2eb4fccefb52` for Gazelle v2, `buildtools_eaa4d125b423` for aspect-gazelle |
 | The native AXL formatter | `axl`: `DEFAULT`'s generic Starlark formatting, every file the `default` type, no BUILD-file rewrites |
 | Rust callers that name no profile | `buildtools_2eb4fccefb52`, the functions without `_with` |
@@ -1401,7 +1412,7 @@ fixed before the freeze, since version 1 is add-only:
 
 ### Registration
 
-A module declares its languages in its `MODULE.aspect`, and `aspect configure` runs
+A module declares its languages in its `MODULE.aspect`, and `aspect generate` runs
 those of the root module and of every module the CLI loads:
 
 ```python
@@ -1431,7 +1442,7 @@ the reports, as Gazelle's language order does:
   file of each one left out, so Orion never guesses where a language runs. Only the
   root `MODULE.aspect` may call it, once; a dependency module's call fails at load.
   A dependency that adds a language therefore fails the run until the root lists it.
-  `aspect setup configure` writes it in the Gazelle target's order.
+  `aspect setup generate` writes it in the Gazelle target's order.
 - **Declaration order**, without that call: the root `MODULE.aspect` from top to
   bottom, each `use_orion_language` line where it stands among the `axl_local_dep`
   and `axl_archive_dep` lines, and each dependency module's languages, in its own
@@ -1441,7 +1452,7 @@ the reports, as Gazelle's language order does:
   root.
 - `--lang` and `# aspect:lang` choose which languages run; those chosen run in the
   run order.
-- `aspect configure --mode=languages` prints the run order, each language with the
+- `aspect generate --mode=languages` prints the run order, each language with the
   module and file that declare it, and whether it comes from `orion_language_order`
   or from declaration order. A watch session loads the order with the languages;
   it reads `MODULE.aspect` files once, when it starts.
@@ -2004,7 +2015,7 @@ AXL, compiled into the CLI, and loaded by extensions and drivers alike:
 | `@orion//labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
 | `@orion//naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
 | `@orion//resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
-| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect configure` runs |
+| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect generate` runs |
 
 ### Drivers
 
@@ -2207,7 +2218,7 @@ Gazelle's `gazelle_generation_test` layout:
 
 How the runner works:
 
-- It translates Gazelle-style arguments into `aspect configure` options. Flags of reference
+- It translates Gazelle-style arguments into `aspect generate` options. Flags of reference
   languages Orion has no extension for yet are dropped.
 - It runs each case with the Orion languages the case names that exist, plus
   `visibility` for Gazelle v2 cases, as v2's `gazelle_binary` always includes it.
@@ -2437,15 +2448,15 @@ restore rate per repo and mutation. The one input the repo cannot supply by itse
 what Bazel computes from it: under Bzlmod, bazel-gazelle's runner passes `-bzlmod` and
 `-repo_config` naming the configuration the `go_deps` extension writes from `go.mod`.
 The harness writes the same `# gazelle:repository` directives beside each case's tree
-with `orion_core::go_deps`, the code `aspect configure` derives them with.
+with `orion_core::go_deps`, the code `aspect generate` derives them with.
 
-**The `aspect configure` task itself.** The engine runs Orion with what the harness
-translates from the reference's invocation; `orion-parity tier2 configure`
-(`orion/configure.sh`) holds the CLI to the same expectations with only what a
+**The `aspect generate` task itself.** The engine runs Orion with what the harness
+translates from the reference's invocation; `orion-parity tier2 generate`
+(`orion/generate.sh`) holds the CLI to the same expectations with only what a
 user supplies. In a copy of each repository's no-op tree it declares the languages
 in `MODULE.aspect` (module dependencies on `orion/extensions/<lang>`, in the
-generator's order), runs `aspect setup configure` on the CI target, then
-`aspect configure --mode=diff` with the flags setup printed. The diff must be empty;
+generator's order), runs `aspect setup generate` on the CI target, then
+`aspect generate --mode=diff` with the flags setup printed. The diff must be empty;
 otherwise the root BUILD file pins the reference's buildtools profile and the run
 goes again. A repository whose no-op expectation is a baseline patch must instead
 leave each BUILD file as the baseline has it or as checked in: the reference binary
@@ -3398,7 +3409,7 @@ finding that shows one of the differences below.
   `//go/kubeproto/tags` deps, which breaks the build, while Orion writes both and
   keeps the deps (the harness's Orion run on the pinned checkout with its `.git`,
   with and without the change). When `.gitignore` files are
-  honoured (`aspect configure`'s default; the harness's aspect-gazelle cases) and
+  honoured (`aspect generate`'s default; the harness's aspect-gazelle cases) and
   the root is in a git work tree, Orion lists an entry its patterns leave out when
   git tracks it, or a file below it, and in a directory the patterns leave out it
   lists nothing else, as git ignores the rest (`crates/orion-core/src/tracked.rs`).
@@ -3413,10 +3424,10 @@ finding that shows one of the differences below.
     against 108 ms on a 500,000-file index) and about 0.2 ms a submodule with them
     (9 ms against 18 ms for 50).
   - **Decided: git reads the caller's repository variables only under `aspect
-    configure`.** `Options::inherit_git_env` passes `GIT_DIR`, `GIT_INDEX_FILE`,
+    generate`.** `Options::inherit_git_env` passes `GIT_DIR`, `GIT_INDEX_FILE`,
     `GIT_WORK_TREE` and the rest of `git rev-parse --local-env-vars`, plus
     `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and
-    `GIT_NAMESPACE`, through to git; `aspect configure` sets it, so a run from a
+    `GIT_NAMESPACE`, through to git; `aspect generate` sets it, so a run from a
     pre-commit hook reads the index the hook commits (`git commit -a` sets an
     absolute `GIT_INDEX_FILE`). It is off by default, so the tests and the parity
     harness, run from such a hook by `orion/ci.sh`, read their fixtures'
@@ -3489,7 +3500,7 @@ runs over a fixed set of tier-2 repositories:
 - Per repository, the regenerate-repo case and the no-op case, each run on a fresh
   copy by the pinned reference binary and by Orion, cold (empty extraction cache),
   warm (a fresh copy with the cache filled) and, for the no-op case, rerun on the
-  same tree. Orion runs as `aspect configure` runs the pipeline: the default worker
+  same tree. Orion runs as `aspect generate` runs the pipeline: the default worker
   count, a persistent cache, the CLI's allocator, with the case's arguments
   translated as the harness translates them.
 - Wall time, user and system time, peak RSS and the load average per run, and
@@ -3603,8 +3614,8 @@ Workflows runners, skip the `orion` head branch:
   out (`orion/tier2.sh --size tiny,small --no-holdout`), with the repo cache in the
   GitHub Actions cache keyed on `repos.json`; results go to
   `orion/parity/tier2/scoreboard.json` under the same ratchet as tier 1. It then runs
-  the `aspect configure` task itself on the same repositories
-  (`orion/configure.sh --size tiny,small --no-holdout`), which the nightly runs on
+  the `aspect generate` task itself on the same repositories
+  (`orion/generate.sh --size tiny,small --no-holdout`), which the nightly runs on
   every repository.
 - **Before merging to `main`:**
   - restore full CI: remove the `head_ref != 'orion'` conditions from `ci.yaml` and the
@@ -3632,7 +3643,7 @@ Done by hand, not by the loop.
 5. `starlark-cst` and `bazel-starlark` skeletons and the `build.Format` oracle, so the loop can start there.
 6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
    and `Evaluator`. Done: it works, and the results are in `spikes/parallel-axl.md`.
-7. API version 0 bindings skeleton and the `aspect configure` task skeleton.
+7. API version 0 bindings skeleton and the `aspect generate` task skeleton.
 8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, each
    pinned at a commit where its generator check passed.
 

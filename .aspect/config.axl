@@ -7,7 +7,6 @@ load("@aspect//bazel/exec_log_test.axl", "exec_log_tests")
 load("@aspect//bazel/invocation_test.axl", "invocation_tests")
 load("@aspect//bazel_test.axl", "bazel_facade_tests")
 load("@aspect//bazelrc_test.axl", "bazelrc_tests")
-load("@aspect//configure_test.axl", "configure_tests")
 load("@aspect//delivery_state.axl", "DeliveryState", "delivery_api", "deliveryd")
 load("@aspect//feature/artifacts.axl", "ArtifactUpload")
 load("@aspect//feature/buildkite_annotations.axl", "BuildkiteAnnotations")
@@ -20,6 +19,7 @@ load("@aspect//feature/failure_replay_test.axl", "failure_replay_tests")
 load("@aspect//feature/github_status_checks.axl", "GithubStatusChecks")
 load("@aspect//format.axl", "format")
 load("@aspect//gc_test.axl", "gc_tests")
+load("@aspect//generate_test.axl", "generate_tests")
 load("@aspect//helpers.axl", "aspect_web_ui_url", "detect_build_url", "detect_ci_host", "render_bes_url")
 load("@aspect//history_test.axl", "history_tests")
 load("@aspect//output_bases_test.axl", "output_bases_tests")
@@ -558,9 +558,9 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-duration
     ctx.tasks.add(duration_tests)
 
-    # configure --watch: which cycles print a summary line.
-    # Run with: aspect dev test-configure
-    ctx.tasks.add(configure_tests)
+    # generate --watch: which cycles print a summary line.
+    # Run with: aspect dev test-generate
+    ctx.tasks.add(generate_tests)
 
     # error_reasons: an error and its cause chain on one line.
     # Run with: aspect dev test-errors

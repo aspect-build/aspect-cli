@@ -21,7 +21,7 @@
 //! A case that enables `orion`, aspect-gazelle's host for extensions loaded
 //! from `ORION_EXTENSIONS_DIR`, runs after its other languages the ones its
 //! `MODULE.aspect` declares with `use_orion_language`, files relative to that
-//! directory, as a repository's root module declares them for `aspect configure`.
+//! directory, as a repository's root module declares them for `aspect generate`.
 //!
 //! Arguments are read as Gazelle's flag parser reads them: an optional
 //! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,
@@ -47,7 +47,7 @@
 //! The harness runs each case on one worker thread with a fresh in-memory
 //! extraction cache, as it runs many cases at once;
 //! [`OrionEngine::parallel`] (the `orion-parallel` engine) runs each on
-//! every core, and [`OrionEngine::standalone`] runs them as `aspect configure` runs a
+//! every core, and [`OrionEngine::standalone`] runs them as `aspect generate` runs a
 //! repository, on every core through a persistent cache, for the
 //! performance comparison (`tier2 bench`).
 
@@ -149,7 +149,7 @@ impl OrionEngine {
         }
     }
 
-    /// The engine running each case as `aspect configure` runs a repository:
+    /// The engine running each case as `aspect generate` runs a repository:
     /// with `jobs` worker threads (0 for the available parallelism) and
     /// the extraction cache `cache`.
     pub fn standalone(

@@ -45,7 +45,7 @@ pub(crate) fn aspect_methods(registry: &mut MethodsBuilder) {
         Ok(mcp::Mcp {})
     }
 
-    /// The Rust entry point of the `aspect configure` task.
+    /// The Rust entry point of the `aspect generate` task.
     #[starlark(attribute)]
     fn orion<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<orion::Orion> {
         Ok(orion::Orion {})

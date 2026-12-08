@@ -23,7 +23,7 @@
 //! Git runs with the repository variables ([`GIT_ENV`]: `GIT_DIR`,
 //! `GIT_INDEX_FILE`, `GIT_WORK_TREE` and the like) this process has only
 //! when the run inherits them ([`crate::Options::inherit_git_env`]), as
-//! `aspect configure` does: run from a git hook, it then reads the index
+//! `aspect generate` does: run from a git hook, it then reads the index
 //! the hook commits. Otherwise git finds the repository from the root
 //! alone, so a test or harness run from a hook reads its own fixture's
 //! repository.

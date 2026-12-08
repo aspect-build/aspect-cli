@@ -22,7 +22,7 @@
 //! Orion runs in a child process (`tier2 bench-orion`) through
 //! [`OrionEngine::standalone`]: the case's arguments translated as the harness
 //! translates them, every core, and a persistent extraction cache, which is
-//! what `aspect configure` runs. Every timed process runs under `/usr/bin/time -l`
+//! what `aspect generate` runs. Every timed process runs under `/usr/bin/time -l`
 //! (GNU `time -v` elsewhere) for its user and system time and peak memory,
 //! and after each run the
 //! tree's BUILD files are compared with the case's expected ones; a run whose

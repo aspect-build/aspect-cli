@@ -137,14 +137,14 @@ rust_test(
 )
 
 rust_test(
-    name = "configure_test",
-    srcs = ["tests/configure.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    name = "generate_test",
+    srcs = ["tests/generate.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     # The test embeds the example extension.
     compile_data = [
         "//orion/extensions/example:files",
         "//orion/extensions/visibility:files",
     ],
-    crate_root = "tests/configure.rs",
+    crate_root = "tests/generate.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",

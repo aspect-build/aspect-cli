@@ -1,7 +1,7 @@
-# Agent skill: migrating to `aspect configure`
+# Agent skill: migrating to `aspect generate`
 
 Everything below the line is written **for a coding agent**, not about one. It is
-the procedure of the guide "Migrating from aspect-gazelle to `aspect configure`" in
+the procedure of the guide "Migrating from aspect-gazelle to `aspect generate`" in
 a form an agent can follow without judgement calls, and it says when to stop and
 hand the work back to a person.
 
@@ -15,15 +15,15 @@ Pick one:
 - **Paste it.** Copy everything below the line into your `AGENTS.md`, `CLAUDE.md` or
   equivalent. Re-copy it when this page changes.
 - **Save it as a skill file**, for harnesses that load skills on demand. Save the text
-  below the line as `.claude/skills/aspect-configure-migrate/SKILL.md` (Claude Code
+  below the line as `.claude/skills/aspect-generate-migrate/SKILL.md` (Claude Code
   and the Agent SDK) or under `.agents/skills/`, with this frontmatter first:
 
   ```markdown
   ---
-  name: aspect-configure-migrate
+  name: aspect-generate-migrate
   description: >
     Migrate a repository's BUILD file generation from Gazelle or aspect-gazelle
-    to `aspect configure` on Orion, rewriting aspect-gazelle Starlark orion
+    to `aspect generate` on Orion, rewriting aspect-gazelle Starlark orion
     extensions (`aspect.orion_extension`) to Orion's AXL API. Trigger when the
     user asks to move off Gazelle or aspect-gazelle, or to port an orion
     extension.
@@ -32,9 +32,9 @@ Pick one:
 
 ---
 
-## Migrating to `aspect configure`
+## Migrating to `aspect generate`
 
-You are moving a repository's BUILD file generation to `aspect configure`, which runs
+You are moving a repository's BUILD file generation to `aspect generate`, which runs
 Orion and the language extensions its `MODULE.aspect` declares. Work in small,
 reviewable commits. Never edit a generated BUILD file by hand to make a check pass.
 
@@ -43,7 +43,7 @@ reviewable commits. Never edit a generated BUILD file by hand to make a check pa
 Check each one. If any fails, stop and report which.
 
 1. `git status --porcelain` prints nothing.
-2. `aspect configure --help` exits 0 and lists `--mode`.
+2. `aspect generate --help` exits 0 and lists `--mode`.
 3. The current generator reports no change on the current tree, so any difference
    later comes from the migration. Use the repository's own check, for example
    `bazel run //:gazelle.check` or `bazel run //:gazelle -- -mode=diff`; it exits 0.
@@ -53,7 +53,7 @@ Check each one. If any fails, stop and report which.
 
 ### Steps
 
-1. **Record the baseline.** Run `aspect configure --mode=diff > /tmp/before.diff; echo $?`
+1. **Record the baseline.** Run `aspect generate --mode=diff > /tmp/before.diff; echo $?`
    before changing anything. Keep the output; it tells formatting differences from
    your own changes later.
 
@@ -93,19 +93,19 @@ Check each one. If any fails, stop and report which.
    languages, and the run order decides where new rules land in a BUILD file, so
    they go last.
 
-   Then run `aspect setup configure <the generator target CI runs>`. It writes the
+   Then run `aspect setup generate <the generator target CI runs>`. It writes the
    `# aspect:` directives that replace the rule's arguments into the root BUILD
    file, and an `orion_language_order([...])` call that lists every language in
    the old generator's order, extensions last, into the root `MODULE.aspect`; it
-   prints the `aspect configure` command to use from then on (with `--fix` for a
+   prints the `aspect generate` command to use from then on (with `--fix` for a
    `fix` command). Keep the call: it is the one place the run order is stated, and
    it must name every declared language once. If it exits 1, fix what it names: a
-   language not declared, or an argument with no equivalent (stop on the latter). It notes, for a Gazelle target, that `aspect configure` leaves out
+   language not declared, or an argument with no equivalent (stop on the latter). It notes, for a Gazelle target, that `aspect generate` leaves out
    what `.gitignore` files match and git does not track, which Gazelle reads: if
    Verify then shows a hunk that drops only files `git check-ignore` lists, add
    `--gitignore=false` to the command wherever you use it, CI included. Without
    `--no-index`, `git check-ignore` reports a tracked file as not ignored, as
-   `aspect configure` reads every file git tracks. A `.gitignore` above the
+   `aspect generate` reads every file git tracks. A `.gitignore` above the
    workspace root, `.git/info/exclude` and git's global excludes file are not
    read, so a file only they match is not left out.
 
@@ -118,7 +118,7 @@ Check each one. If any fails, stop and report which.
    provider contains `-`.
 
 6. **Verify** (next section). Commit the extension rewrites, `MODULE.aspect` and any
-   directive edits as one commit; commit BUILD file changes that `aspect configure`
+   directive edits as one commit; commit BUILD file changes that `aspect generate`
    writes as a separate commit.
 
 ### Mapping
@@ -169,19 +169,19 @@ Run each command and compare with the expected result.
 
 | Command | Expected |
 | --- | --- |
-| `aspect configure --mode=diff; echo $?` | prints nothing, then `0` |
+| `aspect generate --mode=diff; echo $?` | prints nothing, then `0` |
 | `git grep -n 'aspect\.' -- '*.axl' '*.star'` | no hit in a rewritten file |
 
 When the first command prints a diff, classify every hunk:
 
 1. The same hunk is in `/tmp/before.diff`, or it only changes layout (blank lines,
    one element per line, sort order) with the same rules and values: formatting.
-   Run `aspect configure`, review that only such hunks changed, and commit them
+   Run `aspect generate`, review that only such hunks changed, and commit them
    separately.
 2. A rule or attribute appears, disappears or changes value: recheck the rewritten
    extension against the mapping. Re-run. If the hunk stays, stop.
 
-When `aspect configure` exits 1 without a diff, read the error:
+When `aspect generate` exits 1 without a diff, read the error:
 
 - `orion.language: name ... must start with a lower-case letter`: rename per step 2.1.
 - `kind ... is declared by no language of the run`: declare the kind, or add the
@@ -206,7 +206,7 @@ file, the construct and the command output when:
 - a language the repository needs has no AXL module (for example Java);
 - a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;
-- `aspect configure` reports `needs Orion extension API` or any error the table above
+- `aspect generate` reports `needs Orion extension API` or any error the table above
   does not name;
 - making a check pass would need a hand edit of a generated BUILD file, or of the
   expected output of a test.

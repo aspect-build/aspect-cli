@@ -1573,7 +1573,7 @@ impl Gen<'_, '_, '_> {
         Some(format!("garbage:{}", lang.name()))
     }
 
-    /// Makes the run partial, as `aspect configure <dir>` runs it: lazy
+    /// Makes the run partial, as `aspect generate <dir>` runs it: lazy
     /// indexing, no recursion, on a directory below the root that holds a
     /// BUILD file or a source of an enabled language. Only where aspect-gazelle
     /// is the reference, once per step.

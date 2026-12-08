@@ -1,4 +1,4 @@
-//! `aspect configure` loads the Orion languages its modules declare with
+//! `aspect generate` loads the Orion languages its modules declare with
 //! `use_orion_language` and generates BUILD files with them: it writes them,
 //! prints a diff and exits 1 when one would change, or prints them. With
 //! `--watch` it stays running and updates them after each change until
@@ -12,7 +12,7 @@
 //! While watching, a rescan finds changes the file watcher did not report and
 //! prints nothing when it finds none. A root `# aspect:format_profile`
 //! directive pins the formatting profile;
-//! `aspect setup configure` moves a Gazelle target's arguments to root
+//! `aspect setup generate` moves a Gazelle target's arguments to root
 //! directives once and writes its language order to the root
 //! `MODULE.aspect`, counting the languages a module declares from the orion
 //! extension files an `aspect_gazelle` rule lists as ones it runs, after its
@@ -145,7 +145,7 @@ const SOURCES: &[(&str, &str)] = &[
 fn generates_build_files_with_the_configured_languages() {
     let (output, files) = run_reading(
         &with_example(SOURCES),
-        &["configure"],
+        &["generate"],
         &["lib/strings/BUILD.bazel", "lib/BUILD.bazel"],
     );
     let err = String::from_utf8_lossy(&output.stderr);
@@ -161,7 +161,7 @@ fn generates_build_files_with_the_configured_languages() {
 fn diff_mode_prints_the_change_and_exits_1() {
     let (output, files) = run_reading(
         &with_example(SOURCES),
-        &["configure", "--mode=diff", "lib/strings"],
+        &["generate", "--mode=diff", "lib/strings"],
         &["lib/strings/BUILD.bazel"],
     );
     let out = String::from_utf8_lossy(&output.stdout);
@@ -185,7 +185,7 @@ fn diff_mode_prints_the_change_and_exits_1() {
 fn a_tree_already_generated_has_no_diff() {
     let mut files = with_example(SOURCES);
     files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
-    let output = run(&files, &["configure", "--mode=diff"]);
+    let output = run(&files, &["generate", "--mode=diff"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -280,7 +280,7 @@ fn watch_updates_build_files_after_each_change_until_ctrl_c() {
     let mut session = start_session(
         &root,
         &with_example(SOURCES),
-        &["configure", "--watch"],
+        &["generate", "--watch"],
         &stderr_path,
     );
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
@@ -329,7 +329,7 @@ fn watch_ends_with_the_last_cycles_result() {
     let mut session = start_session(
         &root,
         &files,
-        &["configure", "--mode=diff", "--watch=1"],
+        &["generate", "--mode=diff", "--watch=1"],
         &stderr_path,
     );
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
@@ -366,7 +366,7 @@ fn the_root_module_declares_languages_too() {
         ("tools/local.axl", lang),
         ("pkg/x.txt", ""),
     ];
-    let (output, files) = run_reading(&files, &["configure"], &["pkg/BUILD.bazel"]);
+    let (output, files) = run_reading(&files, &["generate"], &["pkg/BUILD.bazel"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -387,7 +387,7 @@ fn with_no_languages_it_only_formats_build_files() {
             ("MODULE.bazel", ""),
             ("BUILD.bazel", "filegroup(name='x',srcs=['b','a'])"),
         ],
-        &["configure"],
+        &["generate"],
         &["BUILD.bazel"],
     );
     assert_eq!(
@@ -407,7 +407,7 @@ fn with_no_languages_it_only_formats_build_files() {
 #[test]
 fn an_unknown_lang_is_refused_naming_the_configured_ones() {
     assert_exit_1_with(
-        &run(&with_example(&[]), &["configure", "--lang=go"]),
+        &run(&with_example(&[]), &["generate", "--lang=go"]),
         &["no configured Orion language is named `go` (configured: example)"],
     );
 }
@@ -424,14 +424,14 @@ fn a_newer_extension_api_is_refused() {
         ("next.axl", lang),
     ];
     assert_exit_1_with(
-        &run(&files, &["configure"]),
+        &run(&files, &["generate"]),
         &["needs Orion extension API 1", "Upgrade the Aspect CLI"],
     );
 }
 
 #[test]
 fn a_mode_outside_its_values_is_a_usage_error() {
-    let output = run(&with_example(&[]), &["configure", "--mode=update"]);
+    let output = run(&with_example(&[]), &["generate", "--mode=update"]);
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{err}");
     assert!(err.contains("update"), "{err}");
@@ -489,12 +489,12 @@ fn a_root_format_profile_directive_pins_the_formatting_profile() {
         ]
     };
     let syntax_error = "pkg/BUILD.bazel:1:7: syntax error near .";
-    let output = run(&tree(""), &["configure", "--mode=diff"]);
+    let output = run(&tree(""), &["generate", "--mode=diff"]);
     assert_ok(&output);
     assert!(!String::from_utf8_lossy(&output.stderr).contains(syntax_error));
     let output = run(
         &tree("# aspect:format_profile buildtools_2eb4fccefb52\n"),
-        &["configure", "--mode=diff"],
+        &["generate", "--mode=diff"],
     );
     assert_ok(&output);
     let err = String::from_utf8_lossy(&output.stderr);
@@ -502,7 +502,7 @@ fn a_root_format_profile_directive_pins_the_formatting_profile() {
     assert_exit_1_with(
         &run(
             &tree("# aspect:format_profile nope\n"),
-            &["configure", "--mode=diff"],
+            &["generate", "--mode=diff"],
         ),
         &["format_profile \"nope\" is not a builtin formatting profile"],
     );
@@ -522,7 +522,7 @@ gazelle(
 "#;
 
 #[test]
-fn setup_configure_moves_gazelle_arguments_to_root_directives() {
+fn setup_generate_moves_gazelle_arguments_to_root_directives() {
     let mut files = vec![
         (
             "MODULE.aspect",
@@ -534,7 +534,7 @@ fn setup_configure_moves_gazelle_arguments_to_root_directives() {
     files.extend_from_slice(VISIBILITY);
     let (output, read) = run_reading(
         &files,
-        &["setup", "configure", "//:gazelle"],
+        &["setup", "generate", "//:gazelle"],
         &["BUILD.bazel"],
     );
     assert_ok(&output);
@@ -544,22 +544,22 @@ fn setup_configure_moves_gazelle_arguments_to_root_directives() {
     );
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
-    assert!(out.contains("Run `aspect configure --fix`"), "{out}");
+    assert!(out.contains("Run `aspect generate --fix`"), "{out}");
     assert!(
-        out.contains("NOTE: aspect configure leaves out what .gitignore files match"),
+        out.contains("NOTE: aspect generate leaves out what .gitignore files match"),
         "{out}"
     );
 }
 
 #[test]
-fn setup_configure_writes_nothing_for_languages_no_module_declares() {
+fn setup_generate_writes_nothing_for_languages_no_module_declares() {
     let (output, read) = run_reading(
         &[
             ("MODULE.aspect", ""),
             ("MODULE.bazel", ""),
             ("BUILD.bazel", GAZELLE_BUILD),
         ],
-        &["setup", "configure", "//:gazelle"],
+        &["setup", "generate", "//:gazelle"],
         &["BUILD.bazel"],
     );
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
@@ -577,7 +577,7 @@ fn setup_configure_writes_nothing_for_languages_no_module_declares() {
 /// rule's `extensions`, in the places the run order gave the languages the
 /// rule runs; `other`, which it does not run, keeps its place.
 #[test]
-fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
+fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     let lang = |name: &str| {
         format!(
             "load(\"@orion//orion.axl\", \"orion\")\n{name} = orion.language(name = \"{name}\", api = 0)\n"
@@ -605,7 +605,7 @@ fn setup_configure_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     files.extend_from_slice(VISIBILITY);
     let (output, read) = run_reading(
         &files,
-        &["setup", "configure", "//:gazelle"],
+        &["setup", "generate", "//:gazelle"],
         &["MODULE.aspect"],
     );
     assert_ok(&output);
@@ -638,7 +638,7 @@ fn languages_run_in_the_order_their_modules_are_declared() {
     files.extend_from_slice(EXAMPLE);
     files.extend_from_slice(VISIBILITY);
     assert_exit_1_with(
-        &run(&files, &["configure", "--lang=nope"]),
+        &run(&files, &["generate", "--lang=nope"]),
         &["(configured: example, visibility)"],
     );
 }
@@ -733,10 +733,10 @@ const REVERSED: &str = "orion_language_order([\"c\", \"b\", \"a\"])\n";
 #[test]
 fn root_languages_take_their_place_among_the_dependencies() {
     let files = interleaved("", "");
-    let (output, read) = run_reading(&borrowed(&files), &["configure"], &["pkg/BUILD.bazel"]);
+    let (output, read) = run_reading(&borrowed(&files), &["generate"], &["pkg/BUILD.bazel"]);
     assert_ok(&output);
     assert_eq!(read[0].as_deref(), Some(ABC_BUILD));
-    let output = run(&borrowed(&files), &["configure", "--mode=languages"]);
+    let output = run(&borrowed(&files), &["generate", "--mode=languages"]);
     assert_ok(&output);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
@@ -747,10 +747,10 @@ fn root_languages_take_their_place_among_the_dependencies() {
 #[test]
 fn an_explicit_order_replaces_declaration_order() {
     let files = interleaved(REVERSED, "");
-    let (output, read) = run_reading(&borrowed(&files), &["configure"], &["pkg/BUILD.bazel"]);
+    let (output, read) = run_reading(&borrowed(&files), &["generate"], &["pkg/BUILD.bazel"]);
     assert_ok(&output);
     assert_eq!(read[0].as_deref(), Some(CBA_BUILD));
-    let output = run(&borrowed(&files), &["configure", "--mode=languages"]);
+    let output = run(&borrowed(&files), &["generate", "--mode=languages"]);
     assert_ok(&output);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
@@ -763,7 +763,7 @@ fn lang_selects_languages_that_keep_the_explicit_order() {
     let files = interleaved(REVERSED, "");
     let (output, read) = run_reading(
         &borrowed(&files),
-        &["configure", "--lang=a", "--lang=c"],
+        &["generate", "--lang=a", "--lang=c"],
         &["pkg/BUILD.bazel"],
     );
     assert_ok(&output);
@@ -775,7 +775,7 @@ fn lang_selects_languages_that_keep_the_explicit_order() {
     );
     let output = run(
         &borrowed(&files),
-        &["configure", "--mode=languages", "--lang=a", "--lang=c"],
+        &["generate", "--mode=languages", "--lang=a", "--lang=c"],
     );
     assert_ok(&output);
     assert_eq!(
@@ -787,7 +787,7 @@ fn lang_selects_languages_that_keep_the_explicit_order() {
 #[test]
 fn an_explicit_order_must_name_every_language_once() {
     let files = interleaved("orion_language_order([\"c\", \"x\", \"c\"])\n", "");
-    let (output, read) = run_reading(&borrowed(&files), &["configure"], &["pkg/BUILD.bazel"]);
+    let (output, read) = run_reading(&borrowed(&files), &["generate"], &["pkg/BUILD.bazel"]);
     assert_exit_1_with(
         &output,
         &[
@@ -796,7 +796,7 @@ fn an_explicit_order_must_name_every_language_once() {
     );
     assert_eq!(read[0], None);
     assert_exit_1_with(
-        &run(&borrowed(&files), &["configure", "--mode=languages"]),
+        &run(&borrowed(&files), &["generate", "--mode=languages"]),
         &["it leaves out a (from tools/a.axl of module root)"],
     );
 }
@@ -805,7 +805,7 @@ fn an_explicit_order_must_name_every_language_once() {
 fn only_the_root_module_sets_the_order_once() {
     let output = run(
         &borrowed(&interleaved("", "orion_language_order([\"b\"])\n")),
-        &["configure"],
+        &["generate"],
     );
     let err = String::from_utf8_lossy(&output.stderr);
     assert_ne!(output.status.code(), Some(0), "{err}");
@@ -815,7 +815,7 @@ fn only_the_root_module_sets_the_order_once() {
     );
     let output = run(
         &borrowed(&interleaved(&format!("{REVERSED}{REVERSED}"), "")),
-        &["configure"],
+        &["generate"],
     );
     let err = String::from_utf8_lossy(&output.stderr);
     assert_ne!(output.status.code(), Some(0), "{err}");
@@ -837,7 +837,7 @@ fn watch_runs_the_languages_in_the_explicit_order() {
     let _session = start_session(
         &root,
         &borrowed(&files),
-        &["configure", "--watch=no-rescan"],
+        &["generate", "--watch=no-rescan"],
         &stderr_path,
     );
     wait_for("the first cycle", &stderr_path, || {
@@ -856,7 +856,7 @@ fn languages_mode_does_not_watch() {
     assert_exit_1_with(
         &run(
             &borrowed(&interleaved("", "")),
-            &["configure", "--mode=languages", "--watch"],
+            &["generate", "--mode=languages", "--watch"],
         ),
         &["--mode=languages prints the run order once; drop --watch"],
     );
@@ -908,7 +908,7 @@ fn a_watch_rescan_finds_a_change_the_watcher_did_not_report() {
     let stderr_path = base.join("stderr.txt");
     let mut files = with_example(&[("MODULE.bazel", ""), ("bazel-out/lib/a.ex", "")]);
     files.push(("bazel-out/lib/BUILD.bazel", ""));
-    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let _session = start_session(&root, &files, &["generate", "--watch=1"], &stderr_path);
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
     let build = root.join("bazel-out/lib/BUILD.bazel");
     wait_for("the first cycle", &stderr_path, || {
@@ -936,7 +936,7 @@ fn a_quiet_watch_rescan_writes_and_prints_nothing() {
     let stderr_path = base.join("stderr.txt");
     let mut files = with_example(SOURCES);
     files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
-    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let _session = start_session(&root, &files, &["generate", "--watch=1"], &stderr_path);
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
     wait_for("the first cycle", &stderr_path, || {
         stderr().contains("Watching for changes")
@@ -961,12 +961,12 @@ fn a_quiet_watch_rescan_writes_and_prints_nothing() {
 #[test]
 fn watch_takes_true_false_no_rescan_or_seconds() {
     assert_exit_1_with(
-        &run(&with_example(SOURCES), &["configure", "--watch=sometimes"]),
+        &run(&with_example(SOURCES), &["generate", "--watch=sometimes"]),
         &["--watch=sometimes: pass true, false, no-rescan or a number of seconds"],
     );
     let (output, files) = run_reading(
         &with_example(SOURCES),
-        &["configure", "--watch=false"],
+        &["generate", "--watch=false"],
         &["lib/strings/BUILD.bazel"],
     );
     assert_ok(&output);
@@ -982,13 +982,13 @@ fn gitignore_files_leave_out_what_they_match_unless_turned_off() {
         ("lib/ignored/c.ex", ""),
     ]);
     let read = ["lib/strings/BUILD.bazel", "lib/ignored/BUILD.bazel"];
-    let (output, on) = run_reading(&files, &["configure"], &read);
+    let (output, on) = run_reading(&files, &["generate"], &read);
     assert_ok(&output);
     let on_build = on[0].as_deref().expect("a BUILD file");
     assert!(!on_build.contains("\"b.ex\""), "{on_build}");
     assert_eq!(on[1], None, "a directory whose files are all ignored");
 
-    let (output, off) = run_reading(&files, &["configure", "--gitignore=false"], &read);
+    let (output, off) = run_reading(&files, &["generate", "--gitignore=false"], &read);
     assert_ok(&output);
     assert_eq!(off[0].as_deref(), Some(LIBRARY_BUILD));
     assert!(
@@ -1006,7 +1006,7 @@ fn watch_follows_an_edited_gitignore_file() {
     let stderr_path = base.join("stderr.txt");
     let mut files = with_example(SOURCES);
     files.push((".gitignore", "*.log\n"));
-    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let _session = start_session(&root, &files, &["generate", "--watch=1"], &stderr_path);
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
     let build = root.join("lib/strings/BUILD.bazel");
     wait_for("the first cycle", &stderr_path, || {

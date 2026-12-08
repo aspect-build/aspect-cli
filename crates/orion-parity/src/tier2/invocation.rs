@@ -6,7 +6,7 @@
 //! `--`, transcribed from the CI command in `repos.json`. Everything else is
 //! derived from the repository at its pinned commit:
 //!
-//! - The target's rule and its languages, read as `aspect setup configure`
+//! - The target's rule and its languages, read as `aspect setup generate`
 //!   reads them ([`orion_core::gazelle`]). A repository whose rule is not in a
 //!   BUILD file records the rule's attributes in `invocations.json` instead.
 //! - The arguments, as bazel-gazelle's runner script builds them
