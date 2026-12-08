@@ -11,11 +11,11 @@
 //!   `gazelle_test` rule of bazel-gazelle, or an `aspect_gazelle` macro of
 //!   aspect-gazelle (whose `<name>.check` sibling, which `with_check = True`
 //!   makes, is the same rule in diff mode) or the `aspect_gazelle_runner` it
-//!   creates, each known by the file it is loaded from. Only literal attribute values are read, and the
-//!   `DEFAULT_LANGUAGES` of bazel-gazelle or aspect-gazelle where it is the
-//!   default; [`GazelleRule::opaque`] names the rest, and [`migrate`]
-//!   reports each it would read as having no equivalent rather than read it
-//!   as its default.
+//!   creates, each known by the file it is loaded from. Only literal
+//!   attribute values are read, and the `DEFAULT_LANGUAGES` of bazel-gazelle
+//!   or aspect-gazelle where it is the default; [`GazelleRule::opaque`] names
+//!   the rest, and [`migrate`] reports each it would read as having no
+//!   equivalent rather than read it as its default.
 //! - [`languages`] are the Orion languages it runs: an `aspect_gazelle` rule's
 //!   `languages`, an `ENABLE_LANGUAGES` entry in the rule's `env` for a
 //!   binary that reads it, or the `languages` of the `gazelle_binary` of this
@@ -2137,9 +2137,9 @@ gazelle(name = "own_built", gazelle = ":own")
 
     /// Setup reads bazel-gazelle's `gazelle` and `gazelle_test` and
     /// aspect-gazelle's `aspect_gazelle` and `aspect_gazelle_runner`, by the
-    /// symbol their files define
-    /// under whatever name a BUILD file loads it; any other rule, or a rule
-    /// of those names another file defines, stops it.
+    /// symbol their files define under whatever name a BUILD file loads it;
+    /// any other rule, or a rule of those names another file defines, stops
+    /// it.
     #[test]
     fn migrates_only_the_gazelle_rules_it_knows() {
         let tmp = tempfile::tempdir().unwrap();
