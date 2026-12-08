@@ -20,6 +20,7 @@ use_task("mcp.axl", "mcp")
 use_task("gc.axl", "gc")
 use_task("history.axl", "history_list", "history_info", "history_open")
 use_task("private/task/tui.axl", "tui")
+use_task("tips_silence.axl", "tips_silence", "tips_unsilence", "tips_list")
 use_task(
     "worktree.axl",
     "add",
@@ -44,6 +45,7 @@ use_task(
     "github",
     "history",
     "setup",
+    "tips",
     "worktree",
 )
 

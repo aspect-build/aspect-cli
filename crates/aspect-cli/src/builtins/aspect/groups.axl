@@ -35,6 +35,11 @@ setup = task_group(
     category = "workspace",
 )
 
+tips = task_group(
+    description = "Silence tips for yourself",
+    category = "cli",
+)
+
 worktree = task_group(
     description = "Isolated checkouts for parallel work",
     category = "workspace",
