@@ -438,8 +438,8 @@ static FORCED_CODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::n
 /// For unit tests of a forced exit that comes while a record is being
 /// begun: when set, `begin_task` and `keep_unstarted_run`, once past their
 /// check for a forced exit, say so ([`BEGIN_AWAITING_FORCED_EXIT`]), wait
-/// for one to begin ([`FORCED_EXIT`]) and then stall as it says before they
-/// make their records ([`hold_begin`]).
+/// for one to begin ([`FORCED_EXIT`]) and then stall as its [`Stall`] says
+/// before they make their records ([`hold_begin`]).
 #[cfg(test)]
 static BEGIN_HOLD: Mutex<Option<Stall>> = Mutex::new(None);
 
@@ -461,7 +461,7 @@ static BEGIN_AWAITING_FORCED_EXIT: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static BEGIN_RELEASED: AtomicBool = AtomicBool::new(false);
 
-/// [`BEGIN_HOLD`]'s handshake, where it is set:
+/// [`BEGIN_HOLD`]'s handshake, when it is set:
 /// [`BEGIN_AWAITING_FORCED_EXIT`] set, then [`FORCED_EXIT`] waited for,
 /// then the stall.
 #[cfg(test)]
@@ -4155,8 +4155,8 @@ mod tests {
     }
 
     /// A forced exit that comes while `begin_task` makes its record waits
-    /// for it, which is then ended as a stopped run before the forced exit
-    /// returns. The record is held after the forced exit came
+    /// for it, which `begin_task` then ends as a stopped run, before the
+    /// forced exit returns. The record is held after the forced exit came
     /// ([`BEGIN_HOLD`]) so that one that did not wait would find none. Run
     /// in a process of its own ([`in_a_process_of_its_own`]).
     #[test]
@@ -4181,6 +4181,26 @@ mod tests {
             seen_by_forced_exit,
             Some(("ended".to_owned(), Some(130), true)),
             "the forced exit did not wait for it"
+        );
+    }
+
+    /// A forced exit ends the record of the task still running as a stopped
+    /// run, with its exit code, before it returns. Run in a process of its
+    /// own ([`in_a_process_of_its_own`]).
+    #[test]
+    fn a_forced_exit_ends_the_running_record() {
+        if !in_a_process_of_its_own("a_forced_exit_ends_the_running_record") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.begin_task(&id(1), TaskStart::default());
+        end_forced_within(130, Duration::from_secs(60));
+        let record = h.record(&id(1)).unwrap().1;
+        assert_eq!(
+            (record.status.as_str(), record.exit_code, record.cancelled),
+            ("ended", Some(130), true),
+            "{record:?}"
         );
     }
 
@@ -4255,10 +4275,9 @@ mod tests {
     /// written waits for it, which is then whole; one that came first
     /// leaves the next unwritten. The record is held after the forced exit
     /// came ([`BEGIN_HOLD`]) so that one that did not wait would find none,
-    /// and the forced exit waits as long as the record takes: how long a
-    /// busy disk takes to write it does not count against
-    /// [`FORCED_WRITE_WAIT`], which the test of a record begun past it
-    /// covers. Run in a process of its own ([`in_a_process_of_its_own`]).
+    /// and the forced exit is given a minute rather than
+    /// [`FORCED_WRITE_WAIT`], so a slow disk does not fail the test. Run in
+    /// a process of its own ([`in_a_process_of_its_own`]).
     #[test]
     fn a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it() {
         if !in_a_process_of_its_own(
@@ -4297,7 +4316,6 @@ mod tests {
             "{record:?}"
         );
         // After it: nothing.
-        *BEGIN_HOLD.lock().unwrap() = None;
         keep(2);
         assert!(h.record(&id(2)).is_none());
     }
