@@ -954,8 +954,8 @@ def _test_show_first_and_end(ctx):
 
 def _test_hint_names_a_shown_tip(ctx):
     """The hint's command names the first tip the run printed that is still
-    to silence: one silenced since is skipped, and with none left the hint
-    names itself."""
+    to silence: one silenced since is skipped, with none left there is no
+    hint, and a tip of the hint's own id is named as itself."""
     _reset(ctx)
     lines = _capture(ctx)
     add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
@@ -968,7 +968,12 @@ def _test_hint_names_a_shown_tip(ctx):
     add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
     tips._set_silenced_from_for_test(ctx, "a", "user", True)
     tips._finish_for_test(ctx)
-    _eq("every one printed silenced since: the hint's own", [_plain_tip(l) for l in lines[1:]], [_plain_tip(l) for l in terminal_hint_lines()])
+    _eq("every one printed silenced since: no hint", lines, ["TIP[a] note: A"])
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "tips-hint", severity = TIP_INFO, title = "H", body = "")
+    tips._finish_for_test(ctx)
+    _eq("only the hint's own id printed: the hint names it", [_plain_tip(l) for l in lines[1:]], [_plain_tip(l) for l in terminal_hint_lines()])
     _eq("which is its own id", "`aspect tips silence tips-hint`" in lines[-1], True)
     _reset(ctx)
 

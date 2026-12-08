@@ -14,13 +14,13 @@ feature handle with a stable load path symmetric to the other features:
         ctx.features[Tips].enabled = False
 
 That silences a tip for everyone in the repository. To silence one for
-yourself alone, run `aspect tips silence <id>`: it adds the id to your
-`~/.aspect/config.json`,
+yourself alone, run `aspect tips silence <id>`. It adds the id to your
+`~/.aspect/config.json`:
 
     {"tips": {"silence": ["remote-miss", "terminal-app-links"]}}
 
-which `aspect tips unsilence <id>` takes back and `aspect tips list` shows,
-with where each silence comes from. The terminal's last tip, `tips-hint`,
+`aspect tips unsilence <id>` takes it back, and `aspect tips list` shows
+every silenced id with where each silence comes from. The terminal's last tip, `tips-hint`,
 gives that command for the first tip the run printed, ready to copy. The
 file is rewritten as JSON with two-space indents, its keys kept in order.
 A repository's `.aspect/config.json` may hold a `tips.silence` list too. A tip is silenced

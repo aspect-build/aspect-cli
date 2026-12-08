@@ -23,6 +23,7 @@ load(
     "error",
 )
 load("./private/lib/shell.axl", "shell_quote")
+load("./private/lib/table.axl", "tilde")
 load(
     "./private/lib/tips.axl",
     "SILENCED_BY_CONFIG",
@@ -56,12 +57,16 @@ def _sources(ctx) -> dict:
                 out[id].append(source)
     return out
 
+def _user_config(ctx) -> str:
+    """The user's `config.json`, `~` for the home directory."""
+    return tilde(ctx.aspect.tips.user_config_path, ctx.std.env.home_dir() or "")
+
 def _ids(ctx) -> list:
     """The ids typed, each once, in the order first typed."""
     return {id: None for id in ctx.args.id}.keys()
 
 def _silence_impl(ctx: TaskContext) -> int:
-    path = ctx.aspect.tips.user_config_path
+    path = _user_config(ctx)
     before = _sources(ctx)
     err = silence_tip(ctx, ctx.args.id)
     if err != None:
@@ -75,7 +80,7 @@ def _silence_impl(ctx: TaskContext) -> int:
     return 0
 
 def _unsilence_impl(ctx: TaskContext) -> int:
-    path = ctx.aspect.tips.user_config_path
+    path = _user_config(ctx)
     before = _sources(ctx)
     err = unsilence_tip(ctx, ctx.args.id)
     if err != None:
@@ -109,7 +114,7 @@ def _list_impl(ctx: TaskContext) -> int:
     for id, s in sources.items():
         print("%s  %s" % (id + " " * (width - len(id)), ", ".join(s)))
     print("")
-    print("user: %s, repo: .aspect/config.json, config: a config.axl, flag: --tips:silence." % ctx.aspect.tips.user_config_path)
+    print("user: %s, repo: .aspect/config.json, config: a config.axl, flag: --tips:silence." % _user_config(ctx))
     print("Undo a user silence with `aspect tips unsilence <id>`.")
     return 0
 
@@ -140,7 +145,7 @@ tips_list = task(
     group = ["tips"],
     console_template_preset = "answer",
     summary = "List the silenced tips and where each is silenced.",
-    description = "List each silenced tip id and where it is silenced: `user` (your ~/.aspect/config.json), `repo` (the repository's .aspect/config.json), `config` (a .aspect/config.axl) or `flag` (--tips:silence).",
+    description = "List each silenced tip id and where it is silenced: `user` (your ~/.aspect/config.json), `repo` (the repository's .aspect/config.json), `config` (a config.axl, the repository's or ~/.aspect/config.axl) or `flag` (--tips:silence).",
     implementation = _list_impl,
     args = {
         "output": args.string(

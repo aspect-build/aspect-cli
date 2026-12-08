@@ -132,6 +132,46 @@ fn list_names_every_source_and_the_commands_write_only_the_users_file() {
     );
 }
 
+/// What the commands print: each id typed once, the undo command ready to
+/// paste, the user's file under `~`, and what is already so said as such.
+#[test]
+fn the_commands_say_what_they_did() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let output = run(dir.path(), "cache", &["tips", "silence", "x", "x", "a$b"]);
+    let err = ok(&output, "tips silence");
+    assert_eq!(
+        err.matches("Silenced tip 'x' in ~/.aspect/config.json.")
+            .count(),
+        1,
+        "{err}"
+    );
+    assert!(err.contains("`aspect tips unsilence 'a$b'`"), "{err}");
+
+    let output = run(dir.path(), "cache", &["tips", "silence", "x"]);
+    let err = ok(&output, "tips silence again");
+    assert!(
+        err.contains("Tip 'x' is already silenced in ~/.aspect/config.json."),
+        "{err}"
+    );
+
+    let output = run(dir.path(), "cache", &["tips", "list"]);
+    let err = ok(&output, "tips list");
+    assert!(err.contains("x    user\na$b  user\n"), "{err}");
+    assert!(output.stdout.is_empty(), "text goes to stderr");
+
+    let output = run(dir.path(), "cache", &["tips", "unsilence", "x", "y"]);
+    let err = ok(&output, "tips unsilence");
+    assert!(
+        err.contains("Unsilenced tip 'x' in ~/.aspect/config.json."),
+        "{err}"
+    );
+    assert!(
+        err.contains("Tip 'y' is not silenced in ~/.aspect/config.json."),
+        "{err}"
+    );
+}
+
 #[test]
 fn an_invalid_user_value_warns_and_is_ignored() {
     let dir = tempfile::tempdir().unwrap();

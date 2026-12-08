@@ -36,7 +36,7 @@ setup = task_group(
 )
 
 tips = task_group(
-    description = "Silence tips for yourself",
+    description = "Silence tips and see which are silenced",
     category = "cli",
 )
 
