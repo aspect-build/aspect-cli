@@ -873,7 +873,7 @@ impl Command {
             return refused;
         }
         #[cfg(test)]
-        tests::assert_in_own_process();
+        crate::test::assert_in_own_process();
         crate::engine::std::term::release_all();
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
@@ -3644,58 +3644,12 @@ t = task(implementation = _impl)
         assert!(!err_msg.contains("fake-secret-key"));
     }
 
-    /// The environment variable set in the process [`in_own_process`] runs
-    /// a test in.
-    #[cfg(unix)]
-    const OWN_PROCESS_VAR: &str = "AXL_RUNTIME_TEST_OWN_PROCESS";
-
-    /// Whether this is the process of its own a test that changes what is
-    /// process-wide (the working directory, a signal's disposition or
-    /// mask, the screen `term` holds) runs in, so tests running beside it
-    /// see none of it: there, true, and the test goes on; in the test
-    /// run's process, the test, `name` in this module, is run alone in a
-    /// new one, which must pass, and false.
-    #[cfg(unix)]
-    fn in_own_process(name: &str) -> bool {
-        if std::env::var_os(OWN_PROCESS_VAR).is_some() {
-            return true;
-        }
-        let module = module_path!().split_once("::").unwrap().1;
-        let out = process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
-            .env(OWN_PROCESS_VAR, "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        false
-    }
-
-    /// Panics unless this is a test's own process ([`in_own_process`]), for
-    /// an `exec()` past its refusals: it releases the screen `term` holds,
-    /// which may be another test's, and while it tries the program it
-    /// resets signal dispositions and changes this process's working
-    /// directory to the command's.
-    #[cfg(unix)]
-    pub(super) fn assert_in_own_process() {
-        assert!(
-            std::env::var_os(OWN_PROCESS_VAR).is_some(),
-            "a test that execs runs in a process of its own (`in_own_process`)"
-        );
-    }
-
     /// A task's `exec()` of a program that is not there fails the task,
     /// saying which. Run in a process of its own.
     #[cfg(unix)]
     #[test]
     fn a_failed_exec_fails_the_task() {
-        if !in_own_process("a_failed_exec_fails_the_task") {
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let err = crate::test::eval(
             r#"
 def _impl(ctx):
@@ -3727,9 +3681,7 @@ t = task(implementation = _impl)
     #[cfg(unix)]
     #[test]
     fn a_failed_exec_leaves_the_process_as_it_was() {
-        if !in_own_process("a_failed_exec_leaves_the_process_as_it_was") {
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let tstp = || {
             // SAFETY: reading SIGTSTP's disposition into a zeroed value.
             unsafe {

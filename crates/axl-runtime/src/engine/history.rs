@@ -4126,44 +4126,14 @@ mod tests {
         assert_eq!(fs::read_dir(root.path()).map(|d| d.count()).unwrap_or(0), 0);
     }
 
-    /// Run the test `name` again in a process of its own (this test binary
-    /// again, told so by an environment variable), for a test of a forced
-    /// exit, whose state is the process's: true in that process, where the
-    /// test goes on; false in this one, once it passed there.
-    fn in_own_process(name: &str) -> bool {
-        const CHILD: &str = "ASPECT_HISTORY_FORCED_EXIT_TEST";
-        if std::env::var_os(CHILD).is_some() {
-            return true;
-        }
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &format!("engine::history::tests::{name}"),
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        false
-    }
-
     /// A forced exit that comes while `begin_task` makes its record waits
     /// for it, which `begin_task` then ends as a stopped run, before the
     /// forced exit returns. The record is held after the forced exit came
     /// ([`BEGIN_HOLD`]) so that one that did not wait would find none. Run
-    /// in a process of its own ([`in_own_process`]).
+    /// in a process of its own (`assert_passes_in_own_process!`).
     #[test]
     fn a_forced_exit_waits_for_a_record_being_begun() {
-        if !in_own_process("a_forced_exit_waits_for_a_record_being_begun") {
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
         *BEGIN_HOLD.lock().unwrap() = Some(Hold::For(Duration::from_millis(100)));
@@ -4186,12 +4156,10 @@ mod tests {
 
     /// A forced exit ends the record of the task still running as a stopped
     /// run, with its exit code, before it returns. Run in a process of its
-    /// own ([`in_own_process`]).
+    /// own (`assert_passes_in_own_process!`).
     #[test]
     fn a_forced_exit_ends_the_running_record() {
-        if !in_own_process("a_forced_exit_ends_the_running_record") {
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
         h.begin_task(&id(1), TaskStart::default());
@@ -4210,12 +4178,10 @@ mod tests {
     /// held from when the forced exit came until it returned
     /// ([`Hold::UntilReleased`]), so a forced exit that waited with no
     /// limit fails the test when the hold times out. Run in a process of
-    /// its own ([`in_own_process`]).
+    /// its own (`assert_passes_in_own_process!`).
     #[test]
     fn a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped() {
-        if !in_own_process("a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped") {
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
         *BEGIN_HOLD.lock().unwrap() = Some(Hold::UntilReleased);
@@ -4277,12 +4243,10 @@ mod tests {
     /// came ([`BEGIN_HOLD`]) so that one that did not wait would find none,
     /// and the forced exit is given a minute rather than
     /// [`FORCED_WRITE_WAIT`], so a slow disk does not fail the test. Run in
-    /// a process of its own ([`in_own_process`]).
+    /// a process of its own (`assert_passes_in_own_process!`).
     #[test]
     fn a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it() {
-        if !in_own_process("a_forced_exit_waits_for_an_unstarted_runs_record_or_prevents_it") {
-            return;
-        }
+        crate::assert_passes_in_own_process!();
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
         let keep = |n| {

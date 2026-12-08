@@ -48,3 +48,24 @@ macro_rules! axl_check {
         $crate::test::eval($code).check()
     };
 }
+
+/// The first line of a test that changes what is process-wide: it runs the
+/// test it is in again, alone, in a process of its own, and asserts that it
+/// passed there ([`test::in_own_process`]). In that process the test goes
+/// on past this line; in the test run's process it returns here. The test's
+/// path is derived from a fn nested in it, so the line cannot name another
+/// test; written anywhere but directly in the test's body, or in an async
+/// test, whose body an attribute such as `#[tokio::test]` moves into an
+/// async block, it names no test, and the run in a process of its own
+/// fails.
+#[cfg(test)]
+#[macro_export]
+macro_rules! assert_passes_in_own_process {
+    () => {{
+        fn here() {}
+        let here = ::std::any::type_name_of_val(&here);
+        if !$crate::test::in_own_process(here.strip_suffix("::here").unwrap()) {
+            return;
+        }
+    }};
+}

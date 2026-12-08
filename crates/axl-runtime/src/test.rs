@@ -21,7 +21,9 @@
 //!
 //! Macros at the crate root cover the two most common one-liners:
 //! `axl_eval!(c)` (= `eval(c).with_loader().repr()`) and
-//! `axl_check!(c)` (= `eval(c).check()`).
+//! `axl_check!(c)` (= `eval(c).check()`). A third,
+//! `assert_passes_in_own_process!()`, is the first line of a test that
+//! changes what is process-wide ([`in_own_process`]).
 //!
 //! For tests that spawn and signal children: [`default_sigint`] before the
 //! spawn, [`wait_for_file`] for a child to say it is ready, and
@@ -156,6 +158,60 @@ pub(crate) fn wait_for_file(path: &std::path::Path) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The environment variable set in the process [`in_own_process`] runs a
+/// test in.
+const OWN_PROCESS_VAR: &str = "AXL_RUNTIME_TEST_OWN_PROCESS";
+
+/// Whether this is the process of its own that a test runs in, for a test
+/// that changes what is process-wide (the working directory, a signal's
+/// disposition or mask, the screen `term` holds, fds 1 and 2, a forced
+/// exit), so the tests running beside it see none of it. Tests call it
+/// through `assert_passes_in_own_process!()`, which derives `path`.
+///
+/// In that process, true, and the test goes on. In the test run's process,
+/// the test at `path` (`<crate>::<module>::<test>`; libtest names it
+/// without the crate) is run again alone in a new one, this test binary
+/// with `--exact`, and false once it passed there; if it did not, this
+/// panics with the new process's output. It ran with `--nocapture`, so
+/// what the test wrote before a crash is in that output too, which is also
+/// why the check is for `. 1 passed;`: libtest writes the rest of its
+/// summary line in separate writes, which the test's own output may split.
+pub(crate) fn in_own_process(path: &str) -> bool {
+    if std::env::var_os(OWN_PROCESS_VAR).is_some() {
+        return true;
+    }
+    let test = path
+        .split_once("::")
+        .expect("a path that starts with its crate")
+        .1;
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(OWN_PROCESS_VAR, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains(". 1 passed;"),
+        "{test} in a process of its own: {}\n{stdout}\n--- stderr ---\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+/// Panics unless this is a test's own process ([`in_own_process`]), for
+/// code no test may run beside others: `exec()` past its refusals, which
+/// releases the screen `term` holds, which may be another test's, and
+/// while it tries the program resets signal dispositions and changes this
+/// process's working directory to the command's.
+#[cfg(unix)]
+pub(crate) fn assert_in_own_process() {
+    assert!(
+        std::env::var_os(OWN_PROCESS_VAR).is_some(),
+        "a test that execs runs in a process of its own (`assert_passes_in_own_process!`)"
+    );
 }
 
 pub fn eval(code: &str) -> EvalBuilder {
