@@ -7,14 +7,15 @@
 //! languages with a `gazelle_binary` moves them once, with [`migrate`]:
 //!
 //! - [`find_rule`] reads the target's rule from its package's BUILD file,
-//!   following a local `alias`; [`migrate`] takes a `gazelle` or
+//!   following a local native `alias`; [`migrate`] takes a `gazelle` or
 //!   `gazelle_test` rule of bazel-gazelle, or an `aspect_gazelle` macro of
-//!   aspect-gazelle (whose `<name>.check` sibling is the same rule in diff
-//!   mode), each known by the file it is loaded from. Only literal attribute
-//!   values are read, and the `DEFAULT_LANGUAGES` of bazel-gazelle or
-//!   aspect-gazelle where it is the default; [`GazelleRule::opaque`] names
-//!   the rest, and [`migrate`] reports each it would read as having no
-//!   equivalent rather than read it as its default.
+//!   aspect-gazelle (whose `<name>.check` sibling, which `with_check = True`
+//!   makes, is the same rule in diff mode), each known by the file it is
+//!   loaded from. Only literal attribute values are read, and the
+//!   `DEFAULT_LANGUAGES` of bazel-gazelle or aspect-gazelle where it is the
+//!   default; [`GazelleRule::opaque`] names the rest, and [`migrate`]
+//!   reports each it would read as having no equivalent rather than read it
+//!   as its default.
 //! - [`languages`] are the Orion languages it runs: an `aspect_gazelle` rule's
 //!   `languages`, an `ENABLE_LANGUAGES` entry in the rule's `env` for a
 //!   binary that reads it, or the `languages` of the `gazelle_binary` of this
@@ -180,12 +181,13 @@ const ASPECT_GAZELLE_DEF: [&str; 2] = [
     "@aspect_gazelle_runner//:def.bzl",
 ];
 
+/// The file that defines the prebuilt module's `aspect_gazelle_runner`, the
+/// one that expands `$(...)` in its `env`.
+const PREBUILT_RULES: &str = "@aspect_gazelle_prebuilt//:rules.bzl";
+
 /// The files that define the `aspect_gazelle_runner` rule an `aspect_gazelle`
 /// macro creates.
-const ASPECT_GAZELLE_RULES: [&str; 2] = [
-    "@aspect_gazelle_prebuilt//:rules.bzl",
-    "@aspect_gazelle_runner//:rules.bzl",
-];
+const ASPECT_GAZELLE_RULES: [&str; 2] = [PREBUILT_RULES, "@aspect_gazelle_runner//:rules.bzl"];
 
 /// The kinds of rule [`migrate`] reads, each with the files that define it.
 const GAZELLE_RULES: [(&str, &[&str]); 4] = [
@@ -254,56 +256,70 @@ fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark
 
 /// The rule named `name` in package `pkg` of the repository at `root`,
 /// following local aliases, or the `aspect_gazelle` macro whose `.check`
-/// sibling `name` is. An `aspect_gazelle` macro without a `name` is named
-/// `gazelle`, its default; a rule whose `name` is not literal is none. Fails
-/// when the package's BUILD file does not parse, when no rule has the name,
-/// and when an alias leads out of the package or back to itself.
+/// sibling `name` is, which it makes when its `with_check` is `True`. An
+/// `aspect_gazelle` macro without a `name` is named `gazelle`, its default;
+/// a rule whose `name` is not literal is none. Fails when the package's
+/// BUILD file, or the `MODULE.bazel` that names this repository, does not
+/// parse, when no rule has the name, when an alias's `actual` or a macro's
+/// `with_check` is not written out literally, and when an alias leads out of
+/// the package or back to itself.
 pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
     let Some((rel, f)) = read_package(root, pkg)? else {
         bail!("package //{pkg} has no BUILD file");
     };
     let loads = Loads::of(&f.file);
-    let calls: Vec<&CallExpr> = f.file.calls().collect();
-    let is_aspect_gazelle = |c: &CallExpr| {
-        let called = c.function_name().unwrap_or_default();
-        loads.get(&called).map_or(called.as_str(), |(_, s)| s) == "aspect_gazelle"
-    };
-    let named = |n: &str| {
-        calls.iter().copied().find(|c| match c.kwarg("name") {
-            Some(given) => given.as_str() == Some(n),
-            None => is_aspect_gazelle(c) && n == "gazelle",
-        })
-    };
+    let mut main_names = None;
     let mut name = name.to_owned();
     let mut seen = Vec::new();
-    while let Some(call) = named(&name) {
+    while let Some(call) = named_call(&f.file, &loads, &name) {
         let rule = literal_rule(call, &loads);
-        if rule.kind != "alias" {
+        if !is_native(&rule, "alias") {
             return Ok(rule);
         }
-        let actual = rule.strings.get("actual").context("alias without actual")?;
-        let local = actual.strip_prefix(':').map(str::to_owned).or_else(|| {
-            actual
-                .strip_prefix("//")
-                .and_then(|r| r.split_once(':'))
-                .filter(|(p, _)| *p == pkg)
-                .map(|(_, n)| n.to_owned())
-        });
-        let Some(target) = local else {
-            bail!("{rel}: {name} is an alias of {actual}, outside the package");
+        let Some(actual) = rule.strings.get("actual") else {
+            bail!("{rel}: {name} is an alias whose actual is not written out literally");
         };
-        if seen.contains(&target) {
+        let l = Label::parse_unchecked(actual)
+            .map_err(|e| anyhow::anyhow!("{rel}: {name}: {e}"))?
+            .abs("", pkg);
+        if l.pkg != pkg || !in_main_repo(root, &l, &mut main_names)? {
+            bail!("{rel}: {name} is an alias of {actual}, outside the package");
+        }
+        if seen.contains(&l.name) {
             bail!("{rel}: {name} is an alias that leads back to itself");
         }
-        seen.push(std::mem::replace(&mut name, target));
+        seen.push(std::mem::replace(&mut name, l.name));
     }
     if let Some(base) = name.strip_suffix(".check")
-        && let Some(call) = named(base)
-        && is_aspect_gazelle(call)
+        && let Some(call) = named_call(&f.file, &loads, base)
+        && is_kind(
+            &kind_of(call, &loads),
+            "aspect_gazelle",
+            &ASPECT_GAZELLE_DEF,
+        )
     {
-        return Ok(literal_rule(call, &loads));
+        match call.kwarg("with_check") {
+            Some(Expr::Ident(i)) if i.name == "True" => return Ok(literal_rule(call, &loads)),
+            Some(Expr::Ident(i)) if i.name == "False" || i.name == "None" => {}
+            None => {}
+            Some(_) => bail!(
+                "{rel}: with_check of {base} is not written out literally, so setup cannot tell whether {name} exists; write it out"
+            ),
+        }
     }
     bail!("{rel}: no rule named {name:?}")
+}
+
+/// The top-level call of `file` that makes the rule named `name`: the one
+/// whose `name` is written `name`, or, for `gazelle`, an `aspect_gazelle`
+/// macro without a `name`, which is its default. `loads` are the file's.
+fn named_call<'a>(file: &'a starlark_cst::File, loads: &Loads, name: &str) -> Option<&'a CallExpr> {
+    file.calls().find(|c| match c.kwarg("name") {
+        Some(given) => given.as_str() == Some(name),
+        None => {
+            name == "gazelle" && is_kind(&kind_of(c, loads), "aspect_gazelle", &ASPECT_GAZELLE_DEF)
+        }
+    })
 }
 
 /// The names a BUILD file binds with `load`, each with the file it loads
@@ -344,11 +360,17 @@ impl<'a> Loads<'a> {
     }
 }
 
-/// The kind of `rule`, with the file it is loaded from.
+/// The kind of `rule` after its article, with the file it is loaded from,
+/// such as `an aspect_gazelle loaded from //tools:defs.bzl`.
 fn described_kind(rule: &GazelleRule) -> String {
+    let article = if rule.kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
     match &rule.loaded_from {
-        Some(m) => format!("{} loaded from {m}", rule.kind),
-        None => rule.kind.clone(),
+        Some(m) => format!("{article} {} loaded from {m}", rule.kind),
+        None => format!("{article} {}", rule.kind),
     }
 }
 
@@ -362,14 +384,18 @@ fn is_kind(rule: &GazelleRule, kind: &str, defs: &[&str]) -> bool {
             .is_none_or(|m| defs.contains(&m))
 }
 
-/// The literal attributes of the rule `call`, and the names of the rest (see
-/// [`GazelleRule`]), with the loads of its BUILD file `loads`. A
-/// `DEFAULT_LANGUAGES` its file loads is read as that list in the
-/// `languages` of the rule it is the default of: bazel-gazelle's in a
-/// `gazelle_binary`, aspect-gazelle's in an `aspect_gazelle` macro.
-fn literal_rule(call: &CallExpr, loads: &Loads) -> GazelleRule {
+/// Whether `rule` is Bazel's native rule `kind`, which a BUILD file calls
+/// without loading it, rather than a macro of that name it loads.
+fn is_native(rule: &GazelleRule, kind: &str) -> bool {
+    rule.kind == kind && rule.loaded_from.is_none()
+}
+
+/// The kind of the rule `call` and the file it is loaded from (see
+/// [`GazelleRule::kind`]), with the loads of its BUILD file `loads`, and no
+/// attributes.
+fn kind_of(call: &CallExpr, loads: &Loads) -> GazelleRule {
     let called = call.function_name().unwrap_or_default();
-    let mut rule = match loads.get(&called) {
+    match loads.get(&called) {
         Some((module, symbol)) => GazelleRule {
             kind: symbol.to_owned(),
             loaded_from: Some(module.to_owned()),
@@ -379,7 +405,16 @@ fn literal_rule(call: &CallExpr, loads: &Loads) -> GazelleRule {
             kind: called,
             ..GazelleRule::default()
         },
-    };
+    }
+}
+
+/// The literal attributes of the rule `call`, and the names of the rest (see
+/// [`GazelleRule`]), with the loads of its BUILD file `loads`. A
+/// `DEFAULT_LANGUAGES` its file loads is read as that list in the
+/// `languages` of the rule it is the default of: bazel-gazelle's in a
+/// `gazelle_binary`, aspect-gazelle's in an `aspect_gazelle` macro.
+fn literal_rule(call: &CallExpr, loads: &Loads) -> GazelleRule {
+    let mut rule = kind_of(call, loads);
     let defaults: Option<(&[&str], &[&str])> = if is_kind(&rule, "gazelle_binary", &GAZELLE_DEF) {
         Some((&GAZELLE_DEF, &DEFAULT_LANGUAGES))
     } else if is_kind(&rule, "aspect_gazelle", &ASPECT_GAZELLE_DEF) {
@@ -485,7 +520,8 @@ fn eval_list(x: &Expr, named: Option<(&str, &[&str])>) -> Option<Vec<String>> {
 /// attribute they come from is not written out literally (see
 /// [`unread_languages`]), when the rule sets `ENABLE_LANGUAGES` for a binary
 /// that ignores it, or when setup cannot tell what binary runs it and the
-/// rule sets no `ENABLE_LANGUAGES`.
+/// rule sets no `ENABLE_LANGUAGES`, or sets it empty, which runs the same
+/// defaults.
 pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<String>> {
     if let Some(attr) = unread_languages(rule) {
         bail!("{}", unread_message(rule, attr).expect("setup reads it"));
@@ -498,11 +534,10 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
             .unwrap_or_else(|| ASPECT_DEFAULT_LANGUAGES.map(String::from).to_vec());
         return names.iter().map(|n| from_aspect_name(n)).collect();
     }
-    let enabled = rule
-        .dicts
-        .get("env")
-        .and_then(|e| e.get("ENABLE_LANGUAGES"));
-    let labels = match (binary(root, pkg, rule)?, enabled) {
+    let labels = match (binary(root, pkg, rule)?, env(rule, "ENABLE_LANGUAGES")) {
+        (Binary::Other(_), Some(langs)) if langs.is_empty() => bail!(
+            "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
+        ),
         (Binary::Other(_), Some(langs)) => {
             return langs.split(',').map(from_aspect_name).collect();
         }
@@ -512,11 +547,19 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
         (Binary::Built { what, languages }, None) => languages.with_context(|| {
             format!("{what}: languages is not written out literally, so setup cannot tell which languages the rule runs; write the labels out (bazel-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)")
         })?,
+        (Binary::Other(why), None) if rule.kind == "aspect_gazelle_runner" => bail!(
+            "{why}, so setup cannot tell which languages the rule runs; set ENABLE_LANGUAGES in its env"
+        ),
         (Binary::Other(why), None) => bail!(
             "{why}, so setup cannot tell which languages the rule runs; name a gazelle_binary of this repository, or set ENABLE_LANGUAGES in the rule's env for aspect-gazelle's runner"
         ),
     };
     labels.iter().map(|l| from_language_label(l)).collect()
+}
+
+/// The literal value of the entry `key` of `rule`'s `env`.
+fn env<'a>(rule: &'a GazelleRule, key: &str) -> Option<&'a String> {
+    rule.dicts.get("env").and_then(|e| e.get(key))
 }
 
 /// The binary that runs a rule's languages, as far as setup can tell (see
@@ -536,7 +579,7 @@ enum Binary {
 }
 
 /// What runs the languages of the rule `rule` of package `pkg`: the target
-/// its `gazelle` attribute names, followed through aliases of this
+/// its `gazelle` attribute names, followed through native aliases of this
 /// repository as far as they are literal, or without one, bazel-gazelle's
 /// own binary, the default of its `gazelle` and `gazelle_test` (an
 /// `aspect_gazelle_runner` runs aspect-gazelle's runner). Fails when a
@@ -569,7 +612,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
     let l = l.abs("", pkg);
     let target = if in_main_repo(root, &l, &mut main_names)? {
         follow(root, l, &mut main_names, |r| {
-            (r.kind == "alias").then(|| r.strings.get("actual"))
+            is_native(r, "alias").then(|| r.strings.get("actual"))
         })?
     } else {
         Target::OtherRepository(l)
@@ -580,7 +623,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
             languages: r.lists.get("languages").cloned(),
         }),
         Target::Rule(r) => other(&format!(
-            "is a {}, not bazel-gazelle's gazelle_binary",
+            "is {}, not bazel-gazelle's gazelle_binary",
             described_kind(&r)
         )),
         Target::File(_) => other("names no rule"),
@@ -610,10 +653,7 @@ fn unread_languages(rule: &GazelleRule) -> Option<&'static str> {
     if rule.kind == "aspect_gazelle" {
         return opaque("languages").then_some("languages");
     }
-    let enabled = rule
-        .dicts
-        .get("env")
-        .is_some_and(|e| e.contains_key("ENABLE_LANGUAGES"));
+    let enabled = env(rule, "ENABLE_LANGUAGES").is_some();
     ["env", "env ENABLE_LANGUAGES"]
         .into_iter()
         .find(|a| opaque(a))
@@ -640,10 +680,7 @@ const READ_ENV: [&str; 2] = ["ENABLE_LANGUAGES", "ORION_EXTENSIONS"];
 /// `aspect_gazelle` rule's `ENABLE_LANGUAGES`, which its macro replaces.
 fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
     let aspect = rule.kind == "aspect_gazelle";
-    let enabled = rule
-        .dicts
-        .get("env")
-        .is_some_and(|e| e.contains_key("ENABLE_LANGUAGES"));
+    let enabled = env(rule, "ENABLE_LANGUAGES").is_some();
     Some(match opaque {
         UNNAMED => "arguments not passed by keyword (such as **kwargs): setup cannot tell which attributes they set; pass each attribute by keyword, written out".to_owned(),
         "env" => "env: not a literal dict of strings, so setup cannot read it; write it out".to_owned(),
@@ -699,11 +736,7 @@ fn add_extension_files(
         if opaque(UNNAMED) || opaque("env") || opaque("env ORION_EXTENSIONS") {
             m.incomplete = true;
         }
-        let Some(v) = rule
-            .dicts
-            .get("env")
-            .and_then(|e| e.get("ORION_EXTENSIONS"))
-        else {
+        let Some(v) = env(rule, "ORION_EXTENSIONS") else {
             return Ok(());
         };
         if v.is_empty() {
@@ -715,7 +748,7 @@ fn add_extension_files(
                 "ORION_EXTENSIONS {v:?}: aspect-gazelle's runner splits it at each comma and reads each entry as written, so an empty entry, or one with spaces around it, names no file; remove those"
             ));
         }
-        let expands = is_kind(rule, "aspect_gazelle_runner", &ASPECT_GAZELLE_RULES[..1]);
+        let expands = is_kind(rule, "aspect_gazelle_runner", &[PREBUILT_RULES]);
         for entry in v.split(',').map(str::trim).filter(|f| !f.is_empty()) {
             match location_label(entry).filter(|_| expands) {
                 Some(label) => add_label_file(root, pkg, label, entry, m, &mut main_names)?,
@@ -724,7 +757,7 @@ fn add_extension_files(
                     m.unsupported.push(if expands {
                         format!("ORION_EXTENSIONS {entry}: setup expands only an entry that is all one $(rootpath <label>), $(execpath <label>) or $(location <label>); write the path, or one of those")
                     } else {
-                        format!("ORION_EXTENSIONS {entry}: a {} passes its env as written, without expanding $(...), so the runner reads no such file; write the path", described_kind(rule))
+                        format!("ORION_EXTENSIONS {entry}: {} passes its env as written, without expanding $(...), so the runner reads no such file; write the path", described_kind(rule))
                     });
                 }
                 None => m.extension_files.push(entry.to_owned()),
@@ -817,10 +850,11 @@ enum Target {
 /// What the main-repository label `l` names, through the rules `next` steps
 /// over: for each rule, None when it is the target, else the label it
 /// stands for, None when setup cannot read it. A rule of that name in its
-/// package's BUILD file (`BUILD.bazel`, else `BUILD`, as Bazel reads them)
-/// comes before a file of that name, as in Bazel; with no such rule, the
-/// label names the source file at its package's path joined with its name,
-/// whether or not it exists. `main_names` is as [`in_main_repo`] caches it.
+/// package's BUILD file (`BUILD.bazel`, else `BUILD`, as Bazel reads them;
+/// see [`named_call`]) comes before a file of that name, as in Bazel; with
+/// no such rule, the label names the source file at its package's path
+/// joined with its name, whether or not it exists. `main_names` is as
+/// [`in_main_repo`] caches it.
 /// Fails when a BUILD file it reads does not parse.
 fn follow(
     root: &Path,
@@ -832,10 +866,7 @@ fn follow(
     loop {
         let rule = read_package(root, &l.pkg)?.and_then(|(_, f)| {
             let loads = Loads::of(&f.file);
-            f.file
-                .calls()
-                .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
-                .map(|c| literal_rule(c, &loads))
+            named_call(&f.file, &loads, &l.name).map(|c| literal_rule(c, &loads))
         });
         let Some(rule) = rule else {
             return Ok(Target::File(if l.pkg.is_empty() {
@@ -862,14 +893,18 @@ fn follow(
 }
 
 /// What the main-repository label `l` of an extension names, as the
-/// runner's `$(rootpath)` reads it: [`follow`]ed through an `alias`, or a
-/// `filegroup` of one source, to its file; any other rule is one setup
-/// cannot follow to one file.
+/// runner's `$(rootpath)` reads it: [`follow`]ed through a native `alias`,
+/// or a native `filegroup` of one source, to its file; any other rule, a
+/// macro of either name among them, is one setup cannot follow to one file.
 fn label_file(root: &Path, l: Label, main_names: &mut Option<Vec<String>>) -> Result<Target> {
-    follow(root, l, main_names, |r| match r.kind.as_str() {
-        "alias" => Some(r.strings.get("actual")),
-        "filegroup" => Some(r.lists.get("srcs").filter(|s| s.len() == 1).map(|s| &s[0])),
-        _ => None,
+    follow(root, l, main_names, |r| {
+        if is_native(r, "alias") {
+            Some(r.strings.get("actual"))
+        } else if is_native(r, "filegroup") {
+            Some(r.lists.get("srcs").filter(|s| s.len() == 1).map(|s| &s[0]))
+        } else {
+            None
+        }
     })
 }
 
@@ -930,7 +965,8 @@ pub fn aspect_name(lang: &str) -> &str {
 /// `extra_args` and its `args` (which bazel-gazelle's `gazelle` and
 /// `gazelle_test` pass as `extra_args`, so a command there is no command),
 /// then `extra`, which replace all of the former when they start with a
-/// command. The first argument is the command.
+/// command. The first argument is the command. The `-mode` the script
+/// passes after it is left out, since each run sets its own.
 pub fn runner_args(rule: &GazelleRule, extra: &[String]) -> Vec<String> {
     let mut generated = vec![
         rule.strings
@@ -1038,7 +1074,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         .any(|(kind, defs)| is_kind(&rule, kind, defs))
     {
         bail!(
-            "{target} is a {}, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle of aspect-gazelle",
+            "{target} is {}, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle of aspect-gazelle",
             described_kind(&rule)
         );
     }
@@ -1367,6 +1403,82 @@ alias(name = "b", actual = "//:a")
         assert!(find_rule(root, "", "nope").is_err());
     }
 
+    /// An alias's `actual` is read as a label, so one of this package
+    /// written without `:`, after `@//` or after the root module's name is
+    /// local; one not written out literally, or a macro named `alias`, is
+    /// not an alias setup follows.
+    #[test]
+    fn follows_local_aliases_as_bazel_reads_their_labels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("//tools:defs.bzl", wrapped = "alias")
+gazelle(name = "gazelle", prefix = "example.com/m")
+alias(name = "bare", actual = "gazelle")
+alias(name = "main", actual = "@//:bare")
+alias(name = "named", actual = "@m//:main")
+alias(name = "picked", actual = select({"//conditions:default": ":gazelle"}))
+alias(name = "far", actual = "//tools:gazelle")
+wrapped(name = "macro", actual = ":gazelle")
+"#,
+        );
+        for name in ["bare", "main", "named"] {
+            let rule = find_rule(root, "", name).unwrap();
+            assert_eq!(rule.kind, "gazelle", "{name}");
+            assert_eq!(rule.strings["prefix"], "example.com/m", "{name}");
+        }
+        assert_eq!(
+            find_rule(root, "", "picked").unwrap_err().to_string(),
+            "BUILD.bazel: picked is an alias whose actual is not written out literally"
+        );
+        assert_eq!(
+            find_rule(root, "", "far").unwrap_err().to_string(),
+            "BUILD.bazel: far is an alias of //tools:gazelle, outside the package"
+        );
+        assert_eq!(
+            migrate(root, "//:macro").unwrap_err().to_string(),
+            "//:macro is an alias loaded from //tools:defs.bzl, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle of aspect-gazelle"
+        );
+    }
+
+    /// An `aspect_gazelle` macro makes its `.check` sibling only when its
+    /// `with_check` is `True`.
+    #[test]
+    fn reads_the_check_sibling_only_when_the_macro_makes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+aspect_gazelle(name = "on", languages = ["js"], with_check = True)
+aspect_gazelle(name = "off", languages = ["js"], with_check = False)
+aspect_gazelle(name = "unset", languages = ["js"])
+aspect_gazelle(name = "opaque", languages = ["js"], with_check = CHECK)
+"#,
+        );
+        assert_eq!(
+            find_rule(root, "", "on.check").unwrap().kind,
+            "aspect_gazelle"
+        );
+        for name in ["off", "unset"] {
+            assert_eq!(
+                find_rule(root, "", &format!("{name}.check"))
+                    .unwrap_err()
+                    .to_string(),
+                format!("BUILD.bazel: no rule named \"{name}.check\"")
+            );
+        }
+        assert_eq!(
+            find_rule(root, "", "opaque.check").unwrap_err().to_string(),
+            "BUILD.bazel: with_check of opaque is not written out literally, so setup cannot tell whether opaque.check exists; write it out"
+        );
+    }
+
     #[test]
     fn reads_aspect_gazelle_rules() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1374,7 +1486,7 @@ alias(name = "b", actual = "//:a")
         write(
             root,
             "tools/BUILD.bazel",
-            "aspect_gazelle(languages = [\"starlark\", \"js\"], command = \"fix\")\n",
+            "aspect_gazelle(languages = [\"starlark\", \"js\"], command = \"fix\", with_check = True)\n",
         );
         write(
             root,
@@ -1485,7 +1597,8 @@ alias(name = "b", actual = "//:a")
     /// A rule shadows a file of its name, as in Bazel, in a package whose
     /// BUILD file is `BUILD` as much as `BUILD.bazel`; a rule setup cannot
     /// follow to one file (an alias of a `select`, a filegroup of several
-    /// sources or a `glob`, another rule, a cycle) has no equivalent, and so
+    /// sources or a `glob`, another rule, a cycle, a macro named
+    /// `filegroup`) has no equivalent, and so
     /// has an alias into another repository, rather than naming the path of
     /// the label.
     #[test]
@@ -1502,6 +1615,11 @@ alias(name = "b", actual = "//:a")
             "filegroup(name = \"shadowed.axl\", srcs = [\":h.axl\"])\nfilegroup(name = \"many\", srcs = [\"h.axl\", \"i.axl\"])\nfilegroup(name = \"globbed\", srcs = glob([\"*.axl\"]))\nalias(name = \"picked\", actual = select({\"//conditions:default\": \":h.axl\"}))\ngenrule(name = \"gen\", outs = [\"gen.axl\"], cmd = \"touch $@\")\nalias(name = \"a\", actual = \":b\")\nalias(name = \"b\", actual = \"//ext:a\")\nalias(name = \"far\", actual = \"@other//:x.axl\")\n",
         );
         write(root, "plain/BUILD.bazel", "");
+        write(
+            root,
+            "wrapped/BUILD.bazel",
+            "load(\"//:defs.bzl\", \"filegroup\")\nfilegroup(name = \"one\", srcs = [\"//ext:h.axl\"])\n",
+        );
         let (files, unsupported) = extension_files_of(
             root,
             &["//ext:shadowed.axl", "//plain:p.axl", "//missing:m.axl"],
@@ -1514,6 +1632,7 @@ alias(name = "b", actual = "//:a")
             "//ext:picked",
             "//ext:gen",
             "//ext:a",
+            "//wrapped:one",
         ];
         let (files, unsupported) = extension_files_of(root, &unfollowed);
         assert!(files.is_empty(), "{files:?}");
@@ -1800,8 +1919,15 @@ gazelle(name = "prebuilt", gazelle = "@multitool//tools/gazelle", env = {"ENABLE
 gazelle(name = "go_binary", gazelle = "//tools:runner", env = {"ENABLE_LANGUAGES": "go"})
 gazelle(name = "opaque", gazelle = BIN, env = {"ENABLE_LANGUAGES": "go"})
 gazelle(name = "unknown", gazelle = "@multitool//tools/gazelle")
+gazelle(name = "empty", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": ""})
+gazelle(name = "macro", gazelle = "//aspect:gazelle")
 aspect_gazelle_runner(name = "runner_defaults")
 "#,
+        );
+        write(
+            root,
+            "aspect/BUILD.bazel",
+            "load(\"@aspect_gazelle_prebuilt//:def.bzl\", \"aspect_gazelle\")\naspect_gazelle(languages = [\"js\"])\n",
         );
         for (target, what) in [
             ("//:local", ":bin (a gazelle_binary)"),
@@ -1829,9 +1955,17 @@ aspect_gazelle_runner(name = "runner_defaults")
             err.starts_with("gazelle @multitool//tools/gazelle is a binary of another repository, so setup cannot tell"),
             "{err}"
         );
-        let err = migrate(root, "//:runner_defaults").unwrap_err().to_string();
+        assert_eq!(
+            migrate(root, "//:runner_defaults").unwrap_err().to_string(),
+            "aspect-gazelle's runner runs defaults of its version without ENABLE_LANGUAGES, so setup cannot tell which languages the rule runs; set ENABLE_LANGUAGES in its env"
+        );
+        assert_eq!(
+            migrate(root, "//:empty").unwrap_err().to_string(),
+            "env ENABLE_LANGUAGES: empty, so aspect-gazelle's runner runs the defaults of its version, and setup cannot tell which languages the rule runs; list them in it"
+        );
+        let err = migrate(root, "//:macro").unwrap_err().to_string();
         assert!(
-            err.starts_with("aspect-gazelle's runner runs defaults of its version without ENABLE_LANGUAGES, so setup cannot tell"),
+            err.starts_with("gazelle //aspect:gazelle is an aspect_gazelle loaded from @aspect_gazelle_prebuilt//:def.bzl, not bazel-gazelle's gazelle_binary, so setup cannot tell"),
             "{err}"
         );
     }
@@ -1952,6 +2086,17 @@ gazelle(name = "unexpanded", gazelle = "@multitool//tools/gazelle", env = {"ENAB
 gazelle(name = "spaced", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS": "ext/a.axl, ext/b.axl,"})
 gazelle(name = "opaque_env", gazelle = "@multitool//tools/gazelle", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS": EXTS})
 "#,
+        );
+        write(
+            root,
+            "source/BUILD.bazel",
+            "load(\"@aspect_gazelle_runner//:rules.bzl\", \"aspect_gazelle_runner\")\naspect_gazelle_runner(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \"js\", \"ORION_EXTENSIONS\": \"$(rootpath //ext:b.axl)\"})\n",
+        );
+        assert_eq!(
+            migrate(root, "//source:gazelle").unwrap().unsupported,
+            [
+                "ORION_EXTENSIONS $(rootpath //ext:b.axl): an aspect_gazelle_runner loaded from @aspect_gazelle_runner//:rules.bzl passes its env as written, without expanding $(...), so the runner reads no such file; write the path"
+            ]
         );
         let m = migrate(root, "//:local").unwrap();
         assert!(!m.incomplete && m.unsupported.is_empty(), "{m:?}");
