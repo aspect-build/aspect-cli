@@ -24,9 +24,21 @@ mod session;
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use common::{base_env, basil_bin};
 use session::Cli;
+
+/// How long `Session::settle` waits with no run starting, and a test with
+/// no run expected: on macOS, longer than the few seconds a busy fseventsd
+/// delays most reports it does deliver; elsewhere, longer than a batch
+/// takes to settle and a run takes to start.
+const QUIET: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 5 } else { 2 });
+
+/// How long `Session::edit_until_next_run` waits for a run before writing
+/// again: well past `QUIET`, so that an edit whose report is only late is
+/// rarely written, and run, twice.
+const REWRITE_AFTER: Duration = Duration::from_secs(20);
 
 /// A watch session: the CLI and the dirs it runs in.
 struct Session {
@@ -129,6 +141,58 @@ def config(ctx: ConfigContext):
         self.cli.wait_until(&format!("run {n}"), |stderr| {
             stderr.matches("concluded ").count() >= n
         })
+    }
+
+    /// Wait until every run has concluded and none has started for
+    /// [`QUIET`], a run starting with its `Rebuild`/`Retest` heading or its
+    /// basil invocation, whichever comes first. A busy fseventsd can report
+    /// a change seconds late, and report one edit twice, its file and its
+    /// directory seconds apart, and each report that comes alone runs the
+    /// command again; a test that counts runs settles before each edit it
+    /// counts them for.
+    fn settle(&mut self) {
+        let state = self.state();
+        let started = |stderr: &str| {
+            let headings =
+                stderr.matches("▸ Rebuild ").count() + stderr.matches("▸ Retest ").count();
+            (headings + 1).max(invocations(&state).len())
+        };
+        let mut seen = started(&self.cli.stderr);
+        let mut quiet_since = Instant::now();
+        self.cli
+            .wait_until("no run starting for a while", |stderr| {
+                let now = started(stderr);
+                if now != seen {
+                    seen = now;
+                    quiet_since = Instant::now();
+                }
+                quiet_since.elapsed() >= QUIET && stderr.matches("concluded ").count() >= now
+            });
+    }
+
+    /// Write `path` until one more run has concluded, writing it again every
+    /// [`REWRITE_AFTER`] while none comes, as a busy fseventsd can lose a report
+    /// or hold it back for minutes. Returns how many times it wrote `path`.
+    fn edit_until_next_run(&mut self, path: &Path) -> usize {
+        let n = self.cli.stderr.matches("concluded ").count() + 1;
+        let mut written: Option<Instant> = None;
+        let mut edits = 0;
+        self.cli
+            .wait_until(&format!("run {n} for {}", path.display()), |stderr| {
+                if stderr.matches("concluded ").count() >= n {
+                    return true;
+                }
+                if written.is_none_or(|t| t.elapsed() >= REWRITE_AFTER) {
+                    edits += 1;
+                    std::fs::write(path, edits.to_string()).expect("editing");
+                    written = Some(Instant::now());
+                }
+                false
+            });
+        if edits > 1 {
+            eprintln!("{} took {edits} writes to run again", path.display());
+        }
+        edits
     }
 
     /// Change a workspace source, as an editor save does.
@@ -246,13 +310,15 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
     }
 }
 
-/// Make a local repository `lib` in `outside`, linked as Bazel links one
-/// in an output base there, `user_root/output_base`. Returns the
-/// repository, the output base and its execroot, for `BASIL_LOCAL_EXEC_ROOT`.
+/// Make a local repository `lib` in `outside`, holding a `data.txt`,
+/// linked as Bazel links one in an output base there,
+/// `user_root/output_base`. Returns the repository, the output base and its
+/// execroot, for `BASIL_LOCAL_EXEC_ROOT`.
 fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
     let repository = outside.join("lib");
     let output_base = outside.join("user_root").join("output_base");
     std::fs::create_dir_all(&repository).expect("repository");
+    std::fs::write(repository.join("data.txt"), "0").expect("data.txt");
     std::fs::create_dir_all(output_base.join("external")).expect("external");
     std::os::unix::fs::symlink(&repository, output_base.join("external").join("lib+"))
         .expect("link");
@@ -266,6 +332,15 @@ fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
 /// runs the command again, for both tasks. Once a build re-points the link
 /// at another directory, as a changed `local_path_override` path does, an
 /// edit there runs it again and one in the old directory does not.
+///
+/// The session settles before each edit (`Session::settle`), and each edit
+/// that should run it is written again until it does
+/// (`Session::edit_until_next_run`). Every edit rewrites a file that is
+/// there before its watch starts, so on APFS it is reported once, for the
+/// file alone, and the edit in the new directory makes at most one run per
+/// write. The edit in the old directory comes last, with nothing else
+/// pending: a report of it more than `QUIET` late goes unseen, and a report
+/// of an earlier edit that late fails the check.
 #[test]
 fn an_edit_in_a_local_repository_runs_the_command_again() {
     for verb in ["build", "test"] {
@@ -279,35 +354,36 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
             true,
         );
         session.wait_for_runs(1);
-        std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
-        session.wait_for_runs(2);
+        session.settle();
+        session.edit_until_next_run(&repository.join("data.txt"));
+        session.settle();
 
         // The next build links it to another directory.
         let moved = outside.path().join("lib2");
         std::fs::create_dir_all(&moved).expect("moved repository");
+        std::fs::write(moved.join("data.txt"), "0").expect("data.txt");
         let link = output_base.join("external").join("lib+");
         std::fs::remove_file(&link).expect("unlink");
         std::os::unix::fs::symlink(&moved, &link).expect("re-link");
-        session.edit("1");
-        session.wait_for_runs(3);
-        std::fs::write(repository.join("data.txt"), "2").expect("editing data.txt");
-        // Longer than a batch takes to settle and a run takes to start.
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        assert_eq!(
-            invocations(&session.state()).len(),
-            3,
-            "{verb}: no run for the directory the link left:\n{}",
+        session.edit_until_next_run(&session.workspace().join("src.txt"));
+        session.settle();
+        let runs = invocations(&session.state()).len();
+        let writes = session.edit_until_next_run(&moved.join("data.txt"));
+        session.settle();
+        let after_moved = invocations(&session.state()).len();
+        assert!(
+            after_moved - runs <= writes,
+            "{verb}: no more runs than writes to the new directory:\n{}",
             session.cli.stderr
         );
-        std::fs::write(moved.join("data.txt"), "1").expect("editing data.txt");
-        session.wait_for_runs(4);
-
-        let (status, stderr, runs) = session.interrupt();
+        std::fs::write(repository.join("data.txt"), "left").expect("editing data.txt");
+        std::thread::sleep(QUIET);
+        let (status, stderr, all) = session.interrupt();
         assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
         assert_eq!(
-            runs.len(),
-            4,
-            "{verb}: a run for each edit but the one the link left:\n{runs:#?}\n{stderr}"
+            all.len(),
+            after_moved,
+            "{verb}: no run for the directory the link left:\n{all:#?}\n{stderr}"
         );
     }
 }

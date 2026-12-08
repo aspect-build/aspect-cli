@@ -37,8 +37,9 @@ pub struct Change {
 #[derive(Debug, Clone, Default)]
 pub struct ChangeBatch {
     pub changes: Vec<Change>,
-    /// The backend lost track of state (event queue overflow, daemon restart).
-    /// Consumers must assume anything may have changed.
+    /// The backend lost track of state (event queue overflow, daemon
+    /// restart, a volume mounted or unmounted under the root). Consumers
+    /// must assume anything may have changed.
     pub rescan: bool,
 }
 
@@ -76,10 +77,12 @@ pub trait Subscription: Send {
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
     /// build). With inotify and watchman that is every change made before
-    /// the call. With FSEvents it is every change delivered by then: one
-    /// made just before the call that FSEvents delivers after it is reported
-    /// later, as a spurious change. Either way no change made after the call
-    /// returns is lost to it.
+    /// the call. With FSEvents it is every change delivered by then, and on
+    /// an APFS volume a later report of a path whose status has not changed
+    /// since the call; any other change made just before the call that
+    /// FSEvents delivers after it is reported later, as a spurious change.
+    /// Either way no change made after the call returns is lost to it,
+    /// barring a wall clock stepped back below the call.
     fn drain(&mut self);
 }
 
@@ -107,7 +110,10 @@ pub enum Backend {
 /// handled the batch of events that created it; a new top-level directory
 /// is watched at the next [`Subscription::try_recv`]. An FSEvents stream
 /// starts asynchronously, so a change made in the first moments after this
-/// returns can be missed.
+/// returns can be missed. It also reports changes made before this was
+/// called, seconds late when fseventsd is busy. On an APFS volume those
+/// are dropped, except removals; the rest come through as spurious
+/// changes.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {

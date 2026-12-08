@@ -26,9 +26,8 @@ fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
 }
 
 // Watch backends need a moment after `watch()` returns before events flow:
-// an FSEvents stream starts asynchronously and replays just-past events (e.g.
-// the tempdir's own creation). Wait for the stream to come up and that noise
-// to arrive, then discard it.
+// an FSEvents stream starts asynchronously. Wait for it to come up, then
+// discard whatever arrived.
 fn settle(sub: &mut Box<dyn Subscription>) {
     std::thread::sleep(Duration::from_millis(500));
     sub.drain();
@@ -65,6 +64,7 @@ macro_rules! backend_tests {
 
 backend_tests!(
     reports_created_file,
+    reports_rewritten_file,
     reports_removed_file,
     ignores_configured_prefixes,
     ignore_prefixes_match_whole_components,
@@ -80,6 +80,26 @@ fn reports_created_file(backend: Backend) {
     let batch = recv_batch(&mut sub);
     assert!(
         batch.changes.iter().any(|c| c.path == root.join("a.txt")),
+        "missing a.txt in {batch:?}"
+    );
+}
+
+/// A file there before the watch started, rewritten after it, is
+/// reported: on APFS the rewrite moves its status-change time past the
+/// FSEvents cutoff.
+fn reports_rewritten_file(backend: Backend) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "hello").unwrap();
+    let mut sub = watch(backend, quick_config(root.clone())).unwrap();
+    settle(&mut sub);
+    fs::write(root.join("a.txt"), "edited").unwrap();
+    let batch = recv_batch(&mut sub);
+    assert!(
+        batch
+            .changes
+            .iter()
+            .any(|c| c.path == root.join("a.txt") && c.kind != ChangeKind::Removed),
         "missing a.txt in {batch:?}"
     );
 }
@@ -177,8 +197,8 @@ fn auto_backend_detection_follows_watchmanconfig() {
 /// A drain discards what was made before it. One made right before it may
 /// still be queued in the backend; an FSEvents drain keeps the stream, so
 /// there the change is let arrive before the drain, and
-/// [`notify_drain_right_after_a_change_leaves_only_that_change_or_the_root`]
-/// covers what arrives late.
+/// [`notify_drain_right_after_a_change_leaves_nothing`] covers what arrives
+/// late.
 fn drain_discards_pending(backend: Backend) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -204,11 +224,12 @@ fn drain_discards_pending(backend: Backend) {
 
 /// A drain right after a change, while its event may still be in flight:
 /// inotify's rebuilt watcher discards it. An FSEvents drain keeps the
-/// stream, so the change may arrive after it and be reported as a spurious
-/// change, as may a late replay of the root's own creation, and nothing
-/// else.
+/// stream, so the change, or a late replay of the root's own creation, may
+/// arrive after it; on APFS it is dropped as a change made before the
+/// drain, and elsewhere it may come through as a spurious change, and
+/// nothing else.
 #[test]
-fn notify_drain_right_after_a_change_leaves_only_that_change_or_the_root() {
+fn notify_drain_right_after_a_change_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
@@ -217,7 +238,8 @@ fn notify_drain_right_after_a_change_leaves_only_that_change_or_the_root() {
     sub.drain();
     std::thread::sleep(Duration::from_millis(500));
     let batch = sub.try_recv().unwrap();
-    if crate::notify_backend::uses_fsevents() {
+    if crate::notify_backend::uses_fsevents() && crate::notify_backend::apfs_device(&root).is_none()
+    {
         assert!(
             batch.as_ref().is_none_or(|b| !b.rescan
                 && b.changes
