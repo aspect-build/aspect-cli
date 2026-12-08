@@ -660,7 +660,7 @@ rule exactly as Bazel and the generator do:
   limitation its prebuilt module does not have. Remove `extensions`, or load
   `aspect_gazelle` from `@aspect_gazelle_prebuilt//:def.bzl`;
 - a target that is not bazel-gazelle's `gazelle` or `gazelle_test`, or
-  aspect-gazelle's `aspect_gazelle`.
+  aspect-gazelle's `aspect_gazelle` or `aspect_gazelle_runner`.
 
 Write each attribute out, list each extension file itself, and port a file of
 another repository into this one.

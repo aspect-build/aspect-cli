@@ -207,8 +207,8 @@ so `aspect generate` on a checkout needs no input a Bazel build would supply:
 **Gazelle rule arguments.** Orion reads directives, never a `gazelle` rule's
 attributes. A repository moves them once with `aspect setup generate <target>`
 (`orion_core::gazelle`): it reads the target's rule as the harness does (a `gazelle`
-or `gazelle_test` rule of bazel-gazelle, an `aspect_gazelle` macro of aspect-gazelle,
-known by the file each is loaded from, through a local `alias`), builds its
+or `gazelle_test` rule of bazel-gazelle, an `aspect_gazelle` macro of aspect-gazelle
+or the `aspect_gazelle_runner` it creates, known by the file each is loaded from, through a local `alias`), builds its
 arguments as bazel-gazelle's runner does (a rule's `args` are its `extra_args`), and writes the root `# aspect:` directive
 each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table

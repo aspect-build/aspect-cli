@@ -10,8 +10,8 @@
 //!   following a local native `alias`; [`migrate`] takes a `gazelle` or
 //!   `gazelle_test` rule of bazel-gazelle, or an `aspect_gazelle` macro of
 //!   aspect-gazelle (whose `<name>.check` sibling, which `with_check = True`
-//!   makes, is the same rule in diff mode), each known by the file it is
-//!   loaded from. Only literal attribute values are read, and the
+//!   makes, is the same rule in diff mode) or the `aspect_gazelle_runner` it
+//!   creates, each known by the file it is loaded from. Only literal attribute values are read, and the
 //!   `DEFAULT_LANGUAGES` of bazel-gazelle or aspect-gazelle where it is the
 //!   default; [`GazelleRule::opaque`] names the rest, and [`migrate`]
 //!   reports each it would read as having no equivalent rather than read it
@@ -1114,7 +1114,7 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         .any(|(kind, defs)| is_kind(&rule, kind, defs))
     {
         bail!(
-            "{target} is {}, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle of aspect-gazelle",
+            "{target} is {}, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle or aspect_gazelle_runner of aspect-gazelle",
             described_kind(&rule)
         );
     }
@@ -1481,7 +1481,7 @@ wrapped(name = "macro", actual = ":gazelle")
         );
         assert_eq!(
             migrate(root, "//:macro").unwrap_err().to_string(),
-            "//:macro is an alias loaded from //tools:defs.bzl, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle of aspect-gazelle"
+            "//:macro is an alias loaded from //tools:defs.bzl, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle or aspect_gazelle_runner of aspect-gazelle"
         );
     }
 
@@ -2130,7 +2130,8 @@ gazelle(name = "own_built", gazelle = ":own")
     }
 
     /// Setup reads bazel-gazelle's `gazelle` and `gazelle_test` and
-    /// aspect-gazelle's `aspect_gazelle`, by the symbol their files define
+    /// aspect-gazelle's `aspect_gazelle` and `aspect_gazelle_runner`, by the
+    /// symbol their files define
     /// under whatever name a BUILD file loads it; any other rule, or a rule
     /// of those names another file defines, stops it.
     #[test]
@@ -2154,7 +2155,7 @@ sh_binary(name = "script", srcs = ["gazelle.sh"])
         );
         assert_eq!(
             migrate(root, "//:wrapped").unwrap_err().to_string(),
-            "//:wrapped is a gazelle loaded from //tools:defs.bzl, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle of aspect-gazelle"
+            "//:wrapped is a gazelle loaded from //tools:defs.bzl, which setup does not read: name a gazelle or gazelle_test rule of bazel-gazelle, or an aspect_gazelle or aspect_gazelle_runner of aspect-gazelle"
         );
         assert!(
             migrate(root, "//:script")

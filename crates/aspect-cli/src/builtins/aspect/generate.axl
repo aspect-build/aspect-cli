@@ -202,7 +202,7 @@ generate_setup = task(
     group = ["setup"],
     kind = "generate",
     summary = "Move a Gazelle target's arguments to directives for aspect generate",
-    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect generate` reads directives, not rule arguments. It then prints the `aspect generate` command that replaces the rest, such as `--fix` for a `fix` command.
+    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro or the `aspect_gazelle_runner` it creates) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect generate` reads directives, not rule arguments. It then prints the `aspect generate` command that replaces the rest, such as `--fix` for a `fix` command.
 
 It also writes a `generate_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or its `aspect_gazelle` languages with its extensions where it lists `orion`, or else after them), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places.
 
