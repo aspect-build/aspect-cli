@@ -245,7 +245,8 @@ only where no directive sets them, which at the root makes the two the same. The
 proto mode is the exception: a `proto` directive makes it explicit and the flag
 does not, which matters only for `default`, so setup writes no directive for
 `-proto=default`. A flag given twice keeps its last value, but for `-exclude` and
-`-build_tags`, which add up, and an empty value is written (`-go_prefix=` sets the prefix). The directives go to
+`-build_tags`, which add up, the flags that stay on the command line among them,
+and an empty value is written (`-go_prefix=` sets the prefix). The directives go to
 the root BUILD file Gazelle reads under the rule's `-build_file_name` (the first of
 its names the root holds, or else the first name, which Gazelle creates;
 `orion_core::gazelle::root_build_file`), and setup prints those it adds. `aspect

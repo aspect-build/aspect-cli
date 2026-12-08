@@ -1387,24 +1387,25 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
             ("mode" | "cpuprofile" | "memprofile", _) => {}
             ("exclude" | "build_file_name" | "lang", _) => add_directive(m, name, value),
             ("index", _) => match value.as_str() {
-                "lazy" => {}
-                v => match parse_bool(v) {
-                    Some(true) => m.flags.push("--index=all".into()),
-                    Some(false) => m.flags.push("--index=none".into()),
-                    None => m
-                        .unsupported
-                        .push(format!("-index={v}: not a value of -index")),
-                },
+                "false" | "none" => set_flag(m, "--index", Some("--index=none")),
+                "lazy" => set_flag(m, "--index", None),
+                "true" | "all" => set_flag(m, "--index", Some("--index=all")),
+                v => m
+                    .unsupported
+                    .push(format!("-index={v}: not a value of -index")),
             },
-            ("r", _) if on() == Some(false) => m.flags.push("--recursive=false".into()),
-            ("strict", _) if on() == Some(true) => m.flags.push("--strict".into()),
-            ("fix", _) if on() == Some(true) => {
-                if !m.flags.iter().any(|f| f == "--fix") {
-                    m.flags.push("--fix".into());
-                }
+            ("r", _) if on() == Some(false) => {
+                set_flag(m, "--recursive", Some("--recursive=false"))
             }
-            ("gitignore", _) if on() == Some(false) => m.flags.push("--gitignore=false".into()),
-            ("r" | "strict" | "fix" | "gitignore", _) => {}
+            ("strict", _) if on() == Some(true) => set_flag(m, "--strict", Some("--strict")),
+            ("fix", _) if on() == Some(true) => set_flag(m, "--fix", Some("--fix")),
+            ("gitignore", _) if on() == Some(false) => {
+                set_flag(m, "--gitignore", Some("--gitignore=false"))
+            }
+            ("r", _) => set_flag(m, "--recursive", None),
+            ("strict", _) => set_flag(m, "--strict", None),
+            ("fix", _) => set_flag(m, "--fix", None),
+            ("gitignore", _) => set_flag(m, "--gitignore", None),
             ("repo_config", _) => m
                 .unsupported
                 .push(format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it")),
@@ -1421,6 +1422,24 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
         }
     }
     m.flags.extend(args[i.min(args.len())..].iter().cloned());
+}
+
+/// Sets the `aspect generate` flag `name`, such as `--index`, of `m` to
+/// `flag`, a spelling of it with its value, or leaves it to its default
+/// when None, in place of what an earlier Gazelle flag set it to, as Go's
+/// flag package keeps the last value of a flag given again.
+fn set_flag(m: &mut Migration, name: &str, flag: Option<&str>) {
+    let at = m
+        .flags
+        .iter()
+        .position(|f| f.split('=').next() == Some(name));
+    match (at, flag) {
+        (Some(i), Some(f)) => m.flags[i] = f.to_owned(),
+        (Some(i), None) => {
+            m.flags.remove(i);
+        }
+        (None, f) => m.flags.extend(f.map(str::to_owned)),
+    }
 }
 
 /// Adds the root directive `key value` a Gazelle flag becomes to `m`. A
@@ -2865,6 +2884,33 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
             .unwrap(),
             "# aspect:go_prefix\n"
         );
+    }
+
+    /// A run option given again keeps its last value, as Go's flag package
+    /// sets it, one that sets the default among them, and `-index` takes the
+    /// values Gazelle's does.
+    #[test]
+    fn migrates_repeated_run_options_as_gazelle_reads_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "reset", args = [
+    "-index=false", "-index=lazy", "-r=false", "-r", "-strict", "-strict=false",
+    "-gitignore=false", "-gitignore", "-fix", "-fix=false",
+])
+gazelle(name = "last", args = ["-index=all", "-strict=false", "-index=none", "-strict", "pkg"])
+gazelle(name = "bad", args = ["-index=1"])
+"#,
+        );
+        let m = migrate(root, "//:reset").unwrap();
+        assert!(m.flags.is_empty() && m.unsupported.is_empty(), "{m:?}");
+        let m = migrate(root, "//:last").unwrap();
+        assert_eq!(m.flags, ["--index=none", "--strict", "pkg"]);
+        let m = migrate(root, "//:bad").unwrap();
+        assert_eq!(m.unsupported, ["-index=1: not a value of -index"]);
     }
 
     /// The root BUILD file is the first of the rule's `-build_file_name`
