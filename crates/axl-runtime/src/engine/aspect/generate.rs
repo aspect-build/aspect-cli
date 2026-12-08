@@ -721,35 +721,75 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
     )
 }
 
-/// Writes each of `writes`, a file's path and its new text, or none when a
-/// file cannot be opened for writing, such as a read-only one: every file is
-/// opened before any is written, and one this created is removed again.
+/// Writes each of `writes`, a file's path and its new text, or none: each
+/// text goes to a new file beside the file it replaces, which takes its
+/// place by a rename once every text is written, so a failure (a file that
+/// exists but cannot be opened for writing, such as a read-only one, a
+/// directory where no file can be made, or a full disk) leaves every file
+/// as it was. Only a failed rename, after the first, can leave some
+/// written. A replaced file keeps its permissions, and a symbolic link
+/// keeps pointing at the file whose text it replaces.
 fn write_all(writes: &[(PathBuf, String)]) -> anyhow::Result<()> {
-    let mut opened = Vec::new();
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let remove = |staged: &[(PathBuf, PathBuf)]| {
+        for (tmp, _) in staged {
+            let _ = std::fs::remove_file(tmp);
+        }
+    };
     for (path, text) in writes {
-        let created = !path.exists();
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-        {
-            Ok(file) => opened.push((file, text, created.then_some(path))),
+        match stage(path, text) {
+            Ok(s) => staged.push(s),
             Err(e) => {
-                for (_, _, created) in opened {
-                    if let Some(p) = created {
-                        let _ = std::fs::remove_file(p);
-                    }
-                }
+                remove(&staged);
                 return Err(anyhow::Error::new(e).context(format!("writing {}", path.display())));
             }
         }
     }
-    for (mut file, text, _) in opened {
-        file.set_len(0)?;
-        file.write_all(text.as_bytes())?;
+    for (i, (tmp, target)) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(tmp, target) {
+            remove(&staged[i..]);
+            return Err(anyhow::Error::new(e).context(format!("writing {}", target.display())));
+        }
     }
     Ok(())
+}
+
+/// Writes `text` to a new file beside `path`'s file (the file a symbolic
+/// link leads to), with that file's permissions, or those of a new file
+/// when there is none, and returns the new file's path and the file's.
+/// Fails, leaving no new file, when the file exists but cannot be opened
+/// for writing, or the new file cannot be made or written.
+fn stage(path: &Path, text: &str) -> std::io::Result<(PathBuf, PathBuf)> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let target = same_file(path);
+    let mode = match std::fs::metadata(&target) {
+        Ok(meta) => {
+            std::fs::OpenOptions::new().write(true).open(&target)?;
+            Some(meta.permissions().mode())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(".aspect-setup-{}", std::process::id()));
+    let tmp = target.with_file_name(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(&tmp)?;
+    let written = file.write_all(text.as_bytes()).and_then(|()| match mode {
+        Some(m) => file.set_permissions(std::fs::Permissions::from_mode(m)),
+        None => Ok(()),
+    });
+    match written {
+        Ok(()) => Ok((tmp, target)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// `path` with symbolic links resolved, or as written when it does not
@@ -842,9 +882,19 @@ mod tests {
         );
     }
 
+    /// The names in the directory `dir`, sorted.
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     /// A file that cannot be opened for writing (here a directory, which no
-    /// user can write as a file) leaves every file as it was, and removes
-    /// one created for the write.
+    /// user can write as a file) leaves every file as it was, makes none,
+    /// and leaves nothing beside them.
     #[test]
     fn writes_every_file_or_none() {
         let tmp = tempfile::tempdir().unwrap();
@@ -864,10 +914,35 @@ mod tests {
         let err = write_all(&writes(&[&existing, &new, &blocked])).unwrap_err();
         assert!(format!("{err:#}").starts_with("writing "), "{err:#}");
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old text\n");
-        assert!(!new.exists());
+        assert_eq!(listing(tmp.path()), ["BUILD", "MODULE.aspect"]);
         write_all(&writes(&[&existing, &new])).unwrap();
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "new\n");
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "new\n");
+        assert_eq!(
+            listing(tmp.path()),
+            ["BUILD", "BUILD.bazel", "MODULE.aspect"]
+        );
+    }
+
+    /// A file replaced keeps its permissions, and a symbolic link to it
+    /// stays one, its file taking the new text.
+    #[test]
+    fn a_written_file_keeps_its_permissions_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (file, link) = (
+            tmp.path().join("real.bazel"),
+            tmp.path().join("BUILD.bazel"),
+        );
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("real.bazel", &link).unwrap();
+        write_all(&[(link.clone(), "new\n".to_owned())]).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        assert_eq!(listing(tmp.path()), ["BUILD.bazel", "real.bazel"]);
     }
 
     #[test]
