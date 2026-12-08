@@ -88,7 +88,7 @@ pub const REPO_CONFIG_ARG: &str = "../inputs/go_repository_config";
 
 /// Derives the invocation for the repository checked out at `root`.
 pub fn derive(root: &Path, rec: &Recorded) -> Result<Invocation> {
-    let (pkg, name) = gazelle::split_label(&rec.target)?;
+    let (pkg, name) = gazelle::split_label(root, &rec.target)?;
     let rule = match &rec.rule {
         Some(r) => recorded_rule(r)?,
         None => gazelle::find_rule(root, &pkg, &name).map_err(|e| {

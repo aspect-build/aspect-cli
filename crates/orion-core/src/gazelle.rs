@@ -379,24 +379,24 @@ pub struct GazelleRule {
 /// such as `**kwargs`, which may set any attribute.
 pub const UNNAMED: &str = "*";
 
-/// `//pkg:name` as its package and name; `//pkg` names `pkg`'s last segment.
-/// `@//` and `@@//` name the main repository too, as in Bazel. Fails for
-/// any other label, a relative one or one of a named repository among them.
-pub fn split_label(label: &str) -> Result<(String, String)> {
-    let main = label
-        .strip_prefix("@@")
-        .or_else(|| label.strip_prefix('@'))
-        .unwrap_or(label);
-    let Some(rest) = main.strip_prefix("//") else {
-        bail!("target {label:?} is not a label of this repository: write it as //<package>:<name>");
+/// `//pkg:name`, a target of the repository at `root`, as its package and
+/// name; `//pkg` names `pkg`'s last segment. The repository may be written
+/// as Bazel reads it on the command line: `@//`, `@@//`, or `@<name>//`
+/// with a name `MODULE.bazel` gives the main repository (see
+/// [`in_main_repo`]). Fails for a relative label, one of another
+/// repository, and, for one with a repository name, when `MODULE.bazel`
+/// cannot be read or does not parse.
+pub fn split_label(root: &Path, label: &str) -> Result<(String, String)> {
+    let refused = || {
+        anyhow::anyhow!(
+            "target {label:?} is no absolute label of this repository: write it as //<package>:<name>"
+        )
     };
-    Ok(match rest.split_once(':') {
-        Some((p, n)) => (p.to_owned(), n.to_owned()),
-        None => (
-            rest.to_owned(),
-            rest.rsplit('/').next().unwrap_or(rest).to_owned(),
-        ),
-    })
+    let l = Label::parse_unchecked(label).map_err(|_| refused())?;
+    if l.relative || !in_main_repo(root, &l, &mut None)? {
+        return Err(refused());
+    }
+    Ok((l.pkg, l.name))
 }
 
 /// The BUILD file of package `pkg`, by path from the root and parsed, or None
@@ -1320,7 +1320,7 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// the `MODULE.bazel` its repository is, cannot be read or does not parse,
 /// or when the root cannot be listed.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
-    let (pkg, name) = split_label(target)?;
+    let (pkg, name) = split_label(root, target)?;
     let rule = find_rule(root, &pkg, &name)?;
     if !GAZELLE_RULES
         .iter()
@@ -2049,24 +2049,36 @@ alias(name = "b", actual = "//:a")
         assert!(find_rule(root, "", "nope").is_err());
     }
 
-    /// A target of the main repository may be written after `@//` or
-    /// `@@//`, as Bazel reads it; any other label is refused.
+    /// A target of the main repository may be written after `@//`, `@@//`
+    /// or the root module's name, as Bazel reads it; a relative label, or
+    /// one of another repository, is refused.
     #[test]
     fn splits_labels_of_the_main_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
         let pair = |p: &str, n: &str| (p.to_owned(), n.to_owned());
         for (label, want) in [
             ("//tools:gazelle", pair("tools", "gazelle")),
             ("@//tools:gazelle", pair("tools", "gazelle")),
             ("@@//:gazelle", pair("", "gazelle")),
+            ("@m//tools:gazelle", pair("tools", "gazelle")),
             ("//tools/gazelle", pair("tools/gazelle", "gazelle")),
         ] {
-            assert_eq!(split_label(label).unwrap(), want, "{label}");
+            assert_eq!(split_label(root, label).unwrap(), want, "{label}");
         }
-        for label in [":gazelle", "@other//:gazelle", "tools:gazelle"] {
+        for label in [
+            ":gazelle",
+            "@other//:gazelle",
+            "@@m//:gazelle",
+            "@@+//:gazelle",
+            "tools:gazelle",
+            "//:",
+        ] {
             assert_eq!(
-                split_label(label).unwrap_err().to_string(),
+                split_label(root, label).unwrap_err().to_string(),
                 format!(
-                    "target {label:?} is not a label of this repository: write it as //<package>:<name>"
+                    "target {label:?} is no absolute label of this repository: write it as //<package>:<name>"
                 )
             );
         }
