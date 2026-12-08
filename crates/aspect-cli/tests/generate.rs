@@ -693,6 +693,39 @@ fn setup_generate_writes_to_the_root_build_file_the_target_reads() {
     assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), Some(rule.clone())]);
 }
 
+/// Setup writes nothing rather than create a root `BUILD.bazel` that Bazel
+/// would read in place of the root `BUILD` it reads now, which the rule's
+/// `-build_file_name` leaves out.
+#[test]
+fn setup_generate_creates_no_root_build_file_bazel_reads_in_place_of_its_own() {
+    let rule = gazelle_rule("\"-build_file_name=BUILD.bazel\", \"-exclude=gen\"");
+    let root = "filegroup(name = \"all\")\n";
+    let mut files = vec![
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("MODULE.bazel", ""),
+        ("BUILD", root),
+        ("tools/BUILD.bazel", rule.as_str()),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "generate", "//tools:gazelle"],
+        &["MODULE.aspect", "BUILD", "BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: Bazel reads BUILD as the root BUILD file, but the root holds no BUILD.bazel, so setup would create BUILD.bazel, which Bazel reads in its place, and the root package would lose its targets: rename BUILD to BUILD.bazel"),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(
+        read,
+        [Some(USE_VISIBILITY.to_owned()), Some(root.to_owned()), None]
+    );
+}
+
 /// Setup lists only the directives it adds, and says when the root BUILD
 /// file has every one already.
 #[test]
