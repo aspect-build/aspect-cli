@@ -606,6 +606,21 @@ const CLASHES: &[Clash] = &[
                 \"build\" in @aspect//build.axl",
         fix: &[],
     },
+    // The same, from a dependency whose name sorts before `aspect`: the
+    // builtins load first all the same.
+    Clash {
+        files: &[
+            (
+                "MODULE.aspect",
+                "axl_local_dep(name = \"abc\", path = \"abc\", auto_use_tasks = True)",
+            ),
+            ("abc/MODULE.aspect", "use_task(\"tasks.axl\", \"build\")"),
+            ("abc/tasks.axl", MINE),
+        ],
+        error: "error: task \"build\" in @abc//tasks.axl conflicts with the built-in task \
+                \"build\" in @aspect//build.axl",
+        fix: &[],
+    },
 ];
 
 /// What content of a file in [`run_in_repo`] starts with to make it a link

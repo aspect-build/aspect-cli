@@ -272,11 +272,19 @@ impl DiskStore {
         self.root().join("builtins")
     }
 
-    /// Bring every dep under `deps/` up to date with `store` and `builtins`.
+    /// Bring every dep under `deps/` up to date with `store` and `builtins`,
+    /// and return the name and path under `deps/` of each builtin and of each
+    /// dependency declared with `auto_use_tasks = True`: the builtins first,
+    /// in the order given, then those dependencies sorted by name.
+    /// `aspect-cli` evaluates the modules in this order (see
+    /// `MultiPhaseEval::eval`), so a dependency's tasks and features always
+    /// follow the builtins', whatever it is called. The dependencies are
+    /// sorted because `store.deps` is a set, which keeps no declaration
+    /// order.
     ///
     /// Runs at every CLI start, so concurrent invocations run it side by side
     /// against the same directory. Each dep's state therefore only ever moves
-    /// by atomic renames — its marker, its symlink, its unpacked tree — and is
+    /// by atomic renames (its marker, its symlink, its unpacked tree) and is
     /// left alone when it is already current, so one process never removes a
     /// dep that another is loading from.
     pub async fn expand_store(
@@ -301,7 +309,8 @@ impl DiskStore {
                 Dep::Local(AxlLocalDep {
                     name,
                     path,
-                    // Builtins tasks are always auto used
+                    // Always auto used: the builtins lead `module_roots`,
+                    // which the sort below relies on.
                     auto_use_tasks: true,
                 })
             })
@@ -446,7 +455,7 @@ impl DiskStore {
             }
         }
 
-        module_roots.sort_by(|a, b| a.0.cmp(&b.0));
+        module_roots[builtin_deps.len()..].sort_by(|a, b| a.0.cmp(&b.0));
         Ok(module_roots)
     }
 }
@@ -554,6 +563,35 @@ mod tests {
                 source
             );
         }
+    }
+
+    /// The builtins come first, in the order given, and the dependencies
+    /// after them by name, even one whose name sorts before a builtin's.
+    #[tokio::test]
+    async fn returns_the_builtins_before_the_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = root_mod(&dir);
+        for name in ["zed", "abc"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            root.deps.insert(Dep::Local(AxlLocalDep {
+                name: name.to_string(),
+                path,
+                auto_use_tasks: true,
+            }));
+        }
+        let builtins: Vec<(String, PathBuf)> = ["zz", "aspect"]
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(format!("builtin-{name}"));
+                std::fs::create_dir_all(&path).unwrap();
+                (name.to_string(), path)
+            })
+            .collect();
+        let store = store(&dir);
+        let roots = store.expand_store(&root, builtins).await.unwrap();
+        let names: Vec<&str> = roots.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["zz", "aspect", "abc", "zed"]);
     }
 
     /// A remote dep is downloaded, checked and unpacked once; the next start
