@@ -1928,9 +1928,11 @@ pub(crate) mod tests {
         /// When the client's handler ran for each SIGINT so far, earliest
         /// first. The client's two threads can run handlers at once, and one
         /// preempted between its clock read and its write reports after a
-        /// later one, so the records' order is not the SIGINTs'. Each time is
-        /// at or after its SIGINT was sent, so the sorted times still bound
-        /// the gaps between sends from below.
+        /// later one, so the records' order is not the SIGINTs'. Each time
+        /// falls between its SIGINT's send and [`HANDLER_SLACK`] after it, and
+        /// the k-th earliest time falls in the same window around the k-th
+        /// send, so the sorted gaps stay within that slack of the gaps between
+        /// sends.
         fn sigints(&self) -> Vec<u64> {
             self.read();
             let mut sigints = self.sigints.borrow().clone();
@@ -2055,8 +2057,7 @@ pub(crate) mod tests {
             wait(&self.child.cell, &self.child.bound, Some(timeout)).unwrap()
         }
 
-        /// The client's SIGINTs came at least [`MIN_SIGINT_GAP`] apart, half a
-        /// tick.
+        /// The client's SIGINTs came at least [`MIN_SIGINT_GAP`] apart.
         fn assert_sigint_gaps(&self) {
             let sigints = self.report.sigints();
             for (n, pair) in sigints.windows(2).enumerate() {
