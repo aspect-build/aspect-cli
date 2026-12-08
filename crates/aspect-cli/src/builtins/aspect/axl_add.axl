@@ -227,6 +227,67 @@ def archive_url(owner: str, repo: str, tag: str) -> str:
     at its direct URL, which is more reliable than the API's."""
     return "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + escape_tag(tag) + ".tar.gz"
 
+_ARCHIVE_NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._"
+
+def archive_dir_from_tag(repo: str, tag: str) -> str:
+    """Return the top-level directory of GitHub's source archive of `tag`.
+
+    GitHub names it `<repo>-<ref>`. `<ref>` is the tag with a leading `v` or
+    `V` dropped when a digit follows it, and with each run of characters
+    other than ASCII letters, digits, `.` and `_` replaced by one `-`; the
+    run includes any `-` it touches. Observed on github.com, as repo, tag
+    and directory:
+
+        aspect-cli  v2026.47.2              aspect-cli-2026.47.2
+        aspect-cli  v.505.4                 aspect-cli-v.505.4
+        tools       gopls/v0.16.0           tools-gopls-v0.16.0
+        k3s         v1.29.0+k3s1            k3s-1.29.0-k3s1
+        kotlin      build-1.4.30--224       kotlin-build-1.4.30-224
+        changesets  @changesets/cli@2.27.1  changesets--changesets-cli-2.27.1
+
+    GitHub spells `<repo>` as the repository's current name, whatever case
+    or former name the request URL has, so the result is wrong for a
+    miscased or renamed `repo`. `aspect axl add` uses it only when
+    `archive_dir_from_headers` finds no name in GitHub's response.
+    """
+    ref = tag
+    if len(ref) > 1 and ref[0] in "vV" and ref[1] in "0123456789":
+        ref = ref[1:]
+    out = ""
+    in_run = False
+    for c in ref.elems():
+        if c in _ARCHIVE_NAME_CHARS:
+            out += c
+            in_run = False
+        elif not in_run:
+            out += "-"
+            in_run = True
+    return repo + "-" + out
+
+def archive_dir_from_headers(headers: list) -> str | None:
+    """Return the top-level directory of a GitHub `.tar.gz` source archive,
+    read from the `filename=<directory>.tar.gz` parameter of the
+    `Content-Disposition` among its download's response `headers`, a list
+    of (name, value) pairs. GitHub's archive URL redirects to codeload,
+    and `headers` are those of the final response, which carries it.
+
+    Returns None when there is no such parameter, or when the directory is
+    empty or holds a character other than the ASCII letters, digits, `.`,
+    `_` and `-` that GitHub's archive directories consist of.
+    """
+    for name, value in headers:
+        if name.lower() != "content-disposition":
+            continue
+        for param in value.split(";"):
+            key, _, filename = param.strip().partition("=")
+            filename = filename.strip().strip("\"")
+            if key.lower() != "filename" or not filename.endswith(".tar.gz"):
+                continue
+            directory = filename[:-len(".tar.gz")]
+            if directory and all([c in _ARCHIVE_NAME_CHARS or c == "-" for c in directory.elems()]):
+                return directory
+    return None
+
 def module_aspect_url(owner: str, repo: str, tag: str) -> str:
     """Where GitHub serves the `MODULE.aspect` of `owner/repo` at the tag
     `tag`, named as a tag so that a branch of the same name is not read."""
@@ -274,68 +335,6 @@ def module_auto_use(module_aspect: str) -> dict:
 def auto_use_flags(auto_use: dict) -> list:
     """The `auto_use_*` flag names `auto_use` (from `module_auto_use`) sets."""
     return [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
-
-_ARCHIVE_NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._"
-
-def archive_dir_from_tag(repo: str, tag: str) -> str:
-    """Return the top-level directory of GitHub's source archive of `tag`.
-
-    GitHub names it `<repo>-<ref>`. `<ref>` is the tag with a leading `v` or
-    `V` dropped when a digit follows it, and with each run of characters
-    other than ASCII letters, digits, `.` and `_` replaced by one `-`; the
-    run includes any `-` it touches. Observed on github.com, as repo, tag
-    and directory:
-
-        aspect-cli  v2026.47.2              aspect-cli-2026.47.2
-        aspect-cli  v.505.4                 aspect-cli-v.505.4
-        tools       gopls/v0.16.0           tools-gopls-v0.16.0
-        k3s         v1.29.0+k3s1            k3s-1.29.0-k3s1
-        kotlin      build-1.4.30--224       kotlin-build-1.4.30-224
-        changesets  @changesets/cli@2.27.1  changesets--changesets-cli-2.27.1
-
-    GitHub spells `<repo>` as the repository's current name, whatever case
-    or former name the request URL has, so the result is wrong for a
-    miscased or renamed `repo`. `aspect axl add` uses it only when
-    `archive_dir_from_headers` finds no name in GitHub's response.
-    """
-    ref = tag
-    if len(ref) > 1 and ref[0] in "vV" and ref[1] in "0123456789":
-        ref = ref[1:]
-    out = ""
-    in_run = False
-    for c in ref.elems():
-        if c in _ARCHIVE_NAME_CHARS:
-            out += c
-            in_run = False
-        elif not in_run:
-            out += "-"
-            in_run = True
-    return repo + "-" + out
-
-def archive_dir_from_headers(headers: list) -> str | None:
-    """Return the top-level directory of a GitHub `.tar.gz` source archive,
-    read from the `filename=<directory>.tar.gz` parameter of the
-    `Content-Disposition` among its download's response `headers`, a list
-    of (name, value) pairs. GitHub's archive URL redirects to codeload,
-    and `headers` are those of the final response, which carries it.
-
-    Returns None when there is no such parameter, or when the directory is
-    empty or holds a character other than the ASCII letters, digits, `.`,
-    `_` and `-` that GitHub's archive directories consist of, which also
-    keeps it safe to write into a string literal.
-    """
-    for name, value in headers:
-        if name.lower() != "content-disposition":
-            continue
-        for param in value.split(";"):
-            key, _, filename = param.strip().partition("=")
-            filename = filename.strip().strip("\"")
-            if key.lower() != "filename" or not filename.endswith(".tar.gz"):
-                continue
-            directory = filename[:-len(".tar.gz")]
-            if directory and all([c in _ARCHIVE_NAME_CHARS or c == "-" for c in directory.elems()]):
-                return directory
-    return None
 
 def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
     """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets

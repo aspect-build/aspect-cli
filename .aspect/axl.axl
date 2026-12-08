@@ -1758,82 +1758,6 @@ rename to new.txt
     _clear_pr_env(env)
     return tc
 
-# axl_add.axl
-
-def test_archive_dir_from_tag(tc: int) -> int:
-    """Coverage for axl_add.archive_dir_from_tag.
-
-    Each expected value is the top-level directory of the real github.com
-    archive of that repository's tag.
-    """
-    cases = [
-        ("aspect-cli", "v2026.47.2", "aspect-cli-2026.47.2", "v and a digit"),
-        ("checkout", "v4", "checkout-4", "v and a single digit"),
-        ("FreeRTOS-Kernel", "V10.0.0", "FreeRTOS-Kernel-10.0.0", "uppercase V and a digit"),
-        ("aspect-cli", "v.505.4", "aspect-cli-v.505.4", "v and a dot keeps the v"),
-        ("sqlite", "version-1.0", "sqlite-version-1.0", "v and a letter keeps the v"),
-        ("bazel", "7.0.0", "bazel-7.0.0", "no v"),
-        ("FreeRTOS-Kernel", "PartialReleases", "FreeRTOS-Kernel-PartialReleases", "no version"),
-        ("go", "go1.21.0", "go-go1.21.0", "prefix before the version"),
-        ("tools", "gopls/v0.16.0", "tools-gopls-v0.16.0", "slash, v after it kept"),
-        ("TypeScript", "vscode-typescript/v1.0.0", "TypeScript-vscode-typescript-v1.0.0", "slash, v and a letter"),
-        ("pytorch", "viable/strict/1759343184", "pytorch-viable-strict-1759343184", "two slashes"),
-        ("k3s", "v1.29.0+k3s1", "k3s-1.29.0-k3s1", "plus"),
-        ("jquery", "1.8.3+1", "jquery-1.8.3-1", "plus, no v"),
-        ("jquery", "3.0.0-alpha1+compat", "jquery-3.0.0-alpha1-compat", "dash and plus"),
-        ("ruby", "v1_8_5_55@13008", "ruby-1_8_5_55-13008", "underscore kept, at sign"),
-        ("svelte", "svelte@4.0.0", "svelte-svelte-4.0.0", "at sign"),
-        ("changesets", "@changesets/cli@2.27.1", "changesets--changesets-cli-2.27.1", "leading at sign"),
-        ("gcc", "prereleases/libstdc++-3.0.95", "gcc-prereleases-libstdc-3.0.95", "run of plus and dash"),
-        ("kotlin", "build-1.4.30--224", "kotlin-build-1.4.30-224", "double dash"),
-        ("kotlin", "1.0.3-eap-13-IJ143-2-143.\u200b2167.\u200b2", "kotlin-1.0.3-eap-13-IJ143-2-143.-2167.-2", "non-ASCII"),
-        ("vue-vben-admin", "Form\u7ec4\u4ef6_setFieldsValue_\u4fee\u590d", "vue-vben-admin-Form-_setFieldsValue_-", "runs of non-ASCII letters"),
-        ("uni-app", "v_4.21-alpha-vue2", "uni-app-v_4.21-alpha-vue2", "v and an underscore keeps the v"),
-        ("glibc", "cvs/fedora-", "glibc-cvs-fedora-", "trailing dash kept"),
-        ("ruoyi-vue-pro", "v2.1.0(jdk17/21)", "ruoyi-vue-pro-2.1.0-jdk17-21-", "trailing parenthesis"),
-    ]
-    for (repo, tag, expected, desc) in cases:
-        got = archive_dir_from_tag(repo, tag)
-        tc = test_case(tc, got == expected, "archive_dir_from_tag: %s: %r -> %r (got %r)" % (desc, tag, expected, got))
-    return tc
-
-def test_archive_dir_from_headers(tc: int) -> int:
-    """axl_add.archive_dir_from_headers reads the directory from the
-    `Content-Disposition` filename, and gives None for a missing or unsafe
-    one."""
-    cd = "content-disposition"
-    cases = [
-        ([(cd, "attachment; filename=tools-gopls-v0.16.0.tar.gz")], "tools-gopls-v0.16.0", "codeload's form"),
-        ([("x", "y"), ("Content-Disposition", "attachment; filename=\"std-0.224.0.tar.gz\"")], "std-0.224.0", "quoted, header name case"),
-        ([], None, "no headers"),
-        ([(cd, "attachment")], None, "no filename"),
-        ([(cd, "attachment; FileName=r-1.tar.gz")], "r-1", "parameter name case"),
-        ([(cd, "attachment; filename*=UTF-8''x.tar.gz; filename=r-1.tar.gz")], "r-1", "filename* skipped for filename"),
-        ([(cd, "attachment; filename*=UTF-8''r-1.tar.gz")], None, "only filename*"),
-        ([(cd, "attachment; filename=r-1.zip")], None, "not a .tar.gz"),
-        ([(cd, "attachment; filename=.tar.gz")], None, "empty directory"),
-        ([(cd, "attachment; filename=r-1\\\",x=\".tar.gz")], None, "quote and backslash"),
-        ([(cd, "attachment; filename=../r-1.tar.gz")], None, "slash"),
-    ]
-    for (headers, expected, desc) in cases:
-        got = archive_dir_from_headers(headers)
-        tc = test_case(tc, got == expected, "archive_dir_from_headers: %s: %r -> %r (got %r)" % (desc, headers, expected, got))
-    return tc
-
-def test_parse_dep_spec_version(tc: int) -> int:
-    """axl_add.parse_dep_spec takes everything after the first `@` as the
-    version, so a tag may contain `@`, and an empty one as latest."""
-    for (spec, repo, version) in [
-        ("gh:o/r", "r", "latest"),
-        ("gh:o/r@", "r", "latest"),
-        ("gh:o/r@v1.0.0", "r", "v1.0.0"),
-        ("gh:sveltejs/svelte@svelte@4.0.0", "svelte", "svelte@4.0.0"),
-        ("gh:changesets/changesets@@changesets/cli@2.27.1", "changesets", "@changesets/cli@2.27.1"),
-    ]:
-        got = parse_dep_spec(spec)
-        tc = test_case(tc, got["repo"] == repo and got["version"] == version, "parse_dep_spec(%r): repo %r, version %r (got %r)" % (spec, repo, version, got))
-    return tc
-
 # lib/environment.axl
 
 def test_parse_git_url_name(tc: int) -> int:
@@ -4547,9 +4471,6 @@ def impl(ctx: TaskContext) -> int:
     tc = test_resolve_aspect_url(tc)
     tc = test_compute_repro(tc)
     tc = test_repro_commands_lib(tc)
-    tc = test_archive_dir_from_tag(tc)
-    tc = test_archive_dir_from_headers(tc)
-    tc = test_parse_dep_spec_version(tc)
     tc = test_parse_git_url_name(tc)
     tc = test_sanitize_filename(tc)
     tc = test_delivery_should_upload_grpc_log(tc)
@@ -4572,6 +4493,9 @@ def impl(ctx: TaskContext) -> int:
     tc = test_results_subset_carries_progress(tc)
     tc = test_terminal_post_withheld_error(tc)
     tc = test_axl_add_auto_use(tc)
+    tc = test_archive_dir_from_tag(tc)
+    tc = test_archive_dir_from_headers(tc)
+    tc = test_parse_dep_spec_version(tc)
 
     print(tc, "tests passed")
     return 0
@@ -4624,6 +4548,80 @@ def test_axl_add_auto_use(tc: int) -> int:
             dep.endswith("    dev = True,\n)"),
             "generate_axl_archive_dep writes the flags %r asks for" % auto_use,
         )
+    return tc
+
+def test_archive_dir_from_tag(tc: int) -> int:
+    """Coverage for axl_add.archive_dir_from_tag.
+
+    Each expected value is the top-level directory of the real github.com
+    archive of that repository's tag.
+    """
+    cases = [
+        ("aspect-cli", "v2026.47.2", "aspect-cli-2026.47.2", "v and a digit"),
+        ("checkout", "v4", "checkout-4", "v and a single digit"),
+        ("FreeRTOS-Kernel", "V10.0.0", "FreeRTOS-Kernel-10.0.0", "uppercase V and a digit"),
+        ("aspect-cli", "v.505.4", "aspect-cli-v.505.4", "v and a dot keeps the v"),
+        ("sqlite", "version-1.0", "sqlite-version-1.0", "v and a letter keeps the v"),
+        ("bazel", "7.0.0", "bazel-7.0.0", "no v"),
+        ("FreeRTOS-Kernel", "PartialReleases", "FreeRTOS-Kernel-PartialReleases", "no version"),
+        ("go", "go1.21.0", "go-go1.21.0", "prefix before the version"),
+        ("tools", "gopls/v0.16.0", "tools-gopls-v0.16.0", "slash, v after it kept"),
+        ("TypeScript", "vscode-typescript/v1.0.0", "TypeScript-vscode-typescript-v1.0.0", "slash, v and a letter"),
+        ("pytorch", "viable/strict/1759343184", "pytorch-viable-strict-1759343184", "two slashes"),
+        ("k3s", "v1.29.0+k3s1", "k3s-1.29.0-k3s1", "plus"),
+        ("jquery", "1.8.3+1", "jquery-1.8.3-1", "plus, no v"),
+        ("jquery", "3.0.0-alpha1+compat", "jquery-3.0.0-alpha1-compat", "dash and plus"),
+        ("ruby", "v1_8_5_55@13008", "ruby-1_8_5_55-13008", "underscore kept, at sign"),
+        ("svelte", "svelte@4.0.0", "svelte-svelte-4.0.0", "at sign"),
+        ("changesets", "@changesets/cli@2.27.1", "changesets--changesets-cli-2.27.1", "leading at sign"),
+        ("gcc", "prereleases/libstdc++-3.0.95", "gcc-prereleases-libstdc-3.0.95", "run of plus and dash"),
+        ("kotlin", "build-1.4.30--224", "kotlin-build-1.4.30-224", "double dash"),
+        ("kotlin", "1.0.3-eap-13-IJ143-2-143.\u200b2167.\u200b2", "kotlin-1.0.3-eap-13-IJ143-2-143.-2167.-2", "non-ASCII"),
+        ("vue-vben-admin", "Form\u7ec4\u4ef6_setFieldsValue_\u4fee\u590d", "vue-vben-admin-Form-_setFieldsValue_-", "runs of non-ASCII letters"),
+        ("uni-app", "v_4.21-alpha-vue2", "uni-app-v_4.21-alpha-vue2", "v and an underscore keeps the v"),
+        ("glibc", "cvs/fedora-", "glibc-cvs-fedora-", "trailing dash kept"),
+        ("ruoyi-vue-pro", "v2.1.0(jdk17/21)", "ruoyi-vue-pro-2.1.0-jdk17-21-", "trailing parenthesis"),
+    ]
+    for (repo, tag, expected, desc) in cases:
+        got = archive_dir_from_tag(repo, tag)
+        tc = test_case(tc, got == expected, "archive_dir_from_tag: %s: %r -> %r (got %r)" % (desc, tag, expected, got))
+    return tc
+
+def test_archive_dir_from_headers(tc: int) -> int:
+    """axl_add.archive_dir_from_headers reads the directory from the
+    `Content-Disposition` filename, and gives None for a missing or unsafe
+    one."""
+    cd = "content-disposition"
+    cases = [
+        ([(cd, "attachment; filename=tools-gopls-v0.16.0.tar.gz")], "tools-gopls-v0.16.0", "codeload's form"),
+        ([("x", "y"), ("Content-Disposition", "attachment; filename=\"std-0.224.0.tar.gz\"")], "std-0.224.0", "quoted, header name case"),
+        ([], None, "no headers"),
+        ([(cd, "attachment")], None, "no filename"),
+        ([(cd, "attachment; FileName=r-1.tar.gz")], "r-1", "parameter name case"),
+        ([(cd, "attachment; filename*=UTF-8''x.tar.gz; filename=r-1.tar.gz")], "r-1", "filename* skipped for filename"),
+        ([(cd, "attachment; filename*=UTF-8''r-1.tar.gz")], None, "only filename*"),
+        ([(cd, "attachment; filename=r-1.zip")], None, "not a .tar.gz"),
+        ([(cd, "attachment; filename=.tar.gz")], None, "empty directory"),
+        ([(cd, "attachment; filename=r-1\\\",x=\".tar.gz")], None, "quote and backslash"),
+        ([(cd, "attachment; filename=../r-1.tar.gz")], None, "slash"),
+    ]
+    for (headers, expected, desc) in cases:
+        got = archive_dir_from_headers(headers)
+        tc = test_case(tc, got == expected, "archive_dir_from_headers: %s: %r -> %r (got %r)" % (desc, headers, expected, got))
+    return tc
+
+def test_parse_dep_spec_version(tc: int) -> int:
+    """axl_add.parse_dep_spec takes everything after the first `@` as the
+    version, so a tag may contain `@`, and an empty one as latest."""
+    for (spec, repo, version) in [
+        ("gh:o/r", "r", "latest"),
+        ("gh:o/r@", "r", "latest"),
+        ("gh:o/r@v1.0.0", "r", "v1.0.0"),
+        ("gh:sveltejs/svelte@svelte@4.0.0", "svelte", "svelte@4.0.0"),
+        ("gh:changesets/changesets@@changesets/cli@2.27.1", "changesets", "@changesets/cli@2.27.1"),
+    ]:
+        got = parse_dep_spec(spec)
+        tc = test_case(tc, got["repo"] == repo and got["version"] == version, "parse_dep_spec(%r): repo %r, version %r (got %r)" % (spec, repo, version, got))
     return tc
 
 def test_prompt_choice(tc: int) -> int:
