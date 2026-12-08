@@ -33,10 +33,11 @@
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect generate` flags that stay on the command line,
 //! what has no equivalent, and notes where `aspect generate` behaves
-//! otherwise than the target's generator; [`not_overridden_by_root`] leaves
-//! out those the root BUILD file already sets a value of that wins,
-//! [`with_directives`] adds the rest to it, and [`with_language_order`] writes the
-//! run order into the root `MODULE.aspect`. The parity harness derives its
+//! otherwise than the target's generator; [`root_build_file`] is the root
+//! BUILD file the target reads, [`not_overridden_by_root`] leaves out the
+//! directives it already sets a value of that wins, [`with_directives`] adds
+//! the rest to it, and [`with_language_order`] writes the run order into the
+//! root `MODULE.aspect`. The parity harness derives its
 //! reference invocations from the same reading.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1246,12 +1247,15 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// equivalent (see [`unread_message`]), which leaves the languages unread
 /// when it is the one they come from ([`Migration::incomplete`]); so has an
 /// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an
-/// argument with a `$(...)` Bazel expands, and an aspect-gazelle rule's
-/// `repo_config` other than [`GO_REPOSITORY_CONFIG`] under Bzlmod. Fails
+/// argument with a `$(...)` Bazel expands, an aspect-gazelle rule's
+/// `repo_config` other than [`GO_REPOSITORY_CONFIG`] under Bzlmod, and a
+/// `-build_file_name` under which the target reads another root BUILD file
+/// than `aspect generate` (see [`root_build_file_problem`]). Fails
 /// when the target is not one of [`GAZELLE_RULES`], when its rule or the
 /// languages it runs cannot be read (see [`languages`]), when an extension
-/// is no label, or when a BUILD file an extension label is looked up in, or
-/// the `MODULE.bazel` its repository is, cannot be read or does not parse.
+/// is no label, when a BUILD file an extension label is looked up in, or
+/// the `MODULE.bazel` its repository is, cannot be read or does not parse,
+/// or when the root cannot be listed.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -1317,6 +1321,9 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         )),
     }
     translate(root, rest, &mut m);
+    if let Some(problem) = root_build_file_problem(root, &m.directives)? {
+        m.unsupported.push(problem);
+    }
     if !aspect && !m.flags.iter().any(|f| f == "--gitignore=false") {
         m.notes.push(GITIGNORE_NOTE.to_owned());
     }
@@ -1433,6 +1440,97 @@ fn add_directive(m: &mut Migration, key: &str, value: String) {
     m.directives.push((key.to_owned(), value));
 }
 
+/// The names a BUILD file may have for a Gazelle target with the root
+/// directives `directives` of a [`Migration`]: those its `build_file_name`,
+/// the rule's `-build_file_name`, lists, or else Gazelle's defaults.
+fn build_file_names(directives: &[(String, String)]) -> Vec<String> {
+    match directives.iter().find(|(k, _)| k == "build_file_name") {
+        Some((_, names)) => names.split(',').map(str::to_owned).collect(),
+        None => crate::config::DEFAULT_BUILD_FILE_NAMES
+            .map(str::to_owned)
+            .to_vec(),
+    }
+}
+
+/// The entries of the directory `dir`, each by name with whether it is a
+/// directory (a symbolic link is not), as Gazelle lists a directory to find
+/// its BUILD file. Fails, naming `dir`, when it cannot be listed.
+fn entries(dir: &Path) -> Result<Vec<(String, bool)>> {
+    let listing_failed = |e: std::io::Error| anyhow::anyhow!("listing {}: {e}", dir.display());
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).map_err(listing_failed)? {
+        let e = e.map_err(listing_failed)?;
+        if let Ok(name) = e.file_name().into_string() {
+            out.push((name, e.file_type().map_err(listing_failed)?.is_dir()));
+        }
+    }
+    Ok(out)
+}
+
+/// The BUILD file of a directory with `entries`, by name, that Gazelle reads
+/// under `names`: the first of them it holds as no directory, as
+/// `MatchBuildFile` of bazel-gazelle's `rule` package finds it, or else the
+/// first name, under which Gazelle creates it.
+fn build_file_among(names: &[String], entries: &[(String, bool)]) -> String {
+    crate::rule::match_build_file(Path::new(""), names, entries)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| names[0].clone())
+}
+
+/// The root BUILD file of the repository at `root`, by name, that a Gazelle
+/// target with the root directives `directives` of a [`Migration`] reads,
+/// and setup writes them to: the first of the names its `build_file_name`
+/// lists (see [`build_file_names`]) that the root holds, or else the first
+/// name, under which Gazelle creates it. A root `build_file_name` directive
+/// does not count, as Gazelle reads it from that file. [`migrate`] reports
+/// a file `aspect generate` does not read as having no equivalent (see
+/// [`root_build_file_problem`]). Fails when the root cannot be listed.
+pub fn root_build_file(root: &Path, directives: &[(String, String)]) -> Result<String> {
+    Ok(build_file_among(
+        &build_file_names(directives),
+        &entries(root)?,
+    ))
+}
+
+/// Why the root BUILD file a Gazelle target reads under its
+/// `-build_file_name` (see [`root_build_file`]) is not the one `aspect
+/// generate` reads once setup has written it, which is the first of
+/// Gazelle's default names the root holds, since `aspect generate` reads
+/// `build_file_name` from the root BUILD file's own directives. None when
+/// they are one file, as they are without `-build_file_name`. Fails when
+/// the root cannot be listed.
+fn root_build_file_problem(root: &Path, directives: &[(String, String)]) -> Result<Option<String>> {
+    let Some((_, value)) = directives.iter().find(|(k, _)| k == "build_file_name") else {
+        return Ok(None);
+    };
+    let mut entries = entries(root)?;
+    let file = build_file_among(&build_file_names(directives), &entries);
+    let holds = |entries: &[(String, bool)], name: &str| {
+        entries.iter().any(|(n, is_dir)| n == name && !is_dir)
+    };
+    let target = if holds(&entries, &file) {
+        format!("reads the root BUILD file {file}")
+    } else {
+        entries.push((file.clone(), false));
+        format!("creates the root BUILD file {file}")
+    };
+    let defaults = crate::config::DEFAULT_BUILD_FILE_NAMES.map(str::to_owned);
+    let read = build_file_among(&defaults, &entries);
+    if read == file {
+        return Ok(None);
+    }
+    let generate = if holds(&entries, &read) {
+        format!("reads {read}")
+    } else {
+        format!("creates {read}")
+    };
+    Ok(Some(format!(
+        "-build_file_name={value}: the target {target}, but aspect generate, which reads only a root {}, {generate}, so they would not read the same root directives: keep one root BUILD file, {}, and list its name first in -build_file_name",
+        defaults.join(" or "),
+        defaults.join(" or ")
+    )))
+}
+
 /// Of `directives`, the root directives of a [`Migration`], those the root
 /// BUILD file `text` (at `path` in the repository at `root`) leaves for
 /// setup to write, and a note for each other it leaves out. A key that
@@ -1507,12 +1605,40 @@ pub fn not_overridden_by_root(
     Ok((kept, notes))
 }
 
+/// Those of `directives` the root BUILD file `text` (at `path`) does not
+/// have yet under either prefix, which [`with_directives`] adds. Fails when
+/// `text` does not parse under `profile`.
+pub fn missing_directives(
+    path: &str,
+    text: &str,
+    directives: &[(String, String)],
+    profile: &bazel_starlark::Profile,
+) -> Result<Vec<(String, String)>> {
+    let parsed = starlark_cst::parse_with(path, text, profile.features)
+        .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    Ok(missing_from(&parsed, directives))
+}
+
+/// Those of `directives` the parsed BUILD file `parsed` does not have under
+/// either prefix.
+fn missing_from(
+    parsed: &starlark_cst::File,
+    directives: &[(String, String)],
+) -> Vec<(String, String)> {
+    let existing = crate::directive::parse_stmts(&parsed.stmts);
+    directives
+        .iter()
+        .filter(|(k, v)| !existing.iter().any(|d| d.key == *k && d.value == *v))
+        .cloned()
+        .collect()
+}
+
 /// The root BUILD file `text` with `# aspect:` lines for those of
-/// `directives` it does not have yet under either prefix, after its last
-/// top-level `load`, or first when it has none (`# aspect:key` for an empty
-/// value); None when it has them all. Setup passes the directives
-/// [`not_overridden_by_root`] keeps. When `text` is formatted under
-/// `profile`, so is the result. Fails when `text` does not parse.
+/// `directives` it does not have yet (see [`missing_directives`]), after
+/// its last top-level `load`, or first when it has none (`# aspect:key`
+/// for an empty value); None when it has them all. Setup passes the
+/// directives [`not_overridden_by_root`] keeps. When `text` is formatted
+/// under `profile`, so is the result. Fails when `text` does not parse.
 pub fn with_directives(
     path: &str,
     text: &str,
@@ -1521,11 +1647,7 @@ pub fn with_directives(
 ) -> Result<Option<String>> {
     let parsed = starlark_cst::parse_with(path, text, profile.features)
         .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
-    let existing = crate::directive::parse_stmts(&parsed.stmts);
-    let missing: Vec<&(String, String)> = directives
-        .iter()
-        .filter(|(k, v)| !existing.iter().any(|d| d.key == *k && d.value == *v))
-        .collect();
+    let missing = missing_from(&parsed, directives);
     if missing.is_empty() {
         return Ok(None);
     }
@@ -2743,6 +2865,72 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
             .unwrap(),
             "# aspect:go_prefix\n"
         );
+    }
+
+    /// The root BUILD file is the first of the rule's `-build_file_name`
+    /// names, or Gazelle's defaults, that the root holds as a file, or else
+    /// the first name. One `aspect generate`, which reads the first of the
+    /// defaults, would not read once setup writes it has no equivalent.
+    #[test]
+    fn writes_to_the_root_build_file_gazelle_reads() {
+        let names = |arg: Option<&str>| -> Vec<(String, String)> {
+            arg.map(|a| ("build_file_name".to_owned(), a.to_owned()))
+                .into_iter()
+                .collect()
+        };
+        let problem = "the target creates the root BUILD file BUILD, but aspect generate, which reads only a root BUILD.bazel or BUILD, reads BUILD.bazel, so they would not read the same root directives: keep one root BUILD file, BUILD.bazel or BUILD, and list its name first in -build_file_name";
+        let cases: [(&[&str], Option<&str>, &str, Option<String>); 9] = [
+            (&[], None, "BUILD.bazel", None),
+            (&["BUILD"], None, "BUILD", None),
+            (&["BUILD.bazel/"], None, "BUILD.bazel", None),
+            (&["BUILD"], Some("BUILD"), "BUILD", None),
+            (&[], Some("BUILD"), "BUILD", None),
+            (&["BUILD"], Some("BUILD.bazel"), "BUILD.bazel", None),
+            (
+                &["BUILD.bazel"],
+                Some("BUILD"),
+                "BUILD",
+                Some(format!("-build_file_name=BUILD: {problem}")),
+            ),
+            (
+                &["BUILD.bazel", "BUILD"],
+                Some("BUILD,BUILD.bazel"),
+                "BUILD",
+                Some(format!(
+                    "-build_file_name=BUILD,BUILD.bazel: {}",
+                    problem.replace("creates the root BUILD file BUILD", "reads the root BUILD file BUILD")
+                )),
+            ),
+            (
+                &["BUILD.in"],
+                Some("BUILD.in"),
+                "BUILD.in",
+                Some(
+                    "-build_file_name=BUILD.in: the target reads the root BUILD file BUILD.in, but aspect generate, which reads only a root BUILD.bazel or BUILD, creates BUILD.bazel, so they would not read the same root directives: keep one root BUILD file, BUILD.bazel or BUILD, and list its name first in -build_file_name".to_owned(),
+                ),
+            ),
+        ];
+        for (files, arg, want, want_problem) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            for f in files {
+                match f.strip_suffix('/') {
+                    Some(dir) => fs::create_dir(root.join(dir)).unwrap(),
+                    None => write(root, f, ""),
+                }
+            }
+            let directives = names(arg);
+            assert_eq!(
+                root_build_file(root, &directives).unwrap(),
+                want,
+                "{files:?} {arg:?}"
+            );
+            assert_eq!(
+                root_build_file_problem(root, &directives).unwrap(),
+                want_problem,
+                "{files:?} {arg:?}"
+            );
+        }
     }
 
     /// Every key a flag becomes a root directive of says what a root

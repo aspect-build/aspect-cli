@@ -638,6 +638,92 @@ fn setup_generate_leaves_out_what_a_root_directive_replaces() {
     }
 }
 
+/// `gazelle_binary` `bin` with the visibility language, and the `gazelle`
+/// rule `gazelle` that runs it with `args`.
+fn gazelle_rule(args: &str) -> String {
+    format!(
+        "gazelle_binary(\n    name = \"bin\",\n    languages = [\"@gazelle//language/bazel/visibility\"],\n)\n\ngazelle(\n    name = \"gazelle\",\n    args = [{args}],\n    gazelle = \":bin\",\n)\n"
+    )
+}
+
+/// Setup writes the directives to the root BUILD file the target reads
+/// under its `-build_file_name`, creating it under the first name when the
+/// root has none, and stops, writing nothing, when that is not the file
+/// `aspect generate` reads, here a root `BUILD` beside a `BUILD.bazel`.
+#[test]
+fn setup_generate_writes_to_the_root_build_file_the_target_reads() {
+    let rule = gazelle_rule("\"-build_file_name=BUILD\", \"-exclude=gen\"");
+    let added = "# aspect:build_file_name BUILD\n# aspect:exclude gen\n";
+    let cases = [
+        ("BUILD", "//:gazelle", Some(format!("{added}\n{rule}"))),
+        (
+            "tools/BUILD.bazel",
+            "//tools:gazelle",
+            Some(added.to_owned()),
+        ),
+    ];
+    for (at, target, want) in cases {
+        let mut files = vec![
+            ("MODULE.aspect", USE_VISIBILITY),
+            ("MODULE.bazel", ""),
+            (at, rule.as_str()),
+        ];
+        files.extend_from_slice(VISIBILITY);
+        let (output, read) = run_reading(
+            &files,
+            &["setup", "generate", target],
+            &["BUILD", "BUILD.bazel"],
+        );
+        let out = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{out}");
+        assert_eq!(read, [want, None], "{out}");
+        assert!(out.contains(&format!("Wrote to BUILD:\n{added}")), "{out}");
+    }
+
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("BUILD.bazel", rule.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: -build_file_name=BUILD: the target creates the root BUILD file BUILD, but aspect generate, which reads only a root BUILD.bazel or BUILD, reads BUILD.bazel"),
+        "{out}"
+    );
+    assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), Some(rule.clone())]);
+}
+
+/// Setup lists only the directives it adds, and says when the root BUILD
+/// file has every one already.
+#[test]
+fn setup_generate_lists_the_directives_it_adds() {
+    let rule = gazelle_rule("\"-exclude=gen\", \"-exclude=other\"");
+    let build = format!("# gazelle:exclude gen\n\n{rule}");
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("BUILD.bazel", build.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("Wrote to BUILD.bazel:\n# aspect:exclude other\nWrote to MODULE.aspect"),
+        "{out}"
+    );
+    let written = read[1].clone().unwrap();
+    assert_eq!(written, format!("# aspect:exclude other\n\n{build}"));
+
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", read[0].as_deref().unwrap()),
+        ("BUILD.bazel", written.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("BUILD.bazel has the target's directives already.\nMODULE.aspect sets this run order already.\n"),
+        "{out}"
+    );
+    assert!(!out.contains("Wrote to"), "{out}");
+    assert_eq!(read[1].as_deref(), Some(written.as_str()));
+}
+
 #[test]
 fn setup_generate_writes_nothing_for_languages_no_module_declares() {
     let (output, read) = run_reading(

@@ -316,10 +316,8 @@ impl Check<'_> {
             _ => Buildtools::At2eb4fcc,
         }
         .into_profile();
-        let root_build = ["BUILD.bazel", "BUILD"]
-            .into_iter()
-            .find(|n| root.join(n).is_file())
-            .unwrap_or("BUILD.bazel");
+        let root_build = orion_core::gazelle::root_build_file(root, &migration.directives)?;
+        let root_build = root_build.as_str();
         let pin = [(
             orion_core::config::FORMAT_PROFILE.to_owned(),
             profile.name.clone(),

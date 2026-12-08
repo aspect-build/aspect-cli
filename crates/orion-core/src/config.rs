@@ -202,7 +202,7 @@ impl Default for Options {
             dirs: Vec::new(),
             work_dir: PathBuf::from("."),
             repo_root: None,
-            build_file_names: vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()],
+            build_file_names: DEFAULT_BUILD_FILE_NAMES.map(str::to_owned).to_vec(),
             excludes: Vec::new(),
             gitignore: false,
             inherit_git_env: false,
@@ -360,6 +360,10 @@ impl Config {
         self.langs.is_empty() || self.langs.iter().any(|l| l == name)
     }
 }
+
+/// The names a BUILD file may have by default, as in Gazelle: the first
+/// names a new one.
+pub const DEFAULT_BUILD_FILE_NAMES: [&str; 2] = ["BUILD.bazel", "BUILD"];
 
 /// The directives the core itself reads, besides the walk's.
 pub const CORE_DIRECTIVES: &[&str] = &[

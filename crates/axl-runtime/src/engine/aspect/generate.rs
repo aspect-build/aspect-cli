@@ -386,10 +386,12 @@ fn generate_methods(registry: &mut MethodsBuilder) {
 
     /// Migrate the Gazelle target `target` (an absolute label, such as
     /// `//:gazelle`) of the repository to `aspect generate`: the `# aspect:`
-    /// directives that replace its arguments go into the root BUILD file
-    /// (`BUILD.bazel` is created when there is none), formatted as the file
-    /// was, but for those of a key the root sets already, whose value wins
-    /// in Gazelle (see [`orion_core::gazelle::not_overridden_by_root`]); and
+    /// directives that replace its arguments go into the root BUILD file the
+    /// target reads under its `-build_file_name` (see
+    /// [`orion_core::gazelle::root_build_file`]), created when there is none,
+    /// formatted as the file was, but for those it has already and those of
+    /// a key the root sets already, whose value wins in Gazelle (see
+    /// [`orion_core::gazelle::not_overridden_by_root`]); and
     /// a `generate_language_order` call that runs the languages in the
     /// target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
@@ -410,12 +412,13 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// [`orion_core::gazelle::Migration::incomplete`]), since one of them may
     /// be what it runs, and where `aspect generate`
     /// behaves otherwise than the target's generator, and the directives
-    /// left out for the root's own), `directives` (`key value` strings, but
-    /// for those left out), `written` (the root BUILD file's path relative
-    /// to the root, or None when it had every directive), `order` (the
-    /// language names of the call), `order_written` (`MODULE.aspect`, or
-    /// None when it had that call already) and `flags` (the `aspect
-    /// generate` flags and directories that replace the rest). Fails, and
+    /// left out for the root's own), `directives` (the `key value` strings
+    /// setup adds to the root BUILD file), `build_file` (that file's path
+    /// relative to the root, or None when setup migrates no directive to
+    /// it), `order` (the language names of the call), `order_written`
+    /// (`MODULE.aspect`, or None when it had that call already) and `flags`
+    /// (the `aspect generate` flags and directories that replace the rest).
+    /// Fails, and
     /// writes nothing, with an error that ends saying so (see
     /// [`nothing_written`]), when the target is no Gazelle rule setup reads, its
     /// rule or the languages it runs cannot be read (see
@@ -440,9 +443,9 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             ("notes", strings(s.notes)),
             ("directives", strings(s.directives)),
             (
-                "written",
-                match s.written {
-                    Some(w) => heap.alloc(w),
+                "build_file",
+                match s.build_file {
+                    Some(f) => heap.alloc(f),
                     None => values::Value::new_none(),
                 },
             ),
@@ -602,7 +605,7 @@ struct Setup {
     problems: Vec<String>,
     notes: Vec<String>,
     directives: Vec<String>,
-    written: Option<String>,
+    build_file: Option<String>,
     order: Vec<String>,
     order_written: Option<&'static str>,
     flags: Vec<String>,
@@ -704,9 +707,9 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         .collect();
     notes.extend(m.notes.iter().cloned());
     let mut writes: Vec<(PathBuf, String)> = Vec::new();
-    let mut written = None;
+    let mut build_file = None;
     let mut order_written = None;
-    let mut directives = m.directives.clone();
+    let mut added = Vec::new();
     if problems.is_empty() {
         let rel = AXL_MODULE_FILE;
         let path = env.aspect_root_dir.join(rel);
@@ -721,12 +724,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         }
     }
     if problems.is_empty() && !m.directives.is_empty() {
-        let names = orion_core::Options::default().build_file_names;
-        let rel = names
-            .iter()
-            .find(|n| root.join(n).is_file())
-            .unwrap_or(&names[0])
-            .clone();
+        let rel = orion_core::gazelle::root_build_file(&root, &m.directives)?;
         let path = root.join(&rel);
         let text = if path.is_file() {
             read_text(&path)?
@@ -735,7 +733,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         };
         let profile = orion_core::config::pinned_profile(
             &root,
-            &names,
+            std::slice::from_ref(&rel),
             &bazel_starlark::profiles::default_profile(),
         )
         .map_err(anyhow::Error::msg)?;
@@ -747,21 +745,22 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
             &profile,
         )?;
         notes.extend(left_out);
-        directives = kept;
-        if let Some(new) = orion_core::gazelle::with_directives(&rel, &text, &directives, &profile)?
-        {
+        added = orion_core::gazelle::missing_directives(&rel, &text, &kept, &profile)?;
+        if let Some(new) = orion_core::gazelle::with_directives(&rel, &text, &added, &profile)? {
             writes.push((path, new));
-            written = Some(rel);
+        }
+        if !kept.is_empty() {
+            build_file = Some(rel);
         }
     }
     Ok(Setup {
         problems,
         notes,
-        directives: directives
+        directives: added
             .iter()
             .map(|(k, v)| format!("{k} {v}").trim_end().to_owned())
             .collect(),
-        written,
+        build_file,
         order,
         order_written,
         flags: m.flags,

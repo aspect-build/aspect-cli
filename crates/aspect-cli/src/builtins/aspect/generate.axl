@@ -186,10 +186,10 @@ def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
         for p in r.problems:
             print("ERROR: " + p)
         return TaskConclusion(exit_code = 1, message = "Nothing was written; fix the above and run it again.")
-    if r.written:
-        print("Wrote to %s:\n%s" % (r.written, "\n".join(["# aspect:" + d for d in r.directives])))
-    elif r.directives:
-        print("The root BUILD file has every directive already.")
+    if r.directives:
+        print("Wrote to %s:\n%s" % (r.build_file, "\n".join(["# aspect:" + d for d in r.directives])))
+    elif r.build_file:
+        print("%s has the target's directives already." % r.build_file)
     if r.order_written:
         print("Wrote to %s: generate_language_order([%s])" % (r.order_written, ", ".join(['"%s"' % n for n in r.order])))
     elif r.order:
@@ -202,11 +202,11 @@ generate_setup = task(
     group = ["setup"],
     kind = "generate",
     summary = "Move a Gazelle target's arguments to directives for aspect generate",
-    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro or the `aspect_gazelle_runner` it creates) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect generate` reads directives, not rule arguments, but for the rule's value of a key the root BUILD file sets already, which wins over it in Gazelle; it prints a note for each such key. It then prints the `aspect generate` command that replaces the rest, such as `--fix` for a `fix` command.
+    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro or the `aspect_gazelle_runner` it creates) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file the target reads under its `-build_file_name`, since `aspect generate` reads directives, not rule arguments, but for the rule's value of a key the root BUILD file sets already, which wins over it in Gazelle; it prints a note for each such key, and lists the directives it adds. It then prints the `aspect generate` command that replaces the rest, such as `--fix` for a `fix` command.
 
 It also writes a `generate_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or its `aspect_gazelle` languages with its extensions where it lists `orion`, or else after them), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places.
 
-It writes nothing and exits 1 when an argument has no equivalent (an attribute it reads that is not written out literally, such as a constant of the repository's own, or an argument with a `$(...)` Bazel expands, among them), when `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a `gazelle_binary`, which ignores them, when the languages the target runs are not all declared with `use_generate_language`, or when an aspect-gazelle extension file it runs (an `aspect_gazelle` macro's `extensions`, or `ORION_EXTENSIONS` in another rule's `env`) is not rewritten in place and declared: a port at another path does not count. An extension of another repository, or one that names a rule it cannot follow to one file (it follows an `alias`, or a `filegroup` of one source), has no equivalent. Running it again writes only what is missing.""",
+It writes nothing and exits 1 when an argument has no equivalent (an attribute it reads that is not written out literally, such as a constant of the repository's own, an argument with a `$(...)` Bazel expands, or a `-build_file_name` under which the target reads another root BUILD file than `aspect generate`, which reads a root BUILD.bazel or BUILD, among them), when `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a `gazelle_binary`, which ignores them, when the languages the target runs are not all declared with `use_generate_language`, or when an aspect-gazelle extension file it runs (an `aspect_gazelle` macro's `extensions`, or `ORION_EXTENSIONS` in another rule's `env`) is not rewritten in place and declared: a port at another path does not count. An extension of another repository, or one that names a rule it cannot follow to one file (it follows an `alias`, or a `filegroup` of one source), has no equivalent. Running it again writes only what is missing.""",
     implementation = _setup_impl,
     args = {
         "target": args.positional(

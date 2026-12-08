@@ -512,12 +512,14 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    `aspect_gazelle`, or the `aspect_gazelle_runner` it creates) and writes the
    `# aspect:` directives that replace what the rule passes Gazelle (see
    [Gazelle rule arguments](#gazelle-rule-arguments))
-   into the root BUILD file, and a `generate_language_order` call that runs the
-   languages in the rule's order into the root `MODULE.aspect`, then prints the
-   `aspect generate` command to use, such as `aspect generate --fix` for a rule
-   whose `command` is `fix`. A language a module declares from a file an
-   `aspect_gazelle` rule's `extensions` lists (or another rule's
-   `ORION_EXTENSIONS` in its `env`: paths, or `$(rootpath <label>)` and the like
+   into the root BUILD file the rule reads, and a `generate_language_order` call
+   that runs the languages in the rule's order into the root `MODULE.aspect`. It
+   lists the directives it added (none when the root BUILD file has them all),
+   then prints the `aspect generate` command to use, such as
+   `aspect generate --fix` for a rule whose `command` is `fix`. A language a
+   module declares from a file an `aspect_gazelle` rule's `extensions` lists
+   (or another rule's `ORION_EXTENSIONS` in its `env`: paths, or
+   `$(rootpath <label>)` and the like
    in the prebuilt module's `aspect_gazelle_runner`, which alone expands its `env`),
    rewritten in place, counts as one the rule
    runs, where the rule lists aspect-gazelle's `orion` language or else after its
@@ -663,6 +665,13 @@ rule exactly as Bazel and the generator do:
   `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
+- a `-build_file_name` under which the rule reads another root BUILD file than
+  `aspect generate`, which reads the first of a root `BUILD.bazel` and `BUILD`,
+  or creates `BUILD.bazel`. Gazelle reads the first of the names the flag lists
+  that the root holds, or creates the first name, and setup writes the
+  directives there; `-build_file_name=BUILD` with a root `BUILD.bazel` only, or
+  `-build_file_name=BUILD.in` with a root `BUILD.in`, stops. Keep one root BUILD
+  file, `BUILD.bazel` or `BUILD`, and list its name first in the flag;
 - `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` in the `env` of
   a rule whose `gazelle` is a `gazelle_binary` (loaded from any file of
   bazel-gazelle) or bazel-gazelle's own binary, which runs the languages it is
