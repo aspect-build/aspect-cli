@@ -545,7 +545,8 @@ mod tests {
     /// its `MODULE.aspect` evaluates with its `use_task` entries and no
     /// deps, and no `path` is read, whether it would resolve inside the
     /// dependency, outside it or nowhere. The workspace's own still fails on
-    /// a missing path.
+    /// a missing path, and a dependency's `axl_archive_dep(dev = False)`
+    /// still fails, as it does in the workspace.
     #[test]
     fn a_dependencys_own_deps_are_ignored() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -567,12 +568,26 @@ axl_archive_dep(name = "remote", urls = ["https://x/a.tar.gz"], dev = True)
             format!("{declarations}use_task(\"tasks.axl\", \"t\")\n"),
         )
         .expect("MODULE.aspect");
-        let r#mod = ModEvaluator::new(dir.path().to_path_buf())
-            .evaluate_dep("dep".to_string(), dep, AutoUse::ALL)
+        let evaluator = ModEvaluator::new(dir.path().to_path_buf());
+        let r#mod = evaluator
+            .evaluate_dep("dep".to_string(), dep.clone(), AutoUse::ALL)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(r#mod.deps.is_empty(), "{:?}", r#mod.deps);
         let task_labels: Vec<_> = r#mod.tasks.values().map(|(l, _)| l.as_str()).collect();
         assert_eq!(task_labels, ["tasks.axl"]);
+
+        std::fs::write(
+            dep.join(AXL_MODULE_FILE),
+            r#"axl_archive_dep(name = "remote", urls = ["https://x/a.tar.gz"], dev = False)"#,
+        )
+        .expect("MODULE.aspect");
+        let err = evaluator
+            .evaluate_dep("dep".to_string(), dep, AutoUse::ALL)
+            .expect_err("a dependency's non-dev dependency fails");
+        assert!(
+            format!("{err:?}").contains("does not support transitive dependencies"),
+            "{err:?}"
+        );
 
         let err = evaluate(r#"axl_local_dep(name = "gone", path = "missing")"#)
             .expect_err("the workspace's own missing path fails");
