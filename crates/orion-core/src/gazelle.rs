@@ -1787,20 +1787,20 @@ fn root_build_file_shadow(root: &Path, directives: &[(String, String)]) -> Resul
 
 /// Of `directives`, the root directives of a [`Migration`], those the root
 /// BUILD file `text` (at `path` in the repository at `root`) leaves for
-/// setup to write, and a note for each other it leaves out. A key that
-/// holds one value (see [`ROOT_DIRECTIVES`]) is left out when the root
-/// already sets it: in Gazelle a root directive replaces the rule's value.
-/// What counts is the last directive of the key among the file's, and the
-/// lines of the `directive_file`s it names in their place, under
-/// `# gazelle:` or `# aspect:` (only `# aspect:` for an
-/// [`RootDirective::AspectOnly`] key), with a value Gazelle accepts. The
-/// note names the key, the root's value and the rule's, unless they are
-/// the same, and says whether Gazelle ran with the root's value: it reads
-/// only `# gazelle:` lines, and of a `directive_file` only one a
-/// `# gazelle:` line names. Fails when `text` does not parse, when a `directive_file` it
-/// names cannot be read or does not parse, and when a key is not in
-/// [`ROOT_DIRECTIVES`], since setup cannot tell whether the root's value
-/// replaces the rule's.
+/// setup to write, and a note for each other it leaves out with a value
+/// other than the rule's (see [`same_value`]). A key that holds one value
+/// (see [`ROOT_DIRECTIVES`]) is left out when the root already sets it: in
+/// Gazelle a root directive replaces the rule's value. What counts is the
+/// last directive of the key among the file's, and the lines of the
+/// `directive_file`s it names in their place, under `# gazelle:` or
+/// `# aspect:` (only `# aspect:` for an [`RootDirective::AspectOnly`] key),
+/// with a value Gazelle accepts. The note names the key, the root's value
+/// and the rule's, and says whether Gazelle ran with the root's value: it
+/// reads only `# gazelle:` lines, and of a `directive_file` only one a
+/// `# gazelle:` line names. Fails when `text` does not parse, when a
+/// `directive_file` it names cannot be read or does not parse, and when a
+/// key is not in [`ROOT_DIRECTIVES`], since setup cannot tell whether the
+/// root's value replaces the rule's.
 pub fn not_overridden_by_root(
     root: &Path,
     path: &str,
@@ -1851,7 +1851,7 @@ pub fn not_overridden_by_root(
             kept.push((key.clone(), value.clone()));
             continue;
         };
-        if d.value == *value {
+        if same_value(key, &d.value, value) {
             continue;
         }
         let line = format!("# {}{key} {}", d.prefix.as_str(), d.value);
@@ -1869,11 +1869,26 @@ pub fn not_overridden_by_root(
     Ok((kept, notes))
 }
 
+/// Whether `a` and `b` are the same value of the root directive `key`: of
+/// a boolean flag's directive (see [`FLAGS`]), the same truth when both are
+/// spellings [`parse_bool`] reads, as Gazelle and `aspect generate` read
+/// them; else the same string.
+fn same_value(key: &str, a: &str, b: &str) -> bool {
+    let boolean = FLAGS.iter().any(|(_, arity, flag)| {
+        *arity == Arity::Bool
+            && matches!(flag, Flag::Directive { directive, .. } if *directive == key)
+    });
+    match (parse_bool(a), parse_bool(b)) {
+        (Some(x), Some(y)) if boolean => x == y,
+        _ => a == b,
+    }
+}
+
 /// Those of `directives` the root BUILD file `text` (at `path`) does not
-/// have yet, with the same value, under a prefix `aspect generate` reads the
-/// key under: either, but only `# aspect:` for an
-/// [`RootDirective::AspectOnly`] key. [`with_directives`] adds them. Fails
-/// when `text` does not parse under `profile`.
+/// have yet, with the same value (see [`same_value`]), under a prefix
+/// `aspect generate` reads the key under: either, but only `# aspect:` for
+/// an [`RootDirective::AspectOnly`] key. [`with_directives`] adds them.
+/// Fails when `text` does not parse under `profile`.
 pub fn missing_directives(
     path: &str,
     text: &str,
@@ -1895,9 +1910,9 @@ fn missing_from(
     let existing = crate::directive::parse_stmts(&parsed.stmts);
     let has = |k: &str, v: &str| {
         let aspect_only = root_directive(k) == Some(RootDirective::AspectOnly);
-        existing
-            .iter()
-            .any(|d| d.key == k && d.value == v && (!aspect_only || d.prefix == Prefix::Aspect))
+        existing.iter().any(|d| {
+            d.key == k && same_value(k, &d.value, v) && (!aspect_only || d.prefix == Prefix::Aspect)
+        })
     };
     directives
         .iter()
@@ -3700,6 +3715,36 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
         }
         let (kept, notes) = run("# aspect:go_prefix a\n", rule("go_prefix", "b"));
         assert!(kept.is_empty() && notes.len() == 1, "{notes:?}");
+
+        let mode = rule("go_repository_mode", "1");
+        assert_eq!(
+            run("# aspect:go_repository_mode true\n", mode.clone()),
+            (vec![], vec![])
+        );
+        let (kept, notes) = run("# aspect:go_repository_mode F\n", mode.clone());
+        assert!(kept.is_empty() && notes.len() == 1, "{notes:?}");
+        let (kept, notes) = run("# aspect:go_prefix 1\n", rule("go_prefix", "true"));
+        assert!(kept.is_empty() && notes.len() == 1, "{notes:?}");
+        assert!(
+            missing_directives(
+                "BUILD.bazel",
+                "# aspect:go_repository_mode T\n",
+                &mode,
+                &profile
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            missing_directives(
+                "BUILD.bazel",
+                "# aspect:exclude true\n",
+                &rule("exclude", "1"),
+                &profile
+            )
+            .unwrap(),
+            rule("exclude", "1")
+        );
 
         let missing = not_overridden_by_root(
             root,
