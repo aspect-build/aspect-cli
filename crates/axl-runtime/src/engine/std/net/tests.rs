@@ -6,9 +6,9 @@
 //! Every test that runs by default connects by address, never by name: on
 //! macOS the first name lookup opens a descriptor that stays open for the
 //! life of the process and is not closed on exec, so every child a later
-//! test spawns inherits it (on fd 3, when that is free, which
-//! `std.process`'s bridge tests check a plain child does not have). The TLS
-//! tests pass the certificate's name as `server_name`.
+//! test spawns inherits it, often on fd 3, where `std.process`'s bridge test
+//! checks that a plain child has nothing. The TLS tests pass the
+//! certificate's name as `server_name`.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -178,11 +178,11 @@ c.try_read(1)
     );
     assert!(msg.contains("the stream is closed"), "{msg}");
 
-    let msg = fails(
+    let msg = fails(&format!(
         r#"
-net.tcp.try_connect("127.0.0.1:1", timeout_ms = 0)
-"#,
-    );
+net.tcp.try_connect("{REFUSING_ADDR}", timeout_ms = 0)
+"#
+    ));
     assert!(msg.contains("timeout_ms must be positive"), "{msg}");
 }
 
@@ -221,18 +221,23 @@ assert_eq(err.kind, "not_found")
     ));
 }
 
-/// A self-signed CA and a `localhost` server certificate it signed.
+/// A self-signed CA and a `localhost` server certificate it signed. Each
+/// CA has a name of its own, so a certificate another CA signed is from an
+/// unknown issuer, not a bad signature by a CA of the same name.
 struct TestPki {
     ca_pem: String,
     server: Arc<rustls::ServerConfig>,
 }
 
 fn test_pki() -> TestPki {
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, uuid::Uuid::new_v4().to_string());
     let ca = ca_params.self_signed(&ca_key).unwrap();
 
     let key = KeyPair::generate().unwrap();
@@ -311,7 +316,7 @@ fn tls_rejects_a_certificate_outside_ca_pem() {
 err, s = net.tls.try_connect("{addr}", server_name = "localhost", timeout_ms = 5000, ca_pem = {ca:?})
 assert_eq(s, None)
 assert_eq(err.kind, "invalid_data")
-assert_eq("certificate" in err.message, True)
+assert_eq("UnknownIssuer" in err.message, True)
 "#,
         ca = other.ca_pem
     ));
