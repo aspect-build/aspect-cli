@@ -214,16 +214,21 @@ def sanitize_module_name(name: str) -> str:
     # Replace hyphens with underscores and ensure it's a valid identifier
     return name.replace("-", "_").lower()
 
-def url_path_segment(text: str) -> str:
-    """`text` with the characters that end or change a URL path escaped, so
-    a tag such as `a#b` stays one path segment."""
-    for char, escaped in [("%", "%25"), ("#", "%23"), ("?", "%3F"), (" ", "%20")]:
-        text = text.replace(char, escaped)
-    return text
+def url_path(tag: str) -> str:
+    """`tag` for a GitHub URL path, with the `%`, `#` and `"` a git tag may
+    hold escaped. Its `/` stays, as GitHub's ref URLs expect."""
+    for char, escaped in [("%", "%25"), ("#", "%23"), ("\"", "%22")]:
+        tag = tag.replace(char, escaped)
+    return tag
+
+def module_aspect_url(owner: str, repo: str, tag: str) -> str:
+    """Where GitHub serves the `MODULE.aspect` of `owner/repo` at the tag
+    `tag`, named as a tag so that a branch of the same name is not read."""
+    return "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + url_path(tag) + "/MODULE.aspect"
 
 def fetch_module_aspect(ctx: TaskContext, owner: str, repo: str, tag: str) -> str:
     """The module's `MODULE.aspect` at `tag`, or "" when it has none."""
-    url = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/refs/tags/" + url_path_segment(tag) + "/MODULE.aspect"
+    url = module_aspect_url(owner, repo, tag)
     response = ctx.http().get(url = url, headers = {"User-Agent": "AXL-CLI"}).block()
 
     if response.status == 404:
@@ -260,23 +265,27 @@ def module_auto_use(module_aspect: str) -> dict:
         "features": _has_call(code, "use_feature"),
     }
 
+def auto_use_flags(auto_use: dict) -> list:
+    """The `auto_use_*` flag names `auto_use` (from `module_auto_use`) sets."""
+    return [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
+
 def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
     """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets
     `auto_use_tasks = True` when `auto_use["tasks"]` and
     `auto_use_features = True` when `auto_use["features"]`, as
-    `module_auto_use` returns them."""
+    `module_auto_use` returns them. Strings are written as JSON string
+    literals, which Starlark reads back unchanged, so a `"` in a tag cannot
+    end one early."""
     lines = [
         "",
         "axl_archive_dep(",
-        "    name = \"" + name + "\",",
-        "    urls = [\"" + url + "\"],",
-        "    integrity = \"" + integrity + "\",",
-        "    strip_prefix = \"" + strip_prefix + "\",",
+        "    name = " + json.encode(name) + ",",
+        "    urls = [" + json.encode(url) + "],",
+        "    integrity = " + json.encode(integrity) + ",",
+        "    strip_prefix = " + json.encode(strip_prefix) + ",",
     ]
-    if auto_use["tasks"]:
-        lines.append("    auto_use_tasks = True,")
-    if auto_use["features"]:
-        lines.append("    auto_use_features = True,")
+    for flag in auto_use_flags(auto_use):
+        lines.append("    " + flag + " = True,")
     lines.extend([
         "    dev = True,",
         ")",
@@ -350,7 +359,7 @@ def _impl(ctx: TaskContext) -> int:
     auto_use = module_auto_use(fetch_module_aspect(ctx, owner, repo, tag_name))
 
     # Use the direct GitHub archive URL format (more reliable than API URL)
-    tarball_url = "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + url_path_segment(tag_name) + ".tar.gz"
+    tarball_url = "https://github.com/" + owner + "/" + repo + "/archive/refs/tags/" + url_path(tag_name) + ".tar.gz"
 
     # The strip_prefix is: repo-tag (without the 'v' prefix if present)
     # GitHub's tarball extracts to: {repo}-{tag_without_v}/
@@ -383,6 +392,7 @@ def _impl(ctx: TaskContext) -> int:
         print(ansi.style("   Version   ", ansi.MUTED, color) + ansi.style(tag_name, ansi.STRONG, color))
         print(ansi.style("   Author    ", ansi.MUTED, color) + author_login + (ansi.style(" <" + author_url + ">", ansi.ACCENT, color) if author_url else ""))
         print(ansi.style("   Integrity ", ansi.MUTED, color) + ansi.style(integrity, ansi.MUTED, color))
+        print(ansi.style("   Auto-use  ", ansi.MUTED, color) + (", ".join(auto_use_flags(auto_use)) or "nothing: it declares no tasks or features"))
         print("")
         if not confirm(ctx, ansi.style("?", ansi.PROMPT, ctx.std.io.stdout.color) + " Add this dependency to MODULE.aspect"):
             print(ansi.style("Cancelled.", ansi.MUTED, color))
@@ -400,7 +410,7 @@ def _impl(ctx: TaskContext) -> int:
 
     # Clear progress and show success
     clear_progress(ctx, len(phases) + 1)
-    flags = [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
+    flags = auto_use_flags(auto_use)
     uses = " with " + " and ".join(flags) if flags else ", which declares no tasks or features to auto-use"
     print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
     return 0

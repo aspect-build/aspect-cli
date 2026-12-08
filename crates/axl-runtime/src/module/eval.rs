@@ -65,8 +65,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     }
 
     /// Declares a dependency on an AXL module fetched as a `.tar.gz` archive
-    /// from `urls`, checked against `integrity` and unpacked below
-    /// `strip_prefix`. Files load from it as `@<name>//path.axl`. `dev` must
+    /// from `urls`, checked against `integrity` and unpacked with its
+    /// leading `strip_prefix` directory removed. Files load from it as `@<name>//path.axl`. `dev` must
     /// be `True`: only the workspace's own dependencies are supported.
     ///
     /// The dependency's own `MODULE.aspect` takes effect only as far as the
@@ -138,9 +138,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 
     /// Declares a dependency on an AXL module in a directory on disk, such as
     /// a checkout under development. A relative `path` resolves against the
-    /// workspace root, the directory holding the workspace's
-    /// `MODULE.aspect`. Files load from it as
-    /// `@<name>//path.axl`.
+    /// workspace root, the directory holding the workspace's `MODULE.aspect`.
+    /// Files load from it as `@<name>//path.axl`.
     ///
     /// `auto_use_tasks` and `auto_use_features` opt in to the dependency's
     /// `use_task` and `use_feature` declarations, as for `axl_archive_dep`.
@@ -358,7 +357,9 @@ impl ModEvaluator {
     /// keeps the `use_task` entries only when `auto_use.tasks` is set and
     /// the `use_feature` entries only when `auto_use.features` is set. A
     /// dependency with neither set is only a module to `load()` from, so
-    /// its `MODULE.aspect` is not read.
+    /// its `MODULE.aspect` is not read. Features it leaves out are named in a
+    /// debug line, since a dependency's features are otherwise dropped
+    /// without a word.
     pub fn evaluate_dep(
         &self,
         name: String,
@@ -372,7 +373,13 @@ impl ModEvaluator {
         if !auto_use.tasks {
             r#mod.tasks.clear();
         }
-        if !auto_use.features {
+        if !auto_use.features && !r#mod.features.is_empty() {
+            let symbols: Vec<&str> = r#mod.features.iter().map(|(_, s)| s.as_str()).collect();
+            crate::trace!(
+                "module @{}: not using its features {} (set auto_use_features = True to use them)",
+                r#mod.name,
+                symbols.join(", ")
+            );
             r#mod.features.clear();
         }
         Ok(r#mod)
