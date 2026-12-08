@@ -221,27 +221,35 @@ language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `extensions` at the place of its `orion` language, or after the rest when it lists
 none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES` for a binary that
 reads it), the languages the rule does not run keeping their places, so a migrated
-repository states its order in one place. It writes nothing and exits 1 when an
-argument has no equivalent (`-repo_root`, `-known_import`, `-version`, `-repo_config`, but
-for one set to Gazelle's default, which does nothing and is left out (but for a
-`-repo_config=` that sets one the runner passes back to the WORKSPACE file), a value
-Gazelle fails on, such as `-r=auto` or `-index=1`, or an
-aspect-gazelle `repo_config` other than the one `go_deps` writes, environment other
-than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)` Bazel
-expands, a value with space around it or a line break, which no directive line holds,
-an attribute it reads that is not written out literally, which it never
-reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
-`DEFAULT_LANGUAGES` where each is the default, the `extensions` of an
-`aspect_gazelle` of aspect-gazelle's source runner module, which passes them on
-unexpanded and so never loads them, ...), when `ENABLE_LANGUAGES`,
-`ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a binary built with its
-languages (bazel-gazelle's own, or a `gazelle_binary` loaded from any of its
-files), which ignores them, when a
-`gazelle_binary` language is not one setup knows by its repository and package, when
-a language the rule runs is not declared, or when an extension file the rule runs is
-not declared in place (a port at another path does not count), which would otherwise
-quietly drop the file's languages from the order written, and from the run when the
-file was never ported. A separate setup task, rather than a flag of
+repository states its order in one place. It writes nothing and exits 1 when:
+
+- an argument has no equivalent:
+  - a flag such as `-repo_root`, `-known_import`, `-version` or `-repo_config`, but
+    for one set to Gazelle's default, which does nothing and is left out (a
+    `-repo_config=` that sets one the runner passes back to the WORKSPACE file is
+    no such default);
+  - a value Gazelle fails on, such as `-r=auto` or `-index=1`;
+  - an aspect-gazelle `repo_config` other than the one `go_deps` writes;
+  - environment other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`;
+  - an argument with a `$(...)` Bazel expands, or an `args` element of the prebuilt
+    `aspect_gazelle_runner` that Bazel would split into other words;
+  - a value with space around it or a line break, which no directive line holds;
+  - an attribute it reads that is not written out literally, which it never reads
+    as its default, though it reads bazel-gazelle's and aspect-gazelle's
+    `DEFAULT_LANGUAGES` where each is the default;
+  - the `extensions` of an `aspect_gazelle` of aspect-gazelle's source runner
+    module, which passes them on unexpanded and so never loads them;
+  - and the rest the migration guide lists;
+- `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a
+  binary built with its languages (bazel-gazelle's own, or a `gazelle_binary`
+  loaded from any of its files), which ignores them;
+- a `gazelle_binary` language is not one setup knows by its repository and package;
+- a language the rule runs is not declared;
+- an extension file the rule runs is not declared in place (a port at another
+  path does not count), which would otherwise quietly drop the file's languages
+  from the order written, and from the run when the file was never ported.
+
+A separate setup task, rather than a flag of
 `aspect generate`, keeps every flag of the run meaningful on its own. A flag
 directive is the root value of the same directive, except that it is not in
 `ctx.directives`; the Go language reads its naming-convention and compiler flags
