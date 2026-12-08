@@ -1191,18 +1191,74 @@ pub(crate) mod tests {
         });
     }
 
+    /// A spawned child and its binding. Dropping it kills what is left of
+    /// the child (its whole group, for one that leads a group) and reaps it,
+    /// so a test that panics leaves nothing behind. It kills only through
+    /// [`Bound::live_target`], which never names a pid or group that may
+    /// have been reused.
+    struct GuardedChild {
+        cell: RefCell<Option<Child>>,
+        bound: Bound,
+    }
+
+    impl Drop for GuardedChild {
+        fn drop(&mut self) {
+            if let Some(target) = self.bound.live_target() {
+                os::kill(target);
+            }
+            let Ok(mut guard) = self.cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(child) = guard.as_mut() else {
+                return;
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while matches!(poll(child, &self.bound), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// A `sh` bound to `parent`, in this process's group, leading none of
+    /// its own, that ignores SIGINT and SIGTERM and then sleeps. It writes
+    /// its pid file once its traps are set, and it is returned, guarded,
+    /// only after that: a cancel sent before the traps are set would end it
+    /// on the first rung.
+    fn spawn_ignoring_interrupt_and_terminate(
+        signals: &Arc<Signals>,
+        parent: &CancellationToken,
+        dir: &Path,
+    ) -> GuardedChild {
+        let pid_file = dir.join("child.pid");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "trap '' INT TERM; echo $$ > \"$F.tmp\"; mv \"$F.tmp\" \"$F\"; exec sleep 30",
+        ])
+        .env("F", &pid_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        let (child, bound) = spawn(&mut cmd, signals, parent, None, Kind::Process).unwrap();
+        let guarded = GuardedChild {
+            cell: RefCell::new(Some(child)),
+            bound,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(pid_file.exists(), "the child never set its traps");
+        guarded
+    }
+
     #[test]
     fn a_child_ignoring_interrupt_and_terminate_is_killed_after_the_graces() {
         with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", "trap '' INT TERM; exec sleep 30"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Process).unwrap();
-            let cell = RefCell::new(Some(child));
-            std::thread::sleep(Duration::from_millis(200));
+            let child = spawn_ignoring_interrupt_and_terminate(&signals, &token, dir.path());
+            let (cell, bound) = (&child.cell, &child.bound);
             let started = Instant::now();
             token.cancel();
             let status = wait(
@@ -1221,19 +1277,27 @@ pub(crate) mod tests {
         });
     }
 
+    /// A shell from [`spawn_shell_with_job`], guarded, and its job's pid:
+    /// dropping it kills what is left of the shell's group, so a test that
+    /// panics leaves no `sh` or `sleep 30` behind.
+    struct ShellWithJob {
+        leader: GuardedChild,
+        job: u32,
+    }
+
     /// A shell leading its own group (`Some(0)`) that starts a job with `&`,
-    /// then runs `then` (`wait` for the job, or `exit`), and the job's pid.
-    /// The job ignores SIGINT, writes its own pid, then execs `sleep 30`, so
-    /// the pid file is a handshake: once it exists, SIGINT can no longer end
-    /// the job. `$!` is known as soon as the shell forks, before the job has
-    /// run far enough to ignore SIGINT, so under load a cancel sent once it
-    /// is read can kill the job.
+    /// then runs `then` (`wait` for the job, or `exit`). The job ignores
+    /// SIGINT, writes its own pid, then execs `sleep 30`, so the pid file is
+    /// a handshake: once it exists, SIGINT can no longer end the job. `$!`
+    /// is known as soon as the shell forks, before the job has run far
+    /// enough to ignore SIGINT, so under load a cancel sent once it is read
+    /// can kill the job.
     fn spawn_shell_with_job(
         signals: &Arc<Signals>,
         token: &CancellationToken,
         dir: &std::path::Path,
         then: &str,
-    ) -> (RefCell<Option<Child>>, Bound, u32) {
+    ) -> ShellWithJob {
         let pid_file = dir.join("job.pid");
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
@@ -1245,6 +1309,10 @@ pub(crate) mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let (child, bound) = spawn(&mut cmd, signals, token, Some(0), Kind::Process).unwrap();
+        let leader = GuardedChild {
+            cell: RefCell::new(Some(child)),
+            bound,
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         while !pid_file.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -1254,7 +1322,7 @@ pub(crate) mod tests {
             .trim()
             .parse()
             .unwrap();
-        (RefCell::new(Some(child)), bound, job)
+        ShellWithJob { leader, job }
     }
 
     /// Whether `pid` is a live process. A zombie is not: the job outlives its
@@ -1317,7 +1385,8 @@ pub(crate) mod tests {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
+            let shell = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
+            let (cell, bound, job) = (&shell.leader.cell, &shell.leader.bound, shell.job);
             assert!(live(job), "the job runs before the cancel");
             let cancelled = Instant::now();
             token.cancel();
@@ -1336,7 +1405,8 @@ pub(crate) mod tests {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
+            let shell = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
+            let (cell, bound, job) = (&shell.leader.cell, &shell.leader.bound, shell.job);
             assert!(live(job), "the job runs before the cancel");
             let cancelled = Instant::now();
             token.cancel();
@@ -1364,7 +1434,8 @@ pub(crate) mod tests {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let shell = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let (cell, bound, job) = (&shell.leader.cell, &shell.leader.bound, shell.job);
             let poll = || try_wait(cell.borrow_mut().as_mut().unwrap(), &bound).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut status = poll();
@@ -1396,7 +1467,8 @@ pub(crate) mod tests {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let shell = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let (cell, bound, job) = (&shell.leader.cell, &shell.leader.bound, shell.job);
             let deadline = Instant::now() + Duration::from_secs(10);
             while try_wait(cell.borrow_mut().as_mut().unwrap(), &bound)
                 .unwrap()
@@ -1438,8 +1510,8 @@ pub(crate) mod tests {
             for reaped in [true, false] {
                 let dir = tempfile::tempdir().unwrap();
                 let token = CancellationToken::new();
-                let (cell, bound, job) =
-                    spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+                let shell = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+                let (cell, bound, job) = (&shell.leader.cell, &shell.leader.bound, shell.job);
                 let leader = cell.borrow().as_ref().unwrap().id();
                 let exited = || {
                     if reaped {
@@ -1622,7 +1694,8 @@ pub(crate) mod tests {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 3");
+            let shell = spawn_shell_with_job(&signals, &token, dir.path(), "exit 3");
+            let (cell, bound, job) = (&shell.leader.cell, &shell.leader.bound, shell.job);
             bound.mark_bridged();
             wait(&cell, &bound, Some(Duration::from_secs(10)))
                 .unwrap()
@@ -1928,14 +2001,10 @@ pub(crate) mod tests {
     #[test]
     fn a_binding_stays_tracked_while_the_child_is_alive() {
         with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", "trap '' INT TERM; while :; do sleep 0.05; done"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let (child, bound) = spawn(&mut cmd, &signals, &token, None, Kind::Process).unwrap();
-            std::thread::sleep(Duration::from_millis(200));
+            let child = spawn_ignoring_interrupt_and_terminate(&signals, &token, dir.path());
+            let (cell, bound) = (&child.cell, &child.bound);
             token.cancel();
             // Interrupted and ignoring it: still alive, still tracked.
             std::thread::sleep(Duration::from_millis(500));
@@ -1944,7 +2013,6 @@ pub(crate) mod tests {
                 1,
                 "tracked while it ignores the signal"
             );
-            let cell = RefCell::new(Some(child));
             wait(
                 &cell,
                 &bound,
@@ -1991,14 +2059,10 @@ pub(crate) mod tests {
     #[test]
     fn a_wait_ends_with_the_exit_once_the_body_is_forced() {
         with_runtime(|signals| {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", "trap '' INT TERM; exec sleep 30"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let (child, bound) =
-                spawn(&mut cmd, &signals, signals.root(), None, Kind::Process).unwrap();
-            let cell = RefCell::new(Some(child));
+            let dir = tempfile::tempdir().unwrap();
+            let child =
+                spawn_ignoring_interrupt_and_terminate(&signals, signals.root(), dir.path());
+            let (cell, bound) = (&child.cell, &child.bound);
             let raiser = signals.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));

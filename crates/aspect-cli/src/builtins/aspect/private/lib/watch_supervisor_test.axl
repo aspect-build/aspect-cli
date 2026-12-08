@@ -661,15 +661,15 @@ def _running(ctx, pid):
     out = ctx.std.process.command("ps").args(["-o", "stat=", "-p", pid]).stdout("piped").stderr("null").spawn().wait_with_output()
     return not out.stdout.strip().startswith("Z")
 
-def _shell_with_job(then, pid_file):
-    """`sh` args for a shell that starts a job with `&`, then runs `then`.
+def _shell_with_job(ctx, then, pid_file):
+    """An `sh` command that starts a job with `&`, then runs `then`.
     The job ignores SIGINT, writes its own pid to `pid_file`, then execs
     `sleep 30`, so the file is a handshake: once it exists, SIGINT can no
     longer end the job. `$!` is known as soon as the shell forks, before
     the job has run far enough to ignore SIGINT, so under load a stop sent
     once it is read can kill the job."""
     job = "trap \"\" INT; echo $$ > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec sleep 30"
-    return ["-c", "sh -c '%s' sh \"$1\" & %s" % (job, then), "sh", pid_file]
+    return ctx.std.process.command("sh").args(["-c", "sh -c '%s' sh \"$1\" & %s" % (job, then), "sh", pid_file])
 
 # The stop sequence's grace before its SIGTERM rung. A `&` job ignores the
 # SIGINT before it, so a stop that ends sooner returned while the job ran.
@@ -727,7 +727,7 @@ def _test_an_exited_childs_group_runs_until_the_restart_or_the_end(ctx):
     def spawn(_environment, stdin):
         pid_file = "%s/job-%d" % (directory, len(spawned))
         spawned.append(pid_file)
-        command = ctx.std.process.command("sh").args(_shell_with_job("exit 0", pid_file))
+        command = _shell_with_job(ctx, "exit 0", pid_file)
         return watch_supervisor.watched_command(command, stdin).spawn()
 
     def exits(supervisor):
@@ -765,7 +765,7 @@ def _restart_waits_for_the_old_group(ctx):
     def spawn(_environment, stdin):
         pid_file = "%s/job-%d" % (directory, len(spawned))
         spawned.append(pid_file)
-        command = ctx.std.process.command("sh").args(_shell_with_job("wait", pid_file))
+        command = _shell_with_job(ctx, "wait", pid_file)
         return watch_supervisor.watched_command(command, stdin).spawn()
 
     supervisor = watch_supervisor.new(ctx, spawn)
