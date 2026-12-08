@@ -417,7 +417,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
     /// root BUILD file or `MODULE.aspect` cannot be read or does not parse,
-    /// or either cannot be written (see [`write_all`]).
+    /// or either cannot be opened for writing; fails too when writing one
+    /// fails, saying what was written (see [`write_all`]).
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
@@ -726,49 +727,115 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
 /// `aspect generate` writes BUILD files, so a file keeps its owner, group,
 /// permissions, hard links, ACLs and extended attributes, and a symbolic
 /// link keeps leading to its file, which takes the text. Every file is
-/// opened for writing first, a missing one created empty, and when one
-/// cannot be (such as a read-only file, a directory, or a file in a
-/// directory where none can be made), nothing is written and the files
-/// created are removed. A failure while writing, such as a full disk, can
-/// leave the files before it written and the one it was writing cut short.
+/// opened for writing first (see [`open_for_writing`]), a missing one
+/// created empty, and when one cannot be (such as a read-only file, a
+/// directory, or a file in a directory where none can be made), nothing is
+/// written and the files created are removed. A failure while writing, such
+/// as a full disk, is handled as [`write_opened`] says.
 fn write_all(writes: &[(PathBuf, String)]) -> anyhow::Result<()> {
-    let mut files = Vec::new();
-    let mut created = Vec::new();
-    for (path, _) in writes {
+    let mut opened = Vec::new();
+    for (path, text) in writes {
         match open_for_writing(path) {
-            Ok((file, new)) => {
-                if new {
-                    created.push(path);
-                }
-                files.push(file);
-            }
+            Ok((file, created)) => opened.push(Opened {
+                path,
+                text,
+                file,
+                created,
+            }),
             Err(e) => {
-                for p in created {
-                    let _ = std::fs::remove_file(p);
-                }
-                anyhow::bail!("writing {}: {e}", path.display());
+                remove_created(&opened);
+                return Err(e);
             }
         }
     }
-    for ((path, text), mut file) in writes.iter().zip(files) {
-        file.set_len(0)
-            .and_then(|()| file.write_all(text.as_bytes()))
-            .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
+    write_opened(opened)
+}
+
+/// A file [`write_all`] opened for writing, with its path, its new text and
+/// whether it was created empty for it.
+struct Opened<'a> {
+    path: &'a Path,
+    text: &'a str,
+    file: std::fs::File,
+    created: bool,
+}
+
+/// Writes each of `opened` its text, truncating it first. When one fails,
+/// the files created for this write and not yet written are removed, the
+/// failing one among them, and the error names, after the failing file and
+/// why, the files already written and, when the failing one existed, that
+/// it may be cut short.
+fn write_opened(mut opened: Vec<Opened>) -> anyhow::Result<()> {
+    for i in 0..opened.len() {
+        let o = &mut opened[i];
+        let Err(e) = o
+            .file
+            .set_len(0)
+            .and_then(|()| o.file.write_all(o.text.as_bytes()))
+        else {
+            continue;
+        };
+        let failed = opened[i].path.display().to_string();
+        let mut state = Vec::new();
+        let written: Vec<String> = opened[..i]
+            .iter()
+            .map(|o| o.path.display().to_string())
+            .collect();
+        if !written.is_empty() {
+            let verb = if written.len() == 1 { "was" } else { "were" };
+            state.push(format!("{} {verb} already written", written.join(" and ")));
+        }
+        if !opened[i].created {
+            state.push(format!("{failed} may be cut short"));
+        }
+        remove_created(&opened[i..]);
+        if state.is_empty() {
+            anyhow::bail!("writing {failed}: {e}");
+        }
+        anyhow::bail!("writing {failed}: {e} ({})", state.join("; "));
     }
     Ok(())
 }
 
+/// Removes those of `opened` that were created for this write.
+fn remove_created(opened: &[Opened]) {
+    for o in opened.iter().filter(|o| o.created) {
+        let _ = std::fs::remove_file(o.path);
+    }
+}
+
 /// `path`'s file opened for writing, as it is, or created empty when there
-/// is none, with whether it was created.
-fn open_for_writing(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
-    match std::fs::OpenOptions::new().write(true).open(path) {
-        Ok(file) => Ok((file, false)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::OpenOptions::new()
+/// is none, with whether it was created. Fails, naming `path`, when it
+/// cannot be opened or created (a directory among them), when it is a
+/// symbolic link to no file, which setup does not create, and when it is
+/// something else that is no file, such as a FIFO, which opening would wait
+/// on.
+fn open_for_writing(path: &Path) -> anyhow::Result<(std::fs::File, bool)> {
+    let failed = |e: std::io::Error| anyhow::anyhow!("writing {}: {e}", path.display());
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Ok(to) = std::fs::read_link(path) {
+                anyhow::bail!(
+                    "{} is a symbolic link to {}, which does not exist",
+                    path.display(),
+                    to.display()
+                );
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map(|file| (file, true))
+                .map_err(failed)
+        }
+        Ok(m) if !m.is_file() && !m.is_dir() => {
+            anyhow::bail!("{} is not a regular file", path.display())
+        }
+        _ => std::fs::OpenOptions::new()
             .write(true)
-            .create_new(true)
             .open(path)
-            .map(|file| (file, true)),
-        Err(e) => Err(e),
+            .map(|file| (file, false))
+            .map_err(failed),
     }
 }
 
@@ -957,6 +1024,100 @@ mod tests {
             read_text(&file).unwrap_err().to_string(),
             format!("reading {}: {cause}", file.display())
         );
+    }
+
+    /// A write that fails partway names the files already written and says
+    /// the failing file, when it existed, may be cut short; a file created
+    /// for the write and not written, the failing one among them, is
+    /// removed. Here a file opened only for reading stands in for one whose
+    /// write fails.
+    #[test]
+    fn a_failed_write_says_what_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (module, build) = (
+            tmp.path().join("MODULE.aspect"),
+            tmp.path().join("BUILD.bazel"),
+        );
+        let read_only = |path: &Path| std::fs::File::open(path).unwrap();
+        let opened = |path, file, created| Opened {
+            path,
+            text: "new\n",
+            file,
+            created,
+        };
+
+        std::fs::write(&module, "old\n").unwrap();
+        let cause = read_only(&module).set_len(0).unwrap_err();
+        std::fs::write(&build, "").unwrap();
+        let err = write_opened(vec![
+            opened(&module, open_for_writing(&module).unwrap().0, false),
+            opened(&build, read_only(&build), true),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "writing {}: {} ({} was already written)",
+                build.display(),
+                cause,
+                module.display()
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&module).unwrap(), "new\n");
+        assert_eq!(listing(tmp.path()), ["MODULE.aspect"]);
+
+        std::fs::write(&module, "old\n").unwrap();
+        std::fs::write(&build, "").unwrap();
+        let err = write_opened(vec![
+            opened(&module, read_only(&module), false),
+            opened(&build, open_for_writing(&build).unwrap().0, true),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "writing {}: {} ({} may be cut short)",
+                module.display(),
+                cause,
+                module.display()
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&module).unwrap(), "old\n");
+        assert_eq!(listing(tmp.path()), ["MODULE.aspect"]);
+    }
+
+    /// A symbolic link to no file, or a FIFO, which opening for writing would
+    /// wait on, stops the write with an error that says so, leaving every
+    /// file as it was and making none.
+    #[test]
+    fn a_link_to_no_file_or_a_fifo_is_not_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (new, link, fifo) = (
+            tmp.path().join("MODULE.aspect"),
+            tmp.path().join("BUILD.bazel"),
+            tmp.path().join("BUILD"),
+        );
+        std::os::unix::fs::symlink("gone/BUILD.bazel", &link).unwrap();
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let writes = |path: &PathBuf| {
+            [
+                (new.clone(), "new\n".to_owned()),
+                (path.clone(), "new\n".to_owned()),
+            ]
+        };
+        assert_eq!(
+            write_all(&writes(&link)).unwrap_err().to_string(),
+            format!(
+                "{} is a symbolic link to gone/BUILD.bazel, which does not exist",
+                link.display()
+            )
+        );
+        assert_eq!(
+            write_all(&writes(&fifo)).unwrap_err().to_string(),
+            format!("{} is not a regular file", fifo.display())
+        );
+        assert_eq!(listing(tmp.path()), ["BUILD", "BUILD.bazel"]);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     }
 
     #[test]

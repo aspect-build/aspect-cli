@@ -75,11 +75,25 @@ fn run_reading(
     args: &[&str],
     read: &[&str],
 ) -> (Output, Vec<Option<String>>) {
+    run_linked(files, &[], args, read)
+}
+
+/// [`run_reading`] in a workspace that holds too, for each of `links`, a
+/// symbolic link at its first path to its second.
+fn run_linked(
+    files: &[(&str, &str)],
+    links: &[(&str, &str)],
+    args: &[&str],
+    read: &[&str],
+) -> (Output, Vec<Option<String>>) {
     let dir = tempfile::tempdir().expect("temp dir");
     for (path, content) in files {
         let path = dir.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).expect("parent dir");
         std::fs::write(path, content).expect("write file");
+    }
+    for (path, to) in links {
+        std::os::unix::fs::symlink(to, dir.path().join(path)).expect("symbolic link");
     }
     let output = Command::new(aspect_cli())
         .args(args)
@@ -916,6 +930,33 @@ fn setup_generate_writes_nothing_when_a_file_cannot_be_written() {
     );
     assert!(out.contains("writing /"), "{out}");
     assert_eq!(read, [Some(USE_VISIBILITY.to_owned())]);
+}
+
+/// A root `BUILD.bazel` that is a symbolic link to no file stops setup,
+/// which says so, makes no file at the link's target and leaves
+/// `MODULE.aspect` as it was.
+#[test]
+fn setup_generate_writes_nothing_through_a_link_to_no_file() {
+    let mut files = vec![
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("MODULE.bazel", ""),
+        ("tools/BUILD.bazel", GAZELLE_BUILD),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_linked(
+        &files,
+        &[("BUILD.bazel", "gone/BUILD.bazel")],
+        &["setup", "generate", "//tools:gazelle"],
+        &["MODULE.aspect", "gone/BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("/BUILD.bazel is a symbolic link to gone/BUILD.bazel, which does not exist"),
+        "{out}"
+    );
+    assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), None]);
 }
 
 #[test]
