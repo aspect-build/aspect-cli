@@ -628,7 +628,7 @@ fn task_conclusion_methods(registry: &mut MethodsBuilder) {
     }
 
     /// `True` when this task should render as `✓ Flagged` instead of
-    /// `✓ Passed` (only when `exit_code == 0` — ignored otherwise).
+    /// `✓ Passed` (only when `exit_code == 0`; ignored otherwise).
     #[starlark(attribute)]
     fn flagged<'v>(this: Value<'v>) -> anyhow::Result<bool> {
         Ok(this.downcast_ref::<TaskConclusion>().unwrap().flagged)

@@ -7,6 +7,7 @@ a run's files (`kept_reader`). What a run is, how it ended and how long it
 took is history_query.axl's.
 """
 
+load("@std//theme.axl", "theme")
 load("@std//time.axl", "local_offset_s")
 load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
@@ -373,7 +374,7 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
             if f.get("blocked_by"):
                 lines.append(indent + "○ %s  %s" % (f.get("label", ""), history_query.blocked_text(f.get("label", ""), f["blocked_by"])))
                 continue
-            mark = "~" if _flaky(f) else "✗"
+            mark = "~" if _flaky(f) else theme.mark("failed")
             lines.append(indent + "%s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
             logs = f.get("logs", [])
             for log in logs:

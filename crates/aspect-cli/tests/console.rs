@@ -31,7 +31,7 @@ load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
 load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
 load("@aspect//feature/console.axl", "CONSOLE_TEMPLATE_PRESETS")
 load("@aspect//gazelle.axl", "up_to_date_line")
-load("@aspect//lint.axl", "finding_mark")
+load("@aspect//lint.axl", "severity_mark")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -95,10 +95,10 @@ def _twice(ctx):
 twice = task(implementation = _twice, summary = "Send a phase two updates.")
 
 def _marks(ctx):
-    for name in ["lint", "release", "added", "fix", "reproduce"]:
+    for name in ["lint", "release", "dependency", "fix", "reproduce"]:
         print("icon:" + ctx.console.icon(name) + name)
     for severity in ["error", "warning", "info", "other"]:
-        print("finding " + finding_mark(ctx, severity) + severity)
+        print("finding " + severity_mark(ctx, severity) + " " + severity)
     print(up_to_date_line(ctx))
     if ctx.args.unknown:
         ctx.console.icon(ctx.args.unknown)
@@ -2528,7 +2528,7 @@ fn only_emoji_and_bare_print_emoji_on_buildkite() {
     }
 }
 
-/// The lines `marks` prints: each named icon's, lint's finding marks and
+/// The lines `marks` prints: each named icon's, lint's severity marks and
 /// gazelle's clean line, with colour dropped.
 fn mark_lines(err: &str) -> Vec<String> {
     without_colour(err)
@@ -2539,10 +2539,11 @@ fn mark_lines(err: &str) -> Vec<String> {
 }
 
 /// `ctx.console.icon` leads a line with its icon under the `emoji` preset
-/// alone, wherever that preset comes from (typed, `task_presets`, declared,
-/// pinned), and with nothing under every other preset. Lint's finding
-/// marks (`✗` error, `!` warning, `i` info, `?` anything else) and
-/// gazelle's `✓` clean line are the same under every preset.
+/// alone, wherever that preset comes from (typed, `task_presets`, a
+/// config's `template_preset`, declared, pinned), and with nothing under
+/// every other preset. Lint's severity marks (`✗` error, `!` warning, `i`
+/// info, `?` anything else) and gazelle's `✓` clean line are the same under
+/// every preset.
 #[test]
 fn console_icon_follows_the_preset_the_run_renders_with() {
     let fixed = [
@@ -2555,7 +2556,7 @@ fn console_icon_follows_the_preset_the_run_renders_with() {
     let emoji: Vec<&str> = [
         "icon:🧹 lint",
         "icon:📦 release",
-        "icon:📐 added",
+        "icon:📐 dependency",
         "icon:🛠️ fix",
         "icon:🔁 reproduce",
     ]
@@ -2565,7 +2566,7 @@ fn console_icon_follows_the_preset_the_run_renders_with() {
     let plain: Vec<&str> = [
         "icon:lint",
         "icon:release",
-        "icon:added",
+        "icon:dependency",
         "icon:fix",
         "icon:reproduce",
     ]
@@ -2574,6 +2575,7 @@ fn console_icon_follows_the_preset_the_run_renders_with() {
     .collect();
     let task_presets = r#"ctx.features[Console].args.task_presets = {"marks": "emoji"}"#;
     let config_full = r#"ctx.features[Console].args.template_preset = "full""#;
+    let config_emoji = r#"ctx.features[Console].args.template_preset = "emoji""#;
     for (config, args, want) in [
         ("", &["marks"][..], &plain),
         (
@@ -2587,6 +2589,7 @@ fn console_icon_follows_the_preset_the_run_renders_with() {
             &plain,
         ),
         (task_presets, &["marks"][..], &emoji),
+        (config_emoji, &["marks"][..], &emoji),
         ("", &["emoji-marks"][..], &emoji),
         (
             "",

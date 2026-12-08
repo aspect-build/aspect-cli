@@ -416,16 +416,16 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(downcast(this)?.0.preset())
     }
 
-    /// The icon named `name` ([`crate::console::ICONS`]) and a space under
-    /// the `emoji` preset, the one `template_preset` names; `""` under every
-    /// other, so a line reads the same less its icon:
+    /// A line's lead: the icon named `name` ([`crate::console::ICONS`]) and
+    /// a space under the `emoji` preset, the one `template_preset` names;
+    /// `""` under every other, so a line reads the same less its icon:
     ///
     /// ```python
     /// print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     /// ```
     ///
     /// Names: `lint` (🧹, the linters that ran), `release` (📦, a release's
-    /// details), `added` (📐, a dependency added), `fix` (🛠️, commands that
+    /// details), `dependency` (📐, a dependency added), `fix` (🛠️, commands that
     /// fix what failed), `reproduce` (🔁, commands that reproduce the run).
     /// An unknown name fails, naming the near miss.
     fn icon<'v>(this: Value<'v>, #[starlark(require = pos)] name: &str) -> anyhow::Result<String> {

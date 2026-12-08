@@ -212,11 +212,12 @@ Actions its groups take the titles every preset shares.
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
 under every other preset: `lint` (🧹, the linters that ran), `release`
-(📦, a release's details), `added` (📐, a dependency added), `fix` (🛠️,
+(📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
 commands that fix what failed), `reproduce` (🔁, commands that reproduce
 the run); an unknown name fails. `ctx.console.mark(verdict)` is the
 verdict's glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled`
-`■`) in its `verdict.*` role, the same under every preset:
+`■`) in its `verdict.*` role, the same under every preset; `theme.mark`
+(`@std//theme.axl`) is the glyph unstyled:
 
     print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     print(ctx.console.mark("passed") + " All BUILD files are up to date.")

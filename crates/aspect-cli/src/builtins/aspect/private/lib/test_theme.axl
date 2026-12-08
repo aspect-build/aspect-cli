@@ -3,8 +3,8 @@ caller's colour settings (`rerun_in_default_theme`).
 
 The process's theme is resolved once, at its start: under the `mono` theme
 (`NO_COLOR`, `ASPECT_THEME=mono`, or a user's `theme` in
-`~/.aspect/config.json` or `~/.aspect/config.axl`) the failure summary
-draws `✗` and `│` as `x` and `|`, which the suites' expectations do not.
+`~/.aspect/config.json` or `~/.aspect/config.axl`) a suite draws without the
+theme's roles its expectations hold.
 Such a suite runs itself again in a child that has none of those: a scratch
 HOME, so no user config is read, `NO_COLOR` empty and the default theme
 named."""

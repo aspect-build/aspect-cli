@@ -444,15 +444,15 @@ _SEV_CLI_MARK = {
 }
 _SEV_CLI_MARK_UNKNOWN = ("?", ansi.MUTED)
 
-def finding_mark(ctx, severity):
-    """The lead mark of a finding row of `severity`, a space after it, the
-    same under every preset: an error takes the failed verdict's mark
+def severity_mark(ctx, severity):
+    """The mark a finding row of `severity` leads with, the same under every
+    preset: an error takes the failed verdict's mark
     (`ctx.console.mark("failed")`, `✗`), a warning `!`, info `i`, and
     anything else `?`."""
     if severity == "error":
-        return ctx.console.mark("failed") + " "
+        return ctx.console.mark("failed")
     glyph, role = _SEV_CLI_MARK.get(severity, _SEV_CLI_MARK_UNKNOWN)
-    return ansi.style(glyph, role, ctx.std.io.stderr.color) + " "
+    return ansi.style(glyph, role, ctx.std.io.stderr.color)
 
 def _print_linters_run(ctx, tools_run):
     """Print a one-line summary of the linters that fired. No-op when none ran."""
@@ -487,12 +487,12 @@ def _print_relevant_findings(ctx, relevant, strategy_label):
     )
     print(label)
     for d in relevant:
-        mark = finding_mark(ctx, d.get("severity", "") or "")
+        mark = severity_mark(ctx, d.get("severity", "") or "")
         tool = d.get("tool", "") or ""
         rule_id = d.get("rule_id", "") or ""
         message = d.get("message", "") or ""
         location = format_location(d.get("file", ""), d.get("line", 0), d.get("related_files"))
-        parts = [mark + location]
+        parts = [mark + " " + location]
         if tool:
             parts.append(tool)
         if rule_id:

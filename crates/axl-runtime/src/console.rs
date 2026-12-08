@@ -284,7 +284,7 @@ macro_rules! header_text {
 
 /// The verdict's glyph in its role, `✓` (passed or flagged), `✗` or `■`:
 /// every built-in preset that marks its verdict uses it.
-macro_rules! verdict_glyph {
+macro_rules! verdict_mark {
     () => {
         concat!(
             "{% if cancelled %}",
@@ -303,7 +303,7 @@ macro_rules! verdict_glyph {
 macro_rules! full_verdict_head {
     () => {
         concat!(
-            verdict_glyph!(),
+            verdict_mark!(),
             " ",
             styled!("verdict_verb_style", "{{ verb }}"),
         )
@@ -320,6 +320,17 @@ macro_rules! full_verdict {
             "{% if conclusion %} · {{ conclusion }}{% endif %}{{ timings }}",
         )
     };
+}
+
+/// The error for a verdict [`verdict_mark`] doesn't know, naming the near
+/// miss and the known ones.
+pub fn unknown_verdict(verdict: &str) -> String {
+    const VERDICTS: [&str; 4] = ["passed", "flagged", "failed", "cancelled"];
+    format!(
+        "unknown verdict {verdict:?}{} (known: {})",
+        crate::suggest::did_you_mean(verdict, VERDICTS),
+        VERDICTS.join(", ")
+    )
 }
 
 /// The theme roles the `full` layout styles its parts with: the task's line
@@ -549,7 +560,7 @@ const EMOJI: Preset = Preset {
     progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
     verdict: concat!(
         "\n→ ",
-        verdict_glyph!(),
+        verdict_mark!(),
         " ",
         verdict_text!(),
         "{{ breakdown }}"
@@ -573,7 +584,7 @@ const COMPACT: Preset = Preset {
     header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
     phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
-    verdict: concat!("→ ", verdict_glyph!(), " ", verdict_text!()),
+    verdict: concat!("→ ", verdict_mark!(), " ", verdict_text!()),
     outcome: group_outcome!(),
     section: group_section!(),
     tip: FULL.tip,
@@ -646,12 +657,13 @@ const ANSWER: Preset = Preset {
 };
 
 /// The icons a task's own lines can lead with, by what they mark, for
-/// `ctx.console.icon`: printed under the `emoji` preset alone. The one place
+/// `ctx.console.icon`: printed under the `emoji` preset alone. The names
+/// are public and stable. The one place
 /// that knows the characters, and where a theme's `icons` would hook in.
 pub const ICONS: [(&str, &str); 5] = [
     ("lint", "🧹"),
     ("release", "📦"),
-    ("added", "📐"),
+    ("dependency", "📐"),
     ("fix", "🛠️"),
     ("reproduce", "🔁"),
 ];
@@ -1203,13 +1215,8 @@ impl Console {
     /// in its theme role when colour is on, the same under every preset; an
     /// error naming the near miss for another verdict.
     pub fn mark(&self, verdict: &str) -> Result<String, String> {
-        const VERDICTS: [&str; 4] = ["passed", "flagged", "failed", "cancelled"];
         let Some((glyph, role)) = verdict_mark(verdict) else {
-            return Err(format!(
-                "unknown verdict {verdict:?}{} (known: {})",
-                crate::suggest::did_you_mean(verdict, VERDICTS),
-                VERDICTS.join(", ")
-            ));
+            return Err(unknown_verdict(verdict));
         };
         let style = self.styles.get(role).map(String::as_str).unwrap_or("");
         let reset = self.styles.get("reset").map(String::as_str).unwrap_or("");
@@ -2128,7 +2135,7 @@ mod tests {
             [
                 ("lint", "🧹"),
                 ("release", "📦"),
-                ("added", "📐"),
+                ("dependency", "📐"),
                 ("fix", "🛠️"),
                 ("reproduce", "🔁"),
             ]
@@ -2143,7 +2150,7 @@ mod tests {
             let err = icon(preset.name, "lnt").unwrap_err();
             assert_eq!(
                 err,
-                "unknown icon \"lnt\"; did you mean \"lint\"? (known: lint, release, added, fix, reproduce)",
+                "unknown icon \"lnt\"; did you mean \"lint\"? (known: lint, release, dependency, fix, reproduce)",
                 "{}",
                 preset.name
             );
