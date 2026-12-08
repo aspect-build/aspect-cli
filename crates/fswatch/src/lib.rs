@@ -76,10 +76,11 @@ pub trait Subscription: Send {
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
     /// build). With inotify and watchman that is every change made before
-    /// the call. With FSEvents it is every change delivered by then: one
-    /// made just before the call that FSEvents delivers after it is reported
-    /// later, as a spurious change. Either way no change made after the call
-    /// returns is lost to it.
+    /// the call. With FSEvents it is every change delivered by then, and a
+    /// later report of a path whose status has not changed since the call;
+    /// a removal made just before the call that FSEvents delivers after it
+    /// is reported later, as a spurious change. Either way no change made
+    /// after the call returns is lost to it.
     fn drain(&mut self);
 }
 
@@ -107,7 +108,9 @@ pub enum Backend {
 /// handled the batch of events that created it; a new top-level directory
 /// is watched at the next [`Subscription::try_recv`]. An FSEvents stream
 /// starts asynchronously, so a change made in the first moments after this
-/// returns can be missed.
+/// returns can be missed. It also reports changes made before this was
+/// called, seconds late when fseventsd is busy; those are dropped, except
+/// removals, which come through as spurious changes.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {

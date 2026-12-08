@@ -26,9 +26,8 @@ fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
 }
 
 // Watch backends need a moment after `watch()` returns before events flow:
-// an FSEvents stream starts asynchronously and replays just-past events (e.g.
-// the tempdir's own creation). Wait for the stream to come up and that noise
-// to arrive, then discard it.
+// an FSEvents stream starts asynchronously. Wait for it to come up, then
+// discard whatever arrived.
 fn settle(sub: &mut Box<dyn Subscription>) {
     std::thread::sleep(Duration::from_millis(500));
     sub.drain();
@@ -177,8 +176,8 @@ fn auto_backend_detection_follows_watchmanconfig() {
 /// A drain discards what was made before it. One made right before it may
 /// still be queued in the backend; an FSEvents drain keeps the stream, so
 /// there the change is let arrive before the drain, and
-/// [`notify_drain_right_after_a_change_leaves_only_that_change_or_the_root`]
-/// covers what arrives late.
+/// [`notify_drain_right_after_a_change_leaves_nothing`] covers what arrives
+/// late.
 fn drain_discards_pending(backend: Backend) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -204,11 +203,10 @@ fn drain_discards_pending(backend: Backend) {
 
 /// A drain right after a change, while its event may still be in flight:
 /// inotify's rebuilt watcher discards it. An FSEvents drain keeps the
-/// stream, so the change may arrive after it and be reported as a spurious
-/// change, as may a late replay of the root's own creation, and nothing
-/// else.
+/// stream, so the change, or a late replay of the root's own creation, may
+/// arrive after it, and is dropped as a change made before the drain.
 #[test]
-fn notify_drain_right_after_a_change_leaves_only_that_change_or_the_root() {
+fn notify_drain_right_after_a_change_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
@@ -217,17 +215,7 @@ fn notify_drain_right_after_a_change_leaves_only_that_change_or_the_root() {
     sub.drain();
     std::thread::sleep(Duration::from_millis(500));
     let batch = sub.try_recv().unwrap();
-    if crate::notify_backend::uses_fsevents() {
-        assert!(
-            batch.as_ref().is_none_or(|b| !b.rescan
-                && b.changes
-                    .iter()
-                    .all(|c| c.path == root.join("noise.txt") || c.path == root)),
-            "{batch:?}"
-        );
-    } else {
-        assert!(batch.is_none(), "{batch:?}");
-    }
+    assert!(batch.is_none(), "{batch:?}");
 }
 
 #[cfg(unix)]
