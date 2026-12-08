@@ -9,7 +9,8 @@
 //! - [`find_rule`] reads the target's rule from its package's BUILD file: a
 //!   `gazelle` or `gazelle_test` rule of bazel-gazelle, or an `aspect_gazelle`
 //!   macro (whose `<name>.check` sibling is the same rule in diff mode),
-//!   following a local `alias`. Only literal attribute values are read.
+//!   following a local `alias`. Only literal attribute values are read;
+//!   [`GazelleRule::opaque`] names the rest.
 //! - [`languages`] are the Orion languages it runs: an `aspect_gazelle` rule's
 //!   `languages`, an `ENABLE_LANGUAGES` entry in the rule's `env`, or the
 //!   `languages` of the local `gazelle_binary` its `gazelle` attribute names
@@ -29,7 +30,7 @@
 //! run order into the root `MODULE.aspect`. The parity harness derives its
 //! reference invocations from the same reading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -167,7 +168,11 @@ pub struct GazelleRule {
     pub kind: String,
     pub strings: BTreeMap<String, String>,
     pub lists: BTreeMap<String, Vec<String>>,
+    /// The literal entries of each dict.
     pub dicts: BTreeMap<String, BTreeMap<String, String>>,
+    /// What is not literal: the name of an attribute, `<dict> <key>` for a
+    /// dict entry with a literal key, or the dict's name for one without.
+    pub opaque: BTreeSet<String>,
 }
 
 /// `//pkg:name` as its package and name; `//pkg` names `pkg`'s last segment.
@@ -259,13 +264,25 @@ fn literal_rule(call: &CallExpr) -> GazelleRule {
         } else if let Expr::Dict(d) = &a.rhs {
             let mut map = BTreeMap::new();
             for kv in &d.list {
-                if let Expr::KeyValue(kv) = kv
-                    && let (Some(k), Some(v)) = (kv.key.as_str(), eval_string(&kv.value))
-                {
-                    map.insert(k.to_owned(), v);
+                let Expr::KeyValue(kv) = kv else {
+                    rule.opaque.insert(key.to_owned());
+                    continue;
+                };
+                match (kv.key.as_str(), eval_string(&kv.value)) {
+                    (Some(k), Some(v)) => {
+                        map.insert(k.to_owned(), v);
+                    }
+                    (Some(k), None) => {
+                        rule.opaque.insert(format!("{key} {k}"));
+                    }
+                    (None, _) => {
+                        rule.opaque.insert(key.to_owned());
+                    }
                 }
             }
             rule.dicts.insert(key.to_owned(), map);
+        } else {
+            rule.opaque.insert(key.to_owned());
         }
     }
     rule
@@ -354,92 +371,149 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
 
 /// Adds the aspect-gazelle orion extension files a rule of package `pkg` runs
 /// to `m` ([`Migration::extension_files`], with the name of their list):
-/// - for an `aspect_gazelle` rule, its `extensions`, since its macro sets
-///   `ORION_EXTENSIONS` from them alone; each main-repository label is
-///   followed to its file by [`label_file`], and one of another repository is
-///   [`Migration::unsupported`];
-/// - for another rule, the comma-separated paths of an `ORION_EXTENSIONS`
-///   entry in its `env`.
+/// - for an `aspect_gazelle` rule, the files of its `extensions` labels, since
+///   its macro sets `ORION_EXTENSIONS` from them alone;
+/// - for another rule, the comma-separated entries of an `ORION_EXTENSIONS`
+///   entry in its `env`: each a path from the repository root, or a
+///   `$(rootpath <label>)`, `$(execpath <label>)` or `$(location <label>)`
+///   that aspect-gazelle's prebuilt runner expands to the file of the label,
+///   which for a source file of the main repository is its path.
 ///
-/// Fails when an extension is no label.
+/// Each label is read by [`label_file`]: one of another repository, or that
+/// names a rule setup cannot follow to one file, is
+/// [`Migration::unsupported`], as is an `extensions` not written out
+/// literally ([`migrate`] reports such an `env`). Fails when an extension is
+/// no label.
 fn add_extension_files(
     root: &Path,
     pkg: &str,
     rule: &GazelleRule,
     m: &mut Migration,
 ) -> Result<()> {
+    let mut main_names = None;
     if rule.kind != "aspect_gazelle" {
         m.extension_files_from = "ORION_EXTENSIONS";
-        if let Some(v) = rule
+        let Some(v) = rule
             .dicts
             .get("env")
             .and_then(|e| e.get("ORION_EXTENSIONS"))
-        {
-            m.extension_files = v
-                .split(',')
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-                .map(str::to_owned)
-                .collect();
+        else {
+            return Ok(());
+        };
+        for entry in v.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+            match location_label(entry) {
+                Some(label) => add_label_file(root, pkg, label, entry, m, &mut main_names)?,
+                None => m.extension_files.push(entry.to_owned()),
+            }
         }
         return Ok(());
     }
     m.extension_files_from = "extensions";
-    let mut main_name = None;
+    if rule.opaque.contains("extensions") {
+        m.unsupported.push(
+            "extensions: not a literal list of labels, so setup cannot tell which files the rule runs; write the labels out".to_owned(),
+        );
+    }
     for label in rule.lists.get("extensions").into_iter().flatten() {
-        let l = Label::parse_unchecked(label)
-            .map_err(|e| anyhow::anyhow!("extensions {label}: {e}"))?
-            .abs("", pkg);
-        if !in_main_repo(root, &l, &mut main_name)? {
-            m.unsupported.push(format!(
-                "extensions {label}: a file of another repository, which no module can port in place; port it into this repository, declare its languages with use_generate_language in MODULE.aspect and list the port in extensions instead"
-            ));
-            continue;
-        }
-        m.extension_files.push(label_file(root, l, &mut main_name)?);
+        add_label_file(root, pkg, label, label, m, &mut main_names)?;
+    }
+    Ok(())
+}
+
+/// The label of a `$(rootpath <label>)`, `$(execpath <label>)` or
+/// `$(location <label>)` that makes up all of `entry`.
+fn location_label(entry: &str) -> Option<&str> {
+    let inner = entry.strip_prefix("$(")?.strip_suffix(')')?;
+    let (function, label) = inner.split_once(' ')?;
+    matches!(function, "rootpath" | "execpath" | "location").then(|| label.trim())
+}
+
+/// Adds the file of the extension label `label`, of a rule of package `pkg`
+/// and written as `written` in its list, to `m` as [`add_extension_files`]
+/// says. `main_names` caches what [`in_main_repo`] reads.
+fn add_label_file(
+    root: &Path,
+    pkg: &str,
+    label: &str,
+    written: &str,
+    m: &mut Migration,
+    main_names: &mut Option<Vec<String>>,
+) -> Result<()> {
+    let from = m.extension_files_from;
+    let l = Label::parse_unchecked(label)
+        .map_err(|e| anyhow::anyhow!("{from} {written}: {e}"))?
+        .abs("", pkg);
+    let file = if in_main_repo(root, &l, main_names)? {
+        label_file(root, l, main_names)?
+    } else {
+        LabelFile::OtherRepository
+    };
+    match file {
+        LabelFile::Path(path) => m.extension_files.push(path),
+        LabelFile::OtherRepository => m.unsupported.push(format!(
+            "{from} {written}: a file of another repository, which no module can port in place; port it into this repository, declare its languages with use_generate_language in MODULE.aspect and list the port in {from} instead"
+        )),
+        LabelFile::Unknown => m.unsupported.push(format!(
+            "{from} {written}: names a rule setup cannot follow to one file (it follows an alias, or a filegroup of one source, written out literally); list the file itself in {from}"
+        )),
     }
     Ok(())
 }
 
 /// Whether the absolute label `l` is of the main repository: written without
-/// a repository, `@//`, `@@//`, or with the root module's name, which
-/// `main_name` caches.
-fn in_main_repo(root: &Path, l: &Label, main_name: &mut Option<String>) -> Result<bool> {
+/// a repository, as `@//` or `@@//`, or after a single `@` with a name
+/// [`crate::config::main_repo_names`] gives it, which `main_names` caches.
+fn in_main_repo(root: &Path, l: &Label, main_names: &mut Option<Vec<String>>) -> Result<bool> {
     if l.repo.is_empty() || l.repo == "@" {
         return Ok(true);
     }
-    if main_name.is_none() {
-        *main_name = Some(crate::config::repo_name(root).map_err(anyhow::Error::msg)?);
+    if l.canonical {
+        return Ok(false);
     }
-    Ok(main_name.as_deref() == Some(l.repo.as_str()))
+    if main_names.is_none() {
+        *main_names = Some(crate::config::main_repo_names(root).map_err(anyhow::Error::msg)?);
+    }
+    Ok(main_names.as_ref().is_some_and(|n| n.contains(&l.repo)))
 }
 
-/// The path from the repository root of the file the main-repository label
-/// `l` names, as the runner's `$(rootpath)` gives it: a label that is no
-/// file is followed through an `alias` or a `filegroup` of one source in its
-/// package's BUILD file, as far as they are literal and stay in the main
-/// repository. `main_name` is as [`in_main_repo`] caches it.
-fn label_file(root: &Path, mut l: Label, main_name: &mut Option<String>) -> Result<String> {
-    let path = |l: &Label| {
-        if l.pkg.is_empty() {
-            l.name.clone()
-        } else {
-            format!("{}/{}", l.pkg, l.name)
-        }
-    };
+/// What file an extension label names (see [`label_file`]).
+enum LabelFile {
+    /// The file's path from the repository root.
+    Path(String),
+    /// It is a file of another repository.
+    OtherRepository,
+    /// It names a rule setup cannot follow to one file.
+    Unknown,
+}
+
+/// The file the main-repository label `l` names, as the runner's
+/// `$(rootpath)` reads it. A rule of that name in its package's BUILD file
+/// (`BUILD.bazel`, else `BUILD`, as Bazel reads them) comes before a file of
+/// that name, as in Bazel: an `alias`, or a `filegroup` of one source, is
+/// followed to its target, as far as they are literal; any other rule, or a
+/// cycle, is [`LabelFile::Unknown`]. With no such rule, the label names the
+/// source file at its package's path joined with its name, whether or not
+/// it exists. `main_names` is as [`in_main_repo`] caches it.
+fn label_file(
+    root: &Path,
+    mut l: Label,
+    main_names: &mut Option<Vec<String>>,
+) -> Result<LabelFile> {
     let mut seen = Vec::new();
-    while !root.join(path(&l)).is_file() && !seen.contains(&l) {
-        let Ok((_, f)) = read_package(root, &l.pkg) else {
-            break;
+    loop {
+        let rule = read_package(root, &l.pkg).ok().and_then(|(_, f)| {
+            f.file
+                .calls()
+                .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
+                .map(literal_rule)
+        });
+        let Some(rule) = rule else {
+            return Ok(LabelFile::Path(if l.pkg.is_empty() {
+                l.name
+            } else {
+                format!("{}/{}", l.pkg, l.name)
+            }));
         };
-        let Some(call) = f
-            .file
-            .calls()
-            .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
-        else {
-            break;
-        };
-        let rule = literal_rule(call);
         let next = match rule.kind.as_str() {
             "alias" => rule.strings.get("actual"),
             "filegroup" => rule
@@ -450,15 +524,17 @@ fn label_file(root: &Path, mut l: Label, main_name: &mut Option<String>) -> Resu
             _ => None,
         };
         let Some(next) = next.and_then(|n| Label::parse_unchecked(n).ok()) else {
-            break;
+            return Ok(LabelFile::Unknown);
         };
+        if seen.contains(&l) {
+            return Ok(LabelFile::Unknown);
+        }
         let next = next.abs("", &l.pkg);
-        if !in_main_repo(root, &next, main_name)? {
-            break;
+        if !in_main_repo(root, &next, main_names)? {
+            return Ok(LabelFile::OtherRepository);
         }
         seen.push(std::mem::replace(&mut l, next));
     }
-    Ok(path(&l))
 }
 
 /// The Orion language of a Gazelle language package label.
@@ -557,9 +633,9 @@ pub struct Migration {
     pub languages: Vec<String>,
     /// The aspect-gazelle orion extension files the target runs, by path
     /// from the repository root: the files of an `aspect_gazelle` rule's
-    /// `extensions` labels in the main repository (another repository's are
-    /// [`Self::unsupported`]), or of an `ORION_EXTENSIONS` entry in another
-    /// rule's `env` (see [`add_extension_files`]).
+    /// `extensions`, or of an `ORION_EXTENSIONS` entry in another rule's
+    /// `env`, that setup can find in the main repository; the rest are
+    /// [`Self::unsupported`] (see [`add_extension_files`]).
     pub extension_files: Vec<String>,
     /// The name of the list [`Self::extension_files`] come from:
     /// `extensions` for an `aspect_gazelle` rule, `ORION_EXTENSIONS` (in the
@@ -585,8 +661,11 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// directives, flags and what has no equivalent, and, for a rule that runs
 /// Gazelle rather than aspect-gazelle (which honours `.gitignore` files by
 /// default too), [`GITIGNORE_NOTE`] unless its arguments turn `-gitignore`
-/// off. Fails when the target's rule cannot be read or an extension is no
-/// label.
+/// off. An `env` it does not write out literally, or, for a rule other than
+/// `aspect_gazelle` (whose macro sets them), an `ENABLE_LANGUAGES` or
+/// `ORION_EXTENSIONS` in it, has no equivalent. Fails when the target's rule
+/// cannot be read, an extension is no label, or the `MODULE.bazel` an
+/// extension's repository is looked up in does not parse.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -600,10 +679,31 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         ..Migration::default()
     };
     add_extension_files(root, &pkg, &rule, &mut m)?;
+    let read_env = ["ENABLE_LANGUAGES", "ORION_EXTENSIONS"];
     for key in rule.dicts.get("env").into_iter().flat_map(BTreeMap::keys) {
-        if key != "ENABLE_LANGUAGES" && key != "ORION_EXTENSIONS" {
+        if !read_env.contains(&key.as_str()) {
             m.unsupported
                 .push(format!("env {key}: aspect generate reads no environment"));
+        }
+    }
+    for opaque in &rule.opaque {
+        let Some(key) = (opaque == "env")
+            .then_some("")
+            .or_else(|| opaque.strip_prefix("env "))
+        else {
+            continue;
+        };
+        if !read_env.contains(&key) {
+            m.unsupported.push(if key.is_empty() {
+                "env: not a literal dict of strings, so setup cannot read it; write it out"
+                    .to_owned()
+            } else {
+                format!("env {key}: aspect generate reads no environment")
+            });
+        } else if rule.kind != "aspect_gazelle" {
+            m.unsupported.push(format!(
+                "env {key}: not written out literally, so setup cannot read it; write it out"
+            ));
         }
     }
     let args = runner_args(&rule, &[]);
@@ -949,17 +1049,173 @@ alias(name = "g", actual = ":gazelle")
         write(
             root,
             "tools/BUILD.bazel",
-            "alias(name = \"al\", actual = \"//ext:one\")\naspect_gazelle(name = \"gazelle\", languages = [\"js\"], extensions = [\"@m//ext:h.axl\", \"//ext\", \":al\", \"//ext:many\", \"//ext:loop\"])\naspect_gazelle(name = \"plain\", languages = [\"js\"], env = {\"ORION_EXTENSIONS\": \"x.axl\"})\n",
+            "alias(name = \"al\", actual = \"//ext:one\")\naspect_gazelle(name = \"gazelle\", languages = [\"js\"], extensions = [\"@m//ext:h.axl\", \"//ext\", \":al\"])\naspect_gazelle(name = \"plain\", languages = [\"js\"], env = {\"ORION_EXTENSIONS\": \"x.axl\"})\n",
         );
         let m = migrate(root, "//tools:gazelle").unwrap();
-        assert_eq!(
-            m.extension_files,
-            ["ext/h.axl", "ext/ext", "ext/h.axl", "ext/many", "ext/loop"]
-        );
+        assert_eq!(m.extension_files, ["ext/h.axl", "ext/ext", "ext/h.axl"]);
         assert!(m.unsupported.is_empty(), "{:?}", m.unsupported);
         let m = migrate(root, "//tools:plain").unwrap();
         assert!(m.extension_files.is_empty(), "{:?}", m.extension_files);
         assert_eq!(m.extension_files_from, "extensions");
+    }
+
+    /// The extension labels of an `aspect_gazelle` rule in a repository at
+    /// `root`, migrated: the files found and what has no equivalent.
+    fn extension_files_of(root: &Path, extensions: &[&str]) -> (Vec<String>, Vec<String>) {
+        let list = extensions
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write(
+            root,
+            "tools/BUILD",
+            &format!(
+                "aspect_gazelle(name = \"gazelle\", languages = [\"js\"], extensions = [{list}])\n"
+            ),
+        );
+        let m = migrate(root, "//tools:gazelle").unwrap();
+        (m.extension_files, m.unsupported)
+    }
+
+    /// A rule shadows a file of its name, as in Bazel, in a package whose
+    /// BUILD file is `BUILD` as much as `BUILD.bazel`; a rule setup cannot
+    /// follow to one file (an alias of a `select`, a filegroup of several
+    /// sources or a `glob`, another rule, a cycle) has no equivalent, and so
+    /// has an alias into another repository, rather than naming the path of
+    /// the label.
+    #[test]
+    fn extension_labels_name_rules_before_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        for f in ["ext/h.axl", "ext/shadowed.axl", "plain/p.axl"] {
+            write(root, f, "");
+        }
+        write(
+            root,
+            "ext/BUILD",
+            "filegroup(name = \"shadowed.axl\", srcs = [\":h.axl\"])\nfilegroup(name = \"many\", srcs = [\"h.axl\", \"i.axl\"])\nfilegroup(name = \"globbed\", srcs = glob([\"*.axl\"]))\nalias(name = \"picked\", actual = select({\"//conditions:default\": \":h.axl\"}))\ngenrule(name = \"gen\", outs = [\"gen.axl\"], cmd = \"touch $@\")\nalias(name = \"a\", actual = \":b\")\nalias(name = \"b\", actual = \"//ext:a\")\nalias(name = \"far\", actual = \"@other//:x.axl\")\n",
+        );
+        write(root, "plain/BUILD.bazel", "");
+        let (files, unsupported) = extension_files_of(
+            root,
+            &["//ext:shadowed.axl", "//plain:p.axl", "//missing:m.axl"],
+        );
+        assert_eq!(files, ["ext/h.axl", "plain/p.axl", "missing/m.axl"]);
+        assert!(unsupported.is_empty(), "{unsupported:?}");
+        let unfollowed = [
+            "//ext:many",
+            "//ext:globbed",
+            "//ext:picked",
+            "//ext:gen",
+            "//ext:a",
+        ];
+        let (files, unsupported) = extension_files_of(root, &unfollowed);
+        assert!(files.is_empty(), "{files:?}");
+        assert_eq!(unsupported.len(), unfollowed.len(), "{unsupported:?}");
+        for (u, label) in unsupported.iter().zip(unfollowed) {
+            assert!(
+                u.starts_with(&format!(
+                    "extensions {label}: names a rule setup cannot follow to one file"
+                )),
+                "{u}"
+            );
+        }
+        let (files, unsupported) = extension_files_of(root, &["//ext:far"]);
+        assert!(files.is_empty(), "{files:?}");
+        assert!(
+            unsupported[0].starts_with("extensions //ext:far: a file of another repository"),
+            "{unsupported:?}"
+        );
+    }
+
+    /// A label after a single `@` is of the main repository by the root
+    /// module's apparent name (its `repo_name` over its `name`) or the
+    /// WORKSPACE file's name; a canonical `@@<name>` never is.
+    #[test]
+    fn extension_labels_name_the_main_repository_as_bazel_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "MODULE.bazel",
+            "module(name = \"m\", repo_name = \"r\")\n",
+        );
+        write(root, "WORKSPACE", "workspace(name = \"w\")\n");
+        let (files, unsupported) = extension_files_of(
+            root,
+            &[
+                "@r//:a.axl",
+                "@w//:b.axl",
+                "@m//:c.axl",
+                "@@r//:d.axl",
+                "@@//:e.axl",
+            ],
+        );
+        assert_eq!(files, ["a.axl", "b.axl", "e.axl"]);
+        assert_eq!(unsupported.len(), 2, "{unsupported:?}");
+        assert!(unsupported[0].starts_with("extensions @m//:c.axl: a file of another repository"));
+        assert!(unsupported[1].starts_with("extensions @@r//:d.axl: a file of another repository"));
+
+        fs::remove_file(root.join("MODULE.bazel")).unwrap();
+        let (files, unsupported) = extension_files_of(root, &["@w//:b.axl", "@r//:a.axl"]);
+        assert_eq!(files, ["b.axl"]);
+        assert_eq!(unsupported.len(), 1, "{unsupported:?}");
+    }
+
+    /// The prebuilt runner expands `$(rootpath)`, `$(execpath)` and
+    /// `$(location)` in `env`, so an `ORION_EXTENSIONS` entry of one runs the
+    /// label's file; one that is not written out literally has no
+    /// equivalent, nor has a non-literal `extensions`.
+    #[test]
+    fn reads_orion_extensions_entries_as_the_runner_expands_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(
+            root,
+            "ext/BUILD.bazel",
+            "alias(name = \"al\", actual = \":h.axl\")\n",
+        );
+        write(
+            root,
+            "tools/BUILD.bazel",
+            "aspect_gazelle_runner(name = \"gazelle\", env = {\"ENABLE_LANGUAGES\": \"js\", \"ORION_EXTENSIONS\": \"$(rootpath //ext:al),$(location :a.axl), $(execpath @m//:b.axl),c.axl,$(rootpath @x//:d.axl)\"})\ngazelle(name = \"opaque\", env = {\"ENABLE_LANGUAGES\": \"js\", \"ORION_EXTENSIONS\": EXTS, \"GOPROXY\": PROXY})\ngazelle(name = \"opaque_env\", env = ENV)\naspect_gazelle(name = \"opaque_extensions\", languages = [\"js\"], extensions = EXTS, env = {\"ORION_EXTENSIONS\": EXTS})\n",
+        );
+        let m = migrate(root, "//tools:gazelle").unwrap();
+        assert_eq!(
+            m.extension_files,
+            ["ext/h.axl", "tools/a.axl", "b.axl", "c.axl"]
+        );
+        assert_eq!(m.unsupported.len(), 1, "{:?}", m.unsupported);
+        assert!(
+            m.unsupported[0].starts_with(
+                "ORION_EXTENSIONS $(rootpath @x//:d.axl): a file of another repository"
+            ),
+            "{:?}",
+            m.unsupported
+        );
+        let m = migrate(root, "//tools:opaque").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "env GOPROXY: aspect generate reads no environment",
+                "env ORION_EXTENSIONS: not written out literally, so setup cannot read it; write it out",
+            ]
+        );
+        let m = migrate(root, "//tools:opaque_env").unwrap();
+        assert_eq!(
+            m.unsupported,
+            ["env: not a literal dict of strings, so setup cannot read it; write it out"]
+        );
+        let m = migrate(root, "//tools:opaque_extensions").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "extensions: not a literal list of labels, so setup cannot tell which files the rule runs; write the labels out"
+            ]
+        );
     }
 
     #[test]

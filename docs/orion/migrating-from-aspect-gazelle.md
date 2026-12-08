@@ -515,8 +515,9 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    languages in the rule's order into the root `MODULE.aspect`, then prints the
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
    whose `command` is `fix`. A language a module declares from a file an
-   `aspect_gazelle` rule's `extensions` lists (or a `gazelle` rule's
-   `ORION_EXTENSIONS` in its `env`), rewritten in place, counts as one the rule
+   `aspect_gazelle` rule's `extensions` lists (or another rule's
+   `ORION_EXTENSIONS` in its `env`, a path or a `$(rootpath <label>)` each),
+   rewritten in place, counts as one the rule
    runs, where the rule lists aspect-gazelle's `orion` language or else after its
    other languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
    language the rule runs is not declared, when an argument has no equivalent,
@@ -627,7 +628,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
-| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an `extensions` file of another repository (`@repo//...`) | no equivalent (port a file of another repository into this one and list the port instead) |
+| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an extension file of another repository (`@repo//...`), an extension label of a rule other than an `alias` or a one-source `filegroup`, `extensions` or `env` not written out literally | no equivalent (port a file of another repository into this one, and list each file itself, written out) |
 
 ### Ignored files
 
