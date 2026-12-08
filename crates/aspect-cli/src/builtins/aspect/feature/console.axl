@@ -80,7 +80,7 @@ no part of its title: it is the phase's first progress line, inside the
 group. `compact` and `agent` open these groups on CI though they print no
 header or phases elsewhere, and print no progress lines, so a phase's
 updates show nowhere under them. `silent` opens none; `answer` opens only
-the outcome's, on a failure.
+the outcome's, when the run doesn't pass.
 
 A template can put a phase's first update in its title too:
 
@@ -512,8 +512,8 @@ Console = feature(
                           "and a section on GitHub Actions with `github_groups`), and a blank one " +
                           "prints nothing and opens nothing: 'full', 'emoji', 'compact' and 'agent' " +
                           "title their groups alike (the titles of 'full'; a phase's first update is no part " +
-                          "of its title); 'silent' opens none, and 'answer' only the outcome's on a " +
-                          "failure. A phase that " +
+                          "of its title); 'silent' opens none, and 'answer' only the outcome's, when " +
+                          "the run doesn't pass. A phase that " +
                           "shows expanded and the outcome open expanded (+++) on Buildkite. " +
                           TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
                           "preset a task declares (`task(console_preset = ...)`), unless the task pins it.",

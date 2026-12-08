@@ -687,10 +687,11 @@ workspace_data = task(
 )
 ```
 
-A failing run on Buildkite opens no header or phase section under `answer`
-or `silent`, but still prints `^^^ +++`, which re-opens whatever section is
-still open: it holds this run's output. `answer` then opens the outcome's
-section (`+++ ✗ Failed`) for its verdict; `silent` opens none.
+Under `answer` or `silent` a run opens no header or phase section on
+Buildkite. A failing one still prints `^^^ +++`, which re-opens whatever
+section is still open: it holds this run's output. `answer` opens only the
+outcome's section (`+++ ✗ Failed`, `+++ ✓ Flagged`), when the run doesn't
+pass; `silent` opens none.
 
 `task.alias(...)` cannot set `console_preset`: an alias inherits its base
 task's, pinned or not, as it inherits `display` and `keep_history`.

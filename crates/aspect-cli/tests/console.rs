@@ -875,9 +875,9 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
 
-/// `emoji` keeps the lines `full` printed before.
+/// `emoji` on a terminal: `full` with an emoji on each line.
 #[test]
-fn emoji_keeps_the_previous_layout() {
+fn emoji_lays_out_a_terminal_with_emojis() {
     let output = run(
         "",
         &["check", "--console:template-preset=emoji", "--code", "3"],
@@ -2039,13 +2039,9 @@ fn a_failure_reopens_the_header_section_before_the_outcome() {
 /// The log lines a run of `check` opens its groups with, colour dropped and
 /// the task's label cut after `Running`.
 fn group_lines(err: &str) -> Vec<String> {
-    without_colour(err)
-        .lines()
-        .filter(|l| {
-            ["--- ", "+++ ", "^^^", "::group::", "::endgroup::"]
-                .iter()
-                .any(|p| l.starts_with(p))
-        })
+    raw_group_lines(err)
+        .iter()
+        .map(|l| without_colour(l))
         .map(|l| match l.find("Running") {
             Some(at) => l[..at + "Running".len()].to_owned(),
             None => l.to_owned(),
@@ -2254,10 +2250,11 @@ fn raw_group_lines(err: &str) -> Vec<String> {
 }
 
 /// Every preset that opens CI log groups (`full`, `emoji`, `compact`,
-/// `agent`) titles them alike, `full`'s titles, colour and all, on Buildkite
-/// and on GitHub Actions, on a pass and on a failure: the header, a task's
-/// own section (no icon), each phase's title alone (no emoji, `:aspect:` or
-/// first update) and the outcome.
+/// `agent`) titles them alike, `full`'s titles, colour and all, on a pass
+/// and on a failure: on Buildkite the header, a task's own section (no
+/// icon), each phase's title alone (no emoji, `:aspect:` or first update)
+/// and the outcome; on GitHub Actions, where only sections and phases open
+/// groups, those two.
 #[test]
 fn group_opening_presets_share_ci_titles() {
     let github = [("GITHUB_ACTIONS", "true")];

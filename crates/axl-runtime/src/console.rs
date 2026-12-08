@@ -424,8 +424,8 @@ macro_rules! group_section {
     };
 }
 
-/// The outcome's group title (see [`group_header`]): `✓ Passed`, `✗ Failed`
-/// or `■ Cancelled`.
+/// The outcome's group title (see [`group_header`]): `✓ Passed`,
+/// `✓ Flagged`, `✗ Failed` or `■ Cancelled`.
 macro_rules! group_outcome {
     () => {
         full_verdict_head!()
@@ -1657,11 +1657,9 @@ mod tests {
         minijinja::context! { text => t }
     }
 
-    /// `emoji` renders the lines `full` did before it dropped its emojis;
-    /// only the Buildkite section markers around them changed, which the
-    /// runtime prints.
+    /// `emoji` on a terminal: `full` with an emoji on each line.
     #[test]
-    fn emoji_renders_the_historical_lines() {
+    fn emoji_renders_its_terminal_lines() {
         let c = console("emoji", &Overrides::default(), false);
         assert_eq!(
             c.render(
@@ -1698,7 +1696,7 @@ mod tests {
     /// `context` as a slot renders for a GitHub Actions group title when
     /// `github`, `group_title` set as the runtime sets it there; as is for a
     /// Buildkite render, which takes `group_title` from the console.
-    fn as_group_title(context: JinjaValue, github: bool) -> JinjaValue {
+    fn with_group_title(context: JinjaValue, github: bool) -> JinjaValue {
         if github {
             minijinja::value::merge_maps([context, minijinja::context! { group_title => true }])
         } else {
@@ -1706,17 +1704,18 @@ mod tests {
         }
     }
 
-    /// A phase's context, with an emoji, for [`as_group_title`].
-    fn phase_title(github: bool) -> JinjaValue {
-        as_group_title(
+    /// A phase's render context, with an emoji, for [`with_group_title`].
+    fn phase_title_context(github: bool) -> JinjaValue {
+        with_group_title(
             minijinja::context! { title => "Build", emoji => "🔨", highlight_style => "<s>", highlight_reset => "<r>", text => "Building" },
             github,
         )
     }
 
-    /// A task's own section's context, with an icon, for [`as_group_title`].
-    fn section_title(github: bool) -> JinjaValue {
-        as_group_title(
+    /// A task's own section's render context, with an icon, for
+    /// [`with_group_title`].
+    fn section_title_context(github: bool) -> JinjaValue {
+        with_group_title(
             minijinja::context! { icon => ":rocket:", title => "Runner metadata" },
             github,
         )
@@ -1736,12 +1735,12 @@ mod tests {
             let gh = console(preset, &Overrides::default(), false);
             [
                 bk.render(Slot::Header, header()),
-                bk.render(Slot::Phase, phase_title(false)),
-                bk.render(Slot::Section, section_title(false)),
+                bk.render(Slot::Phase, phase_title_context(false)),
+                bk.render(Slot::Section, section_title_context(false)),
                 bk.render(Slot::Outcome, verdict(false)),
                 bk.render(Slot::Outcome, verdict(true)),
-                gh.render(Slot::Phase, phase_title(true)),
-                gh.render(Slot::Section, section_title(true)),
+                gh.render(Slot::Phase, phase_title_context(true)),
+                gh.render(Slot::Section, section_title_context(true)),
             ]
         };
         let full = titles("full");
@@ -1764,7 +1763,7 @@ mod tests {
             let plain = console(preset, &Overrides::default(), false);
             assert_eq!(plain.render(Slot::Header, header()), "", "{preset}");
             assert_eq!(
-                plain.render(Slot::Phase, phase_title(false)),
+                plain.render(Slot::Phase, phase_title_context(false)),
                 "",
                 "{preset}"
             );
@@ -1773,9 +1772,13 @@ mod tests {
             for buildkite in [false, true] {
                 let c = console(preset, &Overrides::default(), buildkite);
                 for github in [false, true] {
-                    assert_eq!(c.render(Slot::Phase, phase_title(github)), "", "{preset}");
                     assert_eq!(
-                        c.render(Slot::Section, section_title(github)),
+                        c.render(Slot::Phase, phase_title_context(github)),
+                        "",
+                        "{preset}"
+                    );
+                    assert_eq!(
+                        c.render(Slot::Section, section_title_context(github)),
                         "",
                         "{preset}"
                     );
@@ -2159,6 +2162,30 @@ mod tests {
         let terminal = console("full", &o, false);
         assert_eq!(terminal.render(Slot::Header, header()), "");
         assert_eq!(terminal.render(Slot::Phase, phase), "");
+    }
+
+    /// A slot that renders blank on Buildkite stays blank, a user's blank
+    /// override included: no title from another layout fills it, so the
+    /// runtime opens no section for it; and `open_group` returns false for
+    /// a blank phase, which the lifecycle reads to tell that no group opened.
+    #[test]
+    fn a_blank_buildkite_section_stays_blank() {
+        let mut blank_header = Overrides::default();
+        blank_header.set("header", "{# blank #}".into()).unwrap();
+        for preset in ["compact", "emoji", "full"] {
+            let c = console(preset, &blank_header, true);
+            assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
+        }
+        let silent = console("silent", &Overrides::default(), true);
+        assert!(
+            !silent.open_group(
+                Slot::Phase,
+                true,
+                "work",
+                minijinja::context! { title => "Work" }
+            ),
+            "a blank phase opens no section"
+        );
     }
 
     /// `answer` leaves out the header, phases and progress, and the verdict

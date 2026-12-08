@@ -1572,10 +1572,10 @@ struct Verdict<'a> {
     /// key of the verdict and outcome context, for a user's template.
     bk_shortcode: &'a str,
     /// Unicode glyph (e.g. `✅`): the `glyph` key, which the `emoji` and
-    /// `compact` verdict lines show. `⚠️` carries a
-    /// trailing space — it pre-dates the emoji standard and renders
-    /// 1-cell-wide in some terminals where ✅/❌ are reliably 2-cell.
-    /// The space keeps the line aligned across verdicts.
+    /// `compact` verdict lines show. `⚠️` carries a trailing space: it
+    /// pre-dates the emoji standard and renders 1-cell-wide in some
+    /// terminals where ✅/❌ are reliably 2-cell, so the space keeps the line
+    /// aligned across verdicts.
     glyph: &'a str,
     verb: &'a str,
     /// The escape opening the verdict's `label.*` role. Empty when the console's

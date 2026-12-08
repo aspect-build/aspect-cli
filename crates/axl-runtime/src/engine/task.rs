@@ -645,8 +645,8 @@ fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
 /// The presets `value`, a preset name or a dict of audience to preset name,
 /// declares, as [`task_preset`] and `pinned` read them; an error starts with
 /// `what`, where it was given (`task console_preset`, `pinned()`), and one
-/// for another shape says what `what` takes (`expected`, `must be ...`).
-fn preset_names(value: Value<'_>, what: &str, expected: &str) -> anyhow::Result<DeclaredPreset> {
+/// for another shape states its `requirement` (`must be ...`, `takes ...`).
+fn preset_names(value: Value<'_>, what: &str, requirement: &str) -> anyhow::Result<DeclaredPreset> {
     let mut preset = DeclaredPreset::default();
     if let Some(name) = value.unpack_str() {
         check_preset_name(name, what).map_err(|e| anyhow::anyhow!(e))?;
@@ -655,7 +655,7 @@ fn preset_names(value: Value<'_>, what: &str, expected: &str) -> anyhow::Result<
         return Ok(preset);
     }
     let Some(dict) = starlark::values::dict::DictRef::from_value(value) else {
-        anyhow::bail!("{what} {expected}, got {}", value.get_type());
+        anyhow::bail!("{what} {requirement}, got {}", value.get_type());
     };
     for (audience, name) in dict.iter() {
         let audience = audience.unpack_str().ok_or_else(|| {
