@@ -109,7 +109,7 @@ Flags:
 
 | Flag | Values / meaning |
 | --- | --- |
-| `--mode` | `fix`, `diff` or `print` |
+| `--mode` | `fix`, `diff`, `print`, or `languages`, which prints the run order and generates nothing |
 | `--index` | `all`, `lazy` (the default, as in v2) or `none` |
 | `--recursive` | `auto`, `true` or `false`. `auto` means recursive only when no directories are given, as in v2. |
 | `--lang` | restrict to these languages |
@@ -145,8 +145,9 @@ so `aspect configure` on a checkout needs no input a Bazel build would supply:
   `go_deps` calls of `MODULE.bazel` and its `include()`s and the `go.mod` and
   `go.work` files they name (`orion_core::go_deps`); without a `MODULE.bazel`, the
   WORKSPACE file. Its files join the watch session's setup inputs.
-- Languages run in module order: the root module's `use_orion_language` lines, then
-  each `axl_local_dep` or `axl_archive_dep` in declaration order.
+- Languages run in the run order (see [Registration](#registration)): the root
+  `MODULE.aspect`'s `orion_language_order` when it has one, and declaration order
+  otherwise. `aspect configure --mode=languages` prints it.
 - `Options::bzlmod` and `Options::repo_config` override both; the parity harness sets
   them to Gazelle's defaults (no Bzlmod without `-bzlmod`, the WORKSPACE file without
   `-repo_config`), and writes the `-repo_config` its reference reads with the same
@@ -161,10 +162,14 @@ each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table
 `orion_core::gazelle::FLAGS` the harness also translates with), then prints the
 `aspect configure` flags that stay on the command line (`--fix` for a `fix`
-command, `--index`, `--recursive`, `--strict`, directories). It writes nothing when
-an argument has no equivalent (`-repo_root`, `-known_import`, environment other
-than `ENABLE_LANGUAGES`, ...) or when the languages the rule runs are not all
-declared in its order. A separate setup task, rather than a flag of `aspect
+command, `--index`, `--recursive`, `--strict`, directories). It also writes the
+root `MODULE.aspect`'s `orion_language_order` in the rule's language order
+(`aspect_gazelle`'s `languages` then its `extensions`, a `gazelle_binary`'s
+`languages`, or `ENABLE_LANGUAGES`), the languages the rule does not run keeping
+their places, so a migrated repository states its order in one place. It writes
+nothing when an argument has no equivalent (`-repo_root`, `-known_import`,
+environment other than `ENABLE_LANGUAGES`, ...) or when a language the rule runs is
+not declared. A separate setup task, rather than a flag of `aspect
 configure`, keeps every flag of the run meaningful on its own. A flag directive is
 the root value of the same directive, except that it is not in `ctx.directives`;
 the Go language reads its naming-convention and compiler flags only where no
@@ -263,8 +268,9 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
    - A directory runs once all of its descendants have run, the same post-order
      contract Gazelle has, but directories with no ordering constraint between them run
      concurrently.
-   - Within a directory, languages run in their configured order, so proto runs before
-     Go, C++, JS and Python and they see its rules as `other_gen`.
+   - Within a directory, languages run in the run order (see
+     [Registration](#registration)), so proto runs before Go, C++, JS and Python
+     and they see its rules as `other_gen`.
 7. **Map, merge and index.**
    - Run the kind-change step for the rules that ask for it (see
      [Kind change](#kind-change)).
@@ -310,8 +316,10 @@ gives.
   entry goes from the extraction cache. A change to `MODULE.bazel`, `REPO.bazel`,
   `.bazelignore`, the WORKSPACE files (`WORKSPACE.bzlmod` included), the repository
   configuration or a directory to update sets the session up again; a change to a `MODULE.aspect`, a loaded
-  extension file or a directory above one also loads the languages again. A
-  watcher rescan sets up again too.
+  extension file or a directory above one also loads the languages again, from the
+  declarations and run order the CLI read from the `MODULE.aspect` files when the
+  session started: a new declaration or order takes a new session. A watcher
+  rescan sets up again too.
 - **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
   drivers keep working, but each stage reuses a directory's previous result when
   what it was computed from is the same:
@@ -1398,6 +1406,44 @@ those of the root module and of every module the CLI loads:
 use_orion_language("orion/go.axl", "go", "proto")
 ```
 
+They run in the **run order**, which decides where new rules land in a BUILD file,
+what each language sees as `ctx.other_gen` and `ctx.other_empty`, which
+`ctx.set_other_config` values reach it, the order of `fix`, of `ctx.finders` and of
+the reports, as Gazelle's language order does:
+
+- **`orion_language_order([...])`** in the root `MODULE.aspect` sets it, by language
+  name, and is the recommended single place to state it:
+
+  ```python
+  orion_language_order([
+      "visibility",
+      "proto",
+      "go",
+      "jest",
+  ])
+  ```
+
+  It is strict: it names every language the run loads, those of the root and of
+  every dependency module, exactly once. A language it leaves out, a name no module
+  declares and a name listed twice fail the run, which names each and the module and
+  file of each one left out, so Orion never guesses where a language runs. Only the
+  root `MODULE.aspect` may call it, once; a dependency module's call fails at load.
+  A dependency that adds a language therefore fails the run until the root lists it.
+  `aspect setup configure` writes it in the Gazelle target's order.
+- **Declaration order**, without that call: the root `MODULE.aspect` from top to
+  bottom, each `use_orion_language` line where it stands among the `axl_local_dep`
+  and `axl_archive_dep` lines, and each dependency module's languages, in its own
+  declaration order, where the dependency is declared. The CLI loads only the root's
+  dependencies, so a dependency's own dependencies add nothing. A dependency that
+  adds a language later runs it at that dependency's place, with no change to the
+  root.
+- `--lang` and `# aspect:lang` choose which languages run; those chosen run in the
+  run order.
+- `aspect configure --mode=languages` prints the run order, each language with the
+  module and file that declare it, and whether it comes from `orion_language_order`
+  or from declaration order. A watch session loads the order with the languages;
+  it reads `MODULE.aspect` files once, when it starts.
+
 Extension files are evaluated by Orion, not the task runtime: they get the
 Starlark standard library and AXL's value types, but no `ctx.std`, tasks,
 traits or features, and their loads reach only `@orion//orion.axl`, the rest of
@@ -1890,7 +1936,8 @@ Python and C++ read it to generate their `*_proto_library` rules. In Orion:
   attributes. It never reaches the BUILD file and is not indexed.
 - Within a directory, languages run in run order, and each later language sees the
   rules (with their private data) as `ctx.other_gen` and `ctx.other_empty`. Run order
-  is the extension order, so proto is listed before the languages that read it.
+  is the one [Registration](#registration) describes, `orion_language_order` or
+  declaration order, so proto goes before the languages that read it.
 - The generating language's own `resolve` reads it from `rule.private(key)`; that is
   where Gazelle's `GenerateResult.Imports` goes, under `_gazelle_imports`.
 - The proto extension publishes `_package` (the package: `name`, `rule_name`,

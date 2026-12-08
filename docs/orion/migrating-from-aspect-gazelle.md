@@ -46,7 +46,8 @@ this guide ("Agent skill: migrating to `aspect configure`").
 - **Explicit registration.** Extensions are not found by a directory glob
   (`ORION_EXTENSIONS_DIR`) or a list (`ORION_EXTENSIONS`, `aspect_gazelle(extensions
   = [...])`). A module's `MODULE.aspect` names each file and language with
-  `use_orion_language`.
+  `use_orion_language`, and the root `MODULE.aspect`'s `orion_language_order`
+  lists the order they run in.
 - **Resolution is the extension's policy.** aspect-gazelle failed the run on an
   import nothing provides and on one several rules provide. Orion's default chain
   (`@orion//resolve.axl`) ignores both; an extension that wants the old behaviour
@@ -59,7 +60,7 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | aspect-gazelle | Orion AXL API | Notes | Case |
 | --- | --- | --- | --- |
 | `aspect.orion_extension(id = "my-ext", ...)` | `my_ext = orion.language(name = "my_ext", api = 0, ...)`, exported | A language name matches `[a-z][a-z0-9_]*`, so `-` becomes `_`. | every case |
-| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_orion_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. To run the extensions after the other languages, as aspect-gazelle did, declare them in a module of their own (see [Declare the languages](#declare-the-languages)). | every case, orion_port_glob_groups |
+| `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_orion_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. aspect-gazelle ran the extensions after its other languages: declare them after those languages, or list the order with `orion_language_order` (see [Declare the languages](#declare-the-languages)). | every case, orion_port_glob_groups |
 | `aspect.gazelle_rule_kind(k, {"From": ..., "NonEmptyAttrs": ..., "MergeableAttrs": ..., "ResolveAttrs": ...})` | `orion.kind(name = k, loaded_from = ..., non_empty = ..., mergeable = ..., resolve = ...)` in `kinds = [...]` | | query-regex |
 | A kind with no `NonEmptyAttrs` | `orion.kind(..., non_empty = [])` | aspect-gazelle deletes a rule of such a kind whenever a removal matches it, whatever attributes it keeps. Leaving `non_empty` out keeps the rule, as for a Gazelle kind with none. | orion_port_marker_sets, orion_port_suite_configs |
 | Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `orion.kind` | `filegroup` and `alias` need no declaration. | rule-removal, source-collecting |
@@ -490,7 +491,7 @@ no JS-specific code for that.
 
 Starting from a clean tree where the repository's own Gazelle check passes:
 
-1. **Declare the languages** your Gazelle binary runs, in its order, in the root
+1. **Declare the languages** your Gazelle binary runs in the root
    `MODULE.aspect` (see [Declare the languages](#declare-the-languages)). For
    `gazelle_binary(languages = DEFAULT_LANGUAGES)` that is visibility, proto and
    Go:
@@ -510,13 +511,14 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    Name the target your CI runs. It reads the rule (`gazelle`, `gazelle_test` or
    `aspect_gazelle`) and writes the `# aspect:` directives that replace what the
    rule passes Gazelle (see [Gazelle rule arguments](#gazelle-rule-arguments))
-   into the root BUILD file, then prints the `aspect configure` command to use,
-   such as `aspect configure --fix` for a rule whose `command` is `fix`. It
-   writes nothing and exits 1 when a language the rule runs is not declared, is
-   declared out of order, or when an argument has no equivalent. A language the root
-   `MODULE.aspect` declares from a file an `aspect_gazelle` rule's `extensions` lists
-   (or its `env`'s `ORION_EXTENSIONS`), rewritten in place, counts as one the rule
-   runs.
+   into the root BUILD file, and an `orion_language_order` call that runs the
+   languages in the rule's order into the root `MODULE.aspect`, then prints the
+   `aspect configure` command to use, such as `aspect configure --fix` for a rule
+   whose `command` is `fix`. It writes nothing and exits 1 when a language the
+   rule runs is not declared, or when an argument has no equivalent. A language a
+   module declares from a file an `aspect_gazelle` rule's `extensions` lists (or
+   its `env`'s `ORION_EXTENSIONS`), rewritten in place, counts as one the rule
+   runs, after its other languages, as aspect-gazelle runs it.
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
@@ -532,41 +534,47 @@ the CLI loads:
 
 ```python
 # MODULE.aspect at the repository root
+axl_local_dep(name = "orion_js", path = "third_party/orion/js", auto_use_tasks = True)
 use_orion_language("tools/orion/jest.axl", "jest")
-axl_local_dep(name = "orion_go", path = "third_party/orion/go", auto_use_tasks = True)
+
+orion_language_order([
+    "js",
+    "jest",
+])
 ```
 
 - Your own extensions: one `use_orion_language` line per file, in the root
-  `MODULE.aspect` or, for extensions rewritten from aspect-gazelle, in a module of
-  their own (see the last point).
+  `MODULE.aspect`. A module of their own, declared with `axl_local_dep`, works too.
 - A language that lives in another module (Go, proto, Python, JS and the rest, which
   are AXL modules under `orion/extensions/` of the Aspect CLI repository until they
   move to their rulesets): an AXL module dependency with `auto_use_tasks = True`,
   whose own `MODULE.aspect` declares its languages. `axl_local_dep` is exercised by
   the CLI's tests; remote module dependencies (`axl_archive_dep`) are **untested**
   for Orion languages.
-- Languages run in declaration order: the root module's own, then each module
-  dependency's, in the order `MODULE.aspect` declares them. Declare them in your
-  Gazelle binary's order, which matters where one language reads another's rules:
-  proto before Go, C++, JS and Python. buf writes `buf_lint_test` rules only for the
-  `proto_library` rules of languages before it: rules_buf's own binary runs it after
-  proto, and aspect-gazelle's runner in its `ENABLE_LANGUAGES` order, where buf
-  before proto writes none.
-- aspect-gazelle runs its orion extensions after every other language, so a new
-  rule of an extension lands after the other languages' new rules in a BUILD file.
-  The root module's own languages run first, so to keep that order, give the
-  rewritten extensions a `MODULE.aspect` of their own, in the directory that holds
-  them, and declare that module after the languages':
-
-  ```python
-  # tools/gazelle/MODULE.aspect
-  use_orion_language("jest.axl", "jest")
-
-  # MODULE.aspect at the repository root
-  axl_local_dep(name = "orion_js", path = "third_party/orion/js", auto_use_tasks = True)
-  axl_local_dep(name = "gazelle_extensions", path = "tools/gazelle", auto_use_tasks = True)
-  ```
-- `--lang` restricts a run to named languages and fails on a name no module declares.
+- The run order matters, as in Gazelle: new rules land in a BUILD file in run
+  order, and a language sees only the rules of those before it. Run them in your
+  Gazelle binary's order: proto before Go, C++, JS and Python. buf writes
+  `buf_lint_test` rules only for the `proto_library` rules of languages before it:
+  rules_buf's own binary runs it after proto, and aspect-gazelle's runner in its
+  `ENABLE_LANGUAGES` order, where buf before proto writes none. aspect-gazelle runs
+  its orion extensions after every other language, so a new rule of an extension
+  lands after the other languages' new rules.
+- `orion_language_order([...])` in the root `MODULE.aspect` is the run order, and
+  the one place to read it. It names every language the modules declare, yours and
+  your dependencies', exactly once; a missing, unknown or repeated name fails the
+  run, naming each, and only the root `MODULE.aspect` may call it. `aspect setup
+  configure` writes it in your Gazelle target's order, so keep it, and add each new
+  language to it.
+- Without it, languages run in declaration order: the root `MODULE.aspect` from top
+  to bottom, each `use_orion_language` line where it stands and each module
+  dependency's languages, in that module's order, where the dependency is declared.
+  So extensions declared after the languages run after them, as aspect-gazelle ran
+  them.
+- `aspect configure --mode=languages` prints the run order, with the module and file
+  that declare each language, and whether it comes from `orion_language_order` or
+  from declaration order.
+- `--lang` restricts a run to named languages and fails on a name no module
+  declares; the languages it names run in the run order.
 - A language whose Gazelle binary you do not run still affects files it never
   generates rules for: Gazelle's load fixer adds the `load` of any of its kinds a
   BUILD file uses unloaded. Declare only the languages your binary has.

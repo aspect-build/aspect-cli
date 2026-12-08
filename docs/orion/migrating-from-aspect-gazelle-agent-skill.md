@@ -78,30 +78,29 @@ Check each one. If any fails, stop and report which.
       `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)`.
    7. Give the file a one-line module docstring that says what it generates.
 
-3. **Declare the extensions.** In a `MODULE.aspect` in the directory that holds the
-   rewritten files (such as `tools/gazelle/MODULE.aspect`), add one line per file:
-   `use_orion_language("<path from that directory>", "<exported name>", ...)`, naming
-   every language the file exports. Do not declare a file that is only loaded by
-   others. If the files share no directory below the repository root, move them
-   into one first.
-
-4. **Declare the other languages.** For each built-in language the old generator ran
+3. **Declare the other languages.** For each built-in language the old generator ran
    (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
-   module that provides it as a dependency in `MODULE.aspect`, with
+   module that provides it as a dependency in the root `MODULE.aspect`, with
    `auto_use_tasks = True`, in the order the old generator ran them (proto before
-   the languages that read it). Then declare the extensions' directory the same
-   way, last: `axl_local_dep(name = "<name>", path = "<directory>", auto_use_tasks = True)`.
-   aspect-gazelle ran its orion extensions after its other languages, and the run
-   order decides where new rules land in a BUILD file; the root module's own
-   `use_orion_language` lines would run before every dependency. If no module provides a language the repository
+   the languages that read it). If no module provides a language the repository
    needs, stop (see Stop conditions).
+
+4. **Declare the extensions.** In the root `MODULE.aspect`, after the dependencies
+   of step 3, add one line per rewritten file:
+   `use_orion_language("<path from the repository root>", "<exported name>", ...)`,
+   naming every language the file exports. Do not declare a file that is only
+   loaded by others. aspect-gazelle ran its orion extensions after its other
+   languages, and the run order decides where new rules land in a BUILD file, so
+   they go last.
 
    Then run `aspect setup configure <the generator target CI runs>`. It writes the
    `# aspect:` directives that replace the rule's arguments into the root BUILD
-   file and prints the `aspect configure` command to use from then on (with
-   `--fix` for a `fix` command). If it exits 1, fix what it names: a language not
-   declared or declared out of order, or an argument with no equivalent (stop on
-   the latter). It notes, for a Gazelle target, that `aspect configure` leaves out
+   file, and an `orion_language_order([...])` call that lists every language in
+   the old generator's order, extensions last, into the root `MODULE.aspect`; it
+   prints the `aspect configure` command to use from then on (with `--fix` for a
+   `fix` command). Keep the call: it is the one place the run order is stated, and
+   it must name every declared language once. If it exits 1, fix what it names: a
+   language not declared, or an argument with no equivalent (stop on the latter). It notes, for a Gazelle target, that `aspect configure` leaves out
    what `.gitignore` files match and git does not track, which Gazelle reads: if
    Verify then shows a hunk that drops only files `git check-ignore` lists, add
    `--gitignore=false` to the command wherever you use it, CI included. Without
