@@ -813,9 +813,10 @@ fn is_runner_binary(l: &Label) -> bool {
 /// aspect-gazelle rule, aspect-gazelle's runner; else the target its
 /// `gazelle` attribute names, followed through native aliases of this
 /// repository as far as they are literal, or without one, bazel-gazelle's
-/// own binary, the default of its `gazelle` and `gazelle_test`. Fails when
-/// a BUILD file it reads, or the `MODULE.bazel` that names this repository,
-/// cannot be read or does not parse.
+/// own binary, the default of its `gazelle` and `gazelle_test`, unless
+/// arguments not passed by keyword may set it. Fails when a BUILD file it
+/// reads, or the `MODULE.bazel` that names this repository, cannot be read
+/// or does not parse.
 fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
     let default = || Binary::Built {
         what: "bazel-gazelle's own binary".to_owned(),
@@ -827,6 +828,11 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
     if rule.opaque.contains("gazelle") {
         return Ok(Binary::Other(
             "gazelle is not written out literally".to_owned(),
+        ));
+    }
+    if rule.opaque.contains(UNNAMED) {
+        return Ok(Binary::Other(
+            "arguments not passed by keyword may set gazelle".to_owned(),
         ));
     }
     let Some(bin) = rule.strings.get("gazelle") else {
@@ -3199,6 +3205,7 @@ gazelle(name = "runner_binary_next", gazelle = "@aspect_gazelle_runner//bin/gaze
     "dir", "-mode", "diff",
 ])
 gazelle(name = "runner_binary_last", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = {"ENABLE_LANGUAGES": "go"}, args = ["-mode"])
+gazelle(name = "kwargs", args = ["--progress"], **KW)
 "#,
         );
         let directives = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -3266,6 +3273,16 @@ gazelle(name = "runner_binary_last", gazelle = "@aspect_gazelle_runner//bin/gaze
         assert_eq!(
             migrate(root, "//:runner_binary_last").unwrap().unsupported,
             ["-mode: needs a value"]
+        );
+
+        // **kwargs may set gazelle, so setup cannot tell the binary.
+        let m = migrate(root, "//:kwargs").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                unread_message(&GazelleRule::default(), UNNAMED).unwrap(),
+                "--progress: an aspect-gazelle runner option, but arguments not passed by keyword may set gazelle, so setup cannot tell whether the binary //:kwargs runs reads it; remove it".to_owned(),
+            ]
         );
     }
 
