@@ -276,7 +276,7 @@ def auto_use_flags(auto_use: dict) -> list:
 
 _ARCHIVE_NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._"
 
-def archive_strip_prefix(repo: str, tag: str) -> str:
+def archive_dir_from_tag(repo: str, tag: str) -> str:
     """Return the top-level directory of GitHub's source archive of `tag`.
 
     GitHub names it `<repo>-<ref>`. `<ref>` is the tag with a leading `v` or
@@ -430,7 +430,7 @@ def _impl(ctx: TaskContext) -> int:
     temp_dir = ctx.std.env.temp_dir()
     temp_file = temp_dir + "/axl_add_" + module_name + ".tar.gz"
     integrity, headers = download_archive(ctx, tarball_url, temp_file)
-    strip_prefix = archive_dir_from_headers(headers) or archive_strip_prefix(repo, tag_name)
+    strip_prefix = archive_dir_from_headers(headers) or archive_dir_from_tag(repo, tag_name)
 
     # Clear progress display for confirmation
     clear_progress(ctx, len(phases) + 1)
