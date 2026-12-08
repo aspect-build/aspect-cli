@@ -852,6 +852,27 @@ fn discovery_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// How long one request of a token refresh (the grant, or a tenant switch) may
+/// take. A refresh runs under the credential store's lock ([`renew_stored`]),
+/// so an unbounded request at a provider that stopped answering would hold
+/// every other caller on the machine for the OS connect timeout, minutes on
+/// macOS. With discovery's [`DISCOVERY_TIMEOUT`] before it, it stays inside
+/// Bazel's default `--credential_helper_timeout` of 10s, so a stalled provider
+/// fails with its own error rather than a killed helper.
+const REFRESH_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(5)
+};
+
+/// A client for a token refresh's requests, bounded by [`REFRESH_TIMEOUT`].
+fn refresh_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(REFRESH_TIMEOUT)
+        .build()
+        .unwrap_or_default()
+}
+
 /// Path of the discovery document a deployment serves (RFC 9728, OAuth 2.0
 /// Protected Resource Metadata). Both the remote-cache and BES edges serve it.
 const PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
@@ -2769,6 +2790,31 @@ struct HttpRefusal {
 }
 
 impl HttpRefusal {
+    /// The error the body names, and nothing else of it: an RFC 6749 §5.2
+    /// `error` with its `error_description`, or the `errors` list some issuers
+    /// send instead (`{"errors": ["Refresh token is not valid"]}`).
+    fn named_error(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Body {
+            error: Option<String>,
+            error_description: Option<String>,
+            #[serde(default)]
+            errors: Vec<serde_json::Value>,
+        }
+        let body = serde_json::from_str::<Body>(&self.body).ok()?;
+        let named = match (body.error, body.error_description) {
+            (Some(code), Some(description)) => format!("{code}: {description}"),
+            (Some(code), None) => code,
+            (None, _) => body
+                .errors
+                .iter()
+                .filter_map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        (!named.is_empty()).then_some(named)
+    }
+
     /// The OAuth error code of an RFC 6749 §5.2 error body, `{"error": "..."}`.
     fn oauth_error(&self) -> Option<String> {
         #[derive(Deserialize)]
@@ -3348,19 +3394,37 @@ async fn refresh_access_token(
     Ok(refreshed)
 }
 
-/// Why a refresh failed, for its message: `cause` on one line, cut short where an
-/// issuer answered with a page rather than an error. Holds nothing secret: the
-/// grant's form is never echoed, only the issuer's answer or a transport error.
+/// Why a refresh failed, for its message, which reaches CI logs: for a refusal,
+/// its status and the error the issuer named, never the rest of its body,
+/// which some issuers fill with a page or account details; otherwise `cause`.
+/// One line, cut short.
 fn refresh_failure_reason(cause: &anyhow::Error) -> String {
-    const LIMIT: usize = 300;
-    let reason = format!("{cause:#}")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    const LIMIT: usize = 200;
+    let reason = match cause.downcast_ref::<HttpRefusal>() {
+        Some(refusal) => match refusal.named_error() {
+            Some(named) => format!("{} (HTTP {}): {named}", refusal.what, refusal.status),
+            None => format!("{} (HTTP {})", refusal.what, refusal.status),
+        },
+        None => format!("{cause:#}"),
+    };
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
     match reason.char_indices().nth(LIMIT) {
         Some((cut, _)) => format!("{}…", &reason[..cut]),
         None => reason,
     }
+}
+
+/// Refresh `entry`, filed under `deployment`, against the token endpoint that
+/// deployment vouches for ([`token_endpoint_owner`]). Worked out from the entry
+/// being refreshed, which under [`renew_stored`]'s lock may be a newer one than
+/// the caller first read.
+fn refresh_filed(
+    entry: &CredentialsEntry,
+    deployment: &str,
+) -> Result<CredentialsEntry, RefreshFailure> {
+    let owner = token_endpoint_owner(entry, deployment)
+        .map_err(|e| RefreshFailure::Failed(refresh_failure_reason(&e)))?;
+    block_on(refresh_access_token(entry, owner.as_ref()))
 }
 
 /// Renew `(profile, deployment)`'s expired credential in `store` once, however
@@ -3488,13 +3552,13 @@ async fn refresh_with_grant(
     token_url: &str,
     client_id: &str,
 ) -> anyhow::Result<CredentialsEntry> {
-    let token_resp: TokenResponse = post_form(
-        token_url,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &entry.refresh_token),
-            ("client_id", client_id),
-        ],
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", entry.refresh_token.as_str()),
+        ("client_id", client_id),
+    ];
+    let token_resp: TokenResponse = send_json(
+        refresh_client().post(token_url).form(&form),
         "token refresh",
     )
     .await?;
@@ -3511,7 +3575,7 @@ async fn set_default_tenant(
     tenant_id: &str,
 ) -> anyhow::Result<()> {
     send_ok(
-        reqwest::Client::new()
+        refresh_client()
             .put(tenant_api_url(auth_domain, TENANT_API_SWITCH_PATH))
             .bearer_auth(bearer)
             .json(&serde_json::json!({ "tenantId": tenant_id })),
@@ -3722,9 +3786,8 @@ pub fn resolve_access_token(profile: &str, deployment: &str) -> anyhow::Result<O
         TokenAction::Use => Ok(Some(entry.access_token)),
         TokenAction::Expired => Err(anyhow::anyhow!(session_expired_message(deployment))),
         TokenAction::Refresh => {
-            let owner = token_endpoint_owner(&entry, deployment)?;
             let renewed = renew_stored(&CredentialStore::resolve()?, profile, deployment, |e| {
-                block_on(refresh_access_token(e, owner.as_ref()))
+                refresh_filed(e, deployment)
             })?;
             match renewed {
                 None => Ok(None),
@@ -5096,10 +5159,9 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         let entry = match classify_token(&entry) {
             TokenAction::Use => entry,
             TokenAction::Refresh => {
-                let owner = token_endpoint_owner(&entry, &deployment)?;
                 let renewed = best_effort(
                     renew_stored(&CredentialStore::resolve()?, &profile, &deployment, |e| {
-                        block_on(refresh_access_token(e, owner.as_ref()))
+                        refresh_filed(e, &deployment)
                     }),
                     required,
                     || None,
@@ -9012,7 +9074,68 @@ mod tests {
         let reason = refresh_failure_reason(&cause);
         assert!(!reason.contains('\n'));
         assert!(reason.starts_with("token refresh failed (HTTP 401): xxx"));
-        assert!(reason.chars().count() <= 301, "{}", reason.len());
+        assert!(reason.chars().count() <= 201, "{}", reason.len());
+    }
+
+    #[test]
+    fn a_refusal_is_reported_by_status_and_named_error_alone() {
+        let refusal = |status: u16, body: &str| -> anyhow::Error {
+            HttpRefusal {
+                what: "token refresh".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                body: body.into(),
+            }
+            .into()
+        };
+        assert_eq!(
+            refresh_failure_reason(&refusal(
+                400,
+                r#"{"error":"invalid_grant","error_description":"The refresh token is invalid or expired.","user":"someone@example.com"}"#
+            )),
+            "token refresh (HTTP 400 Bad Request): invalid_grant: The refresh token is invalid or expired."
+        );
+        assert_eq!(
+            refresh_failure_reason(&refusal(
+                401,
+                r#"{"errors":["Refresh token is not valid"]}"#
+            )),
+            "token refresh (HTTP 401 Unauthorized): Refresh token is not valid"
+        );
+        // A page, or JSON naming no error: the status alone, none of the body.
+        let page = refresh_failure_reason(&refusal(
+            502,
+            "<html>gateway for someone@example.com</html>",
+        ));
+        assert_eq!(page, "token refresh (HTTP 502 Bad Gateway)");
+        assert_eq!(
+            refresh_failure_reason(&refusal(403, r#"{"tenant":"t1"}"#)),
+            "token refresh (HTTP 403 Forbidden)"
+        );
+    }
+
+    #[test]
+    fn a_provider_that_stops_answering_fails_the_refresh_in_bounded_time() {
+        // The refresh runs under the store's lock: an unbounded request would hold
+        // every other caller on the machine until the OS gave up on it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().take(2) {
+                held.push(stream);
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let entry = stored_entry(&format!("http://{address}"), "t1", IssuerKind::Oidc);
+
+        let started = Instant::now();
+        let failure = current_thread_runtime()
+            .block_on(refresh_access_token(&entry, None))
+            .unwrap_err();
+
+        assert!(matches!(failure, RefreshFailure::Failed(_)), "{failure:?}");
+        let bound = DISCOVERY_TIMEOUT + REFRESH_TIMEOUT + Duration::from_secs(2);
+        assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
     }
 
     #[test]
