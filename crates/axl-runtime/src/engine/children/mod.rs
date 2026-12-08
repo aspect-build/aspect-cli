@@ -1793,7 +1793,7 @@ pub(crate) mod tests {
 
     /// What [`sigint_client_main`] writes to its report pipe: a record once
     /// its SIGINT handler is in place, then one per SIGINT it receives. A
-    /// record is its tag and the [`monotonic_ns`] it was taken at, written
+    /// record is its tag and the [`instant_clock_ns`] it was taken at, written
     /// in one `write(2)` well under `PIPE_BUF`, so it lands whole.
     const CLIENT_READY: u8 = b'r';
     const CLIENT_SIGINT: u8 = b'i';
@@ -1809,8 +1809,9 @@ pub(crate) mod tests {
     /// The least the tests accept between two of the ladder's SIGINTs, as
     /// the client's handler times them: [`BAZEL_SIGINT_TICK`] less
     /// [`HANDLER_SLACK`]. This and [`MIN_KILL_GRACE`] write the ladder's
-    /// timings out rather than read its constants, so shortening either
-    /// constant fails the tests, as a rung that skips its wait does.
+    /// timings out rather than read its constants, so shortening either by
+    /// more than [`HANDLER_SLACK`] fails the tests, as a rung that skips its
+    /// wait does.
     const MIN_SIGINT_GAP: Duration = Duration::from_millis(150)
         .checked_sub(HANDLER_SLACK)
         .unwrap();
@@ -1820,17 +1821,22 @@ pub(crate) mod tests {
     /// less [`HANDLER_SLACK`].
     const MIN_KILL_GRACE: Duration = Duration::from_secs(3).checked_sub(HANDLER_SLACK).unwrap();
 
-    /// Nanoseconds on `CLOCK_MONOTONIC`, a clock a signal handler may read
-    /// and one the client and the test share. [`Instant`] can't stand in: it
-    /// has no raw value to compare across processes, and on macOS it reads
-    /// another clock. Wrapping arithmetic keeps the handler free of panics.
-    fn monotonic_ns() -> u64 {
+    /// Nanoseconds on the system-wide clock [`Instant`] reads, and so the
+    /// clock the ladder's sleeps run on: `CLOCK_UPTIME_RAW` on macOS,
+    /// `CLOCK_MONOTONIC` elsewhere. A signal handler may read it, and,
+    /// unlike an [`Instant`], its value means the same in the client and the
+    /// test. Wrapping arithmetic keeps the handler free of panics.
+    fn instant_clock_ns() -> u64 {
+        #[cfg(target_vendor = "apple")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+        #[cfg(not(target_vendor = "apple"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
         let mut now = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
         // SAFETY: clock_gettime(2) is async-signal-safe and only writes `now`.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        unsafe { libc::clock_gettime(CLOCK, &mut now) };
         (now.tv_sec as u64)
             .wrapping_mul(1_000_000_000)
             .wrapping_add(now.tv_nsec as u64)
@@ -1839,9 +1845,8 @@ pub(crate) mod tests {
     /// A report record (see [`CLIENT_READY`]) taken now; built on the stack,
     /// so a signal handler may call it.
     fn client_record(tag: u8) -> [u8; CLIENT_RECORD_LEN] {
-        let mut record = [tag; CLIENT_RECORD_LEN];
-        record[1..].copy_from_slice(&monotonic_ns().to_ne_bytes());
-        record
+        let [a, b, c, d, e, f, g, h] = instant_clock_ns().to_ne_bytes();
+        [tag, a, b, c, d, e, f, g, h]
     }
 
     /// A stand-in for a bazel client: this test binary running
@@ -1902,7 +1907,8 @@ pub(crate) mod tests {
         /// The start of a record a read split, completed by the next.
         partial: RefCell<Vec<u8>>,
         ready: Cell<bool>,
-        /// When the client's handler ran for each SIGINT, in [`monotonic_ns`].
+        /// When the client's handler ran for each SIGINT, in
+        /// [`instant_clock_ns`], in the order the records arrived.
         sigints: RefCell<Vec<u64>>,
     }
 
@@ -1919,10 +1925,17 @@ pub(crate) mod tests {
             self.sigints.borrow().len()
         }
 
-        /// The client's [`SigintReport::sigints`] so far.
+        /// When the client's handler ran for each SIGINT so far, earliest
+        /// first. The client's two threads can run handlers at once, and one
+        /// preempted between its clock read and its write reports after a
+        /// later one, so the records' order is not the SIGINTs'. Each time is
+        /// at or after its SIGINT was sent, so the sorted times still bound
+        /// the gaps between sends from below.
         fn sigints(&self) -> Vec<u64> {
             self.read();
-            self.sigints.borrow().clone()
+            let mut sigints = self.sigints.borrow().clone();
+            sigints.sort_unstable();
+            sigints
         }
 
         /// Take what the client has written so far, without waiting.
@@ -1969,7 +1982,9 @@ pub(crate) mod tests {
             // the report pipe's write end.
             unsafe {
                 libc::write(0, record.as_ptr().cast(), record.len());
-                if RECEIVED.fetch_add(1, Ordering::SeqCst) + 1 >= EXIT_AT.load(Ordering::SeqCst) {
+                if RECEIVED.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+                    >= EXIT_AT.load(Ordering::SeqCst)
+                {
                     libc::_exit(0);
                 }
             }
@@ -2000,6 +2015,8 @@ pub(crate) mod tests {
     /// place, and killed with what is left of its tree once dropped
     /// ([`GuardedChild`]).
     struct BoundClient {
+        /// The parent the client's own token is a child of, as a build's is.
+        token: CancellationToken,
         child: GuardedChild,
         report: SigintReport,
     }
@@ -2007,16 +2024,11 @@ pub(crate) mod tests {
     impl BoundClient {
         /// Spawn the client and wait, at most 10 s, for its handler.
         fn spawn_ready(signals: &Arc<Signals>, wrapped: bool, exit_at: u32) -> Self {
+            let token = CancellationToken::new();
             let (mut cmd, report) = sigint_client(wrapped, exit_at);
-            let (child, bound) = spawn(
-                &mut cmd,
-                signals,
-                &CancellationToken::new(),
-                None,
-                Kind::Bazel,
-            )
-            .unwrap();
+            let (child, bound) = spawn(&mut cmd, signals, &token, None, Kind::Bazel).unwrap();
             let client = Self {
+                token,
                 child: GuardedChild {
                     cell: RefCell::new(Some(child)),
                     bound,
@@ -2034,17 +2046,18 @@ pub(crate) mod tests {
             client
         }
 
-        /// Start the ladder: cancel the client's own token.
+        /// Start the ladder: cancel the token the client was spawned under.
         fn cancel(&self) {
-            self.child.bound.token().cancel();
+            self.token.cancel();
         }
 
         fn wait(&self, timeout: Duration) -> Option<ExitStatus> {
             wait(&self.child.cell, &self.child.bound, Some(timeout)).unwrap()
         }
 
-        /// The client's SIGINTs came at least [`MIN_SIGINT_GAP`] apart.
-        fn assert_sigints_a_tick_apart(&self) {
+        /// The client's SIGINTs came at least [`MIN_SIGINT_GAP`] apart, half a
+        /// tick.
+        fn assert_sigint_gaps(&self) {
             let sigints = self.report.sigints();
             for (n, pair) in sigints.windows(2).enumerate() {
                 let gap = Duration::from_nanos(pair[1].saturating_sub(pair[0]));
@@ -2075,7 +2088,7 @@ pub(crate) mod tests {
                     status.is_some() && got == 3,
                     "the client got {got} of the 3 SIGINTs, exit {status:?}"
                 );
-                client.assert_sigints_a_tick_apart();
+                client.assert_sigint_gaps();
                 return status;
             }
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -2092,7 +2105,7 @@ pub(crate) mod tests {
             let status = client.wait(Duration::from_millis(300));
             assert_eq!(report.received(), 2, "SIGINTs the client got on CI");
             assert!(status.is_none(), "the client is left to finish on CI");
-            client.assert_sigints_a_tick_apart();
+            client.assert_sigint_gaps();
             None
         })
     }
@@ -2189,7 +2202,7 @@ pub(crate) mod tests {
             let client = BoundClient::spawn_ready(&signals, false, u32::MAX);
             client.cancel();
             let status = client.wait(BAZEL_SIGINT_GRACE + Duration::from_secs(10));
-            let killed = monotonic_ns();
+            let killed = instant_clock_ns();
             let got = client.report.received();
             assert!(
                 status.is_some() && got == 3,
@@ -2200,7 +2213,7 @@ pub(crate) mod tests {
                 status.unwrap().signal(),
                 Some(nix::sys::signal::Signal::SIGKILL as i32)
             );
-            client.assert_sigints_a_tick_apart();
+            client.assert_sigint_gaps();
             let third = client.report.sigints()[2];
             let grace = Duration::from_nanos(killed.saturating_sub(third));
             assert!(
