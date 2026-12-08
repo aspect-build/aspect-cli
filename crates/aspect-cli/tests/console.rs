@@ -29,6 +29,7 @@ const TASKS: &str = r#"
 load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_section", "warn")
 load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
 load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
+load("@aspect//feature/console.axl", "CONSOLE_TEMPLATE_PRESETS")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -82,6 +83,11 @@ def _titled(ctx):
         final = True,
         exit_code = ctx.args.code,
     )
+
+def _presets(ctx):
+    ctx.std.io.stdout.write(json.encode(CONSOLE_TEMPLATE_PRESETS))
+
+presets = task(implementation = _presets, summary = "Print the built-in presets' templates.")
 
 titled = task(
     implementation = _titled,
@@ -274,7 +280,7 @@ fn run_with_files(
     }
     std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
     let config = format!(
-        "load(\"@aspect//feature/console.axl\", \"Console\")\n{OBSERVE}{}",
+        "load(\"@aspect//feature/console.axl\", \"Console\", \"CONSOLE_TEMPLATE_PRESETS\")\n{OBSERVE}{}",
         config_body
             .lines()
             .map(|l| format!("    {l}\n"))
@@ -876,8 +882,8 @@ fn full_on_buildkite_opens_a_section_per_phase() {
 }
 
 /// `emoji` on a terminal: the arrow layout, with an emoji on the header,
-/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build · Building`,
-/// `→ ❌ Failed`).
+/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`); a
+/// phase's updates, its first included, are `→ …` lines under its heading.
 #[test]
 fn emoji_lays_out_a_terminal_with_emojis() {
     let output = run(
@@ -889,8 +895,8 @@ fn emoji_lays_out_a_terminal_with_emojis() {
     let err = stderr(&output);
     assert!(err.starts_with("→ 🎬 Running check task\n"), "{err}");
     for line in [
-        "\n\n→ Work · phase progress\n→ heartbeat progress\n",
-        "\n\n→ Finish · final progress\n",
+        "\n\n→ Work\n→ phase progress\n→ heartbeat progress\n",
+        "\n\n→ Finish\n→ final progress\n",
         "\n\n→ ❌ Failed check task (exit 3) in ",
     ] {
         assert!(err.contains(line), "{line:?} in\n{err}");
@@ -1310,13 +1316,13 @@ ctx.features[Console].args.template_preset = "silent""#,
 }
 
 /// The Workflows runner sections open through `log_section`: a folded group on
-/// Buildkite, titled alike under every preset that opens one, and on GitHub
-/// Actions with groups on; elsewhere, or with groups off, they print nothing,
-/// as their callers head them already.
+/// Buildkite, titled alike under `full` and `compact` and with its icon under
+/// `emoji`, and on GitHub Actions with groups on; elsewhere, or with groups
+/// off, they print nothing, as their callers head them already.
 #[test]
 fn a_task_owned_log_section_follows_the_preset() {
     for (preset, title) in [
-        ("emoji", "--- Runner metadata"),
+        ("emoji", "--- :rocket: Runner metadata"),
         ("full", "--- Runner metadata"),
         ("compact", "--- Runner metadata"),
     ] {
@@ -2234,7 +2240,10 @@ fn an_answer_failure_reopens_the_section_its_output_landed_in() {
 fn emoji_names_the_phase_once_under_its_section() {
     let output = run("", &["check", "--console:template-preset=emoji"], true);
     let err = without_colour(&stderr(&output));
-    assert!(err.contains("--- Work\n→ phase progress\n"), "{err}");
+    assert!(
+        err.contains("--- :aspect: Work\n→ phase progress\n"),
+        "{err}"
+    );
     assert!(!err.contains("→ Work · phase progress"), "{err}");
 }
 
@@ -2251,12 +2260,14 @@ fn raw_group_lines(err: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every preset that opens CI log groups (`full`, `emoji`, `compact`,
-/// `agent`) titles them alike, `full`'s titles, colour and all, on a pass
-/// and on a failure: on Buildkite the header, a task's own section (no
-/// icon), each phase's title alone (no emoji, `:aspect:` or first update)
-/// and the outcome; on GitHub Actions, where only sections and phases open
-/// groups, those two.
+/// `full`, `compact` and `agent` title their CI log groups alike, `full`'s
+/// titles, colour and all, on a pass and on a failure: on Buildkite the
+/// header, a task's own section (no icon), each phase's title alone (no
+/// emoji, `:aspect:` or first update) and the outcome; on GitHub Actions,
+/// where only sections and phases open groups, those two, and `emoji`'s
+/// are the same there. On Buildkite `emoji` keeps the shared header and
+/// leads its other sections with an emoji: the phase's or `:aspect:`, the
+/// section's icon, the outcome's shortcode.
 #[test]
 fn group_opening_presets_share_ci_titles() {
     let github = [("GITHUB_ACTIONS", "true")];
@@ -2301,15 +2312,103 @@ fn group_opening_presets_share_ci_titles() {
                 ],
             };
             assert_eq!(plain, want, "full {buildkite} {code}");
-            for preset in ["emoji", "compact", "agent"] {
+            for preset in ["compact", "agent"] {
                 assert_eq!(
                     lines(preset, buildkite),
                     full,
                     "{preset} {buildkite} {code}"
                 );
             }
+            if !buildkite {
+                assert_eq!(lines("emoji", false), full, "emoji github {code}");
+            }
+        }
+        let emoji: Vec<String> = lines("emoji", true)
+            .iter()
+            .map(|l| without_colour(l))
+            .collect();
+        let want: &[&str] = if code == "0" {
+            &[
+                "--- :aspect: Running ci [titled]",
+                "--- :rocket: Runner metadata",
+                "--- 🔨 Work",
+                "--- :aspect: Finish",
+                "+++ :white_check_mark: Passed",
+            ]
+        } else {
+            &[
+                "--- :aspect: Running ci [titled]",
+                "--- :rocket: Runner metadata",
+                "--- 🔨 Work",
+                "--- :aspect: Finish",
+                "^^^ +++",
+                "+++ :x: Failed",
+            ]
+        };
+        assert_eq!(emoji, want, "emoji buildkite {code}");
+    }
+}
+
+/// `emoji`'s outcome on Buildkite leads with the verdict's shortcode, for
+/// each verdict the runtime reaches.
+#[test]
+fn emoji_titles_each_buildkite_outcome_with_its_shortcode() {
+    for (args, want) in [
+        (&[][..], "+++ :white_check_mark: Passed"),
+        (&["--code", "3"][..], "+++ :x: Failed"),
+        (&["--flag"][..], "+++ :warning: Flagged"),
+        (&["--code", "3", "--cancel"][..], "+++ :no_entry: Cancelled"),
+    ] {
+        let args = [&["groups", "--console:template-preset=emoji"][..], args].concat();
+        let err = without_colour(&stderr(&run("", &args, true)));
+        let outcome = err.lines().filter(|l| l.starts_with("+++ ")).last();
+        assert_eq!(outcome, Some(want), "{args:?}: {err}");
+    }
+}
+
+/// `CONSOLE_TEMPLATE_PRESETS` holds every built-in preset's template for every
+/// slot, the runtime's own.
+#[test]
+fn console_template_presets_hold_the_runtimes_templates() {
+    let output = run("", &["presets"], false);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let got: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let got = got.as_object().expect("a dict of presets");
+    let want: Vec<_> = axl_runtime::console::preset_templates().collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (name, slots) in want {
+        let preset = got[name].as_object().expect("a dict of slots");
+        assert_eq!(preset.len(), slots.len(), "{name}");
+        for (slot, template) in slots {
+            assert_eq!(preset[slot], template, "{name} {slot}");
         }
     }
+}
+
+/// Copying `emoji`'s phase template from `CONSOLE_TEMPLATE_PRESETS` into
+/// `templates` on Buildkite titles each phase's section with its emoji (or
+/// `:aspect:`), every other line staying `full`'s.
+#[test]
+fn a_copied_emoji_phase_template_titles_buildkite_phases() {
+    let config = r#"if ctx.std.env.var("BUILDKITE"):
+    ctx.features[Console].args.templates = {"phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"]}"#;
+    let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], true)));
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "--- :aspect: Running ci [titled]",
+            "--- Runner metadata",
+            "--- 🔨 Work",
+            "--- :aspect: Finish",
+            "+++ ✓ Passed",
+        ],
+        "{err}"
+    );
+    assert!(err.contains("--- 🔨 Work\n▹ phase progress\n"), "{err}");
 }
 
 /// Whether `word` is a duration as the CLI prints one: `110ms`, `1.0s`,
@@ -2344,8 +2443,9 @@ fn terminal_lines(err: &str) -> String {
 }
 
 /// Each preset that titles CI groups lays out a terminal its own way: `full`
-/// with `▸` headings and `▹` updates, `emoji` with `→` lines and emojis,
-/// `compact` and `agent` with the verdict alone.
+/// with `▸` headings and `▹` updates, `emoji` with `→` headings and updates
+/// and emojis, `compact` and `agent` with the verdict alone. A phase's first
+/// update is a line under its heading, never part of it.
 #[test]
 fn each_preset_keeps_its_terminal_layout() {
     let lead = "WARNING: task warning\nINFO: task detail\nINFO: task info\n";
@@ -2353,7 +2453,7 @@ fn each_preset_keeps_its_terminal_layout() {
     let full_body =
         "\n▸ Work\n▹ phase progress\n▹ heartbeat progress\n\n▸ Finish\n▹ final progress\n\n";
     let emoji_body =
-        "\n→ Work · phase progress\n→ heartbeat progress\n\n→ Finish · final progress\n\n";
+        "\n→ Work\n→ phase progress\n→ heartbeat progress\n\n→ Finish\n→ final progress\n\n";
     for (preset, code, want) in [
         (
             "full",

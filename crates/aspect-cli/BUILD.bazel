@@ -180,6 +180,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
     deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
         "@crates//tempfile",
     ],
 )
