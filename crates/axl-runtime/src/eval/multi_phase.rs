@@ -1568,10 +1568,11 @@ struct Verdict<'a> {
     /// `passed` | `flagged` | `failed` (a cancelled run's too), the
     /// `verdict` key of the template context.
     name: &'a str,
-    /// BK emoji shortcode (e.g. `:white_check_mark:`); used in the outcome's
-    /// `+++ :<shortcode>: <verb>` BK section header.
+    /// Buildkite emoji shortcode (e.g. `:white_check_mark:`): the `shortcode`
+    /// key of the verdict and outcome context, for a user's template.
     bk_shortcode: &'a str,
-    /// Unicode glyph (e.g. `✅`); used on the verdict line. `⚠️` carries a
+    /// Unicode glyph (e.g. `✅`): the `glyph` key, which the `emoji` and
+    /// `compact` verdict lines show. `⚠️` carries a
     /// trailing space — it pre-dates the emoji standard and renders
     /// 1-cell-wide in some terminals where ✅/❌ are reliably 2-cell.
     /// The space keeps the line aligned across verdicts.

@@ -71,6 +71,24 @@ def _section(ctx):
 
 section = task(implementation = _section, summary = "Open a task-owned Buildkite section.")
 
+def _titled(ctx):
+    log_section(ctx, ":rocket:", "Runner metadata")
+    ph = phases.new(ctx, {})
+    ph.update("running", "phase progress", phase = Phase(name = "work", emoji = "🔨"))
+    return ph.update(
+        "failed" if ctx.args.code else "passed",
+        "final progress",
+        phase = Phase(name = "finish"),
+        final = True,
+        exit_code = ctx.args.code,
+    )
+
+titled = task(
+    implementation = _titled,
+    summary = "Open a section of its own, then a phase with an emoji and one without.",
+    args = {"code": args.int(default = 0)},
+)
+
 def _conclude(ctx):
     return TaskConclusion(exit_code = 0, message = "nothing to do")
 
@@ -389,8 +407,8 @@ fn github_groups(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
 }
 
 /// On GitHub Actions with `github_groups` each phase that shows collapsed
-/// opens a log group, titled by its heading and first update (its terminal
-/// text, as on Buildkite), escaped as a workflow command value; a phase that
+/// opens a log group, titled by its phase's title and escaped as a workflow
+/// command value, its first update a line in it; a phase that
 /// shows expanded (`Phase.expanded`) ends the open group and prints in view,
 /// as Buildkite's `+++` section is. The Setup group opens as the task asks
 /// (`ph.open_setup_group()`), so what prints before the `setup` phase lands
@@ -2222,52 +2240,71 @@ fn emoji_names_the_phase_once_under_its_section() {
     assert!(!err.contains("→ Work · phase progress"), "{err}");
 }
 
+/// The lines that open and close a run's log groups, as printed, colour
+/// and all.
+fn raw_group_lines(err: &str) -> Vec<String> {
+    err.lines()
+        .filter(|l| {
+            ["--- ", "+++ ", "^^^", "::group::", "::endgroup::"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Every preset that opens CI log groups (`full`, `emoji`, `compact`,
-/// `agent`) titles them alike, `full`'s titles, on Buildkite and on GitHub
-/// Actions, on a pass and on a failure: a phase's title is its title alone,
-/// its first update a progress line in it.
+/// `agent`) titles them alike, `full`'s titles, colour and all, on Buildkite
+/// and on GitHub Actions, on a pass and on a failure: the header, a task's
+/// own section (no icon), each phase's title alone (no emoji, `:aspect:` or
+/// first update) and the outcome.
 #[test]
-fn every_preset_titles_its_ci_groups_alike() {
+fn group_opening_presets_share_ci_titles() {
     let github = [("GITHUB_ACTIONS", "true")];
     for code in ["0", "3"] {
-        let titles = |preset: &str, buildkite: bool| {
+        let lines = |preset: &str, buildkite: bool| {
             let flag = format!("--console:template-preset={preset}");
-            let mut args = vec!["check", flag.as_str(), "--code", code];
+            let mut args = vec!["titled", "--task:name=ci", flag.as_str(), "--code", code];
             let env: &[(&str, &str)] = if buildkite {
                 &[]
             } else {
                 args.push("--console:github-groups");
                 &github
             };
-            group_lines(&stderr(&run_with_env("", &args, buildkite, env)))
+            raw_group_lines(&stderr(&run_with_env("", &args, buildkite, env)))
         };
         for buildkite in [true, false] {
-            let full = titles("full", buildkite);
+            let full = lines("full", buildkite);
+            let plain: Vec<String> = full.iter().map(|l| without_colour(l)).collect();
             let want: &[&str] = match (buildkite, code) {
                 (true, "0") => &[
-                    "--- :aspect: Running",
+                    "--- :aspect: Running ci [titled]",
+                    "--- Runner metadata",
                     "--- Work",
                     "--- Finish",
                     "+++ ✓ Passed",
                 ],
                 (true, _) => &[
-                    "--- :aspect: Running",
+                    "--- :aspect: Running ci [titled]",
+                    "--- Runner metadata",
                     "--- Work",
                     "--- Finish",
                     "^^^ +++",
                     "+++ ✗ Failed",
                 ],
                 (false, _) => &[
+                    "::group::Runner metadata",
+                    "::endgroup::",
                     "::group::Work",
                     "::endgroup::",
                     "::group::Finish",
                     "::endgroup::",
                 ],
             };
-            assert_eq!(full, want, "full {buildkite} {code}");
+            assert_eq!(plain, want, "full {buildkite} {code}");
             for preset in ["emoji", "compact", "agent"] {
                 assert_eq!(
-                    titles(preset, buildkite),
+                    lines(preset, buildkite),
                     full,
                     "{preset} {buildkite} {code}"
                 );
@@ -2276,12 +2313,22 @@ fn every_preset_titles_its_ci_groups_alike() {
     }
 }
 
+/// Whether `word` is a duration as the CLI prints one: `110ms`, `1.0s`,
+/// `2m`.
+fn is_duration(word: &str) -> bool {
+    let unit = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    word.len() > unit.len()
+        && word.starts_with(|c: char| c.is_ascii_digit())
+        && matches!(unit, "ms" | "s" | "m")
+}
+
 /// What a run printed on a terminal, colour, timings and the phase
-/// breakdown dropped, a generated task label read as `check`.
+/// breakdown (its indented lines naming a duration) dropped, a generated
+/// task label read as `check`.
 fn terminal_lines(err: &str) -> String {
     without_colour(err)
         .lines()
-        .filter(|l| !(l.starts_with("    ") && l.contains("ms")))
+        .filter(|l| !(l.starts_with("    ") && l.split_whitespace().any(is_duration)))
         .map(|l| {
             let mut l = l.to_owned();
             if let (Some(at), Some(end)) = (l.find("check-"), l.find("[check]")) {
@@ -2297,10 +2344,11 @@ fn terminal_lines(err: &str) -> String {
         .join("\n")
 }
 
-/// The terminal layout of each preset that titles CI groups is its own,
-/// whatever its CI titles: the lines each printed before they shared them.
+/// Each preset that titles CI groups lays out a terminal its own way: `full`
+/// with `▸` headings and `▹` updates, `emoji` with `→` lines and emojis,
+/// `compact` and `agent` with the verdict alone.
 #[test]
-fn each_presets_terminal_layout_is_its_own() {
+fn each_preset_keeps_its_terminal_layout() {
     let lead = "WARNING: task warning\nINFO: task detail\nINFO: task info\n";
     let quiet_lead = "WARNING: task warning\nINFO: task info\n";
     let full_body =

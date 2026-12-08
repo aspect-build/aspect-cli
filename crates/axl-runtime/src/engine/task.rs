@@ -636,7 +636,7 @@ fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
             None => preset_names(
                 v,
                 "task console_preset",
-                "a preset name, a dict of audience to preset name or pinned(...) of either",
+                "must be a preset name, a dict of audience to preset name or pinned(...) of either",
             ),
         },
     }
@@ -645,8 +645,8 @@ fn task_preset(value: Option<Value<'_>>) -> anyhow::Result<DeclaredPreset> {
 /// The presets `value`, a preset name or a dict of audience to preset name,
 /// declares, as [`task_preset`] and `pinned` read them; an error starts with
 /// `what`, where it was given (`task console_preset`, `pinned()`), and one
-/// for another shape names what `what` takes (`shapes`).
-fn preset_names(value: Value<'_>, what: &str, shapes: &str) -> anyhow::Result<DeclaredPreset> {
+/// for another shape says what `what` takes (`expected`, `must be ...`).
+fn preset_names(value: Value<'_>, what: &str, expected: &str) -> anyhow::Result<DeclaredPreset> {
     let mut preset = DeclaredPreset::default();
     if let Some(name) = value.unpack_str() {
         check_preset_name(name, what).map_err(|e| anyhow::anyhow!(e))?;
@@ -655,7 +655,7 @@ fn preset_names(value: Value<'_>, what: &str, shapes: &str) -> anyhow::Result<De
         return Ok(preset);
     }
     let Some(dict) = starlark::values::dict::DictRef::from_value(value) else {
-        anyhow::bail!("{what} must be {shapes}, got {}", value.get_type());
+        anyhow::bail!("{what} {expected}, got {}", value.get_type());
     };
     for (audience, name) in dict.iter() {
         let audience = audience.unpack_str().ok_or_else(|| {
@@ -862,7 +862,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         let mut declared = preset_names(
             preset,
             "pinned()",
-            "a preset name or a dict of audience to preset name",
+            "takes a preset name or a dict of audience to preset name",
         )?;
         for (audience, name) in AUDIENCES.iter().zip([&declared.human, &declared.agent]) {
             if name.is_none() {
@@ -1309,7 +1309,7 @@ split_alias = split.alias()
             ),
             (
                 "console_preset = pinned(3)",
-                "pinned() must be a preset name or a dict of audience to preset name, got int",
+                "pinned() takes a preset name or a dict of audience to preset name, got int",
             ),
             (
                 r#"console_preset = pinned({"human": "answer"})"#,

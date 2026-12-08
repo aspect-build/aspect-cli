@@ -78,20 +78,21 @@ The built-in presets that open log groups, `full`, `emoji`, `compact` and
 title, and the outcome, `✓ Passed` or `✗ Failed`. A phase's first update is
 no part of its title: it is the phase's first progress line, inside the
 group. `compact` and `agent` open these groups on CI though they print no
-header or phases elsewhere; `answer` and `silent` open none.
+header or phases elsewhere, and print no progress lines, so a phase's
+updates show nowhere under them. `silent` opens none; `answer` opens only
+the outcome's, on a failure.
 
-A template can put a phase's first update in its title too, as the lines
-Aspect printed before did:
+A template can put a phase's first update in its title too:
 
     ctx.features[Console].args.templates = {
         "phase": "{{ title }}{% if text %} · {{ text }}{% endif %}",
     }
 
-This does not bring back the old log. The update shows in the title and
-again as the group's first line (`--- Setup · Running setup`, then
-`▹ Running setup`), and as a template applies wherever its slot renders, a
-terminal's phase lines take the same form (`Setup · Running setup`, with no
-heading glyph or blank line before it).
+The update then shows in the title and again as the group's first line
+(`--- Setup · Running setup`, then `▹ Running setup`), and as a template
+applies wherever its slot renders, a terminal's phase lines take the same
+form (`Setup · Running setup`, with no heading glyph or blank line before
+it).
 
 On Buildkite each phase opens a log group, expanded (`+++`) where it shows
 expanded, else collapsed (`---`). A failed task (a hard error or a non-zero
@@ -164,8 +165,8 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` keeps the lines Aspect printed before on a terminal, with an emoji
-on each; on CI its groups take the titles every preset shares.
+`emoji` is `full` with an emoji on each terminal line (`→ 🎬 Running`,
+`→ ✅ Passed`); on CI its groups take the titles every preset shares.
 
 `answer` is for a small task whose output is its answer (`aspect auth
 status`, `aspect history list`): `full`'s banner, no header, phase or
@@ -497,8 +498,8 @@ Console = feature(
             default = "full",
             description = "Built-in terminal layout: 'full' (the banner, the header, each phase's " +
                           "heading and its updates, and the verdict with its phase breakdown, " +
-                          "without emojis; default), 'emoji' (the lines Aspect printed " +
-                          "before on a terminal, with emojis), 'compact' (the verdict alone, " +
+                          "without emojis; default), 'emoji' (full with an emoji on each " +
+                          "terminal line), 'compact' (the verdict alone, " +
                           "on one line with no phase breakdown), 'agent' (compact without " +
                           "emojis; the default under a coding agent unless this is set on the " +
                           "command line or in config.axl), 'answer' (the banner, and the verdict and " +
@@ -511,7 +512,8 @@ Console = feature(
                           "and a section on GitHub Actions with `github_groups`), and a blank one " +
                           "prints nothing and opens nothing: 'full', 'emoji', 'compact' and 'agent' " +
                           "title their groups alike (the titles of 'full'; a phase's first update is no part " +
-                          "of its title), and 'answer' and 'silent' open none. A phase that " +
+                          "of its title); 'silent' opens none, and 'answer' only the outcome's on a " +
+                          "failure. A phase that " +
                           "shows expanded and the outcome open expanded (+++) on Buildkite. " +
                           TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
                           "preset a task declares (`task(console_preset = ...)`), unless the task pins it.",
@@ -629,8 +631,8 @@ Console = feature(
             description = "Buildkite and GitHub Actions only: whether a failed task (a hard error " +
                           "or a non-zero exit) shows the log group of the last phase it ran expanded. " +
                           "On Buildkite, `^^^ +++` re-opens that group before the outcome's opens; " +
-                          "a layout that opens no group of its own ('answer', 'silent') still prints " +
-                          "it, re-opening whatever section is open, which holds the run's output; " +
+                          "a layout that opens no header or phase group ('answer', 'silent') still " +
+                          "prints it, re-opening whatever section is open, which holds the run's output; " +
                           "on GitHub Actions (with `github_groups`) it is left unclosed, which " +
                           "GitHub shows expanded as the step fails, with what prints after the " +
                           "task's code in it; the task must end its step and its failure fail " +
