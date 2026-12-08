@@ -778,6 +778,24 @@ fn setup_generate_reads_the_extension_files_of_orion_extensions() {
     );
 }
 
+/// A failure after the run order is worked out, here a root
+/// `format_profile` directive naming no profile, leaves `MODULE.aspect` as
+/// it was too.
+#[test]
+fn setup_generate_writes_nothing_when_the_root_build_file_fails() {
+    let build = format!("# aspect:format_profile nonesuch\n\n{GAZELLE_BUILD}");
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("BUILD.bazel", build.as_str()),
+    ]);
+    assert_ne!(output.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("\"nonesuch\" is not a builtin formatting profile"),
+        "{out}"
+    );
+    assert_eq!(read, [Some(USE_VISIBILITY.to_owned()), Some(build)]);
+}
+
 #[test]
 fn languages_run_in_the_order_their_modules_are_declared() {
     let mut files = vec![(

@@ -390,10 +390,12 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// was, and a `generate_language_order` call that runs the languages in
     /// the target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
-    /// stands in the way: an argument with no equivalent, languages the
-    /// target runs that no module declares, or aspect-gazelle orion
-    /// extension files it runs (`extensions`, or `ORION_EXTENSIONS` in its
-    /// `env`) that no module declares a language from. A language a module
+    /// stands in the way: an argument with no equivalent (an extension label
+    /// setup cannot follow to a file of this repository among them),
+    /// languages the target runs that no module declares, or aspect-gazelle
+    /// orion extension files it runs (an `aspect_gazelle` rule's
+    /// `extensions`, or another rule's `ORION_EXTENSIONS` in its `env`) that
+    /// no module declares a language from. A language a module
     /// declares from one of those files, as its port in place, counts as one
     /// the target runs, in the order of those files, at the place of
     /// aspect-gazelle's extension host `orion` among the target's languages,
@@ -407,8 +409,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// to the root, or None when it had every directive), `order` (the
     /// language names of the call), `order_written` (`MODULE.aspect`, or
     /// None when it had that call already) and `flags` (the `aspect
-    /// generate` flags and directories that replace the rest). Fails when
-    /// the target's rule cannot be read or an extension does not load.
+    /// generate` flags and directories that replace the rest). Fails, and
+    /// writes nothing, when the target's rule cannot be read, an extension
+    /// does not load, or the root BUILD file or `MODULE.aspect` does not
+    /// parse.
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
@@ -501,6 +505,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             })
             .collect();
         notes.extend(m.notes.iter().cloned());
+        let mut writes: Vec<(PathBuf, String)> = Vec::new();
         let mut written = None;
         let mut order_written = None;
         if problems.is_empty() {
@@ -512,7 +517,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 String::new()
             };
             if let Some(new) = orion_core::gazelle::with_language_order(&text, &order)? {
-                std::fs::write(&path, new)?;
+                writes.push((path, new));
                 order_written = Some(rel);
             }
         }
@@ -538,9 +543,12 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             if let Some(new) =
                 orion_core::gazelle::with_directives(&rel, &text, &m.directives, &profile)?
             {
-                std::fs::write(&path, new)?;
+                writes.push((path, new));
                 written = Some(rel);
             }
+        }
+        for (path, text) in writes {
+            std::fs::write(path, text)?;
         }
         let heap = eval.heap();
         let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
