@@ -888,14 +888,17 @@ cleanup = task(implementation = _impl, summary = "x", keep_history = False)
 /// A bridged run stopped twice while a process it left behind still holds
 /// its output pipe (whose passing on a forced exit waits out for up to
 /// 2s) ends its record before that wait: killed 600 ms after the second
-/// stop, as the TUI kills its runs, its record reads cancelled.
+/// stop, as the TUI kills its runs, its record reads cancelled. The
+/// process left behind writes its pid (`left.pid`) so the test can kill it
+/// however it ends.
 #[test]
 fn a_bridged_run_stopped_twice_ends_its_record_before_its_leftovers() {
     let dir = with_task(
         r#"load("@std//time.axl", "sleep")
 
 def _impl(ctx):
-    ctx.std.process.command("sh").args(["-c", "(trap '' INT TERM; exec sleep 30) & echo left"]).spawn().wait()
+    left = "trap \"\" INT TERM; echo $$ > left.tmp; mv left.tmp left.pid; exec sleep 30"
+    ctx.std.process.command("sh").args(["-c", "sh -c '%s' & echo left" % left]).spawn().wait()
     ctx.std.fs.write(ctx.std.env.current_dir() + "/up", "")
     for _ in range(600):
         sleep(100)
@@ -914,6 +917,13 @@ leaves = task(implementation = _impl, summary = "x")
     drop(cmd);
     drop(write);
     let got = messages(read);
+    let _cleanup = common::KillIfRunning {
+        pid: wait_lines(&mut child, &dir.path().join("left.pid"), 1)
+            .trim()
+            .parse()
+            .expect("the left process's pid"),
+        command: "sleep 30",
+    };
     wait_until(&mut child, "the task up", || dir.path().join("up").exists());
     let group = child.id() as i32;
     for _ in 0..2 {
