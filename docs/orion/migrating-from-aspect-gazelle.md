@@ -651,7 +651,8 @@ holds for every key in the table but `exclude` and `build_tags`, whose root
 directives add to the flag's values, so setup writes them as well. A root
 directive Gazelle does not accept, such as `# gazelle:proto nonesuch`, does not
 count, nor does one in a BUILD file below the root. A `# aspect:` directive
-counts too, though Gazelle never read it, so the target ran with the rule's
+counts too, as does a line of a `directive_file` a `# aspect:` line names,
+though Gazelle never read either, so the target ran with the rule's
 value: the note says so, and to set the directive to the rule's value to keep
 that. A root `# gazelle:prefix` does not replace `-go_prefix`: Gazelle still
 reads the flag's prefix for which repositories hold packages of the main module,

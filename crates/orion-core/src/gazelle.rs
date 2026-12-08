@@ -1560,7 +1560,9 @@ fn root_build_file_problem(root: &Path, directives: &[(String, String)]) -> Resu
 /// `# gazelle:` or `# aspect:` (only `# aspect:` for an
 /// [`RootDirective::AspectOnly`] key), with a value Gazelle accepts. The
 /// note names the key, the root's value and the rule's, unless they are
-/// the same. Fails when `text` does not parse, when a `directive_file` it
+/// the same, and says whether Gazelle ran with the root's value: it reads
+/// only `# gazelle:` lines, and of a `directive_file` only one a
+/// `# gazelle:` line names. Fails when `text` does not parse, when a `directive_file` it
 /// names cannot be read or does not parse, and when a key is not in
 /// [`ROOT_DIRECTIVES`], since setup cannot tell whether the root's value
 /// replaces the rule's.
@@ -1574,10 +1576,11 @@ pub fn not_overridden_by_root(
     use crate::directive::{self, Prefix};
     let parsed = starlark_cst::parse_with(path, text, profile.features)
         .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
-    let mut set: Vec<(directive::Directive, String)> = Vec::new();
+    let mut set: Vec<(directive::Directive, String, bool)> = Vec::new();
     for d in directive::parse_stmts(&parsed.stmts) {
         if d.key != "directive_file" {
-            set.push((d, path.to_owned()));
+            let gazelle_reads = d.prefix == Prefix::Gazelle;
+            set.push((d, path.to_owned(), gazelle_reads));
             continue;
         }
         let file = root.join(&d.value);
@@ -1586,7 +1589,11 @@ pub fn not_overridden_by_root(
             .and_then(|t| directive::parse_file_lines(&t))
             .map_err(|e| anyhow::anyhow!("reading {}, a directive_file of {path}: {e}", d.value))?;
         let from = format!("{} (a directive_file of {path})", d.value);
-        set.extend(lines.into_iter().map(|l| (l, from.clone())));
+        let gazelle_file = d.prefix == Prefix::Gazelle;
+        set.extend(lines.into_iter().map(|l| {
+            let gazelle_reads = gazelle_file && l.prefix == Prefix::Gazelle;
+            (l, from.clone(), gazelle_reads)
+        }));
     }
     let mut kept = Vec::new();
     let mut notes = Vec::new();
@@ -1603,7 +1610,9 @@ pub fn not_overridden_by_root(
             }
             RootDirective::AspectOnly => d.prefix == Prefix::Aspect,
         };
-        let Some((d, from)) = set.iter().rev().find(|(d, _)| d.key == *key && counts(d)) else {
+        let Some((d, from, gazelle_reads)) =
+            set.iter().rev().find(|(d, ..)| d.key == *key && counts(d))
+        else {
             kept.push((key.clone(), value.clone()));
             continue;
         };
@@ -1612,13 +1621,14 @@ pub fn not_overridden_by_root(
         }
         let line = format!("# {}{key} {}", d.prefix.as_str(), d.value);
         let line = line.trim_end();
-        notes.push(match d.prefix {
-            Prefix::Gazelle => format!(
+        notes.push(if *gazelle_reads {
+            format!(
                 "{from} sets `{line}`, which takes the place of the rule's {key} {value:?} in Gazelle, so setup leaves that out"
-            ),
-            Prefix::Aspect => format!(
+            )
+        } else {
+            format!(
                 "{from} sets `{line}`, so setup leaves out the rule's {key} {value:?}, which Gazelle runs with, as it reads no # aspect: directives; set the directive to {value:?} to keep that"
-            ),
+            )
         });
     }
     Ok((kept, notes))
@@ -3000,7 +3010,8 @@ gazelle(name = "bad", args = ["-index=1"])
     /// not count leaves it in: of a key whose values add up, with a value
     /// Gazelle does not accept, of an Orion-only key under `# gazelle:`, or
     /// the root `prefix` beside `go_prefix`. The last directive of the key
-    /// counts, a `directive_file`'s lines among them.
+    /// counts, a `directive_file`'s lines among them, which Gazelle reads
+    /// only when a `# gazelle:` line names the file.
     #[test]
     fn leaves_out_what_the_root_build_file_replaces() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3041,6 +3052,14 @@ gazelle(name = "bad", args = ["-index=1"])
             notes,
             [
                 "conf/directives (a directive_file of BUILD.bazel) sets `# gazelle:go_naming_convention import_alias`, which takes the place of the rule's go_naming_convention \"go_default_library\" in Gazelle, so setup leaves that out"
+            ]
+        );
+        let (kept, notes) = run("# aspect:directive_file conf/directives\n", nc.clone());
+        assert!(kept.is_empty());
+        assert_eq!(
+            notes,
+            [
+                "conf/directives (a directive_file of BUILD.bazel) sets `# gazelle:go_naming_convention import_alias`, so setup leaves out the rule's go_naming_convention \"go_default_library\", which Gazelle runs with, as it reads no # aspect: directives; set the directive to \"go_default_library\" to keep that"
             ]
         );
 
