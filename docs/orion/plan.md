@@ -226,7 +226,8 @@ argument has no equivalent (`-repo_root`, `-known_import`, `-version`, `-repo_co
 for one set to Gazelle's default, which does nothing and is left out, or an
 aspect-gazelle `repo_config` other than the one `go_deps` writes, environment other
 than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an argument with a `$(...)` Bazel
-expands, an attribute it reads that is not written out literally, which it never
+expands, a value with space around it or a line break, which no directive line holds,
+an attribute it reads that is not written out literally, which it never
 reads as its default, though it reads bazel-gazelle's and aspect-gazelle's
 `DEFAULT_LANGUAGES` where each is the default, the `extensions` of an
 `aspect_gazelle` of aspect-gazelle's source runner module, which passes them on

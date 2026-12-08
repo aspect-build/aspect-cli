@@ -1293,13 +1293,14 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// equivalent (see [`unread_message`]), which leaves the languages unread
 /// when it is the one they come from ([`Migration::incomplete`]); so has an
 /// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an
-/// argument with a `$(...)` Bazel expands, an aspect-gazelle rule's
-/// `repo_config` other than [`GO_REPOSITORY_CONFIG`] under Bzlmod, a
-/// `-build_file_name` under which the target reads another root BUILD file
-/// than `aspect generate` (see [`root_build_file_problem`]), a root BUILD
-/// file the file system opens by a name the root does not hold (see
-/// [`root_build_file_alias`]), and a root BUILD file setup would create in
-/// place of the one Bazel reads (see [`root_build_file_shadow`]). Fails
+/// argument with a `$(...)` Bazel expands, a directive value no line holds
+/// (see [`reads_back`]), an aspect-gazelle rule's `repo_config` other than
+/// [`GO_REPOSITORY_CONFIG`] under Bzlmod, a `-build_file_name` under which
+/// the target reads another root BUILD file than `aspect generate` (see
+/// [`root_build_file_problem`]), a root BUILD file the file system opens by
+/// a name the root does not hold (see [`root_build_file_alias`]), and a
+/// root BUILD file setup would create in place of the one Bazel reads (see
+/// [`root_build_file_shadow`]). Fails
 /// when the target is not one of [`GAZELLE_RULES`], when its rule or the
 /// languages it runs cannot be read (see [`languages`]), when an extension
 /// is no label, when a BUILD file an extension label is looked up in, or
@@ -1370,6 +1371,13 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
         )),
     }
     translate(root, rest, &mut m);
+    for (key, value) in &m.directives {
+        if !reads_back(key, value) {
+            m.unsupported.push(format!(
+                "{key} {value:?}: a directive's value is the rest of its line with the space around it trimmed, so no # aspect:{key} line holds this one, which Gazelle reads as the rule gives it; remove the space around it and any line break"
+            ));
+        }
+    }
     if !m.directives.is_empty() {
         m.unsupported
             .extend(root_build_file_problem(root, &m.directives)?);
@@ -1500,6 +1508,17 @@ fn translate(root: &Path, args: &[String], m: &mut Migration) {
         m.flags.retain(|f| f != "--recursive=true");
     }
     m.flags.extend(dirs.iter().cloned());
+}
+
+/// Whether the line [`with_directives`] writes for the root directive `key
+/// value` reads back as that directive: one line, whose value has no space
+/// around it, which the directive's reading trims (see
+/// [`crate::directive`]).
+fn reads_back(key: &str, value: &str) -> bool {
+    let line = format!("# aspect:{key} {value}");
+    !line.contains(['\n', '\r'])
+        && crate::directive::parse_comment(line.trim_end())
+            .is_some_and(|d| d.key == key && d.value == value)
 }
 
 /// Sets the `aspect generate` flag `name`, such as `--index`, of `m` to
@@ -3142,6 +3161,44 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
             .unwrap(),
             "# aspect:go_prefix\n"
         );
+    }
+
+    /// A value with space around it, or a line break in it, which no
+    /// directive line holds as Gazelle reads the flag, has no equivalent;
+    /// space within a value, and an empty value, are written.
+    #[test]
+    fn a_value_no_directive_line_holds_has_no_equivalent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+gazelle(name = "gazelle", prefix = "example.com/m ", args = [
+    "-exclude=a\nb",
+    "-proto_group=\tx",
+    "-proto_import_prefix=a b",
+    "-go_naming_convention=",
+])
+"#,
+        );
+        let m = migrate(root, "//:gazelle").unwrap();
+        let message = |key: &str, value: &str| {
+            format!(
+                "{key} {value:?}: a directive's value is the rest of its line with the space around it trimmed, so no # aspect:{key} line holds this one, which Gazelle reads as the rule gives it; remove the space around it and any line break"
+            )
+        };
+        assert_eq!(
+            m.unsupported,
+            [
+                message("go_prefix", "example.com/m "),
+                message("exclude", "a\nb"),
+                message("proto_group", "\tx"),
+            ]
+        );
+        for (key, value) in &m.directives[3..] {
+            assert!(reads_back(key, value), "{key} {value:?}");
+        }
     }
 
     /// A run option given again keeps its last value, as Go's flag package

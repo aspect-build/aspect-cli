@@ -672,6 +672,9 @@ rule exactly as Bazel and the generator do:
   `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
+- a value no directive line holds as the rule gives it: one with space around
+  it, such as `prefix = "example.com/m "`, or a line break in it, since a
+  directive's value is the rest of its line, trimmed;
 - a `-build_file_name` under which the rule reads another root BUILD file than
   `aspect generate`, which reads the first of a root `BUILD.bazel` and `BUILD`,
   or creates `BUILD.bazel`. Gazelle reads the first of the names the flag lists
