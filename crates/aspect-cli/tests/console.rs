@@ -2404,7 +2404,8 @@ fn each_preset_heads_a_ci_run() {
 
 /// Whether `line` holds an emoji, or a Buildkite `:shortcode:`, which
 /// Buildkite draws as an image: a name of lowercase letters, digits, `_`,
-/// `+` and `-` between colons, not digits alone (a clock time's `:01:`).
+/// `+` and `-` between colons, with a letter or `+` (so not a clock time's
+/// `:01:` or a timestamp's `:33-07:`).
 /// `✓`, `✗` and `→` are text symbols, not emoji.
 fn has_emoji_or_shortcode(line: &str) -> bool {
     let emoji = line.chars().any(|c| {
@@ -2428,8 +2429,7 @@ fn has_emoji_or_shortcode(line: &str) -> bool {
     let parts: Vec<&str> = line.split(':').collect();
     let shortcode = parts.len() > 2
         && parts[1..parts.len() - 1].iter().any(|p| {
-            !p.is_empty()
-                && !p.chars().all(|c| c.is_ascii_digit())
+            p.chars().any(|c| c.is_ascii_lowercase() || c == '+')
                 && p.chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_+-".contains(c))
         });
@@ -2454,6 +2454,8 @@ fn has_emoji_or_shortcode_tells_emoji_from_text() {
         "(16:01:08) INFO: ✓ Passed in 1.2s",
         "→ ✗ Failed //pkg:target",
         "ERROR: /src/a.cc:12:3: error",
+        "at 2026-12-08T10:48:33-07:00",
+        "a.rs:12-14: range",
         "▸ Running ci [check]",
     ] {
         assert!(!has_emoji_or_shortcode(line), "{line:?}");

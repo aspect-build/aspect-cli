@@ -680,10 +680,11 @@ def config(ctx):
         }
 ```
 
-The recipe assumes Buildkite's sections are on: with `buildkite_groups =
-False`, phase lines take `emoji`'s arrow form while progress lines stay
-`▹`, and a copied `header` slot (`--- :aspect: Running <task>`, `emoji`'s
-Buildkite header) prints `→ 🎬 Running <task>`. `full`'s, `compact`'s and
+Copying the `header` slot the same way gives the header `emoji`'s
+Buildkite title, `--- :aspect: Running <task>`. The recipes assume
+Buildkite's sections are on: with `buildkite_groups = False`, phase lines
+take `emoji`'s arrow form while progress lines stay `▹`, and the header is
+`→ 🎬 Running <task>`. `full`'s, `compact`'s and
 `agent`'s header is `--- Running <task>`, and only `emoji` titles a
 Buildkite section with an emoji or a shortcode.
 `ctx.features[Console].args.template_preset = "emoji"` under the same

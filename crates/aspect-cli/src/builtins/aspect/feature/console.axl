@@ -82,10 +82,11 @@ phase without one, `--- :rocket: Runner metadata` for a section with an
 icon, `+++ :white_check_mark: Passed`). A phase's first update is no part
 of its title: it is the phase's first progress line, inside the group. On
 a terminal too, no built-in preset puts it in a phase's heading: it is a
-line of its own under it, as every later update is. `compact` and `agent` open these groups on CI though they print
-no header or phases elsewhere, and print no progress lines, so a phase's
-updates show nowhere under them. `bare` opens none; `answer` opens only
-the outcome's, when the run doesn't pass.
+line of its own under it, as every later update is. `compact` and `agent`
+open these groups on CI though they print no header or phases elsewhere,
+and print no progress lines, so a phase's updates show nowhere under them.
+`bare` opens none; `answer` opens only the outcome's, when the run doesn't
+pass.
 
 A template can put a phase's first update in its title too:
 
@@ -116,9 +117,8 @@ Copying the `header` slot the same way gives the header `emoji`'s
 Buildkite title, `--- :aspect: Running <task>`. The recipes assume
 Buildkite's sections are on: with `buildkite_groups = False`, phase lines
 take `emoji`'s arrow form while progress lines stay `▹`, and the header is
-`→ 🎬 Running <task>`.
-For all of `emoji` on Buildkite, its header, section icons, outcome
-shortcodes and `→` lines too, set the preset instead:
+`→ 🎬 Running <task>`. For all of `emoji` on Buildkite, its header, section
+icons, outcome shortcodes and `→` lines too, set the preset instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):

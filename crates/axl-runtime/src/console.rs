@@ -491,10 +491,10 @@ const FULL: Preset = Preset {
 /// `:aspect: Setup` for a phase without one), a task's own section with
 /// its icon, if it has one (`:rocket: Runner metadata`), and the outcome
 /// with its shortcode (`:white_check_mark: Passed`, `:x: Failed`,
-/// `:warning: Flagged`, `:no_entry: Cancelled`). A GitHub Actions group, which shows no
-/// shortcode, takes the shared titles. As under every preset, a phase that
-/// runs Bazel and the outcome open expanded (`+++`); the markers are the
-/// runtime's, not the templates'.
+/// `:warning: Flagged`, `:no_entry: Cancelled`). A GitHub Actions group,
+/// which shows no shortcode, takes the shared titles. As under every
+/// preset, a phase that runs Bazel and the outcome open expanded (`+++`);
+/// the markers are the runtime's, not the templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
