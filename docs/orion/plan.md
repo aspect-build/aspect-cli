@@ -254,7 +254,11 @@ generate` reads the root BUILD file by the default names only, since it takes
 `build_file_name` from that file's directives, so a `-build_file_name` under which
 the two read different root files has no equivalent. Both match the names
 exactly, so a root file only a case-insensitive file system opens by the name
-(`build.bazel` for `BUILD.bazel`) stops setup too. In Gazelle a root directive
+(`build.bazel` for `BUILD.bazel`) stops setup too, as does a root BUILD file setup
+would create that Bazel, which opens `BUILD.bazel`, else `BUILD`, by the file
+system's matching, reads in place of the one it reads now (a `BUILD` the rule's
+names leave out, or a `build` opened as `BUILD`), which would leave the root
+package without its targets. In Gazelle a root directive
 replaces the flag's value of a key that holds one, so setup leaves out the rule's value of such a key when the root BUILD file
 sets it, with `# gazelle:` or `# aspect:` or in a `directive_file` it names, with
 a value Gazelle accepts, and prints a note naming the key and both values;

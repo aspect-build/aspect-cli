@@ -680,6 +680,11 @@ rule exactly as Bazel and the generator do:
 - a root file that only the file system takes for that root BUILD file, such
   as a `build.bazel` that macOS opens as `BUILD.bazel`: Gazelle and `aspect
   generate` match BUILD file names exactly, so neither reads it. Rename it;
+- a root BUILD file setup would create that Bazel reads in place of the one it
+  reads now, which would leave the root package without its targets: Bazel
+  reads a root `BUILD.bazel`, else `BUILD`, as the file system opens them, so a
+  root `BUILD` with `-build_file_name=BUILD.bazel`, or a `build` file that macOS
+  opens as `BUILD`, stops. Rename it to `BUILD.bazel`;
 - `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` in the `env` of
   a rule whose `gazelle` is a `gazelle_binary` (loaded from any file of
   bazel-gazelle) or bazel-gazelle's own binary, which runs the languages it is

@@ -1266,9 +1266,10 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// argument with a `$(...)` Bazel expands, an aspect-gazelle rule's
 /// `repo_config` other than [`GO_REPOSITORY_CONFIG`] under Bzlmod, a
 /// `-build_file_name` under which the target reads another root BUILD file
-/// than `aspect generate` (see [`root_build_file_problem`]), and a root
-/// BUILD file the file system opens by a name the root does not hold (see
-/// [`root_build_file_alias`]). Fails
+/// than `aspect generate` (see [`root_build_file_problem`]), a root BUILD
+/// file the file system opens by a name the root does not hold (see
+/// [`root_build_file_alias`]), and a root BUILD file setup would create in
+/// place of the one Bazel reads (see [`root_build_file_shadow`]). Fails
 /// when the target is not one of [`GAZELLE_RULES`], when its rule or the
 /// languages it runs cannot be read (see [`languages`]), when an extension
 /// is no label, when a BUILD file an extension label is looked up in, or
@@ -1344,6 +1345,8 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
             .extend(root_build_file_problem(root, &m.directives)?);
         m.unsupported
             .extend(root_build_file_alias(root, &m.directives)?);
+        m.unsupported
+            .extend(root_build_file_shadow(root, &m.directives)?);
     }
     if !aspect && !m.flags.iter().any(|f| f == "--gitignore=false") {
         m.notes.push(GITIGNORE_NOTE.to_owned());
@@ -1610,6 +1613,51 @@ fn root_build_file_alias(root: &Path, directives: &[(String, String)]) -> Result
     };
     Ok(Some(format!(
         "the root {held}, but Gazelle and aspect generate match BUILD file names exactly, so neither reads it as the root BUILD file: rename it to {file}"
+    )))
+}
+
+/// Why setup cannot create the root BUILD file a Gazelle target with the
+/// root directives `directives` of a [`Migration`] reads (see
+/// [`root_build_file`]) of the repository at `root`: Bazel would read the
+/// new file in place of the root BUILD file it reads now, and the root
+/// package would lose its targets. Bazel opens `BUILD.bazel`, else `BUILD`,
+/// as a file of the file system, so a `BUILD` file Gazelle's names leave
+/// out (such as under `-build_file_name=BUILD.bazel`), or a `build` file a
+/// case-insensitive file system opens as `BUILD`, is the one it reads until
+/// setup creates `BUILD.bazel`. None when the root holds that name, which
+/// setup writes to, or the file system opens something by it (see
+/// [`root_build_file_alias`]). Fails when the root cannot be listed.
+fn root_build_file_shadow(root: &Path, directives: &[(String, String)]) -> Result<Option<String>> {
+    let entries = entries(root)?;
+    let file = build_file_among(&build_file_names(directives), &entries);
+    if entries.iter().any(|(n, _)| *n == file) || fs::metadata(root.join(&file)).is_ok() {
+        return Ok(None);
+    }
+    let bazel = crate::config::DEFAULT_BUILD_FILE_NAMES;
+    let Some(created) = bazel.iter().position(|n| *n == file) else {
+        return Ok(None);
+    };
+    let Some(read) = bazel
+        .iter()
+        .position(|n| fs::metadata(root.join(n)).is_ok_and(|m| m.is_file()))
+        .filter(|&read| read > created)
+        .map(|read| bazel[read])
+    else {
+        return Ok(None);
+    };
+    let (held, it) = match entries.iter().find(|(n, _)| n.eq_ignore_ascii_case(read)) {
+        Some((n, _)) if n == read => (n.clone(), n.as_str()),
+        Some((n, _)) => (
+            format!("{n}, which the file system opens as {read},"),
+            n.as_str(),
+        ),
+        None => (
+            format!("a file the file system opens as {read} under another name"),
+            "it",
+        ),
+    };
+    Ok(Some(format!(
+        "Bazel reads {held} as the root BUILD file, but the root holds no {file}, so setup would create {file}, which Bazel reads in its place, and the root package would lose its targets: rename {it} to {file}"
     )))
 }
 
@@ -3140,6 +3188,50 @@ gazelle(name = "auto", args = ["-r", "-r=auto", "pkg"])
         fs::rename(root.join("build.bazel"), root.join("BUILD.bazel")).unwrap();
         let m = migrate(root, "//tools:gazelle").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
+    }
+
+    /// Setup stops rather than create a root `BUILD.bazel` that Bazel would
+    /// read in place of the `BUILD` file it reads now: one the rule's
+    /// `-build_file_name` leaves out, or, on a case-insensitive file system,
+    /// a `build` file that `BUILD` opens. A `BUILD` directory is no BUILD
+    /// file to Bazel.
+    #[test]
+    fn stops_rather_than_create_a_root_build_file_bazel_reads_in_place_of_its_own() {
+        let rules = "gazelle(name = \"gazelle\", prefix = \"example.com/m\")\ngazelle(name = \"named\", prefix = \"example.com/m\", args = [\"-build_file_name=BUILD.bazel\"])\n";
+        let message = |held: &str, it: &str| {
+            format!(
+                "Bazel reads {held} as the root BUILD file, but the root holds no BUILD.bazel, so setup would create BUILD.bazel, which Bazel reads in its place, and the root package would lose its targets: rename {it} to BUILD.bazel"
+            )
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "tools/BUILD.bazel", rules);
+        write(root, "BUILD", "");
+        let m = migrate(root, "//tools:gazelle").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        let m = migrate(root, "//tools:named").unwrap();
+        assert_eq!(m.unsupported, [message("BUILD", "BUILD")]);
+        fs::remove_file(root.join("BUILD")).unwrap();
+        fs::create_dir(root.join("BUILD")).unwrap();
+        let m = migrate(root, "//tools:named").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "tools/BUILD.bazel", rules);
+        write(root, "build", "");
+        let m = migrate(root, "//tools:gazelle").unwrap();
+        if root.join("BUILD").exists() {
+            assert_eq!(
+                m.unsupported,
+                [message(
+                    "build, which the file system opens as BUILD,",
+                    "build"
+                )]
+            );
+        } else {
+            assert!(m.unsupported.is_empty(), "{m:?}");
+        }
     }
 
     /// Every key a flag becomes a root directive of says what a root
