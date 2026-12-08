@@ -656,7 +656,9 @@ though Gazelle never read either, so the target ran with the rule's
 value: the note says so, and to set the directive to the rule's value to keep
 that. A root `# gazelle:prefix` does not replace `-go_prefix`: Gazelle still
 reads the flag's prefix for which repositories hold packages of the main module,
-so setup writes `# aspect:go_prefix` beside it.
+so setup writes `# aspect:go_prefix` beside it. Nor does a `# gazelle:` line of a
+key `aspect generate` reads only as `# aspect:`, such as `# gazelle:go_prefix`,
+which neither tool reads.
 
 `aspect setup generate` also stops, and writes nothing, where it cannot read the
 rule exactly as Bazel and the generator do:

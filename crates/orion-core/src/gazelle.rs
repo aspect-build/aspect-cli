@@ -35,10 +35,11 @@
 //! what has no equivalent, and notes where `aspect generate` behaves
 //! otherwise than the target's generator; [`root_build_file`] is the root
 //! BUILD file the target reads, [`not_overridden_by_root`] leaves out the
-//! directives it already sets a value of that wins, [`with_directives`] adds
-//! the rest to it, and [`with_language_order`] writes the run order into the
-//! root `MODULE.aspect`. The parity harness derives its
-//! reference invocations from the same reading.
+//! directives it already sets a value of that wins, [`missing_directives`]
+//! are those of the rest it lacks, which [`with_directives`] adds, and
+//! [`with_language_order`] writes the run order into the root
+//! `MODULE.aspect`. The parity harness derives its reference invocations
+//! from the same reading.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1635,8 +1636,10 @@ pub fn not_overridden_by_root(
 }
 
 /// Those of `directives` the root BUILD file `text` (at `path`) does not
-/// have yet under either prefix, which [`with_directives`] adds. Fails when
-/// `text` does not parse under `profile`.
+/// have yet, with the same value, under a prefix `aspect generate` reads the
+/// key under: either, but only `# aspect:` for an
+/// [`RootDirective::AspectOnly`] key. [`with_directives`] adds them. Fails
+/// when `text` does not parse under `profile`.
 pub fn missing_directives(
     path: &str,
     text: &str,
@@ -1648,16 +1651,23 @@ pub fn missing_directives(
     Ok(missing_from(&parsed, directives))
 }
 
-/// Those of `directives` the parsed BUILD file `parsed` does not have under
-/// either prefix.
+/// Those of `directives` the parsed BUILD file `parsed` does not have (see
+/// [`missing_directives`]).
 fn missing_from(
     parsed: &starlark_cst::File,
     directives: &[(String, String)],
 ) -> Vec<(String, String)> {
+    use crate::directive::Prefix;
     let existing = crate::directive::parse_stmts(&parsed.stmts);
+    let has = |k: &str, v: &str| {
+        let aspect_only = root_directive(k) == Some(RootDirective::AspectOnly);
+        existing
+            .iter()
+            .any(|d| d.key == k && d.value == v && (!aspect_only || d.prefix == Prefix::Aspect))
+    };
     directives
         .iter()
-        .filter(|(k, v)| !existing.iter().any(|d| d.key == *k && d.value == *v))
+        .filter(|(k, v)| !has(k, v))
         .cloned()
         .collect()
 }
@@ -3152,6 +3162,34 @@ aspect_gazelle(name = "aspect_off", languages = ["js"], args = ["-gitignore=fals
                 .unwrap()
                 .unwrap(),
             "# aspect:go_prefix example.com/m\n"
+        );
+    }
+
+    /// `aspect generate` reads an Orion-only key under `# aspect:` alone, so
+    /// a `# gazelle:` line of it does not have the directive; one of a
+    /// Gazelle key does.
+    #[test]
+    fn a_gazelle_line_of_an_aspect_only_key_does_not_have_the_directive() {
+        let profile = bazel_starlark::profiles::default_profile();
+        let text = "# gazelle:go_prefix example.com/m\n# gazelle:exclude vendor\n";
+        let directives = [
+            ("go_prefix".to_owned(), "example.com/m".to_owned()),
+            ("exclude".to_owned(), "vendor".to_owned()),
+        ];
+        assert_eq!(
+            missing_directives("BUILD.bazel", text, &directives, &profile).unwrap(),
+            directives[..1]
+        );
+        let got = with_directives("BUILD.bazel", text, &directives, &profile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            got,
+            "# aspect:go_prefix example.com/m\n\n# gazelle:go_prefix example.com/m\n# gazelle:exclude vendor\n"
+        );
+        assert_eq!(
+            missing_directives("BUILD.bazel", &got, &directives, &profile).unwrap(),
+            []
         );
     }
 
