@@ -402,8 +402,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// or after them when it does not list it, as aspect-gazelle runs them;
     /// a port at another path does not. Returns a struct with `problems`
     /// (what stood in the way), `notes` (configured languages the target
-    /// does not run, left out while an extension file is undeclared since
-    /// one of them may port it at another path, and where `aspect generate`
+    /// does not run, left out while an extension file is undeclared or
+    /// setup cannot tell all the target runs (see
+    /// [`orion_core::gazelle::Migration::incomplete`]), since one of them may
+    /// be what it runs, and where `aspect generate`
     /// behaves otherwise than the target's generator), `directives`
     /// (`key value` strings), `written` (the root BUILD file's path relative
     /// to the root, or None when it had every directive), `order` (the
@@ -498,7 +500,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         let mut notes: Vec<String> = configured
             .iter()
             .filter(|l| {
-                undeclared.is_empty() && !m.languages.contains(l) && l.as_str() != "visibility"
+                !m.incomplete
+                    && undeclared.is_empty()
+                    && !m.languages.contains(l)
+                    && l.as_str() != "visibility"
             })
             .map(|l| {
                 format!("{l} is configured but {target} does not run it; aspect generate will")

@@ -524,7 +524,9 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    or when no module declares a language from one of those files: rewrite each
    at its own path (a port at another path does not count) and declare it with
    `use_generate_language`, or remove it from the rule's `extensions` or
-   `ORION_EXTENSIONS`.
+   `ORION_EXTENSIONS`. An attribute it reads that is not written out
+   literally, such as `languages = DEFAULT_LANGUAGES` in an `aspect_gazelle`
+   rule, is one with no equivalent: write its value out in the rule.
 
 3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
    Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
@@ -628,7 +630,7 @@ repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
 | `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
 | aspect-gazelle's `-gitignore=false` | `--gitignore=false` (see [Ignored files](#ignored-files)) |
 | `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
-| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an extension file of another repository (`@repo//...`), an extension label of a rule other than an `alias` or a one-source `filegroup`, `extensions` or `env` not written out literally | no equivalent (port a file of another repository into this one, and list each file itself, written out) |
+| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`, an extension file of another repository (`@repo//...`), an extension label of a rule other than an `alias` or a one-source `filegroup`, an attribute setup reads (`languages`, `extensions`, `env`, `gazelle`, `command`, `args`, `extra_args`, `prefix`, `external`, `build_tags`) not written out literally, such as a constant or `**kwargs` (bazel-gazelle's `DEFAULT_LANGUAGES` in a `gazelle_binary`, loaded from its `def.bzl`, is read) | no equivalent (port a file of another repository into this one, list each file itself, and write each attribute out) |
 
 ### Ignored files
 

@@ -221,7 +221,9 @@ none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES`), the languages th
 rule does not run keeping their places, so a migrated repository states its order
 in one place. It writes nothing and exits 1 when an argument has no equivalent
 (`-repo_root`, `-known_import`, environment other than `ENABLE_LANGUAGES` and
-`ORION_EXTENSIONS`, ...), when a language the rule runs is not declared, or when
+`ORION_EXTENSIONS`, an attribute it reads that is not written out literally,
+which it never reads as its default, ...), when a language the rule runs is not
+declared, or when
 an extension file the rule runs is not declared in place (a port at another path
 does not count), which would otherwise quietly drop the file's languages from the
 order written, and from the run when the file was never ported. A separate setup task,

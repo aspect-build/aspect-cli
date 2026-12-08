@@ -10,7 +10,8 @@
 //!   `gazelle` or `gazelle_test` rule of bazel-gazelle, or an `aspect_gazelle`
 //!   macro (whose `<name>.check` sibling is the same rule in diff mode),
 //!   following a local `alias`. Only literal attribute values are read;
-//!   [`GazelleRule::opaque`] names the rest.
+//!   [`GazelleRule::opaque`] names the rest, and [`migrate`] reports each it
+//!   would read as having no equivalent rather than read it as its default.
 //! - [`languages`] are the Orion languages it runs: an `aspect_gazelle` rule's
 //!   `languages`, an `ENABLE_LANGUAGES` entry in the rule's `env`, or the
 //!   `languages` of the local `gazelle_binary` its `gazelle` attribute names
@@ -171,9 +172,14 @@ pub struct GazelleRule {
     /// The literal entries of each dict.
     pub dicts: BTreeMap<String, BTreeMap<String, String>>,
     /// What is not literal: the name of an attribute, `<dict> <key>` for a
-    /// dict entry with a literal key, or the dict's name for one without.
+    /// dict entry with a literal key, the dict's name for one without, or
+    /// [`UNNAMED`] for arguments not passed by keyword.
     pub opaque: BTreeSet<String>,
 }
+
+/// The [`GazelleRule::opaque`] entry for arguments not passed by keyword,
+/// such as `**kwargs`, which may set any attribute.
+pub const UNNAMED: &str = "*";
 
 /// `//pkg:name` as its package and name; `//pkg` names `pkg`'s last segment.
 pub fn split_label(label: &str) -> Result<(String, String)> {
@@ -189,7 +195,9 @@ pub fn split_label(label: &str) -> Result<(String, String)> {
     })
 }
 
-fn read_package(root: &Path, pkg: &str) -> Result<(String, bazel_starlark::BazelFile)> {
+/// The BUILD file of package `pkg`, by path from the root and parsed, or None
+/// when it has none. Fails when it does not parse.
+fn read_package(root: &Path, pkg: &str) -> Result<Option<(String, bazel_starlark::BazelFile)>> {
     for name in ["BUILD.bazel", "BUILD"] {
         let rel = if pkg.is_empty() {
             name.to_owned()
@@ -201,17 +209,21 @@ fn read_package(root: &Path, pkg: &str) -> Result<(String, bazel_starlark::Bazel
             let text = fs::read_to_string(&path)?;
             let f =
                 bazel_starlark::parse(&rel, &text).map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
-            return Ok((rel, f));
+            return Ok(Some((rel, f)));
         }
     }
-    bail!("package //{pkg} has no BUILD file")
+    Ok(None)
 }
 
 /// The rule named `name` in package `pkg` of the repository at `root`,
 /// following a local alias, or the `aspect_gazelle` macro whose `.check`
 /// sibling `name` is.
 pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
-    let (rel, f) = read_package(root, pkg)?;
+    let Some((rel, f)) = read_package(root, pkg)? else {
+        bail!("package //{pkg} has no BUILD file");
+    };
+    let default_languages = default_languages_name(&f.file);
+    let literal_rule = |call| literal_rule(call, default_languages);
     let calls: Vec<&CallExpr> = f.file.calls().collect();
     let named = |n: &str| {
         calls.iter().copied().find(|c| {
@@ -247,19 +259,46 @@ pub fn find_rule(root: &Path, pkg: &str, name: &str) -> Result<GazelleRule> {
     bail!("{rel}: no rule named {name:?}")
 }
 
-fn literal_rule(call: &CallExpr) -> GazelleRule {
+/// The name `file` loads bazel-gazelle's `DEFAULT_LANGUAGES` under, from the
+/// `def.bzl` of a repository named `gazelle` or `bazel_gazelle`, the names
+/// its module and its WORKSPACE setup give it.
+fn default_languages_name(file: &starlark_cst::File) -> Option<&str> {
+    file.stmts.iter().find_map(|s| {
+        let Expr::Load(l) = s else { return None };
+        if !matches!(
+            l.module.value.as_slice(),
+            b"@gazelle//:def.bzl" | b"@bazel_gazelle//:def.bzl"
+        ) {
+            return None;
+        }
+        l.from
+            .iter()
+            .zip(&l.to)
+            .find(|(from, _)| from.as_str() == Some("DEFAULT_LANGUAGES"))
+            .and_then(|(_, to)| to.as_str())
+    })
+}
+
+/// The literal attributes of the rule `call`, and the names of the rest (see
+/// [`GazelleRule`]). `default_languages` is the name its file loads
+/// bazel-gazelle's `DEFAULT_LANGUAGES` under, read as that list only in a
+/// `gazelle_binary`'s `languages`.
+fn literal_rule(call: &CallExpr, default_languages: Option<&str>) -> GazelleRule {
     let mut rule = GazelleRule {
         kind: call.function_name().unwrap_or_default(),
         ..GazelleRule::default()
     };
     for arg in &call.list {
-        let Some(key) = arg.kwarg_name() else {
+        let (Some(key), Expr::Assign(a)) = (arg.kwarg_name(), arg) else {
+            rule.opaque.insert(UNNAMED.to_owned());
             continue;
         };
-        let Expr::Assign(a) = arg else { continue };
+        let named = (rule.kind == "gazelle_binary" && key == "languages")
+            .then_some(default_languages)
+            .flatten();
         if let Some(s) = eval_string(&a.rhs) {
             rule.strings.insert(key.to_owned(), s);
-        } else if let Some(l) = eval_list(&a.rhs) {
+        } else if let Some(l) = eval_list(&a.rhs, named) {
             rule.lists.insert(key.to_owned(), l);
         } else if let Expr::Dict(d) = &a.rhs {
             let mut map = BTreeMap::new();
@@ -299,7 +338,7 @@ fn eval_string(x: &Expr) -> Option<String> {
         return None;
     }
     let sep = d.x.as_str()?;
-    Some(eval_list(&call.list[0])?.join(sep))
+    Some(eval_list(&call.list[0], None)?.join(sep))
 }
 
 /// bazel-gazelle's `DEFAULT_LANGUAGES`.
@@ -309,20 +348,26 @@ const DEFAULT_LANGUAGES: [&str; 3] = [
     "@bazel_gazelle//language/go",
 ];
 
-/// A list of string literals, `DEFAULT_LANGUAGES`, or a `+` of those.
-fn eval_list(x: &Expr) -> Option<Vec<String>> {
+/// aspect-gazelle's `DEFAULT_LANGUAGES`, which an `aspect_gazelle` rule runs
+/// when it sets no `languages`.
+const ASPECT_DEFAULT_LANGUAGES: [&str; 5] =
+    ["visibility_extension", "proto", "starlark", "python", "js"];
+
+/// A list of string literals, the name `default_languages` for
+/// bazel-gazelle's `DEFAULT_LANGUAGES`, or a `+` of those.
+fn eval_list(x: &Expr, default_languages: Option<&str>) -> Option<Vec<String>> {
     match x {
         Expr::List(l) => l
             .list
             .iter()
             .map(|e| e.as_str().map(str::to_owned))
             .collect(),
-        Expr::Ident(i) if i.name == "DEFAULT_LANGUAGES" => {
+        Expr::Ident(i) if Some(i.name.as_str()) == default_languages => {
             Some(DEFAULT_LANGUAGES.map(String::from).to_vec())
         }
         Expr::Binary(b) if b.op == "+" => {
-            let mut l = eval_list(&b.x)?;
-            l.extend(eval_list(&b.y)?);
+            let mut l = eval_list(&b.x, default_languages)?;
+            l.extend(eval_list(&b.y, default_languages)?);
             Some(l)
         }
         _ => None,
@@ -331,13 +376,18 @@ fn eval_list(x: &Expr) -> Option<Vec<String>> {
 
 /// The Orion extensions a rule of package `pkg` runs, in its order, each
 /// named as its module under `orion/extensions/` (see [`language_name`]).
+/// Fails when the attribute they come from is not written out literally
+/// (see [`unread_languages`]).
 pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<String>> {
+    if let Some(attr) = unread_languages(rule) {
+        bail!("{}", unread_message(rule, attr).expect("setup reads it"));
+    }
     if rule.kind == "aspect_gazelle" {
-        let names = rule.lists.get("languages").cloned().unwrap_or_else(|| {
-            ["visibility_extension", "proto", "starlark", "python", "js"]
-                .map(String::from)
-                .to_vec()
-        });
+        let names = rule
+            .lists
+            .get("languages")
+            .cloned()
+            .unwrap_or_else(|| ASPECT_DEFAULT_LANGUAGES.map(String::from).to_vec());
         return names.iter().map(|n| from_aspect_name(n)).collect();
     }
     if let Some(langs) = rule
@@ -359,14 +409,84 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
             if bin_rule.kind != "gazelle_binary" {
                 bail!("{bin} is a {}, not a gazelle_binary", bin_rule.kind);
             }
-            bin_rule
-                .lists
-                .get("languages")
-                .cloned()
-                .context("gazelle_binary languages are not a literal list")?
+            bin_rule.lists.get("languages").cloned().with_context(|| {
+                format!("{bin}: languages is not written out literally, so setup cannot tell which languages the rule runs; write the labels out (bazel-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)")
+            })?
         }
     };
     labels.iter().map(|l| from_language_label(l)).collect()
+}
+
+/// The attribute of `rule`, as [`GazelleRule::opaque`] names it, that setup
+/// would read the languages the rule runs from and cannot, since it is not
+/// written out literally: an `aspect_gazelle` rule's `languages`, another
+/// rule's `env` or its `ENABLE_LANGUAGES`, or its `gazelle` when that `env`
+/// has no `ENABLE_LANGUAGES`; or arguments not passed by keyword.
+fn unread_languages(rule: &GazelleRule) -> Option<&'static str> {
+    let opaque = |a: &str| rule.opaque.contains(a);
+    if opaque(UNNAMED) {
+        return Some(UNNAMED);
+    }
+    if rule.kind == "aspect_gazelle" {
+        return opaque("languages").then_some("languages");
+    }
+    let enabled = rule
+        .dicts
+        .get("env")
+        .is_some_and(|e| e.contains_key("ENABLE_LANGUAGES"));
+    ["env", "env ENABLE_LANGUAGES"]
+        .into_iter()
+        .find(|a| opaque(a))
+        .or_else(|| (!enabled && opaque("gazelle")).then_some("gazelle"))
+}
+
+/// The attributes bazel-gazelle's runner script builds its arguments from
+/// (see [`runner_args`]).
+const RUNNER_ATTRIBUTES: [&str; 6] = [
+    "command",
+    "external",
+    "prefix",
+    "build_tags",
+    "extra_args",
+    "args",
+];
+
+/// The names of the environment variables setup reads from a rule's `env`.
+const READ_ENV: [&str; 2] = ["ENABLE_LANGUAGES", "ORION_EXTENSIONS"];
+
+/// What has no equivalent when the attribute `opaque` of `rule` (a
+/// [`GazelleRule::opaque`] entry) is not written out literally, and how to
+/// fix it; None when setup does not read it, such as `data`, or an
+/// `aspect_gazelle` rule's `ENABLE_LANGUAGES`, which its macro replaces.
+fn unread_message(rule: &GazelleRule, opaque: &str) -> Option<String> {
+    let aspect = rule.kind == "aspect_gazelle";
+    let enabled = rule
+        .dicts
+        .get("env")
+        .is_some_and(|e| e.contains_key("ENABLE_LANGUAGES"));
+    Some(match opaque {
+        UNNAMED => "arguments not passed by keyword (such as **kwargs): setup cannot tell which attributes they set; pass each attribute by keyword, written out".to_owned(),
+        "env" => "env: not a literal dict of strings, so setup cannot read it; write it out".to_owned(),
+        "extensions" if aspect => "extensions: not a literal list of labels, so setup cannot tell which files the rule runs; write the labels out".to_owned(),
+        "languages" if aspect => format!(
+            "languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES is {})",
+            ASPECT_DEFAULT_LANGUAGES.map(|l| format!("\"{l}\"")).join(", ")
+        ),
+        "gazelle" if !aspect && !enabled => "gazelle: not written out literally, so setup cannot tell which languages the rule runs; write the gazelle_binary's label out".to_owned(),
+        a if RUNNER_ATTRIBUTES.contains(&a) => {
+            format!("{a}: not written out literally, so setup cannot read it; write it out")
+        }
+        a => {
+            let key = a.strip_prefix("env ")?;
+            if !READ_ENV.contains(&key) {
+                format!("env {key}: aspect generate reads no environment")
+            } else if !aspect {
+                format!("env {key}: not written out literally, so setup cannot read it; write it out")
+            } else {
+                return None;
+            }
+        }
+    })
 }
 
 /// Adds the aspect-gazelle orion extension files a rule of package `pkg` runs
@@ -381,9 +501,10 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
 ///
 /// Each label is read by [`label_file`]: one of another repository, or that
 /// names a rule setup cannot follow to one file, is
-/// [`Migration::unsupported`], as is an `extensions` not written out
-/// literally ([`migrate`] reports such an `env`). Fails when an extension is
-/// no label.
+/// [`Migration::unsupported`].
+/// Any of those, or a list not written out literally (which [`migrate`]
+/// reports), makes the migration [`Migration::incomplete`]. Fails when an
+/// extension is no label.
 fn add_extension_files(
     root: &Path,
     pkg: &str,
@@ -391,8 +512,12 @@ fn add_extension_files(
     m: &mut Migration,
 ) -> Result<()> {
     let mut main_names = None;
+    let opaque = |a: &str| rule.opaque.contains(a);
     if rule.kind != "aspect_gazelle" {
         m.extension_files_from = "ORION_EXTENSIONS";
+        if opaque(UNNAMED) || opaque("env") || opaque("env ORION_EXTENSIONS") {
+            m.incomplete = true;
+        }
         let Some(v) = rule
             .dicts
             .get("env")
@@ -409,10 +534,8 @@ fn add_extension_files(
         return Ok(());
     }
     m.extension_files_from = "extensions";
-    if rule.opaque.contains("extensions") {
-        m.unsupported.push(
-            "extensions: not a literal list of labels, so setup cannot tell which files the rule runs; write the labels out".to_owned(),
-        );
+    if opaque(UNNAMED) || opaque("extensions") {
+        m.incomplete = true;
     }
     for label in rule.lists.get("extensions").into_iter().flatten() {
         add_label_file(root, pkg, label, label, m, &mut main_names)?;
@@ -448,6 +571,9 @@ fn add_label_file(
     } else {
         LabelFile::OtherRepository
     };
+    if !matches!(file, LabelFile::Path(_)) {
+        m.incomplete = true;
+    }
     match file {
         LabelFile::Path(path) => m.extension_files.push(path),
         LabelFile::OtherRepository => m.unsupported.push(format!(
@@ -501,12 +627,15 @@ fn label_file(
 ) -> Result<LabelFile> {
     let mut seen = Vec::new();
     loop {
-        let rule = read_package(root, &l.pkg).ok().and_then(|(_, f)| {
-            f.file
-                .calls()
-                .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
-                .map(literal_rule)
-        });
+        let rule = read_package(root, &l.pkg)
+            .ok()
+            .flatten()
+            .and_then(|(_, f)| {
+                f.file
+                    .calls()
+                    .find(|c| c.kwarg("name").and_then(Expr::as_str) == Some(l.name.as_str()))
+                    .map(|c| literal_rule(c, None))
+            });
         let Some(rule) = rule else {
             return Ok(LabelFile::Path(if l.pkg.is_empty() {
                 l.name
@@ -641,6 +770,12 @@ pub struct Migration {
     /// `extensions` for an `aspect_gazelle` rule, `ORION_EXTENSIONS` (in the
     /// rule's `env`) for another.
     pub extension_files_from: &'static str,
+    /// Whether the target may run more than [`Self::languages`] and
+    /// [`Self::extension_files`] say: setup could not read the list of
+    /// either, or could not follow an extension to a file of this
+    /// repository. Each such cause is [`Self::unsupported`]. A configured
+    /// language may then be one the target runs.
+    pub incomplete: bool,
     /// The root directives that replace its arguments, as `(key, value)`.
     pub directives: Vec<(String, String)>,
     /// The `aspect generate` flags and directories that replace the rest.
@@ -661,49 +796,39 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// directives, flags and what has no equivalent, and, for a rule that runs
 /// Gazelle rather than aspect-gazelle (which honours `.gitignore` files by
 /// default too), [`GITIGNORE_NOTE`] unless its arguments turn `-gitignore`
-/// off. An `env` it does not write out literally, or, for a rule other than
-/// `aspect_gazelle` (whose macro sets them), an `ENABLE_LANGUAGES` or
-/// `ORION_EXTENSIONS` in it, has no equivalent. Fails when the target's rule
-/// cannot be read, an extension is no label, or the `MODULE.bazel` an
-/// extension's repository is looked up in does not parse.
+/// off. An attribute setup reads that is not written out literally has no
+/// equivalent (see [`unread_message`]), which leaves the languages unread
+/// when it is the one they come from ([`Migration::incomplete`]); so has an
+/// `env` entry other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`. Fails
+/// when the target's rule or its `gazelle_binary` cannot be read, an
+/// extension is no label, or the `MODULE.bazel` an extension's repository is
+/// looked up in does not parse.
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(target)?;
     let rule = find_rule(root, &pkg, &name)?;
-    let extensions = languages(root, &pkg, &rule)?;
     let mut m = Migration {
-        languages: extensions
+        unsupported: rule
+            .opaque
             .iter()
-            .map(|e| language_name(e).to_owned())
+            .filter_map(|o| unread_message(&rule, o))
             .collect(),
-        extensions,
         ..Migration::default()
     };
+    if unread_languages(&rule).is_some() {
+        m.incomplete = true;
+    } else {
+        m.extensions = languages(root, &pkg, &rule)?;
+        m.languages = m
+            .extensions
+            .iter()
+            .map(|e| language_name(e).to_owned())
+            .collect();
+    }
     add_extension_files(root, &pkg, &rule, &mut m)?;
-    let read_env = ["ENABLE_LANGUAGES", "ORION_EXTENSIONS"];
     for key in rule.dicts.get("env").into_iter().flat_map(BTreeMap::keys) {
-        if !read_env.contains(&key.as_str()) {
+        if !READ_ENV.contains(&key.as_str()) {
             m.unsupported
                 .push(format!("env {key}: aspect generate reads no environment"));
-        }
-    }
-    for opaque in &rule.opaque {
-        let Some(key) = (opaque == "env")
-            .then_some("")
-            .or_else(|| opaque.strip_prefix("env "))
-        else {
-            continue;
-        };
-        if !read_env.contains(&key) {
-            m.unsupported.push(if key.is_empty() {
-                "env: not a literal dict of strings, so setup cannot read it; write it out"
-                    .to_owned()
-            } else {
-                format!("env {key}: aspect generate reads no environment")
-            });
-        } else if rule.kind != "aspect_gazelle" {
-            m.unsupported.push(format!(
-                "env {key}: not written out literally, so setup cannot read it; write it out"
-            ));
         }
     }
     let args = runner_args(&rule, &[]);
@@ -901,7 +1026,7 @@ pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String
     });
     if let Some(stmt) = existing {
         let c = stmt.as_call().expect("found as a call");
-        if c.list.len() == 1 && eval_list(&c.list[0]).as_deref() == Some(order) {
+        if c.list.len() == 1 && eval_list(&c.list[0], None).as_deref() == Some(order) {
             return Ok(None);
         }
         let (start, end) = stmt.span();
@@ -942,6 +1067,7 @@ mod tests {
             root,
             "BUILD.bazel",
             r#"
+load("@gazelle//:def.bzl", "DEFAULT_LANGUAGES")
 gazelle_binary(name = "bin", languages = DEFAULT_LANGUAGES + ["@rules_python_gazelle_plugin//python"])
 gazelle(name = "gazelle", gazelle = ":bin", prefix = "example.com/m", extra_args = ["-exclude", "x"])
 gazelle(name = "replaced", args = ["fix", "-index=false"])
@@ -1216,6 +1342,144 @@ alias(name = "g", actual = ":gazelle")
                 "extensions: not a literal list of labels, so setup cannot tell which files the rule runs; write the labels out"
             ]
         );
+    }
+
+    /// bazel-gazelle's `DEFAULT_LANGUAGES` is that list only in a
+    /// `gazelle_binary`'s `languages`, and only when the BUILD file loads it
+    /// from bazel-gazelle's `def.bzl`, under any name.
+    #[test]
+    fn reads_default_languages_only_as_bazel_gazelle_defines_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "a/BUILD.bazel",
+            "load(\"@bazel_gazelle//:def.bzl\", LANGS = \"DEFAULT_LANGUAGES\")\ngazelle_binary(name = \"bin\", languages = LANGS)\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n",
+        );
+        let rule = find_rule(root, "a", "gazelle").unwrap();
+        assert_eq!(
+            languages(root, "a", &rule).unwrap(),
+            ["visibility", "proto", "go"]
+        );
+        write(
+            root,
+            "b/BUILD.bazel",
+            "load(\"//:defs.bzl\", \"DEFAULT_LANGUAGES\")\ngazelle_binary(name = \"bin\", languages = DEFAULT_LANGUAGES)\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n",
+        );
+        let rule = find_rule(root, "b", "gazelle").unwrap();
+        let err = languages(root, "b", &rule).unwrap_err().to_string();
+        assert!(
+            err.starts_with(":bin: languages is not written out literally"),
+            "{err}"
+        );
+        write(
+            root,
+            "c/BUILD.bazel",
+            "load(\"@gazelle//:def.bzl\", \"DEFAULT_LANGUAGES\")\ngazelle(name = \"gazelle\", extra_args = DEFAULT_LANGUAGES)\n",
+        );
+        let rule = find_rule(root, "c", "gazelle").unwrap();
+        assert!(rule.lists.is_empty(), "{rule:?}");
+        assert!(rule.opaque.contains("extra_args"), "{rule:?}");
+    }
+
+    /// Every attribute setup reads that is not written out literally has no
+    /// equivalent, rather than reading as its default; one the languages come
+    /// from leaves them unread and the migration incomplete. Attributes setup
+    /// does not read, and an `aspect_gazelle` rule's `ENABLE_LANGUAGES`, which
+    /// its macro replaces, are no problem.
+    #[test]
+    fn reports_attributes_setup_reads_that_are_not_literal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+load("@aspect_gazelle_runner//:def.bzl", "DEFAULT_LANGUAGES", "aspect_gazelle")
+aspect_gazelle(name = "defaults", languages = DEFAULT_LANGUAGES, env = {"ENABLE_LANGUAGES": X}, data = DATA)
+aspect_gazelle(name = "plus", languages = ["js"] + MORE)
+gazelle(name = "runner", command = CMD, external = EXT, prefix = PREFIX, build_tags = TAGS, extra_args = ARGS, data = DATA)
+gazelle(name = "args", args = ["-exclude", X])
+gazelle(name = "binary", gazelle = BIN)
+gazelle(name = "binary_enabled", gazelle = BIN, env = {"ENABLE_LANGUAGES": "go"})
+gazelle(name = "kwargs", **COMMON)
+"#,
+        );
+        let languages_message = "languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES is \"visibility_extension\", \"proto\", \"starlark\", \"python\", \"js\")";
+        let m = migrate(root, "//:defaults").unwrap();
+        assert_eq!(m.unsupported, [languages_message]);
+        assert!(m.languages.is_empty() && m.incomplete, "{m:?}");
+        let rule = find_rule(root, "", "defaults").unwrap();
+        assert_eq!(
+            languages(root, "", &rule).unwrap_err().to_string(),
+            languages_message
+        );
+        let m = migrate(root, "//:plus").unwrap();
+        assert_eq!(m.unsupported, [languages_message]);
+
+        let m = migrate(root, "//:runner").unwrap();
+        assert_eq!(
+            m.unsupported,
+            ["build_tags", "command", "external", "extra_args", "prefix"].map(|a| format!(
+                "{a}: not written out literally, so setup cannot read it; write it out"
+            ))
+        );
+        assert_eq!(m.languages, ["visibility", "proto", "go"]);
+        assert!(!m.incomplete, "{m:?}");
+        let m = migrate(root, "//:args").unwrap();
+        assert_eq!(
+            m.unsupported,
+            ["args: not written out literally, so setup cannot read it; write it out"]
+        );
+
+        let m = migrate(root, "//:binary").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "gazelle: not written out literally, so setup cannot tell which languages the rule runs; write the gazelle_binary's label out"
+            ]
+        );
+        assert!(m.languages.is_empty() && m.incomplete, "{m:?}");
+        let m = migrate(root, "//:binary_enabled").unwrap();
+        assert!(m.unsupported.is_empty(), "{m:?}");
+        assert_eq!(m.languages, ["go"]);
+
+        let m = migrate(root, "//:kwargs").unwrap();
+        assert_eq!(
+            m.unsupported,
+            [
+                "arguments not passed by keyword (such as **kwargs): setup cannot tell which attributes they set; pass each attribute by keyword, written out"
+            ]
+        );
+        assert!(m.languages.is_empty() && m.incomplete, "{m:?}");
+    }
+
+    /// An extension label setup cannot follow to a file of this repository,
+    /// or an extension list it cannot read, leaves the migration incomplete.
+    #[test]
+    fn extension_files_out_of_reach_leave_the_migration_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "ext/BUILD.bazel", "genrule(name = \"gen\")\n");
+        write(
+            root,
+            "BUILD.bazel",
+            r#"
+aspect_gazelle(name = "local", languages = ["js"], extensions = ["//ext:a.axl"])
+aspect_gazelle(name = "far", languages = ["js"], extensions = ["@other//:a.axl"])
+aspect_gazelle(name = "rule", languages = ["js"], extensions = ["//ext:gen"])
+aspect_gazelle(name = "opaque", languages = ["js"], extensions = EXTS)
+gazelle(name = "opaque_env", env = {"ENABLE_LANGUAGES": "js", "ORION_EXTENSIONS": EXTS})
+"#,
+        );
+        let m = migrate(root, "//:local").unwrap();
+        assert!(!m.incomplete && m.unsupported.is_empty(), "{m:?}");
+        for target in ["//:far", "//:rule", "//:opaque", "//:opaque_env"] {
+            let m = migrate(root, target).unwrap();
+            assert!(m.incomplete && m.unsupported.len() == 1, "{target}: {m:?}");
+        }
     }
 
     #[test]

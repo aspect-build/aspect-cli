@@ -746,6 +746,45 @@ fn setup_generate_refuses_a_port_at_another_path() {
     assert_eq!(read, [Some(module), Some(build.to_owned())]);
 }
 
+/// When setup cannot tell all that the target runs (its languages are not
+/// written out, such as aspect-gazelle's `DEFAULT_LANGUAGES`, or an
+/// extension is a file of another repository or a rule setup cannot
+/// follow), it writes nothing and does not note a configured language as
+/// one the target does not run, since it may be.
+#[test]
+fn setup_generate_notes_no_language_the_target_may_run() {
+    let other = language_file("other");
+    let module = format!("{USE_VISIBILITY}use_generate_language(\"tools/other.axl\", \"other\")\n");
+    for (rule, problem) in [
+        (
+            "aspect_gazelle(name = \"gazelle\", languages = DEFAULT_LANGUAGES)",
+            "ERROR: languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES is \"visibility_extension\", \"proto\", \"starlark\", \"python\", \"js\")\n",
+        ),
+        (
+            "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"@far//:x.axl\"])",
+            "ERROR: extensions @far//:x.axl: a file of another repository",
+        ),
+        (
+            "aspect_gazelle(name = \"gazelle\", languages = [\"visibility_extension\"], extensions = [\"//tools:gen\"])",
+            "ERROR: extensions //tools:gen: names a rule setup cannot follow to one file",
+        ),
+    ] {
+        let build = format!(
+            "load(\"@aspect_gazelle_runner//:def.bzl\", \"DEFAULT_LANGUAGES\", \"aspect_gazelle\")\n\n{rule}\n"
+        );
+        let (output, out, read) = setup_gazelle(&[
+            ("MODULE.aspect", module.as_str()),
+            ("BUILD.bazel", build.as_str()),
+            ("tools/other.axl", other.as_str()),
+            ("tools/BUILD.bazel", "genrule(name = \"gen\")\n"),
+        ]);
+        assert_eq!(output.status.code(), Some(1), "{out}");
+        assert!(out.contains(problem), "{out}");
+        assert!(!out.contains("is configured but"), "{out}");
+        assert_eq!(read, [Some(module.clone()), Some(build)]);
+    }
+}
+
 /// The files of an `ORION_EXTENSIONS` entry in the rule's `env` are the
 /// extension files it runs: undeclared, they stop the setup, which names
 /// that entry; ported in place, they run after the rule's languages.
