@@ -215,13 +215,15 @@ each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
 `aspect generate` flags that stay on the command line (`--fix` for a `fix`
 command, `--index`, `--recursive`, `--strict`, directories). It also writes the
 root `MODULE.aspect`'s `generate_language_order` in the rule's language order
-(`aspect_gazelle`'s `languages` then its `extensions`, a `gazelle_binary`'s
-`languages`, or `ENABLE_LANGUAGES`), the languages the rule does not run keeping
-their places, so a migrated repository states its order in one place. It writes
-nothing when an argument has no equivalent (`-repo_root`, `-known_import`,
-environment other than `ENABLE_LANGUAGES`, ...) or when a language the rule runs is
-not declared. A separate setup task, rather than a flag of `aspect
-generate`, keeps every flag of the run meaningful on its own. A flag directive is
+(`aspect_gazelle`'s `languages` with the languages ported in place from its
+`extensions` at the place of its `orion` language, or after the rest when it lists
+none, a `gazelle_binary`'s `languages`, or `ENABLE_LANGUAGES`), the languages the
+rule does not run keeping their places, so a migrated repository states its order
+in one place. It writes nothing when an argument has no equivalent (`-repo_root`,
+`-known_import`, environment other than `ENABLE_LANGUAGES` and `ORION_EXTENSIONS`,
+...) or when a language the rule runs is not declared. A separate setup task,
+rather than a flag of `aspect generate`, keeps every flag of the run meaningful on
+its own. A flag directive is
 the root value of the same directive, except that it is not in `ctx.directives`;
 the Go language reads its naming-convention and compiler flags only where no
 directive sets them, which at the root makes the two the same.
