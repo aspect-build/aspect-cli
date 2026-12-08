@@ -386,7 +386,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// `//:gazelle`) of the repository to `aspect generate`: the `# aspect:`
     /// directives that replace its arguments go into the root BUILD file
     /// (`BUILD.bazel` is created when there is none), formatted as the file
-    /// was, and an `generate_language_order` call that runs the languages in
+    /// was, and a `generate_language_order` call that runs the languages in
     /// the target's order into the root `MODULE.aspect`, replacing one that
     /// differs (see [`language_order`]). Nothing is written when anything
     /// stands in the way: an argument with no equivalent, or languages the

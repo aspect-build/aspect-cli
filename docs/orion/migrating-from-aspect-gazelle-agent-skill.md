@@ -96,7 +96,7 @@ Check each one. If any fails, stop and report which.
 
    Then run `aspect setup generate <the generator target CI runs>`. It writes the
    `# aspect:` directives that replace the rule's arguments into the root BUILD
-   file, and an `generate_language_order([...])` call that lists every language in
+   file, and a `generate_language_order([...])` call that lists every language in
    the old generator's order, extensions last, into the root `MODULE.aspect`; it
    prints the `aspect generate` command to use from then on (with `--fix` for a
    `fix` command). Keep the call: it is the one place the run order is stated, and

@@ -122,7 +122,7 @@ pub(crate) fn api_module() -> anyhow::Result<FrozenModule> {
 
 /// Evaluate every file `refs` names and return the languages they export, in
 /// the order of `refs` and then of each entry's `symbols`. Fails on the first
-/// file that does not load, an exported name that is missing or is not an
+/// file that does not load, an exported name that is missing or is not a
 /// `generate.language(...)`, and two languages with one name.
 pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
     if let Some((modules, data_files)) = load_parallel(refs) {

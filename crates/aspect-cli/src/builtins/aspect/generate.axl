@@ -2,7 +2,7 @@
 
 `aspect setup generate` moves a repository's Gazelle target to it once: the
 arguments its rule passes become `# aspect:` directives in the root BUILD file,
-and the order it runs its languages in an `generate_language_order` call in the
+and the order it runs its languages in a `generate_language_order` call in the
 root MODULE.aspect (`ctx.aspect.generate.setup`).
 
 `--mode=languages` prints the languages in run order with where each is
@@ -204,7 +204,7 @@ generate_setup = task(
     summary = "Move a Gazelle target's arguments to directives for aspect generate",
     description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect generate` reads directives, not rule arguments. It then prints the `aspect generate` command that replaces the rest, such as `--fix` for a `fix` command.
 
-It also writes an `generate_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or its `aspect_gazelle` languages and then its extensions), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places.
+It also writes a `generate_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or its `aspect_gazelle` languages and then its extensions), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places.
 
 It writes nothing and exits 1 when an argument has no equivalent, or when the languages the target runs are not all declared with `use_generate_language`. Running it again writes only what is missing.""",
     implementation = _setup_impl,
@@ -220,7 +220,7 @@ It writes nothing and exits 1 when an argument has no equivalent, or when the la
 generate = task(
     category = "code",
     summary = "Generate and update BUILD files",
-    description = """Generate and update BUILD files from source code, with generate languages written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_generate_language("<file>.axl", "<language>")`. They run in the order an `generate_language_order(["<language>", ...])` call in the root MODULE.aspect lists, which must name each language once; without one, in declaration order: the root MODULE.aspect from top to bottom, each dependency's languages where it is declared. `--mode=languages` prints the run order and where it comes from. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup generate` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
+    description = """Generate and update BUILD files from source code, with generate languages written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_generate_language("<file>.axl", "<language>")`. They run in the order a `generate_language_order(["<language>", ...])` call in the root MODULE.aspect lists, which must name each language once; without one, in declaration order: the root MODULE.aspect from top to bottom, each dependency's languages where it is declared. `--mode=languages` prints the run order and where it comes from. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup generate` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, or, with `--strict`, reports an error; such a run writes nothing. A language can also report an error that fails the run only after every file is written or diffed, as the C/C++ language does for an include nothing provides under `# gazelle:cc_unresolved_deps error`.
 

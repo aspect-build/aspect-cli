@@ -511,7 +511,7 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    Name the target your CI runs. It reads the rule (`gazelle`, `gazelle_test` or
    `aspect_gazelle`) and writes the `# aspect:` directives that replace what the
    rule passes Gazelle (see [Gazelle rule arguments](#gazelle-rule-arguments))
-   into the root BUILD file, and an `generate_language_order` call that runs the
+   into the root BUILD file, and a `generate_language_order` call that runs the
    languages in the rule's order into the root `MODULE.aspect`, then prints the
    `aspect generate` command to use, such as `aspect generate --fix` for a rule
    whose `command` is `fix`. It writes nothing and exits 1 when a language the

@@ -1,7 +1,7 @@
 //! The index lookups `ctx.find` makes: the providers of an import, each
 //! deferred provider replaced by what it resolves to.
 //!
-//! A deferred provider is what `ctx.targets.provide` declares with an
+//! A deferred provider is what `ctx.targets.provide` declares with a
 //! `generate.Import`: it provides whatever that import resolves to, resolved
 //! in the scope of the directory that declared it, so the same for every
 //! importer. The core resolves it with its own fixed chain, not the

@@ -575,7 +575,7 @@ impl<'v> StarlarkValue<'v> for Rule {
 
 #[starlark_module]
 fn rule_methods(registry: &mut MethodsBuilder) {
-    /// The value of attribute `key`: a plain value when it is a literal, an
+    /// The value of attribute `key`: a plain value when it is a literal, a
     /// `generate.Expr` otherwise, or `default` when the rule has no such
     /// attribute.
     fn attr<'v>(

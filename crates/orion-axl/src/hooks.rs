@@ -500,7 +500,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
         crate::fs::list_dir(&ConfigureContext::of(this).host, rel, heap)
     }
 
-    /// The BUILD file at `path`, relative to the repository root, as an
+    /// The BUILD file at `path`, relative to the repository root, as a
     /// `generate.BuildFile`, or None when there is no such file or it does not
     /// parse.
     fn read_build_file<'v>(

@@ -238,7 +238,7 @@ lookup, merge, `# keep`, `map_kind`, load fixing, and parsing, formatting and ed
 AXL holds policy:
 
 - **Languages**, as extensions.
-- **The pipeline driver.** Rust exposes each stage below as a primitive of an
+- **The pipeline driver.** Rust exposes each stage below as a primitive of a
   `generate.Run` (walk, configure, extract, generate, merge, index, lazy visits,
   resolve, emit, and the lifecycle callbacks), each parallel inside. One AXL
   function composes them: `fix_update` of `@aspect//generate/driver.axl`, so the whole flow
@@ -1461,7 +1461,7 @@ A module declares its languages in its `MODULE.aspect`, and `aspect generate` ru
 those of the root module and of every module the CLI loads:
 
 ```python
-use_generate_language("orion/go.axl", "go", "proto")
+use_generate_language("tools/go.axl", "go", "proto")
 ```
 
 They run in the **run order**, which decides where new rules land in a BUILD file,
@@ -1593,7 +1593,7 @@ when it changes.
   - ancestor contributions, read by ancestors.
 
 - Every callback takes a `ctx`; `imports` and `resolve` take the rule too, `skip`
-  and `fallback` the `generate.Import`, and `find` the language asking and an
+  and `fallback` the `generate.Import`, and `find` the language asking and a
   `generate.ImportSpec`.
 - A callback that fails is a critical error: the run fails and writes nothing.
 
@@ -1970,7 +1970,7 @@ expression inside parentheses) and `.keep`
     [Index and resolve](#index-and-resolve)), as `generate.FindResult`s with `.lacks`,
     the file, and `.lacks_in`, those attributes, each a struct of `attr`, `kept_by`
     (`"attr"`, `"rule"` or `"value"`, as `rule.ownership` says, or None when the
-    kind does not merge the attribute) and `value`, the merged value as an
+    kind does not merge the attribute) and `value`, the merged value as a
     `generate.Expr`. JS reports an import of such a file, saying why the rule lacks
     it, rather than resolving it to the raw file;
   - `ctx.finders(lang, imp, provider = None)`: what the `find` callbacks of the
@@ -1995,7 +1995,7 @@ expression inside parentheses) and `.keep`
 **`on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)`**
 
 - Run once per run, every language's in run order: before the walk, before
-  resolution, and after the files are emitted (not when the run failed). `ctx` is an
+  resolution, and after the files are emitted (not when the run failed). `ctx` is a
   `generate.LifecycleContext` with `.config`, the language's root directive values, and
   `.failing`, the messages of the errors of severity `failing` the language has
   reported so far, in run order (see [Errors](#errors)).
@@ -3324,8 +3324,7 @@ finding that shows one of the differences below.
   `orion-regressions/orion_duplicate_rule_names_fresh`; the boundary, settled by the
   reference, is `orion-regressions/orion_duplicate_rule_names`, where each rule merges
   into a renamed one and both leave the file as it is. The reference behaviour is
-  Gazelle's merge, which rules_python's generation reaches; nothing is filed upstream
-  before launch. Upstream: none filed yet.
+  Gazelle's merge, which rules_python's generation reaches. Upstream: none filed yet.
 - **A generated rule is indexed and resolved by the language that generated it.**
   Gazelle v2's meta-resolver hands a generated rule to the language that generated
   it, with the kind one `map_kind` step before the rule's, and Orion's core does the
