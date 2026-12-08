@@ -34,7 +34,9 @@ do the same for one task, keyed by task kind ("lint") or command path
             "lint": {"verdict": "{{ glyph }} lint {{ verb }}{{ timing }}"},
         }
 
-The default, `full`, reads the same on a terminal and in a plain CI log:
+`docs/axl.md` §20 shows each built-in preset, with samples and the log
+groups it opens on CI. The default, `full`, reads the same on a terminal
+and in a plain CI log:
 
     ▸ Running build task
 
@@ -78,7 +80,7 @@ phase's title alone, a task's own section's title, and the outcome,
 `✓ Passed` or `✗ Failed`. `emoji` takes the same titles on GitHub Actions,
 which shows no shortcodes, and the same outcome on Buildkite; there its
 header and sections lead with an emoji (`--- :aspect: Running <task>`,
-`--- 🔨 Build`, `--- :aspect: Setup` for a phase without one,
+`--- 🔨 Build`, `--- :aspect: <Title>` for a phase without one,
 `--- :rocket: Runner metadata` for a section with an icon). No built-in
 preset marks a verdict with anything but `✓` (passed or flagged), `✗`
 (failed) or `■` (cancelled). A phase's first update is no part
@@ -202,12 +204,12 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` on a terminal is the arrow layout, with an emoji on the header
-and phase lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s glyph on the
-verdict (`→ ✗ Failed`), and a phase's updates, its first included, as
-`→ …` lines under its heading (`→ Building`); on Buildkite its header and
-sections lead with an emoji, the header with `:aspect:`, and on GitHub
-Actions its groups take the titles every preset shares.
+`emoji` on a terminal is the arrow layout, with an emoji on the header,
+phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s
+glyph on the verdict (`→ ✗ Failed`), and a phase's updates, its first
+included, as `→ …` lines under its heading (`→ Building`); on Buildkite
+its header and sections lead with an emoji, the header with `:aspect:`,
+and on GitHub Actions its groups take the titles every preset shares.
 
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
@@ -554,28 +556,21 @@ Console = feature(
         # says what replaced it, on the command line and in config.axl alike.
         "template_preset": args.string(
             default = "full",
-            description = "Built-in terminal layout: 'full' (the banner, the header, each phase's " +
-                          "heading and its updates, and the verdict with its phase breakdown, " +
-                          "without emojis; default), 'emoji' (the arrow layout, with an emoji " +
-                          "on the header and phase lines and a task's `ctx.console.icon` icons), " +
-                          "'compact' (the verdict alone, on one line with no phase breakdown), 'agent' (compact without " +
-                          "emojis; the default under a coding agent unless this is set on the " +
-                          "command line or in config.axl), 'answer' (the banner, and the verdict and " +
-                          "end-of-run tips only when the run doesn't pass: for a small task whose " +
-                          "output is its answer), or 'bare' (nothing; the exit " +
-                          "code, the task's own output and Bazel's console carry the result). 'compact', " +
-                          "'agent', 'answer' and 'bare' also hide detail lines; see `verbose`. On CI " +
-                          "a non-blank header, phase, outcome or section line also opens the log group " +
-                          "it titles (on Buildkite unless `buildkite_groups` is False; a folded phase " +
-                          "and a section on GitHub Actions with `github_groups`), and a blank one " +
-                          "prints nothing and opens nothing: 'full', 'compact' and 'agent' title " +
-                          "their groups alike (the titles of 'full', with no emoji or shortcode; " +
-                          "a phase's first update is no part of its title), as 'emoji' does on " +
-                          "GitHub Actions, its Buildkite titles leading with an emoji (`:aspect:` " +
-                          "on the header); 'bare' opens none, and " +
-                          "'answer' only the outcome's, when " +
-                          "the run doesn't pass. A phase that " +
-                          "shows expanded and the outcome open expanded (+++) on Buildkite. " +
+            description = "Built-in layout of the lines Aspect prints around a task, never of the " +
+                          "task's own output, Bazel's console or stdout: 'full' (the banner, the " +
+                          "header, each phase's heading and updates, and the verdict with its phase " +
+                          "breakdown; default), 'emoji' (full's lines as arrows, with an emoji on the " +
+                          "header, phase, breakdown and tip lines and a task's `ctx.console.icon` " +
+                          "icons), " +
+                          "'compact' (the verdict alone, on one line), 'agent' (compact without " +
+                          "the verdict's mark; the default under a coding agent unless this is set " +
+                          "on the command line or in config.axl), 'answer' (for a task whose output is its " +
+                          "answer: the banner, plus the verdict and end-of-run tips only when the run " +
+                          "doesn't pass) or 'bare' (no banner, header, phase, progress or verdict " +
+                          "lines; tips and INFO, WARNING and ERROR lines still print). All but 'full' " +
+                          "and 'emoji' hide detail lines; see `verbose`. Samples, and the log groups " +
+                          "each opens on CI: docs/axl.md §20 " +
+                          "(https://github.com/aspect-build/aspect-cli/blob/main/docs/axl.md). " +
                           TASK_PRESET_PRECEDENCE + " Set in a config.axl, it beats the " +
                           "preset a task declares (`task(console_template_preset = ...)`), unless " +
                           "the task pins it.",
@@ -628,7 +623,7 @@ Console = feature(
             description = "Whether detail lines print: the INFO asides a reader can do without, " +
                           "such as timings and filter counts. 'auto' (default) leaves it to the " +
                           "task's preset: shown under 'full' and 'emoji', hidden under 'compact', " +
-                          "'agent' and 'bare'. 'true' (or a bare --console:verbose) and 'false' " +
+                          "'agent', 'answer' and 'bare'. 'true' (or a bare --console:verbose) and 'false' " +
                           "force them on or off, and 'debug' also prints DEBUG lines; config.axl " +
                           "may also assign True or False. ASPECT_VERBOSE takes the same values and " +
                           "beats config.axl but not the command line; ASPECT_DEBUG=1 means " +

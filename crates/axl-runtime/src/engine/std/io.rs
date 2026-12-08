@@ -94,8 +94,8 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
 
     /// Whether detail lines print: the `INFO:` asides a reader can do
     /// without. The `Console` feature decides for the running task: its preset
-    /// (shown under `full` and `emoji`, hidden under `compact`, `agent` and
-    /// `bare`) unless a verbose level overrides it: the `verbose` arg on the
+    /// (shown under `full` and `emoji`, hidden under `compact`, `agent`,
+    /// `answer` and `bare`) unless a verbose level overrides it: the `verbose` arg on the
     /// command line, `ASPECT_DEBUG` / `ASPECT_VERBOSE`, the arg in a
     /// `config.axl`. True before the console resolves unless the environment
     /// says `false`. `detail()` in `lib/environment.axl` follows it; `info()`
