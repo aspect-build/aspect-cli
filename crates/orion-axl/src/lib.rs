@@ -1,7 +1,8 @@
 //! AXL bindings for Orion, the native BUILD file generation behind
-//! `aspect generate`: the `generate` namespace languages are written against, the Rust-side [`LanguageSpec`] the
-//! core reads from a loaded extension, and the calling convention that runs an
-//! extension's callbacks on worker threads.
+//! `aspect generate`: the `generate` namespace languages are written against,
+//! the Rust-side [`LanguageSpec`] the core reads from a loaded extension, and
+//! the calling convention that runs an extension's callbacks on worker
+//! threads.
 //!
 //! - [`namespace`] registers `generate.language`, `generate.kind`,
 //!   `generate.directive.*`, `generate.match.*`, `generate.extract.*`, the placeholder

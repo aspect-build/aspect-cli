@@ -15,8 +15,9 @@
 //!
 //! Nothing else: the rest of `@aspect//` is task code, as are `@std//` and
 //! `@bazel//`, and a language reaches no other module's files
-//! ([`library_target`] says which). Nothing may leave the module root. The frozen modules are then shared by
-//! every worker thread that calls a callback (see [`crate::generate`]), which is
+//! ([`library_target`] says which). Nothing may leave the module root. The
+//! frozen modules are then shared by every worker thread that calls a
+//! callback (see [`crate::generate`]), which is
 //! why extension code can hold no state of its own: what a module computes at
 //! load time is frozen, and a callback that tries to change it fails.
 //!

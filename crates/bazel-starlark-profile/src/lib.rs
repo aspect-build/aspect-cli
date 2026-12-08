@@ -17,9 +17,9 @@
 //!   profiles; this crate's tests check that it is up to date.
 //!
 //! Profile files are evaluated with AXL's dialect and base globals
-//! ([`axl_types::base`]), and nothing else: they are data, and may load only the builtin profile files, by their
-//! `@aspect//starlark_format/` paths as the CLI loads them, and files next to
-//! them.
+//! ([`axl_types::base`]), and nothing else: they are data, and may load only
+//! the builtin profile files, by their `@aspect//starlark_format/` paths as the
+//! CLI loads them, and files next to them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

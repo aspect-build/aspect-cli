@@ -4,12 +4,13 @@
 //! `use_generate_language` (see
 //! [`crate::engine::store::Env::generate_languages`]), in run order: the root
 //! `MODULE.aspect`'s `generate_language_order`, or declaration order without
-//! one ([`crate::module::Mod::generate_languages`]),
-//! and runs orion-core's pipeline with them over the repository, from the
-//! process's working directory: the AXL driver `fix_update` of
-//! `@aspect//generate/driver.axl`, or a driver of the repository's own. BUILD files
-//! format with the AXL formatting profile the task passes, converted once
-//! before the run, unless the root BUILD file pins a builtin one. The run's output comes back to the task, which prints it.
+//! one ([`crate::module::Mod::generate_languages`]), and runs orion-core's
+//! pipeline with them over the repository, from the process's working
+//! directory: the AXL driver `fix_update` of `@aspect//generate/driver.axl`,
+//! or a driver of the repository's own. BUILD files format with the AXL
+//! formatting profile the task passes, converted once before the run, unless
+//! the root BUILD file pins a builtin one. The run's output comes back to the
+//! task, which prints it.
 //! `run` starts listing the repository ([`orion_core::Prefetch`]) before it
 //! loads the extensions, so the two overlap.
 //!
