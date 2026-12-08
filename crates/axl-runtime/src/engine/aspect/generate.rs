@@ -573,14 +573,20 @@ const EXTENSION_HOST: &str = "orion";
 /// [`orion_core::gazelle::Migration::extension_files_from`]), that no module
 /// declares, and how to fix it.
 fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String {
-    let rewrite = match files {
-        [file] => format!(
-            "rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to {file})"
+    let (rewrite, remove) = match files {
+        [file] => (
+            format!(
+                "rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to {file})"
+            ),
+            "it",
         ),
-        _ => "rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports)".to_owned(),
+        _ => (
+            "rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports)".to_owned(),
+            "each",
+        ),
     };
     format!(
-        "{target} runs {}, which no module declares: {rewrite}, or remove it from the rule's {from}",
+        "{target} runs {}, which no module declares: {rewrite}, or remove {remove} from the rule's {from}",
         files.join(", ")
     )
 }

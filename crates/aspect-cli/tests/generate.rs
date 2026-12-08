@@ -729,7 +729,7 @@ fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
     ]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs tools/old.axl, root.axl, which no module declares: rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports), or remove it from the rule's extensions\n"),
+        out.contains("ERROR: //:gazelle runs tools/old.axl, root.axl, which no module declares: rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports), or remove each from the rule's extensions\n"),
         "{out}"
     );
     assert!(!out.contains("which no module declares: declare"), "{out}");
