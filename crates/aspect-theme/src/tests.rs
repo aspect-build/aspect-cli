@@ -1149,6 +1149,12 @@ fn merged_roles_merge_each_appearance_role_by_role() {
     let chain = json!({"go.a": "@error", "go.b": "@go.a", "go.c": "@go.b", "info": "@go.a"});
     let merged = merged_roles([chain.as_object().unwrap()]);
     assert_eq!(Value::Object(merged), chain);
+    // A reference to a broken reference is broken too, as `select` has it.
+    let broken = json!({"go.a": "@nope", "go.b": "@go.a"});
+    assert_eq!(
+        Value::Object(merged_roles([broken.as_object().unwrap()])),
+        json!({})
+    );
     // A reference to a role nothing has is none, as `select` reverts it.
     let config_axl = json!({"accent": 1});
     let config_json = json!({"accent": "@nope", "info": "@accent"});
@@ -1171,9 +1177,9 @@ fn select_over_merged_roles_is_select_over_the_layers() {
     // Plugin roles set flat alone, so their references make no cycle and
     // run through no bucket: `go.target` to a colour or a reference to a
     // theme's role, `go.cmd` to anything but a broken reference
-    // (`@go.target` among it), and
-    // `go.chain` to `@go.cmd`, so a reference may reach a theme's role three
-    // steps on.
+    // (`@go.target` only once a layer so far set `go.target`), and
+    // `go.chain` to `@go.cmd`, so a reference may reach a theme's role
+    // three steps on.
     let roles = [
         "error",
         "accent",

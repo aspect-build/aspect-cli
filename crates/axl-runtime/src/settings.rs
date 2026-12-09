@@ -618,7 +618,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                 return;
             }
         };
-        let shape = Some(crate::config_json::break_in(&object, read_key));
+        let shape = Some(crate::config_json::shape_break(&object, read_key));
         if key.kind == Kind::List {
             match crate::user_config::silence_of(&object, path) {
                 Ok((ids, bad, set)) => {

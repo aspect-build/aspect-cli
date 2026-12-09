@@ -102,7 +102,7 @@ static SNAPSHOTS: Mutex<Option<HashMap<PathBuf, Loaded>>> = Mutex::new(None);
 /// read it ([`parse_from_disk`]); see the module docs for when it is read again.
 pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
     if !caching() {
-        return parse_from_disk(path);
+        return parse_from_disk(path).map_err(|e| e.text);
     }
     let key = snapshot_key(path);
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,7 +110,7 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
         .get_or_insert_with(HashMap::new)
         .entry(key)
         .or_insert_with(|| {
-            let loaded = parse_from_disk(path);
+            let loaded = parse_from_disk(path).map_err(|e| e.text);
             READS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -144,7 +144,7 @@ pub(crate) enum ShapeBreak {
 
 /// A warning about a `config.json`, kept for [`flush_warnings`] to print:
 /// the file, its words, and for one about a shape no reader can read,
-/// where it breaks ([`break_in`]), so a write that fails on that shape
+/// where it breaks ([`shape_break`]), so a write that fails on that shape
 /// says it once ([`write_error`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Warning {
@@ -219,22 +219,22 @@ pub(crate) fn write_error(error: &anyhow::Error, run_file: bool) -> String {
     }
 }
 
-/// The `config.json` at `path` that cannot be read at all (`why`), in
+/// The `config.json` at `path` that cannot be read at all (`kind`), in
 /// brief, for an error that refers back to the warning that said it in
 /// full: it `cannot be read`, `is not valid JSON`, or `is not a JSON
 /// object`.
-pub(crate) fn file_brief(path: &Path, why: Unreadable) -> String {
-    let why = match why {
-        Unreadable::Io => "cannot be read",
-        Unreadable::NotJson => "is not valid JSON",
-        Unreadable::NotObject => "is not a JSON object",
+pub(crate) fn file_brief(path: &Path, kind: LoadFailure) -> String {
+    let why = match kind {
+        LoadFailure::Unreadable => "cannot be read",
+        LoadFailure::NotJson => "is not valid JSON",
+        LoadFailure::NotObject => "is not a JSON object",
     };
     format!("{} {why}", tilde(path))
 }
 
-/// Where a shape breaks ([`break_in`], [`break_at`]) as a warning names
-/// it: `"settings"` for [`ShapeBreak::File`] (the file's own errors name
-/// the file alone), else the setting spelled.
+/// Where a shape breaks, as a write's brief error names it: `"settings"`
+/// for [`ShapeBreak::File`] (a file that cannot be read at all is briefed
+/// by [`file_brief`] instead), else the setting spelled.
 pub(crate) fn shape_spelled(shape: &ShapeBreak) -> String {
     match shape {
         ShapeBreak::File => "\"settings\"".to_owned(),
@@ -246,7 +246,7 @@ pub(crate) fn shape_spelled(shape: &ShapeBreak) -> String {
 /// `"settings"`), for a [`Warning`]: [`ShapeBreak::File`] for `"settings"`
 /// itself, else the step that is not an object, or `key` when its own value
 /// is wrong.
-pub(crate) fn break_in(object: &Object, key: &str) -> ShapeBreak {
+pub(crate) fn shape_break(object: &Object, key: &str) -> ShapeBreak {
     let Some(serde_json::Value::Object(mut here)) = object.get("settings").cloned() else {
         return ShapeBreak::File;
     };
@@ -517,40 +517,36 @@ fn caching() -> bool {
     true
 }
 
-/// The top-level object of the `config.json` at `path`, read from disk now:
-/// `None` when there is no such file, empty for a file of only whitespace.
-/// Else why not, naming the file and no key, so every reader of the file
-/// words it alike: it cannot be read, is not JSON (saying so when it starts
-/// with a byte order mark or holds a comment, which JSON allows neither),
-/// or is not an object. Readers go through [`snapshot`]; a writer reads
-/// with this, under its lock.
-pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, String> {
-    load_from_disk(path).map_err(|e| e.text)
-}
-
-/// Why a `config.json` cannot be read at all, for a write's brief error
-/// ([`file_brief`]).
+/// Why a `config.json` cannot be read at all ([`LoadError`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unreadable {
+pub(crate) enum LoadFailure {
     /// The file cannot be read.
-    Io,
+    Unreadable,
     /// It is not JSON.
     NotJson,
     /// It is JSON, but no object.
     NotObject,
 }
 
-/// [`parse_from_disk`]'s failure: why, and its words.
+/// Why [`parse_from_disk`] read no object: the kind, for a write's brief
+/// error ([`file_brief`]), and the words every reader of the file shares.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LoadError {
-    pub why: Unreadable,
+    pub kind: LoadFailure,
     pub text: String,
 }
 
-/// [`parse_from_disk`], its failure with why ([`LoadError`]).
-pub(crate) fn load_from_disk(path: &Path) -> Result<Option<Object>, LoadError> {
-    let fail = |why, text| LoadError { why, text };
-    let Some(text) = read(path).map_err(|e| fail(Unreadable::Io, e.to_string()))? else {
+/// The top-level object of the `config.json` at `path`, read from disk now:
+/// `None` when there is no such file, empty for a file of only whitespace.
+/// Else why not ([`LoadError`]): the file cannot be read, is not JSON
+/// (saying so when it starts with a byte order mark or holds a comment,
+/// which JSON allows neither), or is not an object, worded with the file
+/// named and no key, so every reader of the file words it alike. Readers
+/// go through [`snapshot`], which keeps the words; a writer reads with
+/// this, under its lock, and briefs a failure by its kind.
+pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, LoadError> {
+    let fail = |kind, text| LoadError { kind, text };
+    let Some(text) = read(path).map_err(|e| fail(LoadFailure::Unreadable, e.to_string()))? else {
         return Ok(None);
     };
     if text.trim().is_empty() {
@@ -559,7 +555,7 @@ pub(crate) fn load_from_disk(path: &Path) -> Result<Option<Object>, LoadError> {
     match serde_json::from_str(&text) {
         Ok(serde_json::Value::Object(object)) => Ok(Some(object)),
         Ok(_) => Err(fail(
-            Unreadable::NotObject,
+            LoadFailure::NotObject,
             format!("{} is not a JSON object", tilde(path)),
         )),
         Err(e) => {
@@ -574,7 +570,7 @@ pub(crate) fn load_from_disk(path: &Path) -> Result<Option<Object>, LoadError> {
                 ""
             };
             Err(fail(
-                Unreadable::NotJson,
+                LoadFailure::NotJson,
                 format!("failed to parse {}{why}: {e}", tilde(path)),
             ))
         }
@@ -753,7 +749,7 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
                 TuiMode::Off,
                 Some(Warning {
                     path: path.to_path_buf(),
-                    breaks_at: Some(break_in(&json, "console.tui")),
+                    breaks_at: Some(shape_break(&json, "console.tui")),
                     text: format!("{} {e}; ignoring it", tilde(path)),
                 }),
             );
@@ -780,10 +776,10 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
 }
 
 /// Where the `config.json` at `path` breaks on the way to `key`
-/// ([`break_in`]), [`ShapeBreak::File`] when the file itself cannot be read.
-pub(crate) fn break_at(path: &Path, key: &str) -> ShapeBreak {
+/// ([`shape_break`]), [`ShapeBreak::File`] when the file itself cannot be read.
+pub(crate) fn file_shape_break(path: &Path, key: &str) -> ShapeBreak {
     match snapshot(path) {
-        Ok(Some(object)) => break_in(&object, key),
+        Ok(Some(object)) => shape_break(&object, key),
         _ => ShapeBreak::File,
     }
 }
@@ -1019,15 +1015,15 @@ mod tests {
             );
         }
         std::fs::write(&path, "\u{feff}{}").unwrap();
-        let err = parse_from_disk(&path).unwrap_err();
+        let err = parse_from_disk(&path).unwrap_err().text;
         assert!(err.contains("byte order mark"), "{err}");
         std::fs::write(&path, "{\n  // mine\n  \"deployments\": {}\n}").unwrap();
-        let err = parse_from_disk(&path).unwrap_err();
+        let err = parse_from_disk(&path).unwrap_err().text;
         assert!(err.contains("holds a comment"), "{err}");
         std::fs::write(&path, r#"{"x": "https://x"}"#).unwrap();
         assert!(parse_from_disk(&path).is_ok(), "a URL is no comment");
         std::fs::write(&path, "{").unwrap();
-        let err = parse_from_disk(&path).unwrap_err();
+        let err = parse_from_disk(&path).unwrap_err().text;
         assert!(
             !err.contains("comment") && !err.contains("byte order"),
             "{err}"
@@ -1434,7 +1430,7 @@ mod tests {
         std::fs::write(&path, "{").unwrap();
         assert_eq!(
             theme(&path).unwrap_err(),
-            parse_from_disk(&path).unwrap_err()
+            parse_from_disk(&path).unwrap_err().text
         );
         std::fs::write(&path, " \n").unwrap();
         assert_eq!(theme(&path), Ok(ThemeKeys::default()), "only whitespace");

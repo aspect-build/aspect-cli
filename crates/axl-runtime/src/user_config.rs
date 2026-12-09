@@ -89,12 +89,12 @@ fn update_warning(
         refuse(&target, &meta, None)?;
     }
     // From disk, never the run's snapshot: a concurrent edit is kept.
-    let mut object = crate::config_json::load_from_disk(&target)
+    let mut object = crate::config_json::parse_from_disk(&target)
         .map_err(|e| crate::config_json::ShapeError {
             path: path.to_path_buf(),
             breaks_at: crate::config_json::ShapeBreak::File,
             full: format!("{}; nothing written", e.text),
-            brief: crate::config_json::file_brief(path, e.why),
+            brief: crate::config_json::file_brief(path, e.kind),
         })?
         .unwrap_or_default();
     if !change(&mut object)? {
@@ -157,7 +157,7 @@ pub(crate) fn update_setting(
     update_locked_by(path, lock_of, |object| {
         let current = crate::config_json::setting(object, key)
             .map_err(|e| {
-                let breaks_at = crate::config_json::break_in(object, key);
+                let breaks_at = crate::config_json::shape_break(object, key);
                 crate::config_json::ShapeError {
                     path: path.to_path_buf(),
                     full: format!("{} {e}; nothing written", crate::config_json::tilde(path)),
@@ -432,7 +432,7 @@ pub(crate) fn config_silence(user: Option<&Path>, repo: Option<&Path>) -> Config
             }
             Err(e) => {
                 warnings.push(warning(
-                    Some(crate::config_json::break_at(path, SILENCE)),
+                    Some(crate::config_json::file_shape_break(path, SILENCE)),
                     format!("{e}; ignoring it"),
                 ));
                 Vec::new()
