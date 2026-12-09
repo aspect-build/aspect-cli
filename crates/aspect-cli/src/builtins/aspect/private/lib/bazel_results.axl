@@ -70,7 +70,7 @@ load(
     "build_bazel_command",
     "flavor_allows",
     "print_repro_and_fix",
-    "repro_fix_field",
+    "repro_fix_command_field",
     "repro_prefix",
     "whole_run_commands",
 )
@@ -1312,9 +1312,9 @@ def repro_by_target(repro_commands):
     """
     out = {}
     for c in repro_commands or []:
-        tgt = repro_fix_field(c, "target")
+        tgt = repro_fix_command_field(c, "target")
         if tgt:
-            out.setdefault(tgt, []).append({"command": repro_fix_field(c, "command"), "description": repro_fix_field(c, "description")})
+            out.setdefault(tgt, []).append({"command": repro_fix_command_field(c, "command"), "description": repro_fix_command_field(c, "description")})
     return out
 
 # Above this many failing labels, collapse to a common-root pattern rather than

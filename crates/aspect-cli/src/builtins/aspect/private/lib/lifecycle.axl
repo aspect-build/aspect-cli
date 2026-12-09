@@ -237,8 +237,9 @@ ReproFixInfo = record(
     command = field(str),
     description = field(str),
     slug = field(str),
-    # The failing label a per-failure entry reproduces, "" for a whole-run
-    # entry (`ReproFixCommand.target`).
+    # The failing label a per-failure entry reproduces, one of
+    # `failed_targets`, or "" for a whole-run entry (`ReproFixCommand.target`).
+    # `targets` below holds the user's patterns instead.
     target = field(str, default = ""),
 
     # Status the task is about to emit (`running`/`failing` mid-task,
