@@ -2812,9 +2812,10 @@ const SECRET_NOT_FOUND: &str = ": 404 Not Found";
 /// (traced); callers fall through to the "not authenticated" path rather than
 /// surface either. One still running at `deadline` is killed, and that is an
 /// error, as is output that has not ended by then (a process the agent left
-/// running holds it open). Its stdout and stderr are read on threads as it
-/// runs ([`read_to_end_on_thread`]), so neither a long value nor a long log
-/// (its debug output, say) can fill a pipe and stall it.
+/// running holds it open), or a value that is not UTF-8. Its stdout and
+/// stderr are read on threads as it runs ([`read_to_end_on_thread`]), so
+/// neither a long value nor a long log (its debug output, say) can fill a pipe
+/// and stall it.
 fn buildkite_secret(
     agent: &std::ffi::OsStr,
     var: &str,
@@ -12309,6 +12310,28 @@ mod tests {
             buildkite_secret(missing.as_os_str(), "ASPECT_API_TOKEN", deadline()).unwrap(),
             SecretRead::Unread,
             "no agent"
+        );
+    }
+
+    /// A value that is not UTF-8 is an error naming the step, which does not
+    /// echo the value.
+    #[test]
+    fn a_secret_that_is_not_utf8_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = fake_agent(dir.path(), "printf 'id:\\377secret'");
+
+        let error = buildkite_secret(
+            agent.as_os_str(),
+            "ASPECT_API_TOKEN",
+            Deadline::after(Duration::from_secs(5)),
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert_eq!(
+            error,
+            "reading ASPECT_API_TOKEN from the Buildkite secret store: invalid utf-8 sequence \
+             of 1 bytes from index 3"
         );
     }
 

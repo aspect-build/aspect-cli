@@ -6,7 +6,7 @@
 //!
 //! A file per key in a directory of this user's under the temp dir ([`dir`]),
 //! which is used only while this user owns it, no one else can enter it, and
-//! no other user can replace it in the temp dir.
+//! no directory above it lets another user replace it ([`private_dir`]).
 //! A file holds the exchanged token, short-lived, or that the job defines no
 //! token, never the API token itself, and is written `0600` under an exclusive
 //! `flock` of its own ([`lock`]): the first process holds it over its lookup,
@@ -43,20 +43,27 @@ pub(super) fn dir() -> Option<PathBuf> {
 
 /// `aspect-api-tokens-<uid>` under `parent`, made `0700` if missing, when it
 /// is a directory, not a link, that this user owns and no one else can enter.
-/// Files in it are opened by path, so `parent` must not let another user
-/// rename it and put their own in its place: it is owned by this user or
-/// root, and is writable by no one else unless it is sticky, as `/tmp` is.
+/// Files in it are opened by path, so no directory on that path may let
+/// another user rename what is in it and put their own in its place: `parent`,
+/// resolved to its real path, is owned by this user or root, and it and every
+/// directory above it are writable by no one else unless sticky, as `/tmp` is.
+/// The directories above are not held to an owner, since a user namespace (a
+/// sandbox's) shows root's as owned by no one it knows.
 #[cfg(unix)]
 fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = uid();
-    let meta = fs::metadata(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
-    if others_write || (meta.uid() != uid && meta.uid() != 0) {
-        return Err(format!(
-            "{} lets another user replace what is in it",
-            parent.display()
-        ));
+    let parent = fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    for ancestor in parent.ancestors() {
+        let meta = fs::metadata(ancestor).map_err(|e| format!("{}: {e}", ancestor.display()))?;
+        let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
+        let others_own = ancestor == parent && meta.uid() != uid && meta.uid() != 0;
+        if others_write || others_own {
+            return Err(format!(
+                "{} lets another user replace what is in it",
+                ancestor.display()
+            ));
+        }
     }
     let dir = parent.join(format!("aspect-api-tokens-{uid}"));
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
@@ -257,6 +264,27 @@ mod tests {
 
         fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o1777)).unwrap();
         assert!(private_dir(parent.path()).is_ok());
+    }
+
+    /// A temp dir under a directory another user could rename it in is
+    /// refused too, whether named directly or through a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_temp_dir_under_one_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let above = tempfile::tempdir().unwrap();
+        let parent = above.path().join("tmp");
+        fs::create_dir(&parent).unwrap();
+        let link = tempfile::tempdir().unwrap();
+        let linked = link.path().join("tmp");
+        std::os::unix::fs::symlink(&parent, &linked).unwrap();
+        assert!(private_dir(&linked).is_ok());
+
+        fs::set_permissions(above.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        for named in [&parent, &linked] {
+            let refused = private_dir(named).unwrap_err();
+            assert!(refused.contains("another user"), "{refused}");
+        }
     }
 
     #[cfg(unix)]
