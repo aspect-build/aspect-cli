@@ -719,7 +719,7 @@ KEYS = [
     _documented("Esc  q", "clear the filter; then the pane", "Workspaces", shown = _workspaces_open),
     _documented("^C", "the pane", "Workspaces", shown = _workspaces_open),
     _key(["tab", "shift-tab", "left", "right"], _bar_closed, _k_tab_cycle, help = ("← →  Tab ⇧Tab", "the previous or next tab: console, failures, metrics, details, tips (or click one); ← → stop at the ends, Tab and ⇧Tab go round"), group = "Screen"),
-    _key(["up", "k", "down", "j", "s"], _tips_listed, _k_tips, help = ("s", "in Tips, ↑↓ choose a tip and s silences it on this machine, or undoes it"), group = "Failures", shown = lambda s: s.get("tab") == "tips" or _tips_count(s) > 0),
+    _key(["up", "k", "down", "j", "s"], _tips_listed, _k_tips, help = ("s", "in Tips, ↑↓ choose a tip and s silences it for you, or undoes it"), group = "Failures", shown = lambda s: s.get("tab") == "tips" or _tips_count(s) > 0),
     _key(["wheel-up", "wheel-down"], _over_actions, _k_actions_wheel),
     _key(["<", ">"], lambda s: s.get("tab") in _PICKED_TABS and s["view"] == None, _k_pick_build, help = ("<  >", "in Metrics and Details, the previous or next build"), group = "Screen", shown = lambda s: len(s.get("builds", [])) > 0),
     _key(["g", "home", "G", "end", "up", "k", "wheel-up", "down", "j", "wheel-down", "pageup", "pagedown", "b", " ", "u", "d"], _in_list_tab, _k_tab_scroll),

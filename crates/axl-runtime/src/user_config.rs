@@ -1,24 +1,35 @@
-//! Writing the user's `~/.aspect/config.json`, and the `tips` object of it
-//! and of a repository's `.aspect/config.json`.
+//! Writing a `config.json`: the user's `~/.aspect/config.json`, or a
+//! repository's `.aspect/config.json` (`aspect settings --repo`), and the
+//! `tips.silence` setting of both.
 //!
-//! [`update`] is the user's file's one writer (`aspect auth` and the tips
-//! silences both go through it). It runs a read-modify-write while holding an
-//! exclusive `flock` of a lock file beside the config as named
-//! (`.config.json.lock` in `~/.aspect`, also when the config is a symlink),
-//! so concurrent CLIs never lose each other's changes. Where no lock can be
-//! taken (some NFS and FUSE homes) it writes without one, with a warning once
-//! when that write succeeds; on Windows it takes none. It writes a temp file
-//! beside the config and renames it over, then syncs the directory, keeping
-//! the file's mode and every key the change does not touch. The JSON is
-//! rewritten with two-space indents, the keys in their order. A symlinked
-//! file, dangling or not, is written through to its target. A file that is
-//! read-only, owned by another user (the rename would replace it with one of
-//! this user's) or not a JSON object is refused; an empty file is `{}`.
+//! [`update`] is the one writer (`aspect auth` and `aspect settings` both go
+//! through it). It runs a read-modify-write while holding an exclusive
+//! `flock` of a lock file beside the config as named (`.config.json.lock` in
+//! `~/.aspect`, also when the config is a symlink), so concurrent CLIs never
+//! lose each other's changes; a repository's file is written under the
+//! user's lock ([`update_locked_by`]), which leaves no lock file in the
+//! checkout. Where no lock can be taken (some NFS and FUSE homes) it writes
+//! without one, with a warning once when that write succeeds; on Windows it
+//! takes none. It writes a temp file beside the config and renames it over,
+//! then syncs the directory, keeping the file's mode and every key the change
+//! does not touch. The JSON is rewritten with two-space indents, the keys in
+//! their order. A symlinked file, dangling or not, is written through to its
+//! target. A file that is read-only, owned by another user (the rename would
+//! replace it with one of this user's) or not a JSON object is refused; an
+//! empty file is `{}`.
 //!
-//! `tips` is an object, so it can grow: `{"tips": {"silence": ["<id>", ...]}}`
-//! silences those tips. Both the user's file and a repository's may set it,
-//! and their lists join a task's `--tips:silence` and its `config.axl`'s
-//! ([`config_silence`]); the writer changes the user's only.
+//! [`update_setting`] writes one setting under `"settings"` and removes its
+//! top-level copy, the legacy spelling still read
+//! (`crate::config_json::setting`), so the file holds one value;
+//! [`edit_list`] joins a top-level list that `"settings"` shadows into the
+//! one it writes. Where no lock can be taken, or the folder of another
+//! file's lock cannot be made (a repository's file under the user's lock),
+//! the write goes on without it, with the warning; for the user's own file,
+//! a folder that cannot be made is an error.
+//! `tips.silence` is a list of tip ids: `{"settings": {"tips": {"silence":
+//! ["<id>", ...]}}}` silences those tips. Both the user's file and a
+//! repository's may set it, and their lists join a task's `--tips:silence`
+//! and its `config.axl`'s ([`config_silence`]).
 
 use std::fs;
 use std::io::Write;
@@ -36,29 +47,43 @@ pub(crate) fn update(
     path: &Path,
     change: impl FnOnce(&mut Map<String, Value>) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
-    update_warning(path, change, |w| {
+    update_locked_by(path, path, change)
+}
+
+/// [`update`], under the lock of the config at `lock_of` rather than
+/// `path`'s own.
+pub(crate) fn update_locked_by(
+    path: &Path,
+    lock_of: &Path,
+    change: impl FnOnce(&mut Map<String, Value>) -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    update_warning(path, lock_of, change, |w| {
         if crate::config_json::first_time(w) {
             crate::diag::warn(w)
         }
     })
 }
 
-/// [`update`], handing `warn` what it would warn about: only that it wrote
-/// without a lock, and only once the write succeeded, so a write that fails
-/// says so alone.
+/// [`update_locked_by`], handing `warn` what it would warn about: only that
+/// it wrote without a lock, and only once the write succeeded, so a write
+/// that fails says so alone.
 fn update_warning(
     path: &Path,
+    lock_of: &Path,
     change: impl FnOnce(&mut Map<String, Value>) -> anyhow::Result<bool>,
     warn: impl FnOnce(&str),
 ) -> anyhow::Result<bool> {
     let target = target(path);
     for dir in [path.parent(), target.parent()].into_iter().flatten() {
-        if !dir.as_os_str().is_empty() {
-            fs::create_dir_all(dir)
-                .map_err(|e| anyhow::anyhow!("failed to create {}: {e}", dir.display()))?;
-        }
+        create_dir(dir)?;
     }
-    let (_lock, unlocked) = match lock(path) {
+    // Another file's lock (a repository's file under the user's): its
+    // folder is made where it can be, and otherwise the write goes on
+    // without the lock, as for any lock that cannot be taken.
+    if let Some(dir) = lock_of.parent().filter(|d| Some(*d) != target.parent()) {
+        let _ = create_dir(dir);
+    }
+    let (_lock, unlocked) = match lock(lock_of) {
         Ok(lock) => (Some(lock), None),
         Err(e) => (None, Some(e)),
     };
@@ -78,11 +103,135 @@ fn update_warning(
     if let Some(e) = unlocked {
         warn(&format!(
             "cannot lock {} ({e}), so {} was written without a lock; a concurrent change may be lost",
-            lock_path(path).display(),
+            lock_path(lock_of).display(),
             target.display()
         ));
     }
     Ok(true)
+}
+
+/// Make `dir` and its parents; a dangling symbolic link in the way is
+/// named as one, rather than as a file that exists.
+fn create_dir(dir: &Path) -> anyhow::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| {
+        let dangling = dir
+            .ancestors()
+            .find(|a| fs::symlink_metadata(a).is_ok_and(|m| m.is_symlink()) && !a.exists());
+        match dangling {
+            Some(link) => anyhow::anyhow!(
+                "failed to create {}: {} is a symbolic link to nothing ({})",
+                dir.display(),
+                link.display(),
+                fs::read_link(link)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default()
+            ),
+            None => anyhow::anyhow!("failed to create {}: {e}", dir.display()),
+        }
+    })
+}
+
+/// A setting's value in a `config.json` before a change: under
+/// `"settings"`, and the top-level copy, the legacy spelling, which is
+/// shadowed when both are there.
+pub(crate) struct Current<'a> {
+    pub settings: Option<&'a Value>,
+    pub top_level: Option<&'a Value>,
+}
+
+impl Current<'_> {
+    /// The value the readers see: `"settings"`', else the top level's.
+    pub(crate) fn value(&self) -> Option<&Value> {
+        self.settings.or(self.top_level)
+    }
+}
+
+/// Set the setting `key` (dotted for a nested one, `tips.silence`) of the
+/// `config.json` at `path` to what `change` makes of its values now
+/// ([`Current`]; `None` to remove it), in one
+/// [`update_locked_by`] under `lock_of`'s lock. `Some` is written under
+/// `"settings"`, `None` removes it, and either way the top-level copy is
+/// removed, as is an object that leaves empty. Returns whether the file
+/// changed. Fails, writing nothing, when `change` fails or the file's shape
+/// on the way to `key` is not objects (`crate::config_json::setting`).
+pub(crate) fn update_setting(
+    path: &Path,
+    lock_of: &Path,
+    key: &str,
+    change: impl FnOnce(Current) -> anyhow::Result<Option<Value>>,
+) -> anyhow::Result<bool> {
+    update_locked_by(path, lock_of, |object| {
+        let refused = |e: String| anyhow::anyhow!("{} {e}; not writing it", path.display());
+        let current = crate::config_json::under_settings(object, key)
+            .map_err(refused)?
+            .cloned();
+        let top_value = crate::config_json::top_level(object, key)
+            .map_err(refused)?
+            .cloned();
+        let top = top_value.is_some();
+        let new = change(Current {
+            settings: current.as_ref(),
+            top_level: top_value.as_ref(),
+        })?;
+        if new == current && !top {
+            return Ok(false);
+        }
+        let parts: Vec<&str> = key.split('.').collect();
+        if top {
+            remove(object, &parts);
+        }
+        let settings = object
+            .entry("settings")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(settings) = settings {
+            match new {
+                Some(value) => insert(settings, &parts, value),
+                None => remove(settings, &parts),
+            }
+            if settings.is_empty() {
+                object.shift_remove("settings");
+            }
+        }
+        Ok(true)
+    })
+}
+
+/// Put `value` at `parts` under `object`, making the objects on the way;
+/// each step is an object or missing ([`update_setting`] checked).
+fn insert(object: &mut Map<String, Value>, parts: &[&str], value: Value) {
+    let (last, steps) = parts.split_last().expect("a key has a part");
+    let mut here = object;
+    for step in steps {
+        let next = here
+            .entry(step.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Value::Object(next) = next else {
+            return;
+        };
+        here = next;
+    }
+    here.insert(last.to_string(), value);
+}
+
+/// Remove `parts` from `object`, then each object on the way it leaves
+/// empty, the other keys kept in their order.
+fn remove(object: &mut Map<String, Value>, parts: &[&str]) {
+    let Some((first, rest)) = parts.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        object.shift_remove(*first);
+        return;
+    }
+    if let Some(Value::Object(next)) = object.get_mut(*first) {
+        remove(next, rest);
+        if next.is_empty() {
+            object.shift_remove(*first);
+        }
+    }
 }
 
 /// Why the existing file at `path` (`meta`) must not be replaced by a file
@@ -212,16 +361,34 @@ pub(crate) fn path_or_user(path: Option<&str>) -> anyhow::Result<PathBuf> {
     }
 }
 
-/// The ids in `tips.silence` of the `config.json` at `path`, and a warning
-/// naming the file for each entry that is not a tip id ([`valid_id`]), which
-/// is left out, the rest kept. Empty when the file or a key is missing, else
-/// an error naming the file: the file's own (`crate::config_json::object`),
-/// or that `tips` is not an object or `silence` not a list.
+/// The ids in the `tips.silence` setting of the `config.json` at `path`
+/// (`crate::config_json::setting`), and a warning naming the file for each
+/// entry that is not a tip id ([`valid_id`]), which is left out, the rest
+/// kept. Empty when the file or a key is missing, else an error naming the
+/// file: the file's own (`crate::config_json::object`), or that a step on
+/// the way is not an object or `silence` not a list.
 pub(crate) fn read_silence(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     let Some(object) = crate::config_json::object(path)? else {
         return Ok(Default::default());
     };
-    let entries = silence_list(&object).map_err(|e| format!("{} {e}", path.display()))?;
+    silence_of(&object, path).map(|(ids, warnings, _)| (ids, warnings))
+}
+
+/// [`read_silence`] of the top-level `object` of the `config.json` at
+/// `path`, and where the list is (`None` when the file has none).
+pub(crate) fn silence_of(
+    object: &Map<String, Value>,
+    path: &Path,
+) -> Result<
+    (
+        Vec<String>,
+        Vec<String>,
+        Option<crate::config_json::Spelling>,
+    ),
+    String,
+> {
+    let (entries, spelling) =
+        silence_list(object).map_err(|e| format!("{} {e}", path.display()))?;
     let mut ids = Vec::new();
     let mut warnings = Vec::new();
     for entry in entries {
@@ -233,13 +400,14 @@ pub(crate) fn read_silence(path: &Path) -> Result<(Vec<String>, Vec<String>), St
                     _ => "",
                 };
                 warnings.push(format!(
-                    "{} \"tips\".\"silence\" {entry} is not a tip id, so it silences nothing{hint}",
-                    path.display()
+                    "{} {} {entry} is not a tip id, so it silences nothing{hint}",
+                    path.display(),
+                    spelling.map_or(SILENCE.into(), |s| s.name(SILENCE))
                 ));
             }
         }
     }
-    Ok((ids, warnings))
+    Ok((ids, warnings, spelling))
 }
 
 /// The ids [`read_silence`] reads, its warnings dropped.
@@ -284,20 +452,21 @@ pub(crate) fn config_silence(user: Option<&Path>, repo: Option<&Path>) -> Config
     }
 }
 
-/// `object`'s `tips.silence` entries, as written, or what is wrong with its
-/// shape: `tips` not an object, or `silence` not a list.
-fn silence_list(object: &Map<String, Value>) -> Result<Vec<Value>, String> {
-    let Some(tips) = object.get("tips") else {
-        return Ok(Vec::new());
-    };
-    let Value::Object(tips) = tips else {
-        return Err(format!("\"tips\" must be an object, got {tips}"));
-    };
-    match tips.get("silence") {
-        None => Ok(Vec::new()),
-        Some(Value::Array(entries)) => Ok(entries.clone()),
-        Some(other) => Err(format!(
-            "\"tips\".\"silence\" must be a list of tip ids, got {other}"
+/// The setting that silences tips.
+pub(crate) const SILENCE: &str = "tips.silence";
+
+/// `object`'s `tips.silence` entries, as written, and where they are
+/// (`None` when it has none); or what is wrong with its shape: a step on the
+/// way not an object, or `silence` not a list.
+fn silence_list(
+    object: &Map<String, Value>,
+) -> Result<(Vec<Value>, Option<crate::config_json::Spelling>), String> {
+    match crate::config_json::setting(object, SILENCE)? {
+        None => Ok((Vec::new(), None)),
+        Some((Value::Array(entries), spelling)) => Ok((entries.clone(), Some(spelling))),
+        Some((other, spelling)) => Err(format!(
+            "{} must be a list of tip ids, got {other}",
+            spelling.name(SILENCE)
         )),
     }
 }
@@ -308,11 +477,58 @@ pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c == ',')
 }
 
+/// Add `ids` to (`add`) or remove them from (`!add`) the list setting `key`
+/// of the `config.json` at `path`, in one [`update_setting`] under
+/// `lock_of`'s lock: the list moves under `"settings"`, its top-level copy
+/// dropped, joined into it when `"settings"` has a list too. Returns
+/// whether the file changed: false when each id was already in (or out
+/// of) a list under `"settings"` and there is no top-level copy. Fails,
+/// writing nothing, on a value that is not a list, and on a file whose
+/// shape it cannot keep. Entries the list holds that are of no use are kept
+/// as written: they are the user's to fix, and the reader warns about them.
+pub(crate) fn edit_list(
+    path: &Path,
+    lock_of: &Path,
+    key: &str,
+    ids: &[String],
+    add: bool,
+) -> anyhow::Result<bool> {
+    update_setting(path, lock_of, key, |current| {
+        let mut list = match current.value() {
+            None => Vec::new(),
+            Some(Value::Array(list)) => list.clone(),
+            Some(other) => anyhow::bail!(
+                "{} \"{key}\" must be a list, got {other}; not writing it",
+                path.display()
+            ),
+        };
+        // A top-level list that "settings" shadows joins the one written,
+        // so dropping the top-level spelling loses none of its ids.
+        if current.settings.is_some()
+            && let Some(Value::Array(top)) = current.top_level
+        {
+            for entry in top {
+                if !list.contains(entry) {
+                    list.push(entry.clone());
+                }
+            }
+        }
+        for id in ids {
+            let listed = list.iter().any(|i| i.as_str() == Some(id));
+            if add && !listed {
+                list.push(Value::String(id.clone()));
+            } else if !add && listed {
+                list.retain(|i| i.as_str() != Some(id));
+            }
+        }
+        Ok((!list.is_empty()).then_some(Value::Array(list)))
+    })
+}
+
 /// Add `ids` to (`silence`) or remove them from (`!silence`) `tips.silence`
-/// of the `config.json` at `path`, in one [`update`]. Returns whether the
-/// file changed: false when each id was already in (or out of) the list.
-/// Fails, writing nothing, on any id that is empty or holds whitespace, and
-/// on a `tips` whose shape it cannot keep.
+/// of the `config.json` at `path` ([`edit_list`], under its own lock).
+/// Fails, writing nothing, on any id that is empty or holds whitespace or a
+/// comma, and on a file whose shape it cannot keep.
 pub(crate) fn set_tips_silenced(
     path: &Path,
     ids: &[String],
@@ -321,31 +537,7 @@ pub(crate) fn set_tips_silenced(
     if let Some(bad) = ids.iter().find(|id| !valid_id(id)) {
         anyhow::bail!("{bad:?} is not a tip id; nothing written");
     }
-    update(path, |object| {
-        // Entries that are no tip id are kept as written: they are the
-        // user's to fix, and the reader warns about them.
-        let mut list = silence_list(object)
-            .map_err(|e| anyhow::anyhow!("{} {e}; not writing it", path.display()))?;
-        let before = list.clone();
-        for id in ids {
-            let listed = list.iter().any(|i| i.as_str() == Some(id));
-            if silence && !listed {
-                list.push(Value::String(id.clone()));
-            } else if !silence && listed {
-                list.retain(|i| i.as_str() != Some(id));
-            }
-        }
-        if list == before {
-            return Ok(false);
-        }
-        let tips = object
-            .entry("tips")
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(tips) = tips {
-            tips.insert("silence".into(), Value::Array(list));
-        }
-        Ok(true)
-    })
+    edit_list(path, path, SILENCE, ids, silence)
 }
 
 /// [`set_tips_silenced`] of one id.
@@ -422,8 +614,9 @@ mod tests {
         assert!(set_tip_silenced(&path, "e", true).unwrap());
         assert!(set_tip_silenced(&path, "a", false).unwrap());
         assert_eq!(
-            read_json(&path)["tips"]["silence"],
-            serde_json::json!([1, "", "b c", "x,y", "d", "e"])
+            read_json(&path),
+            serde_json::json!({"settings": {"tips": {"silence": [1, "", "b c", "x,y", "d", "e"]}}}),
+            "moved under settings, the top-level copy dropped"
         );
     }
 
@@ -459,7 +652,7 @@ mod tests {
         assert!(set_tip_silenced(&path, "remote-miss", true).unwrap());
         assert_eq!(
             read_json(&path),
-            serde_json::json!({"tips": {"silence": ["remote-miss"]}})
+            serde_json::json!({"settings": {"tips": {"silence": ["remote-miss"]}}})
         );
     }
 
@@ -502,7 +695,8 @@ mod tests {
             serde_json::json!({
                 "editor": "zed",
                 "deployments": [{"name": "x"}],
-                "tips": {"later": 1, "silence": ["a"]},
+                "tips": {"later": 1},
+                "settings": {"tips": {"silence": ["a"]}},
             })
         );
         #[cfg(unix)]
@@ -553,7 +747,7 @@ mod tests {
                 object.insert("k".into(), 1.into());
                 Ok(true)
             };
-            assert!(update_warning(&path, add, |w| warned.push(w.to_owned())).unwrap());
+            assert!(update_warning(&path, &path, add, |w| warned.push(w.to_owned())).unwrap());
             assert!(
                 warned[0].contains("was written without a lock"),
                 "{warned:?}"
@@ -583,7 +777,7 @@ mod tests {
             object.insert("k".into(), 1.into());
             Ok(true)
         };
-        let err = update_warning(&path, add, |w| warned.push(w.to_owned()));
+        let err = update_warning(&path, &path, add, |w| warned.push(w.to_owned()));
         fs::set_permissions(&aspect, fs::Permissions::from_mode(0o755)).unwrap();
         let err = err.unwrap_err().to_string();
         assert!(err.contains("failed to write"), "{err}");
@@ -651,7 +845,7 @@ mod tests {
         assert!(set_tip_silenced(&path, "a", true).unwrap());
         assert_eq!(
             read_json(&path),
-            serde_json::json!({"tips": {"silence": ["a"]}})
+            serde_json::json!({"settings": {"tips": {"silence": ["a"]}}})
         );
         for (text, why) in [
             ("\u{feff}{}", "byte order mark"),
@@ -749,5 +943,250 @@ mod tests {
         let mut wanted = ids.clone();
         wanted.sort();
         assert_eq!(got, wanted);
+    }
+
+    /// A write goes under `"settings"` and drops the top-level copy, the
+    /// other keys kept; setting what is already there under `"settings"`
+    /// writes nothing.
+    #[test]
+    fn a_setting_is_written_under_settings_and_its_top_level_copy_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"deployments": {"d": {}}, "editor": "zed", "tui": "auto"}"#,
+        )
+        .unwrap();
+        let set = |key: &str, value: Option<Value>| {
+            update_setting(&path, &path, key, |_| Ok(value)).unwrap()
+        };
+        assert!(set("editor", Some("none".into())));
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({
+                "deployments": {"d": {}},
+                "tui": "auto",
+                "settings": {"editor": "none"},
+            })
+        );
+        assert!(!set("editor", Some("none".into())), "already so");
+        assert!(set("tui", None), "unset drops the top-level copy");
+        assert!(!set("tui", None), "nothing left to unset");
+        assert!(set("editor", None));
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({"deployments": {"d": {}}}),
+            "an emptied settings object goes too"
+        );
+    }
+
+    /// The value handed to the change is the one the readers see:
+    /// `"settings"`' first, else the top level's.
+    #[test]
+    fn the_change_sees_the_value_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let seen = |path: &Path| {
+            let mut seen = None;
+            update_setting(path, path, "editor", |v| {
+                seen = v.value().cloned();
+                Ok(v.value().cloned())
+            })
+            .unwrap();
+            seen
+        };
+        fs::write(&path, r#"{"editor": "zed"}"#).unwrap();
+        assert_eq!(seen(&path), Some("zed".into()));
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({"settings": {"editor": "zed"}}),
+            "the same value moves under settings"
+        );
+        fs::write(
+            &path,
+            r#"{"editor": "zed", "settings": {"editor": "idea"}}"#,
+        )
+        .unwrap();
+        assert_eq!(seen(&path), Some("idea".into()));
+    }
+
+    #[test]
+    fn a_list_at_the_top_level_moves_under_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"tips": {"silence": ["a", "b"], "later": 1}}"#).unwrap();
+        assert!(set_tip_silenced(&path, "c", true).unwrap());
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({
+                "tips": {"later": 1},
+                "settings": {"tips": {"silence": ["a", "b", "c"]}},
+            })
+        );
+        assert!(set_tip_silenced(&path, "a", false).unwrap());
+        assert!(set_tip_silenced(&path, "b", false).unwrap());
+        assert!(set_tip_silenced(&path, "c", false).unwrap());
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({"tips": {"later": 1}}),
+            "an emptied list goes"
+        );
+    }
+
+    #[test]
+    fn a_settings_that_is_not_an_object_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for text in [r#"{"settings": 1}"#, r#"{"settings": {"tips": []}}"#] {
+            fs::write(&path, text).unwrap();
+            let err = set_tip_silenced(&path, "a", true).unwrap_err().to_string();
+            assert!(
+                err.contains("must be an object") && err.ends_with("not writing it"),
+                "{err}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");
+        }
+    }
+
+    /// A repository's file is written under another file's lock, so the
+    /// checkout gets no lock file of its own.
+    #[test]
+    fn a_file_written_under_another_lock_leaves_no_lock_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo/.aspect/config.json");
+        let user = dir.path().join("home/.aspect/config.json");
+        assert!(edit_list(&repo, &user, SILENCE, &["a".into()], true).unwrap());
+        let beside: Vec<_> = fs::read_dir(repo.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["config.json"]);
+        #[cfg(unix)]
+        assert!(dir.path().join("home/.aspect/.config.json.lock").exists());
+        assert!(!user.exists(), "the user's own file untouched");
+    }
+
+    /// A top-level list that `"settings"` shadows joins the list written
+    /// rather than being dropped; an id removed is removed from both.
+    #[test]
+    fn a_shadowed_top_level_list_joins_the_one_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"tips": {"silence": ["old", "both"]}, "settings": {"tips": {"silence": ["new", "both"]}}}"#,
+        )
+        .unwrap();
+        assert!(set_tip_silenced(&path, "more", true).unwrap());
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({"settings": {"tips": {"silence": ["new", "both", "old", "more"]}}})
+        );
+        fs::write(
+            &path,
+            r#"{"tips": {"silence": ["old"]}, "settings": {"tips": {"silence": ["new"]}}}"#,
+        )
+        .unwrap();
+        assert!(set_tip_silenced(&path, "old", false).unwrap());
+        assert_eq!(
+            read_json(&path),
+            serde_json::json!({"settings": {"tips": {"silence": ["new"]}}})
+        );
+    }
+
+    /// Removing a key keeps the others in their order, as written.
+    #[test]
+    fn a_write_keeps_the_order_of_the_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"a": 1, "editor": "zed", "b": 2, "c": 3}"#).unwrap();
+        assert!(update_setting(&path, &path, "editor", |_| Ok(Some("none".into()))).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3,\n  \"settings\": {\n    \"editor\": \"none\"\n  }\n}\n"
+        );
+        fs::write(
+            &path,
+            r#"{"settings": {"x": 1, "tui": "auto", "y": 2}, "z": 3}"#,
+        )
+        .unwrap();
+        assert!(update_setting(&path, &path, "tui", |_| Ok(None)).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"settings\": {\n    \"x\": 1,\n    \"y\": 2\n  },\n  \"z\": 3\n}\n"
+        );
+    }
+
+    /// Another file's lock whose folder cannot be made (a read-only home)
+    /// is no lock: the write goes on, with the warning.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_whose_folder_cannot_be_made_is_no_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(home.join("probe"), "").is_ok() {
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let repo = dir.path().join("repo/.aspect/config.json");
+        let lock_of = home.join(".aspect/config.json");
+        let mut warned = Vec::new();
+        let add = |object: &mut Map<String, Value>| {
+            object.insert("k".into(), 1.into());
+            Ok(true)
+        };
+        let written = update_warning(&repo, &lock_of, add, |w| warned.push(w.to_owned()));
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(written.unwrap());
+        assert!(
+            warned[0].contains("was written without a lock"),
+            "{warned:?}"
+        );
+        assert_eq!(read_json(&repo), serde_json::json!({"k": 1}));
+    }
+
+    /// A dangling symbolic link in the way is named as one.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_aspect_folder_link_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let aspect = dir.path().join(".aspect");
+        std::os::unix::fs::symlink(dir.path().join("gone"), &aspect).unwrap();
+        let err = set_tip_silenced(&aspect.join("config.json"), "a", true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is a symbolic link to nothing"), "{err}");
+    }
+
+    /// Each key a write removes keeps the others in their order: an
+    /// emptied `"settings"` dropped ahead of later keys, and an emptied
+    /// top-level `tips` dropped ahead of later keys.
+    #[test]
+    fn emptied_objects_go_without_reordering_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"a": 1, "settings": {"tui": "auto"}, "b": 2, "c": 3}"#,
+        )
+        .unwrap();
+        assert!(update_setting(&path, &path, "tui", |_| Ok(None)).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}\n"
+        );
+        fs::write(
+            &path,
+            r#"{"a": 1, "tips": {"silence": ["x"]}, "b": 2, "c": 3}"#,
+        )
+        .unwrap();
+        assert!(set_tip_silenced(&path, "y", true).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3,\n  \"settings\": {\n    \"tips\": {\n      \"silence\": [\n        \"x\",\n        \"y\"\n      ]\n    }\n  }\n}\n"
+        );
     }
 }

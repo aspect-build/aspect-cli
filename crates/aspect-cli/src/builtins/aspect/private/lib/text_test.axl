@@ -15,6 +15,7 @@ load(
     "format_bytes_iec",
     "format_int_comma",
     "has_unsafe_chars",
+    "join_series",
     "join_url",
     "pad_left",
     "pad_right",
@@ -66,6 +67,13 @@ def _test_strings(ctx):
     _eq("word boundary", truncate_for_title("one two three four", 12), "one two…")
     _eq("join adds a slash", join_url("https://x", "y"), "https://x/y")
     _eq("join keeps one slash", join_url("https://x/", "y"), "https://x/y")
+    _eq("no names", join_series([], "or"), "")
+    _eq("one name", join_series(["editor"], "or"), "editor")
+    _eq("two names", join_series(["editor", "tui"], "or"), "editor or tui")
+    _eq("three names", join_series(["editor", "tui", "theme"], "and"), "editor, tui and theme")
+    _eq("and by default", join_series(["a", "b"]), "a and b")
+    _eq("two, a comma before and", join_series(["remote cache", "bes backend"], comma_before_conjunction = True), "remote cache, and bes backend")
+    _eq("three, a comma before and", join_series(["a", "b", "c"], comma_before_conjunction = True), "a, b, and c")
 
 def _test_edit_distance(ctx):
     _eq("same", edit_distance("test", "test"), 0)

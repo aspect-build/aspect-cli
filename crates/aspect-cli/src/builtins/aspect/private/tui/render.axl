@@ -19,6 +19,7 @@ load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
+load("../lib/links.axl", "CLI_TIPS_SILENCE_URL")
 load("../lib/option_origins.axl", "option_origins")
 load("../lib/report.axl", "shown_entries")
 load("../lib/shell.axl", "shell_quote")
@@ -760,7 +761,8 @@ def tips_role(state: dict) -> str:
 def tips_lines(state: dict, width: int) -> list:
     """The Tips tab: each tip as `TIP[id] severity: title`, the chosen one
     lit with its body under it, a silenced one muted saying so (or why it
-    could not be), then how to silence a tip."""
+    could not be), then how to silence a tip (`_tips_footer`), within
+    `width`."""
     rows = _shown_tips(state)
     if not rows:
         return [_c("muted") + "No tips" + _RESET]
@@ -770,7 +772,7 @@ def tips_lines(state: dict, width: int) -> list:
         mark = "▸ " if i == at else "  "
         error = state.get("silence_errors", {}).get(tip["id"])
         if silenced:
-            line = _c("muted") + "%sTIP[%s] silenced on this machine · s to undo: %s" % (mark, tip["id"], tip.get("title", "")) + _RESET
+            line = _c("muted") + "%sTIP[%s] silenced for you · s to undo: %s" % (mark, tip["id"], tip.get("title", "")) + _RESET
         else:
             severity = tip.get("severity", "note")
             line = "%s%s[%s]%s %s%s%s: %s" % (mark + _c("tip.label") + "TIP" + _RESET, _c("tip.id"), tip["id"], _RESET, _c("tip." + severity), severity, _RESET, tip.get("title", ""))
@@ -781,8 +783,21 @@ def tips_lines(state: dict, width: int) -> list:
             for body in (tip.get("body") or "").split("\n"):
                 if body:
                     out.append("    " + _c("muted") + body + _RESET)
-    out += ["", _c("muted") + "s silences a tip on this machine · for everyone: --tips:silence=<id> or .aspect/config.axl · aspect.build/go/tips" + _RESET]
+    out += ["", _c("muted") + _tips_footer(width) + _RESET]
     return out
+
+def _tips_footer(width: int) -> str:
+    """The Tips tab's last line, how to silence a tip: `s` for you, then
+    `.aspect/config.axl` for everyone, then the docs, the last part dropped
+    while the line is wider than `width`. It is never cut mid-word while
+    the first part fits, on a screen 28 columns wide or more; the TUI opens
+    only at 40 or more."""
+    parts = ["s silences a tip for you", "for everyone: .aspect/config.axl", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
+    for n in range(len(parts), 1, -1):
+        line = " · ".join(parts[:n])
+        if term_text.text_width(line) <= width:
+            return line
+    return parts[0]
 
 def output_height(state: dict, cols: int, rows: int) -> int:
     """How many lines the console shows at `cols` by `rows`: a page, for the
@@ -1626,7 +1641,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     width = cols - 4
     if tab == "tips":
         lines = tips_lines(state, width)
-        title = "↑↓ choose · s silence on this machine" if _shown_tips(state) else ""
+        title = "↑↓ choose · s silence for you" if _shown_tips(state) else ""
     elif not _built(state):
         note = _past_note(state)
         lines = [_c("muted") + note + _RESET] if note else []

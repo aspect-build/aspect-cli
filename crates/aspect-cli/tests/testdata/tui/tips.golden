@@ -1,9 +1,9 @@
  ✔ aspect build · 0ms
-┌─ Output  Tips 2 ───────────────────────────────────────── ↑↓ choose · s silence on this machine ─┐
+┌─ Output  Tips 2 ───────────────────────────────────────────────── ↑↓ choose · s silence for you ─┐
 │ ▸ TIP[disk-full] warning: the disk is 98% full                                                   │
 │   TIP[remote-miss] suggestion: 41% of actions missed the cache                                   │
 │                                                                                                  │
-│ s silences a tip on this machine · for everyone: --tips:silence=<id> or .aspect/config.axl · as… │
+│ s silences a tip for you · for everyone: .aspect/config.axl · aspect.build/go/cli-tips-silence   │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

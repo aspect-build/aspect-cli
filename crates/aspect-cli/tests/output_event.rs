@@ -326,9 +326,9 @@ fn the_console_feature_makes_the_build_console_easier_to_read() {
     );
     assert!(
         stderr.contains(
-            "TIP[tips-hint] note: Silence a tip with `--tips:silence=<id>` (e.g. `--tips:silence=tips-hint`) or in `.aspect/config.axl`, or just for you in `~/.aspect/config.json`; see https://aspect.build/go/cli-tips-silence"
+            "TIP[tips-hint] note: Silence a tip for yourself with `aspect settings add tips.silence server-crash`, or for everyone with `--repo`; see https://aspect.build/go/cli-tips-silence"
         ),
-        "the hint:\n{stderr}"
+        "the hint, naming the tip shown:\n{stderr}"
     );
     assert_eq!(
         stderr.matches("TIP[tips-hint]").count(),

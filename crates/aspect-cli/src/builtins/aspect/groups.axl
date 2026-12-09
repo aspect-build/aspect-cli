@@ -30,6 +30,11 @@ history = task_group(
     category = "cli",
 )
 
+settings = task_group(
+    description = "Your settings: editor, theme, TUI, silenced tips",
+    category = "cli",
+)
+
 setup = task_group(
     description = "Set up Bazel and this workspace",
     category = "workspace",

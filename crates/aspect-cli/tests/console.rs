@@ -1930,10 +1930,31 @@ fn answer_keeps_a_passing_runs_mid_run_tips() {
     let err = without_colour(&stderr(&output));
     assert!(err.contains("TIP[reply-mid]"), "{err}");
     assert!(err.contains("TIP[reply-late]"), "{err}");
-    assert!(err.contains("--tips:silence="), "{err}");
+    assert!(
+        err.contains("TIP[tips-hint]")
+            && err.contains("`aspect settings add tips.silence reply-mid`"),
+        "the hint, naming the tip shown: {err}"
+    );
     assert!(!err.contains("reply-tip"), "{err}");
     assert!(!err.contains("reply-late-end"), "{err}");
     assert!(!err.contains("Passed"), "{err}");
+}
+
+/// On CI no developer's `~/.aspect/config.json` is read, so the hint leads
+/// with the command that silences the tip it names in the repository's
+/// `.aspect/config.json`, to commit, then gives the flag for one run.
+#[test]
+fn the_hint_on_ci_names_the_repositorys_ways() {
+    let output = run_with_env("", &["reply", "--mid-tip"], false, &[("CI", "true")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains(
+            "TIP[tips-hint] note: Silence tip `reply-mid` for everyone with `aspect settings add --repo tips.silence reply-mid` and commit `.aspect/config.json`, or for one run pass `--tips:silence=reply-mid`; see https://aspect.build/go/cli-tips-silence"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("for yourself"), "{err}");
 }
 
 /// The preset a run renders with, each step of the precedence over the next:

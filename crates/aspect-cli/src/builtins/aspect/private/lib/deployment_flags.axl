@@ -99,7 +99,7 @@ load("./aspect_endpoint_auth.axl", "can_authenticate", "credential_helper_covers
 load("./aspect_flags.axl", "add_task_flags", "endpoint_flags", "history_exec_log_flags")
 load("./deployment_rc.axl", "credential_helper_flag")
 load("./environment.axl", "detail", "detect_ci", "env_names_deployment")
-load("./text.axl", "did_you_mean_then")
+load("./text.axl", "did_you_mean_then", "join_series")
 
 REMOTE_REFUSED_BY_ENV = (
     "--remote would wire a configured deployment, but the ASPECT_WORKFLOWS_* environment already names this machine's deployment, " +
@@ -460,23 +460,13 @@ def _advertised_bes_sources(ctx, flags: DeploymentFlags) -> list[(str, str)]:
     ]
     return [(backend, url) for (backend, url) in pairs if backend and url]
 
-def join_and(items: list[str], oxford: bool = False) -> str:
-    """Join with commas and a trailing "and": [a] → "a"; [a,b,c] → "a, b, and c".
-    For two items, `oxford` chooses "a, and b" (uniform per-item comma, for a list
-    of parenthesized entries) over the natural-prose "a and b" (default)."""
-    if len(items) <= 1:
-        return items[0] if items else ""
-    if len(items) == 2:
-        return items[0] + (", and " if oxford else " and ") + items[1]
-    return ", ".join(items[:-1]) + ", and " + items[-1]
-
 def deployment_announcement(flags: DeploymentFlags) -> str:
     """The "Using deployment …" line for `flags`, or `""` when nothing was injected.
     Split from `announce_deployment_flags` so the wording is unit-testable."""
     if not flags.capabilities:
         return ""
     parts = [label + " (" + uri + ")" for (label, uri) in flags.capabilities]
-    return "Using deployment '" + flags.deployment + "' for " + join_and(parts, oxford = True)
+    return "Using deployment '" + flags.deployment + "' for " + join_series(parts, comma_before_conjunction = True)
 
 def auto_remote_explanation(flags: DeploymentFlags) -> str:
     """Why a build nobody pointed anywhere is talking to a deployment, or `""`

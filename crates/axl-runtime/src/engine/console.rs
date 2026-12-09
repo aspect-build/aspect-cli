@@ -166,11 +166,22 @@ pub fn from_feature_args(
 /// repository's `.aspect/config.json`, see `crate::out::config_link_format`),
 /// else the arg a `config.axl` set, else `auto`. Fails on an invalid arg or
 /// `env`; an invalid `editor` was warned about and reaches here as unset.
+/// Records the typed and configured args (`crate::out::set_link_args`).
 fn file_hyperlink_format(
     args: &Arguments<'_>,
     env: Option<Result<Option<bazel::console::links::LinkFormat>, String>>,
     config: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Result<Option<bazel::console::links::LinkFormat>, String> {
+    let text = |v: Value| v.unpack_str().map(str::to_owned);
+    crate::out::set_link_args(crate::out::LinkArgs {
+        flag: args
+            .is_explicit_key("file_hyperlink_format")
+            .then(|| args.get("file_hyperlink_format").and_then(text))
+            .flatten(),
+        config_axl: args
+            .configured_value("file_hyperlink_format")
+            .and_then(text),
+    });
     let arg = || match args
         .get("file_hyperlink_format")
         .and_then(|v| v.unpack_str())

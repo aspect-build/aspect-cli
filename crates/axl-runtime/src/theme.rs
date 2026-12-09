@@ -6,7 +6,9 @@
 //! with the higher on top ([`aspect_theme::Layer`]):
 //!
 //! 1. `ASPECT_THEME`, a theme or family name for this run.
-//! 2. The user's `~/.aspect/config.json`: `theme` (a name; a selection
+//! 2. The user's `~/.aspect/config.json`, its settings
+//!    (`crate::config_json::setting`: under `"settings"`, else at the top
+//!    level): `theme` (a name; a selection
 //!    `{"name", "appearance", "bazel", "roles"}`; or a theme written in
 //!    place, with `extends`), `appearance` (`auto`, `light`, `dark`), `bazel`
 //!    (`shared`, `tool`), `color_depth` (`auto`, 24, 256, 16, 0) and `themes`.

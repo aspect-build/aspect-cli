@@ -3737,7 +3737,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("without it, what Bazel showed", slowest_title(_screen(ctx, [])), "Slowest seen")
 
     # The Tips tab: its count in the tab, the most urgent first, `s`
-    # silencing on this machine and back, a failed save said on its row.
+    # silencing for you and back, a failed save said on its row.
     # The fake store sets a silenced tip aside and gives it back once undone,
     # as the Tips feature does.
     calls = []
@@ -3766,7 +3766,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("Tips N in the tab bar", " Tips " in _visible(render(tipped, 100, 30)), True)
     on_key(tipped, "s", 10)
     _eq("s silences the chosen one", (calls, tips_count(tipped)), ([("disk-full", True)], 1))
-    _eq("it stays, saying so", "silenced on this machine · s to undo" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), True)
+    _eq("it stays, saying so", "silenced for you · s to undo" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), True)
     tipped["tip_selected"] = [i for i, (t, _) in enumerate(shown_tips(tipped)) if t["id"] == "disk-full"][0]
     on_key(tipped, "s", 10)
     _eq("s again undoes it", (calls[-1], tips_count(tipped)), (("disk-full", False), 2))
@@ -3775,6 +3775,13 @@ def _impl(ctx: TaskContext) -> int:
     on_key(tipped, "s", 10)
     _eq("a failed save says why and changes nothing", ("couldn't save to ~/.aspect/config.json: read-only file" in "\n".join([_visible(l) for l in tips_lines(tipped, 96)]), tips_count(tipped)), (True, 2))
     _eq("no tips", _visible(tips_lines(_screen(ctx, []), 96)[0]), "No tips")
+    screen_lines = lambda cols: _visible(render(dict(tipped, tab = "tips"), cols, 30)).split("\n")
+    wide = [l for l in screen_lines(100) if "s silences a tip" in l][0]
+    _eq("the footer, whole where it fits", "s silences a tip for you · for everyone: .aspect/config.axl · aspect.build/go/cli-tips-silence" in wide, True)
+    at80 = [l for l in screen_lines(80) if "s silences a tip" in l][0]
+    _eq("at 80 columns, the docs dropped, nothing cut", (at80.rstrip(" │\r").endswith("for everyone: .aspect/config.axl"), "aspect.build" in at80, "…" in at80), (True, False, False))
+    at40 = [l for l in screen_lines(40) if "s silences a tip" in l][0]
+    _eq("at 40 columns, the key alone", (at40.rstrip(" │\r").endswith("s silences a tip for you"), "everyone" in at40, "…" in at40), (True, False, False))
 
     # No progress row: the panes sit under the header whether or not Bazel
     # has counted, and the header says how far it is.

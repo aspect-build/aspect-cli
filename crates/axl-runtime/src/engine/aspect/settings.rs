@@ -1,0 +1,319 @@
+//! `ctx.aspect.settings` and the `aspect.setting_keys()` global: the
+//! settings `aspect settings` reads and writes
+//! (`crate::settings`), under `"settings"` in the user's
+//! `~/.aspect/config.json` or, with `repo = True`, the repository's
+//! `.aspect/config.json`.
+//!
+//! Each writer returns `None` when done (nothing to change included), else
+//! why not as a string, and then writes nothing: an unknown key, a bad
+//! value, `repo = True` for a key of the user's alone or outside a
+//! repository, or a file it cannot keep. A repository's file is written
+//! under the user's lock, so the checkout gets no lock file.
+
+use std::path::PathBuf;
+
+use allocative::Allocative;
+use derive_more::Display;
+use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder, MethodsStatic};
+use starlark::eval::Evaluator;
+use starlark::starlark_module;
+use starlark::starlark_simple_value;
+use starlark::values::list_or_tuple::UnpackListOrTuple;
+use starlark::values::none::NoneOr;
+use starlark::values::starlark_value_as_type::StarlarkValueAsType;
+use starlark::values::{self, NoSerialize, ProvidesStaticType, Value, starlark_value};
+
+use crate::engine::store::Env;
+use crate::settings::{Change, Key};
+
+#[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("<aspect.Settings>")]
+pub struct Settings {}
+
+starlark_simple_value!(Settings);
+
+#[starlark_value(type = "aspect.Settings")]
+impl<'v> values::StarlarkValue<'v> for Settings {
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("settings_methods", settings_methods);
+        Some(RES.methods())
+    }
+}
+
+/// Where a write goes and whose lock it takes: `path` when given (for
+/// tests), else the repository's file with `repo`, else the user's; and the
+/// key, checked for `repo`.
+fn target(
+    name: &str,
+    repo: bool,
+    path: NoneOr<String>,
+) -> Result<(&'static Key, PathBuf, PathBuf), String> {
+    let key = crate::settings::key(name, repo)?;
+    if let Some(path) = path.into_option() {
+        let path = PathBuf::from(path);
+        return Ok((key, path.clone(), path));
+    }
+    let user = crate::config_json::user_path().map_err(|e| e.to_string())?;
+    if repo {
+        return Ok((key, crate::settings::checked_repo_write_path()?, user));
+    }
+    Ok((key, user.clone(), user))
+}
+
+/// `result` as a writer returns it: `None`, or the reason.
+fn outcome<'v>(result: Result<(), String>, heap: values::Heap<'v>) -> Value<'v> {
+    match result {
+        Ok(()) => Value::new_none(),
+        Err(e) => heap.alloc(e),
+    }
+}
+
+/// A refusal to write, said so: after a "did you mean" question, a sentence
+/// of its own.
+fn nothing_written(e: String) -> String {
+    if e.ends_with('?') {
+        format!("{e} Nothing written.")
+    } else {
+        format!("{e}; nothing written")
+    }
+}
+
+fn items(values: UnpackListOrTuple<String>) -> Vec<String> {
+    let mut seen = Vec::new();
+    for v in values.items {
+        if !seen.contains(&v) {
+            seen.push(v);
+        }
+    }
+    seen
+}
+
+/// What the `config.axl` files of the run evaluating set through `ctx.theme`.
+fn axl_layers(eval: &Evaluator) -> crate::theme::AxlLayers {
+    Env::from_eval(eval)
+        .ok()
+        .and_then(|env| env.theme_config.lock().ok().map(|l| l.clone()))
+        .unwrap_or_default()
+}
+
+fn edit<'v>(
+    key: &str,
+    values: UnpackListOrTuple<String>,
+    repo: bool,
+    path: NoneOr<String>,
+    add: bool,
+    heap: values::Heap<'v>,
+) -> Value<'v> {
+    let items = items(values);
+    let result = target(key, repo, path).and_then(|(key, path, lock)| {
+        crate::settings::check_items(key, &items).map_err(nothing_written)?;
+        let change = if add {
+            Change::Add(&items)
+        } else {
+            Change::Remove(&items)
+        };
+        crate::settings::write(&path, &lock, key, change)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    outcome(result, heap)
+}
+
+#[starlark_module]
+fn settings_methods(registry: &mut MethodsBuilder) {
+    /// The path of the user's `~/.aspect/config.json`.
+    #[starlark(attribute)]
+    fn user_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<String> {
+        Ok(crate::config_json::user_path()?.display().to_string())
+    }
+
+    /// The path of the repository's `.aspect/config.json` as the readers
+    /// read it, `None` when there is none apart from the user's own
+    /// (`crate::settings::repo_read_path`).
+    #[starlark(attribute)]
+    fn repo_read_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        let user = crate::config_json::user_path().ok();
+        Ok(match crate::settings::repo_read_path(user.as_deref()) {
+            Some(path) => NoneOr::Other(path.display().to_string()),
+            None => NoneOr::None,
+        })
+    }
+
+    /// The repository's `.aspect/config.json` that `repo = True` names,
+    /// `None` outside a repository (`crate::settings::repo_write_path`), whether
+    /// or not it may be written.
+    #[starlark(attribute)]
+    fn repo_write_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        Ok(match crate::settings::repo_write_path() {
+            Ok(path) => NoneOr::Other(path.display().to_string()),
+            Err(_) => NoneOr::None,
+        })
+    }
+
+    /// Why `repo = True` cannot write here, `None` when it can
+    /// (`crate::settings::checked_repo_write_path`).
+    #[starlark(attribute)]
+    fn repo_write_error<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        Ok(match crate::settings::checked_repo_write_path() {
+            Ok(_) => NoneOr::None,
+            Err(e) => NoneOr::Other(e),
+        })
+    }
+
+    /// `None` when `key` is a setting (one the repository's file is read
+    /// for, with `repo`), else why not, naming the closest and every
+    /// setting.
+    fn check<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = named, default = false)] repo: bool,
+    ) -> anyhow::Result<NoneOr<String>> {
+        Ok(match crate::settings::key(key, repo) {
+            Ok(_) => NoneOr::None,
+            Err(e) => NoneOr::Other(e),
+        })
+    }
+
+    /// Where setting `key` is set for this run, highest precedence first, as
+    /// dicts: `source` (`flag`, `env`, `user_config`, `repo_config`,
+    /// `config_axl`, `default`) and `value`, with `path`, `name`,
+    /// `top_level` (a `config.json`'s top-level spelling, a shadowed copy
+    /// included) and `ignored` (why the reader skips it) where they apply.
+    /// The `config.json` files are read now; what is wrong with one is
+    /// warned about once per process. A list key's sources are the
+    /// `config.json` files' alone. The repository's file is left out when
+    /// it is the user's own (from the home directory, outside any
+    /// repository). Fails on an unknown key.
+    fn sources<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let key = crate::settings::key(key, false).map_err(|e| anyhow::anyhow!(e))?;
+        let user = crate::config_json::user_path().ok();
+        let repo = crate::settings::repo_read_path(user.as_deref());
+        let axl = axl_layers(eval);
+        let var = |name: &str| std::env::var(name).ok();
+        let cx = crate::settings::Context {
+            user: user.as_deref(),
+            repo: repo.as_deref(),
+            var: &var,
+            link: crate::out::link_args(),
+            axl: &axl,
+        };
+        let (found, warnings) = crate::settings::sources(key, &cx);
+        for w in warnings {
+            if crate::config_json::first_time(&w) {
+                crate::diag::warn(&w);
+            }
+        }
+        Ok(eval.heap().alloc(serde_json::Value::Array(found)))
+    }
+
+    /// Set `key` to `value`, as typed (`color_depth`'s numbers are numbers),
+    /// under `"settings"` in the user's `~/.aspect/config.json`, with `repo`
+    /// the repository's `.aspect/config.json`, or the file at `path`;
+    /// creating it when missing, and dropping the top-level copy. `value` is
+    /// checked by the rules of `key`'s reader first. `None` when done, else
+    /// why not, nothing written.
+    fn set<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] value: &str,
+        #[starlark(require = named, default = false)] repo: bool,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let axl = axl_layers(eval);
+        let result = target(key, repo, path).and_then(|(key, path, lock)| {
+            let user = crate::config_json::user_path().ok();
+            let library = crate::settings::library(user.as_deref(), &axl);
+            let value =
+                crate::settings::parse(key, value, repo, &library).map_err(nothing_written)?;
+            crate::settings::write(&path, &lock, key, Change::Set(value))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        Ok(outcome(result, eval.heap()))
+    }
+
+    /// Remove `key` from the file [`set`] writes, under `"settings"` and at
+    /// the top level. `None` when done, already unset included, else why not.
+    fn unset<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = named, default = false)] repo: bool,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let result = target(key, repo, path).and_then(|(key, path, lock)| {
+            crate::settings::write(&path, &lock, key, Change::Unset)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        Ok(outcome(result, heap))
+    }
+
+    /// Add `values` (a list) to the list setting `key` in the file [`set`]
+    /// writes, in one write, each once. Every value is checked first (a
+    /// tip id for `tips.silence`), and one that is not writes none. `None`
+    /// when done, each already there included, else why not.
+    fn add<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] values: UnpackListOrTuple<String>,
+        #[starlark(require = named, default = false)] repo: bool,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(edit(key, values, repo, path, true, heap))
+    }
+
+    /// Remove `values` from the list setting `key`, as [`add`] adds them; a
+    /// list left empty is removed. `None` when done, each already absent
+    /// included, else why not.
+    fn remove<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] values: UnpackListOrTuple<String>,
+        #[starlark(require = named, default = false)] repo: bool,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(edit(key, values, repo, path, false, heap))
+    }
+}
+
+#[starlark_module]
+fn register_types(globals: &mut GlobalsBuilder) {
+    const Settings: StarlarkValueAsType<Settings> = StarlarkValueAsType::new();
+
+    /// Every setting `aspect settings` manages, in the order `show` lists
+    /// them, as dicts: `name`, `kind` (`value`, `list` or `object`), `repo`
+    /// (whether `--repo` may write it), `accepts` (what it takes, in words)
+    /// and, for a key `--repo` may write, `repo_accepts` (what a
+    /// repository's file takes). A global (`aspect.setting_keys()`), so a
+    /// task's help can be made from it at load.
+    fn setting_keys<'v>(heap: values::Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let keys: Vec<serde_json::Value> = crate::settings::KEYS
+            .iter()
+            .map(|k| {
+                let mut entry = serde_json::json!({
+                    "name": k.name,
+                    "kind": k.kind.name(),
+                    "repo": k.in_repo(),
+                    "accepts": k.accepts(),
+                });
+                if let Some(text) = k.repo_accepts() {
+                    entry["repo_accepts"] = text.into();
+                }
+                entry
+            })
+            .collect();
+        Ok(heap.alloc(serde_json::Value::Array(keys)))
+    }
+}
+
+pub fn register_globals(globals: &mut GlobalsBuilder) {
+    register_types(globals);
+}

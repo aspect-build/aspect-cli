@@ -2166,6 +2166,57 @@ fn stdout_is_never_linked_where_print_is() {
     );
 }
 
+/// `aspect settings set editor none`, from no `~/.aspect/config.json` at
+/// all, leaves the URL out that Terminal.app gets written beside a path,
+/// and the link with it; `aspect settings set editor vscode` puts it back.
+#[cfg(unix)]
+#[test]
+fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let home_dir = home.path().to_str().expect("utf-8 home");
+    let printed = |editor: &str| {
+        let status = Command::new(aspect_cli())
+            .args(["settings", "set", "editor", editor])
+            .current_dir(home.path())
+            .env_clear()
+            .envs(base_env())
+            .env("HOME", home.path())
+            .env("ASPECT_CLI_CACHE", home.path().join("cache"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("aspect settings set");
+        assert!(status.success(), "aspect settings set editor {editor}");
+        let env = [
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "Apple_Terminal"),
+            ("HOME", home_dir),
+        ];
+        let (mut child, chunks, _dir) = on_a_pty_with("stdoutlinks", None, &env);
+        let status = wait_bounded(&mut child, 60, &chunks);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        assert!(status.success(), "{status:?}: {text:?}");
+        text.split('\n')
+            .find(|l| l.contains("PRINT-LINE"))
+            .unwrap_or_else(|| panic!("no PRINT-LINE: {text:?}"))
+            .to_string()
+    };
+    let none = printed("none");
+    let written: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(home.path().join(".aspect/config.json")).expect("written"),
+    )
+    .expect("JSON");
+    assert_eq!(written, serde_json::json!({"settings": {"editor": "none"}}));
+    assert!(
+        !none.contains("://") && !none.contains("\x1b]8;;"),
+        "no URL, no link: {none:?}"
+    );
+    let vscode = printed("vscode");
+    assert!(vscode.contains("vscode://file/"), "{vscode:?}");
+}
+
 /// A screen's dump leaves each line as linked as it was written: a path
 /// `print()`ed is linked again (its URL beside it on Terminal.app), as is
 /// a child's stderr, console output the dump links itself; one in

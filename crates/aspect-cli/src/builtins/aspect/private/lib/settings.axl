@@ -1,0 +1,17 @@
+"""`aspect settings` command lines, ready to paste (`settings_command_line`)."""
+
+load("./shell.axl", "shell_quote")
+
+def settings_command_line(verb: str, key: str, value: str | None = None, repo: bool = False) -> str:
+    """`aspect settings <verb> [--repo] <key> [<value>]`, ready to paste:
+    `value` shell-quoted where it needs it, after `--` when it starts with
+    `-`, so the parser takes it as the value rather than a flag."""
+    words = ["aspect", "settings", verb]
+    if repo:
+        words.append("--repo")
+    words.append(key)
+    if value != None:
+        if value.startswith("-"):
+            words.append("--")
+        words.append(shell_quote(value))
+    return " ".join(words)

@@ -1,0 +1,1450 @@
+//! The settings `aspect settings` manages: what each key accepts, checked by
+//! the rules its reader applies; where a key is set for this run, each
+//! source in precedence order ([`sources`]); and the writes, under
+//! `"settings"` in the user's `~/.aspect/config.json`, or with `--repo` the
+//! repository's `.aspect/config.json` ([`write`]).
+//!
+//! A key the repository's file is read for (`editor`, `tips.silence`) may
+//! be written there; the rest are the user's alone. `deployments` is no
+//! setting: `aspect auth` owns it. A value is checked before anything is
+//! written, and an unknown key or a bad value names the valid ones, with a
+//! "did you mean" for a near miss ([`crate::suggest`]).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::config_json::Spelling;
+
+/// What a key holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// One value, given to `set`.
+    Value,
+    /// A list, edited with `add` and `remove`.
+    List,
+    /// An object, edited in the file.
+    Object,
+}
+
+impl Kind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Kind::Value => "value",
+            Kind::List => "list",
+            Kind::Object => "object",
+        }
+    }
+}
+
+/// Whether a repository's `.aspect/config.json` is read for a setting, so
+/// `--repo` may write it, and what it takes there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repo {
+    /// The user's alone.
+    No,
+    /// Read there, taking what the user's file takes.
+    Same,
+    /// Read there, taking less (`editor`: no URL template); `{editors}`
+    /// stands for the editors' names.
+    Takes(&'static str),
+}
+
+/// A setting.
+#[derive(Debug)]
+pub(crate) struct Key {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub repo: Repo,
+    /// What it takes, for help, `show` and errors; `{editors}` stands for
+    /// the editors' names, which the `accepts()` method fills in.
+    accepts: &'static str,
+    /// What it is when nothing sets it, `None` for a list or object.
+    pub default: Option<&'static str>,
+}
+
+impl Key {
+    /// What the key takes, in words.
+    pub(crate) fn accepts(&self) -> String {
+        with_editor_names(self.accepts)
+    }
+
+    /// Whether `--repo` may write the key.
+    pub(crate) fn in_repo(&self) -> bool {
+        self.repo != Repo::No
+    }
+
+    /// What the key takes in a repository's file, `None` for one of the
+    /// user's alone.
+    pub(crate) fn repo_accepts(&self) -> Option<String> {
+        match self.repo {
+            Repo::No => None,
+            Repo::Same => Some(self.accepts()),
+            Repo::Takes(text) => Some(with_editor_names(text)),
+        }
+    }
+}
+
+/// `text` with `{editors}` filled in: the editors' names.
+fn with_editor_names(text: &str) -> String {
+    let editors: Vec<&str> = bazel::console::links::LinkFormat::ALIASES
+        .iter()
+        .map(|(name, _, _)| *name)
+        .collect();
+    text.replace("{editors}", &editors.join(", "))
+}
+
+/// Every setting, in the order `aspect settings show` lists them. A new
+/// setting is an entry here, its value's rules in [`check`] (and
+/// [`choices`] for a closed set), and its sources in [`sources`].
+pub(crate) const KEYS: &[Key] = &[
+    Key {
+        name: "editor",
+        kind: Kind::Value,
+        repo: Repo::Takes("auto, none or an editor's name ({editors})"),
+        accepts: "auto, none, an editor's name ({editors}) or, in your own file, a URL \
+                  template over {path}, {line}, {column} and {host}, never a file:// one",
+        default: Some("auto"),
+    },
+    Key {
+        name: "tui",
+        kind: Kind::Value,
+        repo: Repo::No,
+        accepts: "off or auto",
+        default: Some("off"),
+    },
+    Key {
+        name: "theme",
+        kind: Kind::Value,
+        repo: Repo::No,
+        accepts: "a theme or family name: aspect, high-contrast, colorblind, ansi, mono, a \
+                  built-in theme such as aspect-light, or one defined in themes, \
+                  ~/.aspect/themes/<name>.json or a config.axl",
+        default: Some("aspect"),
+    },
+    Key {
+        name: "appearance",
+        kind: Kind::Value,
+        repo: Repo::No,
+        accepts: "auto, light or dark",
+        default: Some("auto"),
+    },
+    Key {
+        name: "bazel",
+        kind: Kind::Value,
+        repo: Repo::No,
+        accepts: "shared or tool",
+        default: Some("shared"),
+    },
+    Key {
+        name: "color_depth",
+        kind: Kind::Value,
+        repo: Repo::No,
+        accepts: "auto, 24, 256, 16 or 0",
+        default: Some("auto"),
+    },
+    Key {
+        name: "themes",
+        kind: Kind::Object,
+        repo: Repo::No,
+        accepts: "an object of themes by name, written in ~/.aspect/config.json itself",
+        default: None,
+    },
+    Key {
+        name: crate::user_config::SILENCE,
+        kind: Kind::List,
+        repo: Repo::Same,
+        accepts: "tip ids, as a tip prints its own (TIP[<id>])",
+        default: None,
+    },
+];
+
+/// The values of each key that names its values, for a "did you mean".
+fn choices(key: &str) -> Vec<&'static str> {
+    match key {
+        "editor" => ["auto", "none"]
+            .into_iter()
+            .chain(
+                bazel::console::links::LinkFormat::ALIASES
+                    .iter()
+                    .map(|(name, _, _)| *name),
+            )
+            .collect(),
+        "tui" => vec!["off", "auto"],
+        "appearance" => vec!["auto", "light", "dark"],
+        "bazel" => vec!["shared", "tool"],
+        "color_depth" => vec!["auto", "24", "256", "16", "0"],
+        _ => Vec::new(),
+    }
+}
+
+/// The setting `name`, else why not: no such setting (naming the closest,
+/// a hyphen read as an underscore, and every one), `deployments`, or, with
+/// `repo`, one the repository's file is not read for.
+pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
+    if name == "deployments" {
+        return Err(
+            "deployments is no setting: `aspect auth configure` and `aspect auth login` manage it"
+                .into(),
+        );
+    }
+    let Some(key) = KEYS.iter().find(|k| k.name == name) else {
+        let names: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
+        return Err(unknown(name, &names));
+    };
+    if repo && !key.in_repo() {
+        return Err(format!("{name} is yours alone; drop --repo"));
+    }
+    Ok(key)
+}
+
+/// Why `name` is no setting of `names`: the closest named, then every one.
+/// Keys are snake_case, one spelling only, and a hyphen for an underscore
+/// is the likeliest slip, so the key it spells with `-` read as `_` is
+/// named however many edits away it is.
+fn unknown(name: &str, names: &[&str]) -> String {
+    let every = names.join(", ");
+    let snake = name.replace('-', "_");
+    let near = match names.iter().find(|n| **n == snake) {
+        Some(n) => format!("; did you mean {n:?}? The settings are {every}"),
+        None => crate::suggest::did_you_mean_then(
+            &snake,
+            names.iter().copied(),
+            "; ",
+            &format!("the settings are {every}"),
+        ),
+    };
+    format!("unknown setting {name:?}{near}")
+}
+
+/// `text`, typed for `key`, as the JSON its reader takes, else why not:
+/// a list or object key (which `set` does not take), or a value its reader
+/// refuses ([`check`]).
+pub(crate) fn parse(
+    key: &Key,
+    text: &str,
+    repo: bool,
+    library: &aspect_theme::Library,
+) -> Result<Value, String> {
+    match key.kind {
+        Kind::List => {
+            return Err(format!(
+                "{0} is a list: add to it with `aspect settings add {0} <value>`, take from it \
+                 with `aspect settings remove {0} <value>`",
+                key.name
+            ));
+        }
+        Kind::Object => {
+            return Err(format!(
+                "{} is an object: define a theme in ~/.aspect/config.json itself, or in \
+                 ~/.aspect/themes/<name>.json",
+                key.name
+            ));
+        }
+        Kind::Value => {}
+    }
+    let value = match (key.name, text.parse::<u64>()) {
+        ("color_depth", Ok(n)) => json!(n),
+        _ => json!(text),
+    };
+    check(key, &value, repo, library).map_err(|why| {
+        let near = crate::suggest::did_you_mean(text, choices(key.name));
+        format!("{}: {why}{near}", key.name)
+    })?;
+    Ok(value)
+}
+
+/// Whether `value` is one `key`'s reader takes, with `repo` for a
+/// repository's file; else the reader's reason.
+fn check(
+    key: &Key,
+    value: &Value,
+    repo: bool,
+    library: &aspect_theme::Library,
+) -> Result<(), String> {
+    match key.name {
+        "editor" => match value.as_str() {
+            Some(text) => crate::out::parse_editor(text, repo).map(|_| ()),
+            None => Err(format!("must be a string, got {value}")),
+        },
+        "tui" => crate::config_json::parse_tui(value)
+            .map(|_| ())
+            .map_err(|_| format!("{value} is neither off nor auto")),
+        "theme" => match value {
+            Value::String(name) => theme_exists(name, library).map_err(|e| {
+                if e.ends_with('?') {
+                    e
+                } else {
+                    format!("{e}; it takes {}", key.accepts())
+                }
+            }),
+            Value::Object(_) => Ok(()),
+            _ => Err(format!("must be a name or an object, got {value}")),
+        },
+        "appearance" => aspect_theme::Appearance::parse_setting(value).map(|_| ()),
+        "bazel" => aspect_theme::Bazel::parse(value).map(|_| ()),
+        "color_depth" => aspect_theme::parse_depth(value).map(|_| ()),
+        "themes" => match value {
+            Value::Object(_) => Ok(()),
+            _ => Err(format!("must be an object of themes by name, got {value}")),
+        },
+        crate::user_config::SILENCE => match value {
+            Value::Array(_) => Ok(()),
+            _ => Err(format!("must be a list, got {value}")),
+        },
+        _ => Err(format!("{} has no rules to check a value by", key.name)),
+    }
+}
+
+/// Whether `name` is a theme or a family `library` can load: a built-in
+/// family, a theme by that name, or a family of user themes
+/// (`<name>-dark`, `<name>-light`). Else the library's reason, which names
+/// the closest. A family of one variant passes, though an `appearance` that
+/// asks for the other falls back to the default at run time.
+fn theme_exists(name: &str, library: &aspect_theme::Library) -> Result<(), String> {
+    if aspect_theme::FAMILIES.contains(&name) {
+        return Ok(());
+    }
+    match library.load(name) {
+        Ok(_) => Ok(()),
+        Err(_)
+            if ["-dark", "-light"]
+                .iter()
+                .any(|s| library.load(&format!("{name}{s}")).is_ok()) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The themes a theme name may come from: the user's `config.json`'s
+/// `themes` (`user`), `themes/` beside it, and those the `config.axl` files
+/// define (`axl`).
+pub(crate) fn library(user: Option<&Path>, axl: &crate::theme::AxlLayers) -> aspect_theme::Library {
+    aspect_theme::Library {
+        config: user
+            .and_then(|p| crate::config_json::theme(p).ok())
+            .map(|k| k.themes)
+            .unwrap_or_default(),
+        dir: user.and_then(Path::parent).map(|d| d.join("themes")),
+        extra: vec![axl.user.themes.clone(), axl.repo.themes.clone()],
+    }
+}
+
+/// Each item typed for the list `key` checked: a tip id, as `tips.silence`,
+/// the one list, takes (`crate::user_config::valid_id`). Else why not, for
+/// the first that is not.
+pub(crate) fn check_items(key: &Key, items: &[String]) -> Result<(), String> {
+    if key.kind != Kind::List {
+        return Err(format!(
+            "{0} is no list: set it with `aspect settings set {0} <value>`",
+            key.name
+        ));
+    }
+    match items.iter().find(|id| !crate::user_config::valid_id(id)) {
+        Some(bad) => Err(format!("{bad:?} is not a tip id")),
+        None => Ok(()),
+    }
+}
+
+/// A change [`write`] makes.
+pub(crate) enum Change<'a> {
+    Set(Value),
+    Unset,
+    Add(&'a [String]),
+    Remove(&'a [String]),
+}
+
+/// Make `change` to `key` in the `config.json` at `path`, under the lock of
+/// the one at `lock_of` (`crate::user_config::update_locked_by`): under
+/// `"settings"`, the top-level copy dropped. Setting `theme` over a
+/// selection (`{"name", "appearance", "bazel", "roles"}`) sets its `name`
+/// and keeps the rest, and unsetting it removes that `name` alone; setting
+/// it over a theme written in place fails, as that would drop the theme.
+/// Whether the file changed.
+pub(crate) fn write(
+    path: &Path,
+    lock_of: &Path,
+    key: &Key,
+    change: Change,
+) -> anyhow::Result<bool> {
+    match change {
+        Change::Set(Value::String(name)) if key.name == "theme" => {
+            crate::user_config::update_setting(path, lock_of, key.name, |current| {
+                match current.value() {
+                    Some(Value::Object(theme)) if is_inline_theme(theme) => anyhow::bail!(
+                        "{} \"theme\" is a theme written in place; edit the file to change \
+                         it, or unset it first; not writing it",
+                        path.display()
+                    ),
+                    Some(Value::Object(selection)) => {
+                        let mut selection = selection.clone();
+                        selection.insert("name".into(), Value::String(name));
+                        Ok(Some(Value::Object(selection)))
+                    }
+                    _ => Ok(Some(Value::String(name))),
+                }
+            })
+        }
+        Change::Set(value) => {
+            crate::user_config::update_setting(path, lock_of, key.name, |_| Ok(Some(value)))
+        }
+        Change::Unset if key.name == "theme" => {
+            crate::user_config::update_setting(path, lock_of, key.name, |current| {
+                Ok(match current.value() {
+                    Some(Value::Object(theme)) if !is_inline_theme(theme) => {
+                        let mut selection = theme.clone();
+                        selection.shift_remove("name");
+                        (!selection.is_empty()).then_some(Value::Object(selection))
+                    }
+                    _ => None,
+                })
+            })
+        }
+        Change::Unset => crate::user_config::update_setting(path, lock_of, key.name, |_| Ok(None)),
+        Change::Add(items) => crate::user_config::edit_list(path, lock_of, key.name, items, true),
+        Change::Remove(items) => {
+            crate::user_config::edit_list(path, lock_of, key.name, items, false)
+        }
+    }
+}
+
+/// The repository's `.aspect/config.json` that `--repo` names, whether or
+/// not it may be written ([`checked_repo_write_path`]), else why there is none:
+/// the working directory is in no repository.
+pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    crate::project_root::find_aspect_root(&cwd)
+        .and_then(|_| crate::config_json::repo_path())
+        .ok_or_else(|| {
+            format!(
+                "--repo names a repository's .aspect/config.json, and {} is in none (no \
+                 MODULE.aspect, .aspect/version.axl or Bazel workspace file above it)",
+                cwd.display()
+            )
+        })
+}
+
+/// Where `--repo` writes: [`repo_write_path`], else why not: no
+/// repository, or the file or its `.aspect` folder is a symbolic link,
+/// which a cloned repository could point anywhere.
+pub(crate) fn checked_repo_write_path() -> Result<PathBuf, String> {
+    let path = repo_write_path()?;
+    for link in [Some(path.as_path()), path.parent()].into_iter().flatten() {
+        if std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "{} is a symbolic link; --repo writes only a file in the repository itself",
+                link.display()
+            ));
+        }
+    }
+    Ok(path)
+}
+
+/// The repository's `.aspect/config.json` as its readers read it
+/// (`crate::config_json::repo_path`), left out when it is the user's own
+/// `user` (from the home directory, outside any repository).
+pub(crate) fn repo_read_path(user: Option<&Path>) -> Option<PathBuf> {
+    let same = |a: &Path, b: &Path| {
+        a == b
+            || std::fs::canonicalize(a)
+                .is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+    };
+    crate::config_json::repo_path().filter(|repo| !user.is_some_and(|user| same(repo, user)))
+}
+
+/// Whether a `theme` object is a theme written in place, rather than a
+/// selection of one (`aspect_theme::Layer::from_config_json`).
+fn is_inline_theme(theme: &serde_json::Map<String, Value>) -> bool {
+    theme.contains_key("extends") || theme.contains_key("family")
+}
+
+/// What [`sources`] reads besides the files: the environment, the
+/// Console's `file_hyperlink_format` args and the `config.axl` files'
+/// `ctx.theme` layers.
+pub(crate) struct Context<'a> {
+    pub user: Option<&'a Path>,
+    pub repo: Option<&'a Path>,
+    pub var: &'a dyn Fn(&str) -> Option<String>,
+    pub link: crate::out::LinkArgs,
+    pub axl: &'a crate::theme::AxlLayers,
+}
+
+/// Where `key` is set for this run, each source a JSON object, highest
+/// precedence first: `source` (`flag`, `env`, `user_config`, `repo_config`,
+/// `config_axl`, `default`), `value`, and where it applies `path` (a
+/// file), `name` (the variable, flag or arg), `top_level` (a
+/// `config.json`'s top-level spelling, the legacy one) and `ignored` (why
+/// the reader skips it, so the next decides; for `theme`, a name that
+/// cannot be had hands it to the default). A file whose `"settings"` sets
+/// the key and whose top level does too gives the top-level copy as well,
+/// ignored as shadowed. A list key's sources are the `config.json` files',
+/// each its valid ids. `color_depth`'s are for a stream that takes colour,
+/// which is `crate::color`'s to decide: `NO_COLOR`, and without
+/// `CLICOLOR_FORCE` `CLICOLOR=0` or a `TERM` unset or `dumb` (with neither
+/// `CLICOLOR` nor `CI` set), turn it off first, and are listed as a depth
+/// of 0; a file's `auto` decides nothing, so `COLORTERM` or `TERM` does.
+/// And the warnings: a file that cannot be read, a list entry of no use.
+pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
+    let library = library(cx.user, cx.axl);
+    let mut out = Vec::new();
+    let mut warnings = Vec::new();
+    let checked = |mut source: Value, value: &Value, repo: bool| {
+        if let Err(why) = check(key, value, repo, &library) {
+            source["ignored"] = json!(why);
+        }
+        source
+    };
+    let env = |name: &str, out: &mut Vec<Value>| {
+        if let Some(value) = (cx.var)(name).filter(|v| !v.is_empty()) {
+            let value = json!(value);
+            out.push(checked(
+                json!({"source": "env", "name": name, "value": value}),
+                &value,
+                false,
+            ));
+        }
+    };
+    let file =
+        |which: &str, path: Option<&Path>, out: &mut Vec<Value>, warnings: &mut Vec<String>| {
+            let Some(path) = path else { return };
+            let repo = which == "repo_config";
+            let object = match crate::config_json::object(path) {
+                Ok(Some(object)) => object,
+                Ok(None) => return,
+                Err(e) => {
+                    warnings.push(format!("{e}; ignoring it"));
+                    return;
+                }
+            };
+            if key.kind == Kind::List {
+                match crate::user_config::silence_of(&object, path) {
+                    Ok((ids, bad, spelling)) => {
+                        warnings.extend(bad);
+                        if let Some(spelling) = spelling {
+                            out.push(file_source(which, path, json!(ids), spelling));
+                        }
+                        if spelling == Some(Spelling::Settings)
+                            && let Ok(Some(Value::Array(top))) =
+                                crate::config_json::top_level(&object, key.name)
+                        {
+                            let ids: Vec<&str> = top
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .filter(|id| crate::user_config::valid_id(id))
+                                .collect();
+                            out.push(shadowed(which, path, json!(ids), key));
+                        }
+                    }
+                    Err(e) => {
+                        let under_settings = !matches!(
+                            crate::config_json::under_settings(&object, key.name),
+                            Ok(None)
+                        );
+                        let spelling = if under_settings {
+                            Spelling::Settings
+                        } else {
+                            Spelling::TopLevel
+                        };
+                        let mut source = file_source(which, path, Value::Null, spelling);
+                        source["ignored"] = json!(e);
+                        out.push(source);
+                        warnings.push(format!("{e}; ignoring it"));
+                    }
+                }
+                return;
+            }
+            if let Some(source) = selection_source(key, which, path, &object) {
+                out.push(checked(source.clone(), &source["value"], repo));
+            }
+            match crate::config_json::setting(&object, key.name) {
+                Ok(None) => {}
+                Ok(Some((Value::Object(theme), _)))
+                    if key.name == "theme" && !is_inline_theme(theme) => {}
+                Ok(Some((value, spelling))) => out.push(checked(
+                    file_source(which, path, value.clone(), spelling),
+                    value,
+                    repo,
+                )),
+                Err(e) => warnings.push(format!("{} {e}; ignoring it", path.display())),
+            }
+            if let Ok(Some(_)) = crate::config_json::under_settings(&object, key.name)
+                && let Ok(Some(top)) = crate::config_json::top_level(&object, key.name)
+            {
+                out.push(shadowed(which, path, top.clone(), key));
+            }
+        };
+    let axl = |out: &mut Vec<Value>| {
+        for layer in [&cx.axl.user, &cx.axl.repo] {
+            let value = match key.name {
+                "theme" => layer.theme.clone(),
+                "appearance" => layer
+                    .appearance
+                    .map(|a| json!(a.map(|a| a.name()).unwrap_or("auto"))),
+                "bazel" => layer.bazel.map(|b| {
+                    json!(match b {
+                        aspect_theme::Bazel::Shared => "shared",
+                        aspect_theme::Bazel::Tool => "tool",
+                    })
+                }),
+                "themes" if !layer.themes.is_empty() => {
+                    Some(json!(layer.themes.keys().collect::<Vec<_>>()))
+                }
+                _ => None,
+            };
+            if let Some(value) = value {
+                let path = layer
+                    .source
+                    .strip_suffix(" ctx.theme")
+                    .unwrap_or(&layer.source);
+                out.push(checked(
+                    json!({"source": "config_axl", "name": "ctx.theme", "path": path, "value": value}),
+                    &value,
+                    false,
+                ));
+            }
+        }
+    };
+    match key.name {
+        "editor" => {
+            if let Some(flag) = &cx.link.flag {
+                let value = json!(flag);
+                out.push(checked(
+                    json!({"source": "flag", "name": "--console:file-hyperlink-format", "value": value}),
+                    &value,
+                    false,
+                ));
+            }
+            env("ASPECT_FILE_HYPERLINK_FORMAT", &mut out);
+            file("user_config", cx.user, &mut out, &mut warnings);
+            file("repo_config", cx.repo, &mut out, &mut warnings);
+            if let Some(configured) = &cx.link.config_axl {
+                let value = json!(configured);
+                out.push(checked(
+                    json!({"source": "config_axl", "name": "ctx.features[Console].args.file_hyperlink_format", "value": value}),
+                    &value,
+                    false,
+                ));
+            }
+        }
+        "theme" => {
+            env("ASPECT_THEME", &mut out);
+            file("user_config", cx.user, &mut out, &mut warnings);
+            axl(&mut out);
+        }
+        "color_depth" => {
+            let set = |name: &str| (cx.var)(name).filter(|v| !v.is_empty());
+            let force = set("CLICOLOR_FORCE").is_some();
+            let clicolor = (cx.var)("CLICOLOR");
+            let off = if set("NO_COLOR").is_some() {
+                Some("NO_COLOR")
+            } else if !force && clicolor.as_deref() == Some("0") {
+                Some("CLICOLOR")
+            } else if !force
+                && (cx.var)("TERM").map_or(!cfg!(windows), |t| t == "dumb")
+                && clicolor.is_none()
+                && (cx.var)("CI").is_none()
+            {
+                Some("TERM")
+            } else {
+                None
+            };
+            if let Some(name) = off {
+                out.push(json!({"source": "env", "name": name, "value": 0}));
+            }
+            file("user_config", cx.user, &mut out, &mut warnings);
+            // An explicit `auto` decides nothing: the terminal does, below.
+            for source in &mut out {
+                if source["source"] == "user_config"
+                    && source["value"] == "auto"
+                    && source.get("ignored").is_none()
+                {
+                    source["ignored"] = json!("auto: the terminal decides");
+                }
+            }
+            let colorterm = (cx.var)("COLORTERM").filter(|v| !v.is_empty());
+            let term = (cx.var)("TERM").filter(|v| !v.is_empty());
+            // The variable that decides `auto`'s depth: `COLORTERM` when it
+            // says 24-bit, else `TERM`, set or not (none is 256).
+            let truecolor = colorterm
+                .as_deref()
+                .is_some_and(|c| c == "truecolor" || c == "24bit");
+            let name = match (truecolor, &term) {
+                (true, _) => "COLORTERM",
+                (false, Some(_)) => "TERM",
+                (false, None) => "TERM (unset)",
+            };
+            if off.is_none() {
+                let depth = aspect_theme::Depth::detect(colorterm.as_deref(), term.as_deref());
+                out.push(json!({"source": "env", "name": name, "value": depth.number()}));
+            }
+        }
+        "appearance" | "bazel" | "themes" => {
+            file("user_config", cx.user, &mut out, &mut warnings);
+            axl(&mut out);
+        }
+        _ => {
+            file("user_config", cx.user, &mut out, &mut warnings);
+            if key.in_repo() {
+                file("repo_config", cx.repo, &mut out, &mut warnings);
+            }
+        }
+    }
+    if let Some(default) = key.default {
+        out.push(json!({"source": "default", "value": default}));
+    }
+    if key.name == "theme" {
+        falls_back(&mut out);
+    }
+    (out, warnings)
+}
+
+/// The first source its reader keeps (a name, or a theme written in place)
+/// decides the theme; a value that is no name at all is left out by
+/// `aspect_theme::Layer::from_config_json`. When that name cannot be had,
+/// the default family decides (`aspect_theme::select`), so every source
+/// below it but the default is out of play.
+fn falls_back(sources: &mut [Value]) {
+    let Some(first) = sources
+        .iter()
+        .position(|s| s.get("ignored").is_none() || s["value"].is_string())
+    else {
+        return;
+    };
+    if sources[first]["source"] == "default" || sources[first].get("ignored").is_none() {
+        return;
+    }
+    let why = sources[first]["ignored"].as_str().unwrap_or_default();
+    let why = if why.ends_with('?') {
+        format!("{why} The default applies.")
+    } else {
+        format!("{why}; the default applies")
+    };
+    sources[first]["ignored"] = json!(why);
+    for source in &mut sources[first + 1..] {
+        if source["source"] != "default" {
+            source["ignored"] =
+                json!("below a theme name that cannot be had, so the default applies");
+        }
+    }
+}
+
+/// For `theme`, `appearance` and `bazel`: the user's `theme` selection
+/// (`{"name", "appearance", "bazel", "roles"}`) in `object`, the
+/// `config.json` at `path`, sets them, its own winning over a plain
+/// `appearance` or `bazel` beside it (`aspect_theme::Layer::from_config_json`).
+/// The source naming `theme.<field>`, if the selection has the field; a
+/// `name` that is no string is ignored, as that reader ignores it.
+fn selection_source(
+    key: &Key,
+    which: &str,
+    path: &Path,
+    object: &serde_json::Map<String, Value>,
+) -> Option<Value> {
+    let field = match key.name {
+        "theme" => "name",
+        "appearance" | "bazel" => key.name,
+        _ => return None,
+    };
+    let Ok(Some((Value::Object(theme), spelling))) = crate::config_json::setting(object, "theme")
+    else {
+        return None;
+    };
+    if is_inline_theme(theme) {
+        return None;
+    }
+    let value = theme.get(field)?;
+    let mut source = file_source(which, path, value.clone(), spelling);
+    source["name"] = json!(format!("theme.{field}"));
+    if field == "name" && !value.is_string() {
+        source["ignored"] = json!(format!(
+            "\"theme.name\" must be a theme or family name, got {value}"
+        ));
+    }
+    Some(source)
+}
+
+/// The top-level copy of `key` in a `config.json` whose `"settings"` sets
+/// it too, which the readers do not read.
+fn shadowed(which: &str, path: &Path, value: Value, key: &Key) -> Value {
+    let mut source = file_source(which, path, value, Spelling::TopLevel);
+    source["ignored"] = json!(format!("shadowed by {}", Spelling::Settings.name(key.name)));
+    source
+}
+
+/// A `config.json` source of a key.
+fn file_source(which: &str, path: &Path, value: Value, spelling: Spelling) -> Value {
+    json!({
+        "source": which,
+        "path": path.display().to_string(),
+        "value": value,
+        "top_level": spelling == Spelling::TopLevel,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib() -> aspect_theme::Library {
+        aspect_theme::Library::default()
+    }
+
+    #[test]
+    fn an_unknown_key_names_the_closest_and_every_key() {
+        let err = key("editr", false).unwrap_err();
+        assert!(err.contains("unknown setting \"editr\"; did you mean \"editor\"? The settings are editor, tui, theme"), "{err}");
+        let err = key("zzzzzz", false).unwrap_err();
+        assert!(
+            err.contains("unknown setting \"zzzzzz\"; the settings are editor, tui"),
+            "{err}"
+        );
+        assert!(
+            key("deployments", false)
+                .unwrap_err()
+                .contains("aspect auth")
+        );
+        assert_eq!(
+            key("tui", true).unwrap_err(),
+            "tui is yours alone; drop --repo"
+        );
+        assert!(key("editor", true).is_ok());
+        assert!(key("tips.silence", true).is_ok());
+    }
+
+    /// A hyphen for an underscore is named, however many there are, and is
+    /// no alias.
+    #[test]
+    fn a_hyphen_for_an_underscore_is_suggested_not_accepted() {
+        let err = key("color-depth", false).unwrap_err();
+        assert!(
+            err.starts_with("unknown setting \"color-depth\"; did you mean \"color_depth\"? The settings are editor,"),
+            "{err}"
+        );
+        // Three edits as typed, two once `-` reads as `_`.
+        let err = key("colour-dept", false).unwrap_err();
+        assert!(err.contains("did you mean \"color_depth\"?"), "{err}");
+        let names = ["editor", "write_link_urls_when_far"];
+        let err = unknown("write-link-urls-when-far", &names);
+        assert!(
+            err.contains("did you mean \"write_link_urls_when_far\"?"),
+            "found though four edits away: {err}"
+        );
+    }
+
+    #[test]
+    fn values_are_checked_by_each_readers_rules() {
+        let get = |name| key(name, false).unwrap();
+        assert_eq!(parse(get("tui"), "auto", false, &lib()), Ok(json!("auto")));
+        let err = parse(get("tui"), "aut", false, &lib()).unwrap_err();
+        assert!(
+            err.starts_with("tui: ") && err.ends_with("; did you mean \"auto\"?"),
+            "{err}"
+        );
+        assert_eq!(
+            parse(get("color_depth"), "256", false, &lib()),
+            Ok(json!(256))
+        );
+        assert_eq!(
+            parse(get("color_depth"), "auto", false, &lib()),
+            Ok(json!("auto"))
+        );
+        assert!(parse(get("color_depth"), "8", false, &lib()).is_err());
+        assert!(parse(get("appearance"), "light", false, &lib()).is_ok());
+        assert!(parse(get("appearance"), "dim", false, &lib()).is_err());
+        assert!(parse(get("bazel"), "tool", false, &lib()).is_ok());
+        assert!(
+            parse(get("theme"), "colorblind", false, &lib()).is_ok(),
+            "a family"
+        );
+        assert!(
+            parse(get("theme"), "aspect-light", false, &lib()).is_ok(),
+            "a theme"
+        );
+        let err = parse(get("theme"), "colorblnd", false, &lib()).unwrap_err();
+        assert!(err.ends_with("did you mean \"colorblind\"?"), "{err}");
+        let err = parse(get("theme"), "zzzzzz", false, &lib()).unwrap_err();
+        assert!(
+            err.contains("; it takes a theme or family name: aspect, "),
+            "{err}"
+        );
+        assert!(
+            parse(get("themes"), "{}", false, &lib())
+                .unwrap_err()
+                .contains("is an object")
+        );
+        assert!(
+            parse(get("tips.silence"), "x", false, &lib())
+                .unwrap_err()
+                .contains("aspect settings add tips.silence")
+        );
+    }
+
+    /// The editor takes a URL template in the user's file alone, and a
+    /// file:// one nowhere.
+    #[test]
+    fn the_editor_takes_a_template_only_in_the_users_file() {
+        let editor = key("editor", false).unwrap();
+        for ok in ["auto", "none", "zed", "myeditor://open?f={path}"] {
+            assert!(parse(editor, ok, false, &lib()).is_ok(), "{ok}");
+        }
+        for ok in ["auto", "none", "zed"] {
+            assert!(parse(editor, ok, true, &lib()).is_ok(), "--repo {ok}");
+        }
+        let err = parse(editor, "myeditor://open?f={path}", true, &lib()).unwrap_err();
+        assert!(err.contains("a URL template belongs in your own"), "{err}");
+        assert!(parse(editor, "file://{path}", false, &lib()).is_err());
+        let err = parse(editor, "vscod", false, &lib()).unwrap_err();
+        assert!(err.contains("did you mean \"vscode\""), "{err}");
+    }
+
+    #[test]
+    fn list_items_must_be_tip_ids() {
+        let silence = key("tips.silence", false).unwrap();
+        assert!(check_items(silence, &["a".into(), "b-c".into()]).is_ok());
+        assert_eq!(
+            check_items(silence, &["a".into(), "b c".into()]),
+            Err("\"b c\" is not a tip id".into())
+        );
+        assert!(
+            check_items(key("editor", false).unwrap(), &["x".into()])
+                .unwrap_err()
+                .contains("aspect settings set editor")
+        );
+    }
+
+    fn context<'a>(
+        user: &'a Path,
+        repo: &'a Path,
+        var: &'a dyn Fn(&str) -> Option<String>,
+        axl: &'a crate::theme::AxlLayers,
+    ) -> Context<'a> {
+        Context {
+            user: Some(user),
+            repo: Some(repo),
+            var,
+            link: crate::out::LinkArgs {
+                flag: None,
+                config_axl: Some("zed".into()),
+            },
+            axl,
+        }
+    }
+
+    #[test]
+    fn sources_come_highest_first_with_the_top_level_spelling_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(
+            &user,
+            r#"{"editor": "cursor", "settings": {"tui": "auto"}}"#,
+        )
+        .unwrap();
+        std::fs::write(&repo, r#"{"settings": {"editor": "myeditor://{path}"}}"#).unwrap();
+        let var = |name: &str| (name == "ASPECT_FILE_HYPERLINK_FORMAT").then(|| "none".to_owned());
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, warnings) = sources(key("editor", false).unwrap(), &cx);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let kinds: Vec<&str> = found
+            .iter()
+            .map(|s| s["source"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["env", "user_config", "repo_config", "config_axl", "default"]
+        );
+        assert_eq!(found[1]["top_level"], true);
+        assert_eq!(found[1]["value"], "cursor");
+        assert!(
+            found[2]["ignored"]
+                .as_str()
+                .unwrap()
+                .contains("a repository's config.json"),
+            "{found:?}"
+        );
+        let (found, _) = sources(key("tui", false).unwrap(), &cx);
+        assert_eq!(found[0]["top_level"], false);
+        assert_eq!(found[0]["value"], "auto");
+        assert_eq!(
+            found.len(),
+            2,
+            "no repo source for a key of yours alone: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_list_source_holds_its_valid_ids_and_warns_of_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(&user, r#"{"tips": {"silence": ["a", "b c"]}}"#).unwrap();
+        std::fs::write(&repo, "{").unwrap();
+        let var = |_: &str| None;
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, warnings) = sources(key("tips.silence", false).unwrap(), &cx);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["value"], json!(["a"]));
+        assert_eq!(found[0]["top_level"], true);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn a_config_axl_theme_is_a_source_naming_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let var = |name: &str| (name == "ASPECT_THEME").then(|| "mono".to_owned());
+        let mut axl = crate::theme::AxlLayers::default();
+        axl.repo.source = "/r/.aspect/config.axl ctx.theme".into();
+        axl.repo.theme = Some(json!("ansi"));
+        axl.repo.appearance = Some(Some(aspect_theme::Appearance::Light));
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let kinds: Vec<&str> = found
+            .iter()
+            .map(|s| s["source"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["env", "config_axl", "default"]);
+        assert_eq!(found[1]["path"], "/r/.aspect/config.axl");
+        let (found, _) = sources(key("appearance", false).unwrap(), &cx);
+        assert_eq!(found[0]["value"], "light");
+    }
+
+    /// An unknown theme name falls back to the default family, as
+    /// `aspect_theme::select` does, never to the next source.
+    #[test]
+    fn a_theme_that_cannot_be_had_falls_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(&user, r#"{"settings": {"theme": "colorblind"}}"#).unwrap();
+        let var = |name: &str| (name == "ASPECT_THEME").then(|| "bogus".to_owned());
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let used: Vec<&Value> = found
+            .iter()
+            .filter(|s| s.get("ignored").is_none())
+            .collect();
+        assert_eq!(used[0]["source"], "default", "{found:?}");
+        assert!(
+            found[0]["ignored"]
+                .as_str()
+                .unwrap()
+                .ends_with("the default applies")
+        );
+        assert!(
+            found[1]["ignored"]
+                .as_str()
+                .unwrap()
+                .contains("below a theme name")
+        );
+        let var = |_: &str| None;
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        assert_eq!(found[0]["value"], "colorblind", "a good name decides");
+    }
+
+    /// A `theme` selection's own `appearance` and `bazel` win over the plain
+    /// keys beside it, and its `name` is the theme.
+    #[test]
+    fn a_theme_selection_sets_its_fields_ahead_of_the_plain_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(
+            &user,
+            r#"{"settings": {"appearance": "light",
+                "theme": {"name": "ansi", "appearance": "dark", "roles": {"error": 1}}}}"#,
+        )
+        .unwrap();
+        let var = |_: &str| None;
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("appearance", false).unwrap(), &cx);
+        assert_eq!(found[0]["value"], "dark");
+        assert_eq!(found[0]["name"], "theme.appearance");
+        assert_eq!(found[1]["value"], "light");
+        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        assert_eq!(found[0]["value"], "ansi");
+        assert_eq!(found[0]["name"], "theme.name");
+        assert_eq!(
+            found.len(),
+            2,
+            "the selection once, then the default: {found:?}"
+        );
+    }
+
+    /// Setting `theme` over a selection sets its name and keeps its roles;
+    /// over a theme written in place it refuses rather than drop it.
+    #[test]
+    fn setting_a_theme_keeps_a_selection_and_refuses_an_inline_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let theme = key("theme", false).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"theme": {"name": "ansi", "roles": {"error": 1}}}"#,
+        )
+        .unwrap();
+        assert!(write(&path, &path, theme, Change::Set(json!("mono"))).unwrap());
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            json!({"settings": {"theme": {"name": "mono", "roles": {"error": 1}}}})
+        );
+        let inline = r#"{"settings": {"theme": {"extends": "aspect-dark"}}}"#;
+        std::fs::write(&path, inline).unwrap();
+        let err = write(&path, &path, theme, Change::Set(json!("mono")))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("a theme written in place"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), inline);
+        std::fs::write(&path, "{}").unwrap();
+        assert!(write(&path, &path, theme, Change::Set(json!("mono"))).unwrap());
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written, json!({"settings": {"theme": "mono"}}));
+    }
+
+    /// A list of the wrong shape is a source the reader ignores, so a
+    /// command can tell it is set.
+    #[test]
+    fn a_list_of_the_wrong_shape_is_an_ignored_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(&user, r#"{"settings": {"tips": {"silence": "x"}}}"#).unwrap();
+        let var = |_: &str| None;
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, warnings) = sources(key("tips.silence", false).unwrap(), &cx);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0]["ignored"]
+                .as_str()
+                .unwrap()
+                .contains("must be a list")
+        );
+        assert_eq!(warnings.len(), 1);
+    }
+
+    /// A theme value that is no name at all is left out by its reader, so
+    /// the next source decides, not the default.
+    #[test]
+    fn a_theme_that_is_no_name_lets_the_next_decide() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let var = |_: &str| None;
+        let mut axl = crate::theme::AxlLayers::default();
+        axl.repo.source = "/r/.aspect/config.axl ctx.theme".into();
+        axl.repo.theme = Some(json!("ansi"));
+        for text in [r#"{"theme": 5}"#, r#"{"theme": {"name": 5}}"#] {
+            std::fs::write(&user, text).unwrap();
+            let cx = context(&user, &repo, &var, &axl);
+            let (found, _) = sources(key("theme", false).unwrap(), &cx);
+            let used: Vec<&Value> = found
+                .iter()
+                .filter(|s| s.get("ignored").is_none())
+                .collect();
+            assert_eq!(used[0]["value"], "ansi", "{text}: {found:?}");
+        }
+    }
+
+    /// Unsetting `theme` over a selection removes its name alone.
+    #[test]
+    fn unsetting_a_theme_keeps_the_rest_of_a_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let theme = key("theme", false).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 1}}}}"#,
+        )
+        .unwrap();
+        assert!(write(&path, &path, theme, Change::Unset).unwrap());
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            json!({"settings": {"theme": {"roles": {"error": 1}}}})
+        );
+        assert!(
+            !write(&path, &path, theme, Change::Unset).unwrap(),
+            "no name left to remove"
+        );
+        std::fs::write(&path, r#"{"settings": {"theme": {"name": "ansi"}}}"#).unwrap();
+        assert!(write(&path, &path, theme, Change::Unset).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+    }
+
+    /// A non-name first source is passed over: the next name decides, and
+    /// when that one cannot be had, the default does.
+    #[test]
+    fn a_bad_name_after_a_non_name_still_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(&user, r#"{"theme": 5}"#).unwrap();
+        let var = |_: &str| None;
+        let mut axl = crate::theme::AxlLayers::default();
+        axl.user.source = "/h/.aspect/config.axl ctx.theme".into();
+        axl.user.theme = Some(json!("bogus"));
+        axl.repo.source = "/r/.aspect/config.axl ctx.theme".into();
+        axl.repo.theme = Some(json!("ansi"));
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let used: Vec<&Value> = found
+            .iter()
+            .filter(|s| s.get("ignored").is_none())
+            .collect();
+        assert_eq!(used[0]["source"], "default", "{found:?}");
+        let ignored = |i: usize| found[i]["ignored"].as_str().unwrap();
+        assert!(
+            ignored(0).starts_with("must be a name or an object"),
+            "{found:?}"
+        );
+        assert!(!ignored(0).contains("default"), "its own reason alone");
+        assert!(ignored(1).ends_with("the default applies"));
+        assert!(ignored(2).contains("below a theme name"));
+    }
+
+    /// A malformed top-level list is marked top level.
+    #[test]
+    fn a_malformed_top_level_list_is_marked_top_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let var = |_: &str| None;
+        let axl = crate::theme::AxlLayers::default();
+        for (text, top_level) in [
+            (r#"{"tips": 5}"#, true),
+            (r#"{"tips": {"silence": 5}}"#, true),
+            (r#"{"settings": {"tips": 5}}"#, false),
+        ] {
+            std::fs::write(&user, text).unwrap();
+            let cx = context(&user, &repo, &var, &axl);
+            let (found, _) = sources(key("tips.silence", false).unwrap(), &cx);
+            assert_eq!(found[0]["top_level"], top_level, "{text}: {found:?}");
+            assert!(found[0].get("ignored").is_some(), "{text}");
+        }
+    }
+
+    /// A top-level copy the same file's `"settings"` shadows is shown,
+    /// ignored, for a value and a list alike.
+    #[test]
+    fn a_shadowed_top_level_copy_is_an_ignored_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(
+            &user,
+            r#"{"editor": "zed", "tips": {"silence": ["old"]},
+                "settings": {"editor": "none", "tips": {"silence": ["new"]}}}"#,
+        )
+        .unwrap();
+        let var = |_: &str| None;
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        for (name, kept, hidden) in [
+            ("editor", json!("none"), json!("zed")),
+            ("tips.silence", json!(["new"]), json!(["old"])),
+        ] {
+            let (found, _) = sources(key(name, false).unwrap(), &cx);
+            assert_eq!(found[0]["value"], kept, "{found:?}");
+            assert_eq!(found[0]["top_level"], false);
+            assert_eq!(found[1]["value"], hidden, "{found:?}");
+            assert_eq!(found[1]["top_level"], true);
+            assert!(
+                found[1]["ignored"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("shadowed by \"settings\"."),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn color_depth_names_no_color_and_the_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let axl = crate::theme::AxlLayers::default();
+        let var = |name: &str| match name {
+            "NO_COLOR" => Some("1".to_owned()),
+            "COLORTERM" => Some("truecolor".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        let named: Vec<(&str, &Value)> = found
+            .iter()
+            .map(|s| (s["name"].as_str().unwrap_or("default"), &s["value"]))
+            .collect();
+        assert_eq!(
+            named,
+            [("NO_COLOR", &json!(0)), ("default", &json!("auto"))],
+            "colour off: no depth to give"
+        );
+        let var = |name: &str| match name {
+            "COLORTERM" => Some("truecolor".to_owned()),
+            "TERM" => Some("xterm".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        assert_eq!(
+            (&found[0]["name"], &found[0]["value"]),
+            (&json!("COLORTERM"), &json!(24))
+        );
+        let var = |name: &str| match name {
+            "CLICOLOR" => Some("0".to_owned()),
+            "COLORTERM" => Some("yes".to_owned()),
+            "TERM" => Some("xterm-256color".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        let named: Vec<&str> = found
+            .iter()
+            .map(|s| s["name"].as_str().unwrap_or("default"))
+            .collect();
+        assert_eq!(named, ["CLICOLOR", "default"], "{found:?}");
+        let var = |name: &str| match name {
+            "CLICOLOR" => Some("0".to_owned()),
+            "CLICOLOR_FORCE" => Some("1".to_owned()),
+            "COLORTERM" => Some("yes".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        let named: Vec<(&str, &Value)> = found
+            .iter()
+            .map(|s| (s["name"].as_str().unwrap_or("default"), &s["value"]))
+            .collect();
+        assert_eq!(
+            named,
+            [("TERM (unset)", &json!(256)), ("default", &json!("auto"))],
+            "CLICOLOR_FORCE wins over CLICOLOR=0; with no TERM the depth is 256: {found:?}"
+        );
+    }
+
+    #[test]
+    fn the_editors_named_are_the_link_formats() {
+        let accepts = key("editor", false).unwrap().accepts();
+        for (name, _, _) in bazel::console::links::LinkFormat::ALIASES {
+            assert!(accepts.contains(name), "{name}: {accepts}");
+        }
+        assert!(!accepts.contains("{editors}"));
+        let repo = key("editor", false).unwrap().repo_accepts().unwrap();
+        assert!(
+            repo.starts_with("auto, none or an editor's name (vscode"),
+            "{repo}"
+        );
+        assert!(!repo.contains("URL template"), "{repo}");
+        let silence = key("tips.silence", false).unwrap();
+        assert_eq!(silence.repo_accepts(), Some(silence.accepts()));
+        assert_eq!(key("tui", false).unwrap().repo_accepts(), None);
+    }
+
+    /// No `TERM` is no colour on a terminal, as `crate::color` has it,
+    /// unless `CLICOLOR` or `CI` is set.
+    #[cfg(not(windows))]
+    #[test]
+    fn color_depth_with_no_term_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let axl = crate::theme::AxlLayers::default();
+        let var = |name: &str| (name == "COLORTERM").then(|| "truecolor".to_owned());
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        assert_eq!(
+            (&found[0]["name"], &found[0]["value"]),
+            (&json!("TERM"), &json!(0))
+        );
+        let var = |name: &str| match name {
+            "COLORTERM" => Some("truecolor".to_owned()),
+            "CI" => Some("true".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        assert_eq!(found[0]["value"], json!(24), "{found:?}");
+        let var = |name: &str| (name == "CI").then(|| "true".to_owned());
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        assert_eq!(
+            (&found[0]["name"], &found[0]["value"]),
+            (&json!("TERM (unset)"), &json!(256)),
+            "colour on with no TERM or COLORTERM: {found:?}"
+        );
+    }
+
+    /// `unset theme` keeps a selection's other keys in their order.
+    #[test]
+    fn unsetting_a_theme_keeps_the_selections_key_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 1}, "appearance": "dark", "bazel": "tool"}}}"#,
+        )
+        .unwrap();
+        assert!(write(&path, &path, key("theme", false).unwrap(), Change::Unset).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let roles = text.find("roles").unwrap();
+        let appearance = text.find("appearance").unwrap();
+        let bazel = text.find("bazel").unwrap();
+        assert!(roles < appearance && appearance < bazel, "{text}");
+        assert!(!text.contains("name"), "{text}");
+    }
+
+    /// A file's `auto` leaves the depth to the terminal; `TERM=dumb` turns
+    /// colour off unless `CLICOLOR` or `CI` is set.
+    #[test]
+    fn color_depth_auto_defers_and_a_dumb_terminal_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        std::fs::write(&user, r#"{"settings": {"color_depth": "auto"}}"#).unwrap();
+        let axl = crate::theme::AxlLayers::default();
+        let used = |var: &dyn Fn(&str) -> Option<String>| {
+            let cx = context(&user, &repo, var, &axl);
+            let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+            found
+        };
+        let found = used(&|name| (name == "TERM").then(|| "xterm-256color".to_owned()));
+        assert_eq!(found[0]["source"], "user_config");
+        assert_eq!(found[0]["ignored"], "auto: the terminal decides");
+        assert_eq!(
+            (&found[1]["name"], &found[1]["value"]),
+            (&json!("TERM"), &json!(256))
+        );
+        let found = used(&|name| (name == "TERM").then(|| "dumb".to_owned()));
+        assert_eq!(
+            (&found[0]["name"], &found[0]["value"]),
+            (&json!("TERM"), &json!(0))
+        );
+        assert_eq!(
+            found.len(),
+            3,
+            "off, the file's auto, the default: {found:?}"
+        );
+        for extra in ["CLICOLOR", "CI"] {
+            let found = used(&|name| match name {
+                "TERM" => Some("dumb".to_owned()),
+                n if n == extra => Some("1".to_owned()),
+                _ => None,
+            });
+            assert_ne!(found[0]["value"], json!(0), "{extra}: {found:?}");
+        }
+    }
+}

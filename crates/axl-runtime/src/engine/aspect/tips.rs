@@ -1,5 +1,6 @@
 //! `ctx.aspect.tips`: the tips silenced in the `config.json` files, and the
-//! writer that silences one for this user (see `crate::user_config`).
+//! writer that silences one for this user, in the `tips.silence` setting
+//! (see `crate::user_config`; `ctx.aspect.settings` writes it too).
 
 use std::path::{Path, PathBuf};
 
@@ -79,7 +80,8 @@ fn tips_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The tips the `config.json` files silence, as a struct: `user`, the
-    /// ids in `tips.silence` of the user's `~/.aspect/config.json`; `repo`,
+    /// ids in the `tips.silence` setting of the user's
+    /// `~/.aspect/config.json` (under `"settings"`, else at the top level); `repo`,
     /// those of the repository's `.aspect/config.json`; and `warnings`, what
     /// is wrong with an invalid one, whose ids are left out, each warning
     /// returned once per process. `user` and `repo` name other files (`""`
@@ -100,9 +102,10 @@ fn tips_methods(registry: &mut MethodsBuilder) {
         ])))
     }
 
-    /// Add `id` (one id, or a list) to `tips.silence` of the user's
-    /// `~/.aspect/config.json` (or the file at `path`) in one write, creating
-    /// it when missing, under a lock and atomically, every other key kept.
+    /// Add `id` (one id, or a list) to the `tips.silence` setting of the
+    /// user's `~/.aspect/config.json` (or the file at `path`) in one write,
+    /// under `"settings"`, its top-level copy dropped, creating the file when
+    /// missing, under a lock and atomically, every other key kept.
     /// `None` when done, already silenced included; else why not, as a
     /// string, and nothing written (one bad id writes none).
     fn silence<'v>(
@@ -114,7 +117,7 @@ fn tips_methods(registry: &mut MethodsBuilder) {
         Ok(set(id, path, true, heap))
     }
 
-    /// Remove `id` (one id, or a list) from `tips.silence` of the user's
+    /// Remove `id` (one id, or a list) from the `tips.silence` setting of the user's
     /// `~/.aspect/config.json` (or the file at `path`), as `silence` writes
     /// it. `None` when done, already absent included; else why not, as a
     /// string, and nothing written.

@@ -1664,6 +1664,32 @@ pub(crate) fn terminal_links() -> bool {
 static LINK_FORMAT: std::sync::RwLock<Option<bazel::console::links::LinkFormat>> =
     std::sync::RwLock::new(None);
 
+/// The `file_hyperlink_format` the Console feature's args give this
+/// process's task, as written: `flag` typed on the command line, and
+/// `config_axl` assigned by a `config.axl` whether or not the flag beat it.
+/// Recorded as the task's Console is resolved (`crate::engine::console`), for
+/// `aspect settings show` (`crate::settings`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LinkArgs {
+    pub flag: Option<String>,
+    pub config_axl: Option<String>,
+}
+
+static LINK_ARGS: std::sync::Mutex<LinkArgs> = std::sync::Mutex::new(LinkArgs {
+    flag: None,
+    config_axl: None,
+});
+
+/// Record the Console's `file_hyperlink_format` args ([`LinkArgs`]).
+pub(crate) fn set_link_args(args: LinkArgs) {
+    *LINK_ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
+}
+
+/// The Console's `file_hyperlink_format` args, as last recorded.
+pub(crate) fn link_args() -> LinkArgs {
+    LINK_ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Make links to files in `format` from now on, for Bazel's console and the
 /// CLI's own lines; `None` for `auto`.
 pub(crate) fn set_link_format(format: Option<bazel::console::links::LinkFormat>) {
@@ -1751,33 +1777,49 @@ pub(crate) fn layered_editor(
         })
 }
 
-/// The `editor` in the `config.json` at `path`: `None` when the file or the
-/// key is missing, else a format or `None` for `auto`, or a warning naming the
-/// file when the file is unreadable or not a JSON object (worded as every
-/// reader of the file words it, see `crate::config_json::object`) or the
-/// value is not a format (`file` and every `file://` one are not), or, with
-/// `named_only`, is a URL template.
+/// The `editor` in the `config.json` at `path` (under `"settings"`, else at
+/// the top level): `None` when the file or the key is missing, else a format
+/// or `None` for `auto`, or a warning naming the file when the file is
+/// unreadable or not a JSON object (worded as every reader of the file words
+/// it, see `crate::config_json::object`) or the value is not one
+/// [`parse_editor`] takes.
 pub(crate) fn editor_link_format(
     path: &std::path::Path,
     named_only: bool,
 ) -> Result<Option<Option<bazel::console::links::LinkFormat>>, String> {
     let ignored = |e: String| format!("{e}; ignoring it");
-    let Some(value) = crate::config_json::editor(path).map_err(ignored)? else {
+    let Some((value, spelling)) = crate::config_json::editor(path).map_err(ignored)? else {
         return Ok(None);
     };
+    parse_editor(&value, named_only).map(Some).map_err(|e| {
+        ignored(format!(
+            "{} {}: {e}",
+            path.display(),
+            spelling.name("editor")
+        ))
+    })
+}
+
+/// An `editor` value: `auto` (`None`), else a format (`file` and every
+/// `file://` one are not). With `named_only`, for a repository's
+/// `config.json`, an editor's name, `auto` or `none` only, never a URL
+/// template, so a cloned repository's data cannot make a click open any
+/// scheme it likes.
+pub(crate) fn parse_editor(
+    value: &str,
+    named_only: bool,
+) -> Result<Option<bazel::console::links::LinkFormat>, String> {
     if value == "auto" {
-        return Ok(Some(None));
+        return Ok(None);
     }
-    let format = bazel::console::links::LinkFormat::parse(&value)
-        .map_err(|e| ignored(format!("{} \"editor\": {e}", path.display())))?;
-    if named_only && !repository_may_choose(&value, &format) {
-        return Err(ignored(format!(
-            "{} \"editor\": a repository's config.json takes auto, none or an editor's name, \
-             not {value:?}; a URL template belongs in your own ~/.aspect/config.json",
-            path.display()
-        )));
+    let format = bazel::console::links::LinkFormat::parse(value)?;
+    if named_only && !repository_may_choose(value, &format) {
+        return Err(format!(
+            "a repository's config.json takes auto, none or an editor's name, \
+             not {value:?}; a URL template belongs in your own ~/.aspect/config.json"
+        ));
     }
-    Ok(Some(Some(format)))
+    Ok(Some(format))
 }
 
 /// Whether a repository's `config.json` may choose `value` (parsed as

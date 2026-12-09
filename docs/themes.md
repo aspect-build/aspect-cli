@@ -28,27 +28,35 @@ The files are in `crates/aspect-theme/themes/`.
 
 Three places set the theme, from the user's own to the team's:
 
-1. **`~/.aspect/config.json`**, the user's:
+1. **`~/.aspect/config.json`**, the user's, under `"settings"`:
 
    ```json
    {
-     "theme": {
-       "name": "colorblind",
-       "appearance": "auto",
-       "bazel": "shared",
-       "roles": {
-         "error": "#FF5555",
-         "tip.important": { "rgb": "#C084FC", "256": 177, "16": "magenta" },
-         "light": { "error": 160 }
+     "settings": {
+       "theme": {
+         "name": "colorblind",
+         "appearance": "auto",
+         "bazel": "shared",
+         "roles": {
+           "error": "#FF5555",
+           "tip.important": { "rgb": "#C084FC", "256": 177, "16": "magenta" },
+           "light": { "error": 160 }
+         }
+       },
+       "color_depth": "auto",
+       "themes": {
+         "mine-dark": { "extends": "aspect-dark", "roles": { "accent": "#FF8A3D" } },
+         "mine-light": { "extends": "aspect-light", "roles": { "accent": "#B4520A" } }
        }
-     },
-     "color_depth": "auto",
-     "themes": {
-       "mine-dark": { "extends": "aspect-dark", "roles": { "accent": "#FF8A3D" } },
-       "mine-light": { "extends": "aspect-light", "roles": { "accent": "#B4520A" } }
      }
    }
    ```
+
+   `aspect settings set theme colorblind` (and `appearance`, `bazel`,
+   `color_depth`) writes one there, checking the value first; `aspect
+   settings show` says where each comes from. These keys at the top level
+   of the file (the legacy spelling) are still read; the same key under
+   `"settings"` wins.
 
 2. **`~/.aspect/config.axl`**, also the user's, through `ctx.theme`.
 3. **The repository's `.aspect/config.axl`**, for everyone working in it:
