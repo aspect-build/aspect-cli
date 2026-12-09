@@ -680,7 +680,7 @@ Plus task-level sections at the top (primary task data, Artifacts, Task timing) 
 load("./private/lib/check_dispatch.axl",
     "RENDERERS",          # kind → struct(init, render)
     "renderer_for_kind",
-    "kind_for_task",      # task_name → kind for the initial pre-update render
+    "kind_for_task",      # task_kind → kind for the initial pre-update render
     "to_display_name",
     "make_render_ctx",    # build the render_ctx dict from feature state
     "apply_artifact_links",  # copy artifacts.by_kind/by_label onto links
