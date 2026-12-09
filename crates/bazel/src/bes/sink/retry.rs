@@ -5,10 +5,11 @@
 //! reconnects. Ack progress during an attempt resets the budget, so only
 //! consecutive no-progress attempts count against it and a server that
 //! periodically ends streams with a retryable status (e.g. UNAVAILABLE)
-//! is rejoined for as long as events keep landing. The replay buffer is
-//! bounded by bytes rather than event count and sheds its oldest entries when
-//! full, so a slow-acking backend costs replay coverage but never ends the
-//! upload — see [`RetryBuffer`].
+//! is rejoined for as long as events keep landing, until the `timeout` after
+//! the build ends, if one is set. The replay buffer is bounded by bytes rather
+//! than event count and sheds its oldest entries when full, so a slow-acking
+//! backend costs replay coverage but never ends the upload by itself; see
+//! [`RetryBuffer`].
 //!
 //! Terminal failures are surfaced via the sink's outcome — the caller decides
 //! what to do (warn, fail the task, etc.); the runtime never tries to
@@ -46,6 +47,11 @@ pub struct RetryConfig {
     /// What the eviction warning tells the user to raise: the name of whatever
     /// setting feeds `retry_max_buffer_bytes` in the host.
     pub buffer_knob: &'static str,
+    /// How long the upload may go on once the build has ended (Bazel wrote
+    /// its last event, or the event stream closed), like Bazel's
+    /// `--bes_timeout`. It bounds everything left: the backlog's drain, its
+    /// reconnects and replays, and the closing lifecycle events. `None` waits
+    /// for as long as the backend keeps making progress.
     pub timeout: Option<Duration>,
     /// How long a single write into the bidi request stream may block before
     /// the connection is declared stalled (server stopped reading; HTTP/2
@@ -311,9 +317,10 @@ pub fn is_retryable(err: &ClientError) -> bool {
 
 /// How much a gRPC sink transferred, reported on both clean and failed exits so
 /// the end-of-build summary can say how many build events reached the backend.
-/// `sent` counts distinct events streamed (deduped across reconnect replays);
+/// `sent` counts distinct events streamed (deduped across reconnect replays),
+/// and on a `timeout` also those still queued, so it is the whole build;
 /// `acked` counts those the server confirmed (its sequence-number acks are the
-/// only delivery signal), so `acked < sent` means events were streamed but not
+/// only delivery signal), so `acked < sent` means some events were not
 /// confirmed landed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SinkStats {

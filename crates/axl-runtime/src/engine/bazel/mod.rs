@@ -1804,7 +1804,11 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
     ///   costs replay coverage on a later reconnect but never fails the
     ///   upload. Unset uses `ASPECT_CLI_BES_RETRY_MAX_BUFFER_BYTES` if set,
     ///   otherwise 256 MiB.
-    /// * `timeout` - Overall upload deadline (default `"0s"` = no deadline).
+    /// * `timeout` - How long the upload may go on after the build ends, like
+    ///   Bazel's `--bes_timeout`: past it, the events not yet acknowledged
+    ///   are given up on with a warning, and `wait()` returns. Default
+    ///   `"60s"`; `"0s"` sets no deadline, so the upload goes on while the
+    ///   backend keeps acking.
     /// * `max_event_bytes` - The largest message the backend accepts, at least
     ///   64 KiB; unset, 4 MiB, gRPC's default. The build's events are held,
     ///   once for the whole stream, to the smallest of the gRPC sinks it
@@ -1821,7 +1825,7 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = 4)] max_retries: i32,
         #[starlark(require = named, default = "1s")] retry_min_delay: &str,
         #[starlark(require = named, default = NoneOr::None)] retry_max_buffer_bytes: NoneOr<i64>,
-        #[starlark(require = named, default = "0s")] timeout: &str,
+        #[starlark(require = named, default = "60s")] timeout: &str,
         #[starlark(require = named, default = NoneOr::None)] max_event_bytes: NoneOr<i64>,
     ) -> anyhow::Result<build::BuildEventSink> {
         let max_event_bytes = max_event_bytes_arg(max_event_bytes)?;

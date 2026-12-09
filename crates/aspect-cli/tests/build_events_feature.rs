@@ -100,7 +100,7 @@ fn fields(output: &Output) -> String {
 
 #[test]
 fn unset_options_leave_the_defaults() {
-    assert_eq!(fields(&show(&[])), "4|1s|None|0s|None");
+    assert_eq!(fields(&show(&[])), "4|1s|None|60s|None");
 }
 
 /// Checking the durations builds no sink that reads the buffer budget's
@@ -112,7 +112,7 @@ fn validating_the_options_leaves_the_buffer_env_unread() {
         &[("ASPECT_CLI_BES_RETRY_MAX_BUFFER_BYTES", "bogus")],
         None,
     );
-    assert_eq!(fields(&out), "4|1s|None|0s|None");
+    assert_eq!(fields(&out), "4|1s|None|60s|None");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !stderr.contains("ASPECT_CLI_BES_RETRY_MAX_BUFFER_BYTES"),
@@ -237,18 +237,18 @@ fn a_config_value_too_large_for_the_runtime_is_refused_before_the_task_runs() {
 fn a_config_value_at_the_runtime_bound_reaches_the_tasks() {
     assert_eq!(
         fields(&show_configured("max_retries", "2147483647")),
-        "2147483647|1s|None|0s|None"
+        "2147483647|1s|None|60s|None"
     );
     assert_eq!(
         fields(&show_configured(
             "retry_max_buffer_bytes",
             "9223372036854775807"
         )),
-        "4|1s|9223372036854775807|0s|None"
+        "4|1s|9223372036854775807|60s|None"
     );
     assert_eq!(
         fields(&show_configured("max_event_bytes", "9223372036854775807")),
-        "4|1s|None|0s|9223372036854775807"
+        "4|1s|None|60s|9223372036854775807"
     );
 }
 
@@ -256,7 +256,7 @@ fn a_config_value_at_the_runtime_bound_reaches_the_tasks() {
 fn config_options_reach_the_tasks() {
     assert_eq!(
         fields(&show_configured("max_retries", "9")),
-        "9|1s|None|0s|None"
+        "9|1s|None|60s|None"
     );
     assert_eq!(
         fields(&show_configured("timeout", "\"30s\"")),
@@ -275,7 +275,7 @@ fn a_disabled_feature_leaves_the_defaults() {
                   ctx.features[BuildEvents].args.max_retries = 9\n";
     assert_eq!(
         fields(&show_in(&[], &[], Some(config))),
-        "4|1s|None|0s|None"
+        "4|1s|None|60s|None"
     );
 }
 
