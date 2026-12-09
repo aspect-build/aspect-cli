@@ -698,7 +698,7 @@ The `· `-separated rows above the **Last update** line (the same data on GH che
 |-----|--------------------------|-----------------------------------------------------------------------------------------------------------------|
 | 1   | **What & when?**         | status icon + label · `📅` ISO date · `⏱` elapsed with phase breakdown                                          |
 | 2   | **Who & what tools?**    | `👤` user · `🖥` build host · `💎` aspect-cli version                                                           |
-| 3   | **Where did the code come from?** | `🐙`/`🦊`/`🦝` repo · `🔀` PR · `⎇` branch · `✏️` commit · `🤖` trigger                                  |
+| 3   | **Where did the code come from?** | `:octocat:`/`🦊`/`🦝` repo · `🔀` PR · `⎇` branch · `✏️` commit · `🤖` trigger                                  |
 | 4   | **What did bazel do?**   | `📦` targets · `⚡` actions executed/cached · `🧪` tests run/cached · `🔧` bazel cmd · `🎯` CPU · `⚙️` config   |
 | 5   | **Where did it run?**    | `🚀` Workflows runner version · `☁️` cloud · `📍` AZ · `💠` instance type · `🆔` instance ID                    |
 | 6   | **Project taxonomy**     | `🔗` custom links · `🏷` tags                                                                                    |

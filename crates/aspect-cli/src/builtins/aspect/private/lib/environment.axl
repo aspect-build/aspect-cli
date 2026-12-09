@@ -179,7 +179,7 @@ def error(std, msg):
 def log_section(ctx: TaskContext, icon: str, title: str) -> None:
     """Open a folded log group of the task's own (`ctx.console.open_group`),
     titled by the console's `section` slot, so a layout decides whether it
-    shows the `icon` shortcode or opens at all. Prints nothing where groups
+    shows the `icon` emoji or opens at all. Prints nothing where groups
     are off or the slot renders blank: its callers print a heading of their
     own under it."""
     ctx.console.open_group("section", icon = icon, title = title)
@@ -522,9 +522,9 @@ def print_environment_info(ctx: TaskContext, env: WorkflowsEnvironment) -> None:
     if runner == None:
         return
 
-    # `:rocket:` mirrors the status-surface "🚀 Workflows runner metadata"
-    # so the same identifier appears on CLI logs and rendered checks.
-    log_section(ctx, ":rocket:", "Workflows runner metadata")
+    # The status surface's "🚀 Workflows runner metadata" takes the same
+    # emoji, so one identifier shows on CLI logs and rendered checks.
+    log_section(ctx, "🚀", "Workflows runner metadata")
 
     std = ctx.std
     color = ctx.std.io.stderr.color

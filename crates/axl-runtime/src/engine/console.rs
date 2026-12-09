@@ -924,7 +924,7 @@ templates = {"header": "T"}"#,
                 &answer,
                 false
             ),
-            "emoji|→ 🎬 Running L"
+            "emoji|▸ 🎬 Running L"
         );
         assert_eq!(
             resolve(
@@ -934,7 +934,7 @@ task_presets = {"auth status": "emoji"}"#,
                 &answer,
                 false
             ),
-            "emoji|→ 🎬 Running L"
+            "emoji|▸ 🎬 Running L"
         );
         // 1: a typed preset beats everything.
         assert_eq!(

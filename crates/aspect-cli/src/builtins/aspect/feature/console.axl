@@ -78,13 +78,13 @@ presets do.
 terminal lines, with no emoji or shortcode: the header `▸ Running <task>`,
 a phase's heading `▸ <Title>`, a task's own section's title alone, and the
 outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so a phase
-stands out from the sections in it. `emoji` takes the same titles on
-GitHub Actions, which shows no shortcodes, and the same outcome on
-Buildkite; there it leads its header and phases with an emoji in place of
-the glyph, and a task's own section with its icon
-(`--- :aspect: Running <task>`, `--- 🔨 Build`, `--- :aspect: <Title>` for
-a phase without one, `--- :rocket: Runner metadata` for a section with an
-icon). No built-in preset marks a verdict with anything but `✓` (passed or
+stands out from the sections in it. `emoji` takes the same outcome; on
+Buildkite and GitHub Actions alike it puts a phase's own emoji after the
+glyph and leads a task's own section with its icon (`▸ 🔨 Build`,
+`▸ <Title>` for a phase without one, `🚀 Runner metadata` for a section
+with an icon), and on Buildkite it leads its header with the Aspect logo
+(`--- :aspect: Running <task>`), which has no Unicode emoji. No built-in
+preset marks a verdict with anything but `✓` (passed or
 flagged), `✗` (failed) or `■` (cancelled). A phase's first update is no
 part of its title: it is the phase's first progress line, inside the group. On
 a terminal too, no built-in preset puts it in a phase's heading: it is a
@@ -121,10 +121,11 @@ here `emoji`'s phase titles on Buildkite, with every other line `full`'s:
 
 Copying the `header` slot the same way gives the header `emoji`'s
 Buildkite title, `--- :aspect: Running <task>`. The recipes assume
-Buildkite's sections are on: with `buildkite_groups = False`, phase lines
-take `emoji`'s arrow form while progress lines stay `▹`, and the header is
-`→ 🎬 Running <task>`. For all of `emoji` on Buildkite, its header, section
-icons, task icons and `→` lines too, set the preset instead:
+Buildkite's sections are on: with `buildkite_groups = False`, a phase's
+heading takes its emoji (`▸ 🔨 Build`) and the header is
+`▸ 🎬 Running <task>`. For all of `emoji` on
+Buildkite, its header, section icons, task icons and terminal lines too,
+set the preset instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
@@ -206,13 +207,12 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` on a terminal is the arrow layout, with an emoji on the header,
-phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s
-glyph on the verdict (`→ ✗ Failed`), and a phase's updates, its first
-included, as `→ …` lines under its heading (`→ Building`); on Buildkite
-it leads its header and phases with an emoji in place of the glyph, and a
-task's own section with its icon; on GitHub Actions its groups take the
-titles every preset shares.
+`emoji` on a terminal prints `full`'s lines with an emoji on the header,
+phase, breakdown and tip lines (`▸ 🎬 Running`, `▸ 🔨 Build`, `▸ Work` for
+a phase without one, `✗ Failed … — 🔨 Build 1.0s`). In its CI log group
+titles, on Buildkite and GitHub Actions alike, a phase with an emoji
+takes it after the glyph (`▸ 🔨 Build`) and a task's own section leads
+with its icon; on Buildkite its header leads with `:aspect:`.
 
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
@@ -566,7 +566,7 @@ Console = feature(
             description = "Built-in layout of the lines Aspect prints around a task, never of the " +
                           "task's own output, Bazel's console or stdout: 'full' (the banner, the " +
                           "header, each phase's heading and updates, and the verdict with its phase " +
-                          "breakdown; default), 'emoji' (full's lines as arrows, with an emoji on the " +
+                          "breakdown; default), 'emoji' (full's lines with an emoji on the " +
                           "header, phase, breakdown and tip lines and a task's `ctx.console.icon` " +
                           "icons), " +
                           "'compact' (the verdict alone, on one line), 'agent' (compact without " +
@@ -599,7 +599,7 @@ Console = feature(
                           "`plain_breakdown`, `timings`, `phases`; `timing` and the breakdowns follow " +
                           "--task:timing-summary), \"outcome\" (the verdict's but its timing and " +
                           "breakdowns), on Buildkite the heading of the group after the phases', " +
-                          "\"section\" (`icon`, `title`), the title of a group a task opens itself on " +
+                          "\"section\" (`icon`, an emoji or empty, `title`), the title of a group a task opens itself on " +
                           "CI, such as the Workflows runner metadata, and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
                           "`id_style`, `show`: how its id shows, `each`, `first` or `end`, empty for the " +
                           "line on silencing a tip, `verdict`: the run's for a line printed once the " +

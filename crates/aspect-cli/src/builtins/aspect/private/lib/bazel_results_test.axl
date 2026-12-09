@@ -3,7 +3,8 @@
 Two task implementations live here:
   * `template_snapshot_tests` (`aspect test-template-snapshots`) — renders
     each scenario's TITLE, SUMMARY, and the first 3000 chars of DETAILS for
-    eyeball verification across failure modes.
+    eyeball verification across failure modes, and fails on a shortcode
+    other than the logos' (`stray_shortcodes`).
   * `bazel_results_unit_tests` (`aspect dev test-bazel-results`) — exercises
     `compute_invocation_state`, `conclusion`, and skipped-bucket plumbing.
 """
@@ -14,6 +15,7 @@ load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snipp
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
 load("./template_presets.axl", "template_presets")
+load("../feature/test_fixtures.axl", "LOGO_SHORTCODES", "stray_shortcodes")
 
 # Fake data builders
 
@@ -669,6 +671,8 @@ def _render_scenarios(ctx, templates = None):
     built-in layout and any preset. A template that fails to render falls back
     to the built-in and logs a WARNING rather than failing the task, so the
     printed output — and the absence of those warnings — is the assertion.
+    A shortcode other than `LOGO_SHORTCODES` in any part fails the task: a
+    Unicode emoji renders the same on every surface.
     """
     scenarios = _scenarios()
     sep = "=" * 70
@@ -678,6 +682,9 @@ def _render_scenarios(ctx, templates = None):
         lk = _links(with_artifact = with_artifact, ci = ci)
         t = resolve_templates(templates, "test", renderer_kind = "bazel_results") if templates else None
         out = render_check_output(ctx, data, status, rc, lk, templates = t, metadata_keys = metadata_keys)
+        stray = stray_shortcodes(out["title"] + "\n" + out["summary"] + "\n" + out["text"])
+        if stray:
+            fail("%s: shortcodes other than %s: %s" % (label, LOGO_SHORTCODES, stray))
         print(sep)
         print("SCENARIO: " + label)
         print(sep)
