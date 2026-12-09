@@ -1802,7 +1802,10 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
     // file, and falls through to config.axl.
     for refused in ["file", "kitty"] {
         let json = format!(r#"{{"settings": {{"console": {{"editor": "{refused}"}}}}}}"#);
-        for (file, kind) in [(REPO_CONFIG_JSON, "repo"), (USER_CONFIG_JSON, "user")] {
+        for (file, kind, shown) in [
+            (REPO_CONFIG_JSON, "repo", REPO_CONFIG_JSON),
+            (USER_CONFIG_JSON, "user", "~/.aspect/config.json"),
+        ] {
             let files = [(file, json.as_str())];
             let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &files);
             let err = stderr(&output);
@@ -1810,7 +1813,7 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
                 .lines()
                 .find(|l| l.contains("WARNING") && l.contains("\"editor\""))
                 .unwrap_or_else(|| panic!("{kind} {refused}: no editor warning in:\n{err}"));
-            assert!(warning.contains(file), "{warning}");
+            assert!(warning.contains(shown), "{warning}");
             assert!(warning.contains("a file:// link"), "{warning}");
             assert!(
                 config_format_refused(&output),

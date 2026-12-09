@@ -1794,7 +1794,7 @@ pub(crate) fn editor_link_format(
     parse_editor(&value, named_only).map(Some).map_err(|e| {
         ignored(format!(
             "{} {}: {e}",
-            path.display(),
+            crate::config_json::tilde(path),
             crate::config_json::spelled("console.editor")
         ))
     })
@@ -1829,7 +1829,10 @@ pub(crate) fn parse_editor(
         } else if named_only {
             format!("{value:?} is not {named}")
         } else {
-            format!("{value:?} is not {named} or a URL template naming {{path}}")
+            format!(
+                "{value:?} is not auto, none, an editor's name ({editors}) or a URL template \
+                 naming {{path}}"
+            )
         }
     })?;
     if named_only && !repository_may_choose(value, &format) {
